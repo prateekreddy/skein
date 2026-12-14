@@ -82,7 +82,8 @@
 #
 # `--id ID --keep-output` are skein's own, for the job it starts in a visiting box: the job keeps
 # the sending job's id, and its output and status go to `<id>.out` and `<id>.exit` in this box's
-# drop-box, where the machine that sent it reads them.
+# drop-box, where the machine that sent it reads them. Where they cannot be kept, or skein here
+# gave the job up as never started (`<id>.given-up`, SKEIN-1830), its command is not run.
 #
 # Python 3 standard library only, as `skein-mcp` is: it runs in every box and installs nothing.
 
@@ -775,8 +776,12 @@ def run(args):
     job_id = given or "j-" + secrets.token_hex(4)
     drop, unqueued = drop_box()
     exit_path = None
+    # Kept output is for the machine that sent the job: where it cannot be kept, or skein here gave
+    # the job up before this wrapper started, the command is not run, so the sending machine's "it
+    # was not run there" is true (SKEIN-1830).
     if keep_output and drop is None:
-        say("this job's output cannot be kept: " + unqueued)
+        say("this job's output cannot be kept: %s; not run" % unqueued)
+        return NOT_FOLLOWED
     elif keep_output:
         # Everything from here on, this wrapper's own lines and the command's output, goes where
         # the machine that sent the job reads it; the status follows it, once it is all there.
@@ -790,10 +795,18 @@ def run(args):
             os.close(fd)
             exit_path = os.path.join(drop, job_id + ".exit")
         except OSError as e:
-            say("this job's output cannot be kept (%s)" % e.strerror)
+            say("this job's output cannot be kept (%s); not run" % e.strerror)
+            return NOT_FOLLOWED
     status = 130
     try:
-        status = run_job(argv, job_class, counts, opts["--on"], job_id, drop, unqueued)
+        # Looked for only once `<id>.out` is made: skein makes this file and then looks for that
+        # one, so one of the two always sees the other's (`remotejob::give_up`).
+        if exit_path is not None and os.path.lexists(os.path.join(drop, job_id + ".given-up")):
+            say("skein on this machine gave this job up before its wrapper started, so it was not "
+                "run")
+            status = NOT_FOLLOWED
+        else:
+            status = run_job(argv, job_class, counts, opts["--on"], job_id, drop, unqueued)
     finally:
         if exit_path is not None:
             try:

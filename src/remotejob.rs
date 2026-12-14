@@ -82,6 +82,10 @@ pub const UNREAD_STOP: Duration = Duration::from_secs(30 * 60);
 pub const KEEP_OUTPUT: Duration = Duration::from_secs(24 * 3600);
 /// The most of a job's output one ask carries.
 pub const OUTPUT_CHUNK: u64 = 1 << 20;
+/// How long after its window opened a job's wrapper has to start there, which it shows by making
+/// its `<id>.out`, before the job is given up as never started (SKEIN-1830). A chosen figure, not a
+/// measured one: the wrapper makes that file before anything else it does.
+pub const START_WITHIN: Duration = Duration::from_secs(60);
 
 /// The most a box's file list may be: some 100,000 paths.
 const MAX_LIST_BYTES: u64 = 16 << 20;
@@ -122,6 +126,18 @@ pub fn dispatch(
             if !g.insert(job.clone()) {
                 continue;
             }
+        }
+        // Followed to its end already: its wrapper has what it needs, and the queue keeps a stopped
+        // job for an hour after (SKEIN-1830).
+        if job.follow
+            && crate::jobs::remote::remote_dir(places, &job.box_name)
+                .join(format!("{}.end", job.id))
+                .exists()
+        {
+            if let Ok(mut g) = going.lock() {
+                g.remove(&job);
+            }
+            continue;
         }
         let going = going.clone();
         let places = places.clone();
@@ -504,6 +520,14 @@ pub fn receive(
         .then(|| tree.join(&job.cwd))
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| tree.clone());
+    // Before the window: a job whose output is asked for has its mark, so a wrapper that never
+    // starts is found out (SKEIN-1830). Without it nothing opens, and the job runs on the sending
+    // machine instead.
+    let mark = sent_mark(home, &v.box_name, &job.id);
+    mark.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|_| std::fs::write(&mark, b""))
+        .map_err(|e| (500, format!("the job could not be recorded here: {e}")))?;
     let window = crate::fleet::open_window(
         &v.box_name,
         &format!("job-{}", job.id),
@@ -562,6 +586,10 @@ pub struct OutputHead {
     /// The job's status once it has ended there; its output is then whole at `size`.
     #[serde(default)]
     pub ended: Option<i32>,
+    /// Its wrapper never started there and never will: given up ([`give_up`]), so its command was
+    /// not run (SKEIN-1830).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_started: bool,
 }
 
 /// How a job sent elsewhere ended, kept as `<id>.end` beside its output here: the status its
@@ -595,8 +623,76 @@ fn read_mark(home: &Path, box_name: &str, id: &str) -> PathBuf {
         .join(id)
 }
 
+/// The mark that a job's window was opened here: its modification time is when, and what
+/// [`START_WITHIN`] counts from. Written before the window opens, so a job whose output is asked
+/// for always has it.
+fn sent_mark(home: &Path, box_name: &str, id: &str) -> PathBuf {
+    home.join("private")
+        .join("machine")
+        .join("visiting-sent")
+        .join(box_name)
+        .join(id)
+}
+
+/// Give job `id` up as never started, unless its wrapper has started: answers whether it is given
+/// up, so its command never runs. The two sides each make their own file and then look for the
+/// other's: the wrapper makes `<id>.out` and then refuses to run if `<id>.given-up` is there, and
+/// this makes `<id>.given-up` and then looks for `<id>.out`. Whichever looks second sees the
+/// other's file, so a job read here as given up is one whose wrapper, if it ever starts, will not
+/// run its command; one that started in between runs on, or refuses and says so in its own output.
+/// A drop-box that is not there is given up too: the wrapper refuses to run where its output
+/// cannot be kept.
+pub fn give_up(drop: &Path, id: &str) -> Result<bool, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = match crate::boxfile::Dir::open(drop) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(format!("its drop-box could not be read: {e}")),
+    };
+    let started = |dir: &crate::boxfile::Dir| {
+        !matches!(std::fs::symlink_metadata(dir.path(format!("{id}.out"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    };
+    if started(&dir) {
+        return Ok(false);
+    }
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.path(format!("{id}.given-up")))
+    {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("it could not be given up: {e}")),
+    }
+    Ok(!started(&dir))
+}
+
+/// [`read_output`], and whether the job never started: nothing there, no status, and either given
+/// up already or its window opened at `sent_at` more than [`START_WITHIN`] before `now`. A job with
+/// no `sent_at` is given up only once something else gave it up.
+pub fn read_sent_output(
+    drop: &Path,
+    id: &str,
+    from: u64,
+    sent_at: Option<std::time::SystemTime>,
+    now: std::time::SystemTime,
+) -> Result<(OutputHead, Vec<u8>), String> {
+    let (mut head, bytes) = read_output(drop, id, from)?;
+    if head.size == 0
+        && head.ended.is_none()
+        && (older_than(sent_at, now, START_WITHIN)
+            || std::fs::symlink_metadata(drop.join(format!("{id}.given-up"))).is_ok())
+    {
+        head.not_started = give_up(drop, id)?;
+    }
+    Ok((head, bytes))
+}
+
 /// The output of a job `peer` sent here, past `ask.from`, at most [`OUTPUT_CHUNK`] of it, and its
-/// status once it has ended. Marks it read, for [`sweep`].
+/// status once it has ended, or that it never started ([`read_sent_output`]). Marks it read, for
+/// [`sweep`].
 pub fn output(
     home: &Path,
     peer: &crate::machine::pair::Peer,
@@ -611,10 +707,12 @@ pub fn output(
         let _ = std::fs::create_dir_all(dir);
     }
     let _ = std::fs::write(&mark, b"");
-    read_output(
+    read_sent_output(
         Path::new(&crate::jobs::box_requests_dir(&v.box_name)),
         &ask.id,
         ask.from,
+        modified(&sent_mark(home, &v.box_name, &ask.id)),
+        std::time::SystemTime::now(),
     )
     .map_err(|e| (500, e))
 }
@@ -684,12 +782,17 @@ pub fn parse_output_reply(body: &[u8]) -> Option<(OutputHead, Vec<u8>)> {
 }
 
 /// Stop the job `peer` sent here, as this machine's own cockpit's Stop does: its wrapper says it
-/// was stopped and exits [`STOPPED`], and that is what the sending machine reads next.
+/// was stopped and exits [`STOPPED`], and that is what the sending machine reads next. A job whose
+/// wrapper has not started is given up instead ([`give_up`]), and reads as never started.
 pub fn stop(home: &Path, peer: &crate::machine::pair::Peer, ask: &Follow) -> Result<(), Refused> {
     if !crate::jobs::id_is_nameable(&ask.id) {
         return Err((400, "that is not a job's id".into()));
     }
     let v = visiting_of(home, peer, &ask.from_box)?;
+    let drop = crate::jobs::box_requests_dir(&v.box_name);
+    if give_up(Path::new(&drop), &ask.id).map_err(|e| (500, e))? {
+        return Ok(());
+    }
     crate::jobs::stop_from_cockpit(&v.box_name, &ask.id)
         .map(|_| ())
         .map_err(|why| (409, why))
@@ -787,6 +890,21 @@ pub fn follow(
                 if let Some(exit) = head.ended.filter(|_| offset >= head.size) {
                     return finish(exit, None, offset);
                 }
+                if head.not_started {
+                    let (exit, said) = match stop_asked {
+                        Some(_) => (
+                            STOPPED,
+                            format!(
+                                "stopped here before it started on {machine}; it was not run there"
+                            ),
+                        ),
+                        None => (
+                            NOT_FOLLOWED,
+                            format!("the job did not start on {machine}; it was not run there"),
+                        ),
+                    };
+                    return finish(exit, Some(said), offset);
+                }
             }
             Err(_) if heard.elapsed() >= watch.lost_after => {
                 return finish(
@@ -873,7 +991,35 @@ fn stopped_here(places: &Places, job: &ToSend) -> bool {
     .is_some_and(|r| r.state == "cancelled")
 }
 
-/// Follow one `sent` job in skein-server ([`follow`] against the machine port).
+/// Follow one `sent` job, or one stopped or cancelled while it was ([`crate::jobs::remote::to_send`]),
+/// with `far` standing for the machine it went to: told to stop when the queue or its request says
+/// so ([`stopped_here`]), which a restart in between does not lose, since both are on disk.
+pub fn follow_job(
+    places: &Places,
+    job: &ToSend,
+    machine: &str,
+    far: &mut dyn Far,
+    poll: Duration,
+    lost_after: Duration,
+) -> Option<End> {
+    let dir = crate::jobs::remote::remote_dir(places, &job.box_name);
+    let alive = || crate::jobs::pid_in_box(&places.cgroups, &job.box_name, job.pid);
+    let stopped = || stopped_here(places, job);
+    follow(
+        &dir,
+        &job.id,
+        machine,
+        far,
+        &Watch {
+            alive: &alive,
+            stopped: &stopped,
+            poll,
+            lost_after,
+        },
+    )
+}
+
+/// Follow one `sent` job in skein-server ([`follow_job`] against the machine port).
 fn follow_live(places: &Places, home: &Path, job: &ToSend) {
     let dir = crate::jobs::remote::remote_dir(places, &job.box_name);
     let Some(peer) = crate::machine::call::peer_named(home, &job.on) else {
@@ -903,19 +1049,13 @@ fn follow_live(places: &Places, home: &Path, job: &ToSend) {
         from_box: &job.box_name,
         id: &job.id,
     };
-    let alive = || crate::jobs::pid_in_box(&places.cgroups, &job.box_name, job.pid);
-    let stopped = || stopped_here(places, job);
-    follow(
-        &dir,
-        &job.id,
+    follow_job(
+        places,
+        job,
         &peer.name,
         &mut far,
-        &Watch {
-            alive: &alive,
-            stopped: &stopped,
-            poll: Duration::from_millis(500),
-            lost_after: LOST_AFTER,
-        },
+        Duration::from_millis(500),
+        LOST_AFTER,
     );
 }
 
@@ -932,8 +1072,9 @@ fn older_than(at: Option<std::time::SystemTime>, now: std::time::SystemTime, by:
 
 /// Tidy what jobs between machines leave, at `now`. On the machine that ran them: a job whose
 /// output nobody asked for in [`UNREAD_STOP`] is stopped (asked once each [`UNREAD_STOP`]), and the
-/// output of one that ended [`KEEP_OUTPUT`] ago is removed. On the machine that sent them: output
-/// brought back [`KEEP_OUTPUT`] ago is removed.
+/// output of one that ended [`KEEP_OUTPUT`] ago is removed, as are a never-started job's
+/// `<id>.given-up` and the marks of windows opened, past the same age. On the machine that sent
+/// them: output brought back [`KEEP_OUTPUT`] ago is removed.
 pub fn sweep(home: &Path, places: &Places, now: std::time::SystemTime) {
     for v in crate::repos::visiting::all(home) {
         let drop = places.requests.join(&v.box_name);
@@ -941,6 +1082,16 @@ pub fn sweep(home: &Path, places: &Places, now: std::time::SystemTime) {
             continue;
         };
         for name in names.flatten() {
+            // A job given up as never started has no output to go with it (SKEIN-1830).
+            if name
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.ends_with(".given-up"))
+                && older_than(modified(&name.path()), now, KEEP_OUTPUT)
+            {
+                let _ = std::fs::remove_file(name.path());
+                continue;
+            }
             let Some(id) = name
                 .file_name()
                 .to_str()
@@ -958,6 +1109,7 @@ pub fn sweep(home: &Path, places: &Places, now: std::time::SystemTime) {
                     let _ = std::fs::remove_file(&out);
                     let _ = std::fs::remove_file(&exit);
                     let _ = std::fs::remove_file(&mark);
+                    let _ = std::fs::remove_file(drop.join(format!("{id}.given-up")));
                 }
                 continue;
             }
@@ -971,6 +1123,16 @@ pub fn sweep(home: &Path, places: &Places, now: std::time::SystemTime) {
                 let _ = std::fs::write(&mark, b"");
             }
         }
+    }
+    // The marks of windows opened here, each kept as long as the output it would explain.
+    let sent = home.join("private").join("machine").join("visiting-sent");
+    for b in std::fs::read_dir(&sent).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(b.path()).into_iter().flatten().flatten() {
+            if older_than(modified(&f.path()), now, KEEP_OUTPUT) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        let _ = std::fs::remove_dir(b.path());
     }
     for b in std::fs::read_dir(&places.states)
         .into_iter()
@@ -1253,6 +1415,115 @@ mod tests {
             None
         );
         assert!(!dir.join("j-4.end").exists());
+    }
+
+    /// **A job whose wrapper never started there ends here, once [`START_WITHIN`] has passed since
+    /// its window opened, with the sentence saying it was not run, and the far side has given it up
+    /// so a wrapper starting late does not run it** (SKEIN-1830). The far side is the real one,
+    /// [`read_sent_output`] over a drop-box with no `<id>.out`. What would make it fail: the far
+    /// side answering an empty output with nothing more, as it did (the follower asks until the
+    /// stand-in stops answering, and ends "lost touch"), or the job read as not started without
+    /// `<id>.given-up` made (a late wrapper would run it after the sending side said it did not).
+    #[test]
+    fn a_job_whose_wrapper_never_started_there_ends_here_saying_it_was_not_run() {
+        struct NeverStarted {
+            drop: PathBuf,
+            sent_at: std::time::SystemTime,
+            asks: u32,
+        }
+        impl Far for NeverStarted {
+            fn output(&mut self, from: u64) -> Result<(OutputHead, Vec<u8>), String> {
+                self.asks += 1;
+                if self.asks > 200 {
+                    return Err("the stand-in stopped answering".into());
+                }
+                read_sent_output(
+                    &self.drop,
+                    "j-1",
+                    from,
+                    Some(self.sent_at),
+                    std::time::SystemTime::now(),
+                )
+            }
+            fn stop(&mut self) -> Result<(), String> {
+                Err("not asked".into())
+            }
+        }
+        let (drop, back) = (crate::testutil::tempdir(), crate::testutil::tempdir());
+        let mut far = NeverStarted {
+            drop: drop.to_path_buf(),
+            sent_at: std::time::SystemTime::now() - START_WITHIN - Duration::from_secs(1),
+            asks: 0,
+        };
+        let (yes, no) = (|| true, || false);
+        let end = follow(&back, "j-1", "mini-01", &mut far, &watch(&yes, &no)).unwrap();
+        assert_eq!(
+            (end.exit, end.said.as_deref()),
+            (
+                NOT_FOLLOWED,
+                Some("the job did not start on mini-01; it was not run there")
+            )
+        );
+        assert!(
+            drop.join("j-1.given-up").exists(),
+            "read as not started, but a late wrapper would still run it"
+        );
+    }
+
+    /// **A Stop asked of a `sent` job before skein-server restarted is still told to the far
+    /// machine after it**: the queue on disk holds the job `stopped` with its `sent`, which is the
+    /// whole of what a restarted server has, and resuming from it follows the job and tells the
+    /// stop once (SKEIN-1830). What would make it fail: resuming only the jobs still `sent`, as it
+    /// did (nothing followed, `stops` 0), or the follower not reading the stop from the queue.
+    #[test]
+    fn a_stop_asked_before_a_restart_is_told_to_the_far_machine_after_it() {
+        let (_g, _env, home) = pinned();
+        let places = places(&home);
+        let mut queue = crate::jobs::Queue::default();
+        queue.jobs.push(crate::jobs::Job {
+            id: "j-1".into(),
+            box_name: "web-main".into(),
+            on: "mini-01".into(),
+            pid: 1,
+            state: "stopped".into(),
+            sent: Some(crate::jobs::remote::Sent {
+                machine: "mini-01".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        crate::jobs::write_json(&places.queue, &queue).unwrap();
+        // The restarted server: only what is on disk.
+        let resumed = crate::jobs::remote::to_send(&crate::jobs::read_queue(&places.queue));
+        let mut far = Played {
+            output: b"x\n".to_vec(),
+            chunk: 64,
+            exit: None,
+            answers: true,
+            stops: 0,
+        };
+        let ends: Vec<_> = resumed
+            .iter()
+            .filter(|j| j.follow)
+            .map(|j| {
+                follow_job(
+                    &places,
+                    j,
+                    "mini-01",
+                    &mut far,
+                    Duration::from_millis(5),
+                    Duration::from_millis(200),
+                )
+            })
+            .collect();
+        assert_eq!(far.stops, 1, "the stop was not told after the restart");
+        assert_eq!(
+            ends.into_iter()
+                .flatten()
+                .map(|e| e.exit)
+                .collect::<Vec<_>>(),
+            vec![STOPPED]
+        );
     }
 
     /// **On the machine that ran it, a job whose output nobody read for [`UNREAD_STOP`] is asked to

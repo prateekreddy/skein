@@ -129,18 +129,26 @@ pub struct ToSend {
     pub follow: bool,
 }
 
-/// The jobs the queue holds as `sending`, and those `sent` whose output is still to come.
+/// The jobs the queue holds as `sending`, and those `sent` whose output is still to come. With
+/// them, every job stopped or cancelled while it was `sent`: the far machine has still to be told,
+/// and a server restarted since has no follower left to tell it, so one is started again
+/// (SKEIN-1830). The queue is on disk, so the stop is not lost; the follower ends at its `<id>.end`,
+/// and the dispatcher starts none for a job that has one.
 pub fn to_send(queue: &Queue) -> Vec<ToSend> {
     queue
         .jobs
         .iter()
-        .filter(|j| j.state == "sending" || j.state == "sent")
+        .filter(|j| {
+            j.state == "sending"
+                || j.state == "sent"
+                || (j.sent.is_some() && matches!(j.state.as_str(), "stopped" | "cancelled"))
+        })
         .map(|j| ToSend {
             box_name: j.box_name.clone(),
             id: j.id.clone(),
             on: j.on.clone(),
             pid: j.pid,
-            follow: j.state == "sent",
+            follow: j.state != "sending",
         })
         .collect()
 }
