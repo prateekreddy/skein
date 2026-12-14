@@ -526,7 +526,7 @@ fn spawn_refused(
     skeins_own_fault(
         "could not start the program behind this terminal",
         &said,
-        "the program named above is missing from where skein is running",
+        "the program named in the error is missing from where skein is running",
         own_fault,
     )
 }
