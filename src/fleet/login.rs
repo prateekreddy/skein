@@ -674,6 +674,17 @@ mod tests {
         sandbox_has: Option<&str>,
         newer: &str,
     ) -> (String, String) {
+        let (box_side, sandbox_side, _) = credential_sync_said(root, box_has, sandbox_has, newer);
+        (box_side, sandbox_side)
+    }
+
+    /// [`credential_sync`], with what the launcher said on stderr as the third part.
+    fn credential_sync_said(
+        root: &std::path::Path,
+        box_has: Option<&str>,
+        sandbox_has: Option<&str>,
+        newer: &str,
+    ) -> (String, String, String) {
         let block = BOX_SESSION_SH
             .lines()
             .skip_while(|l| !l.starts_with("login_life() {"))
@@ -721,6 +732,7 @@ mod tests {
         (
             std::fs::read_to_string(home.join(rel)).unwrap_or_default(),
             std::fs::read_to_string(sandbox.join(rel)).unwrap_or_default(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
         )
     }
 
@@ -946,6 +958,79 @@ mod tests {
                 "a fleet with no login of its own was left without one:\n{sandbox_side}"
             );
         }
+    }
+
+    /// **What a box says about the fleet's copy is what the launcher and the heal notice: expiry,
+    /// and nothing else** (SKEIN-1819).
+    ///
+    /// A box holding a longer-lived login than the fleet's keeps it and says so on stderr. That
+    /// line used to promise the box's login would reach the fleet's copy "if the fleet's stops
+    /// working", which was true while a model call skein made with the fleet's copy could come
+    /// back refused; that evidence went with skein's own model calls (SKEIN-1802), and what is
+    /// left replaces the fleet's copy only when it holds no login or its refresh token has expired.
+    ///
+    /// A real revoked token cannot be made here. What stands in for one is exactly what a revoked
+    /// copy looks like on disk: a credential whose refresh token claims a future expiry, older than
+    /// the box's. Nothing in the file differs from a working copy, which is the point.
+    ///
+    /// What fails it: the old wording back (the `stops working` assertion); the line gone; the
+    /// line no longer naming the expiry condition; and the launcher no longer reading an expired
+    /// refresh token as no login, so the condition the line names is not the one acted on.
+    #[test]
+    fn a_box_says_the_fleets_copy_is_replaced_on_expiry_and_nothing_else() {
+        let dir = tempdir();
+        let root = dir.as_ref() as &std::path::Path;
+        let cred = |tok: &str, expires: i64, refresh_dies: i64| {
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"{tok}","refreshToken":"r-{tok}","expiresAt":{expires},"refreshTokenExpiresAt":{refresh_dies}}}}}"#
+            )
+        };
+        let year_3000 = 32_503_680_000_000i64;
+        let boxs = cred("skein-test-sk-box", 1_900_000_000_000, year_3000);
+        // The stand-in for a revoked fleet copy: alive by every field it carries.
+        let revoked = cred("skein-test-sk-revoked", 1_800_000_000_000, year_3000);
+
+        let (_, fleet_side, said) = credential_sync_said(root, Some(&boxs), Some(&revoked), "box");
+        assert!(
+            fleet_side.contains("skein-test-sk-revoked"),
+            "a box wrote the fleet's copy, which the line says it cannot:\n{fleet_side}"
+        );
+        let lines: Vec<&str> = said
+            .lines()
+            .filter(|l| l.starts_with("skein: ") && l.contains("longer-lived"))
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "the box kept a longer-lived login and did not say so once: {said:?}"
+        );
+        let line = lines[0];
+        assert!(
+            !line.contains("stops working"),
+            "the line promises a non-working fleet copy is noticed; only expiry is: {line}"
+        );
+        assert!(
+            line.contains("holds no login") && line.contains("refresh token has expired"),
+            "the line does not name what the launcher and the heal actually notice: {line}"
+        );
+        assert!(
+            line.contains("revoked") && line.contains("skein login"),
+            "the line does not say a revoked copy goes unnoticed, or what to do about it: {line}"
+        );
+
+        // And the condition the line names is the one acted on: the same fleet copy with its
+        // refresh token past is no login, so the box's goes up, and there is nothing to say.
+        let expired = cred("skein-test-sk-revoked", 1_800_000_000_000, 1);
+        let (_, fleet_side, said) = credential_sync_said(root, Some(&boxs), Some(&expired), "box");
+        assert!(
+            fleet_side.contains("skein-test-sk-box"),
+            "a fleet copy whose refresh token has expired was not replaced, so the line names a \
+             condition nothing acts on:\n{fleet_side}"
+        );
+        assert!(
+            !said.contains("longer-lived"),
+            "the box said it could not write a fleet copy it just replaced: {said:?}"
+        );
     }
 
     /// **The heal's last leg may save and must not restore** (SKEIN-349).

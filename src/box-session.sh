@@ -1553,7 +1553,13 @@ for rel in "${login_rels[@]}"; do
       # since SKEIN-1802, and that evidence went with them.) So a token refreshed in a box reaches
       # its siblings within the minute and reaches the fleet's canonical copy only once the
       # fleet's has stopped holding a login. Until then the answer is `skein login`.
-      echo "skein: ${SKEIN_BOX:-this box} has a longer-lived $rel than the fleet's; a box cannot write the fleet's copy, so it reaches the other boxes within the minute and the fleet's own only if the fleet's stops working — run \`skein login\` to replace it now" >&2
+      #
+      # The line says that and no more (SKEIN-1819). A fleet copy that was revoked, or superseded
+      # by a refresh, while its refresh token still claims a future expiry reads exactly like a
+      # working one, and nothing skein still holds can tell them apart: the box's agent reporting
+      # an auth failure is a file in the repo's store every box writes, requested state and never
+      # authoritative (architecture §2.1), so it cannot be what unlocks the fleet's copy (ISO-5).
+      echo "skein: ${SKEIN_BOX:-this box} has a longer-lived $rel than the fleet's; a box cannot write the fleet's copy, so it reaches the other boxes within the minute and the fleet's own only once the fleet's holds no login or its refresh token has expired. A fleet copy revoked before then is not noticed, so if boxes are being signed out, run \`skein login\` to replace it now" >&2
     fi
   elif [ -n "$canon_life" ]; then
     merge_login "$canon" "$mine"
