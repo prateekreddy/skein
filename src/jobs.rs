@@ -95,6 +95,14 @@ pub const IDLE_BELOW: f64 = 0.1;
 /// six minutes on its own script's lock, where the longest was 58 minutes.
 pub const IDLE_AFTER: Duration = Duration::from_secs(180);
 
+/// How long a job refused for memory waits before it holds newer jobs back (SKEIN-1570): before
+/// then they may start past it, as the memory they take is often given back by jobs ending anyway.
+/// Ten minutes is about the 75th percentile of how long a job runs: of the 259 runs in this fleet's
+/// history on 2026-12-14 the median ran 120 s and the 75th percentile 624 s. So by then most of the
+/// jobs running when it began to wait have ended, and a job still short of memory is short because
+/// newer ones keep taking what they gave back. The waits reported were 80 minutes to 3 hours.
+pub const MEMORY_HOLD_AFTER: Duration = Duration::from_secs(600);
+
 /// The kinds of heavy work a job may say it is. Anything else is read as `build`.
 pub const CLASSES: [&str; 5] = ["build", "test", "ci", "webkit", "train"];
 
@@ -263,6 +271,12 @@ pub struct Job {
     /// memory unread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_reading: Option<u64>,
+    /// Whether the last [`schedule`] held newer jobs back for its memory: refused for memory after
+    /// waiting [`MEMORY_HOLD_AFTER`], with memory that running jobs ending can free (SKEIN-1570).
+    /// While it is, it goes before every other job of this machine's own ([`rank`]), so a job of a
+    /// repo holding fewer cores does not take the memory it waits for either.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory_hold: bool,
     /// Whether a tick ever capped it at its grant while it ran ([`cgroup::cap`], SKEIN-1586):
     /// what its run in the history says, so a capped run does not teach its command's default
     /// cores.
@@ -990,11 +1004,15 @@ fn waiting_order(queue: &Queue) -> Vec<usize> {
     order
 }
 
-/// Where waiting job `i` goes: [`waiting_order`]'s key, and the one [`schedule`] picks by.
-fn rank(queue: &Queue, per_repo: &BTreeMap<String, u32>, i: usize) -> (bool, u32, usize) {
+/// Where waiting job `i` goes: [`waiting_order`]'s key, and the one [`schedule`] picks by. A job
+/// holding newer jobs back for its memory ([`Job::memory_hold`], from the last pass) goes before
+/// every other job of its kind, local or visiting: aging, read from skein's own clock and the
+/// memory reading, never from anything a box wrote.
+fn rank(queue: &Queue, per_repo: &BTreeMap<String, u32>, i: usize) -> (bool, bool, u32, usize) {
     let job = &queue.jobs[i];
     (
         job.visiting(),
+        !job.memory_hold,
         per_repo.get(&job.repo).copied().unwrap_or(0),
         i,
     )
@@ -1072,11 +1090,14 @@ fn gb(mib: u64) -> String {
 /// every job after it waits too, so a big ask is not passed for ever by small ones, and another
 /// repo's job really does get the next freed cores. A job whose wrapper waits for its own box's
 /// heavy-work lock ([`Job::box_lock`]) is not granted and holds nothing up (SKEIN-1608). A job
-/// refused for memory holds the jobs after it too, but only while the memory free and what
-/// running jobs hold ([`Job::mem_mib`], from the last tick) would be enough once they end; one
-/// that would not fit even then holds nothing up and says so (SKEIN-1572). A job whose box is
-/// asked to free memory does not hold anything up. Every job left waiting carries its reason.
-/// Nothing running is ever stopped here.
+/// refused for memory lets newer jobs pass it until it has waited [`MEMORY_HOLD_AFTER`] since it
+/// was queued, by `now`; from then it holds them back, and goes first itself ([`rank`]), but only
+/// while the memory free and what running jobs hold ([`Job::mem_mib`], from the last tick) would
+/// be enough once they end. One that would not fit even then holds nothing up and says so: the
+/// memory it lacks is held by the boxes themselves or is more than the machine has, and no job
+/// ending gives it back (SKEIN-1570, SKEIN-1572). A job whose box is asked to free memory does not
+/// hold anything up. Every job left waiting carries its reason, and one held back for another's
+/// memory names that job. Nothing running is ever stopped here.
 pub fn schedule(
     queue: &mut Queue,
     limits: Limits,
@@ -1084,6 +1105,7 @@ pub fn schedule(
     in_use: &dyn Fn(&Job) -> Option<f64>,
     idle: &dyn Fn(&Job) -> bool,
     machine_busy: Option<f64>,
+    now: DateTime<Utc>,
 ) -> Pool {
     let ask_cap = limits.max_cores_per_job.min(limits.cores).max(1);
     for job in queue.jobs.iter_mut().filter(|j| j.state == "waiting") {
@@ -1145,10 +1167,18 @@ pub fn schedule(
         .filter(|j| j.state == "granted")
         .map(Job::memory_held)
         .sum();
+    // Which jobs hold newer ones back for their memory, before the order is drawn, so one goes
+    // first on the very pass it has waited long enough ([`rank`]); each is decided again when its
+    // turn comes, against the memory the jobs granted before it have taken.
+    for job in queue.jobs.iter_mut().filter(|j| j.state == "waiting") {
+        job.memory_hold = !memory_asked(&job.box_name)
+            && !job.box_lock
+            && mem_free.is_some_and(|have| holds_for_memory(job, have, mem_running, now));
+    }
     let mut left = waiting_order(queue);
-    // The repo of the first job that did not fit for cores, which holds those cores against
-    // every job after it.
-    let mut held_for: Option<String> = None;
+    // The first job that did not fit, which holds what it waits for against every job after it:
+    // its repo, and for one held for its memory, what the jobs it holds back are told.
+    let mut held_for: Option<Held> = None;
     while !left.is_empty() {
         let pick = left
             .iter()
@@ -1157,6 +1187,7 @@ pub fn schedule(
             .map(|(at, _)| at)
             .unwrap_or(0);
         let job = &mut queue.jobs[left.remove(pick)];
+        job.memory_hold = false;
         if memory_asked(&job.box_name) {
             job.reason = "this box is asked to free memory".into();
             continue;
@@ -1167,35 +1198,52 @@ pub fn schedule(
             job.reason = BEHIND_OWN_BOX.into();
             continue;
         }
-        if let Some(repo) = &held_for {
-            job.reason = match *repo == job.repo {
-                true => "an earlier job goes first".into(),
-                false if job.visiting() && !repo.starts_with(VISITING) => BEHIND_LOCAL.into(),
-                false => "another repo's job goes first".into(),
+        if let Some(held) = &held_for {
+            job.reason = match (*held.repo == job.repo, &held.memory) {
+                (false, _) if job.visiting() && !held.repo.starts_with(VISITING) => {
+                    BEHIND_LOCAL.into()
+                }
+                (_, Some(said)) => said.clone(),
+                (true, None) => "an earlier job goes first".into(),
+                (false, None) => "another repo's job goes first".into(),
             };
             continue;
         }
         let need = job.memory_need();
         if let Some(have) = mem_free.filter(|&have| have <= need) {
             job.reason = format!("memory: needs ~{} GB, {} GB free", gb(need), gb(have));
-            // Held back while running jobs ending can free what it needs, so newer jobs do not
-            // pass it on every tick for ever; never while even that would not be enough, or a
-            // job that cannot fit would stop every job behind it (SKEIN-1572).
-            match have + mem_running > need {
-                true => held_for = Some(job.repo.clone()),
-                false if mem_running > 0 => job.reason.push_str(&format!(
+            // Held back once it has waited long, and only while running jobs ending can free what
+            // it needs, so newer jobs do not pass it on every tick for ever; never while even that
+            // would not be enough, or a job that cannot fit would stop every job behind it.
+            if holds_for_memory(job, have, mem_running, now) {
+                job.memory_hold = true;
+                job.reason.push_str(&format!(
+                    "; it has waited over {}, so newer jobs wait until running jobs free it",
+                    span(MEMORY_HOLD_AFTER.as_secs() as i64)
+                ));
+                held_for = Some(Held {
+                    repo: job.repo.clone(),
+                    memory: Some(format!(
+                        "held back for {}'s {}, which has waited over {} for ~{} GB of memory",
+                        job.box_name,
+                        short_of(job),
+                        span(MEMORY_HOLD_AFTER.as_secs() as i64),
+                        gb(need)
+                    )),
+                });
+            } else if mem_running > 0 && have + mem_running <= need {
+                job.reason.push_str(&format!(
                     " and {} GB held by running jobs: it cannot fit while the boxes use what \
-                     they do now",
+                     they do now, so it holds nothing back",
                     gb(mem_running)
-                )),
-                false => {}
+                ));
             }
             continue;
         }
         let fits = free(granted, used);
         if fits < job.min {
             job.reason = format!("waiting for {} ({fits} free)", cores_word(job.min));
-            held_for = Some(job.repo.clone());
+            held_for = Some(Held::cores(&job.repo));
             continue;
         }
         if idle_now(given) < job.min {
@@ -1205,7 +1253,7 @@ pub fn schedule(
                 (busy * 10.0).round() / 10.0,
                 limits.cores
             );
-            held_for = Some(job.repo.clone());
+            held_for = Some(Held::cores(&job.repo));
             continue;
         }
         let give = job.cores.min(fits).min(idle_now(given));
@@ -1225,6 +1273,34 @@ pub fn schedule(
         granted: granted + lent,
         free: free(granted, used).min(idle_now(given)),
         lent,
+    }
+}
+
+/// Whether waiting `job`, refused for memory with `have` MiB free and `running` MiB held by
+/// running jobs, holds newer jobs back ([`Job::memory_hold`]): it has waited [`MEMORY_HOLD_AFTER`]
+/// since it was queued, and the memory it needs can become free, `have + running` above its need.
+fn holds_for_memory(job: &Job, have: u64, running: u64, now: DateTime<Utc>) -> bool {
+    let need = job.memory_need();
+    have <= need
+        && have + running > need
+        && secs_between(&job.queued, now) >= MEMORY_HOLD_AFTER.as_secs() as i64
+}
+
+/// What the first job that did not fit holds against every job after it, in [`schedule`].
+struct Held {
+    /// Its repo: a job of the same repo is told an earlier job goes first.
+    repo: String,
+    /// For a job held for its memory ([`Job::memory_hold`]), the reason every job after it is
+    /// given, naming it; `None` for one held for cores.
+    memory: Option<String>,
+}
+
+impl Held {
+    fn cores(repo: &str) -> Held {
+        Held {
+            repo: repo.to_string(),
+            memory: None,
+        }
     }
 }
 
@@ -1586,6 +1662,7 @@ pub fn tick(
         &|job| live.get(&(job.box_name.clone(), job.id.clone())).copied(),
         &|job| job.idle_secs(now).is_some(),
         machine.now,
+        now,
     );
     granted_now(&mut queue, &before, now);
     // A job granted now moves into a cgroup of its own, weighted for the cores it was granted
@@ -2678,6 +2755,7 @@ mod tests {
             &unmeasured,
             &none_idle,
             None,
+            at(0),
         );
         assert_eq!(state_of(&q, "l1"), "granted", "{q:#?}");
         assert_eq!(state_of(&q, "v1"), "waiting", "{q:#?}");
@@ -2691,6 +2769,7 @@ mod tests {
             &unmeasured,
             &none_idle,
             None,
+            at(0),
         );
         assert_eq!(state_of(&q, "l1"), "waiting", "{q:#?}");
         assert_eq!(state_of(&q, "v1"), "waiting", "{q:#?}");
@@ -2839,6 +2918,7 @@ mod tests {
             &|_| Some(0.0),
             &none_idle,
             None,
+            at(0),
         );
         assert_eq!(state_of(&q, "w1"), "waiting", "{q:#?}");
         assert_eq!(find(&q, "w1").reason, "waiting for 1 core (0 free)");
@@ -2878,6 +2958,7 @@ mod tests {
             &unmeasured,
             &none_idle,
             None,
+            at(0),
         );
         assert_eq!(
             state_of(&unread, "w1"),
@@ -2893,6 +2974,7 @@ mod tests {
             &|_| Some(0.5),
             &none_idle,
             None,
+            at(0),
         );
         assert_eq!(state_of(&q, "w1"), "granted", "{q:#?}");
         assert_eq!(find(&q, "w1").granted_cores, 2);
@@ -2927,6 +3009,7 @@ mod tests {
             &|_| Some(1.0),
             &none_idle,
             None,
+            at(0),
         );
         assert_eq!(
             state_of(&unread, "w1"),
@@ -2942,6 +3025,7 @@ mod tests {
             &|_| Some(1.0),
             &none_idle,
             Some(9.5),
+            at(0),
         );
         assert_eq!(state_of(&q, "w1"), "waiting", "{q:#?}");
         assert_eq!(
@@ -2961,6 +3045,7 @@ mod tests {
             &|_| Some(1.0),
             &none_idle,
             Some(6.0),
+            at(0),
         );
         assert_eq!(find(&q, "w1").granted_cores, 4, "{q:#?}");
         assert_eq!(state_of(&q, "w2"), "waiting", "{q:#?}");
@@ -3012,7 +3097,15 @@ mod tests {
             mem_free_mib: Some(3584),
             ..machine(16)
         };
-        schedule(&mut q, limits, &no_box_asked, &unmeasured, &none_idle, None);
+        schedule(
+            &mut q,
+            limits,
+            &no_box_asked,
+            &unmeasured,
+            &none_idle,
+            None,
+            at(0),
+        );
         assert_eq!(state_of(&q, "w-ci"), "waiting", "{q:#?}");
         assert_eq!(find(&q, "w-ci").reason, "memory: needs ~4 GB, 3.5 GB free");
         assert_eq!(state_of(&q, "w-b1"), "granted", "{q:#?}");
@@ -3020,19 +3113,23 @@ mod tests {
         assert_eq!(find(&q, "w-b2").reason, "memory: needs ~2 GB, 1.5 GB free");
     }
 
-    /// **A job refused for memory holds newer jobs back while running jobs ending would free
-    /// what it needs, and starts when they do, however many small jobs keep arriving**
-    /// (SKEIN-1572). 2.5 GB free, a running job holding 3 GB: the `ci` job (4 GB) waits, and the
-    /// newer 2 GB job behind it, which fits, waits behind it. Once the running job ends the `ci`
-    /// job starts, and the next small job still waits, now for memory.
+    /// **A job refused for memory that has waited [`MEMORY_HOLD_AFTER`] holds newer jobs back
+    /// while running jobs ending would free what it needs, and starts when they do, however many
+    /// small jobs keep arriving** (SKEIN-1570, SKEIN-1572). 2.5 GB free, a running job holding
+    /// 3 GB: the `ci` job (4 GB), queued ten minutes ago, waits, and the newer 2 GB job behind it,
+    /// which fits, waits behind it, told which job it is held for. Once the running job ends the
+    /// `ci` job starts, and the next small job still waits, now for memory.
     ///
     /// What would make it fail: the memory-refused job not setting `held_for` (the sabotage that
     /// was run: `w-s1` is granted on the first pass, and the `ci` job never sees the memory the
-    /// running job gives back), or the running job's memory not counted as what can free.
+    /// running job gives back), the running job's memory not counted as what can free, or the
+    /// job held back not told what for.
     #[test]
     fn a_job_waiting_for_memory_holds_newer_jobs_back_while_running_jobs_can_free_it() {
         let mut ci = job("w-ci", "web", 2, "waiting");
         ci.class = "ci".into();
+        ci.short = "ci-run.sh".into();
+        ci.queued = stamp(at(-600));
         let mut run = job("r-1", "ops", 2, "granted");
         run.mem_mib = Some(3072);
         let mut q = Queue {
@@ -3050,11 +3147,20 @@ mod tests {
             &unmeasured,
             &none_idle,
             None,
+            at(0),
         );
         assert_eq!(state_of(&q, "w-ci"), "waiting", "{q:#?}");
-        assert_eq!(find(&q, "w-ci").reason, "memory: needs ~4 GB, 2.5 GB free");
+        assert_eq!(
+            find(&q, "w-ci").reason,
+            "memory: needs ~4 GB, 2.5 GB free; it has waited over 10m, so newer jobs wait until \
+             running jobs free it"
+        );
+        assert!(find(&q, "w-ci").memory_hold, "{q:#?}");
         assert_eq!(state_of(&q, "w-s1"), "waiting", "{q:#?}");
-        assert_eq!(find(&q, "w-s1").reason, "another repo's job goes first");
+        assert_eq!(
+            find(&q, "w-s1").reason,
+            "held back for web-w-ci's ci-run.sh, which has waited over 10m for ~4 GB of memory"
+        );
 
         // The running job ends and gives its memory back; another small job has arrived.
         q.jobs[0].state = "done".into();
@@ -3066,23 +3172,27 @@ mod tests {
             &unmeasured,
             &none_idle,
             None,
+            at(0),
         );
         assert_eq!(state_of(&q, "w-ci"), "granted", "{q:#?}");
         assert_eq!(state_of(&q, "w-s1"), "waiting", "{q:#?}");
         assert_eq!(find(&q, "w-s1").reason, "memory: needs ~2 GB, 1.5 GB free");
     }
 
-    /// **A job that would not fit even if every running job ended holds nothing back, and says
-    /// why.** 3 GB free and 0.5 GB held by running jobs: the `ci` job (4 GB) cannot fit, so the
-    /// 2 GB job behind it starts.
+    /// **A job that would not fit even if every running job ended holds nothing back, however
+    /// long it has waited, and says why** (the memory guard, SKEIN-1570). 3 GB free and 0.5 GB
+    /// held by running jobs: what else is in use is the boxes' own, which no job ending gives
+    /// back, so the `ci` job (4 GB), queued an hour ago, cannot fit, and the 2 GB job behind it
+    /// starts.
     ///
-    /// What would make it fail: the guard gone, so any memory-refused job holds the jobs behind
-    /// it (the sabotage that was run: `w-s1` waits, "another repo's job goes first"), or the
-    /// reason not saying it cannot fit.
+    /// What would make it fail: the guard gone, so any memory-refused job that has waited long
+    /// holds the jobs behind it (`w-s1` waits, held back for the `ci` job), or the reason not
+    /// saying it cannot fit and holds nothing back.
     #[test]
     fn a_job_that_cannot_fit_in_memory_holds_nothing_back_and_says_why() {
         let mut ci = job("w-ci", "web", 2, "waiting");
         ci.class = "ci".into();
+        ci.queued = stamp(at(-3600));
         let mut run = job("r-1", "ops", 2, "granted");
         run.mem_mib = Some(512);
         let mut q = Queue {
@@ -3093,14 +3203,103 @@ mod tests {
             mem_free_mib: Some(3072),
             ..machine(16)
         };
-        schedule(&mut q, limits, &no_box_asked, &unmeasured, &none_idle, None);
+        schedule(
+            &mut q,
+            limits,
+            &no_box_asked,
+            &unmeasured,
+            &none_idle,
+            None,
+            at(0),
+        );
         assert_eq!(state_of(&q, "w-ci"), "waiting", "{q:#?}");
         assert_eq!(state_of(&q, "w-s1"), "granted", "{q:#?}");
         assert_eq!(
             find(&q, "w-ci").reason,
             "memory: needs ~4 GB, 3 GB free and 0.5 GB held by running jobs: it cannot fit while \
-             the boxes use what they do now"
+             the boxes use what they do now, so it holds nothing back"
         );
+        assert!(!find(&q, "w-ci").memory_hold, "{q:#?}");
+    }
+
+    /// **A job refused for memory lets newer jobs pass until it has waited [`MEMORY_HOLD_AFTER`],
+    /// then goes first and holds them back, even a repo's that holds fewer cores, until running
+    /// jobs free what it needs** (SKEIN-1570: aging, never a priority a box can ask for). The
+    /// report it fixes: a `ci` run waited hours while short builds kept starting.
+    ///
+    /// `web` runs a 4-core job holding 4 GB; its `ci` job needs 6 GB. At 0 s, 5 GB free: `api`'s
+    /// 1 GB job, of a repo holding no cores, goes first and starts, and the `ci` job waits without
+    /// holding anything. At 600 s, with 4 GB free, another `api` job arrives, and `api` now holds
+    /// fewer cores than `web`, so by the repo rule alone it would go first and fit; the `ci` job
+    /// has waited ten minutes, so it goes first instead (second in the new job's view) and the new
+    /// job waits behind it, told which job it waits for and why. At 700 s the first `api` job has
+    /// ended and 7 GB are free: the `ci` job starts.
+    ///
+    /// What would make it fail: no threshold, so it holds at once (the `ci` job's first reason
+    /// says it holds newer jobs back); the hold not ranking it first (`w-s2` is granted at 600 s,
+    /// and the view puts it first); the job behind it not told what for.
+    #[test]
+    fn a_job_waiting_long_for_memory_goes_before_newer_jobs_of_a_repo_holding_fewer_cores() {
+        let mut run = job("r-web", "web", 4, "granted");
+        run.mem_mib = Some(4096);
+        let mut ci = job("w-ci", "web", 2, "waiting");
+        ci.short = "ci-run.sh".into();
+        ci.memory_need_mib = 6144;
+        ci.queued = stamp(at(0));
+        let small = |id: &str, secs: i64| {
+            let mut j = job(id, "api", 2, "waiting");
+            j.memory_need_mib = 1024;
+            j.queued = stamp(at(secs));
+            j
+        };
+        let mut q = Queue {
+            schema: 1,
+            jobs: vec![run, ci, small("w-s1", 0)],
+        };
+        let limits = |free| Limits {
+            mem_free_mib: Some(free),
+            ..machine(16)
+        };
+        let pass = |q: &mut Queue, free: u64, secs: i64| {
+            schedule(
+                q,
+                limits(free),
+                &no_box_asked,
+                &unmeasured,
+                &none_idle,
+                None,
+                at(secs),
+            )
+        };
+
+        pass(&mut q, 5120, 0);
+        assert_eq!(state_of(&q, "w-s1"), "granted", "{q:#?}");
+        assert_eq!(state_of(&q, "w-ci"), "waiting", "{q:#?}");
+        assert_eq!(find(&q, "w-ci").reason, "memory: needs ~6 GB, 4 GB free");
+        assert!(!find(&q, "w-ci").memory_hold, "{q:#?}");
+
+        q.jobs[2].mem_mib = Some(1024);
+        q.jobs.push(small("w-s2", 600));
+        let pool = pass(&mut q, 4096, 600);
+        assert_eq!(state_of(&q, "w-s2"), "waiting", "{q:#?}");
+        assert_eq!(
+            find(&q, "w-s2").reason,
+            "held back for web-w-ci's ci-run.sh, which has waited over 10m for ~6 GB of memory"
+        );
+        assert_eq!(
+            find(&q, "w-ci").reason,
+            "memory: needs ~6 GB, 4 GB free; it has waited over 10m, so newer jobs wait until \
+             running jobs free it"
+        );
+        let v = view_for(&q, "api-w-s2", pool, at(600));
+        assert_eq!(v.jobs[0].position, Some(2), "{v:#?}");
+        assert_eq!(v.ahead.len(), 1, "{v:#?}");
+        assert_eq!(v.ahead[0].id, "w-ci");
+
+        q.jobs[2].state = "done".into();
+        pass(&mut q, 7168, 700);
+        assert_eq!(state_of(&q, "w-ci"), "granted", "{q:#?}");
+        assert!(!find(&q, "w-ci").memory_hold, "{q:#?}");
     }
 
     /// **Two ticks inside one memory reading do not grant the same memory twice** (SKEIN-1572).
@@ -3128,6 +3327,7 @@ mod tests {
             &unmeasured,
             &none_idle,
             None,
+            at(0),
         );
         assert_eq!(state_of(&q, "w-a"), "granted", "{q:#?}");
         q.jobs[0].mem_mib = Some(2048);
@@ -3141,6 +3341,7 @@ mod tests {
             &unmeasured,
             &none_idle,
             None,
+            at(0),
         );
         assert_eq!(state_of(&q, "w-big"), "waiting", "{q:#?}");
         assert_eq!(find(&q, "w-big").reason, "memory: needs ~4 GB, 3 GB free");
@@ -3151,6 +3352,7 @@ mod tests {
             &unmeasured,
             &none_idle,
             None,
+            at(0),
         );
         assert_eq!(state_of(&q, "w-big"), "granted", "{q:#?}");
     }
@@ -3448,6 +3650,7 @@ mod tests {
             &unmeasured,
             &none_idle,
             None,
+            at(0),
         );
         assert_eq!(state_of(&q, "w1"), "granted", "{q:#?}");
         assert_eq!(find(&q, "w1").granted_cores, 1, "{q:#?}");
