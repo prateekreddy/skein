@@ -423,7 +423,7 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 /// What skein keeps about one box **outside the box's own tree**, in the order it must be removed.
 ///
 /// `sandbox::destroy_script` runs `rm -rf <fleet root>/<box>` and `sandbox::forget_box_files` drops
-/// the store's live status and launch files. Neither reaches any of these, because none of them is
+/// the box's live files in the store. Neither reaches any of these, because none of them is
 /// under either path:
 ///
 /// * [`box_declared`] — `privileged`, `disk`, `identity`. **First on the list, and the

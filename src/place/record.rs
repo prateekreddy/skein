@@ -93,6 +93,18 @@ pub struct PlaceRecord {
     /// say, read as neither current nor stale, as [`Self::scoped`] is.
     #[serde(default)]
     pub versions: Option<std::collections::BTreeMap<String, String>>,
+    /// Which kit provisioned this box at its start — `fleet::kit_revision` of the provisioning
+    /// script and the helpers it runs, as this build installed them beside the launcher
+    /// (SKEIN-1327).
+    ///
+    /// The kit runs once per start, inside the box, and nothing re-runs it while the box lives —
+    /// an agent-only restart does not — so a release that changes only the kit reaches new boxes
+    /// and no running one, and `fleet::launcher_revision`, which hashes `box-session.sh`, cannot
+    /// see it. Written by the host rather than reported by the box: skein installs the kit in the
+    /// same step that starts the box, so what it installed is what the start ran. `None` is a
+    /// record from before this field, read as neither answer, as [`Self::scoped`] is.
+    #[serde(default)]
+    pub kit: Option<String>,
     /// Why this box exists — see [`Purpose`].
     ///
     /// Recorded here rather than derived, because nothing else on the host can answer it: a box

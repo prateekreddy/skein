@@ -77,7 +77,84 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
             &super::versions::wanted_versions(&name),
         ));
     }
+    // The kit that provisioned it (SKEIN-1327): run once at start and by nothing after, so a
+    // release that changes only the kit leaves every running box on the old one. `None` is a
+    // record from before the field, left alone like the others.
+    if record
+        .kit
+        .as_deref()
+        .is_some_and(|born| born != kit_revision())
+    {
+        stale.push("kit");
+    }
     stale
+}
+
+/// Which kit a start provisions a box with — the hash, comments cut as in [`launcher_revision`],
+/// of everything [`install_launcher`] puts in the sandbox that the provisioning run executes or
+/// reads: the provisioning script, the browser linker beside it, and each helper the script names
+/// under its `$skein_probe` directory (SKEIN-1327).
+///
+/// Those helpers are found by reading the script, not listed here, so a helper the kit starts
+/// running is in the revision without anybody remembering to add it; `the_kit_revision_covers_every_file_the_kit_runs`
+/// holds each name to a file the install actually writes.
+///
+/// Computed once, for the reason [`launcher_revision`] is.
+pub fn kit_revision() -> String {
+    static REVISION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    REVISION
+        .get_or_init(|| {
+            let files = kit_files();
+            revision_of_all(files.iter().map(|(_, body)| body.as_str()))
+        })
+        .clone()
+}
+
+/// The files [`kit_revision`] hashes, as `(name, body)` in the order the kit meets them; a helper
+/// the script names that the install does not write is present with an empty body, which the test
+/// beside this refuses.
+fn kit_files() -> Vec<(String, String)> {
+    let mut files = vec![
+        ("skein-startup.sh".to_string(), KIT_STARTUP_SH.to_string()),
+        (
+            "skein-link-browsers.sh".to_string(),
+            KIT_LINK_BROWSERS_SH.to_string(),
+        ),
+    ];
+    // Where the kit's `$skein_probe` is: beside the installed script, in the turn-state plugin's
+    // `probe` directory (`skein-startup.sh`, the line that sets `skein_probe`).
+    let provision = box_provision_path();
+    let beside = provision.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let probe = format!("{beside}/{}/probe/", crate::runtime::TURN_STATE_PLUGIN);
+    let installed = crate::probes::plugin_install();
+    for helper in kit_helpers() {
+        let body = installed
+            .iter()
+            .find(|(path, _)| path.strip_prefix(&probe) == Some(helper.as_str()))
+            .map(|(_, body)| body.clone())
+            .unwrap_or_default();
+        files.push((helper, body));
+    }
+    files
+}
+
+/// Every `$skein_probe/<file>` the provisioning script names, once each, in order.
+fn kit_helpers() -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for line in cover_text(KIT_STARTUP_SH) {
+        let mut rest = line;
+        while let Some(at) = rest.find("$skein_probe/") {
+            rest = &rest[at + "$skein_probe/".len()..];
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                .collect();
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
 }
 
 /// A running box's placement record, which says what it was started with — `None` for a box that
@@ -129,11 +206,25 @@ pub fn launcher_revision() -> String {
 /// and a public version taking any script would invite a caller to ask about the copy on disk —
 /// which is the question this whole mechanism exists because nobody can answer.
 fn revision_of(script: &str) -> String {
+    revision_of_all([script])
+}
+
+/// [`revision_of`] over several scripts, each ended by a NUL so that text moved from the end of
+/// one into the start of the next is still a change.
+fn revision_of_all<'a>(scripts: impl IntoIterator<Item = &'a str>) -> String {
     let mut hash = 0xcbf29ce484222325u64;
-    for line in cover_text(script) {
-        for byte in line.bytes().chain(std::iter::once(b'\n')) {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x100000001b3);
+    let mut eat = |byte: u8| {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    };
+    let mut scripts = scripts.into_iter().peekable();
+    while let Some(script) = scripts.next() {
+        for line in cover_text(script) {
+            line.bytes().for_each(&mut eat);
+            eat(b'\n');
+        }
+        if scripts.peek().is_some() {
+            eat(0);
         }
     }
     format!("{hash:016x}")
@@ -568,6 +659,110 @@ mod tests {
             !current.is_empty(),
             "this build has no launcher revision to compare against"
         );
+    }
+
+    /// **A kit-only change asks a running box to restart, and nothing else does** (SKEIN-1327).
+    /// Kit A is this build's kit with one working line changed; kit B is this build's. A box
+    /// provisioned under A, its launcher current, reads stale for `kit` alone; one provisioned
+    /// under B reads current; a record from before the field is left alone.
+    ///
+    /// What would make this fail: dropping the kit comparison from `why_cover_is_stale` (the A row
+    /// reads empty), or reading `None` as an answer (the last row reads `kit`).
+    #[test]
+    fn a_box_provisioned_under_an_older_kit_reads_stale_for_the_kit() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        let files = kit_files();
+        assert_eq!(files[0].0, "skein-startup.sh");
+        let older: Vec<String> = files
+            .iter()
+            .map(|(name, body)| match name.as_str() {
+                "skein-startup.sh" => body.replacen("set -uo pipefail", "set -euo pipefail", 1),
+                _ => body.clone(),
+            })
+            .collect();
+        assert_ne!(older[0], files[0].1, "the plant did not change the kit");
+        let kit_a = revision_of_all(older.iter().map(String::as_str));
+        let kit_b = kit_revision();
+        assert_ne!(kit_a, kit_b);
+        let born = |kit: Option<&str>| {
+            why_cover_is_stale(
+                "no-such-repo-box",
+                &crate::place::PlaceRecord {
+                    launcher: launcher_revision(),
+                    kit: kit.map(str::to_string),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(
+            born(Some(&kit_a)),
+            vec!["kit"],
+            "a kit-only change went unnoticed"
+        );
+        assert_eq!(born(Some(&kit_b)), Vec::<&str>::new(), "nothing changed");
+        assert_eq!(
+            born(None),
+            Vec::<&str>::new(),
+            "a record from before the field took a side"
+        );
+    }
+
+    /// **The kit revision covers what the kit runs, not only the script that runs it**: every
+    /// helper `skein-startup.sh` names under `$skein_probe` is one the install writes, and a change
+    /// to one of them (shared-home.sh, which makes the `~/shared` link) moves the revision, while a
+    /// comment added to it does not.
+    ///
+    /// What would make this fail: hashing the startup script alone (the helper change leaves the
+    /// hash alone), or a helper the kit runs that the install no longer writes (its body is empty).
+    #[test]
+    fn the_kit_revision_covers_every_file_the_kit_runs() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        let files = kit_files();
+        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        for expected in [
+            "box-self.sh",
+            "shared-home.sh",
+            "agent-guide.sh",
+            "sync-install.sh",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "{expected} is not in the kit revision: {names:?}"
+            );
+        }
+        for (name, body) in &files {
+            assert!(
+                !body.is_empty(),
+                "the kit runs {name}, and the install writes no such file"
+            );
+        }
+        let with = |edit: &dyn Fn(&str) -> String| {
+            revision_of_all(
+                files
+                    .iter()
+                    .map(|(n, b)| {
+                        if n == "shared-home.sh" {
+                            edit(b)
+                        } else {
+                            b.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .iter()
+                    .map(String::as_str),
+            )
+        };
+        assert_eq!(with(&|b| b.to_string()), kit_revision());
+        assert_ne!(with(&|b| format!("{b}\nexit 0\n")), kit_revision());
+        assert_eq!(with(&|b| format!("{b}\n# a note\n")), kit_revision());
     }
 
     /// **Each stale decision is named by its own reason** (SKEIN-1326), because the cockpit says

@@ -70,6 +70,8 @@ pub fn start_visiting_box(v: &crate::repos::visiting::Visiting) -> Result<(), St
             versions: launched
                 .as_deref()
                 .and_then(super::versions::versions_from_launch),
+            // A visiting box is never provisioned, so no kit ran for it (SKEIN-1327).
+            kit: None,
             purpose: crate::place::Purpose::Visiting,
         },
     )

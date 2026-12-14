@@ -123,5 +123,5 @@ Managed by skein (don't edit):
 
 Everything under `journals/`, `diffs/`, `tasks/`, and `telemetry/` deliberately **outlives** the box
 that wrote it — skein's box-teardown path only ever cleans up *live* state (turn-status, launch
-spec), never these per-box histories. That's what makes them useful for reviewing past runs, not
+spec, hook-log heartbeat, boot report), never these per-box histories. That's what makes them useful for reviewing past runs, not
 just the live one.

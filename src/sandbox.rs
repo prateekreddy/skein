@@ -405,16 +405,32 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 
 /// The box's own *live* runtime files, so a destroyed box leaves nothing stale behind: its
 /// turn-state probe output, its pane observation, what its agent's shell said of the agent's
-/// process, its agents list and its launch spec.
+/// process, its agents list, its launch spec, its hook heartbeat and its boot report.
+///
+/// The last two are live for the same reason the rest are, and a later box of the same name is
+/// who reads them (SKEIN-761). `hook-log/<name>.jsonl` is read only for whether it exists
+/// (`signals::hook_health`), so a dead box's heartbeat told a new box's row its hooks were wired
+/// before one had fired. `skein/boot/<name>.json`, which the kit writes at each start, is read
+/// as this box's start (`signals::probe_is_stale`, the store health check), and a destroyed box's
+/// said how a box that no longer exists was provisioned.
 ///
 /// Best-effort — a missing file is fine, and this is called for a box that may already be gone.
 ///
-/// Deliberately NOT deleted here: journals/<name>.md, diffs/<name>.*, tasks/<name>.json. A
-/// --clone's own working tree (and its .skein/journal.md) dies with the box, so the store copies
-/// are the only durable record of what that box did — they feed the cross-run workflow/process
-/// learn-loop and must outlive the box, not just its live session.
+/// Deliberately NOT deleted here: journals/<name>.md, diffs/<name>.*, tasks/<name>.json and
+/// telemetry/<name>.jsonl. A --clone's own working tree (and its .skein/journal.md) dies with the
+/// box, so the store copies are the only durable record of what that box did — they feed the
+/// cross-run workflow/process learn-loop and must outlive the box, not just its live session.
+/// Nor `skein/handoff-snapshots/<name>/`: nothing has written there since SKEIN-1289 (a takeover's
+/// snapshot goes to the box's host-only state directory, SKEIN-1258) and nothing reads it, so a
+/// destroy never makes one; one still on disk predates that, and is the person's old data to
+/// inspect or delete (`src/store/README.md`), not this box's state.
 fn forget_box_files(store: &Path, name: &str) {
     for p in [
+        store.join("hook-log").join(format!("{name}.jsonl")),
+        store
+            .join("skein")
+            .join("boot")
+            .join(format!("{name}.json")),
         store.join("status").join(format!("{name}.json")),
         store.join("status").join(format!("{name}.pane.json")),
         store.join("status").join(format!("{name}.mod.json")),
@@ -1513,7 +1529,7 @@ mod tests {
         fs::write(
             dir.join("web-feat-x.json"),
             r#"{"branch":"feat/x","agent":"claude",
-                "handoff":{"source":"web-feat-x","dir":"skein/handoff-snapshots/web-feat-x/r1"}}"#,
+                "handoff":{"source":"web-feat-x","dir":"handoff/r1"}}"#,
         )
         .unwrap();
         let restored =
@@ -1831,8 +1847,16 @@ mod tests {
             r#"{"demo-task":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
+        fs::create_dir_all(store.join("hook-log")).unwrap();
+        fs::create_dir_all(store.join("skein").join("boot")).unwrap();
         let files = |name: &str| {
             [
+                // SKEIN-761: the heartbeat and the boot report are live too.
+                store.join("hook-log").join(format!("{name}.jsonl")),
+                store
+                    .join("skein")
+                    .join("boot")
+                    .join(format!("{name}.json")),
                 store.join("status").join(format!("{name}.json")),
                 store.join("status").join(format!("{name}.pane.json")),
                 store.join("status").join(format!("{name}.mod.json")),

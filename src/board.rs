@@ -613,8 +613,8 @@ pub struct BoxView {
     pub cover: String,
     /// Why [`Self::cover`] reads `"older"`: the start-time decisions this box was born with that are
     /// not the ones skein would make now — `fleet::why_cover_is_stale`'s keys (`"launcher"`,
-    /// `"scope"`, `"workshop"`, `"exposure"`, `"telemetry"`), and `["launcher"]` for a running box
-    /// with no placement record. Empty exactly when
+    /// `"scope"`, `"workshop"`, `"exposure"`, `"telemetry"`, `"agent-cli"`, `"rust-toolchain"`,
+    /// `"kit"`), and `["launcher"]` for a running box with no placement record. Empty exactly when
     /// `cover` is. The cockpit's Restart restarts the whole box for a non-empty one and says which
     /// reason it is (SKEIN-1326).
     #[serde(default)]
