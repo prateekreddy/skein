@@ -106,6 +106,20 @@ else
   ln -s "$canonical_mem" "$mem_link" 2>/dev/null || true
 fi
 
+# --- memory index coverage: warn about a memory file MEMORY.md does not link --------------------
+# Recall goes through MEMORY.md, so a file it does not link is never read: it is there and does
+# nothing. Only a markdown link `](<file>)` counts — a name mentioned in prose is not an entry.
+# Warning only: a gap in the index is the person's to fix, never a reason for this box not to start,
+# so nothing here changes the exit status, with no memory dir, an empty one, or no MEMORY.md.
+mem_index="$canonical_mem/MEMORY.md"
+for mem_file in "$canonical_mem"/*.md; do
+  [ -f "$mem_file" ] || continue
+  mem_name="${mem_file##*/}"
+  [ "$mem_name" = "MEMORY.md" ] && continue
+  grep -qF "]($mem_name)" "$mem_index" 2>/dev/null \
+    || echo "[skein-bootstrap] memory/$mem_name is not linked from MEMORY.md, so recall never reads it: add a line for it there" >&2
+done
+
 # --- register this box (who is on what) ---------------------------------------------------------
 # Gated on the identity, and this is the entry with the longest reach of any of them: the registry
 # is keyed by box name and the host reads it every couple of seconds, so a row under the sandbox's
