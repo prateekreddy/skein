@@ -1186,7 +1186,8 @@ fn upstream_versions(sandbox: &str) -> BTreeMap<String, String> {
 /// version [`fetched_versions`] names that the depot lacks and the pinned TypeScript if it lacks
 /// that, test every entry that needs it ([`test_pass`]), roll out the newest Claude Code that
 /// passes ([`roll_forward`]), and then let go of the Claude Code versions nothing names
-/// ([`let_go_of_unneeded`]). Before the tests, the bootstrap's Rust toolchain is adopted as the
+/// ([`let_go_of_unneeded`]), and of any version of an agent CLI skein no longer runs that no box
+/// records ([`let_go_of_stranded`]). Before the tests, the bootstrap's Rust toolchain is adopted as the
 /// fleet's first default if it never has been ([`adopt_default_toolchain`]). Returns a line for each
 /// thing it did, for the server's log.
 pub fn watch_pass(sandbox: &str) -> Vec<String> {
@@ -1227,6 +1228,7 @@ pub fn watch_pass(sandbox: &str) -> Vec<String> {
     said.extend(test_pass(sandbox));
     said.extend(roll_forward());
     said.extend(let_go_of_unneeded());
+    said.extend(let_go_of_stranded());
     said
 }
 
@@ -1679,6 +1681,44 @@ pub fn let_go_of_unneeded() -> Option<String> {
             ))
         }
         Err(e) => Some(format!("kept every Claude Code version: {e}")),
+    }
+}
+
+/// **Let go of the depot's entries for agent CLIs skein no longer runs** (SKEIN-1863), at the end
+/// of each [`watch_pass`] beside [`let_go_of_unneeded`]: an entry such as `codex@0.166.0`, left
+/// when SKEIN-1511 removed the Codex runtime, that [`cli_entry_is_nameable`] no longer accepts. No
+/// view lists it, so no clean offers it, and the owner chose automatic removal (SKEIN-1656).
+///
+/// An entry a placed box records, running or stopped, is kept: that box's launcher bound it, and
+/// its record is the only thing that says so ([`kept`]). The rest is removed, and the record of
+/// tests forgets every name the depot can no longer hold that no box records, both under the
+/// depot's lock ([`depot::remove_stranded`]). Returns a line for the server's log when it removed
+/// an entry or could not decide; nothing for a stranded entry a box still binds, which is the same
+/// every pass until that box is placed again.
+pub fn let_go_of_stranded() -> Option<String> {
+    let nothing_stranded = depot::stranded(&AGENT_CLI).is_empty()
+        && rollouts().tested.keys().all(|k| cli_entry_is_nameable(k));
+    if nothing_stranded {
+        return None;
+    }
+    let forget = |bound: &BTreeSet<String>| {
+        update_rollouts(|r| {
+            r.tested
+                .retain(|k, _| cli_entry_is_nameable(k) || bound.contains(k));
+            Ok(())
+        })
+    };
+    match depot::remove_stranded(&AGENT_CLI, || kept(&AGENT_CLI), forget) {
+        Ok(done) if done.removed.is_empty() => None,
+        Ok(done) => Some(format!(
+            "removed {} from the fleet's depot, {} MB: skein no longer runs that agent CLI, and no \
+             box records it",
+            done.removed.join(", "),
+            done.freed / (1024 * 1024)
+        )),
+        Err(e) => Some(format!(
+            "kept the depot's versions of agent CLIs skein no longer runs: {e}"
+        )),
     }
 }
 
@@ -2451,6 +2491,98 @@ mod tests {
         );
         assert!(let_go_of_unneeded().is_some_and(|s| s.starts_with("kept every")));
         assert!(depot::is_published(&AGENT_CLI, &old));
+    }
+
+    /// An entry as a skein that still ran its CLI published it, read-only, made by hand: the
+    /// depot's own check now refuses its name.
+    fn stranded_fixture(entry: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let at = depot::kind_dir(&AGENT_CLI).join(entry);
+        std::fs::create_dir_all(at.join("bin")).unwrap();
+        std::fs::write(at.join("bin/x"), "x").unwrap();
+        for d in [at.join("bin"), at.clone()] {
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        at
+    }
+
+    /// **A version of an agent CLI skein no longer runs is let go unless a box records it**
+    /// (SKEIN-1863): `codex@` entries left by SKEIN-1511's removal of the Codex runtime, which
+    /// [`depot::published`] passes over. The one no box records goes from the depot and from the
+    /// record of tests; the one a stopped box records stays in both; a Claude Code version is not
+    /// this arm's to judge; and nothing goes while a placement record cannot be read.
+    ///
+    /// What would make it fail: [`let_go_of_stranded`] or [`depot::stranded`] not reaching names
+    /// [`cli_entry_is_nameable`] refuses (`codex@0.166.0` stays); [`depot::remove_stranded`] not
+    /// checking what boxes bind (`codex@0.165.0` goes); the forgetting not checking it either (its
+    /// test record goes); or a broken placement record read as no records (`codex@0.164.0` goes).
+    #[test]
+    fn a_version_of_a_cli_skein_no_longer_runs_is_let_go_unless_a_box_records_it() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let _pins = let_go_fleet(&dir);
+        let unbound = "codex@0.166.0".to_string();
+        let bound = "codex@0.165.0".to_string();
+        let never_fetched = "codex@0.100.0".to_string();
+        let claude = format!("claude@{}", pinned("claude").unwrap());
+        let unbound_at = stranded_fixture(&unbound);
+        let bound_at = stranded_fixture(&bound);
+        publish_fixture(&AGENT_CLI, &claude);
+        update_rollouts(|r| {
+            for e in [&unbound, &bound, &never_fetched, &claude] {
+                r.tested.insert(e.clone(), passing());
+            }
+            Ok(())
+        })
+        .unwrap();
+        // Placed before SKEIN-1511, not running: its launcher bound codex, and its record says so.
+        crate::place::record_place(
+            "stopped-main",
+            &crate::place::PlaceRecord {
+                versions: Some(BTreeMap::from([("codex".into(), bound.clone())])),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // Both are there, and stranded, before the pass: an absence that was never a presence
+        // proves nothing.
+        assert_eq!(
+            depot::stranded(&AGENT_CLI),
+            vec![bound.clone(), unbound.clone()]
+        );
+        assert!(depot::published(&AGENT_CLI) == vec![claude.clone()]);
+
+        let said = let_go_of_stranded().expect("something was removed");
+        assert!(said.contains(&unbound) && !said.contains(&bound), "{said}");
+        assert!(!unbound_at.exists(), "{unbound} is still in the depot");
+        assert!(
+            bound_at.is_dir(),
+            "{bound}, which a box records, was removed"
+        );
+        assert!(
+            depot::is_published(&AGENT_CLI, &claude),
+            "{claude} was removed"
+        );
+        let tested = rollouts().tested;
+        assert!(!tested.contains_key(&unbound), "{tested:?}");
+        assert!(!tested.contains_key(&never_fetched), "{tested:?}");
+        assert!(
+            tested.contains_key(&bound),
+            "a bound entry was forgotten: {tested:?}"
+        );
+        assert!(tested.contains_key(&claude), "{tested:?}");
+        assert_eq!(let_go_of_stranded(), None, "a second pass found more");
+
+        let unreadable = "codex@0.164.0".to_string();
+        let unreadable_at = stranded_fixture(&unreadable);
+        let places = dir.join("home/places");
+        std::fs::write(places.join("broken-main.json"), "{ not json").unwrap();
+        let said = let_go_of_stranded().expect("it says why it kept everything");
+        assert!(said.starts_with("kept the depot's versions"), "{said}");
+        assert!(
+            unreadable_at.is_dir(),
+            "removed with a placement record unread"
+        );
     }
 
     /// The version one patch above the floor.
