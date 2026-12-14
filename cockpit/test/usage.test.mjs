@@ -5,6 +5,7 @@ import {
   isoWeekStart, weekLabel, usageWeeks, readingDay, UG_DAY_ROWS,
   COST_KINDS, costLocalDay, costPeriod, costStep, costQuery, costLabel, costRunning, costBars,
   costCompare, costBoxes, costRepos, costModels, costTokenMix, costDays,
+  usageSessions, usageBoxSessions,
 } from "../src/usage.mjs";
 
 // The agreed payload shape, copied field for field rather than invented — the reader lane owns it
@@ -530,4 +531,46 @@ test("the days of a running week are listed up to today, a day with no spend at 
   assert.equal(d.rows[0].mix, "a-box $40.00 · b-box $20.00");
   assert.equal(d.ahead, 3);
   assert.deepEqual(costDays(WEEK, costPeriod("day", TODAY), TODAY).rows, []);
+});
+
+// ── the session distribution (SKEIN-838) ─────────────────────────────────────────────────────────
+
+// The shape src/usage.rs's `SessionStats` serialises to, with the skew SKEIN-835 measured: a median
+// of cents against a mean of dollars, one session carrying nearly all of it.
+const SESSIONS = { count: 7, median: 0.03, mean: 61.55, p90: 4.2, top_share: 0.992 };
+
+test("the session distribution is drawn in words: count, median, p90, mean and the top session's share", () => {
+  // Fails if any of the five figures is dropped, or the share is printed as a fraction.
+  assert.equal(usageSessions(SESSIONS, "this week"),
+    "7 sessions. Half cost $0.03 or less and 9 in 10 cost $4.20 or less; the mean is $61.55. "
+    + "The costliest session is 99.20% of the spend.");
+  const html = usageHtml({ ...READING, sessions: SESSIONS,
+    boxes: [{ ...READING.boxes[0], sessions: { count: 3, median: 1.5, mean: 2, p90: 4, top_share: 0.5 } }] }, NOW, esc);
+  assert.match(visible(html), /By session/);
+  assert.match(visible(html), /The costliest session is 99\.20% of the spend\./);
+  assert.match(visible(html), /3 sessions, median \$1\.50, the costliest 50\.00% of it/);
+});
+
+test("an absent or empty session distribution says so rather than drawing nothing", () => {
+  // Fails if a reading without the field, or a period with no session, renders an empty line or a
+  // zero — "no figures" and "no sessions" are different facts, and both are said.
+  assert.match(usageSessions(undefined, "this week"), /no per-session figures/);
+  assert.match(usageSessions(null), /no per-session figures/);
+  assert.equal(usageSessions({ count: 0, median: null, mean: null, p90: null, top_share: null }, "this week"),
+    "No session spent anything this week.");
+  assert.match(usageSessions({ count: 2, median: 0, mean: 0, p90: 0, top_share: null }),
+    /2 sessions, but none of them has a cost at list prices/);
+  assert.equal(usageSessions({ count: 1, median: 5, mean: 5, p90: 5, top_share: 1 }), "One session, $5.00: all of the spend.");
+  assert.equal(usageBoxSessions(undefined), "no session figures");
+  assert.equal(usageBoxSessions({ count: 0 }), "no sessions");
+  // The old panel draws the absent case on screen too.
+  assert.match(visible(usageHtml(READING, NOW, esc)), /By session[\s\S]*no per-session figures/);
+  assert.match(visible(usageHtml(READING, NOW, esc)), /no session figures/);
+});
+
+test("each box on the cost page carries its own session distribution", () => {
+  const cur = { totals: { cost: 10 }, boxes: [{ box: "a-box", cost: 10, tokens: 1, days: 1,
+    sessions: { count: 4, median: 0.5, mean: 2.5, p90: 8, top_share: 0.8 } }] };
+  assert.equal(costBoxes(cur, cur, costPeriod("all"), "2026-09-12").rows[0].sessions,
+    "4 sessions, median $0.50, the costliest 80.00% of it");
 });

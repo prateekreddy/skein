@@ -52,9 +52,10 @@
 //! 10.9 MB of per-request rows first. They are two files for that reason and no other.
 //!
 //! **The 20 kB is from before [`UsageReport::cells`]** (SKEIN-1622), which put one cell per day,
-//! box and model into the report so that any period can be summed from it. That
-//! grows with the fleet's days × boxes × models rather than staying a few hundred rows, and the
-//! page-load figure has not been measured again since.
+//! box and model into the report so that any period can be summed from it, and since SKEIN-838 one
+//! per session too. That grows with the fleet's days × sessions × models rather than staying a few
+//! hundred rows — the host's digests on 2026-12-14 held 653 sessions in 1,374 such combinations —
+//! and the page-load figure has not been measured again since.
 //!
 //! # The record shape, established from the data rather than from the field names
 //!
@@ -312,6 +313,54 @@ pub struct BoxRow {
     pub last: String,
     /// Cost per model, for the models this box used.
     pub models: BTreeMap<String, f64>,
+    /// How this box's spend is spread across its sessions (SKEIN-838).
+    #[serde(default)]
+    pub sessions: SessionStats,
+}
+
+/// How spend is spread across sessions: the one shape a total hides (SKEIN-838).
+///
+/// A session is one conversation with its subagents, [`session_key`]. Its cost is its turns' cost
+/// inside the report's period, priced models only, as [`Totals::cost`] is. The quantiles are of
+/// those per-session costs: `median` is the middle one, or the mean of the middle two for an even
+/// count; `p90` is the nearest rank, the cost at position ⌈0.9 × count⌉ in ascending order; and
+/// `top_share` is the costliest session's share of the sum, from 0 to 1.
+///
+/// Every figure is `None` when there is no session to describe, and `top_share` is `None` too when
+/// the sessions cost nothing between them, since a share of nothing is not a number.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionStats {
+    pub count: u64,
+    pub median: Option<f64>,
+    pub mean: Option<f64>,
+    pub p90: Option<f64>,
+    pub top_share: Option<f64>,
+}
+
+impl SessionStats {
+    /// The distribution of `costs`, one per session, in any order.
+    pub fn of(mut costs: Vec<f64>) -> SessionStats {
+        let n = costs.len();
+        if n == 0 {
+            return SessionStats::default();
+        }
+        costs.sort_by(f64::total_cmp);
+        let sum: f64 = costs.iter().sum();
+        let median = if n % 2 == 1 {
+            costs[n / 2]
+        } else {
+            (costs[n / 2 - 1] + costs[n / 2]) / 2.0
+        };
+        // Nearest rank: the smallest cost at or below which at least 90% of the sessions fall.
+        let rank = (n * 9).div_ceil(10).max(1);
+        SessionStats {
+            count: n as u64,
+            median: Some(median),
+            mean: Some(sum / n as f64),
+            p90: Some(costs[rank - 1]),
+            top_share: (sum > 0.0).then(|| costs[n - 1] / sum),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -495,20 +544,24 @@ pub struct UsageReport {
     pub daily: Vec<DayRow>,
     pub models: Vec<ModelRow>,
     pub notes: Notes,
+    /// How the period's spend is spread across every session in the fleet. Each box's own is on
+    /// its [`BoxRow`].
+    #[serde(default)]
+    pub sessions: SessionStats,
     /// The first UTC day every figure above is restricted to, `None` for no lower bound.
     #[serde(default)]
     pub from: Option<String>,
     /// The last UTC day, inclusive, `None` for no upper bound.
     #[serde(default)]
     pub to: Option<String>,
-    /// What every figure above is summed from: one cell per UTC day × box × model,
+    /// What every figure above is summed from: one cell per UTC day × box × session × model,
     /// inside [`from`](Self::from)..=[`to`](Self::to). [`UsageReport::within`] re-derives the rest
     /// from these alone, so any period is a sum over them rather than a second reading.
     #[serde(default)]
     pub cells: Vec<Cell>,
 }
 
-/// One UTC day of one box's work on one model (SKEIN-1622).
+/// One UTC day of one box's work in one session on one model (SKEIN-1622, SKEIN-838).
 ///
 /// Counts, ids, names and a date; nothing here can hold text from a record.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -519,6 +572,10 @@ pub struct Cell {
     pub name: String,
     /// The repo the box belongs to, [`repo_of_box`]; `None` for a box no registered repo claims.
     pub repo: Option<String>,
+    /// The session, [`session_key`] as 16 hex digits: which cells are one session's, and nothing
+    /// more.
+    #[serde(default)]
+    pub session: String,
     pub model: String,
     pub tokens: Tokens,
     /// What these tokens cost at [`PRICES_AS_OF`]; zero for a model [`price_of`] does not know.
@@ -628,6 +685,9 @@ struct Turn {
     /// `YYYY-MM-DD`, UTC.
     day: String,
     tokens: Tokens,
+    /// The session this turn was spent in, [`session_key`] of its transcript's path; 0 until the
+    /// caller that knows the path sets it.
+    session: u64,
 }
 
 impl Turn {
@@ -637,8 +697,14 @@ impl Turn {
     /// the last one written is the complete one. Deliberately a total order on a value rather than
     /// "whichever was read last": directory iteration order is not defined, and a rule that depends
     /// on it gives a different total on a different filesystem.
+    ///
+    /// Equal output is broken by the smaller [`Turn::session`], for the same reason: a request copied
+    /// into a second session's transcript (resuming one copies the records so far) is the same
+    /// request in two files, and which session it is filed under must not depend on read order. It
+    /// changes no token count, since the two copies are equal.
     fn supersedes(&self, other: &Turn) -> bool {
         self.tokens.output > other.tokens.output
+            || (self.tokens.output == other.tokens.output && self.session < other.session)
     }
 }
 
@@ -692,6 +758,26 @@ pub fn box_key(name: &str) -> String {
 /// partial has its own and nothing dedups at all (it read 2.07× the true token count when tried).
 fn dedup_key(message_id: &str, request_id: &str) -> u64 {
     fnv1a([message_id, request_id])
+}
+
+/// The session a transcript belongs to, hashed: the first path component under the project
+/// directory, `.jsonl` taken off.
+///
+/// That is `<session-uuid>` for both shapes in the module's tree — the conversation
+/// `<slug>/<session-uuid>.jsonl` and its subagents' `<slug>/<session-uuid>/subagents/agent-*.jsonl` —
+/// so a session's subagent spend is the session's. Read from the path rather than from a record's
+/// `sessionId` so that it needs nothing the digests do not already key on: on this box on
+/// 2026-12-14, all 252,829 assistant records carried a `sessionId` equal to that component.
+///
+/// Hashed rather than spelled, like [`box_key`]: the report needs to tell sessions apart, not to
+/// name them. Never 0, which is a [`Turn`] not yet given one.
+fn session_key(projects: &Path, transcript: &Path) -> u64 {
+    let rel = transcript.strip_prefix(projects).unwrap_or(transcript);
+    let mut parts = rel.components().map(|c| c.as_os_str().to_string_lossy());
+    let first = parts.next().unwrap_or_default();
+    let component = parts.next().unwrap_or(first);
+    let named: &str = component.strip_suffix(".jsonl").unwrap_or(&component);
+    fnv1a_bytes(FNV_OFFSET, named.as_bytes()).max(1)
 }
 
 fn num(v: Option<&serde_json::Value>) -> u64 {
@@ -777,6 +863,7 @@ fn turn_of(v: &serde_json::Value, notes: &mut Notes) -> Option<Turn> {
         model: model.to_string(),
         day,
         tokens,
+        session: 0,
     })
 }
 
@@ -1060,7 +1147,9 @@ const CACHE_VERSION: u32 = 3;
 /// 4 added the pull-request readings by day (SKEIN-1630); 5 takes them and the per-reading figure
 /// out again (SKEIN-1652), so a stored 4 is re-summed rather than served with fields no page reads.
 /// 6 takes skein's own calls out (SKEIN-1802): no `own`, and a cell is always a box's.
-const REPORT_VERSION: u32 = 6;
+/// 7 splits a cell by session and adds the session distributions (SKEIN-838). The digests did not
+/// change, since a session is read from a transcript's path, so a stored 6 costs a re-sum only.
+const REPORT_VERSION: u32 = 7;
 
 /// The per-transcript digests. Large, and read only by [`refresh`].
 fn digest_path() -> PathBuf {
@@ -1258,6 +1347,7 @@ pub fn refresh() -> Result<UsageReport, String> {
                 }
             };
             notes.add(&digest.notes);
+            let session = session_key(&projects, &path);
             let turns = per_box.entry(name.clone()).or_default();
             for row in &digest.rows {
                 let Some(model) = cache.models.get(row.1 as usize) else {
@@ -1278,6 +1368,7 @@ pub fn refresh() -> Result<UsageReport, String> {
                         cache_write_5m: row.7,
                         cache_write_1h: row.8,
                     },
+                    session,
                 };
                 merge_turn(turns, turn, &mut Notes::default());
             }
@@ -1313,25 +1404,32 @@ pub fn refresh() -> Result<UsageReport, String> {
     Ok(report)
 }
 
-/// The deduplicated turns, as cells: day × box × model, with their full counts.
+/// The deduplicated turns, as cells: day × box × session × model, with their full counts.
 ///
 /// `repo_of` names each box's repo once; [`refresh`] passes [`repo_of_box`].
 fn cells_of(
     per_box: &BTreeMap<String, HashMap<u64, Turn>>,
     repo_of: impl Fn(&str) -> Option<String>,
 ) -> Vec<Cell> {
-    let mut cells: BTreeMap<(String, String, String), Cell> = BTreeMap::new();
+    let mut cells: BTreeMap<(String, String, String, String), Cell> = BTreeMap::new();
     for (name, turns) in per_box {
         if turns.is_empty() {
             continue;
         }
         let repo = repo_of(name);
         for turn in turns.values() {
-            let key = (turn.day.clone(), name.clone(), turn.model.clone());
+            let session = format!("{:016x}", turn.session);
+            let key = (
+                turn.day.clone(),
+                name.clone(),
+                session.clone(),
+                turn.model.clone(),
+            );
             let cell = cells.entry(key).or_insert_with(|| Cell {
                 day: turn.day.clone(),
                 name: name.clone(),
                 repo: repo.clone(),
+                session,
                 model: turn.model.clone(),
                 ..Default::default()
             });
@@ -1369,6 +1467,8 @@ fn summarise(cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
     let mut by_month: BTreeMap<String, (Tokens, f64)> = BTreeMap::new();
     let mut by_day: BTreeMap<String, DayRow> = BTreeMap::new();
     let mut by_box: BTreeMap<String, (BoxRow, Tokens, BTreeMap<String, ()>)> = BTreeMap::new();
+    // Box -> session -> its cost in the period.
+    let mut by_session: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
 
     for cell in &mut cells {
         let price = price_of(&cell.model);
@@ -1410,6 +1510,11 @@ fn summarise(cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
         });
         row.cost += cost;
         *row.models.entry(cell.model.clone()).or_default() += cost;
+        *by_session
+            .entry(name.clone())
+            .or_default()
+            .entry(cell.session.clone())
+            .or_default() += cost;
         tokens.add(&t);
         days.insert(cell.day.clone(), ());
     }
@@ -1417,6 +1522,11 @@ fn summarise(cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
     let mut boxes: Vec<BoxRow> = by_box
         .into_values()
         .map(|(mut row, tokens, days)| {
+            let mine = by_session.get(&row.name);
+            row.sessions = SessionStats::of(
+                mine.map(|s| s.values().copied().collect())
+                    .unwrap_or_default(),
+            );
             row.tokens = tokens.total();
             row.days = days.len() as u64;
             row.first = days.keys().next().cloned().unwrap_or_default();
@@ -1482,6 +1592,12 @@ fn summarise(cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
         daily: by_day.into_values().collect(),
         models,
         notes: scan.notes,
+        sessions: SessionStats::of(
+            by_session
+                .values()
+                .flat_map(|s| s.values().copied())
+                .collect(),
+        ),
         from: period.from.clone(),
         to: period.to.clone(),
         cells,
@@ -1736,6 +1852,7 @@ mod tests {
                     input: 1_000_000,
                     ..Default::default()
                 },
+                session: 0,
             },
         );
         per_box.insert("boxy".to_string(), turns);
@@ -2120,6 +2237,7 @@ mod tests {
                 cache_write_5m: w5,
                 cache_write_1h: w1,
             },
+            session: 0,
         }
     }
 

@@ -4,7 +4,8 @@
 // is `/api/usage?from=&to=` for it. The all-time answer is asked for too, once, for the two things
 // that are not the period's own: the chart of periods around it and the comparison with the one
 // before. What each figure says is cockpit/src/usage.mjs (`costPeriod`, `costBars`, `costCompare`,
-// `costBoxes`, `costRepos`, `costModels`, `costDays`, `costTokenMix`); this asks and draws.
+// `costBoxes`, `costRepos`, `costModels`, `costDays`, `costTokenMix`, `usageSessions`); this asks and
+// draws.
 //
 // Nothing is read on page load: the first ask is when Settings is opened, as on the current page,
 // because the first reading on a host scans every transcript.
@@ -164,9 +165,11 @@ function drawCost() {
     + `<div id="costboxes">${boxes.rows.length ? boxes.rows.map(b => `<div class="cbox" data-box="${esc(b.name)}">`
       + `<div class="cboxl"><span class="cbn">${esc(b.name)}</span><span class="cbr">${esc(b.repo)}</span>${coBar(b.pct)}`
       + `<span class="cnum">${esc(usd(b.cost))}</span><span class="cnum ctok">${esc(fmtTok(b.tokens))} tokens</span></div>`
-      + `<span class="cmix">Active ${esc(b.active)}${b.mix ? ` · ${esc(b.mix)}` : ""}</span></div>`).join("")
+      + `<span class="cmix">Active ${esc(b.active)} · ${esc(b.sessions)}${b.mix ? ` · ${esc(b.mix)}` : ""}</span></div>`).join("")
       : `<div class="note">No box spent anything ${esc(inWhat)}.</div>`}</div>`
-    + (boxes.idle.length ? `<div class="cfoot dim" id="costidle">${esc(boxes.idle.join(", "))} spent nothing ${esc(inWhat)}.</div>` : "");
+    + (boxes.idle.length ? `<div class="cfoot dim" id="costidle">${esc(boxes.idle.join(", "))} spent nothing ${esc(inWhat)}.</div>` : "")
+    + coSub("By session", inWhat)
+    + `<div class="cline" id="costsessions">${esc(usageSessions(u.sessions, inWhat))}</div>`;
 
   const frow = (name, pct, cost, extra, cls = "") => `<div class="crow${cls ? ` ${cls}` : ""}"><span class="cnm">${esc(name)}</span>${coBar(pct, cls)}`
     + `<span class="cnum">${esc(cost)}</span><span class="cnum cx">${esc(extra)}</span></div>`;
