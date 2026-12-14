@@ -64,15 +64,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "export function termNext(after, tries) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["docs/architecture.md:625"]
+["docs/architecture.md:626"]
 line = "## 8. The host warden"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["docs/architecture.md:695"]
+["docs/architecture.md:696"]
 line = "### 8.3 Capabilities are compiled"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["docs/architecture.md:1832"]
+["docs/architecture.md:1833"]
 line = "everything above it.** `fleet::install_docker_config` points the sandbox's dockerd at the workload"
 cited_by = ["docs/threat-model.md"]
 
@@ -89,7 +89,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:564"]
+["docs/modules.toml:556"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -240,18 +240,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "Err(e) => ("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/fleet.rs:315"]
-line = "/// **No cockpit surface calls this any more, and it is kept deliberately** (SKEIN-627). The"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/fleet.rs:336"]
-line = "pub(super) async fn api_fleet_create(Json(r): Json<FleetSizeReq>) -> Response {"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/fleet.rs:352"]
-line = "if sandbox.is_empty() {"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/bin/skein-server/health.rs:46"]
 line = "let why = format!("
 cited_by = ["docs/recovery-survey.md"]
@@ -277,40 +265,36 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:788"]
+["src/bin/skein-server/main.rs:787"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:889"]
+["src/bin/skein-server/main.rs:888"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:895"]
+["src/bin/skein-server/main.rs:894"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1151"]
+["src/bin/skein-server/main.rs:1131"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1159"]
+["src/bin/skein-server/main.rs:1139"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1168"]
+["src/bin/skein-server/main.rs:1148"]
 line = "\"skein: kit not installed ({e}); boxes will fail to provision. Fix what it names, then \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1178"]
+["src/bin/skein-server/main.rs:1158"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1188"]
+["src/bin/skein-server/main.rs:1168"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:1897"]
-line = "\"/api/fleet/create\","
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/memories.rs:51"]
@@ -1040,55 +1024,35 @@ cited_by = ["docs/recovery-survey.md"]
 line = "for path in [repo.store.clone()] {"
 cited_by = ["docs/architecture.md"]
 
-["src/fleet/create.rs:468"]
-line = "match perform(&Act::Create {"
-cited_by = ["docs/decisions/warden-or-prompt.md"]
-
-["src/fleet/create.rs:492"]
-line = "\"creating fleet sandbox {sandbox}: {}\","
-cited_by = ["docs/recovery-survey.md"]
-
-["src/fleet/create.rs:588"]
+["src/fleet/create.rs:531"]
 line = "memory,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:731"]
-line = "\"skein cannot create {sandbox} from here and will not guess.\\n{}\","
-cited_by = ["docs/recovery-survey.md"]
-
-["src/fleet/create.rs:759"]
-line = "\"the fleet sandbox {sandbox} is already being created — that started {} ago and takes \\"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/fleet/create.rs:822"]
+["src/fleet/create.rs:597"]
 line = "// **The sandbox exists because this process is inside it**, so the check below is an identity"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:843"]
+["src/fleet/create.rs:619"]
 line = "if fleet_exists(sandbox) != Some(true) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:845"]
+["src/fleet/create.rs:621"]
 line = "\"{sandbox} is not the fleet sandbox this skein is running inside, and from in here \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:847"]
-line = "act and not something starting a box does for you — ask for it from the cockpit's \\"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/fleet/create.rs:866"]
+["src/fleet/create.rs:641"]
 line = "eprintln!(\"{}\", door_not_open(sandbox, &e));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:877"]
+["src/fleet/create.rs:652"]
 line = "eprintln!(\"{}\", docker_not_pointed(sandbox, &e));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:926"]
-line = "use crate::fleet::testkit::*;"
+["src/fleet/create.rs:698"]
+line = "#[cfg(test)]"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:1425"]
+["src/fleet/create.rs:925"]
 line = "assert!(!under(\"/Users/y/dev/skein-shared/.claude\", &workspace));"
 cited_by = ["docs/residue.toml"]
 
@@ -1644,7 +1608,7 @@ cited_by = ["docs/prose-symbols.toml"]
 historical = "`docs/inventory.md` cites `src/lib.rs:35-50` for what the module graph looked like BEFORE SKEIN-576 split it — “was `pub use <mod>::*` over sixteen modules”, past tense, and the point of the paragraph. Lines 61-76 today are `pub mod` declarations, so relocating the citation would move it onto code that does not support the sentence."
 cited_by = ["docs/inventory.md"]
 
-["src/lib.rs:74"]
+["src/lib.rs:73"]
 line = "mod testutil;"
 cited_by = ["docs/modules.toml"]
 
@@ -2172,40 +2136,40 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "\"{} holds a half-finished move, so it is not a whole installation. Nothing was \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:557"]
+["src/warden_client.rs:555"]
 line = "\"ports\".to_string(),"
 window = "let argv = vec![\u000b\"ports\".to_string(),\u000bsandbox.to_string(),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:1162"]
+["src/warden_client.rs:1160"]
 line = "pub struct Prompt {"
 cited_by = ["docs/decisions/install-is-one-sandbox-command.md", "docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1190"]
+["src/warden_client.rs:1188"]
 line = "said.push_str(&format!(\"\\n\\nThe warden was asked first: {warden}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:1208"]
+["src/warden_client.rs:1206"]
 line = "/// **The rule**: for each privileged act, a warden that has that capability performs it; otherwise"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1217"]
+["src/warden_client.rs:1215"]
 line = "/// **Selection is detection, not configuration.** There is no setting and no first-run question: a"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1239"]
+["src/warden_client.rs:1237"]
 line = "pub fn perform(act: &Act) -> Performed {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1257"]
+["src/warden_client.rs:1255"]
 line = "Some(false) => {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:1321"]
+["src/warden_client.rs:1319"]
 line = "&[(\"DOCKER_SANDBOXES_ROOT_SIZE\".into(), \"200g\".into())]"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/warden_client.rs:1956"]
+["src/warden_client.rs:1954"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 

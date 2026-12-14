@@ -323,7 +323,7 @@ what answers the one attack the token cannot (§9.4's squat). And the review que
 mostly rides the volume already: `prq::host_credential` resolves `$GH_TOKEN`, then the read token
 and any write PAT — both `gitgate` files under the volume, which travels — and only its *last
 resort* is host-only (`gh`'s keyring). A host whose sole credential was that keyring loses the queue
-in-fleet, and `host_token`'s refusal already names the three ways to hand it one.
+in-fleet, and the refusal for a missing host token already named the three ways to hand it one.
 
 **The mechanics landed (SKEIN-109), and each piece was found rather than invented.** The binary is
 carried, not embedded — a binary cannot `include_str!` itself — as the sibling of the running
