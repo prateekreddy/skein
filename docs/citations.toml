@@ -159,6 +159,11 @@ date = "2026-08-20T14:06:41Z"
 external = "invented placeholder in test-fixture/example text, not a real commit anywhere: tools/prose-check.py:1865 (SELF_CHECK_DATED's own worked example). SKEIN-708."
 sites = ["docs/line-cites.toml", "tools/prose-check.py"]
 
+[citations."be7e97d3"]
+commit = "be7e97d31e46fc25afb6747c37aed3f8e613ff98"
+subject = "health: delete model_scratch_health, which nothing called since src/ai went (SKEIN-1817)"
+date = "2026-12-14T05:59:12Z"
+
 [citations."bedc3fe"]
 commit = "bedc3fe4db3479ea290f7438994a11d59cf0ae0a"
 subject = "refactor(repos): a URL repo has a mirror and no checkout, and the field says so"

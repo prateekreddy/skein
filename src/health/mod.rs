@@ -26,7 +26,6 @@ mod reach;
 mod repair;
 mod report;
 mod sandbox;
-mod scratch;
 #[cfg(test)]
 mod testkit;
 mod token;
@@ -39,5 +38,4 @@ pub(crate) use reach::*;
 pub use repair::*;
 pub use report::*;
 pub use sandbox::*;
-pub use scratch::*;
 pub use token::*;
