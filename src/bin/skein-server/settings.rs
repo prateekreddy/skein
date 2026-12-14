@@ -110,6 +110,9 @@ pub(super) async fn api_box_settings(Path(name): Path<String>) -> Response {
         // manifest the launcher is actually handed, so this cannot say "covered" over a box the
         // launcher is about to hand an empty manifest.
         "exposure": skein::fleet::box_exposure(&name).spelled(),
+        // Whether somebody has allowed this box to start uncovered anyway (SKEIN-863): the switch
+        // under the Mount cover row, and what `fleet::refuse_if_uncovered` reads.
+        "uncovered_allowed": skein::fleet::uncovered_is_allowed(&name),
         // **Through `declared_read`, not out of the box's own directory** (§9.5 R8). This was read
         // straight from `box_state`, which a box writes — so a box could not change what was
         // *enforced* but could change what this panel told you its setting was, and the next thing
