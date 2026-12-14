@@ -976,6 +976,37 @@ mod tests {
         );
     }
 
+    /// **A refusal whose claim cannot be given back says deleting it is safe** (SKEIN-752): it is
+    /// the `Never` arm, so the claim records nothing that ran.
+    ///
+    /// The directory is made read-only from inside the work, between the claim and the cleanup,
+    /// which is the one window the failure has. What would make it fail: the step dropped.
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_it_could_not_give_back_says_deleting_it_is_safe() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("stuck-claim");
+        let store = Store::new(&dir, forever());
+        let lock = |mode| fs::set_permissions(&*dir, fs::Permissions::from_mode(mode)).unwrap();
+        let why = store
+            .once("op-stuck", &believed, |_| {
+                lock(0o555);
+                Did::Never("refused at the host".into())
+            })
+            .unwrap_err();
+        lock(0o755);
+        assert!(
+            why.starts_with(&format!(
+                "refused at the host — and the warden could not release {} (",
+                dir.join("op-stuck.json").display()
+            )) && why.ends_with(
+                "), so asking again will be answered with this rather than put to a person. Nothing \
+                 ran: deleting that file by hand lets the next request be put to a person"
+            ),
+            "{why}"
+        );
+    }
+
     /// A record it cannot read is the one case where "never seen" and "already ran" look the same,
     /// so it refuses. Failing closed here means not executing, which is the safe direction for both
     /// doers: a create that does not happen is visible at once, a destroy that happens twice is not

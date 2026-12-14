@@ -798,6 +798,27 @@ mod tests {
     /// test that took the string out of either would pass against a warden that ran `sbx` and got
     /// an error back. Unwrapping through the variant is what makes it a test of the distinction.
     #[cfg(all(feature = "create", feature = "destroy"))]
+    /// **An `sbx` the warden cannot run names where it looked** (SKEIN-752): the warden's own PATH.
+    ///
+    /// What would make it fail: the step dropped from `run`'s spawn error.
+    #[test]
+    fn an_sbx_the_warden_cannot_run_says_to_start_it_where_sbx_runs() {
+        let _env = crate::env_lock();
+        let empty = crate::Scratch::new("skein-warden-no-sbx");
+        let real = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", &*empty);
+        let why = run(&["ls".to_string()], &[]).unwrap_err();
+        std::env::set_var("PATH", real);
+        assert!(
+            why.starts_with("could not run `sbx`: ")
+                && why.ends_with(
+                    ". The warden runs the `sbx` on its own PATH, so start it again from a shell \
+                     where `sbx` runs"
+                ),
+            "{why}"
+        );
+    }
+
     fn never(did: Did) -> String {
         match did {
             Did::Never(why) => why,

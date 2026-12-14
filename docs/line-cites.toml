@@ -2269,7 +2269,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"`sbx {}` exited {}: {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/doer.rs:1003"]
+["warden/src/doer.rs:1024"]
 line = "mapped_in(&with(\"127.0.0.1\\t7878\\t7878\\ttcp\\n\"), asked),"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
