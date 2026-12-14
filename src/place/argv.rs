@@ -416,9 +416,15 @@ impl Place {
             // repo's store, so no box had a fresh screen observation and the board said "screen
             // lost" for all of them — while each box's *hooks*, which inherit from the agent process
             // that `box-session.sh` did launch, were filing correctly under the box's own name.
+            //
+            // `SANDBOX_VM_ID` too, as the same name: the launcher sets it to the box inside every
+            // box (SKEIN-329), for hooks that still read it, and a crossing has to mean what the
+            // session means. `keep_only_listed` has already dropped skein-server's, which is the
+            // sandbox's, because the launcher's list does not carry it.
             Where::Shared { home, tree, .. } => format!(
-                "export HOME={} SKEIN_BOX={} PATH={} && cd {} && {script}",
+                "export HOME={} SKEIN_BOX={} SANDBOX_VM_ID={} PATH={} && cd {} && {script}",
                 sh_quote(home),
+                sh_quote(&self.name),
                 sh_quote(&self.name),
                 sh_quote(&box_path(home)),
                 sh_quote(tree)
@@ -832,7 +838,8 @@ mod tests {
         assert_eq!(
             argv.last().unwrap(),
             &format!(
-                "export HOME='{box_home}' SKEIN_BOX='web-main' PATH='{box_home}/.local/bin:\
+                "export HOME='{box_home}' SKEIN_BOX='web-main' SANDBOX_VM_ID='web-main' \
+                 PATH='{box_home}/.local/bin:\
                  /usr/local/share/npm-global/bin:{box_home}/.repo-tools/tools/bin:\
                  {box_home}/.cargo/bin:{box_home}/.skein-bin:/usr/local/sbin:\
                  /usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' && cd '/boxes/web-main/tree' && \

@@ -131,8 +131,10 @@ skein_shared_home() {
   printf '%s/shared-home\n' "$store"
 }
 
-# The BOX, not the VM. In a shared sandbox every box has the same SANDBOX_VM_ID, so keying a signal
-# on it makes every box write one file and the board see none of them report.
+# The BOX, not the VM. The sandbox's SANDBOX_VM_ID is the same for every box in it, so keying a
+# signal on it makes every box write one file and the board see none of them report. The launcher
+# now sets SANDBOX_VM_ID to the box's name inside a box (SKEIN-329), but that is for hooks skein did
+# not write; this reads SKEIN_BOX, and a process with neither is still refused below.
 #
 # SKEIN_BOX names the box wherever it was set: the launcher exports it before it starts the box's
 # tmux server (src/box-session.sh), so the agent and every hook it forks inherit it, and every
