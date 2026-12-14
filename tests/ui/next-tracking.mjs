@@ -37,6 +37,8 @@
 //   route, says what it said, and offers the agent's restart".
 // - the restart posting no runtime: "the agent's restart is asked of its own route, with its
 //   runtime".
+// - boot.js's `loadBoxes` not calling `boxWireOnBoard` (SKEIN-1827): "Wire up held back for a
+//   stopped box is offered once the board reads it running, with no reopening".
 //
 // Not broken by hand: "with no repo choosing it, Remove asks and the real route removes it". The
 // suite's first run found a real fault instead: one add made two connections, saved on Enter's
@@ -110,10 +112,12 @@ page.setDefaultTimeout(6000);
 page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
 const json = (body, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
 
+// What the faked box list says the box is doing: "stale" is a stopped box to the page (groups.mjs).
+let boxState = "working";
 await page.route("**/api/boxes", async route => {
   if (route.request().method() !== "GET") return route.continue();
   const real = await (await route.fetch()).json();
-  route.fulfill(json(real.map(b => (b.name === BOX ? { ...b, repo: "alpha", state: "working", branch: "main" } : b))));
+  route.fulfill(json(real.map(b => (b.name === BOX ? { ...b, repo: "alpha", state: boxState, branch: "main" } : b))));
 });
 // Every request the page sent, by path, with its method and body.
 const sent = [];
@@ -271,6 +275,14 @@ await check("the agent's restart is asked of its own route, with its runtime", a
   const posts = sent.slice(before).filter(r => r.path === `/api/boxes/${BOX}/restart-agent`);
   if (posts.length !== 1 || posts[0].body !== JSON.stringify({ runtime: "claude" })) throw new Error(`sent ${JSON.stringify(posts)}`);
   if (await page.locator("#bsrestartagent").count()) throw new Error("the restart is still offered");
+});
+await check("Wire up held back for a stopped box is offered once the board reads it running, with no reopening", async () => {
+  boxState = "stale";
+  await page.evaluate(() => loadBoxes());
+  if (!(await until(() => page.locator("#bswirego").isDisabled()))) throw new Error(`the button says ${await text("#bswirego")}`);
+  boxState = "working";
+  await page.evaluate(() => loadBoxes());
+  if (!(await until(async () => !(await page.locator("#bswirego").isDisabled())))) throw new Error(`still held back: ${await text("#bswiresays")}`);
 });
 
 console.log("\nRemoving it");

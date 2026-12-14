@@ -1308,8 +1308,9 @@ fn uncovered_box(name: &str) -> String {
 fn unmountable_path(mount: &str) -> String {
     format!(
         "skein: {mount:?} has a newline in it, so boxes cannot be told about it — it stays covered, \
-         and a box of that repo will not see it. Move it to a path without a newline and register \
-         it there; skein cannot pass this one to a box."
+         and a box of that repo will not see it. Move it to a path without a newline, register \
+         it there, and restart that repo's boxes, which are given their mounts as they start; \
+         skein cannot pass this one to a box."
     )
 }
 
@@ -3095,7 +3096,9 @@ mod tests {
     }
 
     /// **A box that starts without its cover says how to cover it** (SKEIN-752): register the
-    /// repository again and restart, or, for a path with a newline, move it.
+    /// repository again and restart, or, for a path with a newline, move it and restart the
+    /// repo's boxes (SKEIN-1827: the restart was not said, and a box is given its mounts only as it
+    /// starts, `mount_manifest`).
     ///
     /// **What would make this fail:** either line going back to stating the exposure and stopping.
     #[test]
@@ -3104,7 +3107,9 @@ mod tests {
             "and `skein restart web-main` to cover it; `skein stop web-main` meanwhile keeps its \
              checkout"
         ));
-        assert!(unmountable_path("/a\nb").contains("Move it to a path without a newline"));
+        assert!(
+            unmountable_path("/a\nb").contains("register it there, and restart that repo's boxes")
+        );
     }
 
     /// **A start that went on from an old mirror or with no token says what catches it up**

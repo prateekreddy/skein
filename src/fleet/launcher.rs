@@ -651,6 +651,49 @@ mod tests {
         );
     }
 
+    /// **A box that came up uncovered is marked for a restart by the board's own read once its
+    /// repository is registered again** (SKEIN-1827). `uncovered_box` tells a person to register the
+    /// repository and restart; this is skein noticing the first half without being asked. The board
+    /// asks [`why_cover_is_stale`] of every running box on every refresh (`src/board.rs`, its
+    /// `cover`), so the registration turns the box's row to `older` with `exposure`, which the
+    /// cockpit words as "its repository was added or removed" beside its Restart.
+    ///
+    /// What would make this fail: `why_cover_is_stale` not comparing the exposure a box was born
+    /// with against [`box_exposure`] now (the second assertion reads empty), or reading the
+    /// registration from anything but `repos.json` as it stands (the same).
+    #[test]
+    fn an_uncovered_box_is_marked_for_restart_once_its_repository_is_registered_again() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        let born_uncovered = crate::place::PlaceRecord {
+            launcher: launcher_revision(),
+            exposure: Some("uncovered".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            why_cover_is_stale("web-main", &born_uncovered),
+            Vec::<&str>::new(),
+            "a box still matching no repository was asked to restart, so the mark below means nothing"
+        );
+        let store = home.join("store");
+        std::fs::create_dir_all(&store).unwrap();
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "web".into(),
+            source: "https://example.invalid/web.git".into(),
+            store: store.to_string_lossy().into_owned(),
+            ..Default::default()
+        }])
+        .unwrap();
+        assert_eq!(
+            why_cover_is_stale("web-main", &born_uncovered),
+            vec!["exposure"],
+            "the repository was registered again and the board's read did not notice"
+        );
+    }
+
     /// **What the launcher says it decided is read off its first line** (SKEIN-1331), for the
     /// reason [`launcher_from_launch`] gives: a later line is one the box's own login profile can print.
     /// What would make this fail: reading the last line, or reading silence as an answer.

@@ -3685,18 +3685,30 @@ function renderBoxSettings(name, rows) {
 }
 
 // ---------- Wire up ----------
+// What Wire up was last drawn from, so the board's read redraws it only when that changed.
+let boxWireDrawn = "";
 function renderBoxWire() {
   const el = document.getElementById("bswire");
   if (!el) return;
   const name = boxSetFor;
   const w = trkBoxWire(boxSetCur, boxCanStop(boxNamed(name), groupOf));
   const busy = boxWiring.busy;
+  boxWireDrawn = JSON.stringify([name, w, busy, boxWiring.said, boxWiring.restart]);
   el.innerHTML = `<div class="bsv"><button type="button" class="btn" id="bswirego"${w.disabled || busy ? " disabled" : ""}>`
     + `${esc(busy === "wiring" ? "Wiring…" : w.label)}</button></div>`
     + `<div class="bshint dim" id="bswiresays">${esc(w.says)}</div>`
     + `<div class="bssaid${boxWiring.tone ? ` ${boxWiring.tone}` : ""}" id="bswiresaid" aria-live="polite">${esc(boxWiring.said)}</div>`
     + (boxWiring.restart ? `<div class="bsv"><button type="button" class="btn" id="bsrestartagent"${busy ? " disabled" : ""}>`
       + `${esc(busy === "restarting" ? "Restarting…" : "Restart its agent now")}</button><span class="dim">It stops what it is doing.</span></div>` : "");
+}
+// Every read of the box list (boot.js's `loadBoxes`): a box that was not running when the panel
+// was drawn says "start it first" with Wire up held back, and once the board reads it running the
+// button is offered without the panel being opened again (SKEIN-1827). Redrawn only when what it
+// would say changed, so a tick never takes the button from under a press.
+function boxWireOnBoard() {
+  if (!boxSetOpen || !document.getElementById("bswire")) return;
+  const w = trkBoxWire(boxSetCur, boxCanStop(boxNamed(boxSetFor), groupOf));
+  if (JSON.stringify([boxSetFor, w, boxWiring.busy, boxWiring.said, boxWiring.restart]) !== boxWireDrawn) renderBoxWire();
 }
 async function wireBox(name) {
   if (boxWiring.busy) return;
@@ -7830,6 +7842,7 @@ async function loadBoxes() {
     renderAll();
     frAfterBoxes();
     termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
+    boxWireOnBoard();           // Wire up held back for a box that was not running (box-settings.js)
   } catch { /* the last list stays up, which is truer than clearing it */ }
 }
 // As with the Inbox's lists (loadInboxLists): an answer older than one already drawn is dropped, so
