@@ -83,3 +83,38 @@ pub(super) async fn machine_jobs_send(
         Err(e) => refused(500, e.to_string()),
     }
 }
+
+/// A job's output past the offset asked, and its status once it has ended (SKEIN-1744): the head's
+/// length, the head, then the bytes (`skein::remotejob::output_reply`).
+pub(super) async fn machine_jobs_output(
+    axum::Extension(peer): axum::Extension<skein::machine::pair::Peer>,
+    Json(ask): Json<skein::remotejob::Follow>,
+) -> Response {
+    let home = skein::config::skein_home();
+    let read =
+        tokio::task::spawn_blocking(move || skein::remotejob::output(&home, &peer, &ask)).await;
+    match read {
+        Ok(Ok((head, bytes))) => (
+            [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+            skein::remotejob::output_reply(&head, &bytes),
+        )
+            .into_response(),
+        Ok(Err((status, said))) => refused(status, said),
+        Err(e) => refused(500, e.to_string()),
+    }
+}
+
+/// Stop a job a paired machine sent here, as this machine's own Stop does (SKEIN-1744).
+pub(super) async fn machine_jobs_stop(
+    axum::Extension(peer): axum::Extension<skein::machine::pair::Peer>,
+    Json(ask): Json<skein::remotejob::Follow>,
+) -> Response {
+    let home = skein::config::skein_home();
+    let stopped =
+        tokio::task::spawn_blocking(move || skein::remotejob::stop(&home, &peer, &ask)).await;
+    match stopped {
+        Ok(Ok(())) => Json(serde_json::json!({ "stopped": true })).into_response(),
+        Ok(Err((status, said))) => refused(status, said),
+        Err(e) => refused(500, e.to_string()),
+    }
+}

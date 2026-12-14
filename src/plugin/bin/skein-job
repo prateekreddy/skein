@@ -67,9 +67,22 @@
 # this checkout's files with `git ls-files -co --exclude-standard -z` beside its request, and
 # skein sends only the files that machine lacks and starts the job there, in this box's visiting
 # box. When it cannot (the repo's switch is off, the machine is not paired, does not answer, takes
-# no jobs or is another architecture) the job runs here, in this machine's queue, and the wrapper
-# says why first. Once the job runs there, the wrapper says what crossed and where, and exits 75:
-# following its output and status back is not built yet (build item 7).
+# no jobs, is another architecture or has no room for the files) the job runs here, in this
+# machine's queue, and the wrapper says why first. Once the job runs there, the wrapper says what
+# crossed and where, then prints the job's output as skein brings it back
+# (`$SKEIN_STATE/signals/remote/<id>.out`, which skein writes and the box can only read), its own
+# lines there as `skein-job: on mini-01: …`, and exits with the command's status (SKEIN-1744). The
+# owner's Stop, on either machine, ends it with STOPPED_STATUS; Ctrl-C here stops it there too. When
+# skein loses touch with that machine for 60 s it exits 75 with the output so far.
+#
+# **While it waits, it offers another machine** when this box's repo lets its jobs leave and a
+# paired machine has the cores: the wait line ends `mini-01 has 7 cores free (seen 12 s ago):
+# skein-job run --on mini-01 -- <argv>`, from `$SKEIN_STATE/signals/machines.json`, which skein
+# writes after each look at the paired machines. The agent decides; nothing moves by itself.
+#
+# `--id ID --keep-output` are skein's own, for the job it starts in a visiting box: the job keeps
+# the sending job's id, and its output and status go to `<id>.out` and `<id>.exit` in this box's
+# drop-box, where the machine that sent it reads them.
 #
 # Python 3 standard library only, as `skein-mcp` is: it runs in every box and installs nothing.
 
@@ -78,6 +91,7 @@ import json
 import os
 import resource
 import secrets
+import shlex
 import signal
 import subprocess
 import sys
@@ -106,11 +120,17 @@ STOPPED_LOOK_SECONDS = 10.0
 # The reason skein gives a job filed while its wrapper waits for the box's own lock:
 # `BEHIND_OWN_BOX` in src/jobs.rs.
 BEHIND_OWN_BOX = "behind this box's own job"
-# What it exits with once its job runs on another machine, whose status does not come back yet:
-# `NOT_FOLLOWED` in src/jobs/remote.rs, the status of a job that ended without its command's status.
+# What it exits with when its job ran on another machine and its status could not be brought back:
+# `NOT_FOLLOWED` in src/remotejob.rs, the status of a job that ended without its command's status.
 NOT_FOLLOWED = 75
+# How long a followed job may go without skein here answering before the wrapper gives up on it.
+LOST_SECONDS = float(os.environ.get("SKEIN_JOB_LOST_SECONDS") or 60)
+# How old the machines' offer may be and still be offered.
+OFFER_FRESH_SECONDS = 60
 # How many of the running jobs a wait line names before it says how many more.
 HOLDERS_SAID = 3
+# The command being run, for the wait line's offer to repeat.
+ARGV = []
 
 
 def say(line):
@@ -335,7 +355,8 @@ def wait_for_grant(path, body):
             holders = [h for h in view.get("holders") or [] if isinstance(h, dict)]
             # Not the minutes: a line every minute a job runs on is noise.
             now = (job.get("position"), job.get("reason"),
-                   tuple((h.get("box"), h.get("command")) for h in holders))
+                   tuple((h.get("box"), h.get("command")) for h in holders),
+                   tuple((m.get("name"), m.get("free")) for m in read_offers()))
             if now != last:
                 say(wait_line(job, holders))
                 last = now
@@ -378,7 +399,47 @@ def wait_line(job, holders):
         line += "; running now: " + ", ".join(named)
     if number(job.get("start_secs")):
         line += "; likely to start in " + roughly(job["start_secs"])
+    offer = machine_offer(job, read_offers())
+    if offer:
+        line += "; " + offer
     return line
+
+
+def read_offers():
+    """The paired machines skein says this box's jobs may go to, or [] when there are none or what
+    skein wrote is too old to offer."""
+    state = os.environ.get("SKEIN_STATE", "")
+    if not state:
+        return []
+    try:
+        with open(os.path.join(state, "signals", "machines.json"), encoding="utf-8") as f:
+            said = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(said, dict):
+        return []
+    age = view_age(said)
+    if age is None or age > OFFER_FRESH_SECONDS:
+        return []
+    return [m for m in said.get("machines") or [] if isinstance(m, dict)]
+
+
+def machine_offer(job, machines):
+    """The clause that offers the machine with the most free cores, when one has the cores this
+    waiting job needs; None otherwise."""
+    need = job.get("min") if number(job.get("min")) and job.get("min") else job.get("cores")
+    need = int(need) if number(need) and need >= 1 else 1
+    fits = [m for m in machines if isinstance(m.get("name"), str) and m.get("name")
+            and number(m.get("free")) and m["free"] >= need]
+    if not fits or not ARGV:
+        return None
+    best = max(fits, key=lambda m: m["free"])
+    seen = ""
+    if number(best.get("heard_at")):
+        seen = " (seen %d s ago)" % max(0, int(time.time() - best["heard_at"]))
+    return "%s has %s free%s: skein-job run --on %s -- %s" % (
+        best["name"], cores_said(int(best["free"])), seen, shlex.quote(best["name"]),
+        shlex.join(ARGV))
 
 
 def wait_for_end(job_id):
@@ -459,7 +520,7 @@ def list_files(path):
 
 
 def said_sent(job):
-    """Say what crossed and where the job runs, and answer the status to exit with."""
+    """Say what crossed and where the job runs; answer the machine's name."""
     sent = job.get("sent") if isinstance(job.get("sent"), dict) else {}
     machine = sent.get("machine") or job.get("on") or "the other machine"
     mb = (sent.get("bytes") or 0) / 1e6
@@ -471,10 +532,107 @@ def said_sent(job):
     if left:
         say("left out: %s%s" % (", ".join(left[:5]), " and %d more" % (len(left) - 5)
                                  if len(left) > 5 else ""))
-    say("on %s: running in its visiting box %s, window %s; its output and status do not come back "
-        "here yet, so this exits %d without them" % (machine, sent.get("visiting_box") or "?",
-                                                    sent.get("window") or "?", NOT_FOLLOWED))
-    return NOT_FOLLOWED
+    say("on %s: running in its visiting box %s, window %s" % (
+        machine, sent.get("visiting_box") or "?", sent.get("window") or "?"))
+    return machine
+
+
+TAG = b"skein-job: "
+
+
+class Relay:
+    """The far job's output, passed on as it arrives: its wrapper's own lines (`skein-job: …`) to
+    stderr as `skein-job: on <machine>: …`, everything else to stdout untouched. A partial line is
+    held only while it could still become one of those lines."""
+
+    def __init__(self, machine):
+        self.on = ("skein-job: on %s: " % machine).encode()
+        self.held = b""
+        self.mid = False
+
+    def feed(self, data):
+        while data:
+            if self.mid:
+                nl = data.find(b"\n")
+                if nl < 0:
+                    self.out(data)
+                    return
+                self.out(data[:nl + 1])
+                data, self.mid = data[nl + 1:], False
+                continue
+            buf, self.held = self.held + data, b""
+            nl = buf.find(b"\n")
+            line, data = (buf, b"") if nl < 0 else (buf[:nl + 1], buf[nl + 1:])
+            if nl < 0 and (line.startswith(TAG) or TAG.startswith(line)):
+                self.held = line
+                return
+            if line.startswith(TAG):
+                self.err(self.on + line[len(TAG):])
+                continue
+            self.out(line)
+            self.mid = nl < 0
+
+    def close(self):
+        held, self.held = self.held, b""
+        if held.startswith(TAG):
+            self.err(self.on + held[len(TAG):] + b"\n")
+        elif held:
+            self.out(held)
+
+    @staticmethod
+    def out(b):
+        sys.stdout.buffer.write(b)
+        sys.stdout.buffer.flush()
+
+    @staticmethod
+    def err(b):
+        sys.stderr.buffer.write(b)
+        sys.stderr.buffer.flush()
+
+
+def read_end(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            end = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return end if isinstance(end, dict) and number(end.get("exit")) else None
+
+
+def follow_sent(job_id, machine):
+    """Print the far job's output as skein brings it back, and answer its status: the command's,
+    STOPPED_STATUS for the owner's stop, or NOT_FOLLOWED when it could not be followed."""
+    base = os.path.join(os.environ.get("SKEIN_STATE", ""), "signals", "remote", job_id)
+    relay = Relay(machine)
+    offset = 0
+    quiet_since = time.monotonic()
+    while True:
+        end = read_end(base + ".end")
+        try:
+            with open(base + ".out", "rb") as f:
+                f.seek(offset)
+                data = f.read(1 << 20)
+        except OSError:
+            data = b""
+        if data:
+            relay.feed(data)
+            offset += len(data)
+            quiet_since = time.monotonic()
+            continue
+        if end is not None and offset >= int(end.get("size") or 0):
+            relay.close()
+            if end.get("said"):
+                say(end["said"])
+            return int(end["exit"])
+        view = read_view()
+        age = view_age(view) if isinstance(view, dict) else None
+        if (age is None or age > LOST_SECONDS) and \
+                time.monotonic() - quiet_since > LOST_SECONDS:
+            relay.close()
+            say("skein here has not answered for %ds, so the job's output stops here; it may "
+                "still be running on %s" % (LOST_SECONDS, machine))
+            return NOT_FOLLOWED
+        time.sleep(0.25)
 
 
 # ---- running it
@@ -562,9 +720,13 @@ def run_child(argv, job_id, cores=None):
 
 
 def run(args):
-    opts = {"--class": "build", "--cores": None, "--min": None, "--on": None}
+    opts = {"--class": "build", "--cores": None, "--min": None, "--on": None, "--id": None}
+    keep_output = False
     while args and args[0] != "--":
         name, eq, value = args[0].partition("=")
+        if name == "--keep-output" and not eq:
+            keep_output, args = True, args[1:]
+            continue
         if name not in opts:
             return usage()
         if eq:
@@ -592,6 +754,13 @@ def run(args):
     if "cores" in counts and "min" in counts and counts["min"] > counts["cores"]:
         say("--min %d is more than --cores %d" % (counts["min"], counts["cores"]))
         return 2
+    given = opts["--id"]
+    if given is not None and not (0 < len(given) <= 64 and given[0] != "-" and ".." not in given
+                                  and all(c.isascii() and (c.isalnum() or c in "._-")
+                                          for c in given)):
+        say("--id takes letters, digits, '.', '_' and '-', not %r" % given)
+        return 2
+    ARGV[:] = argv
 
     # Already inside a job: this one has its parent's cores.
     if os.environ.get("SKEIN_JOB_ID"):
@@ -603,13 +772,45 @@ def run(args):
             say("cannot run %s: %s" % (argv[0], e.strerror))
             return 127
 
-    job_id = "j-" + secrets.token_hex(4)
-    granted = False
+    job_id = given or "j-" + secrets.token_hex(4)
     drop, unqueued = drop_box()
+    exit_path = None
+    if keep_output and drop is None:
+        say("this job's output cannot be kept: " + unqueued)
+    elif keep_output:
+        # Everything from here on, this wrapper's own lines and the command's output, goes where
+        # the machine that sent the job reads it; the status follows it, once it is all there.
+        try:
+            fd = os.open(os.path.join(drop, job_id + ".out"),
+                         os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o644)
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os.dup2(fd, 1)
+            os.dup2(fd, 2)
+            os.close(fd)
+            exit_path = os.path.join(drop, job_id + ".exit")
+        except OSError as e:
+            say("this job's output cannot be kept (%s)" % e.strerror)
+    status = 130
+    try:
+        status = run_job(argv, job_class, counts, opts["--on"], job_id, drop, unqueued)
+    finally:
+        if exit_path is not None:
+            try:
+                sys.stdout.flush()
+                sys.stderr.flush()
+                write_request(exit_path, None, raw=b"%d\n" % status)
+            except OSError:
+                pass
+    return status
+
+
+def run_job(argv, job_class, counts, on, job_id, drop, unqueued):
+    granted = False
     body = dict({"id": job_id, "class": job_class, "argv": argv, "cwd": os.getcwd(),
                  "pid": os.getpid(), "state": "waiting"}, **counts)
     request = os.path.join(drop, job_id + ".json") if drop is not None else None
-    on = (opts["--on"] or "").strip()
+    on = (on or "").strip()
     if on and drop is None:
         say("not sent to %s: %s; running here" % (on, unqueued))
     elif on:
@@ -663,7 +864,22 @@ def run(args):
         if isinstance(granted, dict) and granted.get("state") == "sent":
             if lock is not None:
                 os.close(lock)
-            return said_sent(granted)
+            machine = said_sent(granted)
+            status = NOT_FOLLOWED
+            try:
+                status = follow_sent(job_id, machine)
+            except KeyboardInterrupt:
+                # Cancelled here: skein stops it there too.
+                try:
+                    write_request(request, dict(body, state="cancelled"))
+                except OSError:
+                    pass
+                raise
+            try:
+                write_request(request, dict(body, state="done", exit=status))
+            except OSError:
+                pass
+            return status
         if granted is False and not os.path.exists(request):
             request = None
     if isinstance(granted, dict):

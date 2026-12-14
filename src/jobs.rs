@@ -472,10 +472,13 @@ impl Job {
         self.repo.starts_with(VISITING)
     }
 
-    /// Waiting, running, or on its way to another machine (`sending`, [`remote`]): a job whose
-    /// wrapper is still there to end it.
+    /// Waiting, running, on its way to another machine (`sending`) or running there (`sent`,
+    /// [`remote`]): a job whose wrapper is still there to end it.
     fn is_active(&self) -> bool {
-        self.state == "waiting" || self.state == "granted" || self.state == "sending"
+        self.state == "waiting"
+            || self.state == "granted"
+            || self.state == "sending"
+            || self.state == "sent"
     }
 
     /// The seconds a granted job has been idle at `now`, once it counts as idle: read under
@@ -1470,7 +1473,7 @@ pub fn tick(
     let stops = read_stops(&stops_dir(places));
     apply_owner_stops(&mut queue, &stops, now);
     // Where each job sent to another machine went, or why it runs here (SKEIN-1743).
-    remote::apply_results(&mut queue, &remote::results_dir(places), now);
+    remote::apply_results(&mut queue, &remote::results_dir(places));
     // What each command used before (SKEIN-1421), read only on a tick that needs it: one with a
     // job that ended or one waiting.
     let mut history: Option<history::History> = None;
@@ -1613,7 +1616,13 @@ pub fn tick(
     // Every running job capped at the cores it holds while any other job is running or waiting,
     // and uncapped while it is alone (SKEIN-1586): written each tick, so the cap follows a grant,
     // a job's cores lent and taken back, and the queue emptying, before any view says `granted`.
-    let others = queue.jobs.iter().filter(|j| j.is_active()).count() > 1;
+    // A job running on another machine (`sent`) takes nothing here, so it is nobody's other.
+    let others = queue
+        .jobs
+        .iter()
+        .filter(|j| j.is_active() && j.state != "sent")
+        .count()
+        > 1;
     for job in queue.jobs.iter_mut().filter(|j| j.state == "granted") {
         let cores = others.then(|| job.holds());
         if cgroup::cap(&places.cgroups, &job.box_name, &job.id, cores) == Some(true) {
@@ -2069,8 +2078,16 @@ pub struct FleetJob {
     pub short: String,
     /// Its whole command, as the box wrote it, cut to 300 characters.
     pub command: String,
-    /// `waiting` or `granted`.
+    /// `waiting`, `granted`, or `sent`: running on another machine, [`FleetJob::on`].
     pub state: String,
+    /// The machine a `sent` job runs on, as it paired (SKEIN-1744): the row reads "on mini-01".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub on: String,
+    /// Whose a visiting box's job is: "from m3-max · synapse/amber-fox", from skein's own record of
+    /// the visiting box (`repos::visiting`), never from anything the box wrote. Empty for this
+    /// machine's own jobs.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
     /// The cores it asked for, the fewest it will start with, and those it was granted.
     pub cores: u32,
     pub min: u32,
@@ -2140,6 +2157,16 @@ pub fn fleet_view(
             short: job.short.clone(),
             command: job.command.clone(),
             state: job.state.clone(),
+            on: match job.state.as_str() {
+                "sent" => job.on.clone(),
+                _ => String::new(),
+            },
+            from: match job.visiting() {
+                true => crate::repos::visiting::for_box(&job.box_name)
+                    .map(|v| format!("from {} · {}/{}", v.from_machine, v.from_repo, v.from_box))
+                    .unwrap_or_default(),
+                false => String::new(),
+            },
             cores: job.cores,
             min: job.min,
             granted_cores: job.granted_cores,
@@ -2182,10 +2209,12 @@ pub fn fleet_view(
             exit: job.exit.filter(|_| job.state == "done"),
         }
     };
+    // Running here, then running on another machine (SKEIN-1744), then waiting.
     let mut jobs: Vec<FleetJob> = queue
         .jobs
         .iter()
         .filter(|j| j.state == "granted")
+        .chain(queue.jobs.iter().filter(|j| j.state == "sent"))
         .map(|j| row(j, None))
         .collect();
     jobs.extend(

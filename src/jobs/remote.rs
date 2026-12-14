@@ -12,6 +12,12 @@
 //! [`super::Job::on_said`]. Only the tick writes the queue, as for the owner's stops. The queue
 //! needs nothing else of the send, which is why the sending, the machine port and the files are in
 //! `crate::remotejob` and not here.
+//!
+//! **A `sent` job is still active** (SKEIN-1744): it holds no cores, but its wrapper is waiting for
+//! the far job's output and status, so the owner can stop it, a wrapper killed under it ends it as
+//! `gone`, and it ends when its wrapper writes `done` with the status that came back. While it is
+//! `sent`, the loop hands it to the follower too ([`to_send`], `follow` set), which brings its output
+//! into [`remote_dir`].
 
 use super::*;
 
@@ -61,7 +67,7 @@ pub fn write_outcome(
 }
 
 /// Apply every send's outcome to its job, if the job is still being sent, and remove it.
-pub fn apply_results(queue: &mut Queue, dir: &Path, now: DateTime<Utc>) {
+pub fn apply_results(queue: &mut Queue, dir: &Path) {
     let Ok(boxes) = std::fs::read_dir(dir) else {
         return;
     };
@@ -96,8 +102,8 @@ pub fn apply_results(queue: &mut Queue, dir: &Path, now: DateTime<Utc>) {
             };
             match outcome {
                 Outcome::Sent(sent) => {
+                    // Not ended: it runs there, and ends when its wrapper says the status.
                     job.state = "sent".into();
-                    job.ended = stamp(now);
                     job.reason = format!("running on {}", sent.machine);
                     job.sent = Some(sent);
                 }
@@ -111,26 +117,39 @@ pub fn apply_results(queue: &mut Queue, dir: &Path, now: DateTime<Utc>) {
     }
 }
 
-/// One job to send, as the queue holds it.
+/// One job to send, or to follow once sent, as the queue holds it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ToSend {
     pub box_name: String,
     pub id: String,
     pub on: String,
+    /// Its wrapper's pid, as the queue first saw it: while it is in its box, someone is reading.
+    pub pid: u32,
+    /// Sent already: its output is to be brought back, not its files sent.
+    pub follow: bool,
 }
 
-/// The jobs the queue holds as `sending`.
+/// The jobs the queue holds as `sending`, and those `sent` whose output is still to come.
 pub fn to_send(queue: &Queue) -> Vec<ToSend> {
     queue
         .jobs
         .iter()
-        .filter(|j| j.state == "sending")
+        .filter(|j| j.state == "sending" || j.state == "sent")
         .map(|j| ToSend {
             box_name: j.box_name.clone(),
             id: j.id.clone(),
             on: j.on.clone(),
+            pid: j.pid,
+            follow: j.state == "sent",
         })
         .collect()
+}
+
+/// Where the output of box `box_name`'s jobs sent to other machines is brought back to: under its
+/// state's `signals/`, which the box reads and cannot write, as its view is
+/// ([`super::view_path`]). `<id>.out` is the output, `<id>.end` its end (`crate::remotejob::End`).
+pub fn remote_dir(places: &Places, box_name: &str) -> PathBuf {
+    places.states.join(box_name).join("signals").join("remote")
 }
 
 #[cfg(test)]
@@ -188,6 +207,7 @@ pub(crate) mod tests {
             .iter()
             .all(|j| j.state == "sending" && j.on == "mini-01"));
         assert_eq!(to_send(&queue).len(), 2);
+        assert!(to_send(&queue).iter().all(|t| !t.follow));
         let dir = results_dir(&places);
         write_outcome(
             &dir,
@@ -203,7 +223,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         write_outcome(&dir, "demo-one", "j-2", &Outcome::Sent(sent.clone())).unwrap();
-        apply_results(&mut queue, &dir, now);
+        apply_results(&mut queue, &dir);
         let j1 = queue.jobs.iter().find(|j| j.id == "j-1").unwrap();
         assert_eq!(
             (j1.state.as_str(), j1.on_said.as_str()),
@@ -211,10 +231,15 @@ pub(crate) mod tests {
         );
         let j2 = queue.jobs.iter().find(|j| j.id == "j-2").unwrap();
         assert_eq!((j2.state.as_str(), j2.sent.as_ref()), ("sent", Some(&sent)));
-        assert!(to_send(&queue).is_empty());
+        // Sent is not ended: its wrapper still waits for what comes back, so it stays active, is
+        // followed, and the owner can stop it (SKEIN-1744).
+        assert!(j2.ended.is_empty() && j2.is_active(), "{j2:?}");
+        let followed = to_send(&queue);
+        assert_eq!(followed.len(), 1);
+        assert!(followed[0].follow && followed[0].id == "j-2");
         // A late outcome for a job no longer being sent changes nothing.
         write_outcome(&dir, "demo-one", "j-1", &Outcome::Sent(sent)).unwrap();
-        apply_results(&mut queue, &dir, now);
+        apply_results(&mut queue, &dir);
         assert_eq!(
             queue.jobs.iter().find(|j| j.id == "j-1").unwrap().state,
             "waiting"

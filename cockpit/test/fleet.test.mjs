@@ -115,6 +115,23 @@ test("the heavy jobs column says what runs, when each waiting job starts, and wh
   assert.deepEqual(fleetJobs(null), { head: "", running: [], waiting: [], finished: [], stale: false });
 });
 
+// Jobs between machines (SKEIN-1744): a job of this machine's running on another is running, on
+// that machine, with Stop, and is not waiting; another machine's job running here is named as whose
+// it is. What would make it fail: a sent job left among the waiting (it reads "waiting", with Cancel),
+// its machine not said, or a visiting job named after its visiting box rather than where it came from.
+test("a job on another machine is running there, and another machine's job here says whose it is", () => {
+  const j = fleetJobs({ jobs: [
+    { box: "synapse-amber", repo: "synapse", id: "j1", short: "cargo test", state: "sent", on: "mini-01", cores: 4, secs: 250 },
+    { box: "visiting-f1ee7abc-amber", repo: "visiting-f1ee7abc-synapse", id: "j2", short: "cargo build", state: "granted",
+      from: "from m3-max · synapse/amber", cores: 2, granted_cores: 2, secs: 30 },
+  ] });
+  assert.deepEqual(j.waiting, []);
+  assert.deepEqual(j.running.map(r => [r.id, r.line, r.where]), [
+    ["j2", "2 cores granted · 30s", "from m3-max · synapse/amber"],
+    ["j1", "on mini-01 · 4 min", "synapse-amber · synapse"],
+  ]);
+});
+
 // SKEIN-1633's exit status on a finished job. Fails on: a done job with an exit read as "Ended", a
 // non-zero exit read as passed, the exit believed on a stopped job, or a done job without one
 // claimed to have passed.

@@ -23,13 +23,29 @@
 //! (`fleet::open_window`), so the wrapper is in that box's cgroup and files into this machine's
 //! own queue, which grants it cores and measures it as for any box here.
 //!
-//! # Not here yet
+//! # Output, status and stop (SKEIN-1744, build item 7)
 //!
-//! The job's output, its status and its stop across machines are build item 7; visiting jobs
-//! ranking after local ones is item 8. Until item 7, the wrapper on the sending side says where its
-//! job went and exits [`NOT_FOLLOWED`]; the window on the receiving side is named after the job
-//! (`job-<id>`), which is what item 7 finds it by, and the visiting box's jobs are its repo's,
-//! `visiting-…` (`jobs::repo_of_box`), which is what item 8 ranks by.
+//! The job there keeps the sending job's id (`skein-job run --id <id> --keep-output`), so its
+//! window is `job-<id>`, its queue entry there is the visiting box's `<id>`, and its output and
+//! status land in the visiting box's drop-box as `<id>.out` and `<id>.exit`.
+//!
+//! - **Output, by byte offset.** The sending machine's follower ([`follow`]) asks [`OUTPUT_PATH`]
+//!   for what lies past what it already has ([`output`]), appends it to the box's
+//!   `signals/remote/<id>.out` (`jobs::remote::remote_dir`), and on the end writes `<id>.end`
+//!   ([`End`]). A dropped link loses nothing: the next ask starts where the file ends. The wrapper
+//!   prints the file as it grows and exits with the status.
+//! - **Stop.** The owner's Stop of the `sent` job here, or the wrapper cancelled (Ctrl-C), is told
+//!   to the far machine ([`STOP_PATH`], [`stop`]), which stops its job as its own cockpit's Stop
+//!   does; the far wrapper says so and exits 137, and that comes back as any end does. Stop on the
+//!   far machine's own Heavy jobs is that same Stop.
+//! - **Lost touch.** A machine that does not answer for [`LOST_AFTER`] ends the job here with
+//!   [`NOT_FOLLOWED`] and "lost touch with mini-01; the job may still be running there".
+//! - **Nobody reading.** On the far machine a job whose output nobody asked for in
+//!   [`UNREAD_STOP`] is stopped, and output whose job ended [`KEEP_OUTPUT`] ago is removed
+//!   ([`sweep`]).
+//!
+//! Visiting jobs rank after local ones (item 8) by their repo, `visiting-…`
+//! (`jobs::repo_of_box`), SKEIN-1745.
 
 use crate::jobs::remote::{results_dir, write_outcome, Outcome, Sent, ToSend};
 use crate::jobs::{Places, Request, CLASSES};
@@ -44,10 +60,27 @@ pub const OFFER_PATH: &str = "/machine/jobs/offer";
 /// The machine port's route a job and its missing files are sent to.
 pub const SEND_PATH: &str = "/machine/jobs/send";
 
-/// The status the wrapper exits with once its job is running on another machine, until build item
-/// 7 brings the status back: 75, the wrapper's existing status for a job that ended without its
-/// command's status here (`src/plugin/bin/skein-job`, which spells it the same).
+/// The machine port's route the sending machine reads a job's output and end from.
+pub const OUTPUT_PATH: &str = "/machine/jobs/output";
+/// The machine port's route the sending machine stops a job with.
+pub const STOP_PATH: &str = "/machine/jobs/stop";
+
+/// The status a job sent elsewhere ends with when its own could not be brought back: 75, the
+/// wrapper's existing status for a job that ended without its command's status here
+/// (`src/plugin/bin/skein-job`, which spells it the same).
 pub const NOT_FOLLOWED: i32 = 75;
+/// The status of a job the owner stopped, as the wrapper exits with it (`STOPPED_STATUS`).
+pub const STOPPED: i32 = 137;
+/// How long the far machine may not answer before a followed job is given up here: the design's
+/// 60 s.
+pub const LOST_AFTER: Duration = Duration::from_secs(60);
+/// How long a job there may go with nobody asking for its output before it is stopped: the
+/// design's 30 minutes, for a sending machine that went away.
+pub const UNREAD_STOP: Duration = Duration::from_secs(30 * 60);
+/// How long a job's output is kept there after it ended: the design's 24 hours.
+pub const KEEP_OUTPUT: Duration = Duration::from_secs(24 * 3600);
+/// The most of a job's output one ask carries.
+pub const OUTPUT_CHUNK: u64 = 1 << 20;
 
 /// The most a box's file list may be: some 100,000 paths.
 const MAX_LIST_BYTES: u64 = 16 << 20;
@@ -58,11 +91,21 @@ const OFFER_WAIT: Duration = Duration::from_secs(30);
 /// How long a send may take to be answered: the far side unpacks and may start a box first.
 const SEND_WAIT: Duration = Duration::from_secs(300);
 
-/// What the queue's loop sends its `sending` jobs to ([`crate::jobs::watch_jobs`]): each job not
-/// already on its way is sent on a thread of its own, its outcome left for the tick.
+/// What the queue's loop sends its `sending` and `sent` jobs to ([`crate::jobs::watch_jobs`]): each
+/// job not already on its way is sent, or followed, on a thread of its own. About once a minute it
+/// also sweeps the visiting boxes' output ([`sweep`]).
 pub fn dispatcher() -> impl Fn(Vec<ToSend>) + Send + Sync + 'static {
     let going = std::sync::Arc::new(std::sync::Mutex::new(BTreeSet::new()));
-    move |jobs| dispatch(jobs, &going, &Places::live())
+    let swept = std::sync::Mutex::new(None::<std::time::Instant>);
+    move |jobs| {
+        dispatch(jobs, &going, &Places::live());
+        let Ok(mut last) = swept.lock() else { return };
+        if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            *last = Some(std::time::Instant::now());
+            let home = crate::config::skein_home();
+            std::thread::spawn(move || sweep(&home, &Places::live(), std::time::SystemTime::now()));
+        }
+    }
 }
 
 /// Send each of `jobs` not already on its way, each on a thread of its own, its outcome left for
@@ -81,6 +124,15 @@ pub fn dispatch(
         }
         let going = going.clone();
         let places = places.clone();
+        if job.follow {
+            std::thread::spawn(move || {
+                follow_live(&places, &crate::config::skein_home(), &job);
+                if let Ok(mut g) = going.lock() {
+                    g.remove(&job);
+                }
+            });
+            continue;
+        }
         std::thread::spawn(move || {
             let outcome = send(&places, &crate::config::skein_home(), &job);
             if let Err(e) = write_outcome(&results_dir(&places), &job.box_name, &job.id, &outcome) {
@@ -455,13 +507,537 @@ pub fn forget_visiting(home: &Path, fleet_id: &str) -> Vec<String> {
     kept
 }
 
-/// The wrapper's command line in the visiting box: this machine's own queue, the job's class and
-/// ask, and its command.
+// ───────────────────────── output, status and stop (SKEIN-1744) ─────────────────────────
+
+/// What the sending machine asks of a job it sent: its output past `from` bytes, or its stop.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Follow {
+    pub from_box: String,
+    pub id: String,
+    #[serde(default)]
+    pub from: u64,
+}
+
+/// The head of an answer to [`OUTPUT_PATH`], ahead of the output's bytes ([`output_reply`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OutputHead {
+    /// The offset the bytes start at.
+    pub from: u64,
+    /// How many bytes follow the head.
+    pub len: u64,
+    /// The output's whole length when it was read.
+    pub size: u64,
+    /// The job's status once it has ended there; its output is then whole at `size`.
+    #[serde(default)]
+    pub ended: Option<i32>,
+}
+
+/// How a job sent elsewhere ended, kept as `<id>.end` beside its output here: the status its
+/// wrapper exits with, a line it says first, and the length its output ends at.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct End {
+    pub exit: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    pub size: u64,
+}
+
+/// The visiting box of `peer`'s box `from_box`, if it has one here. Asking never makes one.
+fn visiting_of(
+    home: &Path,
+    peer: &crate::machine::pair::Peer,
+    from_box: &str,
+) -> Result<crate::repos::visiting::Visiting, Refused> {
+    crate::repos::visiting::of_fleet(home, &peer.fleet_id)
+        .into_iter()
+        .find(|v| v.from_box == from_box)
+        .ok_or_else(|| (404, format!("{from_box} has sent no job here")))
+}
+
+/// The mark that the sending machine read a job's output: its modification time is when.
+fn read_mark(home: &Path, box_name: &str, id: &str) -> PathBuf {
+    home.join("private")
+        .join("machine")
+        .join("visiting-read")
+        .join(box_name)
+        .join(id)
+}
+
+/// The output of a job `peer` sent here, past `ask.from`, at most [`OUTPUT_CHUNK`] of it, and its
+/// status once it has ended. Marks it read, for [`sweep`].
+pub fn output(
+    home: &Path,
+    peer: &crate::machine::pair::Peer,
+    ask: &Follow,
+) -> Result<(OutputHead, Vec<u8>), Refused> {
+    if !crate::jobs::id_is_nameable(&ask.id) {
+        return Err((400, "that is not a job's id".into()));
+    }
+    let v = visiting_of(home, peer, &ask.from_box)?;
+    let mark = read_mark(home, &v.box_name, &ask.id);
+    if let Some(dir) = mark.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&mark, b"");
+    read_output(
+        Path::new(&crate::jobs::box_requests_dir(&v.box_name)),
+        &ask.id,
+        ask.from,
+    )
+    .map_err(|e| (500, e))
+}
+
+/// Job `id`'s output in the drop-box `drop`, past `from`. The status is read **before** the
+/// output, and the wrapper writes it only after its last byte, so a job read as ended has all of
+/// its output at `size`. Both are files the box wrote, so both are read as `boxfile` reads one.
+pub fn read_output(drop: &Path, id: &str, from: u64) -> Result<(OutputHead, Vec<u8>), String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let nothing = |ended| {
+        Ok((
+            OutputHead {
+                from,
+                ended,
+                ..OutputHead::default()
+            },
+            Vec::new(),
+        ))
+    };
+    let Ok(dir) = crate::boxfile::Dir::open(drop) else {
+        return nothing(None);
+    };
+    let ended = crate::boxfile::read_text(&dir.path(format!("{id}.exit")), 64)
+        .ok()
+        .and_then(|t| t.trim().parse::<i32>().ok());
+    let (mut file, meta) = match crate::boxfile::open(&dir.path(format!("{id}.out"))) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return nothing(ended),
+        Err(e) => return Err(format!("its output could not be read: {e}")),
+    };
+    let size = meta.len();
+    let mut bytes = Vec::new();
+    if from < size {
+        file.seek(SeekFrom::Start(from))
+            .map_err(|e| format!("its output could not be read: {e}"))?;
+        file.take(OUTPUT_CHUNK.min(size - from))
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("its output could not be read: {e}"))?;
+    }
+    Ok((
+        OutputHead {
+            from,
+            len: bytes.len() as u64,
+            size,
+            ended,
+        },
+        bytes,
+    ))
+}
+
+/// The body of an answer to [`OUTPUT_PATH`]: the head's length in eight bytes, the head, the bytes.
+pub fn output_reply(head: &OutputHead, bytes: &[u8]) -> Vec<u8> {
+    let head = serde_json::to_vec(head).unwrap_or_default();
+    let mut out = Vec::with_capacity(8 + head.len() + bytes.len());
+    out.extend_from_slice(&(head.len() as u64).to_be_bytes());
+    out.extend_from_slice(&head);
+    out.extend_from_slice(bytes);
+    out
+}
+
+/// [`output_reply`] read back; `None` when it is not one, or its bytes are not as long as it says.
+pub fn parse_output_reply(body: &[u8]) -> Option<(OutputHead, Vec<u8>)> {
+    let len = u64::from_be_bytes(body.get(..8)?.try_into().ok()?) as usize;
+    let head: OutputHead = serde_json::from_slice(body.get(8..8usize.checked_add(len)?)?).ok()?;
+    let bytes = body.get(8 + len..)?.to_vec();
+    (bytes.len() as u64 == head.len).then_some((head, bytes))
+}
+
+/// Stop the job `peer` sent here, as this machine's own cockpit's Stop does: its wrapper says it
+/// was stopped and exits [`STOPPED`], and that is what the sending machine reads next.
+pub fn stop(home: &Path, peer: &crate::machine::pair::Peer, ask: &Follow) -> Result<(), Refused> {
+    if !crate::jobs::id_is_nameable(&ask.id) {
+        return Err((400, "that is not a job's id".into()));
+    }
+    let v = visiting_of(home, peer, &ask.from_box)?;
+    crate::jobs::stop_from_cockpit(&v.box_name, &ask.id)
+        .map(|_| ())
+        .map_err(|why| (409, why))
+}
+
+/// What a follower asks of the far machine: [`OUTPUT_PATH`] and [`STOP_PATH`] over the machine
+/// port in skein-server ([`follow_live`]); a test's own stand-in otherwise.
+pub trait Far {
+    fn output(&mut self, from: u64) -> Result<(OutputHead, Vec<u8>), String>;
+    fn stop(&mut self) -> Result<(), String>;
+}
+
+/// What a follower watches here, and how often it asks.
+pub struct Watch<'a> {
+    /// Its wrapper is still in its box: somebody is reading.
+    pub alive: &'a dyn Fn() -> bool,
+    /// The owner stopped it here, or its wrapper was cancelled.
+    pub stopped: &'a dyn Fn() -> bool,
+    pub poll: Duration,
+    pub lost_after: Duration,
+}
+
+/// Follow one job sent to `machine`: append its output to `<dir>/<id>.out` from where that file
+/// ends, until it ends there, and then write `<id>.end`. Tells the far machine to stop it once
+/// `watch.stopped` says so, which is checked before whether its wrapper is still here, so a wrapper
+/// cancelled and gone still has its job stopped. Answers the end written, or `None` when its
+/// wrapper left first: nobody is reading, and the far machine stops it in [`UNREAD_STOP`].
+pub fn follow(
+    dir: &Path,
+    id: &str,
+    machine: &str,
+    far: &mut dyn Far,
+    watch: &Watch,
+) -> Option<End> {
+    use std::io::Write;
+    let out = dir.join(format!("{id}.out"));
+    let end_at = dir.join(format!("{id}.end"));
+    if let Ok(t) = std::fs::read_to_string(&end_at) {
+        return serde_json::from_str(&t).ok();
+    }
+    std::fs::create_dir_all(dir).ok()?;
+    let mut offset = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+    let finish = |exit: i32, said: Option<String>, size: u64| -> Option<End> {
+        let end = End { exit, said, size };
+        crate::jobs::write_json(&end_at, &end).ok()?;
+        Some(end)
+    };
+    let mut heard = std::time::Instant::now();
+    let mut stop_asked: Option<std::time::Instant> = None;
+    let mut stop_told = false;
+    loop {
+        if (watch.stopped)() {
+            let at = *stop_asked.get_or_insert_with(std::time::Instant::now);
+            if !stop_told {
+                match far.stop() {
+                    Ok(()) => stop_told = true,
+                    Err(why) if at.elapsed() >= watch.lost_after => {
+                        return finish(
+                            STOPPED,
+                            Some(format!(
+                                "stopped here, but {machine} did not stop it ({why}); it may still \
+                                 be running there"
+                            )),
+                            offset,
+                        )
+                    }
+                    Err(_) => {}
+                }
+            } else if at.elapsed() >= watch.lost_after {
+                return finish(
+                    STOPPED,
+                    Some(format!(
+                        "stopped here; {machine} has not said the job ended, so it may still be \
+                         running there"
+                    )),
+                    offset,
+                );
+            }
+        } else if !(watch.alive)() {
+            return None;
+        }
+        match far.output(offset) {
+            Ok((head, bytes)) => {
+                heard = std::time::Instant::now();
+                if head.from == offset && !bytes.is_empty() {
+                    let mut f = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&out)
+                        .ok()?;
+                    f.write_all(&bytes).ok()?;
+                    offset += bytes.len() as u64;
+                    continue;
+                }
+                if let Some(exit) = head.ended.filter(|_| offset >= head.size) {
+                    return finish(exit, None, offset);
+                }
+            }
+            Err(_) if heard.elapsed() >= watch.lost_after => {
+                return finish(
+                    NOT_FOLLOWED,
+                    Some(format!(
+                        "lost touch with {machine}; the job may still be running there"
+                    )),
+                    offset,
+                );
+            }
+            Err(_) => {}
+        }
+        std::thread::sleep(watch.poll);
+    }
+}
+
+/// The far machine over its machine port.
+struct Live<'a> {
+    home: &'a Path,
+    peer: &'a crate::machine::pair::Peer,
+    from_box: &'a str,
+    id: &'a str,
+}
+
+impl Live<'_> {
+    fn ask(&self, path: &str, from: u64, max_reply: u64) -> Result<Vec<u8>, String> {
+        let body = serde_json::to_vec(&Follow {
+            from_box: self.from_box.to_string(),
+            id: self.id.to_string(),
+            from,
+        })
+        .map_err(|e| e.to_string())?;
+        let reply = crate::machine::call::call(
+            self.home,
+            self.peer,
+            "POST",
+            path,
+            crate::machine::call::Body {
+                content_type: "application/json",
+                len: body.len() as u64,
+                write: &mut |w| w.write_all(&body),
+            },
+            crate::machine::call::Wait {
+                for_answer: OFFER_WAIT,
+                max_reply,
+            },
+        )?;
+        match reply.status {
+            200 => Ok(reply.body),
+            _ => Err(reply.said()),
+        }
+    }
+}
+
+impl Far for Live<'_> {
+    fn output(&mut self, from: u64) -> Result<(OutputHead, Vec<u8>), String> {
+        let body = self.ask(OUTPUT_PATH, from, OUTPUT_CHUNK + (64 << 10))?;
+        parse_output_reply(&body).ok_or_else(|| format!("{} answered unreadably", self.peer.name))
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        self.ask(STOP_PATH, 0, 64 << 10).map(|_| ())
+    }
+}
+
+/// Whether the owner stopped `job` here, or its wrapper cancelled it: the queue says so, or, before
+/// the tick has read it, the wrapper's own request does.
+fn stopped_here(places: &Places, job: &ToSend) -> bool {
+    let queue = crate::jobs::read_queue(&places.queue);
+    if queue.jobs.iter().any(|j| {
+        j.box_name == job.box_name
+            && j.id == job.id
+            && (j.state == "stopped" || j.state == "cancelled")
+    }) {
+        return true;
+    }
+    crate::boxfile::read_in(
+        &places.requests.join(&job.box_name),
+        &format!("{}.json", job.id),
+        crate::jobs::MAX_REQUEST_BYTES,
+    )
+    .ok()
+    .and_then(|t| serde_json::from_str::<Request>(&t).ok())
+    .is_some_and(|r| r.state == "cancelled")
+}
+
+/// Follow one `sent` job in skein-server ([`follow`] against the machine port).
+fn follow_live(places: &Places, home: &Path, job: &ToSend) {
+    let dir = crate::jobs::remote::remote_dir(places, &job.box_name);
+    let Some(peer) = crate::machine::call::peer_named(home, &job.on) else {
+        let end = dir.join(format!("{}.end", job.id));
+        if !end.exists() && std::fs::create_dir_all(&dir).is_ok() {
+            let size = std::fs::metadata(dir.join(format!("{}.out", job.id)))
+                .map(|m| m.len())
+                .unwrap_or(0);
+            let _ = crate::jobs::write_json(
+                &end,
+                &End {
+                    exit: NOT_FOLLOWED,
+                    said: Some(format!(
+                        "{} is no longer paired with this machine; the job may still be running \
+                         there",
+                        job.on
+                    )),
+                    size,
+                },
+            );
+        }
+        return;
+    };
+    let mut far = Live {
+        home,
+        peer: &peer,
+        from_box: &job.box_name,
+        id: &job.id,
+    };
+    let alive = || crate::jobs::pid_in_box(&places.cgroups, &job.box_name, job.pid);
+    let stopped = || stopped_here(places, job);
+    follow(
+        &dir,
+        &job.id,
+        &peer.name,
+        &mut far,
+        &Watch {
+            alive: &alive,
+            stopped: &stopped,
+            poll: Duration::from_millis(500),
+            lost_after: LOST_AFTER,
+        },
+    );
+}
+
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::symlink_metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+}
+
+fn older_than(at: Option<std::time::SystemTime>, now: std::time::SystemTime, by: Duration) -> bool {
+    at.and_then(|t| now.duration_since(t).ok())
+        .is_some_and(|age| age >= by)
+}
+
+/// Tidy what jobs between machines leave, at `now`. On the machine that ran them: a job whose
+/// output nobody asked for in [`UNREAD_STOP`] is stopped (asked once each [`UNREAD_STOP`]), and the
+/// output of one that ended [`KEEP_OUTPUT`] ago is removed. On the machine that sent them: output
+/// brought back [`KEEP_OUTPUT`] ago is removed.
+pub fn sweep(home: &Path, places: &Places, now: std::time::SystemTime) {
+    for v in crate::repos::visiting::all(home) {
+        let drop = places.requests.join(&v.box_name);
+        let Ok(names) = std::fs::read_dir(&drop) else {
+            continue;
+        };
+        for name in names.flatten() {
+            let Some(id) = name
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(".out"))
+                .filter(|id| crate::jobs::id_is_nameable(id))
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let out = drop.join(format!("{id}.out"));
+            let exit = drop.join(format!("{id}.exit"));
+            let mark = read_mark(home, &v.box_name, &id);
+            if exit.exists() {
+                if older_than(modified(&exit), now, KEEP_OUTPUT) {
+                    let _ = std::fs::remove_file(&out);
+                    let _ = std::fs::remove_file(&exit);
+                    let _ = std::fs::remove_file(&mark);
+                }
+                continue;
+            }
+            let read = modified(&mark).or_else(|| modified(&out));
+            if older_than(read, now, UNREAD_STOP)
+                && crate::jobs::ask_owner_stop(places, &v.box_name, &id).is_ok()
+            {
+                if let Some(dir) = mark.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(&mark, b"");
+            }
+        }
+    }
+    for b in std::fs::read_dir(&places.states)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let dir = b.path().join("signals").join("remote");
+        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if older_than(modified(&f.path()), now, KEEP_OUTPUT) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+    }
+}
+
+// ───────────────────────── the wait line's offer (SKEIN-1744) ─────────────────────────
+
+/// A paired machine a waiting job here could be sent to now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Offer {
+    /// As it paired: what `--on` takes.
+    pub name: String,
+    /// What a waiting job could start with there.
+    pub free: u32,
+    /// Unix seconds: when it said so.
+    pub heard_at: u64,
+}
+
+/// What a box reads to offer another machine: `signals/machines.json` beside its view.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Offers {
+    /// RFC3339, when skein wrote it.
+    pub at: String,
+    pub machines: Vec<Offer>,
+}
+
+/// The paired machines a job here could go to at `now` (Unix seconds): heard from within
+/// `look::FRESH_FOR`, taking jobs, of this architecture and protocol, with cores free. The same
+/// checks a send makes, so a machine is never offered that the send would refuse.
+pub fn offerable(home: &Path, now: u64) -> Vec<Offer> {
+    let fresh = crate::machine::look::FRESH_FOR.as_secs();
+    crate::machine::pair::peers(home)
+        .into_iter()
+        .filter_map(|p| {
+            let heard = crate::machine::look::heard(&p.fleet_id)?;
+            let at = heard.at.filter(|at| now.saturating_sub(*at) < fresh)?;
+            let s = heard.status?;
+            let ok = s.takes_jobs
+                && s.arch == std::env::consts::ARCH
+                && s.protocol == crate::machine::pair::PROTOCOL;
+            let free = s.cores_free.filter(|f| ok && *f > 0)?;
+            Some(Offer {
+                name: p.name,
+                free,
+                heard_at: at,
+            })
+        })
+        .collect()
+}
+
+/// Write each box's offer of `machines`, for a box whose repo lets its jobs leave (`Repo::
+/// jobs_may_leave`), and remove it for every other box: a box never sees a machine offered that its
+/// repo's switch would keep its job from. Only into a box state that has its `signals/` already.
+pub fn write_offers(places: &Places, machines: &[Offer], at: chrono::DateTime<chrono::Utc>) {
+    let said = Offers {
+        at: at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        machines: machines.to_vec(),
+    };
+    for b in std::fs::read_dir(&places.states)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let Ok(name) = b.file_name().into_string() else {
+            continue;
+        };
+        let signals = b.path().join("signals");
+        let path = signals.join("machines.json");
+        let leaves = !machines.is_empty()
+            && crate::util::valid_name(&name)
+            && crate::repos::repo_for_box(&name).is_some_and(|r| r.jobs_may_leave);
+        if leaves && signals.is_dir() {
+            let _ = crate::jobs::write_json(&path, &said);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// The wrapper's command line in the visiting box: the sending job's id, its output kept where
+/// [`output`] reads it, this machine's own queue, the job's class and ask, and its command.
 pub fn wrapper_argv(job: &SendJob) -> Vec<String> {
     let mut argv = vec![
         "python3".to_string(),
         format!("{}/bin/skein-job", crate::runtime::plugin_dir()),
         "run".to_string(),
+        "--id".to_string(),
+        job.id.clone(),
+        "--keep-output".to_string(),
         "--class".to_string(),
         if CLASSES.contains(&job.class.as_str()) {
             job.class.clone()
@@ -485,6 +1061,258 @@ mod tests {
     use super::*;
     use crate::jobs::remote::tests::{file_request, pinned, places};
 
+    /// **A far job's output is read from any offset, and it reads as ended only with its status
+    /// file there, whose answer survives the trip.** What would make it fail: the offset ignored (the
+    /// same bytes sent twice), the status read after the output (a job could read ended with its
+    /// last bytes missing, which the order of reads here cannot show, but the head's `size` does),
+    /// or a reply whose head and bytes do not round-trip.
+    #[test]
+    fn a_far_jobs_output_is_read_by_offset_and_ends_with_its_status() {
+        let dir = crate::testutil::tempdir();
+        let (head, bytes) = read_output(&dir, "j-1", 0).unwrap();
+        assert_eq!((head.size, head.ended, bytes.len()), (0, None, 0));
+        std::fs::write(dir.join("j-1.out"), b"one\ntwo\n").unwrap();
+        let (head, bytes) = read_output(&dir, "j-1", 4).unwrap();
+        assert_eq!(bytes, b"two\n");
+        assert_eq!(
+            (head.from, head.len, head.size, head.ended),
+            (4, 4, 8, None)
+        );
+        std::fs::write(dir.join("j-1.exit"), b"3\n").unwrap();
+        let (head, bytes) = read_output(&dir, "j-1", 8).unwrap();
+        assert_eq!((head.ended, bytes.len()), (Some(3), 0));
+        let reply = output_reply(&head, b"");
+        assert_eq!(parse_output_reply(&reply), Some((head.clone(), Vec::new())));
+        let mut cut = output_reply(&OutputHead { len: 5, ..head }, b"abc");
+        assert_eq!(
+            parse_output_reply(&cut),
+            None,
+            "a reply shorter than it says"
+        );
+        cut.truncate(3);
+        assert_eq!(parse_output_reply(&cut), None);
+    }
+
+    /// A far machine played by the test: output handed out in `chunk`-sized pieces, an end once
+    /// it is all out, and whether it answers at all.
+    struct Played {
+        output: Vec<u8>,
+        chunk: usize,
+        exit: Option<i32>,
+        answers: bool,
+        stops: u32,
+    }
+
+    impl Far for Played {
+        fn output(&mut self, from: u64) -> Result<(OutputHead, Vec<u8>), String> {
+            if !self.answers {
+                return Err("nothing answered".into());
+            }
+            let from = from as usize;
+            let bytes = self.output[from.min(self.output.len())..]
+                .iter()
+                .take(self.chunk)
+                .cloned()
+                .collect::<Vec<u8>>();
+            Ok((
+                OutputHead {
+                    from: from as u64,
+                    len: bytes.len() as u64,
+                    size: self.output.len() as u64,
+                    ended: self.exit,
+                },
+                bytes,
+            ))
+        }
+        fn stop(&mut self) -> Result<(), String> {
+            self.stops += 1;
+            self.exit = Some(STOPPED);
+            self.output
+                .extend_from_slice(b"skein-job: stopped by you\n");
+            Ok(())
+        }
+    }
+
+    fn watch<'a>(alive: &'a dyn Fn() -> bool, stopped: &'a dyn Fn() -> bool) -> Watch<'a> {
+        Watch {
+            alive,
+            stopped,
+            poll: Duration::from_millis(5),
+            lost_after: Duration::from_millis(200),
+        }
+    }
+
+    /// **The follower brings a far job's output back whole, piece by piece and from where its
+    /// file already ends, then writes its end with the far status; a machine that stops answering
+    /// ends it [`NOT_FOLLOWED`] with the design's sentence; the owner's stop here is told there
+    /// once and its end comes back; and a wrapper gone with nothing stopped is followed no more.**
+    /// What would make it fail: an end written before the last bytes (the `.out` short), output
+    /// asked from 0 again after a restart (the first bytes twice), no limit on waiting for a silent
+    /// machine (the test never returns), the stop not told or told on every ask (`stops` not 1), or
+    /// the stop checked after the wrapper's absence (a cancelled job left running there).
+    #[test]
+    fn the_follower_brings_output_and_status_back_and_tells_a_stop_once() {
+        let dir = crate::testutil::tempdir();
+        let yes = || true;
+        let no = || false;
+        let mut far = Played {
+            output: b"line one\nline two\nlast".to_vec(),
+            chunk: 4,
+            exit: Some(5),
+            answers: true,
+            stops: 0,
+        };
+        std::fs::write(dir.join("j-1.out"), b"line").unwrap();
+        let end = follow(&dir, "j-1", "mini-01", &mut far, &watch(&yes, &no)).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("j-1.out")).unwrap(),
+            far.output,
+            "the output did not come back whole, once"
+        );
+        assert_eq!(
+            end,
+            End {
+                exit: 5,
+                said: None,
+                size: far.output.len() as u64
+            }
+        );
+        let kept: End =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("j-1.end")).unwrap()).unwrap();
+        assert_eq!(kept, end);
+
+        let mut silent = Played {
+            output: vec![],
+            chunk: 4,
+            exit: None,
+            answers: false,
+            stops: 0,
+        };
+        let end = follow(&dir, "j-2", "mini-01", &mut silent, &watch(&yes, &no)).unwrap();
+        assert_eq!(end.exit, NOT_FOLLOWED);
+        assert_eq!(
+            end.said.as_deref(),
+            Some("lost touch with mini-01; the job may still be running there")
+        );
+
+        let mut running = Played {
+            output: b"x\n".to_vec(),
+            chunk: 64,
+            exit: None,
+            answers: true,
+            stops: 0,
+        };
+        // Its wrapper cancelled and already gone: the stop is still told.
+        let end = follow(&dir, "j-3", "mini-01", &mut running, &watch(&no, &yes)).unwrap();
+        assert_eq!((end.exit, running.stops), (STOPPED, 1));
+        assert!(std::fs::read_to_string(dir.join("j-3.out"))
+            .unwrap()
+            .ends_with("stopped by you\n"));
+
+        let mut unread = Played {
+            output: vec![],
+            chunk: 4,
+            exit: None,
+            answers: true,
+            stops: 0,
+        };
+        assert_eq!(
+            follow(&dir, "j-4", "mini-01", &mut unread, &watch(&no, &no)),
+            None
+        );
+        assert!(!dir.join("j-4.end").exists());
+    }
+
+    /// **On the machine that ran it, a job whose output nobody read for [`UNREAD_STOP`] is asked to
+    /// stop, and an ended job's output goes after [`KEEP_OUTPUT`]; on the machine that sent it,
+    /// output brought back that long ago goes.** What would make it fail: the unread rule reading
+    /// anything but the read mark (a job read a minute ago stopped), the stop not asked of the
+    /// queue, or output kept for ever on either side.
+    #[test]
+    fn the_sweep_stops_an_unread_job_and_removes_old_output() {
+        let (_g, _env, home) = pinned();
+        let places = places(&home);
+        let v = crate::repos::visiting::ensure(&home, "f1ee7abc-1", "m3-max", "synapse", "amber")
+            .unwrap();
+        let drop = places.requests.join(&v.box_name);
+        std::fs::create_dir_all(&drop).unwrap();
+        file_request(&places, &v.box_name, "j-run");
+        let mut queue = crate::jobs::Queue::default();
+        crate::jobs::merge(
+            &mut queue,
+            &crate::jobs::read_requests(&places.requests),
+            &|_, _| true,
+            &|b| b.to_string(),
+            chrono::Utc::now(),
+        );
+        crate::jobs::write_json(&places.queue, &queue).unwrap();
+        std::fs::write(drop.join("j-run.out"), b"").unwrap();
+        std::fs::write(drop.join("j-read.out"), b"").unwrap();
+        std::fs::write(drop.join("j-old.out"), b"").unwrap();
+        std::fs::write(drop.join("j-old.exit"), b"0").unwrap();
+        let back = crate::jobs::remote::remote_dir(&places, "web-main");
+        std::fs::create_dir_all(&back).unwrap();
+        std::fs::write(back.join("j-9.out"), b"x").unwrap();
+        let now = std::time::SystemTime::now();
+        // A minute on: nothing is old enough.
+        sweep(&home, &places, now + Duration::from_secs(60));
+        assert!(crate::jobs::read_stops(&crate::jobs::stops_dir(&places)).is_empty());
+        assert!(drop.join("j-old.out").exists() && back.join("j-9.out").exists());
+        // Past both: the unread running job is asked to stop, old output goes on both sides.
+        sweep(&home, &places, now + KEEP_OUTPUT + Duration::from_secs(1));
+        assert!(crate::jobs::read_stops(&crate::jobs::stops_dir(&places))
+            .contains(&(v.box_name.clone(), "j-run".to_string())));
+        assert!(!drop.join("j-old.out").exists() && !drop.join("j-old.exit").exists());
+        assert!(
+            drop.join("j-run.out").exists(),
+            "a running job's output went"
+        );
+        assert!(!back.join("j-9.out").exists());
+    }
+
+    /// **A box whose repo lets its jobs leave is told the machines it may offer; every other box
+    /// has the file removed, and with no machine to offer nobody has it.** What would make it
+    /// fail: the repo's switch not read (the `stays` box offered a machine its send would refuse),
+    /// or a stale file left behind once the switch is off.
+    #[test]
+    fn only_a_box_whose_repo_lets_jobs_leave_is_offered_a_machine() {
+        let (_g, _env, home) = pinned();
+        let places = places(&home);
+        crate::repos::save_repos(&[
+            crate::repos::Repo {
+                id: "leaves".into(),
+                jobs_may_leave: true,
+                ..Default::default()
+            },
+            crate::repos::Repo {
+                id: "stays".into(),
+                ..Default::default()
+            },
+        ])
+        .unwrap();
+        for b in ["leaves-one", "stays-one"] {
+            std::fs::create_dir_all(places.states.join(b).join("signals")).unwrap();
+            std::fs::write(places.states.join(b).join("signals/machines.json"), b"{}").unwrap();
+        }
+        let offered = places.states.join("leaves-one/signals/machines.json");
+        let kept = places.states.join("stays-one/signals/machines.json");
+        let m = Offer {
+            name: "mini-01".into(),
+            free: 6,
+            heard_at: 1,
+        };
+        write_offers(&places, std::slice::from_ref(&m), chrono::Utc::now());
+        let said: Offers =
+            serde_json::from_str(&std::fs::read_to_string(&offered).unwrap()).unwrap();
+        assert_eq!(said.machines, vec![m]);
+        assert!(
+            !kept.exists(),
+            "a box whose repo keeps its jobs was offered a machine"
+        );
+        write_offers(&places, &[], chrono::Utc::now());
+        assert!(!offered.exists(), "an offer outlived every machine");
+    }
+
     /// **A job asked onto another machine runs here, saying why, when its repo's switch is off or
     /// the machine is not paired, and nothing is asked of any machine first.** What would make it
     /// fail: the switch read as on when the repo says nothing (a repo's jobs leave without its
@@ -502,6 +1330,8 @@ mod tests {
             box_name: "demo-one".into(),
             id: "j-1".into(),
             on: "mini-01".into(),
+            pid: 1,
+            follow: false,
         };
         file_request(&places, "demo-one", "j-1");
         assert_eq!(
