@@ -2106,7 +2106,16 @@ mod tests {
     /// **What would make this fail:** either line going back to stopping at the cost.
     #[test]
     fn the_door_and_the_docker_config_say_what_writes_them_again() {
-        assert!(door_not_open("skein-fleet", "e").contains(
+        // The door's line names the doorway's pane, whose socket is under the fleet root.
+        let _g = env_lock();
+        let home = tempdir();
+        let root = tempdir();
+        std::env::set_var("SKEIN_HOME", &home);
+        std::env::set_var("SKEIN_FLEET_ROOT", root.as_ref() as &std::path::Path);
+        let door = door_not_open("skein-fleet", "e");
+        std::env::remove_var("SKEIN_FLEET_ROOT");
+        std::env::remove_var("SKEIN_HOME");
+        assert!(door.contains(
             "in the sandbox shows why the doorway did not start, and it needs python3 there; the \
              next box start, or a restart of skein's server, opens it again"
         ));
