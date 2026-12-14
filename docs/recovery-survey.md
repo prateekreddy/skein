@@ -70,7 +70,12 @@ and turned twenty-seven: five `unknown`s, eight of `skein doctor`'s own lines, t
 and eleven of the warden's. Where no step exists it says so — no cgroup delegation is the sandbox's
 answer, which no setting changes — rather than inventing one. What those four sections still mark
 **N** is eight rows: six nobody can be shown (a test fixture, two kept tripwires and three arms
-already deleted), and two the warden forwards from `sbx` or aims at a skein developer.
+already deleted), and two the warden forwards from `sbx` or aims at a skein developer. A fourth
+pass took §8 and §10 and turned seven: the board's state word and the reason under it, the dialog
+a box is held by, the hook and memory-ceiling tokens (read where they reach a person, on the health
+checks), and the mirror's two refusals. It dequeued ten more as **X**: four board tokens the /next
+page draws nowhere, and six §10 sites whose words are gone from the tree or that no page can reach.
+What those two sections still mark **N** is **X** alone.
 
 Two further rows carry no verdict. The Write token row (§7, SKEIN-812, dropped with the old page) is the one documented
 exception to SKEIN-752, added after the 2026-09-09 measurement; and `src/fleet/disk.rs:374` is a
