@@ -26,6 +26,10 @@
 //   - `retry` — `pump_pty`'s own four failures in a box terminal (SKEIN-883). Nothing names the moment
 //     they clear, so the pane tries again at 3s, 10s, 30s, 60s and 120s and then offers the button.
 //     The login modal keeps `no-watch` for the same four, and the button.
+//   - `not-restored` — `ensure_box_session` could not bring the box's session back and the attach
+//     tried anyway failed (SKEIN-1821). It used to close as `child-ended`, which offers nothing, so a
+//     reload was the only retry. Each try starts the session again, so it is tried on `retry`'s
+//     backoff; a pane whose cause is fixed meanwhile comes back with no click.
 //
 // # What is asserted, and why it is pixels
 //
@@ -88,6 +92,16 @@ const PTY_MAX = 24;
 // an inference about a socket.
 const HOLD_CMD = "exec sleep 300";
 const ATTACHED = "attached by the recovery fixture";
+
+// SKEIN-1821's boxes. Each is placed with no checkout, so `ensure_box_session` fails for it ("has no
+// checkout") as it does for every placed box in this fixture; what differs is how the attach that
+// follows ends. UNRESTORED's fails, printing its failure the way `tmux attach` does, until FIXED
+// (a file the suite writes, standing for the person fixing the cause) exists; it then attaches.
+// FINISHED's exits 0: an attach that had a session to enter after all, ending the ordinary way.
+const UNRESTORED = "recovery-unrestored";
+const SPENT = "recovery-unrestored-spent";
+const FINISHED = "recovery-finished";
+const NO_SESSION = "no sessions (from the recovery fixture)";
 
 const { check, results, report } = ledger();
 
@@ -163,10 +177,17 @@ const { log } = await startServer({
     SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_LS_CMD: `${fx.sbx} ls --json`,
     SKEIN_LAUNCH_CMD: HOLD_CMD,
-    SKEIN_ATTACH_CMD: `printf '${ATTACHED}\\r\\n'; exec sleep 300`,
+    // `{name}` arrives single-quoted, which `case` matches as the bare word.
+    SKEIN_ATTACH_CMD: `case {name} in `
+      + `${UNRESTORED}|${SPENT}) [ -e "${path.join(fx.root, "fixed")}-{name}" ] || { printf '${NO_SESSION}\\r\\n'; exit 1; } ;; `
+      + `${FINISHED}) printf 'finished\\r\\n'; exit 0 ;; `
+      + `esac; printf '${ATTACHED}\\r\\n'; exec sleep 300`,
     PATH: `${fx.bin}:${process.env.PATH}`,
   },
 });
+for (const b of [UNRESTORED, SPENT, FINISHED]) placeBox(fx.home, b);
+/** The person fixing what stopped `box`'s session: from here its attach succeeds. */
+const fixCause = box => fs.writeFileSync(`${path.join(fx.root, "fixed")}-${box}`, "");
 
 // The second server exists for one reason: `pump_pty`'s spawn failure is only reachable when the
 // program behind the terminal cannot be started, and every seam this fixture has (`$SKEIN_LAUNCH_CMD`,
@@ -531,6 +552,157 @@ try {
     if (noise.length) throw new Error(noise.slice(0, 5).join(" | "));
   });
   await page2.close();
+
+  // ---------- 4. a session that could not be restored: tried again, and comes back once fixed ----------
+  //
+  // SKEIN-1821. On the first server, whose placed boxes all fail `ensure_box_session` for want of a
+  // checkout. The clock is Playwright's again, and the sockets are counted off the wire.
+  //
+  // How each is made to fail: `after_child` answering `child-ended` whatever `restored` is
+  // (src/bin/skein-server/terminal.rs) fails "closes as not-restored"; `termNext` leaving
+  // `not-restored` off the backoff (cockpit/src/reconnect.mjs) fails "says it is trying again" and
+  // "comes back by itself"; box.js resetting the tries on the attach's own failure bytes, as it did
+  // on any binary frame, fails "the second try is scheduled 10s out" and "stops after the fifth".
+  console.log("\na terminal whose box's session could not be restored");
+  const page3 = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  page3.setDefaultTimeout(8000);
+  page3.on("pageerror", e => noise.push(`[pageerror] ${e.message}`));
+  page3.on("response", r => { if (r.status() >= 500) noise.push(`[${r.status()}] ${r.url()}`); });
+  await page3.clock.install();
+  const sockets = { [UNRESTORED]: [], [SPENT]: [], [FINISHED]: [] };
+  const heard = { [UNRESTORED]: [] };
+  page3.on("websocket", w => {
+    const box = Object.keys(sockets).find(b => w.url().includes(`/${b}/terminal`));
+    if (!box) return;
+    sockets[box].push(w.url());
+    if (box === UNRESTORED && sockets[box].length === 1) {
+      w.on("framereceived", f => { if (typeof f.payload === "string") heard[UNRESTORED].push(f.payload); });
+    }
+  });
+  await page3.goto(`http://127.0.0.1:${port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await page3.waitForFunction(() => typeof openBox === "function" && typeof terms !== "undefined");
+  await page3.evaluate(() => {
+    window.__clicks = 0;
+    document.addEventListener("click", () => { window.__clicks++; }, true);
+    document.addEventListener("pointerdown", () => { window.__clicks++; }, true);
+  });
+  await page3.clock.pauseAt(await page3.evaluate(() => Date.now() + 5000));
+  const nap3 = ms => new Promise(r => setTimeout(r, ms));
+  // `k` sockets for `box`, and its pane `dead` (or live) — polled from node, the page's clock being held.
+  const reached = async (box, k, dead = true) => {
+    for (const end = Date.now() + 20000; Date.now() < end; await nap3(50)) {
+      if (sockets[box].length !== k) continue;
+      const s = await page3.evaluate(b => {
+        const t = terms.get(b);
+        return t ? { dead: !!t.dead, open: t.ws.readyState === 1 } : null;
+      }, box);
+      if (s && (dead ? s.dead : !s.dead && s.open)) return true;
+    }
+    return false;
+  };
+  const paneOf3 = box => page3.evaluate(b => {
+    const s = terms.get(b);
+    const line = document.getElementById("boxtermsaid");
+    const disco = s.host.querySelector(".disco");
+    return {
+      after: s.after || "",
+      dead: !!s.dead,
+      left: s.retryAt - Date.now(),
+      strip: line ? [...line.children].filter(e => e.tagName !== "BUTTON")
+        .map(e => e.textContent).filter(Boolean).join(" / ") : "",
+      button: !!line?.querySelector("#boxtermretry"),
+      discoDisplay: disco ? getComputedStyle(disco).display : "no overlay in the pane at all",
+    };
+  }, box);
+
+  await page3.evaluate(b => openBox(b), UNRESTORED);
+  if (!await reached(UNRESTORED, 1)) throw new Error("the terminal whose session could not be restored never closed");
+  const first = await paneOf3(UNRESTORED);
+
+  await check("the terminal says the session could not be started and that the pane tries again, not to reload", () => {
+    const said = heard[UNRESTORED].join("");
+    if (!said.includes(`could not start ${UNRESTORED}'s session again`)) throw new Error(`the socket said ${JSON.stringify(said.slice(0, 300))}`);
+    if (!/this pane tries again by itself for a few minutes and then offers Try again/.test(said)) throw new Error(`the sentence does not say the pane retries: ${JSON.stringify(said.slice(0, 400))}`);
+    if (/reload/.test(said)) throw new Error(`the sentence still sends them to a reload: ${JSON.stringify(said.slice(0, 400))}`);
+  });
+
+  await check("a failed attach after a session that could not be restored closes as not-restored, not child-ended", () => {
+    if (first.after !== "not-restored") throw new Error(`the close reason's first word is ${JSON.stringify(first.after)}`);
+  });
+
+  await check("and the pane says it is trying again, with no button and no cover", () => {
+    const want = "skein could not start this box's session — trying again / Each try starts it again: next try in 3s (1 of 5). Fix what the terminal says and it opens.";
+    if (first.strip !== want) throw new Error(`the strip reads "${first.strip}"`);
+    if (first.button) throw new Error("a pane that tries again on its own is also asking to be clicked");
+    if (first.discoDisplay !== "none") throw new Error(`the reconnect panel is up as well: ${first.discoDisplay}`);
+    if (first.left !== 3000) throw new Error(`the first try was scheduled ${first.left}ms out`);
+  });
+
+  await page3.clock.runFor(3000);
+  if (!await reached(UNRESTORED, 2)) throw new Error(`the first try never went out, or never came back refused (${sockets[UNRESTORED].length} sockets)`);
+  const second = await paneOf3(UNRESTORED);
+  await check("the attach's own failure does not count as the terminal live: the second try is scheduled 10s out", () => {
+    if (second.after !== "not-restored") throw new Error(`the second close is ${JSON.stringify(second.after)}`);
+    if (second.left !== 10000) throw new Error(`the second try was scheduled ${second.left}ms out, not 10000ms`);
+  });
+
+  // The person fixes what the terminal said. Nothing on the page is touched.
+  fixCause(UNRESTORED);
+  await page3.clock.runFor(10000);
+  await check("once the cause is fixed the pane comes back by itself, with no click", async () => {
+    if (!await reached(UNRESTORED, 3, false)) {
+      throw new Error(`the pane is not live after the next try (${sockets[UNRESTORED].length} sockets): ${JSON.stringify(await paneOf3(UNRESTORED))}`);
+    }
+    await nap3(500);
+    const now = await paneOf3(UNRESTORED);
+    if (now.dead) throw new Error("the pane came back and closed again");
+    if (now.strip) throw new Error(`the header still says "${now.strip}" over a live pane`);
+    const n = await page3.evaluate(() => window.__clicks);
+    if (n !== 0) throw new Error(`${n} clicks landed on the page`);
+  });
+
+  // A cause nobody fixes: five tries, then the button, and nothing after it.
+  await page3.evaluate(b => openBox(b), SPENT);
+  if (!await reached(SPENT, 1)) throw new Error("the second unrestorable terminal never closed");
+  await check("a session never restored is tried five times, then offers Try again, and stops", async () => {
+    for (const [i, wait] of schedule.entries()) {
+      const now = await paneOf3(SPENT);
+      if (now.left !== wait) throw new Error(`try ${i + 1} was scheduled ${now.left}ms out, not ${wait}ms`);
+      await page3.clock.runFor(wait);
+      if (!await reached(SPENT, i + 2)) throw new Error(`try ${i + 1} never went out, or never came back refused (${sockets[SPENT].length} sockets)`);
+    }
+    const done = await paneOf3(SPENT);
+    const want = "skein could not start this box's session / It tried 5 times over 4 minutes. Press Try again once what the terminal says is fixed.";
+    if (done.strip !== want) throw new Error(`the strip reads "${done.strip}"`);
+    if (!done.button) throw new Error("no control once the tries are spent");
+    await page3.clock.runFor(10 * 60 * 1000);
+    await nap3(300);
+    if (sockets[SPENT].length !== 6) throw new Error(`${sockets[SPENT].length - 6} more tries went out after the fifth`);
+  });
+
+  await check("and the button, once the cause is fixed, opens it", async () => {
+    fixCause(SPENT);
+    await page3.click("#boxtermretry");
+    if (!await reached(SPENT, 7, false)) throw new Error(`Try again did not bring the pane back (${sockets[SPENT].length} sockets)`);
+  });
+
+  // A command that finished keeps its old behaviour: closed as `child-ended`, left alone.
+  await page3.evaluate(b => openBox(b), FINISHED);
+  if (!await reached(FINISHED, 1)) throw new Error("the attach that exits 0 never closed");
+  await check("an attach that exits 0 after all still closes as child-ended: no line, no button, no retry", async () => {
+    const done = await paneOf3(FINISHED);
+    if (done.after !== "child-ended") throw new Error(`the close reason's first word is ${JSON.stringify(done.after)}`);
+    if (done.strip) throw new Error(`the header says "${done.strip}"`);
+    if (done.button) throw new Error("a finished command is offered Try again");
+    await page3.clock.runFor(10 * 60 * 1000);
+    await nap3(300);
+    if (sockets[FINISHED].length !== 1) throw new Error(`a finished command was tried again ${sockets[FINISHED].length - 1} times`);
+  });
+  await check("no page errors and no 5xx on the page that drove it", () => {
+    if (noise.length) throw new Error(noise.slice(0, 5).join(" | "));
+  });
+  await page3.close();
+
 } catch (e) {
   // A suite that could not run is a failure, not a silence.
   await check("the recovery suite could run at all", () => { throw e; });
