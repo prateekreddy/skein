@@ -48,6 +48,14 @@ cited_by = ["docs/recovery-survey.md"]
 line = "detail = `It started before ${reasons.join(\" and before \")}, which only a restart of the whole box `"
 cited_by = ["docs/recovery-survey.md"]
 
+["cockpit/src/reconnect.mjs:31"]
+line = "export function termAfterClose(code, reason) {"
+cited_by = ["docs/recovery-survey.md"]
+
+["cockpit/src/reconnect.mjs:45"]
+line = "export function termNext(after, tries) {"
+cited_by = ["docs/recovery-survey.md"]
+
 ["docs/architecture.md:625"]
 line = "## 8. The host warden"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
@@ -204,6 +212,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "/// `?t=<token>` is exchanged for an `HttpOnly` cookie and redirected **back to the page that was"
 cited_by = ["docs/threat-model.md"]
 
+["src/bin/skein-server/door.rs:195"]
+line = "pub(super) fn origin_ok(headers: &axum::http::HeaderMap) -> bool {"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/bin/skein-server/events.rs:25"]
 line = "\"too many live boards open — close one and retry\","
 cited_by = ["docs/recovery-survey.md"]
@@ -237,48 +249,44 @@ line = "eprintln!(\"skein-server: {e}\");"
 window = "if let Err(e) = skein::volume::ensure_volume() {\u000beprintln!(\"skein-server: {e}\");\u000bstd::process::exit(1);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:221"]
-line = "eprintln!(\"skein: turn-state probe not installed ({e}); boxes will show live/stale only\");"
+["src/bin/skein-server/main.rs:326"]
+line = "\"skein: a working login reached {} place(s) that had none\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:227"]
-line = "eprintln!(\"skein: ensure_fleet_kit: {e}\");"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:230"]
-line = "eprintln!(\"skein: kit not installed ({e}); boxes will fail to provision\");"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:285"]
-line = "eprintln!(\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or stale ceilings\");"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:293"]
-line = "// to be the agent's, on exactly that reasoning, and moved here rather than being deleted with"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:306"]
-line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will \\"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:417"]
+["src/bin/skein-server/main.rs:412"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:793"]
+["src/bin/skein-server/main.rs:788"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:803"]
-line = "eprintln!(\"skein-server: {why}\");"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:894"]
+["src/bin/skein-server/main.rs:889"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:900"]
+["src/bin/skein-server/main.rs:895"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1151"]
+line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1159"]
+line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1168"]
+line = "\"skein: kit not installed ({e}); boxes will fail to provision. Fix what it names, then \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1178"]
+line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1188"]
+line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/memories.rs:51"]
@@ -324,61 +332,61 @@ cited_by = ["docs/recovery-survey.md"]
 line = "format!(\"skein: {why}{}\", watching_for_box(&name)),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:126"]
-line = "let _ = socket.send(Message::Text(format!(\"skein: {e}\\r\\n\"))).await;"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/terminal.rs:205"]
+["src/bin/skein-server/terminal.rs:207"]
 line = ".send(Message::Text(format!(\"\\r\\nskein: {why}\\r\\n\")))"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:253"]
+["src/bin/skein-server/terminal.rs:255"]
 line = "\"skein: too many terminals open — {PTY_MAX} at once is the limit. Close another terminal \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:259"]
+["src/bin/skein-server/terminal.rs:261"]
 line = "fn watching_for_box(name: &str) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:287"]
-line = "terminal by itself: use Try again below.\""
+["src/bin/skein-server/terminal.rs:278"]
+line = "\"skein: {why}\\r\\nskein could not start {name}'s session again, so this terminal may not \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:388"]
+["src/bin/skein-server/terminal.rs:291"]
+line = "\"logged in, but skein stopped while handing the login to the boxes already running \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/terminal.rs:318"]
+line = "terminal by itself: start the sign-in again from where you started it.\""
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/terminal.rs:419"]
 line = "const AFTER_NO_WATCH: &str = \"no-watch\";"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:393"]
+["src/bin/skein-server/terminal.rs:424"]
 line = "const AFTER_RETRY: &str = \"retry\";"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:587"]
+["src/bin/skein-server/terminal.rs:618"]
 line = "}"
 window = "let _ = in_tx.send(b);\u000b}\u000bSome(Ok(Message::Text(t))) => {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:627"]
+["src/bin/skein-server/terminal.rs:658"]
 line = "return (StatusCode::FORBIDDEN, \"cross-origin terminal blocked\").into_response();"
 window = "if !origin_ok(&headers) {\u000breturn (StatusCode::FORBIDDEN, \"cross-origin terminal blocked\").into_response();\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:632"]
+["src/bin/skein-server/terminal.rs:663"]
 line = "skein::runtime::runtime_refusal(&runtime),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:653"]
+["src/bin/skein-server/terminal.rs:684"]
 line = "// the login surface is a modal that closes with its socket, and one that reopened itself over"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:663"]
+["src/bin/skein-server/terminal.rs:694"]
 line = "terminal and press log in again.\\r\\n\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:702"]
-line = "vec![format!(\"logged in, but the post-login share failed: {e}\")]"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/terminal.rs:713"]
+["src/bin/skein-server/terminal.rs:742"]
 line = "\"skein: login exited {code} — nothing changed\\r\\n\""
 cited_by = ["docs/recovery-survey.md"]
 
@@ -848,6 +856,10 @@ cited_by = ["docs/architecture.md"]
 
 ["src/doorway.rs:80"]
 line = "pub fn descriptor(fds: Option<&str>, pid: Option<&str>, me: u32) -> Result<Option<RawFd>, String> {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/doorway.rs:262"]
+line = "\"skein-server: {why}. Whatever starts skein-server must pass the cockpit's listening \\"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/fence.rs:43"]
@@ -1456,6 +1468,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/health/disk.rs:321"]
 line = "let check = HealthCheck::unsatisfied(detail, fix);"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/health/repair.rs:26"]
+line = "pub fn record_fleet_heal(outcome: &Result<(), String>) {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/health/report.rs:451"]
