@@ -2036,6 +2036,125 @@ mod tests {
         std::env::remove_var("SKEIN_HOME");
     }
 
+    /// **Whatever tmux says and whichever bash runs it, the probe writes JSON a reader can parse.**
+    ///
+    /// `write_obs` prints its numbers bare, so one empty or non-numeric field makes the whole
+    /// observation unparseable, and the reader can then only call the screen `corrupt` (SKEIN-330).
+    /// Two fields could do that: `dead` went from tmux's `#{pane_dead}` into the file unchecked,
+    /// and `ts` was `$EPOCHSECONDS`, which only bash 5 has — on an older bash, under the probe's
+    /// `set -u`, the first write died with "unbound variable" and the box never reported its
+    /// screen at all (SKEIN-1850).
+    ///
+    /// The real probe runs against a fake tmux that answers once, with `pane_dead` empty or
+    /// garbage, and fails the second time — so the probe writes one live observation, the fake
+    /// copies it aside before saying the window is gone, and the probe writes the "gone" one and
+    /// exits on its own. One run has bash 5's clock removed: `env -u EPOCHSECONDS` cannot do that,
+    /// bash sets the variable itself at startup, so `BASH_ENV` unsets it before the script runs,
+    /// which is what an older bash looks like to the script.
+    #[test]
+    fn a_screen_observation_parses_whatever_tmux_says_and_on_a_bash_without_epochseconds() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.unset("SKEIN_FLEET_ROOT");
+        env.set("SKEIN_HOME", &home);
+        let store = home.join("store").join(".claude");
+        ensure_store(&store).unwrap();
+        let script = store.join("skein").join("bin").join("box-pane.sh");
+        let project_dir = checkout_linked_to(&store);
+        let out_file = store.join("status").join("gamma.pane.json");
+
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let stub = bin.join("tmux");
+        fs::write(
+            &stub,
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+             *display-message*)\n\
+             \x20 n=$(cat \"$FAKE_COUNT\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"$FAKE_COUNT\"\n\
+             \x20 if [ \"$n\" -gt 1 ]; then cat \"$FAKE_OBS\" > \"$FAKE_SNAP\"; exit 1; fi\n\
+             \x20 printf '%s|%s|claude|40|Claude Code\\n' \"$FAKE_ACTIVITY\" \"$FAKE_DEAD\" ;;\n\
+             *capture-pane*) printf '> hello\\n' ;;\n\
+             esac\n",
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let no_clock = home.join("no-epochseconds.sh");
+        fs::write(&no_clock, "unset EPOCHSECONDS\n").unwrap();
+        let shared_root = home.join("shared-sandbox");
+        fs::create_dir_all(shared_root.join(".skein")).unwrap();
+        fs::write(shared_root.join(".skein/box-session.sh"), "#!/bin/sh\n").unwrap();
+        let epoch = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64
+        };
+
+        for (case, dead, old_bash) in [
+            ("garbage pane_dead, no EPOCHSECONDS", "x1", true),
+            ("empty pane_dead", "", false),
+        ] {
+            let _ = fs::remove_file(&out_file);
+            let run_dir = home.join(format!("run-{}", old_bash as u8));
+            fs::create_dir_all(&run_dir).unwrap();
+            let snap = run_dir.join("live.pane.json");
+            let before = epoch();
+            let mut c = box_shell(&home);
+            c.arg(&script)
+                .arg("skein-agent")
+                .env("PATH", &path)
+                .env("CLAUDE_PROJECT_DIR", &project_dir)
+                .env("SKEIN_BOX", "gamma")
+                .env("SKEIN_FLEET_ROOT", &shared_root)
+                .env("SKEIN_TMUX_SOCK", "/no/such/session.sock")
+                .env("FAKE_COUNT", run_dir.join("count"))
+                .env("FAKE_OBS", &out_file)
+                .env("FAKE_SNAP", &snap)
+                .env("FAKE_DEAD", dead)
+                .env("FAKE_ACTIVITY", before.to_string())
+                .stdin(Stdio::null());
+            if old_bash {
+                c.env("BASH_ENV", &no_clock);
+            } else {
+                c.env_remove("BASH_ENV");
+            }
+            let out = c.output().expect("run box-pane.sh");
+            let after = epoch();
+            assert!(
+                out.status.success(),
+                "{case}: box-pane.sh exited {:?}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            for (which, file) in [("live", &snap), ("gone", &out_file)] {
+                let text = fs::read_to_string(file)
+                    .unwrap_or_else(|e| panic!("{case}: no {which} observation: {e}"));
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| {
+                    panic!("{case}: the {which} observation is not JSON ({e}): {text}")
+                });
+                let obs: crate::signals::PaneObs = serde_json::from_value(v.clone())
+                    .unwrap_or_else(|e| panic!("{case}: not a PaneObs ({e}): {text}"));
+                assert!(
+                    obs.ts >= before - 1 && obs.ts <= after + 1,
+                    "{case}: the {which} observation's ts {} is not the time it was taken \
+                     ({before}..{after}) — a probe with no clock wrote a default: {text}",
+                    obs.ts
+                );
+                let want_dead = if which == "gone" { 1 } else { 0 };
+                assert_eq!(obs.dead, want_dead, "{case}: {which} dead: {text}");
+            }
+        }
+    }
+
     /// **No probe files a signal under the sandbox's name — every one of them, every branch.**
     ///
     /// `box-pane.sh` was fixed alone (the test above). The identical chain,
