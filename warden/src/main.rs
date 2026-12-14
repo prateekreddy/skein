@@ -138,10 +138,18 @@ fn main() {
     // one. That is right and it is also the trap: move this one and skein goes on asking 7879, where
     // it now meets whatever else is listening and reports a warden that refuses rather than one that
     // is missing. Saying it here costs a line and closes the loop where the decision was made.
-    if port != WHERE_SKEIN_LOOKS {
+    //
+    // The port named is the one the loopback listener GOT, not the one asked for (SKEIN-459):
+    // `SKEIN_WARDEN_PORT=0` asks the OS to choose, and a hint built from the request said
+    // `127.0.0.1:0`, which points skein at nothing. `bind` puts loopback first.
+    let bound = listeners
+        .first()
+        .and_then(|l| l.local_addr().ok())
+        .map_or(port, |a| a.port());
+    if bound != WHERE_SKEIN_LOOKS {
         eprintln!(
             "skein-warden: this is not where skein looks by default — export \
-             SKEIN_WARDEN=127.0.0.1:{port} for skein and skein-server, or they keep asking {WHERE_SKEIN_LOOKS}"
+             SKEIN_WARDEN=127.0.0.1:{bound} for skein and skein-server, or they keep asking {WHERE_SKEIN_LOOKS}"
         );
     }
     eprintln!(
