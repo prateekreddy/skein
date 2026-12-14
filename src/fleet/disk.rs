@@ -1272,7 +1272,11 @@ pub fn reclaimable_report(
     backups: Result<Vec<ResizeBackup>, String>,
     volumes: Result<Option<DockerVolumes>, String>,
 ) -> (String, Vec<String>) {
-    let gib = |bytes: u64| format!("{:.1}G", bytes as f64 / (1024.0 * 1024.0 * 1024.0));
+    // Under a GiB in MiB, rounded up: a record of a few megabytes is not `0.0G`.
+    let gib = |bytes: u64| match bytes {
+        b if b >= 1 << 30 => format!("{:.1}G", b as f64 / (1u64 << 30) as f64),
+        b => format!("{}M", b.div_ceil(1 << 20)),
+    };
     let state = box_state_root();
     let mut said = Vec::new();
     let mut offers = Vec::new();
@@ -1298,12 +1302,9 @@ pub fn reclaimable_report(
                 .collect::<Vec<_>>();
             if !tokens.is_empty() {
                 offer.push_str(&format!(
-                    "\n{} still hold git tokens for a box nothing will run again. Removing them \
-                     loses nothing:\n\x20   rm -rf {}",
-                    match tokens.len() {
-                        1 => "One of them".to_string(),
-                        n => format!("{n} of them"),
-                    },
+                    "\nGit tokens are still in {} of them: credentials for boxes nothing will \
+                     run again. Removing those loses nothing:\n\x20   rm -rf {}",
+                    tokens.len(),
                     tokens.join(" ")
                 ));
             }
@@ -1979,11 +1980,22 @@ mod tests {
         );
         let all = offers.join("\n");
         for command in [
-            format!("rm -rf {}", state.join("web-gone/git-tokens").display()),
-            format!("rm -rf {}", state.join("web-gone").display()),
+            format!(
+                "rm -rf {}",
+                sh_quote(state.join("web-gone/git-tokens").to_str().unwrap())
+            ),
+            format!(
+                "rm -rf {}",
+                sh_quote(state.join("web-gone").to_str().unwrap())
+            ),
             format!(
                 "rm -f {}",
-                state.join("web-main/resize-20260805T1.tar").display()
+                sh_quote(
+                    state
+                        .join("web-main/resize-20260805T1.tar")
+                        .to_str()
+                        .unwrap()
+                )
             ),
             "docker volume prune -a".to_string(),
         ] {
