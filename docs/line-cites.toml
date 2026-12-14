@@ -905,6 +905,10 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "fn sandbox_hostname() -> String {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
+["src/files.rs:69"]
+line = "/// `/<rel>` and the containment `case` below reads `\"\"|/*`: every absolute path, which is every"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/files.rs:105"]
 line = "return Err(crate::util::box_name_refusal(name));"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
@@ -917,6 +921,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/files.rs:119"]
 line = "return Err(\"path escapes the workspace\".into());"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/files.rs:164"]
+line = ".ok_or(\"the box did not answer with a listing\")?;"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/files.rs:167"]
@@ -1831,25 +1839,20 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"committing the folder's files: {}. Nothing was added.\\n git's words say what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/mirror.rs:134"]
-line = "return Err(format!(\"{} has nothing to mirror from\", repo.id));"
+["src/repos/mirror.rs:137"]
+line = "\"{} has nothing to mirror from: its record in {} has no address. Put the repository's \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/mirror.rs:135"]
-line = "}"
-window = "return Err(format!(\"{} has nothing to mirror from\", repo.id));\u000b}\u000b// A half-made mirror from an interrupted clone: git refuses to clone into a non-empty directory,"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/repos/mirror.rs:251"]
+["src/repos/mirror.rs:258"]
 line = "fetch_machine_only(repo, &mirror)?;"
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/mirror.rs:291"]
+["src/repos/mirror.rs:298"]
 line = "/// A repo's files, read out of its **mirror** rather than off somebody's disk."
 cited_by = ["docs/architecture.md"]
 
-["src/repos/mirror.rs:342"]
-line = "\"the mirror at {} has no readable HEAD — an empty repository, or a mirror that \\"
+["src/repos/mirror.rs:354"]
+line = "\"the mirror at {path} has no readable HEAD — an empty repository, or a mirror that \\"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/repos/moved.rs:211"]
@@ -2227,6 +2230,10 @@ cited_by = ["docs/prose-symbols.toml"]
 ["src/warden_client.rs:1956"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
+
+["src/web/next/box-files.js:60"]
+line = "try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=${encodeURIComponent(dir)}`); }"
+cited_by = ["docs/recovery-survey.md"]
 
 ["tests/common/mod.rs:1008"]
 line = "pub fn env_pins() -> EnvPins {"

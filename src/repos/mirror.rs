@@ -130,8 +130,15 @@ fn clone_mirror(
         true => master.as_str(),
         false => repo.source.trim(),
     };
+    // Only a record whose `source` was blanked by hand gets here: `add_repo` refuses an empty one,
+    // and no page edits it. So the step is that file, and the next read clones (SKEIN-752).
     if from.is_empty() {
-        return Err(format!("{} has nothing to mirror from", repo.id));
+        return Err(format!(
+            "{} has nothing to mirror from: its record in {} has no address. Put the repository's \
+             address back as its `source` there, and the next box start makes the mirror from it",
+            repo.id,
+            crate::config::repos_json().display()
+        ));
     }
     // A half-made mirror from an interrupted clone: git refuses to clone into a non-empty directory,
     // so it would fail here for ever. Nothing in it is anybody's only copy — it is objects that
@@ -337,11 +344,19 @@ impl Tree {
         // no X" — so both read as could-not-read, the direction that widens attention rather
         // than narrowing it.
         let tree = Tree { mirror };
+        //
+        // Each has its own step (SKEIN-752). An empty one is fetched at every box start, so a first
+        // push is all it needs. A clone killed after `HEAD` and `objects` were written passes
+        // `mirror_is_made` for ever, so only removing it gets a new clone; nothing in a mirror is
+        // anybody's only copy (`clone_mirror` says why).
         if tree.git(&["rev-parse", "--verify", "HEAD"]).is_none() {
             return Err(format!(
-                "the mirror at {} has no readable HEAD — an empty repository, or a mirror that \
-                 did not survive its clone",
-                tree.mirror.display()
+                "the mirror at {path} has no readable HEAD — an empty repository, or a mirror that \
+                 did not survive its clone. An empty one is read once something is pushed to its \
+                 default branch and a box start fetches it; otherwise remove \
+                 {path}, and skein clones {id} again the next time it reads it",
+                path = tree.mirror.display(),
+                id = repo.id,
             ));
         }
         Ok(tree)
@@ -963,5 +978,58 @@ mod tests {
                  then on gc's countdown, not merely unreferenced. What is left:\n{refs}"
             );
         }
+    }
+
+    /// SKEIN-752: each way a repo has no tree to read says what to do about it. Fails if either
+    /// refusal goes back to the diagnosis alone, or names a file or mirror that is not this repo's.
+    #[test]
+    fn a_repo_with_no_address_or_a_mirror_with_no_head_says_what_to_do() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        // A record whose `source` was blanked by hand, which is the only way to have one.
+        let repo = Repo {
+            id: "proj".into(),
+            store: home.join("store").to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            ensure_mirror(&repo).unwrap_err(),
+            format!(
+                "proj has nothing to mirror from: its record in {} has no address. Put the \
+                 repository's address back as its `source` there, and the next box start makes \
+                 the mirror from it",
+                home.join("repos.json").display()
+            )
+        );
+
+        // A mirror with `HEAD` and `objects` and no commit, which is what `git init --bare` makes:
+        // the shape an empty repository's clone, or a clone killed part-way, leaves.
+        let mirror = mirror_path("proj");
+        fs::create_dir_all(&mirror).unwrap();
+        let made = Command::new("git")
+            .args(["init", "--bare", "-q"])
+            .arg(&mirror)
+            .status()
+            .unwrap();
+        assert!(
+            made.success() && mirror_is_made(&mirror),
+            "no bare mirror to read"
+        );
+        let why = match Tree::open_telling(&repo) {
+            Err(why) => why,
+            Ok(_) => panic!("a mirror with no commit was read as a tree"),
+        };
+        assert_eq!(
+            why,
+            format!(
+                "the mirror at {m} has no readable HEAD — an empty repository, or a mirror that did \
+                 not survive its clone. An empty one is read once something is pushed to its \
+                 default branch and a box start fetches it; otherwise remove {m}, and skein \
+                 clones proj again the next time it reads it",
+                m = mirror.display()
+            )
+        );
     }
 }
