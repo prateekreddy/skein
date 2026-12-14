@@ -5156,63 +5156,6 @@ function usageRead(readAt, fresh, nowMs) {
   return { secs, stale: old, text: old ? `${base} — over an hour old` : base };
 }
 
-// ── skein's own reading (SKEIN-1074, SKEIN-1076) ───────────────────────────────────────────────────
-
-// What each of skein's own call sites is called on the page, keyed by the code the payload carries
-// (`crate::ai::Site::code`). The words are the owner's, approved under SKEIN-1075, and they are
-// the only place these codes become text.
-const OWN_SITES = {
-  S3: "reviewing a pull request",
-  S1: "summarising a pull request",
-  S2: "reading a pull request in detail",
-  S4: "checking the review read every changed file",
-  S5: "answering a check the repository asks for",
-  S6: "answering your question about a pull request",
-  S7: "drafting a review comment",
-  S8: "writing a module note",
-  S9: "summarising what a box just did",
-  S10: "deciding whether a box's question can be continued",
-  S11: "checking the model answers (doctor)",
-};
-
-const plural = (n, one, many) => `${fmtExact(n)} ${Number(n) === 1 ? one : many}`;
-
-// The section, above "By box" where it cannot collide with a box that happens to be called skein.
-//
-// **The per-thing figures cover the same span as the headline total** (the owner's decision on
-// SKEIN-1075): everything this reading counted.
-function ownHtml(own, esc) {
-  const e = esc || (s => String(s));
-  const o = own || {};
-  const lines = [];
-  // The dollars per completed pull-request reading were drawn here until the owner retired them
-  // (SKEIN-1652): nothing records a reading since the review engine left, and the report no longer
-  // carries the count. What those sites spent is still in the breakdown below.
-  // The dollars per completed tracker item return here, fleet-wide only, once SKEIN-1139 gives skein
-  // a record of when a box held and finished an item. Until then the owner's decision (2026-09-24)
-  // is that no tracker line of any kind is drawn — not a reason, not a placeholder.
-  if (o.unlabelled_in_boxes) {
-    lines.push("calls made before skein labelled its own are counted under the box they ran in");
-  }
-  const figures = lines.map(l => `<div class="note ug-per">${e(l)}</div>`).join("");
-
-  const sites = (Array.isArray(o.sites) ? o.sites : []).slice().sort((a, b) => b.cost - a.cost);
-  if (!Number(o.calls) && !sites.length) {
-    return `<div class="note ug-empty">skein made no model calls of its own in this reading</div>` + figures;
-  }
-  const top = Math.max(...sites.map(x => x.cost), 0);
-  const fig = x => `<b>${usd(x.cost)}</b> · ${fmtTok(x.tokens)} tokens · ${plural(x.calls, "call", "calls")}`;
-  const row = `<div class="ug-row ug-own">
-      <span class="ug-nm">skein's own reading</span>${bar(o.cost, o.cost)}
-      <span class="ug-fig">${fig(o)}</span>
-    </div>`;
-  const breakdown = sites.map(x => `<div class="ug-row ug-site">
-      <span class="ug-nm">${e(OWN_SITES[x.site] || x.site)}</span>${bar(x.cost, top)}
-      <span class="ug-fig">${fig(x)}</span>
-    </div>`).join("");
-  return row + breakdown + figures;
-}
-
 // ── weeks, and which period is still running (SKEIN-1237) ────────────────────────────────────────
 //
 // **Weeks are derived here, from `daily`, and not served.** Each day in the payload already carries
@@ -5433,7 +5376,6 @@ function usageHtml(u, nowMs, esc, note) {
     : "";
 
   return head + hint + unpriced + insight
-    + `<div class="ug-h">skein's own reading</div>` + ownHtml(u.own, e)
     + section("By box", boxRows, "no box reported a reading")
     + section("By model", modelRows, "no model in this reading")
     + section("By month", monthRows, "no month in this reading")
@@ -5667,21 +5609,6 @@ function costTokenMix(cur) {
     { key: "output", label: "written by the model", n: t.output },
     { key: "input", label: "new input", n: t.input },
   ].map(x => ({ ...x, n: Number(x.n) || 0, share: usagePct(x.n, all), width: all > 0 ? ((Number(x.n) || 0) / all) * 100 : 0 }));
-}
-
-/** skein's own calls in the period: each call site in the owner's words with its cost and calls.
- *  No per-reading figure: the owner retired it (SKEIN-1652), and the report no longer has one. */
-function costOwn(cur) {
-  const o = cur && cur.own ? cur.own : {};
-  const sites = (Array.isArray(o.sites) ? o.sites : []).slice().sort((a, b) => b.cost - a.cost);
-  const top = Math.max(0, ...sites.map(s => Number(s.cost) || 0));
-  const rows = sites.map(s => ({
-    site: s.site, words: OWN_SITES[s.site] || s.site, cost: s.cost, calls: s.calls, tokens: s.tokens,
-    pct: top > 0 ? Math.max(1, Math.round((s.cost / top) * 100)) : 0,
-  }));
-  const lines = [];
-  if (o.unlabelled_in_boxes) lines.push("Calls made before skein labelled its own are counted under the box they ran in.");
-  return { cost: Number(o.cost) || 0, calls: Number(o.calls) || 0, rows, lines };
 }
 
 /** The days of a week or a month, each with its cost and the boxes that drove it, from the

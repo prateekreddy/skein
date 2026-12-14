@@ -36,7 +36,6 @@ const SETTINGS: &[&str] = &[
     // travels while `github-pats/` and `github-read-token` stay behind (SKEIN-1635).
     "identities.json",
     "usage.json",
-    "usage-own.jsonl",
     "usage-digests.json",
     "places",
     "declared",

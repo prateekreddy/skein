@@ -4,7 +4,7 @@ import {
   usd, fmtExact, fmtTok, usagePct, usageAge, usageRead, usageHtml, USAGE_STALE_SECS,
   isoWeekStart, weekLabel, usageWeeks, readingDay, UG_DAY_ROWS,
   COST_KINDS, costLocalDay, costPeriod, costStep, costQuery, costLabel, costRunning, costBars,
-  costCompare, costBoxes, costRepos, costModels, costTokenMix, costOwn, costDays,
+  costCompare, costBoxes, costRepos, costModels, costTokenMix, costDays,
 } from "../src/usage.mjs";
 
 // The agreed payload shape, copied field for field rather than invented — the reader lane owns it
@@ -230,70 +230,22 @@ test("a failed request is said in the panel rather than shown as no spend", () =
   assert.ok(!html.includes("$0.00"), html);
 });
 
-// ── skein's own reading (SKEIN-1074, SKEIN-1076) ────────────────────────────────────────────────
-// The words below are the owner's, approved under SKEIN-1075, and are asserted verbatim: a string
-// that drifts from the signed-off text fails here rather than shipping.
-const OWN = {
-  cost: 41.2, tokens: 9800000, calls: 212,
-  sites: [
-    { site: "S1", cost: 3.1, tokens: 900000, calls: 150 },
-    { site: "S3", cost: 38.1, tokens: 8900000, calls: 62 },
-  ],
-  unlabelled_in_boxes: true,
-};
-
-test("skein's own reading is its own section, above By box", () => {
-  // Fails if the section is dropped, renamed, or drawn below the boxes it must not be mistaken for.
-  const html = visible(usageHtml({ ...READING, own: OWN }, NOW, esc));
-  const own = html.indexOf("skein's own reading</div>");
-  assert.ok(own > 0, "the section heading is not on screen");
-  assert.ok(own < html.indexOf("By box"), "the section is not above By box");
-  assert.match(html, /skein's own reading<\/span>[\s\S]*?\$41\.20<\/b> · 9\.8M tokens · 212 calls/);
-});
-
-test("the breakdown names each call site in the owner's words, most expensive first", () => {
-  // Fails if a code leaks onto the page in place of its words, or the order follows the payload.
-  const html = visible(usageHtml({ ...READING, own: OWN }, NOW, esc));
-  const review = html.indexOf("reviewing a pull request");
-  const summary = html.indexOf("summarising a pull request");
-  assert.ok(review > 0 && summary > review, "S3 (the dearer) is not drawn before S1");
-  assert.doesNotMatch(html, />S[0-9]+</, "a call-site code reached the page as text");
-});
-
-test("no per-reading figure is drawn, even from a payload that still carries one (SKEIN-1652)", () => {
-  // Fails if the retired dollars per pull-request reading come back on the page: a stored report
-  // from before the retirement still has `readings` with a figure in it.
-  const old = { ...OWN, readings: { finished: 38, unfinished: 4, cost: 35.72, per_finished: 0.94, tokens_per_finished: 212400 } };
-  const html = visible(usageHtml({ ...READING, own: old }, NOW, esc));
-  assert.doesNotMatch(html, /per completed pull-request reading|nothing to divide by/);
-  assert.match(html, /summarising a pull request/, "the sites' spend is still drawn");
-});
-
 test("no tracker line of any kind is drawn until skein has a source for it (SKEIN-1139)", () => {
   // The owner's decision, 2026-09-24: hidden entirely, not explained. Fails if any tracker sentence
-  // renders — the old "not connected" reason, a placeholder, or a per-item figure — in any state
-  // of the payload, including one that still carries the retired `tracker_connected` field.
-  for (const own of [OWN, { ...OWN, tracker_connected: true }, { ...OWN, tracker_connected: false },
-                     { calls: 0, sites: [] }]) {
+  // renders — the old "not connected" reason, a placeholder, or a per-item figure — including from
+  // a payload that still carries the retired `own` section and its `tracker_connected` field.
+  for (const own of [undefined, { tracker_connected: true }, { tracker_connected: false }]) {
     const html = visible(usageHtml({ ...READING, own }, NOW, esc));
     assert.doesNotMatch(html, /tracker|work tracking|per completed tracker item/i);
   }
 });
 
-test("old unlabelled calls are said to be under their box", () => {
-  // Fails if the sentence is dropped: an unmentioned box share reads as skein costing less than it did.
-  const html = visible(usageHtml({ ...READING, own: OWN }, NOW, esc));
-  assert.match(html, /calls made before skein labelled its own are counted under the box they ran in/);
-  const clean = visible(usageHtml({ ...READING, own: { ...OWN, unlabelled_in_boxes: false } }, NOW, esc));
-  assert.doesNotMatch(clean, /calls made before skein labelled/);
-});
-
-test("with no call of its own the section says so rather than vanishing", () => {
-  // Fails if an empty section disappears, which reads the same as a page that does not look.
-  const html = visible(usageHtml({ ...READING, own: { calls: 0, sites: [] } }, NOW, esc));
-  assert.match(html, /skein made no model calls of its own in this reading/);
-  const old = visible(usageHtml(READING, NOW, esc));
-  assert.match(old, /skein made no model calls of its own in this reading/);
+test("a payload that still carries skein's retired own calls draws none of them (SKEIN-1802)", () => {
+  // Fails if the old section comes back: skein makes no model calls of its own, so a stored
+  // report from before must not put a site's words or the section's heading on the page.
+  const own = { cost: 41.2, calls: 212, sites: [{ site: "S1", cost: 3.1, tokens: 900000, calls: 150 }], unlabelled_in_boxes: true };
+  const html = visible(usageHtml({ ...READING, own }, NOW, esc));
+  assert.doesNotMatch(html, /skein's own|summarising a pull request|labelled its own/);
 });
 
 // ── weeks, the day table, and the running period (SKEIN-1237) ───────────────────────────────────
@@ -453,11 +405,9 @@ const WEEK = {
   cells: [
     cell("2026-12-07", "a-box", "alpha", "opus-5", 40), cell("2026-12-09", "a-box", "alpha", "opus-5", 10.5),
     cell("2026-12-07", "b-box", "beta", "opus-5", 20), cell("2026-12-09", "b-box", null, "haiku-5", 30),
-    { day: "2026-12-09", box: null, site: "S9", repo: null, model: "haiku-5", cost: 1, tokens: {}, turns: 1, calls: 1 },
   ],
   models: [{ model: "haiku-5", cost: 35, tokens: 300, priced: true }, { model: "opus-5", cost: 65, tokens: 700, priced: true },
     { model: "future-6", cost: 0, tokens: 5, priced: false }],
-  own: { cost: 1, calls: 1, sites: [{ site: "S9", cost: 1, calls: 1, tokens: 10 }] },
 };
 const WEEK_P = { kind: "week", from: "2026-12-07", to: "2026-12-13" };
 
@@ -555,9 +505,9 @@ test("boxes are the period's, with their repo from its cells, active days of the
   assert.deepEqual(costBoxes(WEEK, ALL, costPeriod("all"), TODAY).idle, []);
 });
 
-test("repos are summed from the box cells, skein's own calls left to their own section", () => {
+test("repos are summed from the box cells", () => {
   const r = costRepos(WEEK);
-  // alpha 40 + 10.5, beta 20, a box no repo claims 30; the S9 call (1) is in no repo.
+  // alpha 40 + 10.5, beta 20, a box no repo claims 30.
   assert.deepEqual(r.map(x => [x.repo, x.cost]), [["alpha", 50.5], ["no repo", 30], ["beta", 20]]);
   assert.equal(r[0].share, "50.50%");
 });
@@ -580,14 +530,4 @@ test("the days of a running week are listed up to today, a day with no spend at 
   assert.equal(d.rows[0].mix, "a-box $40.00 · b-box $20.00");
   assert.equal(d.ahead, 3);
   assert.deepEqual(costDays(WEEK, costPeriod("day", TODAY), TODAY).rows, []);
-});
-
-test("skein's own calls name each site in the owner's words, and give no per-reading figure", () => {
-  const o = costOwn(WEEK);
-  assert.deepEqual(o.rows.map(r => [r.words, r.cost, r.calls]), [["summarising what a box just did", 1, 1]]);
-  // Fails if the retired figure is drawn from a payload that still carries it (SKEIN-1652).
-  const old = { ...WEEK, own: { ...WEEK.own, readings: { finished: 4, unfinished: 1, cost: 20, per_finished: 5 } } };
-  assert.deepEqual(costOwn(old).lines, []);
-  assert.deepEqual(costOwn({ ...WEEK, own: { ...WEEK.own, unlabelled_in_boxes: true } }).lines,
-    ["Calls made before skein labelled its own are counted under the box they ran in."]);
 });

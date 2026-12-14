@@ -25,7 +25,8 @@
 // - the chart's click reading `data-kind` as "day": "a bar of the chart is a period, and clicking it shows that period".
 // - the days list not switching kind: "a day of the week shows that day alone".
 // - `loadCost` keeping an answer whose ticket is old: "an answer for a period no longer chosen is not drawn".
-// - `costOwn` drawing `own.readings.per_finished` as the old panel did: "no per-reading figure is drawn".
+// - the old `costOwn` section drawn from a payload that still carries `own`: "skein's retired own
+//   calls are not drawn".
 // - Refresh not sending `refresh=1`: "Refresh asks for a new reading".
 // - the error left undrawn: "a failed answer is said, not drawn as no spend".
 // - `loadCost` asking `?refresh=1` on its first ask: "opening Settings asks once, …", and with it
@@ -69,31 +70,26 @@ const { log } = await startServer({
   },
 });
 
-// The fleet's days: two boxes in two repos, and a call of skein's own. Each period's answer is
-// summed from these, as `UsageReport::within` sums its cells.
+// The fleet's days: two boxes in two repos. Each period's answer is summed from these, as
+// `UsageReport::within` sums its cells.
 const REPO = { "alpha-main": "alpha", "beta-docs": "beta" };
 const DAYS = {
   "2026-09-20": { "alpha-main": 5 },
   "2026-11-30": { "alpha-main": 50, "beta-docs": 10 },
   "2026-12-02": { "beta-docs": 40 },
   "2026-12-07": { "alpha-main": 61.25 },
-  "2026-12-09": { "alpha-main": 12, "beta-docs": 30 },
+  "2026-12-09": { "alpha-main": 12, "beta-docs": 30.75 },
   "2026-12-13": { "beta-docs": 7 },
 };
-const OWN = { "2026-12-09": 0.75 };
 function answer(from, to) {
   const inside = d => (!from || d >= from) && (!to || d <= to);
   const cells = [];
   for (const [day, boxes] of Object.entries(DAYS)) {
     if (!inside(day)) continue;
     for (const [box, cost] of Object.entries(boxes)) {
-      cells.push({ day, box, site: null, repo: REPO[box], model: "opus-5", cost, turns: 1, calls: 0,
+      cells.push({ day, box, repo: REPO[box], model: "opus-5", cost, turns: 1,
         tokens: { input: 1, output: 9, cache_read: 980, cache_write: 10, cache_write_5m: 10, cache_write_1h: 0 } });
     }
-  }
-  for (const [day, cost] of Object.entries(OWN)) {
-    if (inside(day)) cells.push({ day, box: null, site: "S9", repo: null, model: "haiku-5", cost, turns: 1, calls: 1,
-      tokens: { input: 1, output: 9, cache_read: 980, cache_write: 10, cache_write_5m: 10, cache_write_1h: 0 } });
   }
   const sum = f => cells.reduce((s, c) => s + f(c), 0);
   const daily = {};
@@ -101,15 +97,13 @@ function answer(from, to) {
   for (const c of cells) {
     const d = daily[c.day] ||= { day: c.day, cost: 0, by_box: {}, box_tokens: {} };
     d.cost += c.cost;
-    if (!c.box) continue;
     d.by_box[c.box] = (d.by_box[c.box] || 0) + c.cost;
     const b = boxes[c.box] ||= { box: c.box, cost: 0, tokens: 0, days: new Set(), models: {} };
     b.cost += c.cost; b.tokens += 1000; b.days.add(c.day); b.models[c.model] = (b.models[c.model] || 0) + c.cost;
   }
-  const own = cells.filter(c => c.site);
-  // The retired per-reading fields, with a figure in every period, as a report stored before
-  // SKEIN-1652 could carry them: the page must not draw them, and with them here a page that did
-  // would fail "no per-reading figure is drawn".
+  // The retired `own` section, with a figure in every period, as a report stored before
+  // SKEIN-1802 carries it: the page must not draw it, and with it here a page that did would fail
+  // "skein's retired own calls are not drawn".
   return {
     prices_as_of: "2026-11-30", read_at: "2026-12-14T02:40:00Z", fresh: true, age_secs: 1200,
     boxes_read: 2, transcripts_read: 9, bytes_read: 1,
@@ -124,8 +118,8 @@ function answer(from, to) {
     daily: Object.values(daily).sort((a, b) => a.day.localeCompare(b.day)),
     models: [...new Set(cells.map(c => c.model))].map(m => ({ model: m, cost: sum(c => c.model === m ? c.cost : 0), tokens: 1000, priced: true })),
     notes: {},
-    own: { cost: own.reduce((s, c) => s + c.cost, 0), tokens: own.length * 1000, calls: own.length,
-      sites: own.length ? [{ site: "S9", cost: own.reduce((s, c) => s + c.cost, 0), tokens: 1000, calls: own.length }] : [],
+    own: { cost: 0.75, tokens: 1000, calls: 1,
+      sites: [{ site: "S9", cost: 0.75, tokens: 1000, calls: 1 }],
       readings: { finished: 2, unfinished: 0, cost: 10, tokens: 1000, undated: 0, per_finished: 5, tokens_per_finished: 500 },
       unlabelled_in_boxes: false },
     from: from || null, to: to || null, cells, reading_days: [{ day: "2026-09-20", finished: 2, unfinished: 0 }],
@@ -190,7 +184,7 @@ await check("it opens on the owner's own week, which has not ended for them", as
   if (!(await page.locator("#costlater").isDisabled())) throw new Error("Later can step past today's week");
 });
 await check("the figures are the chosen period's answer", async () => {
-  // 61.25 + 12 + 30 + 7 + 0.75 — not all time's 216.
+  // 61.25 + 12 + 30.75 + 7 — not all time's 216.
   want(await stat("spent"), "$111.00", "Spent this week");
   want(await stat("spent"), "Spent this week", "the spent figure");
   // Last week, by its Sunday, is all of it: 50 + 10 + 40.
@@ -200,14 +194,15 @@ await check("the figures are the chosen period's answer", async () => {
   const box = await text('#costboxes [data-box="alpha-main"]');
   for (const w of ["alpha", "$73.25", "Active 2 of 7 days", "opus-5 $73.25"]) want(box, w, "alpha-main's row");
   want(await text("#costrepos"), "alpha", "By repo");
-  want(await text("#costown"), "summarising what a box just did", "skein's own calls");
   want(await text("#costprice"), "Every model used this week had a price", "the price check");
   const days = await page.locator("#costdays [data-day]").count();
   if (days !== 7) throw new Error(`${days} days listed for the week, want 7`);
 });
-await check("no per-reading figure is drawn (SKEIN-1652)", async () => {
-  const own = await text("#costown");
-  if (/pull-request reading|nothing to divide by/.test(own)) throw new Error(`the retired figure is on the page: ${JSON.stringify(own)}`);
+await check("skein's retired own calls are not drawn (SKEIN-1802)", async () => {
+  if (await page.locator("#costown").count()) throw new Error("the own-calls section is on the page");
+  if (await page.locator('#cost [data-stat="own"]').count()) throw new Error("the own-calls figure is on the page");
+  const all = await text("#cost");
+  if (/skein's own|summarising what a box just did|pull-request reading/.test(all)) throw new Error(`a retired figure is on the page: ${JSON.stringify(all)}`);
 });
 await check("Earlier asks for the week before, and Later stops at today's", async () => {
   await page.locator("#costearlier").click();
@@ -324,8 +319,8 @@ function addTranscript(id) {
   };
   fs.writeFileSync(path.join(projects, `session-${id}.jsonl`), `${JSON.stringify(record)}\n`);
 }
-// One of skein's own calls, as the fleet login home keeps it (SKEIN-1074): the session id's last
-// byte is the call site, 01, S1.
+// A transcript where skein's own calls used to be kept, the fleet login home (SKEIN-1074). Nothing
+// reads it now (SKEIN-1802): it is not a box's work.
 function addOwnCall() {
   const dir = path.join(home, "private", "fleet-home", ".claude", "projects", "-work");
   fs.mkdirSync(dir, { recursive: true });
@@ -399,13 +394,16 @@ await check("Refresh reads again, and so does the press after it", async () => {
   if (!(await luntil(async () => (await boxRow()).includes("13.2K tokens")))) throw new Error(`after the second press the row reads ${JSON.stringify(await boxRow())}`);
   if (JSON.stringify(liveAsks) !== JSON.stringify(["", "?refresh=1", "?refresh=1"])) throw new Error(`asked ${JSON.stringify(liveAsks)}`);
 });
-// SKEIN-1076. **What would make this fail:** the reader not walking the fleet login home, or
-// `costOwn` not naming the site in the owner's words.
-await check("skein's own call is read and listed under its call site in the owner's words", async () => {
+// SKEIN-1802. **What would make this fail:** the reader still walking the fleet login home, whose
+// 1.1K tokens would then join the box's 13.2K in the total.
+await check("a transcript under the fleet login home is not counted", async () => {
   addOwnCall();
+  const answered = lp.waitForResponse(r => { const u = new URL(r.url()); return u.pathname === "/api/usage" && u.search === "?refresh=1"; });
   await lp.locator("#costrefresh").click();
-  if (!(await luntil(async () => (await lt("#costown")).includes("summarising a pull request")))) throw new Error(`skein's own calls read ${JSON.stringify(await lt("#costown"))}`);
-  if (!(await lt('#cost [data-stat="own"]')).includes("1 call")) throw new Error(`the figure reads ${JSON.stringify(await lt('#cost [data-stat="own"]'))}`);
+  const body = await (await answered).json();
+  if (body.totals.tokens !== 13200) throw new Error(`the reading counts ${body.totals.tokens} tokens, not the box's 13,200`);
+  if ("own" in body) throw new Error(`the retired own section is served: ${JSON.stringify(body.own)}`);
+  if (!(await luntil(async () => (await lt('#cost [data-stat="tokens"]')).includes("13.2K")))) throw new Error(`the tokens read ${JSON.stringify(await lt('#cost [data-stat="tokens"]'))}`);
 });
 // A status that reports on something other than what it names is this repository's recurring
 // defect. The stored reading is aged fifty minutes and the request made now: a sentence built from

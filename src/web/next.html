@@ -499,11 +499,9 @@
   button.crow { cursor:pointer; }
   button.crow:hover { background:var(--elevated); }
   .crow .cnm { flex:0 0 120px; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .cside .crow.own .cnm { flex-basis:176px; }
   .cbar { flex:1 1 60px; height:6px; border-radius:3px; background:var(--border-2); overflow:hidden; display:block; }
   .cbar i { display:block; height:100%; background:var(--working); }
   .cbar.model i { background:var(--accent); }
-  .cbar.own i { background:var(--text-2); }
   .cnum { flex:0 0 72px; font-family:var(--mono); font-size:12px; text-align:right; white-space:nowrap; }
   .cnum.cx { flex-basis:52px; font-size:11px; color:var(--dim); }
   .cnum.ctok { flex-basis:96px; font-size:11px; color:var(--text-2); }
@@ -2045,7 +2043,7 @@ document.getElementById("fleetby").addEventListener("click", e => {
 // is `/api/usage?from=&to=` for it. The all-time answer is asked for too, once, for the two things
 // that are not the period's own: the chart of periods around it and the comparison with the one
 // before. What each figure says is cockpit/src/usage.mjs (`costPeriod`, `costBars`, `costCompare`,
-// `costBoxes`, `costRepos`, `costModels`, `costOwn`, `costDays`, `costTokenMix`); this asks and draws.
+// `costBoxes`, `costRepos`, `costModels`, `costDays`, `costTokenMix`); this asks and draws.
 //
 // Nothing is read on page load: the first ask is when Settings is opened, as on the current page,
 // because the first reading on a host scans every transcript.
@@ -2172,13 +2170,11 @@ function drawCost() {
   const boxes = costBoxes(u, CO.all, shown, today);
   const busiest = boxes.rows[0];
   const mix = costTokenMix(u);
-  const own = costOwn(u);
   const stats = `<div class="cstats">`
     + coStat("spent", spentTitle, usd(t.cost), "At list prices")
     + (cmp ? coStat("against", cmp.title, cmp.value, cmp.note) : "")
     + coStat("tokens", "Tokens", fmtTok(t.tokens), mix.slice(0, 3).map(m => `${m.share} ${m.label}`).join(" · "))
     + coStat("busiest", "Busiest", busiest ? busiest.name : "—", busiest ? `${usd(busiest.cost)} · ${usagePct(busiest.cost, t.cost)} of the ${sOne || "total"}` : "No box spent anything")
-    + coStat("own", "skein's own calls", usd(own.cost), `${fmtExact(own.calls)} call${own.calls === 1 ? "" : "s"}`)
     + `</div>`;
 
   const bars = costBars(CO.all, shown, today);
@@ -2216,14 +2212,11 @@ function drawCost() {
   const repos = costRepos(u);
   const models = costModels(u);
   const un = Array.isArray(u.unpriced) ? u.unpriced : [];
-  const aside = `<aside class="cside" aria-label="Cost by repo, model and skein's own calls">`
+  const aside = `<aside class="cside" aria-label="Cost by repo and model">`
     + coSub("By repo", inWhat)
     + `<div id="costrepos">${repos.length ? repos.map(r => frow(r.repo, r.pct, usd(r.cost), r.share)).join("") : `<div class="note">No repo's box spent anything.</div>`}</div>`
     + coSub("By model", inWhat)
     + `<div id="costmodels">${models.length ? models.map(m => frow(m.model, m.pct, m.priced ? usd(m.cost) : "no price", `${fmtTok(m.tokens)}`, "model")).join("") : `<div class="note">No model was used.</div>`}</div>`
-    + coSub("skein's own calls", `${usd(own.cost)} · ${fmtExact(own.calls)} call${own.calls === 1 ? "" : "s"}`)
-    + `<div id="costown">${own.rows.length ? own.rows.map(s => frow(s.words, s.pct, usd(s.cost), fmtExact(s.calls), "own")).join("") : `<div class="note">skein made no calls of its own ${esc(inWhat)}.</div>`}`
-    + own.lines.map(l => `<div class="cline">${esc(l)}</div>`).join("") + `</div>`
     + coSub("What the tokens were", inWhat)
     + `<div class="cmixbar" id="costmix">${mix.map(m => `<i class="${m.key}" style="width:${m.width.toFixed(2)}%"></i>`).join("")}</div>`
     + `<div class="cline">${mix.map(m => `${esc(m.share)} ${esc(m.label)}`).join(" · ")}. Nearly all of a turn's tokens are usually the conversation so far, sent again on every turn, so the cost follows how much context a turn carries and how many turns there are.</div>`

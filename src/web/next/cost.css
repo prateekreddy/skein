@@ -41,11 +41,9 @@
   button.crow { cursor:pointer; }
   button.crow:hover { background:var(--elevated); }
   .crow .cnm { flex:0 0 120px; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .cside .crow.own .cnm { flex-basis:176px; }
   .cbar { flex:1 1 60px; height:6px; border-radius:3px; background:var(--border-2); overflow:hidden; display:block; }
   .cbar i { display:block; height:100%; background:var(--working); }
   .cbar.model i { background:var(--accent); }
-  .cbar.own i { background:var(--text-2); }
   .cnum { flex:0 0 72px; font-family:var(--mono); font-size:12px; text-align:right; white-space:nowrap; }
   .cnum.cx { flex-basis:52px; font-size:11px; color:var(--dim); }
   .cnum.ctok { flex-basis:96px; font-size:11px; color:var(--text-2); }
