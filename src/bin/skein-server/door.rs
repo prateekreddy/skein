@@ -340,13 +340,10 @@ mod tests {
     /// address the page is at, or [`origin_host`] keeping the port, which the setting never matches.
     #[test]
     fn an_origin_refusal_names_the_setting_and_the_host_to_put_in_it() {
-        let said = origin_refusal("https://proxy.example.net:8443");
+        let said = origin_refusal("https://proxy.local:8443");
+        assert!(said.contains("open at https://proxy.local:8443,"), "{said}");
         assert!(
-            said.contains("open at https://proxy.example.net:8443,"),
-            "{said}"
-        );
-        assert!(
-            said.contains("add proxy.example.net to SKEIN_ALLOWED_ORIGINS"),
+            said.contains("add proxy.local to SKEIN_ALLOWED_ORIGINS"),
             "{said}"
         );
         assert!(said.contains("restart skein-server"), "{said}");

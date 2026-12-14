@@ -78,11 +78,11 @@ test("a page on an origin skein refuses says so, names the setting and the host,
   assert.equal(termAfterClose(4003, ""), "origin");
   const next = termNext("origin", 0);
   assert.deepEqual(next, { cover: false, retryIn: 0, waitFor: "", offer: true });
-  const page = { origin: "https://proxy.example.net:8443", hostname: "proxy.example.net" };
+  const page = { origin: "https://proxy.local:8443", hostname: "proxy.local" };
   const said = termSays("origin", next, 0, 0, 0, page);
   assert.equal(said.title, "skein does not serve this page's address");
-  assert.match(said.body, /open at https:\/\/proxy\.example\.net:8443,/);
-  assert.match(said.body, /add proxy\.example\.net to SKEIN_ALLOWED_ORIGINS where skein-server is started/);
+  assert.match(said.body, /open at https:\/\/proxy\.local:8443,/);
+  assert.match(said.body, /add proxy\.local to SKEIN_ALLOWED_ORIGINS where skein-server is started/);
   assert.match(said.body, /restart skein-server, and press Try again\.$/);
   assert.doesNotMatch(said.body, /reachable/);
   assert.equal(said.offer, true);
