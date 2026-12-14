@@ -683,6 +683,15 @@ mod tests {
     #[test]
     fn a_places_directory_that_cannot_be_listed_fails_the_census() {
         use std::os::unix::fs::PermissionsExt;
+        // Asked before the fixture rather than of it: where mode bits bind, a `places/` that still
+        // lists is a failure of this test, not a reason to excuse it (SKEIN-898).
+        if !crate::testutil::mode_bits_bind() {
+            crate::testutil::skip(
+                "mode bits do not bind this run (root ignores them), so the fixture would not be \
+                 unreadable here, the census would not be refused and nothing would be proved",
+            );
+            return;
+        }
         let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
@@ -696,32 +705,17 @@ mod tests {
         placed("web-main");
         let places = (home.as_ref() as &std::path::Path).join("places");
         std::fs::set_permissions(&places, std::fs::Permissions::from_mode(0o000)).unwrap();
-        // Root ignores the mode bits, so the fixture would not be unreadable and this test would
-        // assert nothing at all. Asked rather than assumed — `geteuid` would need a dependency to
-        // learn what one `read_dir` already says.
-        let root_can_still_read = std::fs::read_dir(&places).is_ok();
         let refused = census_placed_boxes("skein-fleet");
         // Restored before the assertion, so a failure does not leave the tempdir guard unable to
         // clean up after itself — `testutil`'s own doc records what an unreadable leftover costs.
         std::fs::set_permissions(&places, std::fs::Permissions::from_mode(0o700)).unwrap();
-        if root_can_still_read {
-            // Cleared before the refusal, so the panic `skip` raises under
-            // `$SKEIN_TESTS_NO_SKIP` unwinds with both variables already put back.
-            std::env::remove_var("SKEIN_FLEET_ROOT");
-            std::env::remove_var("SKEIN_HOME");
-            crate::testutil::skip(
-                "this run is root, which ignores the mode bits — the fixture is not unreadable \
-                 here, so the census would not be refused and nothing would be proved",
-            );
-            return;
-        }
+        // Cleared before the assertion too, so a failure unwinds with both put back.
+        std::env::remove_var("SKEIN_FLEET_ROOT");
+        std::env::remove_var("SKEIN_HOME");
         assert!(
             refused.is_err(),
             "a places directory that could not be listed read as a fleet with no boxes"
         );
-
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-        std::env::remove_var("SKEIN_HOME");
     }
 
     /// A fleet that has never started a box **is** empty, and that has to keep working.

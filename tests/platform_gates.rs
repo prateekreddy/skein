@@ -306,108 +306,6 @@ fn integration_sources() -> Vec<(String, String)> {
     out
 }
 
-/// A test binary whose skip is not about a tool on this machine's PATH.
-///
-/// The same bargain `GATED` and `UNREFUSABLE` make, for a third kind of gate, and it needs a list of
-/// its own because `common::REQUIREMENTS` cannot hold it. That list is a list of TOOLS: it is read
-/// with `have(tool)`, which is `command -v`, and clause 3 below derives against the `have("…")` call
-/// sites in each file. A binary that skips for want of an environment variable naming a corpus has
-/// nothing to put in that list which would not be a lie about what `command -v` would find.
-///
-/// Checked in four directions by `every_environment_gated_binary_is_declared_and_still_gated`, so an
-/// entry cannot outlive its guard, name a file that is gone, name a binary that is also in
-/// `REQUIREMENTS`, or name a variable the file has stopped reading.
-const ENV_GATED: &[(&str, &str, &str)] = &[(
-    "usage",
-    "SKEIN_USAGE_TRANSCRIPT_ROOT",
-    "the oracle it reproduces was taken from a real transcript corpus, which is neither committable \
-     nor installable — the variable points at the directory holding <box>/claude-projects. Nothing \
-     is on PATH to look for, so `have()` cannot ask this question and REQUIREMENTS cannot answer it",
-)];
-
-/// The `tests/*.rs` binaries `tools/noskip-check.py` declares environmentally gated, read out of it.
-///
-/// `ENV_GATED` above would otherwise be a second hand-kept list of the same fact, and this repo has
-/// already paid for one of those: the gate list lived in `ci.yml` and in an unchecked local runner
-/// and the two drifted in both directions before anybody looked (`tools/gates.sh`'s own header). So
-/// the membership of `ENV_GATED` is derived from the list that already exists rather than asserted
-/// beside it — `ENVIRONMENTAL` in `tools/noskip-check.py`, whose entry for `tests/usage.rs` says the
-/// same thing in the same words: `$SKEIN_USAGE_TRANSCRIPT_ROOT` is "not a tool and cannot be
-/// installed on a runner". That table is keyed by GUARD and this file needs BINARIES, which is the
-/// only reason there are two shapes of it at all.
-///
-/// **It refuses rather than returning nothing.** A table it cannot find, or finds empty, would make
-/// the cross-check below vacuous in the exact way `every_binary_that_skips_declares_what_this_machine_needs`
-/// was — so it panics naming what it could not read.
-fn noskip_environmental_binaries() -> Vec<String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/noskip-check.py");
-    let text = std::fs::read_to_string(&path).expect("tools/noskip-check.py is readable");
-    let start = text
-        .find("\nENVIRONMENTAL = [")
-        .expect("tools/noskip-check.py no longer holds an `ENVIRONMENTAL = [` table this can read");
-    let rest = &text[start..];
-    let end = rest[1..].find("\n]").expect(
-        "the `ENVIRONMENTAL` table in tools/noskip-check.py does not end at a `]` on its own line",
-    );
-    let block = &rest[..end];
-
-    let mut out: Vec<String> = Vec::new();
-    for (i, _) in block.match_indices("\"tests/") {
-        let s = &block[i + 1..];
-        let quoted = &s[..s.find('"').expect("a closing quote")];
-        // `tests/<name>.rs`, or any file of a `tests/<name>/` binary — see `integration_sources`.
-        if let Some(stem) = quoted
-            .strip_prefix("tests/")
-            .and_then(|n| n.strip_suffix(".rs"))
-            .map(|n| n.split('/').next().unwrap_or(n))
-        {
-            if !out.iter().any(|x| x == stem) {
-                out.push(stem.to_string());
-            }
-        }
-    }
-    assert!(
-        !out.is_empty(),
-        "the `ENVIRONMENTAL` table in tools/noskip-check.py names no tests/*.rs binary, so either \
-         its shape changed or this reader has stopped recognising it — and the cross-check below is \
-         then green about two lists it cannot compare"
-    );
-    out.sort();
-    out
-}
-
-/// The two lists of environmental gates name the same binaries.
-///
-/// `ENV_GATED` here and `ENVIRONMENTAL` in `tools/noskip-check.py` are the same claim seen from two
-/// sides: one says "this binary skips on something that is not a tool", the other says "this guard
-/// may refuse on a machine that has every tool its binary declares". A binary in the second and not
-/// the first is one this file would demand a requirement for that does not exist; one in the first
-/// and not the second is a skip the no-skip run would fail the build over.
-///
-/// **What makes it fail:** deleting the `tests/usage.rs` entry from `ENVIRONMENTAL`, or adding an
-/// entry there for a `tests/*.rs` that is in neither `REQUIREMENTS` nor `ENV_GATED`. Proved by doing
-/// the first.
-#[test]
-fn the_two_lists_of_environmental_gates_name_the_same_binaries() {
-    let declared: Vec<&str> = REQUIREMENTS.iter().map(|(name, _)| *name).collect();
-    let mut want: Vec<String> = noskip_environmental_binaries()
-        .into_iter()
-        .filter(|name| !declared.contains(&name.as_str()))
-        .collect();
-    want.sort();
-    let mut have: Vec<String> = ENV_GATED
-        .iter()
-        .map(|(name, _, _)| name.to_string())
-        .collect();
-    have.sort();
-    assert_eq!(
-        have, want,
-        "ENV_GATED in this file and the `ENVIRONMENTAL` table in tools/noskip-check.py disagree \
-         about which binaries skip on something common::REQUIREMENTS cannot express. Whichever is \
-         right, two lists saying different things is the state that made the gate list drift."
-    );
-}
-
 /// Every line of a `tests/*.rs` that SKIPS — the statement, not a mention of one.
 ///
 /// **What this replaces, and why a literal was the wrong shape (SKEIN-897).** The needle here was
@@ -506,41 +404,6 @@ fn the_skip_scanner_reads_every_spelling_that_actually_skips() {
             "the scanner read this as a test skipping, which it is not — a mention is not an \
              instance, and a binary flagged for one is asked to write down a need it does not \
              have: {line}"
-        );
-    }
-}
-
-/// The environment-gated list is still describing the tree, in every direction it can rot in.
-///
-/// **What makes it fail:** deleting the guard from `tests/usage.rs` and leaving the entry; renaming
-/// `SKEIN_USAGE_TRANSCRIPT_ROOT` on one side only; adding `usage` to `common::REQUIREMENTS` as well,
-/// which would leave two lists each believing they own it. Proved by doing all three.
-#[test]
-fn every_environment_gated_binary_is_declared_and_still_gated() {
-    let sources = integration_sources();
-    let declared: Vec<&str> = REQUIREMENTS.iter().map(|(name, _)| *name).collect();
-    for (name, var, why) in ENV_GATED {
-        assert!(
-            !why.trim().is_empty(),
-            "tests/{name}.rs is environment-gated with no reason"
-        );
-        assert!(
-            !declared.contains(name),
-            "tests/{name}.rs is in ENV_GATED and in common::REQUIREMENTS, so two lists claim it and \
-             neither is the one to correct — it belongs in exactly one"
-        );
-        let Some((_, src)) = sources.iter().find(|(n, _)| n == name) else {
-            panic!("ENV_GATED names tests/{name}.rs, which does not exist");
-        };
-        assert!(
-            !skip_sites(src).is_empty(),
-            "ENV_GATED says tests/{name}.rs skips for want of ${var}, and nothing in it skips any \
-             more — either the guard was lost or the entry is stale"
-        );
-        assert!(
-            src.contains(var),
-            "ENV_GATED says tests/{name}.rs gates on ${var} and that name does not appear in the \
-             file, so this entry describes a guard that has moved or gone"
         );
     }
 }
@@ -924,6 +787,41 @@ fn capability_probes() -> Vec<(String, String)> {
     probes
 }
 
+/// Every function in `tests/common/mod.rs` that asks a capability, as `(function, tool)`: each probe
+/// itself, and each `pub fn` there whose body calls one — `chromium_missing()`, which asks
+/// `chromium_ready()` and says why not, is how `tests/browser_suites.rs` guards.
+///
+/// A guard reached through such a wrapper is still a guard on that capability, in both directions:
+/// calling it without the declaration is an undeclared requirement, and a declaration whose binary
+/// calls only the wrapper is still asked. Found by INDENT, the way `lib_tests` finds a body: a
+/// `pub fn` at column 0 ends at the first `}` at column 0.
+fn capability_askers() -> Vec<(String, String)> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/common/mod.rs");
+    let text = code_only(&std::fs::read_to_string(&path).expect("tests/common/mod.rs is readable"));
+    let probes = capability_probes();
+    let mut out = probes.clone();
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(name) = line
+            .strip_prefix("pub fn ")
+            .and_then(|rest| rest.split(['(', '<']).next())
+        else {
+            continue;
+        };
+        let end = lines[i + 1..]
+            .iter()
+            .position(|l| *l == "}")
+            .map_or(lines.len(), |p| i + 1 + p);
+        let body = lines[i + 1..end].join("\n");
+        for (probe, tool) in &probes {
+            if name != probe && body.contains(&format!("{probe}()")) {
+                out.push((name.to_string(), tool.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// What a machine needs to run this suite is written down, and it still matches the code.
 ///
 /// The failure this closes is the one `cargo test` is built to hide: a guard returns early, the test
@@ -961,7 +859,6 @@ fn every_binary_that_skips_declares_what_this_machine_needs() {
         .filter(|(name, _)| *name != me)
         .collect();
     let declared: Vec<&str> = REQUIREMENTS.iter().map(|(name, _)| *name).collect();
-    let env_gated: Vec<&str> = ENV_GATED.iter().map(|(name, _, _)| *name).collect();
     let skipping: Vec<&String> = sources
         .iter()
         .filter(|(_, src)| !skip_sites(src).is_empty())
@@ -983,16 +880,17 @@ fn every_binary_that_skips_declares_what_this_machine_needs() {
         skipping.len()
     );
 
-    // 1. A binary that can skip is a binary with a requirement, and it has to be written down —
-    //    in REQUIREMENTS if what it wants is a tool, in ENV_GATED above if it is not.
+    // 1. A binary that can skip is a binary with a requirement, and it has to be written down in
+    //    REQUIREMENTS — as a tool, or as a capability with its probe when what it wants is not a
+    //    tool at all (SKEIN-898).
     let undeclared: Vec<&&String> = skipping
         .iter()
-        .filter(|name| !declared.contains(&name.as_str()) && !env_gated.contains(&name.as_str()))
+        .filter(|name| !declared.contains(&name.as_str()))
         .collect();
     assert!(
         undeclared.is_empty(),
-        "these binaries skip tests and are in neither common::REQUIREMENTS nor ENV_GATED in this \
-         file, so what they need is written down nowhere: {undeclared:?}"
+        "these binaries skip tests and are not in common::REQUIREMENTS, so what they need is \
+         written down nowhere: {undeclared:?}"
     );
 
     // 2. And the other direction, or the list rots into a description of a suite that has moved on.
@@ -1028,7 +926,7 @@ fn every_binary_that_skips_declares_what_this_machine_needs() {
     //    around its subject. `code_only` is the cut, and the probes are derived rather than named
     //    here, so `chromium_ready()` is covered by the same clause that covers `bwrap_works()`
     //    without a second line that says so.
-    let probes = capability_probes();
+    let probes = capability_askers();
     for (name, raw) in &sources {
         let src = code_only(raw);
         let tools: Vec<&str> = REQUIREMENTS
@@ -1057,6 +955,145 @@ fn every_binary_that_skips_declares_what_this_machine_needs() {
             }
         }
     }
+}
+
+/// **A declared capability is still asked by the binary that declares it** — the direction clause 3
+/// above cannot see, for capabilities, and the library binary's too.
+///
+/// A capability scopes a whole binary: on a machine without it, every skip in that binary is
+/// reported rather than failed (`tools/noskip-check.py`). So a declaration nothing asks is not
+/// harmless decoration. It is an excuse with no guard behind it, and it grows with the binary — the
+/// shape `ENVIRONMENTAL` in `tools/noskip-check.py` had, a row that excused a test body by name
+/// whatever that body went on to skip for, and which SKEIN-898 retired by making each of its rows
+/// one of these.
+///
+/// Asked over the CODE (`code_only`), and for the library over its `#[test]` bodies, the way clause
+/// 3 and `the_library_binary_declares_what_this_machine_needs` ask the other direction — a probe
+/// named in a comment is a mention, not a guard.
+///
+/// **What makes it fail:** declaring a capability for a binary whose code never calls its probe —
+/// `PROC` for `turn_state_probe`, say — or deleting the last call to one where it is declared.
+/// Proved by doing the first.
+#[test]
+fn every_declared_capability_is_asked_by_the_binary_that_declares_it() {
+    let sources = integration_sources();
+    let library: String = lib_tests()
+        .iter()
+        .map(|t| code_only(&t.body.join("\n")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let probes = capability_probes();
+    let askers = capability_askers();
+    let mut asked = 0;
+    for (binary, tools) in REQUIREMENTS {
+        let code = if *binary == LIB {
+            library.clone()
+        } else {
+            let Some((_, src)) = sources.iter().find(|(n, _)| n == binary) else {
+                panic!("common::REQUIREMENTS names tests/{binary}.rs, which does not exist");
+            };
+            code_only(src)
+        };
+        for tool in tools.iter().filter(|t| t.probe.is_some()) {
+            let ask: Vec<&str> = askers
+                .iter()
+                .filter(|(_, name)| name == tool.name)
+                .map(|(f, _)| f.as_str())
+                .collect();
+            assert!(
+                !ask.is_empty(),
+                "common::REQUIREMENTS declares the capability `{}` for `{binary}` and no probe was \
+                 read for it — `capability_probes` has drifted",
+                tool.name
+            );
+            assert!(
+                ask.iter().any(|f| code.contains(&format!("{f}()"))),
+                "common::REQUIREMENTS declares the capability `{}` for `{binary}`, and nothing in \
+                 that binary's code calls any of {ask:?}. A machine without it then has every \
+                 skip in `{binary}` excused for a capability no guard there asks about",
+                tool.name
+            );
+            asked += 1;
+        }
+    }
+    assert!(
+        asked >= probes.len(),
+        "checked {asked} capability declarations against {} probes, so some probe is declared by \
+         no binary at all — or this loop has stopped seeing the declarations",
+        probes.len()
+    );
+}
+
+/// **`tools/noskip-check.py` gets the answer this machine gives the suite's own guards**, for every
+/// requirement — a capability through its probe, a tool through `have()`.
+///
+/// The gate does not call these functions. It reads the command each probe runs out of its body and
+/// runs that itself, so the two can disagree without either one being wrong to look at: a body it
+/// mis-reads, a working directory it drops, a probe it answers from the wrong table. Where it says a
+/// capability is present that the guard finds absent, a binary is judged hostable and its skip is a
+/// red nobody can fix; where it says absent and the guard finds present, a skip that should fail the
+/// build is only reported — the silent half, and since SKEIN-898 the only thing standing between a
+/// capability and the excuse `ENVIRONMENTAL` used to give it. So both are asked here, on the same
+/// machine and in the same environment, and compared name by name.
+///
+/// **What makes it fail:** `probe()` in `tools/noskip-check.py` answering a capability wrongly —
+/// ignoring `caps` and asking `command -v` for every name, which reports `mode-bits` and `proc`
+/// absent here. Proved by doing it.
+#[test]
+fn noskip_check_asks_this_machine_what_the_guards_ask() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = std::process::Command::new("python3")
+        .arg(root.join("tools/noskip-check.py"))
+        .arg("--scope")
+        .current_dir(root)
+        .output()
+        .expect("python3 runs tools/noskip-check.py");
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "noskip-check --scope did not run: {said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut compared: Vec<&str> = Vec::new();
+    for (_, tools) in REQUIREMENTS {
+        for tool in *tools {
+            if compared.contains(&tool.name) {
+                continue;
+            }
+            compared.push(tool.name);
+            let guard = match tool.probe {
+                Some(probe) => probe(),
+                None => common::have(tool.name),
+            };
+            let gate = said.lines().find_map(|line| {
+                let mut words = line.split_whitespace();
+                let verdict = words.next()?;
+                (words.next() == Some(tool.name)).then_some(verdict)
+            });
+            let gate = match gate {
+                Some("present") => true,
+                Some("ABSENT") => false,
+                other => panic!(
+                    "noskip-check --scope says nothing readable about `{}` ({other:?}), so what it \
+                     would judge is unknown:\n{said}",
+                    tool.name
+                ),
+            };
+            assert_eq!(
+                gate,
+                guard,
+                "`{}` is {} to the suite's guards on this machine and {} to noskip-check, so the gate \
+                 judges a different machine from the one the tests ran on:\n{said}",
+                tool.name,
+                if guard { "present" } else { "absent" },
+                if gate { "present" } else { "absent" },
+            );
+        }
+    }
+    assert!(
+        compared.len() > 2,
+        "compared {compared:?}, which is not the suite's requirements"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

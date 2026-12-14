@@ -539,6 +539,27 @@ pub(crate) fn bwrap_works() -> bool {
         .unwrap_or(false)
 }
 
+/// Do mode bits bind this user — is a directory made `0o000` refused to it?
+///
+/// The library's copy of `tests/common/mod.rs::mode_bits_bind`, which is the probe
+/// `common::REQUIREMENTS` names for `mode-bits` and the one `tools/noskip-check.py` runs; the crate
+/// boundary is why there are two, the bargain [`bwrap_works`] makes. A library test whose fixture is
+/// an unreadable file asks this BEFORE building it, so that on a machine where the answer is yes a
+/// fixture that turns out readable fails the test instead of excusing it (SKEIN-898).
+pub(crate) fn mode_bits_bind() -> bool {
+    std::process::Command::new("sh")
+        .args([
+            "-c",
+            "d=$(mktemp -d) || exit 2; chmod 000 \"$d\"; \
+             if ls \"$d\" >/dev/null 2>&1; then r=1; else r=0; fi; \
+             chmod 700 \"$d\"; rmdir \"$d\"; exit $r",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// A box-like namespace a test started, and everything inside it that must die with it — **on the
 /// panicking path as much as the returning one.**
 ///

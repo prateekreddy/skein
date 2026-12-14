@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{have, roomy_disk, skip, Scratch};
+use common::{bwrap_works, have, mode_bits_bind, roomy_disk, skip, Scratch};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
@@ -224,17 +224,12 @@ fn plant_credentials(fx: &Fixture) {
     .unwrap();
 }
 
+/// The question every isolation guard in the suite asks — `common::bwrap_works`, a namespace
+/// actually made — rather than whether `bwrap` is on PATH, which `ubuntu-24.04` answers yes to
+/// and then refuses the namespace (SKEIN-549).
 fn usable() -> bool {
-    if !have("bwrap") || !have("git") {
-        skip("the backup's git probe needs bwrap and git");
-        return false;
-    }
-    let works = Command::new("bwrap")
-        .args(["--dev-bind", "/", "/", "--", "/bin/true"])
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !works {
-        skip("bwrap cannot make a namespace here");
+    if !bwrap_works() || !have("git") {
+        skip("the backup's git probe needs git and a bwrap that can make a namespace");
         return false;
     }
     true
@@ -1261,15 +1256,14 @@ fn an_unreadable_file_refuses_unless_told_and_is_then_named() {
     if !usable() {
         return;
     }
+    if !mode_bits_bind() {
+        skip("mode bits do not bind this user (root ignores them), which makes this unprovable");
+        return;
+    }
     let fx = fixture("unreadable");
     let locked = fx.root.join("no-tree-dir/locked");
     write(&locked, "x");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-    if fs::read(&locked).is_ok() {
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
-        skip("running as root, which ignores the mode that makes this provable");
-        return;
-    }
     let out = fx.skein(&["migrate", "send", fx.bundle().to_str().unwrap()]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--skip-unreadable"));

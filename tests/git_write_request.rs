@@ -26,7 +26,7 @@
 
 mod common;
 
-use common::{have, skip, Scratch};
+use common::{have, mode_bits_bind, skip, Scratch};
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -246,15 +246,6 @@ impl Box_ {
     fn loose(&self) -> Vec<serde_json::Value> {
         Box_::json_in(&self.queue())
     }
-}
-
-/// Mode bits are how the box's mount namespace is stood in for here, and root ignores them.
-fn running_as_root() -> bool {
-    Command::new("id")
-        .arg("-u")
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
-        .unwrap_or(false)
 }
 
 #[test]
@@ -1480,8 +1471,9 @@ fn a_write_request_is_filed_in_its_own_boxs_drop_box() {
 /// would fail for the wrong reason and this would pass while proving nothing.
 #[test]
 fn a_box_cannot_ask_for_write_access_in_another_boxs_name() {
-    if !have("jq") || running_as_root() {
-        return skip("needs jq and a uid that mode bits apply to");
+    // Mode bits are how the box's mount namespace is stood in for here, and root ignores them.
+    if !have("jq") || !mode_bits_bind() {
+        return skip("needs jq and a user that mode bits bind");
     }
     use std::os::unix::fs::PermissionsExt;
     let b = Box_::new("impersonate");

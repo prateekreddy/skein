@@ -863,7 +863,7 @@ fn no_process_the_server_starts_holds_the_cockpits_listening_socket() {
     if !have("tmux") || !have("python3") {
         return skip("this machine lacks tmux/python3, so it cannot run the doorway or its fleet");
     }
-    if !Path::new("/proc/net/tcp").exists() {
+    if !common::proc_readable() {
         return skip("no /proc/net/tcp to read the listener's inode from");
     }
     let home = token_home("listenfd");

@@ -257,7 +257,7 @@ holds one more that CI deliberately does not run. Both numbers below are checked
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 46
+grep -c '^      - run:' .github/workflows/ci.yml     # → 48
 tools/gates.sh --list | wc -l                        # → 23
 ```
 
@@ -283,7 +283,7 @@ tools/gates.sh --list | wc -l                        # → 23
 | `cockpit-tests` | the cockpit's pure functions | — |
 | `cockpit-bundle` | the committed bundle is not stale | — |
 | `fixture-root-check` | every browser suite that drives a real server builds its fixture under the fixture root, not `os.tmpdir()` | — |
-| `noskip-check` | the suite again under `$SKEIN_TESTS_NO_SKIP` (in CI, the `coverage` job's run of it, handed over as `$SKEIN_NOSKIP_FROM`), failing on a skip inside a test binary whose every declared requirement this machine has — and reporting, only, about the rest, except in a full `tools/gates.sh` run, where a skip in any tier fails unless `$SKEIN_GATES_ALLOW_SKIP='<tier>:<reason>'` named it, and the receipt says so (SKEIN-1555) — and on any test in that run that failed and was not a skip | `ENVIRONMENTAL` in `tools/noskip-check.py` |
+| `noskip-check` | the suite again under `$SKEIN_TESTS_NO_SKIP` (in CI, the `coverage` job's run of it, handed over as `$SKEIN_NOSKIP_FROM`), failing on a skip inside a test binary whose every declared requirement this machine has — and reporting, only, about the rest, except in a full `tools/gates.sh` run, where a skip in any tier fails unless `$SKEIN_GATES_ALLOW_SKIP='<tier>:<reason>'` named it, and the receipt says so (SKEIN-1555) — and on any test in that run that failed and was not a skip | `common::REQUIREMENTS` in `tests/common/mod.rs`: a tool, or a capability with its probe (SKEIN-898) |
 | `gate-list-check` | this table, `ci.yml` and `tools/` itself still name the set `tools/gates.sh` defines | the `ci` column, and `not_a_gate`, in `tools/gates.sh` |
 | `citation-check` | every commit sha cited in `docs/` is still reachable | `docs/citations.toml` |
 

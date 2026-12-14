@@ -251,12 +251,21 @@ pub const TMUX: Tool = Tool {
 /// Each entry is a [`Tool`], not a name, so **a requirement that is a CAPABILITY carries the probe
 /// that answers it** — [`BWRAP`] and [`CHROMIUM`] do, and each says in its own doc comment what the
 /// weaker question cost. Anything probing this list asks what the entry says to ask, and a probe
-/// cannot be deleted out from under it without failing to compile.
+/// cannot be deleted out from under it without failing to compile. A capability is held to the
+/// code in BOTH directions: a binary that calls a probe must declare it, and a binary that declares
+/// one must call it.
+///
+/// A capability need not be a tool at all. [`MODE_BITS`], [`PROC`], [`CGROUPS`], [`NPM_PREFIX`]
+/// and [`TRANSCRIPTS`] are questions about the machine and the run — whether this is root, whether
+/// there is a `/proc` — that were once excused guard by guard in `tools/noskip-check.py` instead
+/// (SKEIN-898); see the end of this file.
 ///
 /// [`LIB`] is in here and is not a `tests/*.rs`. It is the largest test surface in the tree and it
 /// was in no list at all until SKEIN-790 — see that constant for why that mattered.
 pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
-    (LIB, &[BWRAP, DU, GIT, JQ, NODE, PYTHON3, TMUX]),
+    // `mode-bits` because `fleet::resize`'s census test makes `places/` unreadable and asserts the
+    // refusal, which root never sees (SKEIN-898).
+    (LIB, &[BWRAP, DU, GIT, JQ, NODE, PYTHON3, TMUX, MODE_BITS]),
     // The stand-in installer is fetched with the real `curl`, on the machine's own PATH — a
     // machine without one has no download to bound and skips.
     ("bootstrap_installer_stall", &[CURL]),
@@ -274,7 +283,9 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // `curl` because the git shim's reachability probe IS a curl call: the two tests that drive the
     // blocked-egress hint guard on it, and without it here a machine with no curl skips them while
     // this list still says the binary needs only jq and git (SKEIN-548).
-    ("git_write_request", &[JQ, GIT, CURL]),
+    // `mode-bits` because one test asks for a token in another box's name through a directory
+    // that box cannot read (SKEIN-898).
+    ("git_write_request", &[JQ, GIT, CURL, MODE_BITS]),
     // `git` because the workshop-restart tests commit the checkout they restart from
     // (`startscripts.rs::restart_workshop`, SKEIN-1173) and skip without it (SKEIN-1192).
     // **`tmux` because `path.rs` starts a real box session** (SKEIN-851): it runs
@@ -282,11 +293,18 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // session whose PATH is under test. It used to fail rather than skip without tmux, because this
     // list did not say so; it skips on `have("tmux")` now (SKEIN-866), the same gap SKEIN-765
     // closed for `server`.
-    ("isolation_bwrap", &[BWRAP, GIT, JQ, PYTHON3, TMUX]),
-    ("migrate_backup", &[BWRAP, GIT]),
+    //
+    // `npm-prefix` because the cover over the agent's npm prefix is only provable where a write
+    // lands there without it (SKEIN-968, SKEIN-898).
+    (
+        "isolation_bwrap",
+        &[BWRAP, GIT, JQ, PYTHON3, TMUX, NPM_PREFIX],
+    ),
+    // `mode-bits` in both: an unreadable file or directory is the fixture of three tests.
+    ("migrate_backup", &[BWRAP, GIT, MODE_BITS]),
     // `python3` because the take-over tests run the real doorway.
     ("migrate_fence", &[PYTHON3]),
-    ("migrate_plan", &[BWRAP, GIT]),
+    ("migrate_plan", &[BWRAP, GIT, MODE_BITS]),
     ("migrate_rehearsal", &[BWRAP, GIT]),
     ("mail_provenance", &[JQ, FLOCK, GIT]),
     // A moved box's checkout is a real repository with a worktree (SKEIN-1746, SKEIN-1747).
@@ -312,11 +330,17 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     //
     // `git` because `tests/server/memories.rs` reads a repo's memory history back with it, and the
     // server keeps no history without it (SKEIN-1672).
-    ("server", &[PYTHON3, TMUX, BWRAP, JQ, GIT]),
+    //
+    // `proc` because two tests read what the kernel lists there: a crossing's `cmdline`, and the
+    // socket table the listener's inode is found in (SKEIN-898).
+    ("server", &[PYTHON3, TMUX, BWRAP, JQ, GIT, PROC]),
     // The heavy-work wrapper is python, and one test wraps it in util-linux `flock` (SKEIN-1388).
-    ("skein_job", &[PYTHON3, FLOCK]),
-    ("substrate_request", &[JQ]),
+    // `cgroups` because a granted job's own cgroup is made and measured for real (SKEIN-1419).
+    ("skein_job", &[PYTHON3, FLOCK, CGROUPS]),
+    ("substrate_request", &[JQ, MODE_BITS]),
     ("turn_state_probe", &[JQ]),
+    // The reader is compared against an oracle taken from real transcripts, which no runner has.
+    ("usage", &[TRANSCRIPTS]),
     ("warden_roundtrip", &[CARGO]),
     ("warden_failures", &[CARGO]),
 ];
@@ -1161,3 +1185,129 @@ pub fn skein_server_behind<S: AsRef<std::ffi::OsStr>>(
 pub fn skein_server_for_the_browser_suites() -> &'static str {
     skein_server_binary()
 }
+
+// ---------------------------------------------------------------------------------------------
+// Capabilities that are not a tool at all (SKEIN-898)
+// ---------------------------------------------------------------------------------------------
+//
+// Down here, after everything a document cites by line, for the reason `RUSTUP` gives.
+//
+// Each of these used to be a row of `ENVIRONMENTAL` in `tools/noskip-check.py`: a guard that asked
+// the machine something no tool name could say, excused there by file and test name. That excuse
+// had two faults. It lived one file away from the guard it excused, and it excused the whole test
+// BODY on every machine — so a machine that had the capability and skipped anyway was excused too,
+// which is the one skip the switch exists to catch. As a `Tool` with a probe, each is an ordinary
+// requirement: a binary whose capability this machine lacks is reported, and on a machine that has
+// it a skip is a failure. `tests/platform_gates.rs` holds every one against the code in both
+// directions, and `tools/noskip-check.py` runs the command each probe below runs, read out of its
+// body — so each probe is ONE `Command`, with its script as a literal, and nothing else.
+
+/// **Do mode bits bind this user?** A directory made `0o000` is refused to it — asked by making one
+/// and trying to list it, which is the fixture the guards build. Root ignores the mode, and so does
+/// any process granted the capability to override file permissions, so `id -u` would be the
+/// weaker question: every guard
+/// that calls this builds an unreadable file or directory and asserts on the refusal, and on a
+/// machine where the refusal does not happen it would prove nothing at all.
+pub fn mode_bits_bind() -> bool {
+    Command::new("sh")
+        .args([
+            "-c",
+            "d=$(mktemp -d) || exit 2; chmod 000 \"$d\"; \
+             if ls \"$d\" >/dev/null 2>&1; then r=1; else r=0; fi; \
+             chmod 700 \"$d\"; rmdir \"$d\"; exit $r",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// **Is there a Linux `/proc` to read** — a process's `cmdline`, and the kernel's socket table?
+/// The suite is meant to stay runnable where there is not, and the guards that read either file ask
+/// this rather than failing on a missing path.
+pub fn proc_readable() -> bool {
+    Command::new("sh")
+        .args(["-c", "test -r /proc/self/cmdline && test -r /proc/net/tcp"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// **Can this run make a cgroup of its own at the top of `/sys/fs/cgroup`, with `cpu` and `memory`
+/// handed on to it?** Asked by doing it — with `sudo -n`, as the launcher and skein-server make
+/// theirs — and removing it again. A host with passwordless `sudo` and a cgroup v2 root can,
+/// which the CI runner is; a box cannot, because `sudo` cannot leave its user namespace.
+pub fn cgroups_delegable() -> bool {
+    Command::new("sh")
+        .args([
+            "-c",
+            "c=/sys/fs/cgroup; d=$c/skein-cgprobe-$$; \
+             grep -qw cpu $c/cgroup.subtree_control && grep -qw memory $c/cgroup.subtree_control \
+             && sudo -n mkdir \"$d\" && { sudo -n rmdir \"$d\"; true; }",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// **Does a write land under `/usr/local/share/npm-global`** — the npm prefix a box runs its agent
+/// from — so that there is a hole for the launcher's cover to close? Proved by writing and removing
+/// a file rather than by asking permission bits: `access(2)`, which `test -w` calls, can answer
+/// "writable" from mode bits alone on a mount that is read-only. Measured on a box after the host
+/// started mounting that prefix read-only: `test -w` exited 0 and `touch` answered "Read-only file
+/// system". A machine without the directory has no prefix to cover at all; `.github/workflows/ci.yml`
+/// makes one, so the cover is proved on every run.
+pub fn npm_prefix_writable() -> bool {
+    Command::new("sh")
+        .args([
+            "-c",
+            "p=/usr/local/share/npm-global/.skein-write-probe-$$; \
+             : > \"$p\" && rm -f \"$p\"",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// **Is a corpus of real transcripts named** by `$SKEIN_USAGE_TRANSCRIPT_ROOT`? `tests/usage.rs`
+/// compares the reader against an oracle taken from somebody's own boxes, which can be neither
+/// committed nor installed on a runner, so this is absent everywhere but there. The name is spelled
+/// in the script because the probe is a command; `tests/usage.rs` reads its own `ROOT_VAR` after
+/// asking this, and a rename on one side fails there rather than skipping.
+pub fn transcripts_named() -> bool {
+    Command::new("sh")
+        .args(["-c", "test -n \"${SKEIN_USAGE_TRANSCRIPT_ROOT:-}\""])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// A capability: [`mode_bits_bind`].
+pub const MODE_BITS: Tool = Tool {
+    name: "mode-bits",
+    probe: Some(mode_bits_bind),
+};
+/// A capability: [`proc_readable`].
+pub const PROC: Tool = Tool {
+    name: "proc",
+    probe: Some(proc_readable),
+};
+/// A capability: [`cgroups_delegable`].
+pub const CGROUPS: Tool = Tool {
+    name: "cgroups",
+    probe: Some(cgroups_delegable),
+};
+/// A capability: [`npm_prefix_writable`].
+pub const NPM_PREFIX: Tool = Tool {
+    name: "npm-prefix",
+    probe: Some(npm_prefix_writable),
+};
+/// A capability: [`transcripts_named`].
+pub const TRANSCRIPTS: Tool = Tool {
+    name: "transcripts",
+    probe: Some(transcripts_named),
+};
