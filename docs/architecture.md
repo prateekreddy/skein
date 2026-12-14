@@ -975,7 +975,7 @@ moved — so what it says now is narrower than what it said, and the narrowing i
 
 What is mounted was the first half, and this document had it wrong. `fleet_mounts()` mounts
 `~/.skein/repos`, the box-state parent, and **every repo's `store` and nothing else** — the loop is
-literally `for path in [repo.store.clone()]` (`src/fleet/create.rs:302`). It used to mount the host's own
+literally `for path in [repo.store.clone()]` (`src/fleet/create.rs:310`). It used to mount the host's own
 working checkout as well, for a repo adopted in place; there are no such repos (§6), and the code
 says in as many words that the tree its user works in "is not in the sandbox at all", which is
 stronger than the read-only bind it replaced.
@@ -1476,7 +1476,7 @@ design stays below as the record of what was weighed; nothing builds it. `docs/d
    repo adopted in place; there is no `work` field on `Repo` and no adopted repo to have one (§6),
    and the argument survives its loss intact, because one arbitrary path is enough to defeat a rule
    written over a root. **Built**: the launcher is *given* the mount set rather than learning it, as
-   `SKEIN_FLEET_MOUNTS` from `mount_manifest` (`src/fleet/start.rs:179`), and each box gets back only its
+   `SKEIN_FLEET_MOUNTS` from `mount_manifest` (`src/fleet/start.rs:194`), and each box gets back only its
    own repo's store. `tmpfs` the whole of the state root and bind
    back the short list a box needs — which is what the launcher's `--tmpfs "$fleet_root_dir"`
    already does for the fleet root (`grep -n 'tmpfs "\$fleet_root_dir"' src/box-session.sh`). Enumerating what to *hide* is the wrong direction and an earlier revision froze that
