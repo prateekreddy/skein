@@ -939,6 +939,16 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"not saving over settings skein cannot read ({why}). Saving now would replace \\"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/config.rs:626"]
+line = "if current.fleet_sandbox.trim().is_empty() {"
+window = "// closure has already answered.\u000bif current.fleet_sandbox.trim().is_empty() {\u000bcurrent.fleet_sandbox = default_fleet_sandbox();"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/config.rs:641"]
+line = "if current.fleet_sandbox.trim().is_empty() {"
+window = "// an empty fleet name, and it is that nobody chose it.\u000bif current.fleet_sandbox.trim().is_empty() {\u000bcurrent.fleet_sandbox = default_fleet_sandbox();"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/doorway.rs:14"]
 line = "//! separate uid stops `SO_REUSEPORT` theft from a **live** listener; it says nothing about an empty"
 cited_by = ["docs/prose-symbols.toml"]
@@ -1061,6 +1071,10 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "`save_boxes`' twin: one of the six `no fleet sandbox configured` guards SKEIN-756 deleted, and this is the line it stood on at `e8ff146`, the commit that wrote the survey — checked with `git show e8ff146:src/fleet.rs | sed -n '8346p'`, which prints the guard. `src/fleet.rs:2059` carries the family's reason; these five used to be relative `:N` addresses in the same cell, which no reader resolved and no ledger held, and SKEIN-876 spelled them out. The address is the 2026-09-09 measurement and is meant to stay put: the message is gone from the tree, so there is nothing to re-point it at."
 cited_by = ["docs/recovery-survey.md"]
 
+["src/fleet/clean.rs:86"]
+line = "return Err(crate::util::box_name_refusal(name));"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/fleet/create.rs:22"]
 line = "/// command that makes the sandbox, at the only moment nothing is racing for the number."
 cited_by = ["docs/recovery-survey.md"]
@@ -1097,8 +1111,8 @@ cited_by = ["docs/architecture.md"]
 line = "memory,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:597"]
-line = "// **The sandbox exists because this process is inside it**, so the check below is an identity"
+["src/fleet/create.rs:595"]
+line = "return Err(\"invalid fleet sandbox name\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/create.rs:619"]
@@ -1259,6 +1273,18 @@ cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 line = "fn the_two_elections_agree_on_which_login_is_best() {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
+["src/fleet/mod.rs:143"]
+line = "/// Every function in this module used to open with `if sandbox.is_empty()`. None of those"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/fleet/names.rs:85"]
+line = "return Err(format!(\"unusable repo id {repo_id:?}\"));"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/fleet/names.rs:174"]
+line = "return Err(Refused::Bad(format!(\"{key:?} is not a usable box name\")));"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/fleet/paths.rs:107"]
 line = "pub fn box_root(name: &str) -> String {"
 cited_by = ["docs/designs/move-a-repo.md"]
@@ -1331,6 +1357,11 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/start.rs:451"]
 line = "\"{why}\\n {name} IS running — its session and namespace came up — but it has \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/fleet/start.rs:845"]
+line = "return Err(crate::util::box_name_refusal(name));"
+window = "if !valid_name(name) {\u000breturn Err(crate::util::box_name_refusal(name));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/start.rs:1009"]
@@ -1451,6 +1482,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/stop.rs:369"]
 line = "\"{name}'s anchor pid has been reused by a different process since skein recorded it; \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/fleet/visiting.rs:23"]
+line = "return Err(format!(\"{name} is not a visiting box skein made\"));"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/visiting.rs:35"]
@@ -1712,10 +1747,6 @@ cited_by = ["docs/threat-model.md"]
 ["src/place/record.rs:120"]
 line = "/// `CAP_SYS_ADMIN` in its own user namespace, so it can mount over its view of `/proc` and answer"
 cited_by = ["docs/prose-symbols.toml"]
-
-["src/place/record.rs:337"]
-historical = "the survey records this filter as it read it: it was in `place::placed_sandboxes`, the listing behind the cockpit's foreign-sandbox display, which SKEIN-1735 cut with the old page. There is no line left to re-point it at."
-cited_by = ["docs/recovery-survey.md"]
 
 ["src/place/record.rs:398"]
 line = "Err(e) => return Err(unlistable(&dir.display().to_string(), &e)),"
@@ -2051,6 +2082,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/update.rs:488"]
 line = "if sandbox.is_empty() || !believed_running() {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/update.rs:750"]
+line = "if sandbox.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/util.rs:39"]
