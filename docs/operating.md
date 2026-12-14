@@ -415,9 +415,9 @@ A push elsewhere has no credential of this box's to make it with, and the push i
 ```
 $ git push origin HEAD
 skein: asked to write someone-else/private. Request 20260815-101122-4711 is pending approval in the cockpit.
-skein: this box's GitHub helper hands its token only to this box's own repository, so nothing here
-grants you someone-else/private. That is deliberate, not a misconfiguration — re-authenticating,
-switching to SSH or editing the remote will not change it.
+skein: this box's GitHub helper hands its token only to this box's own repository, so
+nothing here grants you someone-else/private. That is deliberate, not a misconfiguration —
+re-authenticating, switching to SSH or editing the remote will not change it.
 error: failed to push some refs to 'github.com:someone-else/private.git'
 ```
 
