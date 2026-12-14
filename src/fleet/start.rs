@@ -1154,11 +1154,7 @@ fn start_box_inner(
         // that exact command as step one, with what it costs in boxes and the save to take first.
         // Two sentences about the same command, one forbidding and one instructing, is worse than
         // either alone.
-        let how = fleet_lifecycle_refusal("rebuild", true).unwrap_or_else(|| {
-            "Fleet lifecycle lives on the host (docs/architecture.md \u{a7}7.5), and no line could \
-             be worked out from here — `skein doctor` prints what it can."
-                .to_string()
-        });
+        let how = fleet_lifecycle_refusal("rebuild", true);
         return Err(format!(
             "the fleet sandbox cannot see {store}, so box {name} would come up with no store.\n\
              Host paths are mounted when the sandbox is created, and this repo was registered after \

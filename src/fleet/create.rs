@@ -100,7 +100,7 @@ pub fn create_line(sandbox: &str) -> String {
 }
 
 /// Why the fleet's lifecycle cannot be driven from in here, what destroying it costs, and the lines
-/// to run on the host instead. `None` only if no line could be worked out at all.
+/// to run on the host instead.
 ///
 /// **Create and destroy both kill skein** — create because the sandbox does not exist yet, destroy
 /// because it will not afterwards — so `docs/architecture.md` §7.5 puts fleet lifecycle outside the
@@ -124,11 +124,12 @@ pub fn create_line(sandbox: &str) -> String {
 /// remove the old one first, a first create has nothing to remove, and printing `sbx rm -f` for the
 /// second would be a line that destroys whatever else answers to that name. So [`destroy_costs`]
 /// and the destroy line arrive together or not at all.
-pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> Option<String> {
+pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {
     // **Always** (SKEIN-576). This used to return `None` on a host, where the destroy could be
     // driven from here; skein runs inside the fleet, so a destroy takes the machine this process
-    // is on and the answer is the line to run out there. `Option` is kept because the caller still
-    // has to distinguish "no line could be worked out" from a refusal it can print.
+    // is on and the answer is the line to run out there. A `String` since SKEIN-788: it was an
+    // `Option` with one exit, a `Some`, and every caller carried a fallback sentence for a `None`
+    // that no input could produce — [`create_line`] cannot fail either (SKEIN-787).
     let sandbox = crate::place::fleet_sandbox();
     let mut why = format!(
         "skein is running inside the fleet sandbox, so it cannot {what} it from here: the sandbox \
@@ -166,7 +167,7 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> Option<String> {
         .if_declined(),
     };
     why.push_str(&format!("\n\nIf you don't: {declined}"));
-    Some(why)
+    why
 }
 
 /// What `sbx rm -f <sandbox>` costs, in boxes, and the step that would make it safe.
@@ -1392,8 +1393,7 @@ mod tests {
         placed("web-main");
         placed("api-worker");
 
-        let rebuild = fleet_lifecycle_refusal("rebuild", true)
-            .expect("in-fleet a rebuild destroys the machine skein is on, and it was allowed");
+        let rebuild = fleet_lifecycle_refusal("rebuild", true);
         assert!(
             rebuild.contains("cannot rebuild it from here"),
             "the refusal does not say what was refused: {rebuild}"
@@ -1447,9 +1447,7 @@ mod tests {
 
         // A first create removes nothing, so it must neither print the destroy line nor tell
         // anybody they are about to lose work.
-        let create = fleet_lifecycle_refusal("create", false).expect(
-            "in-fleet skein cannot create the sandbox it is already inside, and it was let",
-        );
+        let create = fleet_lifecycle_refusal("create", false);
         assert!(
             create.contains("cannot create it from here"),
             "the refusal does not say what was refused: {create}"
@@ -1520,8 +1518,7 @@ mod tests {
         )
         .unwrap();
 
-        let rebuild =
-            fleet_lifecycle_refusal("rebuild", true).expect("the refusal is always given");
+        let rebuild = fleet_lifecycle_refusal("rebuild", true);
         assert!(
             rebuild.contains("could not count") && rebuild.contains("read this as every box"),
             "an unreadable census was reported as a fleet with nothing in it: {rebuild}"
@@ -1560,11 +1557,11 @@ mod tests {
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");
         assert!(
-            rebuild.as_ref().is_some_and(|said| said.contains(
+            rebuild.contains(
                 "`skein save` does not need that count: it copies every checkout on disk, \
                  whether or not a record names it"
-            )),
-            "{rebuild:?}"
+            ),
+            "{rebuild}"
         );
     }
 

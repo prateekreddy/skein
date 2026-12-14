@@ -2109,11 +2109,7 @@ fn save_failed(failed: &[&str], total: usize, sandbox: &str) -> String {
 /// that refused must not quietly change what the next create does, so they are said back instead
 /// and the person edits the flags in the line they are given.
 fn cmd_resize(memory: &str, cpus: &str, disk: &str) -> Result<(), String> {
-    let why = skein::fleet::fleet_lifecycle_refusal("resize", true).ok_or(
-        "skein is running inside the fleet sandbox, so it cannot resize it from here — and no \
-         sandbox is named in the settings, so there is no line to give you either. `skein doctor` \
-         prints what it can work out about this installation.",
-    )?;
+    let why = skein::fleet::fleet_lifecycle_refusal("resize", true);
     let asked = [("memory", memory), ("cpus", cpus), ("disk", disk)]
         .iter()
         .filter(|(_, v)| !v.trim().is_empty())
