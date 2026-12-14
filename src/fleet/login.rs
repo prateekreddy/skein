@@ -128,10 +128,8 @@ def place(source_path, dest_path, times=None):
     the mtime is a tiebreak, and a copy rounded a hundred nanoseconds past its own source outranks
     it and starts the two trading places.
 
-    Returns False when there was nothing to do — and that is load-bearing, not an optimisation.
-    `login_written_ms` reads this file's mtime as the evidence that a credential was REPLACED since a
-    refusal was recorded against it, so rewriting identical bytes would clear every remembered
-    refusal, for ever."""
+    Returns False when there was nothing to do, and then nothing is written: a tick that runs every
+    minute must not rewrite identical bytes, or the mtime tiebreak above moves for nothing."""
     try:
         want = merged(source_path, dest_path)
     except Exception:
@@ -232,7 +230,7 @@ pub enum LoginState {
 /// Judge one credentials file, against `now_ms`.
 ///
 /// **`refreshTokenExpiresAt`, not `expiresAt`** — the same eyes as the launcher's heal script
-/// (`rank()` in [`heal_logins_script`]) and as [`refreshable_login_at`]: the access token expires
+/// (`rank()` in [`heal_logins_script`]): the access token expires
 /// in hours and is renewed without being asked, so a past `expiresAt` is the ordinary state of a
 /// healthy login. Like the heal script, only a positive number counts as a recorded expiry, and a
 /// shape that records none is `Live` — the honest reading of "it did not say" is not "it is dead".
@@ -289,67 +287,27 @@ pub struct ExpiredLogin {
     pub runtime: String,
     /// RFC3339, UTC.
     pub expired_at: String,
-    /// Which of [`expired_logins`]'s two witnesses said so.
-    pub witness: Witness,
-    /// The refusal's own words. Empty for [`Witness::Credential`], which has none to give: a file
-    /// says when a token is due to die, not what happened when one was used.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub said: String,
-}
-
-/// Which witness reported a login dead — see [`expired_logins`] for why there are two.
-///
-/// **They are different sentences and they lead to different actions.** "The credential file says
-/// this expired on Tuesday" is a date, knowable with nothing running; "a model call was refused at
-/// 11:03 with *OAuth session expired*" is something that happened, and is the only one of the two
-/// that can be wrong about the present — which is exactly why `crate::ai`'s refusal memory now
-/// expires. A banner that renders them identically leaves a person unable to tell a credential
-/// that is dead from one that was dead a moment ago.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Witness {
-    /// The credential file's own `refreshTokenExpiresAt`, already in the past.
-    Credential,
-    /// A model call that came back refused.
-    Refusal,
 }
 
 /// The script that spreads one live login across the fleet — down and sideways freely, **up only
-/// on evidence**.
+/// into a vacuum**.
 ///
 /// Separated from [`heal_logins`] so a test can drive it against a fixture of box roots rather than
 /// against a sandbox.
-///
-/// `refused` is `(runtime, epoch ms)` for a model call skein made that came back refused, and it is
-/// the only thing that lets a box's copy replace the fleet's own — see the placement loop, and
-/// ISO-5 for what ranking by the file's own claim cost. `None` for every other call, which is every
-/// caller but [`heal_logins`]: a test driving this against a fixture is asking about the election,
-/// and the election is the half that does not change.
-pub(super) fn heal_logins_script(refused: Option<(&str, i64)>) -> String {
+pub(super) fn heal_logins_script() -> String {
     let merge = LOGIN_MERGE_PY;
     let root = sh_quote(&fleet_root());
-    // One word per login file, carrying the refusal skein has observed against the FLEET's copy of
-    // that runtime's credential — `<rel>|<epoch ms>`, and `0` for "nothing was refused". Packed
-    // into the loop word rather than sent as a second list because the two have to stay in step:
-    // a refusal paired with the wrong file is evidence about a credential it is not about.
     let files = LOGIN_FILES
         .iter()
-        .map(|rel| {
-            let at_ms = refused
-                .filter(|(runtime, _)| *runtime == runtime_of(rel))
-                .map(|(_, at_ms)| at_ms)
-                .unwrap_or(0);
-            sh_quote(&format!("{rel}|{at_ms}"))
-        })
+        .map(|rel| sh_quote(rel))
         .collect::<Vec<_>>()
         .join(" ");
     format!(
         r#"set -u
 command -v python3 >/dev/null 2>&1 || exit 0
-for pair in {files}; do
-  rel="${{pair%%|*}}"; refused="${{pair##*|}}"
-  SKEIN_LOGIN_ROOT={root} python3 - "$refused" "$HOME/$rel" {root}/*/home/"$rel" <<'SKEIN_HEAL'
-import hashlib, json, os, sys, tempfile, time
+for rel in {files}; do
+  SKEIN_LOGIN_ROOT={root} python3 - "$HOME/$rel" {root}/*/home/"$rel" <<'SKEIN_HEAL'
+import json, os, sys, tempfile, time
 
 # WHICH COPY IS THE FLEET'S LOGIN, and which of the others have to be given it.
 #
@@ -421,74 +379,8 @@ def rank(path):
 # passes the literal `*/home/...`, and the loop below would cheerfully MAKE that path, `*` and all.
 # It cannot simply be dropped for not existing: the sandbox's own copy may legitimately be absent
 # and is the one path here that must be created.
-paths = [p for p in sys.argv[2:] if "*" not in p]
-
-def digest(path):
-    """A name for the credential in this file, so evidence about it can be told from evidence about
-    the copy that replaced it.
-
-    sha256 over the login tokens themselves, sorted so that a client which reorders its own JSON is
-    not read as a new credential — `login_fingerprint` in Rust makes the same walk for the same
-    reason. Truncated: this is an identity check between two things skein wrote, not a signature,
-    and a short name keeps the sidecar readable by a person looking at a fleet."""
-    try:
-        data, _ = own(path)
-    except Exception:
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    for b in blocks(data):
-        tokens = sorted(str(b.get(k)) for k in KEYS if str(b.get(k) or "").strip())
-        if tokens:
-            return hashlib.sha256("\0".join(tokens).encode()).hexdigest()[:16]
-    return ""
-
-
-# WHAT SKEIN ITSELF HAS OBSERVED ABOUT THE FLEET'S OWN COPY — `login_evidence.json`, beside it.
-#
-# The election above ranks a credential by what its own file claims, and that is the whole of
-# ISO-5: a box writes the file, so a box can write the claim. `{{"expiresAt": 9e15}}` in a box's
-# private HOME used to make that box the fleet's login.
-#
-# Evidence skein produced cannot be written by a box. There is one piece of it and it is a
-# refusal: a model call that came back "OAuth session expired" is something that HAPPENED, to a
-# credential named by `refresh_hash`. `refreshed_at` is the same shape in the other direction —
-# the last time skein saw a call SUCCEED with it — and nothing records one yet, so it is read
-# (a success retires a failure) and not written. The hash is what retires stale evidence: a
-# refusal is about the credential it names, and the moment that credential is replaced the
-# evidence stops applying, which is `crate::ai`'s SKEIN-348 rule spelled here.
-home_path = sys.argv[2]
-evidence_path = os.path.join(os.path.dirname(home_path), "login_evidence.json")
-try:
-    evidence, _ = own(evidence_path)
-    if not isinstance(evidence, dict):
-        evidence = {{}}
-except Exception:
-    evidence = {{}}
-
-refused_at = 0
-try:
-    refused_at = int(sys.argv[1] or 0)
-except ValueError:
-    refused_at = 0
-if refused_at > 0:
-    evidence["failed_at"] = refused_at
-    evidence["refresh_hash"] = digest(home_path)
-    try:
-        with open(evidence_path, "w") as f:
-            json.dump(evidence, f)
-    except OSError:
-        pass
-
-
-def the_fleets_copy_has_failed():
-    """Did a call skein made with the credential that is in `$HOME` RIGHT NOW come back refused?"""
-    failed = number(evidence.get("failed_at")) or 0
-    worked = number(evidence.get("refreshed_at")) or 0
-    if failed <= 0 or failed <= worked:
-        return False
-    named = str(evidence.get("refresh_hash") or "")
-    return bool(named) and named == digest(home_path)
+paths = [p for p in sys.argv[1:] if "*" not in p]
+home_path = sys.argv[1]
 
 ranked = [(rank(p), p) for p in paths]
 best = max(((k, p) for k, p in ranked if k is not None), default=None)
@@ -520,14 +412,15 @@ for key, path in ranked:
     # a file a box writes is evidence about that file" — and then defers to this tick, which is why
     # the two comments read as one rule. This is the rule they name.
     #
-    # Two ways past it, and only two. The fleet's copy carries no usable login at all (`key is
-    # None`), which is the vacuum clause: there is nothing to poison, and the alternative is a fleet
-    # where every box is logged out. Or skein has evidence of its OWN that the copy does not work.
+    # One way past it: the fleet's copy carries no usable login at all (`key is None`), which is the
+    # vacuum clause: there is nothing to poison, and the alternative is a fleet where every box is
+    # logged out. A second way was evidence of skein's OWN that the copy did not work — a model call
+    # skein made with it, refused — and it went with skein's own model calls (SKEIN-1802).
     #
     # Box to box is untouched. Those are one trust domain (architecture §9.2) and a box that has
     # just refreshed is how the others learn a rotation happened before they try to spend a token
     # that is gone — which is SKEIN-488 and must keep working.
-    if path == home_path and key is not None and not the_fleets_copy_has_failed():
+    if path == home_path and key is not None:
         continue
     # The credential's own age travels with it, not the copy's — the same `utime` the launcher's
     # `merge_login` does. Without it a copy outranks its own source the instant it is written, the
@@ -567,8 +460,7 @@ done
 /// itself, so a box writing `{"expiresAt": 9e15}` into its own private HOME declared every other
 /// copy strictly worse and became the fleet's login: the poisoning §9.3 and §9.6 say was closed,
 /// through the field the vacuum clause was measured in. The rule now has a subject — the fleet's
-/// copy is replaced only when it carries no login at all, or when a model call skein made with THAT
-/// copy came back refused. Box to box keeps the election, because boxes are one trust domain and
+/// copy is replaced only when it carries no login at all. Box to box keeps the election, because boxes are one trust domain and
 /// because carrying a refresh from the box that made it to the ones that lost it is SKEIN-488.
 ///
 /// **And it runs on a tick, not at box start.** The launcher's rule fires when a box's session
@@ -587,21 +479,10 @@ done
 /// So the tick carries it the rest of the way, in the order the two legs have to happen: heal the
 /// sandbox from whichever box holds the working login, then save the sandbox's copy to the host's.
 /// It costs two more `cat`s a minute and almost never writes — [`login_move`] returns `Neither` when
-/// the two copies are already the same bytes, which is the ordinary case and which the mtime that
-/// `login_written_ms` reads depends on.
+/// the two copies are already the same bytes, which is the ordinary case.
 pub fn heal_logins() -> Result<Vec<String>, String> {
     let sandbox = fleet_sandbox();
-    // The one piece of evidence skein has that is not the credential file's own word about itself:
-    // a model call that came back refused, against the credential that is still there. `ai` has
-    // already checked that last part — a refusal whose fingerprint no longer matches is dropped
-    // rather than reported (SKEIN-348) — so what arrives here is a refusal about the current copy
-    // or nothing at all. It travels into the script, which records it beside the credential and
-    // then reads it back as the one thing that lets a box's copy displace the fleet's.
-    let refused = crate::ai::auth_refusal();
-    let told = own_sandbox(&sandbox).exec(
-        &heal_logins_script(refused.as_ref().map(|r| (r.runtime, r.at_ms))),
-        Duration::from_secs(60),
-    )?;
+    let told = own_sandbox(&sandbox).exec(&heal_logins_script(), Duration::from_secs(60))?;
     // After the heal and not before: the copy worth keeping is the one the election above just
     // settled on, and reading `$HOME` first would save whatever it was about to replace.
     //
@@ -1291,7 +1172,7 @@ mod tests {
     /// Taken from the very string [`heal_logins`] executes. A copy of the judgement here would be
     /// exactly the drift the tests using this exist to catch.
     fn heal_judge() -> String {
-        heal_logins_script(None)
+        heal_logins_script()
             .split_once("<<'SKEIN_HEAL'\n")
             .expect("the heal script embeds its python in a SKEIN_HEAL heredoc")
             .1
@@ -1688,7 +1569,7 @@ for a in sys.argv[2:]:
         put(&boxes.join("deadA/home/.claude/settings.json"), "{\"x\":1}");
 
         std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-        let script = heal_logins_script(None);
+        let script = heal_logins_script();
         std::env::remove_var("SKEIN_FLEET_ROOT");
 
         let out = std::process::Command::new("bash")
@@ -1784,7 +1665,7 @@ for a in sys.argv[2:]:
     /// Run the heal script once over a fixture `$HOME` and fleet root, failing on a bad exit.
     fn run_heal(home: &std::path::Path, boxes: &std::path::Path) -> String {
         std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-        let script = heal_logins_script(None);
+        let script = heal_logins_script();
         std::env::remove_var("SKEIN_FLEET_ROOT");
         let out = std::process::Command::new("bash")
             .arg("-c")
@@ -1852,7 +1733,7 @@ for a in sys.argv[2:]:
 
     /// **A box's `.claude` that is a link is never written through** (SKEIN-1316).
     ///
-    /// The fleet's copy works and no refusal is recorded, so a box may not replace it (ISO-5). A
+    /// The fleet's copy works, so a box may not replace it (ISO-5). A
     /// box that links its `.claude` directory to `$HOME/.claude` used to get there anyway: its copy
     /// read as the fleet's own, ranked below a fresher box's, and the heal wrote the fresher login
     /// "into the box" — through the link, over `$HOME`'s. Fails if `held_dir` walks without
@@ -1914,8 +1795,7 @@ for a in sys.argv[2:]:
     ///
     /// **And the fleet's own copy is the exception** (ISO-5). Box to box the election stands, for
     /// the reason above. Over `$HOME` it does not, because `expiresAt` is a field a box writes and
-    /// promoting on it is the poisoning the architecture says is closed — so that direction needs
-    /// evidence skein produced, and the second half of this test is where it gets it.
+    /// promoting on it is the poisoning the architecture says is closed.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_copy_the_fleet_has_moved_past_is_replaced_even_though_it_claims_to_be_alive() {
@@ -1970,9 +1850,9 @@ for a in sys.argv[2:]:
             ),
         );
 
-        let run = |refused: Option<(&str, i64)>| {
+        let run = || {
             std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-            let script = heal_logins_script(refused);
+            let script = heal_logins_script();
             std::env::remove_var("SKEIN_FLEET_ROOT");
             let out = std::process::Command::new("bash")
                 .arg("-c")
@@ -1983,7 +1863,7 @@ for a in sys.argv[2:]:
             assert!(out.status.success(), "the heal script failed: {out:?}");
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
-        let healed = run(None);
+        let healed = run();
 
         let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap();
         // **The fleet's own copy is left exactly as it was** — ISO-5. Every one of these files
@@ -2034,62 +1914,14 @@ for a in sys.argv[2:]:
             "the copy did not take the credential's age"
         );
 
-        // And then it is quiet. A tick that keeps writing resets the mtime `login_written_ms` reads
-        // as evidence a credential was replaced, which would clear every remembered refusal for
-        // ever — so "nothing to do" has to mean no write at all, not a write of the same bytes.
+        // And then it is quiet: "nothing to do" has to mean no write at all, not a write of the
+        // same bytes, or the copies' ages move every minute.
         assert_eq!(
-            run(None),
+            run(),
             "",
             "the second pass wrote again with nothing left to do"
         );
         assert_eq!(mtime(&stale), mtime(&winner));
-
-        // **Evidence skein produced, and now the fleet's copy moves.** A model call made with
-        // `skein-test-sk-ancient` came back refused — something that HAPPENED, to a credential the sidecar
-        // names — and that is the one thing a box cannot write, because a box cannot make skein's
-        // call fail on skein's own behalf.
-        let promoted = run(Some(("claude", now_ms)));
-        assert!(
-            promoted.contains(&canon.display().to_string()),
-            "the fleet's copy stayed put with a refusal recorded against the very credential in it"
-        );
-        // And the script says which box it came from, which is what the audit entry names
-        // (SKEIN-516, `heal_told`).
-        assert!(
-            promoted
-                .lines()
-                .any(|l| l == format!("promoted\t{}", winner.display())),
-            "the fleet's copy was replaced and the script did not say from where: {promoted}"
-        );
-        assert!(
-            read(&canon).contains("skein-test-sk-current"),
-            "{}",
-            read(&canon)
-        );
-
-        // The evidence is durable and it names its subject, so it retires itself: the copy it was
-        // about is gone, and the next tick must not go on treating the fleet's login as refused.
-        // (`crate::ai` drops a refusal on the same rule, SKEIN-348 — a DIFFERENT credential
-        // contradicts it, a rewritten one does not.)
-        let sidecar = home.join(".claude/login_evidence.json");
-        assert!(sidecar.exists(), "no evidence was recorded beside the copy");
-        // Somebody has since signed in again, so the copy the refusal was about is not there any
-        // more — and it ranks below the box's, which is what makes this a question at all.
-        let signed_in_again = put(
-            home.join(".claude/.credentials.json"),
-            &cred(
-                "skein-test-sk-relogin",
-                now_ms - 19 * 3_600_000,
-                "sandbox-grant",
-            ),
-        );
-        assert_eq!(
-            run(None),
-            "",
-            "evidence about a credential that is gone was still believed, so a box replaced the \
-             one somebody had just signed in with"
-        );
-        assert!(read(&signed_in_again).contains("skein-test-sk-relogin"));
     }
 
     /// Nothing is moved when every copy is dead, or when every copy is alive.
@@ -2119,7 +1951,7 @@ for a in sys.argv[2:]:
         };
         let run = || {
             std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-            let script = heal_logins_script(None);
+            let script = heal_logins_script();
             std::env::remove_var("SKEIN_FLEET_ROOT");
             String::from_utf8_lossy(
                 &std::process::Command::new("bash")

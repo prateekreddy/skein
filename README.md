@@ -235,13 +235,6 @@ More attention helpers, all free unless noted:
   the box was actually working on.
 - **Away digest** — step away and come back and skein shows "while you were away": who now needs you, who
   finished, who made progress.
-- **AI enrichment (opt-in — Settings → Boxes)** — skein runs inside an `sbx run` box where `claude`
-  is logged in, so it can spend *rationed* Haiku calls on the subscription with no API key: a one-line
-  summary for a box with no journal (marked ✨ and labelled as model-written, never mixed in with what
-  the box actually said). Off by default because these calls share the fleet's rate-limit window; lazy, on demand and cached per
-  turn-end when on — never a per-tick sweep. `$SKEIN_AI=off` holds it off whatever the setting says (an
-  environment variable can only turn things off), and `skein doctor`
-  reports what would actually happen (including "on, but `claude` is not on PATH").
 
 The **diff** is computed **inside the box**, against the remote base branch — `origin/<your base
 branch>`, then `origin/main`/`origin/master` — from the merge-base to the working tree, so it shows

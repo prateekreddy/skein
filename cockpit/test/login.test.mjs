@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { loginClosed, loginForCheck, loginItems, loginLive, loginOutcome, loginRestartAlso, loginRestarted, loginRestarts, loginsAndItems } from "../src/login.mjs";
 
 // `/api/health`'s two login fields, spelled the way `HealthReport` serialises them.
-const dead = (extra = {}) => ({ runtime: "claude", expired_at: "2026-08-22T10:00:00Z", witness: "credential", ...extra });
+const dead = (extra = {}) => ({ runtime: "claude", expired_at: "2026-08-22T10:00:00Z", ...extra });
 const stamp = iso => `<${iso}>`;
 
 // What would make it fail: a dead login left out of the Inbox (the queue has no row for it), one
-// per witness rather than one per runtime, or the runtime not carried for the button to sign into.
+// per entry rather than one per runtime, or the runtime not carried for the button to sign into.
 test("each runtime whose fleet login is dead is one Inbox item that offers its login", () => {
-  const items = loginItems({ expired_logins: [dead(), dead({ witness: "refusal" }), dead({ runtime: "codex" }), { runtime: "" }] }, stamp);
+  const items = loginItems({ expired_logins: [dead(), dead({ expired_at: "2026-08-23T10:00:00Z" }), dead({ runtime: "codex" }), { runtime: "" }] }, stamp);
   assert.deepEqual(items.map(i => [i.key, i.source, i.tag, i.check, i.login, i.bad]), [
     ["login/claude", "login", "Sign in", "claude login", "claude", true],
     ["login/codex", "login", "Sign in", "codex login", "codex", true],
@@ -20,16 +20,12 @@ test("each runtime whose fleet login is dead is one Inbox item that offers its l
   assert.deepEqual(loginItems({ expired_logins: [] }), []);
 });
 
-// What would make it fail: the two witnesses written as one sentence (a refusal is a moment, the
-// credential's date is a fact about the file), the moment printed as the server wrote it, or the
-// runtime's own words dropped.
-test("a credential that expired and a login that was refused read differently, each with its moment", () => {
+// What would make it fail: the moment printed as the server wrote it, or dropped.
+test("a credential that expired says when, in the reader's zone", () => {
   const [expired] = loginItems({ expired_logins: [dead()] }, stamp);
   assert.equal(expired.text, "The fleet's claude login expired <2026-08-22T10:00:00Z>.");
-  const [refused] = loginItems({ expired_logins: [dead({ witness: "refusal", said: "OAuth session expired. " })] }, stamp);
-  assert.equal(refused.text, "The fleet's claude login was refused at <2026-08-22T10:00:00Z>: OAuth session expired.");
-  const [bare] = loginItems({ expired_logins: [{ runtime: "claude", witness: "refusal" }] }, stamp);
-  assert.equal(bare.text, "The fleet's claude login was refused.");
+  const [bare] = loginItems({ expired_logins: [{ runtime: "claude" }] }, stamp);
+  assert.equal(bare.text, "The fleet's claude login expired.");
 });
 
 // What would make it fail: the box-at-the-sign-in-screen check offering a login while the fleet

@@ -642,9 +642,8 @@ pub(super) async fn login_terminal(
 /// that drops mid-login should kill it — resuming a half-finished OAuth prompt in a session nobody
 /// is attached to helps no one, and the next click simply starts a fresh one.
 ///
-/// On exit 0 the post-login tail (`fleet::after_login`) runs HERE, in the server process — the CLI
-/// path clears the refusal memory of the CLI process, which the long-running server never sees.
-/// The sentences it returns go down the socket, and the socket closing is the UI's completion
+/// On exit 0 the post-login tail (`fleet::after_login`) runs here, as `skein login` runs it. The
+/// sentences it returns go down the socket, and the socket closing is the UI's completion
 /// signal either way.
 async fn login_session(mut socket: WebSocket, runtime: String) {
     // Same cap as the box terminals: a login PTY is a PTY.

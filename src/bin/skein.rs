@@ -936,30 +936,6 @@ fn cmd_doctor() -> Result<(), String> {
     }
 
     {
-        // Has anything taken the temp directory the model CLI derives for itself?
-        //
-        // Beside the model line and after it, because it is the same failure asked one layer down:
-        // the model line says whether a call answers, this says whether the *shared* path a call
-        // would have used is somebody else's. Reported here rather than left to the CLI's own
-        // message, which is a good message that lands on whoever happened to be typing — it was
-        // met in the middle of a login that had otherwise worked (SKEIN-289).
-        //
-        // Here rather than in `health_report` for the same reason as the model line: it spawns.
-        let s = skein::health::model_scratch_health();
-        let mark = match s.level {
-            skein::health::Level::Satisfied => OK,
-            skein::health::Level::Unsatisfied => BAD,
-            skein::health::Level::Unknown => WARN,
-        };
-        println!("{mark} model scratch {}", s.detail);
-        // Printed and never run — the recipe is a delete in a shared /tmp skein does not own, which
-        // is the thing the CLI's guard exists to stop.
-        if !s.fix.is_empty() {
-            println!("{DIM}              → {}{RESET}", s.fix);
-        }
-    }
-
-    {
         // Which credential answers "who are you" — the one GitHub call that names no repository.
         // It matters because only one of the sources can reach the system keyring, and that is the
         // one people were being pushed onto.
@@ -1993,10 +1969,8 @@ fn cmd_login(runtime: Option<&str>) -> Result<(), String> {
         eprintln!("{DIM}skein:{RESET} type {CYAN}/login{RESET} once it starts, then {CYAN}/exit{RESET} — `setup-token` returns a token to export and leaves no credential to seed boxes with");
     }
     skein::fleet::fleet_login(runtime)?;
-    // The tail — clear the refusal memory, hand the credential to running boxes — lives in
-    // `fleet::after_login` so the server's login route runs the SAME tail in the server process,
-    // where the refusal memory that matters actually lives. Run from this CLI it clears only this
-    // process's copy, which is why the route exists at all.
+    // The tail — hand the credential to running boxes — lives in `fleet::after_login` so the
+    // server's login route runs the SAME tail.
     for line in skein::fleet::after_login(runtime) {
         eprintln!("{DIM}skein:{RESET} {line}");
     }
