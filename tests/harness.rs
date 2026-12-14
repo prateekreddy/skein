@@ -844,3 +844,225 @@ fn every_skein_server_a_test_starts_is_pinned_away_from_a_real_warden() {
         "tests/ui/harness/server.mjs no longer pins the server it starts with `{pinned}`"
     );
 }
+
+/// Copy `from` into `to`, skipping symlinks and any directory named in `leave_out` at the top.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path, leave_out: &[&str]) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let kind = entry.file_type().unwrap();
+        if kind.is_symlink() || leave_out.iter().any(|l| name == *l) {
+            continue;
+        }
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &to.join(&name), &[]);
+        } else {
+            std::fs::copy(entry.path(), to.join(&name)).unwrap();
+        }
+    }
+}
+
+/// A repository holding this tree's `src/`, `tests/` and `tools/` — everything `noskip-check`
+/// derives its scope from — with no `tests/ui` at all, so Playwright's chromium is absent here
+/// whatever this machine has: the browser tier is FORCED to be one this machine cannot host. Its
+/// `tools/gates.sh` is this one with the gate list cut down to `noskip-check`, the one gate that
+/// judges a skip, so a FULL run — header, receipt, verdict — takes seconds rather than hours.
+/// Returns the repository and a no-skip log in which `browser_suites` skipped once.
+fn one_gate_repo(scratch: &Scratch) -> (std::path::PathBuf, std::path::PathBuf) {
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let repo = scratch.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("README"), "a stub\n").unwrap();
+    git_in(&repo, &["add", "README"]);
+    git_in(&repo, &["commit", "-qm", "stub"]);
+    copy_tree(&here.join("src"), &repo.join("src"), &[]);
+    copy_tree(&here.join("tests"), &repo.join("tests"), &["ui"]);
+    copy_tree(&here.join("tools"), &repo.join("tools"), &["__pycache__"]);
+
+    let gates = std::fs::read_to_string(here.join("tools/gates.sh")).unwrap();
+    let start = gates
+        .find("\ngates() {\n")
+        .expect("tools/gates.sh has a gates() list")
+        + 1;
+    let end = start + gates[start..].find("\n}\n").expect("the list closes") + 3;
+    let stubbed = format!(
+        "{}gates() {{\n  printf '%s\\n' \"noskip-check|yes|python3 tools/noskip-check.py\"\n}}\n{}",
+        &gates[..start],
+        &gates[end..]
+    );
+    assert!(
+        !stubbed.contains("\"fmt|yes|") && stubbed.contains("\"noskip-check|yes|"),
+        "the gate list was not cut down, so this would run every gate"
+    );
+    let at = repo.join("tools/gates.sh");
+    std::fs::write(&at, stubbed).unwrap();
+    std::process::Command::new("chmod")
+        .arg("+x")
+        .arg(&at)
+        .status()
+        .unwrap();
+
+    let log = scratch.join("noskip.log");
+    std::fs::write(
+        &log,
+        "SKEIN_TESTS_NO_SKIP=1 — a run made for tests/harness.rs\n\
+         \n\
+         running 1 test\n\
+         \n\
+         failures:\n\
+         \n\
+         ---- a_browser_suite stdout ----\n\
+         thread 'a_browser_suite' panicked at tests/browser_suites.rs:10:5:\n\
+         SKIPPED at tests/browser_suites.rs:10: Playwright's chromium is not installed\n\
+         \n\
+         failures:\n    a_browser_suite\n\
+         \n\
+         test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
+    )
+    .unwrap();
+    (repo, log)
+}
+
+/// One run of the stub's `tools/gates.sh` with `args`, its own log directory, the no-skip log
+/// handed over, and `allow` as `$SKEIN_GATES_ALLOW_SKIP`. `(exit code, stdout+stderr, receipt)`.
+fn gate_run(
+    scratch: &Scratch,
+    repo: &std::path::Path,
+    log: &std::path::Path,
+    name: &str,
+    args: &[&str],
+    allow: Option<&str>,
+) -> (Option<i32>, String, String) {
+    let logs = scratch.join(format!("logs-{name}"));
+    let mut cmd = std::process::Command::new("bash");
+    cmd.arg(repo.join("tools/gates.sh"))
+        .args(args)
+        .current_dir(repo)
+        .env("GATE_LOGS", &logs)
+        .env("SKEIN_NOSKIP_FROM", log)
+        .env("CARGO_TARGET_DIR", scratch.join("target"))
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("RUNNER_TEMP", scratch.to_path_buf())
+        .env_remove("GITHUB_STEP_SUMMARY")
+        .env_remove("SKEIN_GATES_ALLOW_SKIP")
+        // What a run inherits is what this is about: a stray receipt must not reach `run`.
+        .env("SKEIN_GATES_RECEIPT", scratch.join("stray-receipt"));
+    if let Some(allow) = allow {
+        cmd.env("SKEIN_GATES_ALLOW_SKIP", allow);
+    }
+    let out = cmd.output().expect("bash runs the gate runner");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let receipt = std::fs::read_to_string(logs.join("receipt")).unwrap_or_default();
+    (out.status.code(), said, receipt)
+}
+
+/// **A full gate run fails when a tier skips, unless the skip was allowed out loud** (SKEIN-1555).
+///
+/// cb262d49 reached master red because a full run went green with `browser_suites` skipped: it
+/// was a tier the machine could not host, and such a skip was report-only. Here the browser tier is
+/// forced to be one (the stub has no `tests/ui`) and its skip is in the run.
+///
+/// **What makes it fail:** `judge_tiers` returning nothing fails the first assertion; dropping the
+/// `allow-skip` line from the receipt fails the second, and an unquoted reason, which `--verify`
+/// then counts as a gate line because it ends in `ok`, fails the third; reporting an unused allow
+/// silently fails the fourth.
+#[test]
+fn a_full_gate_run_fails_on_a_skipped_tier_unless_an_allow_names_it_with_a_reason() {
+    let scratch = Scratch::temp("skein-gates-noskip");
+    let (repo, log) = one_gate_repo(&scratch);
+
+    let (code, said, receipt) = gate_run(&scratch, &repo, &log, "bare", &[], None);
+    assert!(
+        code == Some(1)
+            && said.contains("the `browser_suites` tier skipped")
+            && receipt.contains("skip browser_suites REFUSED"),
+        "a full run with the browser tier skipped and no allow did not fail naming the tier \
+         (exit {code:?}): {said}\nreceipt:\n{receipt}"
+    );
+
+    let reason = "no chromium in this stub, and that is ok";
+    let (code, said, receipt) = gate_run(
+        &scratch,
+        &repo,
+        &log,
+        "allowed",
+        &[],
+        Some(&format!("browser_suites:{reason}; harness: it never skips")),
+    );
+    assert!(
+        code == Some(0)
+            && receipt.contains(&format!("allow-skip browser_suites \"{reason}\""))
+            && receipt.contains(&format!(
+                "skip browser_suites allowed, 1 test(s) skipped: \"{reason}\""
+            ))
+            && said.contains(&format!(
+                "skip browser_suites allowed, 1 test(s) skipped: \"{reason}\""
+            )),
+        "a full run whose skipped tier was allowed did not pass with the tier and the reason in \
+         its receipt and its output (exit {code:?}): {said}\nreceipt:\n{receipt}"
+    );
+
+    let stream = scratch.join("allowed.out");
+    std::fs::write(&stream, &said).unwrap();
+    let verified = std::process::Command::new("bash")
+        .arg(repo.join("tools/gates.sh"))
+        .arg("--verify")
+        .arg(&stream)
+        .output()
+        .unwrap();
+    assert!(
+        verified.status.success(),
+        "the allowed run's own output does not verify as one whole run: {}",
+        String::from_utf8_lossy(&verified.stdout)
+    );
+
+    assert!(
+        receipt.contains("skip harness allow unused, the tier did not skip: \"it never skips\""),
+        "an allow for a tier that did not skip was accepted without a word: {receipt}"
+    );
+}
+
+/// An allow that does not say why is refused before any gate runs — and `run noskip-check`, the
+/// form CI calls, judges the same skip as it always has, whatever a full run would make of it.
+///
+/// **What makes it fail:** accepting an entry with no reason (or no `:`) fails the first assertion;
+/// `run` keeping an inherited `$SKEIN_GATES_RECEIPT` fails the second.
+#[test]
+fn an_allow_without_a_reason_is_refused_and_a_gate_run_by_name_is_unchanged() {
+    let scratch = Scratch::temp("skein-gates-noskip-refused");
+    let (repo, log) = one_gate_repo(&scratch);
+
+    for allow in [
+        "browser_suites",
+        "browser_suites:",
+        "browser_suites:   ",
+        ":a reason",
+    ] {
+        let (code, said, receipt) = gate_run(&scratch, &repo, &log, "noreason", &[], Some(allow));
+        assert!(
+            code == Some(2) && receipt.is_empty() && said.contains("<tier>:<reason>"),
+            "SKEIN_GATES_ALLOW_SKIP={allow:?} was not refused before the run (exit {code:?}): \
+             {said}"
+        );
+    }
+
+    let (code, said, _) = gate_run(
+        &scratch,
+        &repo,
+        &log,
+        "byname",
+        &["run", "noskip-check"],
+        None,
+    );
+    assert!(
+        code == Some(0) && said.contains("reported, not counted"),
+        "`tools/gates.sh run noskip-check`, which CI calls, no longer reports a skip in a tier \
+         this machine cannot host and passes (exit {code:?}): {said}"
+    );
+}

@@ -31,6 +31,11 @@
 #                                 the cargo settings a run there builds with, as `NAME=value`
 #                                 lines — what the python tools that run cargo ask; SKEIN-1808
 #
+#   SKEIN_GATES_ALLOW_SKIP='<tier>:<reason>[;<tier>:<reason>…]' tools/gates.sh
+#                                 a full run fails when a test tier skips — see SKEIN-1555 below —
+#                                 unless this names the tier (a test binary, as `noskip-check`
+#                                 names it: `browser_suites`) and says why. The receipt carries it.
+#
 # Exit codes. There are more than two on purpose, and the list below is where a new refusal
 # gets written down — a run that did not happen must never read as one that failed:
 #
@@ -783,6 +788,9 @@ case "${1:-}" in
     fi
     resolve_root ""
     want="$2"
+    # A gate called by name judges a tier's skip the way it always has: only a full run fails on
+    # one (SKEIN-1555), and CI calls this form.
+    unset SKEIN_GATES_RECEIPT
     while IFS= read -r line; do
       if [ "$(field "$line" 1)" = "$want" ]; then
         build_env
@@ -816,6 +824,46 @@ esac
 resolve_root "${1:-}"
 
 build_env
+
+# ---------------------------------------------------------------------------------------------
+# A skipped tier is a red here, unless it was allowed out loud (SKEIN-1555)
+# ---------------------------------------------------------------------------------------------
+#
+# cb262d49 reached master red on 2026-11-23 because a full run went green with the browser suites
+# skipped: a fresh worktree had no node_modules, `noskip-check` reported `browser_suites` as a tier
+# this machine could not host, and a reported skip could not fail anything. Linking the packages
+# (SKEIN-1549) closed that doorway and left the rule as it was. So in a full run a skip in a tier
+# this machine cannot host FAILS `noskip-check`, unless `$SKEIN_GATES_ALLOW_SKIP` names the tier
+# with a reason. The allow is parsed here, once, before anything runs, and written into the
+# receipt as `allow-skip <tier> "<reason>"`; `noskip-check` reads it from there (the run exports
+# `$SKEIN_GATES_RECEIPT`), and appends what it made of each tier as `skip …` lines, which this
+# prints after the gates. An allow naming a tier that did not skip is reported, not accepted
+# silently.
+#
+# CI is untouched: it calls `run <name>`, which unsets `$SKEIN_GATES_RECEIPT`, and `noskip-check`
+# without it reports such a skip exactly as before.
+#
+# An allow with no reason, or no tier, is a usage error — exit 2 before a gate runs. An allow that
+# does not say why is the silent skip again, one keystroke longer.
+allows=""
+if [ -n "${SKEIN_GATES_ALLOW_SKIP:-}" ]; then
+  IFS=';' read -ra allow_entries <<<"$SKEIN_GATES_ALLOW_SKIP"
+  for entry in "${allow_entries[@]}"; do
+    entry=$(printf '%s' "$entry" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    [ -z "$entry" ] && continue
+    tier=$(printf '%s' "${entry%%:*}" | sed 's/[[:space:]]*$//')
+    reason=""
+    [ "$entry" != "${entry#*:}" ] && reason=$(printf '%s' "${entry#*:}" | sed 's/^[[:space:]]*//')
+    if ! printf '%s' "$tier" | grep -qE '^[A-Za-z0-9_-]+$' || [ -z "$reason" ]; then
+      echo "gates.sh: \$SKEIN_GATES_ALLOW_SKIP entry '$entry' is not '<tier>:<reason>'." >&2
+      echo "    An allowed skip has to say which tier and why, and the reason is what the receipt" >&2
+      echo "    carries: SKEIN_GATES_ALLOW_SKIP='browser_suites:no display on this box'" >&2
+      exit 2
+    fi
+    # Quoted, so the line never ends in a gate line's `ok` or `FAILED`: `--verify` counts those.
+    allows+="allow-skip $tier \"$reason\""$'\n'
+  done
+fi
 
 # ---------------------------------------------------------------------------------------------
 # Can these gates be carried out at all? (SKEIN-938)
@@ -1194,7 +1242,10 @@ receipt="$LOGS/receipt"
   echo "tested $tested"
   echo "logs $LOGS"
   echo "declared $declared_n"
+  printf '%s' "$allows"
 } >"$receipt" || cannot_record "could not write $receipt"
+# For `noskip-check`, which reads the allows from it and writes back what it made of each tier.
+export SKEIN_GATES_RECEIPT="$receipt"
 
 fail=0
 step() {
@@ -1244,6 +1295,8 @@ echo "=== gates for $root at $tested === run $run_id"
 echo "$run_id preflight: $needed_n interpreter(s) derived from $declared_n declared gate command(s), each one found: $(printf '%s\n' $needed | tr '\n' ' ' | sed 's/ *$//')"
 # What the provisioning did, if anything — a tree this run changed before recording it says so.
 [ -n "$provisioned" ] && printf '%s\n' "$provisioned" | sed "s/^/$run_id /"
+# The skips this run was told to accept, before any gate, so nobody reads the green without them.
+[ -n "$allows" ] && printf '%s' "$allows" | sed "s/^/$run_id /"
 # And the quantity the capacity check is measured in, printed for the same reason: a check whose
 # subject never appears is one nobody can tell has gone narrow (SKEIN-941).
 capacity_now=$(target_fs) || capacity_now=""
@@ -1255,6 +1308,8 @@ fi
 while IFS= read -r line; do
   step "$(field "$line" 1)" "$(gate_cmd "$line")"
 done < <(gates)
+# What `noskip-check` made of each skipped tier and each allow (SKEIN-1555), from the receipt.
+grep -a '^skip ' "$receipt" 2>/dev/null | sed "s/^/$run_id /"
 echo "$run_id logs: $LOGS"
 
 # ---------------------------------------------------------------------------------------------
