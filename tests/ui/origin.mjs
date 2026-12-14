@@ -83,11 +83,11 @@ const door = await openDoor();
 const port = door.port;
 const server = await startServer({ door, token: API_TOKEN, env });
 
-// And past any HTTP proxy the environment names: a box's proxy resolves names itself, knows nothing
-// of this mapping, and answered 502 for it. Loopback is never proxied, which is why the control
-// needs no such line.
+// And with no proxy: chromium on Linux takes one from `$HTTP_PROXY`, and a box's proxy resolves
+// names itself, knows nothing of this mapping, and answered 502 for it (`--proxy-bypass-list` did
+// not stop it). This page talks to nothing but the local server, so nothing needs a proxy.
 const browser = await chromium.launch({
-  args: [`--host-resolver-rules=MAP ${ELSEWHERE} 127.0.0.1`, `--proxy-bypass-list=${ELSEWHERE}`],
+  args: [`--host-resolver-rules=MAP ${ELSEWHERE} 127.0.0.1`, "--no-proxy-server"],
 });
 const noise = [];
 const sockets = { "127.0.0.1": 0, [ELSEWHERE]: 0 };
