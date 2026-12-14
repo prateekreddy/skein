@@ -1,6 +1,6 @@
 # Moving one repo to another machine
 
-SKEIN-1626 (plan 7.5, screen 13). A design the owner agreed. Build items 1 to 5 are built, each "As built" note says how. Written
+SKEIN-1626 (plan 7.5, screen 13). A design the owner agreed. Build items 1 to 7 are built, each "As built" note says how. Written
 against master `ffaf5008`, 2026-12-11. A claim marked **[U]** is unverified and is checked by the
 build item that rests on it.
 
