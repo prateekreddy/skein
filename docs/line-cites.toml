@@ -40,12 +40,20 @@ cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
 line = "**If the sandbox dies**, re-run the install lines. `sbx create` on a name that exists is refused"
 cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
 
-["cockpit/src/boxview.mjs:107"]
-line = "detail = \"It is not running. Opening its Agent or Shell tab starts it again, as it was left.\";"
+["cockpit/src/boxview.mjs:93"]
+line = "export const BOX_BLOCKED = {"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/boxview.mjs:111"]
-line = "detail = `It started before ${reasons.join(\" and before \")}, which only a restart of the whole box `"
+["cockpit/src/boxview.mjs:119"]
+line = "lines.push(\"It is not running. Opening its Agent or Shell tab starts it again, as it was left.\");"
+cited_by = ["docs/recovery-survey.md"]
+
+["cockpit/src/boxview.mjs:131"]
+line = "lines.push(`It started before ${reasons.join(\" and before \")}, which only a restart of the whole box `"
+cited_by = ["docs/recovery-survey.md"]
+
+["cockpit/src/inbox.mjs:214"]
+line = "return { ...none, choices: [{ label: \"Open its terminal\", note: \"Only its terminal can take this answer\", open: item.box }] };"
 cited_by = ["docs/recovery-survey.md"]
 
 ["docs/architecture.md:625"]
@@ -617,59 +625,75 @@ cited_by = ["docs/recovery-survey.md"]
 line = "// module note. `fleet` is never empty: `load_config` repairs a blank name, which is what makes"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:434"]
+["src/board.rs:59"]
+line = "names.extend(placed_boxes(&fleet).into_iter().map(|(name, _)| name));"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/board.rs:362"]
+line = "foreign: record.is_none(),"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/board.rs:389"]
+line = "views.sort_by(|a, b| {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/board.rs:407"]
+line = "fn outcome_line(state: &str, reason: Option<&str>) -> String {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/board.rs:465"]
 line = "pub state: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:461"]
+["src/board.rs:492"]
 line = "pub headline: Option<String>,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:467"]
+["src/board.rs:498"]
 line = "pub pause: Pause,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:470"]
+["src/board.rs:501"]
 line = "/// each wants a different move from you, so the row names it instead of saying \"decision\"."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:472"]
+["src/board.rs:503"]
 line = "pub blocked_kind: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:477"]
+["src/board.rs:508"]
 line = "/// installed probe contract. See [`crate::signals::hook_health`] for what each one asks of a"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:484"]
+["src/board.rs:515"]
 line = "pub hook_health: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:489"]
+["src/board.rs:520"]
 line = "pub status_from: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:514"]
+["src/board.rs:545"]
 line = "pub screen_health: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:526"]
+["src/board.rs:557"]
 line = "pub foreign: bool,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:544"]
+["src/board.rs:575"]
 line = "pub cover: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:562"]
+["src/board.rs:593"]
 line = "/// Three ways to be uncapped and they are not one problem. *no-limit-computed* is skein's own"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:567"]
+["src/board.rs:598"]
 line = "pub ceiling: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:576"]
+["src/board.rs:607"]
 line = "pub scoped: Option<bool>,"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -858,6 +882,10 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "fn sandbox_hostname() -> String {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
+["src/files.rs:69"]
+line = "/// `/<rel>` and the containment `case` below reads `\"\"|/*`: every absolute path, which is every"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/files.rs:105"]
 line = "return Err(crate::util::box_name_refusal(name));"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
@@ -870,6 +898,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/files.rs:119"]
 line = "return Err(\"path escapes the workspace\".into());"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/files.rs:164"]
+line = ".ok_or(\"the box did not answer with a listing\")?;"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/files.rs:167"]
@@ -1493,6 +1525,30 @@ line = "false => HealthCheck::unsatisfied("
 window = "}\u000bfalse => HealthCheck::unsatisfied(\u000bmailbox_errors.join(\"; \"),"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/health/report.rs:744"]
+line = "// Deliberately NOT reported here: a box on hook-only turn state (see `screen_health`) is not"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/health/report.rs:815"]
+line = "report.ok = report.first_counted_fault().is_none() && report.stale_boxes.is_empty();"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/health/report.rs:887"]
+line = "\"{} running outside that ceiling entirely: {}\","
+cited_by = ["docs/recovery-survey.md"]
+
+["src/health/report.rs:913"]
+line = "false => \"this sandbox does not delegate cgroups, so skein cannot bound a box in it — \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/health/report.rs:922"]
+line = "&format!(\"no signals from running boxes: {}\", dark_boxes.join(\", \")),"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/health/report.rs:936"]
+line = "\"hook signals filed under the wrong box's name, so they are refused: {}\","
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/health/sandbox.rs:27"]
 line = "(Some(boxes), true) => HealthCheck::unknown(format!("
 cited_by = ["docs/recovery-survey.md"]
@@ -1596,6 +1652,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/place/run.rs:89"]
 line = "if !out.status.success() {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/queue.rs:535"]
+line = "fn box_row(view: &BoxView) -> Row {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/repos.rs:1035"]
@@ -1710,25 +1770,20 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"committing the folder's files: {}. Nothing was added.\\n git's words say what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/mirror.rs:134"]
-line = "return Err(format!(\"{} has nothing to mirror from\", repo.id));"
+["src/repos/mirror.rs:137"]
+line = "\"{} has nothing to mirror from: its record in {} has no address. Put the repository's \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/mirror.rs:135"]
-line = "}"
-window = "return Err(format!(\"{} has nothing to mirror from\", repo.id));\u000b}\u000b// A half-made mirror from an interrupted clone: git refuses to clone into a non-empty directory,"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/repos/mirror.rs:251"]
+["src/repos/mirror.rs:258"]
 line = "fetch_machine_only(repo, &mirror)?;"
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/mirror.rs:291"]
+["src/repos/mirror.rs:298"]
 line = "/// A repo's files, read out of its **mirror** rather than off somebody's disk."
 cited_by = ["docs/architecture.md"]
 
-["src/repos/mirror.rs:342"]
-line = "\"the mirror at {} has no readable HEAD — an empty repository, or a mirror that \\"
+["src/repos/mirror.rs:354"]
+line = "\"the mirror at {path} has no readable HEAD — an empty repository, or a mirror that \\"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/repos/moved.rs:211"]
@@ -1835,6 +1890,10 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/server-doorway.py:218"]
 line = "env[\"SKEIN_LISTEN_INHERITED_ONLY\"] = \"1\""
 cited_by = ["docs/architecture.md"]
+
+["src/signals.rs:404"]
+line = "LaunchEvent::Exited(0) => format!("
+cited_by = ["docs/recovery-survey.md"]
 
 ["src/store/sandbox-bootstrap.sh:151"]
 line = "if [ -n \"$wanted\" ] && [ \"$wanted\" != \"$(cat \"$marker\" 2>/dev/null || true)\" ] \\"
@@ -2102,6 +2161,10 @@ cited_by = ["docs/prose-symbols.toml"]
 ["src/warden_client.rs:1956"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
+
+["src/web/next/box-files.js:60"]
+line = "try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=${encodeURIComponent(dir)}`); }"
+cited_by = ["docs/recovery-survey.md"]
 
 ["tests/common/mod.rs:944"]
 line = "pub fn env_pins() -> EnvPins {"

@@ -92,6 +92,27 @@ test("a stopped box, and one under an older cover, say what to do under the word
   assert.equal(head({ state: "idle", cover: "" }).detail, "");
 });
 
+// SKEIN-752: a box in `error` or `ended` says its row's headline, which carries the reason and the
+// step (`board::outcome_line`), and a box held by a dialog says which and where it is answered.
+// Fails if either state goes back to the word alone, if a blocked box's kind is not read, or if a
+// kind the board does not write is given a line.
+test("a box that stopped on an error, ended, or is held by a dialog says what to do under the word", () => {
+  const why = "API error: overloaded. Its turn stopped there, and it is waiting at its prompt: tell it to "
+    + "carry on in the box's terminal.";
+  assert.equal(head({ state: "error", headline: why }).detail, why);
+  assert.equal(head({ state: "ended", headline: "Its session has ended: open the box's terminal to start it again." }).detail,
+    "Its session has ended: open the box's terminal to start it again.");
+  assert.equal(head({ state: "needs-input", blocked_kind: "permission" }).detail,
+    "It is asking permission on its screen: answer it in its Agent tab.");
+  assert.equal(head({ state: "needs-input", blocked_kind: "question" }).detail,
+    "It is asking a question on its screen: answer it in its Agent tab.");
+  assert.equal(head({ state: "needs-input", blocked_kind: "trust" }).detail,
+    "It is asking whether to trust its folder: answer it in its Agent tab.");
+  assert.equal(head({ state: "needs-input", blocked_kind: "auth" }).detail,
+    "It is at its sign-in screen: sign in from its Agent tab.");
+  assert.equal(head({ state: "needs-input", blocked_kind: "constructor" }).detail, "");
+});
+
 test("the whole box's paths are walked from its root", () => {
   assert.deepEqual(filesCrumbs(""), [{ label: "/", path: "" }]);
   assert.deepEqual(filesCrumbs("home/agent/.local"), [

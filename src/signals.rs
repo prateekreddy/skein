@@ -391,7 +391,7 @@ fn launch_decides(
 }
 
 /// The line a row says for an agent process the launch record says is gone: its exit status, and
-/// that the session it left is a shell when it failed; or, for a CLI never found, that the agent
+/// that the session it left is a shell when it failed, or that it went with a clean exit; or, for a CLI never found, that the agent
 /// is not installed in the box and what the owner can do; or, for a session closed under it, that
 /// and how to start it again. `None` unless the record decided the row.
 pub fn launch_line(from: StatusFrom, launch: Option<&AgentLaunch>) -> Option<String> {
@@ -399,7 +399,11 @@ pub fn launch_line(from: StatusFrom, launch: Option<&AgentLaunch>) -> Option<Str
     let agent = &launch.agent;
     Some(match &launch.event {
         LaunchEvent::Started => return None,
-        LaunchEvent::Exited(0) => format!("{agent} exited."),
+        // The guard keeps a shell only after a failure, so a clean exit takes the session with it,
+        // and the step is the one a session closed under the agent has (SKEIN-752).
+        LaunchEvent::Exited(0) => format!(
+            "{agent} exited, and its session with it. Open the box's terminal to start it again."
+        ),
         LaunchEvent::Exited(code) => format!(
             "{agent} exited with status {code}. Its session is a shell now: read the error there, \
              then stop and start the box."
