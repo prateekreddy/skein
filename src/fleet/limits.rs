@@ -2049,7 +2049,11 @@ mod tests {
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
             .set("SKEIN_TEST_CGROUP_ROOT", &tree);
         let named = format!("SKEIN_CGROUP_ROOT={} ", sh_quote(&tree.to_string_lossy()));
-        let start = session_script("web-main", "skein-agent", "claude");
+        let start = session_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            "skein-agent",
+            "claude",
+        );
         assert!(start.contains(&named), "a box start: {start}");
         let ceilings = ceilings_command();
         assert!(ceilings.contains(&named), "--ceilings: {ceilings}");
