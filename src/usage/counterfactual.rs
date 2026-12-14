@@ -416,6 +416,7 @@ fn add(m: &mut Measure, chars: u64, cost: f64) {
 }
 
 /// Replay transcript bodies and total them. The seam the tests drive, below the filesystem.
+#[cfg(test)]
 fn replay_bodies<'a>(bodies: impl IntoIterator<Item = &'a str>) -> Counterfactual {
     let mut notes = Notes::default();
     let replayed: Vec<Replayed> = bodies
