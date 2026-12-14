@@ -716,7 +716,7 @@ fn an_upgrade_reloads_the_running_doorway_rather_than_restarting_it() {
         "the upgrade did not reload the running doorway:\n{called}"
     );
     assert!(
-        !called.contains("new-session") && !called.contains("skein_door_start "),
+        !called.contains("new-session") && !called.contains("skein_door_start"),
         "the upgrade started a second doorway, which can only mean the first one gave up its \
          socket:\n{called}"
     );
