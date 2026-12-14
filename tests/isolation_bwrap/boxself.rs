@@ -244,7 +244,9 @@ fn run_hops(fleet: &Fleet, born: Born, workspace: bool, kit: bool) -> Option<Str
 /// - the launcher's record deleted from `box-session.sh`, or box-self.sh no longer reading it: the
 ///   first start's scripts find no store and write nothing (a signal is missing from the store);
 /// - box-self.sh falling back to the checkout's `.claude` instead of refusing: the second start
-///   writes into the checkout.
+///   writes into the checkout;
+/// - `Fleet::in_box_mounting` no longer giving the box a `$TMPDIR` of the fixture's: the observer's
+///   lock is not in the box's temp directory, and the harness finds it fresh in `/tmp`.
 #[test]
 fn a_box_whose_repo_tracks_claude_never_reports_into_its_checkout() {
     for born in [Born::Covered, Born::Unmatched] {
@@ -292,6 +294,15 @@ fn a_box_whose_repo_tracks_claude_never_reports_into_its_checkout() {
             assert!(
                 !said.contains("could not be found"),
                 "a script said it found no store:\n{said}"
+            );
+            // The screen observer ran (its observation is in `PER_BOX`) and took its
+            // single-instance lock in the box's own temp directory, not the machine's /tmp, where
+            // every run of this suite shares `skein-pane.web-main.lock` (SKEIN-1812).
+            let lock = fleet.box_tmp().join("skein-pane.web-main.lock");
+            assert!(
+                lock.exists(),
+                "the screen observer took no lock in the box's temp directory {}:\n{said}",
+                lock.display()
             );
         } else {
             assert!(
