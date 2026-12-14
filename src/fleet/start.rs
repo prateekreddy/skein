@@ -1296,6 +1296,8 @@ fn start_box_inner(
             versions: launched
                 .as_deref()
                 .and_then(super::versions::versions_from_launch),
+            // The kit the provision below runs, which this start installed (SKEIN-1327).
+            kit: Some(kit_revision()),
             // Threaded from the caller rather than defaulted, because this is the one place in
             // the tree where the answer is *decided* rather than copied: everything else that
             // builds a record is a fixture. The guard at the top of this function is what stops it
@@ -1678,6 +1680,12 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
             exposure: exposure_from_launch(&out),
             telemetry: telemetry_from_launch(&out),
             versions: super::versions::versions_from_launch(&out),
+            // The provision below runs this build's kit; a box with no repository is not
+            // provisioned, so it keeps the kit it had (SKEIN-1327).
+            kit: match repo_for_box(name) {
+                Some(_) => Some(kit_revision()),
+                None => record.kit.clone(),
+            },
             ..record.clone()
         },
     )?;

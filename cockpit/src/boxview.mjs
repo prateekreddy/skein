@@ -460,6 +460,7 @@ export const BOX_RESTART_REASONS = {
   telemetry: "the telemetry setting was changed",
   "agent-cli": "a new agent CLI version was rolled out",
   "rust-toolchain": "a new Rust toolchain was rolled out",
+  kit: "the box's setup scripts were updated",
   // Not a `stale` key: a box at Claude Code's sign-in screen once the fleet holds a working login
   // (`loginRestarts`, cockpit/src/login.mjs). The launcher hands a box the fleet's login, and marks
   // its onboarding done, only as the box starts (`box-session.sh`), so the agent alone restarted
