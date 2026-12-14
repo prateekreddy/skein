@@ -2120,7 +2120,8 @@ mod tests {
             ),
             ("Codex's onboarding footer", &["  Press enter to continue"]),
         ];
-        let out = std::process::Command::new("bash")
+        let dir = tempdir();
+        let out = crate::testutil::box_shell(dir.as_ref())
             .arg("-c")
             .arg(format!(
                 "{shape}\nfor t in \"$@\"; do shape \"$t\"; printf '%s\\n' \"${{SIG:0:1}}\"; done"
