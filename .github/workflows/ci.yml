@@ -160,6 +160,11 @@ jobs:
       # question the step above never asks. `[docs/live-check.md](docs/live-check.md)` on the root
       # page passed every doc gate the day that file left the repository (SKEIN-1157).
       - run: tools/gates.sh run link-check
+      # The install command the README tells a person to paste, checked against the tree that
+      # publishes it: the bootstrap's name and URL, the variables it reads, and every sbx flag either
+      # passed by skein's own code or pinned from sbx's usage in `docs/sbx-flags.toml` (SKEIN-453).
+      # The person it fails has no skein yet and nothing to debug it with.
+      - run: tools/gates.sh run install-check
       # The other half of that citation, and the half that actually goes wrong. `prose-check.py`
       # above asks only whether the line is INSIDE the file it names, and says so itself — "GREEN
       # HERE MEANS FOLLOWABLE, NEVER RIGHT". `docs/prose-symbols.toml` cited

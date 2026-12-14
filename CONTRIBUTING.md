@@ -257,8 +257,8 @@ holds one more that CI deliberately does not run. Both numbers below are checked
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 48
-tools/gates.sh --list | wc -l                        # → 23
+grep -c '^      - run:' .github/workflows/ci.yml     # → 49
+tools/gates.sh --list | wc -l                        # → 24
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -275,6 +275,7 @@ tools/gates.sh --list | wc -l                        # → 23
 | `box-script-check` | a test runs a script from `src/store/` or `src/probe/` only through `box_shell`, which keeps it off the live store, the owner's inbox and their seen-file | a `box-script-check: not a box script` comment, with its reason |
 | `prose-check` | every backticked symbol in prose exists, and every `file:line` citation can be followed | `docs/prose-symbols.toml`, `docs/prose-debt.toml` |
 | `link-check` | every markdown link, and every backticked repo path, names a file git tracks; every record in `docs/decisions/` is in its README's index | `docs/links.toml` |
+| `install-check` | every install command in the docs fetches the file `src/fleet/install.rs` compiles in, from the repository it clones, saves it under that name, passes it only variables it reads, and passes sbx only flags skein's own code passes or sbx's usage was read for | `docs/sbx-flags.toml` |
 | `line-cite-check` | every `file:line` cited in `docs/` still says what it said when it was cited | `docs/line-cites.toml`, and `historical = "<why>"` in it |
 | `continuation-check` | no `\`-continuation collapsed into a run of spaces | a `// continuation-ok:` marker, with its reason |
 | `residue-check` | no identifier from before this repository | `docs/residue.toml`, `docs/residue-banned.txt` |
@@ -391,7 +392,7 @@ at all for `src/fleet.rs`, whose test module opens with a shell fixture full of 
 gate saw none of them:
 
 ```sh
-grep -rc 'set_var\|remove_var' src/fleet/*.rs | awk -F: '{s+=$2} END{print s}'     # → 234
+grep -rc 'set_var\|remove_var' src/fleet/*.rs | awk -F: '{s+=$2} END{print s}'     # → 244
 ```
 
 ### The gate that is not in CI: every test alone

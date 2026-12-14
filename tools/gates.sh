@@ -218,6 +218,7 @@ gates() {
     "box-script-check|yes|python3 tools/box-script-check.py" \
     "prose-check|yes|python3 tools/prose-check.py" \
     "link-check|yes|python3 tools/link-check.py" \
+    "install-check|yes|python3 tools/install-check.py" \
     "line-cite-check|yes|python3 tools/line-cite-check.py" \
     "continuation-check|yes|python3 tools/continuation-check.py" \
     "residue-check|yes|python3 tools/residue-check.py" \

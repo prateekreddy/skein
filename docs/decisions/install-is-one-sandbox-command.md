@@ -31,6 +31,8 @@ everyone will, so both routes to a privileged act are first-class.
   the host to repair with.
 - `src/warden_client.rs:1161` — the three-part prompt.
 
-What nothing enforces: the first command is written by hand in the README, because nothing can
-prompt for it before skein exists. A change to the install that forgets to update those lines is
-caught by no gate today.
+- `tools/install-check.py` — the first command is still written by hand in the README, because
+  nothing can prompt for it before skein exists, so the gate holds it to the tree instead: the file
+  it fetches and from where, the variables it passes the bootstrap, and every `sbx` flag, each one
+  either passed by skein's own code or pinned from sbx's usage in `docs/sbx-flags.toml` (SKEIN-453).
+  What it cannot see is sbx itself changing a flag skein never passes: those are a pinned list.

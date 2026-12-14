@@ -1,0 +1,37 @@
+# Every `sbx` verb, flag and sbx-bound environment variable an install command in the docs uses,
+# and where the authority for it comes from. Read by tools/install-check.py (SKEIN-453), which
+# fails on a pasted command using anything not listed here, and on an entry here no command uses.
+#
+# Each entry carries exactly one of:
+#
+#   source = "<file>::<fn>"   skein's own code passes this to sbx, and that function must still
+#                             contain it as a string literal. The stronger kind: it is what the
+#                             warden runs on real hosts and what `skein doctor` prints, so if the
+#                             code stops passing it, every pasted line still using it fails.
+#   help = "<what was read>"  skein never runs this verb itself (a fleet cannot stop, detach or exec
+#                             into itself), so the authority is sbx's own usage on a named version.
+#                             A pinned list: it catches a typo or an unvetted flag, and cannot catch
+#                             sbx changing under it. Re-read `sbx <verb> --help` when sbx moves.
+#
+# `value = true` when the flag takes the next word as its value.
+
+[create]
+"--name" = { value = true, source = "src/fleet/create.rs::create_argv" }
+"-m" = { value = true, source = "src/fleet/create.rs::create_argv" }
+"--cpus" = { value = true, source = "src/fleet/create.rs::create_argv" }
+"-p" = { value = true, source = "src/fleet/create.rs::create_argv" }
+# Not a flag: `sbx create [flags] AGENT PATH...`, and the agent is the one skein creates with.
+agent = { name = "shell", source = "src/fleet/create.rs::create_argv" }
+
+[exec]
+"-i" = { value = false, help = "sbx exec --help on sbx v0.55.1 (2026-12-09): keep stdin open, which is how the bootstrap is fed; the install was run this way that day (docs/delivery.md, Landmines)" }
+
+[stop]
+
+[run]
+"-d" = { value = false, help = "sbx run --help on sbx v0.55.1 (2026-12-09): start detached; measured that day to survive every session ending (README.md, the table under Getting started)" }
+"--name" = { value = true, help = "sbx run --help on sbx v0.55.1 (2026-12-09): the sandbox to start, by name" }
+"--kit" = { value = true, help = "sbx run --help on sbx v0.55.1 (2026-12-09): the kit whose commands.startup runs at every sandbox start; the same flag create_argv passes to create" }
+
+[env]
+DOCKER_SANDBOXES_ROOT_SIZE = { verb = "create", source = "src/fleet/create.rs::create_env" }
