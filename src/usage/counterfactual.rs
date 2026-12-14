@@ -44,13 +44,13 @@
 //!
 //! A `Read`, `Grep`, `Glob` or `LS` whose path has a directory named in `docs/not-ours.txt` —
 //! version control, installed dependencies, build output, the `upstream/` submodule — is what a
-//! `PreToolUse` hook would deny. That list is `tools/prose-check.py`'s `NOT_OURS`, moved into a data
-//! file both read, so there is one list: the script opens it when it runs, and this file embeds it
-//! when skein is built, because `skein usage` runs where the checkout may not be.
+//! `PreToolUse` hook would deny. That list is `tools/prose-check.py`'s `NOT_OURS`, moved into a
+//! data file both read, so there is one list: the script opens it when it runs, and this file
+//! embeds it when skein is built, because `skein usage` runs where the checkout may not be.
 //!
-//! The baseline is every such result; it is a **ceiling**, since a denial still costs its own
-//! short refusal. A skip is **unsafe** when a later `Bash` command in the same transcript names the
-//! same path — the part from its first skipped directory on, so an absolute path in the `Read` still
+//! The baseline is every such result; it is a **ceiling**, since a denial still costs its own short
+//! refusal. A skip is **unsafe** when a later `Bash` command in the same transcript names the same
+//! path — the part from its first skipped directory on, so an absolute path in the `Read` still
 //! matches a relative one in `cat` — because that is the agent going round the denial to get what
 //! it needed. A `Grep` over `node_modules` followed by any command mentioning `node_modules` is
 //! counted unsafe: the rule errs towards it, as T5's does.
@@ -60,17 +60,21 @@
 //! Measured where agents already read a part: a `Read` with an `offset` or a `limit`. The runtime
 //! records how many lines the part had and how many the file had (`toolUseResult.file.numLines`
 //! and `totalLines`), so the whole file's size is the part's characters scaled by the line ratio —
-//! derived from the transcript, not a truncation threshold anyone chose. The baseline is what those
-//! files would have cost read whole; the saving is the whole less the part.
+//! derived from the transcript, not a truncation threshold anyone chose. A whole-file read does not
+//! return a whole file of any size, though: the runtime cuts it off at its own limit. So no whole
+//! file is counted larger than the most any whole-file `Read` in the same transcripts returned
+//! ([`Counterfactual::t7_whole_cap`]), which is that limit as measured rather than as remembered.
+//! The baseline is what those files would have cost read whole; the saving is the whole less the
+//! part.
 //!
 //! A part is **unsafe** when a whole-file `Read` (no `offset`, `limit` or `pages`) of the same path
-//! follows it within [`Params::t7_within`] requests: the part was not enough, its tokens were
-//! spent for nothing, and the unsafe figure is those tokens — what the technique loses, to be set
-//! against its saving ("Read tokens net of the follow-up reads"). An unsafe part is not also counted
-//! as a saving. The default is [`T7_WITHIN`]: wide enough for the agent to read the part, act on
-//! it, and come back, narrow enough that a whole read many steps later — usually after an edit,
-//! for a different reason — is not blamed on the part. It is a parameter so the sensitivity can be
-//! read rather than argued.
+//! follows it within [`Params::t7_within`] requests: the part was not enough, its tokens were spent
+//! for nothing, and the unsafe figure is those tokens — what the technique loses, to be set against
+//! its saving ("Read tokens net of the follow-up reads"). An unsafe part is not also counted as a
+//! saving. The default is [`T7_WITHIN`]: wide enough for the agent to read the part, act on it, and
+//! come back, narrow enough that a whole read many steps later — usually after an edit, for a
+//! different reason — is not blamed on the part. It is a parameter so the sensitivity can be read
+//! rather than argued.
 //!
 //! # T8, "compaction quality"
 //!
@@ -79,11 +83,11 @@
 //! what the agent needed, which is the failure signal a `PreCompact` hook must not make worse.
 //! Only the first such read of a file per compaction counts; a repeat after that is T5's.
 //!
-//! The saving is a ceiling drawn **from those same re-reads**: the ones of a file nothing could have
-//! changed since its last read before the compaction (no edit, Bash or subagent between), which a
-//! compaction that carried the file forward would have spared and been right to. A re-read of a
-//! file that might have changed was needed whatever the compaction kept. So for T8 the saving is
-//! part of the unsafe figure, not apart from it, and [`Technique::unsafe_by`] splits the two.
+//! The saving is a ceiling drawn **from those same re-reads**: the ones of a file nothing could
+//! have changed since its last read before the compaction (no edit, Bash or subagent between),
+//! which a compaction that carried the file forward would have spared and been right to. A re-read
+//! of a file that might have changed was needed whatever the compaction kept. So for T8 the saving
+//! is part of the unsafe figure, not apart from it, and [`Technique::unsafe_by`] splits the two.
 //!
 //! # Characters become tokens by measurement, and the result is approximate
 //!
@@ -189,6 +193,10 @@ pub struct Counterfactual {
     pub never_sent: u64,
     /// T7's window, in requests, this report was taken with.
     pub t7_within: u64,
+    /// The most characters any whole-file `Read` in these transcripts returned: T7 counts no
+    /// whole file as larger, because the runtime would not have returned more. 0 when there was
+    /// no whole-file read to measure, and then nothing is capped.
+    pub t7_whole_cap: u64,
     pub notes: Notes,
     pub techniques: Vec<Technique>,
 }
@@ -405,6 +413,8 @@ struct Replayed {
     gap_chars: Vec<u64>,
     gap_dirty: Vec<bool>,
     results: Vec<ResultRow>,
+    /// The most characters a successful whole-file `Read` returned.
+    whole_max: u64,
 }
 
 impl Replayed {
@@ -620,6 +630,9 @@ fn replay_one(body: &str, params: Params, notes: &mut Notes) -> Replayed {
                                 out.part = Some((whole, false));
                                 parts_open.entry(file).or_default().push((asked_in, row));
                             }
+                            if p.partial_at.is_none() {
+                                r.whole_max = r.whole_max.max(chars);
+                            }
                         }
                     }
                     if let Some(g) = r.gap_chars.last_mut() {
@@ -726,6 +739,11 @@ fn total(replayed: Vec<Replayed>, params: Params, notes: Notes) -> Counterfactua
     }
     let ratio = (ratio_chars > 0).then(|| ratio_tokens as f64 / ratio_chars as f64);
     let k = ratio.unwrap_or(0.0);
+    let whole_cap = replayed.iter().map(|r| r.whole_max).max().unwrap_or(0);
+    let capped = |whole: u64| match whole_cap {
+        0 => whole,
+        cap => whole.min(cap),
+    };
 
     let mut out = Counterfactual {
         prices_as_of: PRICES_AS_OF.to_string(),
@@ -733,6 +751,7 @@ fn total(replayed: Vec<Replayed>, params: Params, notes: Notes) -> Counterfactua
         tokens_per_char: ratio,
         ratio_gaps,
         t7_within: params.t7_within,
+        t7_whole_cap: whole_cap,
         notes,
         ..Default::default()
     };
@@ -804,6 +823,8 @@ fn total(replayed: Vec<Replayed>, params: Params, notes: Notes) -> Counterfactua
             }
 
             if let Some((whole, followed)) = row.part {
+                // Never less than the part itself, which the runtime did return.
+                let whole = capped(whole).max(row.chars);
                 t7.baseline.add(whole, k, rate);
                 if followed {
                     t7.unsafe_cases.add(row.chars, k, rate);
@@ -1047,10 +1068,13 @@ mod tests {
     }
 
     /// A 40-line part of a 400-line file, read twice over: file A is then read whole two requests
-    /// later, file B never is.
+    /// later, and returns all 4,000 characters; file B never is. Then a 40-line part of a
+    /// 4,000-line file C, which read whole would be 40,000 characters, more than the 4,000 the
+    /// whole read of A shows the runtime returning.
     fn part_then_whole() -> String {
         let a = format!("/w/{SECRET}-a.rs");
         let b = format!("/w/{SECRET}-b.rs");
+        let c = format!("/w/{SECRET}-c.rs");
         let part = |id: &str, path: &str| {
             tool_use(
                 id,
@@ -1064,8 +1088,10 @@ mod tests {
             request(2, 1_110, 10, serde_json::json!([part("t2", &b)])),
             part_result("t2", &contents(), 40, 400),
             request(3, 1_220, 10, serde_json::json!([read_of("t3", &a)])),
-            part_result("t3", &contents(), 400, 400),
-            request(4, 1_330, 10, serde_json::json!([])),
+            part_result("t3", &contents().repeat(10), 400, 400),
+            request(4, 2_230, 10, serde_json::json!([part("t4", &c)])),
+            part_result("t4", &contents(), 40, 4_000),
+            request(5, 2_340, 10, serde_json::json!([])),
         ]
         .join("\n")
     }
@@ -1164,10 +1190,16 @@ mod tests {
     fn a_whole_read_soon_after_a_part_is_unsafe() {
         let report = replay_one_body(&part_then_whole());
         let t = technique(&report, "T7");
-        assert_eq!(t.baseline.results, 2, "two partial reads: {t:?}");
+        assert_eq!(t.baseline.results, 3, "three partial reads: {t:?}");
         assert_eq!(
-            t.baseline.chars, 8_000,
-            "each part is 40 of 400 lines, so its whole file is ten times its 400 characters"
+            report.t7_whole_cap, 4_000,
+            "the whole read of A returned 4,000"
+        );
+        assert_eq!(
+            t.baseline.chars, 12_000,
+            "A's and B's parts are 40 of 400 lines, so each whole file is ten times its 400 \
+             characters; C's would be a hundred times, and is held to the 4,000 a whole read \
+             returned"
         );
         assert_eq!(
             t.unsafe_cases.results, 1,
@@ -1177,8 +1209,8 @@ mod tests {
             t.unsafe_cases.chars, 400,
             "and what it lost is the part itself"
         );
-        assert_eq!(t.saving.results, 1, "file B's part was enough");
-        assert_eq!(t.saving.chars, 3_600, "its whole file less the part");
+        assert_eq!(t.saving.results, 2, "file B's and C's parts were enough");
+        assert_eq!(t.saving.chars, 7_200, "each whole file less its part");
 
         let narrow = replay_bodies([part_then_whole().as_str()], Params { t7_within: 1 });
         let t = technique(&narrow, "T7");
@@ -1249,7 +1281,7 @@ mod tests {
             "a skipped path reached the report: {json}"
         );
         assert_eq!(
-            report.tool_results.results, 20,
+            report.tool_results.results, 21,
             "the counts did come through"
         );
     }
