@@ -1454,7 +1454,7 @@ impl Install {
         found
     }
 
-    /// Where a link in `.skein` points, as written — `releases/<build>-<when>`.
+    /// Where a link in `.skein` points, as written — `releases/<build>`.
     fn link(&self, name: &str) -> String {
         fs::read_link(self.fleet_root.join(".skein").join(name))
             .map(|p| p.to_string_lossy().into_owned())
@@ -1553,7 +1553,7 @@ fn an_update_whose_build_will_not_start_leaves_the_cockpit_on_the_build_before_i
     let (ok, said) = fleet.bootstrap("aaaa111", 20);
     assert!(ok, "the first install did not succeed:\n{said}");
     assert!(
-        fleet.link("current").starts_with("releases/aaaa111-"),
+        fleet.link("current").starts_with("releases/aaaa111"),
         "the first install did not put its build in a release of its own: current -> {:?}\n{said}",
         fleet.link("current")
     );
@@ -1578,8 +1578,8 @@ fn an_update_whose_build_will_not_start_leaves_the_cockpit_on_the_build_before_i
         "the install did not say the cockpit went back to the build before:\n{said}"
     );
     assert!(
-        fleet.link("current").starts_with("releases/aaaa111-")
-            && fleet.link("previous").starts_with("releases/broken2-"),
+        fleet.link("current").starts_with("releases/aaaa111")
+            && fleet.link("previous").starts_with("releases/broken2"),
         "the doorway did not swap the links: current -> {:?}, previous -> {:?}",
         fleet.link("current"),
         fleet.link("previous")
@@ -1658,7 +1658,7 @@ fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
         );
     }
     assert!(
-        fleet.link("current").starts_with("releases/broken2-"),
+        fleet.link("current").starts_with("releases/broken2"),
         "the links were left on the old build, so the retry would not try the new one first: \
          current -> {:?}",
         fleet.link("current")

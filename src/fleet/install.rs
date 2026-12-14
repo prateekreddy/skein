@@ -16,6 +16,22 @@ pub fn server_path() -> String {
     format!("{}/.skein/skein-server", fleet_root())
 }
 
+/// Where each build is installed, one directory per build (SKEIN-1557, TARGET.md outcome 1b).
+/// [`server_path`] and [`skein_cli_path`] are links into the one [`current_release_link`] names.
+pub fn releases_dir() -> String {
+    format!("{}/.skein/releases", fleet_root())
+}
+
+/// The link naming the release the doorway starts.
+pub fn current_release_link() -> String {
+    format!("{}/.skein/current", fleet_root())
+}
+
+/// The link naming the release the doorway starts instead when the current one never answers.
+pub fn previous_release_link() -> String {
+    format!("{}/.skein/previous", fleet_root())
+}
+
 /// Where `bootstrap.sh` records the memory and CPUs somebody stated at install.
 pub fn fleet_size_path() -> String {
     format!("{}/.skein/fleet-size", fleet_root())

@@ -813,7 +813,7 @@ cargo build --release --locked --manifest-path "$src/Cargo.toml" --bin skein-ser
 #
 # TARGET.md outcome 1b (SKEIN-1557). An install used to rename the new binaries over the old ones,
 # so an update that built something that would not start left nothing to go back to. Now each
-# build is installed whole into `releases/<revision>-<when>/`, and two links say which is which:
+# build is installed whole into `releases/<revision>/`, and two links say which is which:
 # `current` is the build the doorway starts, `previous` the one it starts instead when `current`
 # never answers (src/server-doorway.py, "The fallback"). `skein-server` and `skein` at the top of
 # `.skein` are links through `current`, so every caller that names them (`fleet::server_path`,
@@ -827,8 +827,15 @@ cargo build --release --locked --manifest-path "$src/Cargo.toml" --bin skein-ser
 releases="$skein_dir/releases"
 mkdir -p "$releases"
 revision=$(git -C "$src" rev-parse --short HEAD)
-release="$revision-$(date -u +%Y%m%d%H%M%S)"
-[ -e "$releases/$release" ] && release="$release-$$"
+# Named for the revision, and a second install of one revision gets the next free number: each
+# install is a directory of its own, so a rebuild never writes over the build that is running.
+# Not a date: `date` is not on every image's PATH before the substrate is in.
+release="$revision"
+nth=1
+while [ -e "$releases/$release" ]; do
+  nth=$((nth + 1))
+  release="$revision-$nth"
+done
 staging="$releases/.$release.new"
 rm -rf "$staging"
 mkdir -p "$staging"
@@ -856,7 +863,7 @@ relink() {
 # the rename of the link over it below is what retires the plain file. Marked as having answered,
 # because it is the build that was serving.
 if [ -f "$server" ] && [ ! -L "$server" ] && [ ! -L "$skein_dir/current" ]; then
-  before="before-$(date -u +%Y%m%d%H%M%S)"
+  before="before-releases"
   mkdir -p "$releases/.$before.new"
   for built in skein skein-server; do
     if [ -f "$skein_dir/$built" ] && [ ! -L "$skein_dir/$built" ]; then
