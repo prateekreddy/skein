@@ -231,9 +231,9 @@ skein cockpit-stop    stop the cockpit; its port stays held and every box keeps 
 skein shared import <box> [--include <name> ...] [--apply]\n  \
                        inspect/import durable files from a box's private home\n  \
 skein doctor          check registry, tools, and the shared sandbox if one is on\n  \
-skein usage --rereads [--dir <claude-projects>] [--json]\n  \
-                      what not re-reading unchanged files would have saved, replayed from\n  \
-                      transcripts on disk (calls no model; prints counts, never text)\n  \
+skein usage --rereads [--dir <claude-projects>] [--t7-within <requests>] [--json]\n  \
+                      what four token-saving techniques (T5-T8) would have saved, replayed\n  \
+                      from transcripts on disk (calls no model; prints counts, never text)\n  \
 skein announce        tell the fleet if its disk has just crossed the line (nothing is\n  \
                       deleted; silent while the figure has not moved across it)\n  \
 skein migrate <dir>   copy this installation onto another volume (nothing is deleted)\n  \
@@ -834,21 +834,28 @@ fn pad_colored(s: &str, visible: usize, w: usize) -> String {
 
 /// Preflight: is the registry resolvable and are the external tools skein drives present?
 /// Always returns Ok — it's a report, not a gate. Failures print, they don't abort.
-/// `skein usage --rereads [--dir <claude-projects>] [--json]` — the offline counterfactual for
-/// T5, "do not re-read what has not changed" (SKEIN-1072): what skipping repeat reads would have
-/// saved across the fleet's transcripts, and how many of those skips would have served a stale
-/// file. It calls no model. `--dir` replays one transcript directory instead of every box's.
+/// `skein usage --rereads [--dir <claude-projects>] [--t7-within <requests>] [--json]` — the
+/// offline counterfactual for T5 to T8 (SKEIN-1072, SKEIN-1081): what each technique would have
+/// saved across the fleet's transcripts, and how many cases show it failing. It calls no model.
+/// `--dir` replays one transcript directory instead of every box's; `--t7-within` sets T7's window.
 fn cmd_usage(opts: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: skein usage --rereads [--dir <claude-projects>] [--json]";
+    const USAGE: &str =
+        "usage: skein usage --rereads [--dir <claude-projects>] [--t7-within <requests>] [--json]";
     if !opts.iter().any(|a| a == "--rereads") {
         return Err(USAGE.into());
     }
     let dir = flag(opts, "--dir");
     for (i, a) in opts.iter().enumerate() {
-        let value_of_dir = i > 0 && opts[i - 1] == "--dir";
-        if !value_of_dir && !matches!(a.as_str(), "--rereads" | "--dir" | "--json") {
+        let a_value = i > 0 && matches!(opts[i - 1].as_str(), "--dir" | "--t7-within");
+        if !a_value && !matches!(a.as_str(), "--rereads" | "--dir" | "--t7-within" | "--json") {
             return Err(format!("unknown argument {a:?}; {USAGE}"));
         }
+    }
+    let mut params = skein::usage::counterfactual::Params::default();
+    if let Some(n) = flag(opts, "--t7-within") {
+        params.t7_within = n
+            .parse()
+            .map_err(|_| format!("--t7-within takes a number of requests, not {n:?}; {USAGE}"))?;
     }
     let report = match &dir {
         Some(d) => {
@@ -856,9 +863,9 @@ fn cmd_usage(opts: &[String]) -> Result<(), String> {
             if !path.is_dir() {
                 return Err(format!("{d} is not a directory; {USAGE}"));
             }
-            skein::usage::counterfactual::replay(&[path])
+            skein::usage::counterfactual::replay(&[path], params)
         }
-        None => skein::usage::counterfactual::replay_fleet(),
+        None => skein::usage::counterfactual::replay_fleet(params),
     };
     if opts.iter().any(|a| a == "--json") {
         let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
@@ -908,16 +915,16 @@ fn cmd_usage(opts: &[String]) -> Result<(), String> {
         };
         row("baseline", &t.baseline);
         row("saving", &t.saving);
-        row("UNSAFE", &t.unsafe_repeats);
-        let after: Vec<String> = t
-            .unsafe_after
-            .iter()
-            .map(|(k, n)| format!("{k} {n}"))
-            .collect();
-        println!(
-            "  {DIM}unsafe, by what came between: {}{RESET}",
-            after.join(", ")
-        );
+        row("UNSAFE", &t.unsafe_cases);
+        println!("  {DIM}unsafe: {}{RESET}", t.unsafe_rule);
+        if !t.unsafe_by.is_empty() {
+            let by: Vec<String> = t
+                .unsafe_by
+                .iter()
+                .map(|(k, n)| format!("{k} {n}"))
+                .collect();
+            println!("  {DIM}unsafe, by kind: {}{RESET}", by.join(", "));
+        }
     }
     println!(
         "\n{DIM}tokens are approximate; dollars are priced at the rates of {}, a result carried \

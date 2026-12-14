@@ -3,19 +3,21 @@
 //! The offline half of SKEIN-763's harness (the design is SKEIN-1072's, §2 "Offline
 //! counterfactual"). **It spends nothing**: no model is called, and the only input is the
 //! transcripts [`super`] already reads. For each technique it reports three numbers — what the
-//! technique acts on today (the baseline), what removing it would have saved, and how many of
-//! those removals would have been **wrong** (the unsafe count). The third is the one that can
-//! fail, and it is why the first two are worth reading.
+//! technique acts on today (the baseline), what it would have saved, and how many cases show it
+//! failing (the unsafe count). The third is the one that can fail, and it is why the first two are
+//! worth reading. Nothing here enforces anything: it counts.
 //!
 //! # Only counts leave the transcript
 //!
 //! The property [`super`] keeps, kept the same way: [`Counterfactual`] holds integers, dollars and
-//! two fixed labels per technique, and nothing that can carry a path, a command or a tool result.
-//! A read's identity — its path, offset and limit — is hashed on the way in and only the hash is
-//! held, in memory, for the length of one file. `nothing_from_the_transcript_reaches_the_report`
-//! fails if a field ever carries text out.
+//! labels fixed in this file, and nothing that can carry a path, a command or a tool result. A
+//! read's identity — its path, offset and limit — is hashed on the way in and only the hash is
+//! held. The one exception is T6's, below: the part of a path from its first skipped directory on,
+//! held in memory for the length of one file so a later Bash command can be searched for it, and
+//! never written into the report. `nothing_from_the_transcript_reaches_the_report` fails if a field
+//! ever carries text out.
 //!
-//! # The one technique so far: T5, "do not re-read what has not changed"
+//! # T5, "do not re-read what has not changed"
 //!
 //! A `Read` repeats when the same `(file_path, offset, limit, pages)` was read successfully earlier
 //! in the same transcript. A repeat is **safe** to have skipped only when nothing between the two
@@ -37,6 +39,51 @@
 //! The saving for a safe repeat is the whole of its result as it was recorded. The design found
 //! the runtime already answering most unchanged re-reads with a short result, so that is the
 //! honest counterfactual: what the repeat actually cost, not what a full read would have.
+//!
+//! # T6, "skip knowably irrelevant paths"
+//!
+//! A `Read`, `Grep`, `Glob` or `LS` whose path has a directory named in `docs/not-ours.txt` —
+//! version control, installed dependencies, build output, the `upstream/` submodule — is what a
+//! `PreToolUse` hook would deny. That list is `tools/prose-check.py`'s `NOT_OURS`, moved into a data
+//! file both read, so there is one list: the script opens it when it runs, and this file embeds it
+//! when skein is built, because `skein usage` runs where the checkout may not be.
+//!
+//! The baseline is every such result; it is a **ceiling**, since a denial still costs its own
+//! short refusal. A skip is **unsafe** when a later `Bash` command in the same transcript names the
+//! same path — the part from its first skipped directory on, so an absolute path in the `Read` still
+//! matches a relative one in `cat` — because that is the agent going round the denial to get what
+//! it needed. A `Grep` over `node_modules` followed by any command mentioning `node_modules` is
+//! counted unsafe: the rule errs towards it, as T5's does.
+//!
+//! # T7, "read the part, not the whole"
+//!
+//! Measured where agents already read a part: a `Read` with an `offset` or a `limit`. The runtime
+//! records how many lines the part had and how many the file had (`toolUseResult.file.numLines`
+//! and `totalLines`), so the whole file's size is the part's characters scaled by the line ratio —
+//! derived from the transcript, not a truncation threshold anyone chose. The baseline is what those
+//! files would have cost read whole; the saving is the whole less the part.
+//!
+//! A part is **unsafe** when a whole-file `Read` (no `offset`, `limit` or `pages`) of the same path
+//! follows it within [`Params::t7_within`] requests: the part was not enough, its tokens were
+//! spent for nothing, and the unsafe figure is those tokens — what the technique loses, to be set
+//! against its saving ("Read tokens net of the follow-up reads"). An unsafe part is not also counted
+//! as a saving. The default is [`T7_WITHIN`]: wide enough for the agent to read the part, act on
+//! it, and come back, narrow enough that a whole read many steps later — usually after an edit,
+//! for a different reason — is not blamed on the part. It is a parameter so the sensitivity can be
+//! read rather than argued.
+//!
+//! # T8, "compaction quality"
+//!
+//! The baseline is every `Read` after a compaction. One is **unsafe** when it reads a file the
+//! conversation had read before the latest compaction and not since: the compaction did not carry
+//! what the agent needed, which is the failure signal a `PreCompact` hook must not make worse.
+//! Only the first such read of a file per compaction counts; a repeat after that is T5's.
+//!
+//! The saving is a ceiling drawn **from those same re-reads**: the ones of a file nothing could have
+//! changed since its last read before the compaction (no edit, Bash or subagent between), which a
+//! compaction that carried the file forward would have spared and been right to. A re-read of a
+//! file that might have changed was needed whatever the compaction kept. So for T8 the saving is
+//! part of the unsafe figure, not apart from it, and [`Technique::unsafe_by`] splits the two.
 //!
 //! # Characters become tokens by measurement, and the result is approximate
 //!
@@ -70,6 +117,25 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
+/// T7's default window, in requests: a whole-file read this soon after a partial read of the same
+/// file says the part was not enough. Why ten is argued in the module's T7 section.
+pub const T7_WITHIN: u64 = 10;
+
+/// What the replay can be asked to vary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Params {
+    /// T7's window: a whole-file `Read` at most this many requests after a partial one is unsafe.
+    pub t7_within: u64,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Params {
+            t7_within: T7_WITHIN,
+        }
+    }
+}
+
 /// What one slice of tool results amounts to: how many, how long, and what they cost.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Measure {
@@ -88,16 +154,18 @@ pub struct Technique {
     pub id: String,
     /// What the technique does, fixed in this file.
     pub name: String,
+    /// What counts as unsafe for this technique, fixed in this file (with T7's window in it).
+    pub unsafe_rule: String,
     /// Every result the technique acts on.
     pub baseline: Measure,
-    /// The results it would have removed and been right to.
+    /// What the technique would have saved, and been right to.
     pub saving: Measure,
-    /// The results a naive version would have removed and been wrong to. `results` is the unsafe
-    /// count.
-    pub unsafe_repeats: Measure,
-    /// The unsafe count by what came between the two reads. A repeat with two kinds of change
-    /// before it is counted under both, so these can sum to more than the unsafe count.
-    pub unsafe_after: BTreeMap<String, u64>,
+    /// The cases that show the technique failing. `results` is the unsafe count.
+    pub unsafe_cases: Measure,
+    /// The unsafe count split by kind, labels fixed in this file: for T5 what came between the two
+    /// reads (a repeat with two kinds before it is counted under both, so these can sum to more),
+    /// for T8 whether the file could have changed. Empty where there is no split.
+    pub unsafe_by: BTreeMap<String, u64>,
 }
 
 /// The replay's answer. Every field is a count, a dollar figure, a date or a label from this file.
@@ -119,6 +187,8 @@ pub struct Counterfactual {
     /// Results no later request carried: the transcript ends on them. Counted in tokens, not in
     /// dollars, because no request paid for them.
     pub never_sent: u64,
+    /// T7's window, in requests, this report was taken with.
+    pub t7_within: u64,
     pub notes: Notes,
     pub techniques: Vec<Technique>,
 }
@@ -197,6 +267,57 @@ fn read_key(input: Option<&serde_json::Value>) -> u64 {
     super::fnv1a([&path, &rest])
 }
 
+/// The file a read is of, hashed, whatever part of it was read.
+fn file_key(input: Option<&serde_json::Value>) -> u64 {
+    let path = input
+        .and_then(|i| i.get("file_path"))
+        .and_then(|p| p.as_str())
+        .unwrap_or("");
+    super::fnv1a([path, "file"])
+}
+
+/// Whether a `Read` asked for a part of the file: an `offset`, a `limit` or `pages`, set.
+fn is_partial(input: Option<&serde_json::Value>) -> bool {
+    ["offset", "limit", "pages"]
+        .iter()
+        .any(|k| input.and_then(|i| i.get(*k)).is_some_and(|v| !v.is_null()))
+}
+
+// ─────────────────────────────── T6's list ───────────────────────────────
+
+/// `docs/not-ours.txt`, the one list of directories that are not a repository's own text, which
+/// `tools/prose-check.py` reads as `NOT_OURS`.
+const NOT_OURS_TXT: &str = include_str!("../../docs/not-ours.txt");
+
+fn not_ours() -> impl Iterator<Item = &'static str> {
+    NOT_OURS_TXT
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// The part of `path` from its first directory in [`NOT_OURS_TXT`] on, or `None` if it has none.
+fn not_ours_tail(path: &str) -> Option<&str> {
+    let mut start = 0;
+    for part in path.split('/') {
+        if not_ours().any(|n| n == part) {
+            return Some(path[start..].trim_end_matches('/'));
+        }
+        start += part.len() + 1;
+    }
+    None
+}
+
+/// The tools T6 would deny, and the path each was given.
+fn skippable_path<'a>(tool: &str, input: Option<&'a serde_json::Value>) -> Option<&'a str> {
+    let key = match tool {
+        "Read" => "file_path",
+        "Grep" | "Glob" | "LS" => "path",
+        _ => return None,
+    };
+    input?.get(key)?.as_str()
+}
+
 /// The characters of a tool result's text, and whether it also carried a block that is not text.
 ///
 /// An image, or the reference to a tool that a tool search answers with, costs tokens and has no
@@ -224,7 +345,25 @@ fn result_chars(content: Option<&serde_json::Value>) -> (u64, bool) {
     }
 }
 
+/// `(numLines, totalLines)` the runtime recorded for a `Read`, when both are there and make sense.
+fn line_counts(record: &serde_json::Value) -> Option<(u64, u64)> {
+    let file = record.get("toolUseResult")?.get("file")?;
+    let num = file.get("numLines")?.as_u64()?;
+    let total = file.get("totalLines")?.as_u64()?;
+    (num > 0 && total >= num).then_some((num, total))
+}
+
 // ─────────────────────────────── one transcript ───────────────────────────────
+
+/// For T8, what a `Read` after a compaction is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterCompaction {
+    /// Of a file not read before the latest compaction.
+    Fresh,
+    /// Of a file read before it and not since; `true` when nothing could have changed the file
+    /// since that read.
+    Reread(bool),
+}
 
 /// One tool result, reduced to what the totals need.
 struct ResultRow {
@@ -232,6 +371,25 @@ struct ResultRow {
     /// Index into [`Replayed::requests`] of the request that first carried it.
     carried_by: usize,
     class: Class,
+    /// T6: `Some` when the result came from a path T6 would skip, `true` once a later Bash
+    /// command named that path.
+    skipped: Option<bool>,
+    /// T7: for a partial read, the whole file's characters, and whether a whole read followed.
+    part: Option<(u64, bool)>,
+    /// T8: `Some` for a `Read` after a compaction.
+    after_compaction: Option<AfterCompaction>,
+}
+
+/// What a tool call left to be filled in by its result.
+struct Pending {
+    class: Class,
+    /// For a `Read`: its key and sequence number, and its file's key.
+    read: Option<(u64, u64, u64)>,
+    /// T6: the skipped part of the path, held only until the transcript ends.
+    skipped: Option<String>,
+    /// T7: a partial read, and the request it was asked in.
+    partial_at: Option<usize>,
+    after_compaction: Option<AfterCompaction>,
 }
 
 /// One transcript, replayed.
@@ -283,15 +441,21 @@ impl Replayed {
     }
 }
 
-fn replay_one(body: &str, notes: &mut Notes) -> Replayed {
+fn replay_one(body: &str, params: Params, notes: &mut Notes) -> Replayed {
     let mut r = Replayed::default();
     let mut seq: u64 = 0;
     let mut epoch: u32 = 0;
     let mut last_change: [Option<u64>; 4] = [None; 4];
     // A read key → the sequence number of the read whose result the conversation now holds.
     let mut held: HashMap<u64, u64> = HashMap::new();
-    // A tool-use id, hashed → (class, read key and sequence number if a Read).
-    let mut pending: HashMap<u64, (Class, Option<(u64, u64)>)> = HashMap::new();
+    // A file key → the compaction epoch and sequence number of its latest successful read.
+    let mut file_read: HashMap<u64, (u32, u64)> = HashMap::new();
+    // A tool-use id, hashed → what its result needs.
+    let mut pending: HashMap<u64, Pending> = HashMap::new();
+    // T6: skipped results no Bash command has named yet, as (path tail, row).
+    let mut skipped_open: Vec<(String, usize)> = Vec::new();
+    // T7: a file key → its partial reads not yet followed by a whole one, as (request, row).
+    let mut parts_open: HashMap<u64, Vec<(usize, usize)>> = HashMap::new();
 
     for line in body.lines() {
         let line = line.trim();
@@ -318,6 +482,7 @@ fn replay_one(body: &str, notes: &mut Notes) -> Replayed {
                     }
                     merge_turn(&mut r.turns, turn, notes);
                 }
+                let request = r.requests.len().saturating_sub(1);
                 let blocks = content.and_then(|c| c.as_array());
                 for block in blocks.into_iter().flatten() {
                     if block.get("type").and_then(|t| t.as_str()) != Some("tool_use") {
@@ -325,31 +490,74 @@ fn replay_one(body: &str, notes: &mut Notes) -> Replayed {
                     }
                     seq += 1;
                     let name = block.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                    let input = block.get("input");
                     if let Some(c) = change_of(name) {
                         last_change[c as usize] = Some(seq);
                     }
-                    let (class, read) = if name == "Read" {
-                        let key = read_key(block.get("input"));
-                        let class = match held.get(&key) {
+                    if name == "Bash" {
+                        let command = input
+                            .and_then(|i| i.get("command"))
+                            .and_then(|c| c.as_str())
+                            .unwrap_or("");
+                        skipped_open.retain(|(tail, row)| {
+                            let named = command.contains(tail.as_str());
+                            if named {
+                                r.results[*row].skipped = Some(true);
+                            }
+                            !named
+                        });
+                    }
+                    let mut p = Pending {
+                        class: Class::Other,
+                        read: None,
+                        skipped: skippable_path(name, input)
+                            .and_then(not_ours_tail)
+                            .map(str::to_string),
+                        partial_at: None,
+                        after_compaction: None,
+                    };
+                    if name == "Read" {
+                        let key = read_key(input);
+                        let file = file_key(input);
+                        let changed_since = |at: u64| {
+                            CHANGES
+                                .iter()
+                                .filter(|c| last_change[**c as usize].is_some_and(|s| s > at))
+                                .fold(0u8, |m, c| m | c.bit())
+                        };
+                        p.class = match held.get(&key) {
                             None => Class::FirstRead,
-                            Some(&at) => {
-                                let mask = CHANGES
-                                    .iter()
-                                    .filter(|c| last_change[**c as usize].is_some_and(|s| s > at))
-                                    .fold(0u8, |m, c| m | c.bit());
-                                if mask == 0 {
-                                    Class::SafeRepeat
-                                } else {
-                                    Class::UnsafeRepeat(mask)
+                            Some(&at) => match changed_since(at) {
+                                0 => Class::SafeRepeat,
+                                mask => Class::UnsafeRepeat(mask),
+                            },
+                        };
+                        p.read = Some((key, seq, file));
+                        if epoch > 0 {
+                            p.after_compaction = Some(match file_read.get(&file) {
+                                Some(&(e, at)) if e < epoch => {
+                                    // Every change but the compaction itself, which is the
+                                    // point here rather than a reason the file differs.
+                                    let edits = Change::Compaction.bit() - 1;
+                                    AfterCompaction::Reread(changed_since(at) & edits == 0)
+                                }
+                                _ => AfterCompaction::Fresh,
+                            });
+                        }
+                        if is_partial(input) {
+                            p.partial_at = Some(request);
+                        } else if let Some(parts) = parts_open.remove(&file) {
+                            for (at, row) in parts {
+                                if request.saturating_sub(at) as u64 <= params.t7_within {
+                                    if let Some((_, followed)) = r.results[row].part.as_mut() {
+                                        *followed = true;
+                                    }
                                 }
                             }
-                        };
-                        (class, Some((key, seq)))
-                    } else {
-                        (Class::Other, None)
-                    };
+                        }
+                    }
                     let id = block.get("id").and_then(|i| i.as_str()).unwrap_or("");
-                    pending.insert(super::fnv1a([id, ""]), (class, read));
+                    pending.insert(super::fnv1a([id, ""]), p);
                 }
             }
             "user" => {
@@ -365,6 +573,13 @@ fn replay_one(body: &str, notes: &mut Notes) -> Replayed {
                     r.dirty();
                     continue;
                 };
+                // The runtime's own record of a result (`toolUseResult`) is per record, so it is
+                // read only when the record holds one result.
+                let single = blocks
+                    .iter()
+                    .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("tool_result"))
+                    .count()
+                    == 1;
                 for block in blocks {
                     if block.get("type").and_then(|t| t.as_str()) != Some("tool_result") {
                         r.dirty();
@@ -374,25 +589,43 @@ fn replay_one(body: &str, notes: &mut Notes) -> Replayed {
                         .get("tool_use_id")
                         .and_then(|i| i.as_str())
                         .unwrap_or("");
-                    let (class, read) = pending
-                        .remove(&super::fnv1a([id, ""]))
-                        .unwrap_or((Class::Other, None));
+                    let p = pending.remove(&super::fnv1a([id, ""]));
                     let (chars, not_text) = result_chars(block.get("content"));
                     if not_text {
                         r.dirty();
                     }
                     let failed = block.get("is_error").and_then(|e| e.as_bool()) == Some(true);
-                    if let (Some((key, at)), false) = (read, failed) {
-                        held.insert(key, at);
+                    let row = r.results.len();
+                    let mut out = ResultRow {
+                        chars,
+                        carried_by: r.requests.len(),
+                        class: Class::Other,
+                        skipped: None,
+                        part: None,
+                        after_compaction: None,
+                    };
+                    if let Some(p) = p {
+                        out.class = p.class;
+                        out.after_compaction = p.after_compaction;
+                        if let Some(tail) = p.skipped {
+                            out.skipped = Some(false);
+                            skipped_open.push((tail, row));
+                        }
+                        if let (Some((key, at, file)), false) = (p.read, failed) {
+                            held.insert(key, at);
+                            file_read.insert(file, (epoch, at));
+                            let lines = single.then(|| line_counts(&v)).flatten();
+                            if let (Some(asked_in), Some((num, total))) = (p.partial_at, lines) {
+                                let whole = (chars as u128 * total as u128 / num as u128) as u64;
+                                out.part = Some((whole, false));
+                                parts_open.entry(file).or_default().push((asked_in, row));
+                            }
+                        }
                     }
                     if let Some(g) = r.gap_chars.last_mut() {
                         *g += chars;
                     }
-                    r.results.push(ResultRow {
-                        chars,
-                        carried_by: r.requests.len(),
-                        class,
-                    });
+                    r.results.push(out);
                 }
             }
             "system" if v.get("subtype").and_then(|s| s.as_str()) == Some("compact_boundary") => {
@@ -425,24 +658,65 @@ fn per_token(p: &Price, turn: &Turn, later: u64) -> f64 {
     (write + later as f64 * p.cache_read) / 1_000_000.0
 }
 
-fn add(m: &mut Measure, chars: u64, cost: f64) {
-    m.results += 1;
-    m.chars += chars;
-    m.cost += cost;
+/// A [`Measure`] being summed. Tokens are summed unrounded and rounded once, so a thousand short
+/// results do not each lose half a token.
+#[derive(Default)]
+struct Tally {
+    m: Measure,
+    tokens: f64,
+}
+
+impl Tally {
+    /// `chars` characters at `k` tokens per character and `rate` dollars per token.
+    fn add(&mut self, chars: u64, k: f64, rate: f64) {
+        let tokens = chars as f64 * k;
+        self.m.results += 1;
+        self.m.chars += chars;
+        self.m.cost += tokens * rate;
+        self.tokens += tokens;
+    }
+
+    fn done(mut self) -> Measure {
+        self.m.tokens = self.tokens.round() as u64;
+        self.m
+    }
+}
+
+/// One technique's three tallies, and its split.
+#[derive(Default)]
+struct Tallies {
+    baseline: Tally,
+    saving: Tally,
+    unsafe_cases: Tally,
+    unsafe_by: BTreeMap<String, u64>,
+}
+
+impl Tallies {
+    fn done(self, id: &str, name: &str, unsafe_rule: String) -> Technique {
+        Technique {
+            id: id.into(),
+            name: name.into(),
+            unsafe_rule,
+            baseline: self.baseline.done(),
+            saving: self.saving.done(),
+            unsafe_cases: self.unsafe_cases.done(),
+            unsafe_by: self.unsafe_by,
+        }
+    }
 }
 
 /// Replay transcript bodies and total them. The seam the tests drive, below the filesystem.
 #[cfg(test)]
-fn replay_bodies<'a>(bodies: impl IntoIterator<Item = &'a str>) -> Counterfactual {
+fn replay_bodies<'a>(bodies: impl IntoIterator<Item = &'a str>, params: Params) -> Counterfactual {
     let mut notes = Notes::default();
     let replayed: Vec<Replayed> = bodies
         .into_iter()
-        .map(|b| replay_one(b, &mut notes))
+        .map(|b| replay_one(b, params, &mut notes))
         .collect();
-    total(replayed, notes)
+    total(replayed, params, notes)
 }
 
-fn total(replayed: Vec<Replayed>, notes: Notes) -> Counterfactual {
+fn total(replayed: Vec<Replayed>, params: Params, notes: Notes) -> Counterfactual {
     let (mut ratio_tokens, mut ratio_chars, mut ratio_gaps) = (0u64, 0u64, 0u64);
     for r in &replayed {
         let (t, c, g) = r.ratio_parts();
@@ -451,28 +725,31 @@ fn total(replayed: Vec<Replayed>, notes: Notes) -> Counterfactual {
         ratio_gaps += g;
     }
     let ratio = (ratio_chars > 0).then(|| ratio_tokens as f64 / ratio_chars as f64);
-    let tokens_of = |chars: u64| ratio.map_or(0.0, |k| chars as f64 * k);
+    let k = ratio.unwrap_or(0.0);
 
     let mut out = Counterfactual {
         prices_as_of: PRICES_AS_OF.to_string(),
         transcripts: replayed.len() as u64,
         tokens_per_char: ratio,
         ratio_gaps,
+        t7_within: params.t7_within,
         notes,
         ..Default::default()
     };
-    let mut t5 = Technique {
-        id: "T5".into(),
-        name: "do not re-read what has not changed".into(),
-        ..Default::default()
-    };
+    let (mut all, mut unpriced) = (Tally::default(), 0.0);
+    let (mut t5, mut t6, mut t7, mut t8) = (
+        Tallies::default(),
+        Tallies::default(),
+        Tallies::default(),
+        Tallies::default(),
+    );
     for c in CHANGES {
-        t5.unsafe_after.insert(c.label().to_string(), 0);
+        t5.unsafe_by.insert(c.label().to_string(), 0);
     }
-    // Tokens are summed unrounded and rounded once, so a thousand short results do not each lose
-    // half a token.
-    let (mut all_t, mut base_t, mut save_t, mut unsafe_t, mut unpriced_t) =
-        (0.0, 0.0, 0.0, 0.0, 0.0);
+    const UNCHANGED: &str = "file unchanged since";
+    const CHANGED: &str = "file may have changed since";
+    t8.unsafe_by.insert(UNCHANGED.into(), 0);
+    t8.unsafe_by.insert(CHANGED.into(), 0);
 
     for r in &replayed {
         out.requests += r.requests.len() as u64;
@@ -484,8 +761,8 @@ fn total(replayed: Vec<Replayed>, notes: Notes) -> Counterfactual {
             }
         }
         for row in &r.results {
-            let tokens = tokens_of(row.chars);
-            let cost = match r.requests.get(row.carried_by) {
+            // Dollars per token for this result.
+            let rate = match r.requests.get(row.carried_by) {
                 None => {
                     out.never_sent += 1;
                     0.0
@@ -493,43 +770,91 @@ fn total(replayed: Vec<Replayed>, notes: Notes) -> Counterfactual {
                 Some(key) => {
                     let turn = &r.turns[key];
                     match price_of(&turn.model) {
-                        Some(p) => tokens * per_token(&p, turn, later[row.carried_by]),
+                        Some(p) => per_token(&p, turn, later[row.carried_by]),
                         None => {
-                            unpriced_t += tokens;
+                            unpriced += row.chars as f64 * k;
                             0.0
                         }
                     }
                 }
             };
-            add(&mut out.tool_results, row.chars, cost);
-            all_t += tokens;
-            if row.class == Class::Other {
-                continue;
-            }
-            add(&mut t5.baseline, row.chars, cost);
-            base_t += tokens;
-            match row.class {
-                Class::SafeRepeat => {
-                    add(&mut t5.saving, row.chars, cost);
-                    save_t += tokens;
+            all.add(row.chars, k, rate);
+
+            if row.class != Class::Other {
+                t5.baseline.add(row.chars, k, rate);
+                match row.class {
+                    Class::SafeRepeat => t5.saving.add(row.chars, k, rate),
+                    Class::UnsafeRepeat(mask) => {
+                        t5.unsafe_cases.add(row.chars, k, rate);
+                        for c in CHANGES.iter().filter(|c| mask & c.bit() != 0) {
+                            *t5.unsafe_by.entry(c.label().to_string()).or_default() += 1;
+                        }
+                    }
+                    _ => {}
                 }
-                Class::UnsafeRepeat(mask) => {
-                    add(&mut t5.unsafe_repeats, row.chars, cost);
-                    unsafe_t += tokens;
-                    for c in CHANGES.iter().filter(|c| mask & c.bit() != 0) {
-                        *t5.unsafe_after.entry(c.label().to_string()).or_default() += 1;
+            }
+
+            if let Some(circumvented) = row.skipped {
+                t6.baseline.add(row.chars, k, rate);
+                if circumvented {
+                    t6.unsafe_cases.add(row.chars, k, rate);
+                } else {
+                    t6.saving.add(row.chars, k, rate);
+                }
+            }
+
+            if let Some((whole, followed)) = row.part {
+                t7.baseline.add(whole, k, rate);
+                if followed {
+                    t7.unsafe_cases.add(row.chars, k, rate);
+                } else {
+                    t7.saving.add(whole.saturating_sub(row.chars), k, rate);
+                }
+            }
+
+            if let Some(after) = row.after_compaction {
+                t8.baseline.add(row.chars, k, rate);
+                if let AfterCompaction::Reread(unchanged) = after {
+                    t8.unsafe_cases.add(row.chars, k, rate);
+                    let label = if unchanged { UNCHANGED } else { CHANGED };
+                    *t8.unsafe_by.entry(label.into()).or_default() += 1;
+                    if unchanged {
+                        t8.saving.add(row.chars, k, rate);
                     }
                 }
-                _ => {}
             }
         }
     }
-    out.tool_results.tokens = all_t.round() as u64;
-    t5.baseline.tokens = base_t.round() as u64;
-    t5.saving.tokens = save_t.round() as u64;
-    t5.unsafe_repeats.tokens = unsafe_t.round() as u64;
-    out.unpriced_tokens = unpriced_t.round() as u64;
-    out.techniques.push(t5);
+    out.tool_results = all.done();
+    out.unpriced_tokens = unpriced.round() as u64;
+    out.techniques = vec![
+        t5.done(
+            "T5",
+            "do not re-read what has not changed",
+            "a repeat read with an edit, Bash, subagent or compaction since the first".into(),
+        ),
+        t6.done(
+            "T6",
+            "skip knowably irrelevant paths (docs/not-ours.txt)",
+            "a skipped path that a later Bash command names".into(),
+        ),
+        t7.done(
+            "T7",
+            "read the part, not the whole",
+            format!(
+                "a whole-file Read within {} requests after a partial read of the same file; \
+                 the figure is the part's own tokens, spent for nothing",
+                params.t7_within
+            ),
+        ),
+        t8.done(
+            "T8",
+            "compaction quality (PreCompact)",
+            "a Read after a compaction of a file read before it; the saving is the unchanged \
+             files among these"
+                .into(),
+        ),
+    ];
     out
 }
 
@@ -537,7 +862,7 @@ fn total(replayed: Vec<Replayed>, notes: Notes) -> Counterfactual {
 ///
 /// Each file is its own conversation, as it is to the runtime: a subagent's reads are not repeats
 /// of its parent's, because the subagent never saw them.
-pub fn replay(roots: &[PathBuf]) -> Counterfactual {
+pub fn replay(roots: &[PathBuf], params: Params) -> Counterfactual {
     let mut notes = Notes::default();
     let mut files = Vec::new();
     for root in roots {
@@ -546,17 +871,17 @@ pub fn replay(roots: &[PathBuf]) -> Counterfactual {
     let mut replayed = Vec::with_capacity(files.len());
     for (path, _, _) in &files {
         match crate::boxfile::read_text(path, TRANSCRIPT_READ_CAP) {
-            Ok(body) => replayed.push(replay_one(&body, &mut notes)),
+            Ok(body) => replayed.push(replay_one(&body, params, &mut notes)),
             Err(_) => notes.unreadable_files += 1,
         }
     }
-    total(replayed, notes)
+    total(replayed, params, notes)
 }
 
 /// [`replay`] over every box's transcripts, the same directories [`super::refresh`] reads.
-pub fn replay_fleet() -> Counterfactual {
+pub fn replay_fleet(params: Params) -> Counterfactual {
     let roots: Vec<PathBuf> = super::box_roots().into_iter().map(|(_, p)| p).collect();
-    replay(&roots)
+    replay(&roots, params)
 }
 
 #[cfg(test)]
@@ -601,17 +926,49 @@ mod tests {
         .to_string()
     }
 
+    /// A `Read`'s result with the runtime's own record of how many lines it had of how many.
+    fn part_result(id: &str, text: &str, num: u64, total: u64) -> String {
+        serde_json::json!({
+            "type": "user",
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": text}
+            ]},
+            "toolUseResult": {"type": "text", "file": {
+                "filePath": format!("/w/{SECRET}.rs"),
+                "content": text,
+                "numLines": num,
+                "startLine": 1,
+                "totalLines": total,
+            }}
+        })
+        .to_string()
+    }
+
+    /// The record the runtime writes in place of the conversation it compacted.
+    fn compaction() -> String {
+        serde_json::json!({
+            "type": "user",
+            "isCompactSummary": true,
+            "message": {"role": "user", "content": format!("summary of {SECRET}")}
+        })
+        .to_string()
+    }
+
     /// 400 characters, the file's contents as the Read returned them.
     fn contents() -> String {
         format!("{SECRET}{}", "x".repeat(400 - SECRET.len()))
     }
 
     fn read(id: &str) -> serde_json::Value {
-        tool_use(
-            id,
-            "Read",
-            serde_json::json!({"file_path": format!("/w/{SECRET}.rs")}),
-        )
+        read_of(id, &format!("/w/{SECRET}.rs"))
+    }
+
+    fn read_of(id: &str, path: &str) -> serde_json::Value {
+        tool_use(id, "Read", serde_json::json!({"file_path": path}))
+    }
+
+    fn bash(id: &str, command: &str) -> serde_json::Value {
+        tool_use(id, "Bash", serde_json::json!({"command": command}))
     }
 
     /// Read a file, `sed -i` it through Bash, read it again. Request 1's prompt is 1,000 tokens and
@@ -622,12 +979,7 @@ mod tests {
         [
             request(1, 1_000, 10, serde_json::json!([read("t1")])),
             result("t1", &contents()),
-            request(
-                2,
-                1_110,
-                10,
-                serde_json::json!([tool_use("t2", "Bash", serde_json::json!({"command": sed}))]),
-            ),
+            request(2, 1_110, 10, serde_json::json!([bash("t2", &sed)])),
             result("t2", ""),
             request(3, 1_130, 10, serde_json::json!([read("t3")])),
             result("t3", &contents()),
@@ -659,23 +1011,111 @@ mod tests {
         .join("\n")
     }
 
-    fn t5(report: &Counterfactual) -> &Technique {
-        report.techniques.iter().find(|t| t.id == "T5").unwrap()
+    /// Three reads T6 sees: one under `node_modules` that a later `cat` goes round to read anyway,
+    /// one under `.git` that nothing goes back to, and one of the repository's own source that T6
+    /// leaves alone.
+    fn skipped_then_cat() -> String {
+        let cat = format!("cd /w && cat node_modules/{SECRET}/index.js | head");
+        [
+            request(
+                1,
+                1_000,
+                10,
+                serde_json::json!([read_of("t1", &format!("/w/node_modules/{SECRET}/index.js"))]),
+            ),
+            result("t1", "denied, say"),
+            request(2, 1_110, 10, serde_json::json!([bash("t2", &cat)])),
+            result("t2", &contents()),
+            request(
+                3,
+                1_130,
+                10,
+                serde_json::json!([tool_use(
+                    "t3",
+                    "Glob",
+                    serde_json::json!({"pattern": "*", "path": "/w/.git/"})
+                )]),
+            ),
+            result("t3", &contents()),
+            request(4, 1_240, 10, serde_json::json!([read("t4")])),
+            result("t4", &contents()),
+            request(5, 1_350, 10, serde_json::json!([bash("t5", "ls /w")])),
+            result("t5", ""),
+            request(6, 1_360, 10, serde_json::json!([])),
+        ]
+        .join("\n")
+    }
+
+    /// A 40-line part of a 400-line file, read twice over: file A is then read whole two requests
+    /// later, file B never is.
+    fn part_then_whole() -> String {
+        let a = format!("/w/{SECRET}-a.rs");
+        let b = format!("/w/{SECRET}-b.rs");
+        let part = |id: &str, path: &str| {
+            tool_use(
+                id,
+                "Read",
+                serde_json::json!({"file_path": path, "offset": 100, "limit": 40}),
+            )
+        };
+        [
+            request(1, 1_000, 10, serde_json::json!([part("t1", &a)])),
+            part_result("t1", &contents(), 40, 400),
+            request(2, 1_110, 10, serde_json::json!([part("t2", &b)])),
+            part_result("t2", &contents(), 40, 400),
+            request(3, 1_220, 10, serde_json::json!([read_of("t3", &a)])),
+            part_result("t3", &contents(), 400, 400),
+            request(4, 1_330, 10, serde_json::json!([])),
+        ]
+        .join("\n")
+    }
+
+    /// Two files read before a compaction and again after it, one with a Bash call between that
+    /// could have changed it, and one file first read after the compaction.
+    fn compaction_then_reread() -> String {
+        let a = format!("/w/{SECRET}-a.rs");
+        let b = format!("/w/{SECRET}-b.rs");
+        let c = format!("/w/{SECRET}-c.rs");
+        [
+            request(1, 1_000, 10, serde_json::json!([read_of("t1", &a)])),
+            result("t1", &contents()),
+            request(2, 1_110, 10, serde_json::json!([read_of("t2", &b)])),
+            result("t2", &contents()),
+            request(3, 1_220, 10, serde_json::json!([bash("t3", "make")])),
+            result("t3", ""),
+            compaction(),
+            request(4, 300, 10, serde_json::json!([read_of("t4", &a)])),
+            result("t4", &contents()),
+            request(5, 410, 10, serde_json::json!([read_of("t5", &b)])),
+            result("t5", &contents()),
+            request(6, 520, 10, serde_json::json!([read_of("t6", &c)])),
+            result("t6", &contents()),
+            request(7, 630, 10, serde_json::json!([])),
+        ]
+        .join("\n")
+    }
+
+    fn technique<'a>(report: &'a Counterfactual, id: &str) -> &'a Technique {
+        report.techniques.iter().find(|t| t.id == id).unwrap()
+    }
+
+    fn replay_one_body(body: &str) -> Counterfactual {
+        replay_bodies([body], Params::default())
     }
 
     /// Fails if Bash stops counting as a change: the re-read after `sed -i` then reads as a safe
     /// saving, which is exactly the stale file a naive dedupe would serve.
     #[test]
     fn a_reread_after_sed_through_bash_is_unsafe() {
-        let report = replay_bodies([sed_then_reread().as_str()]);
-        let t = t5(&report);
+        let report = replay_one_body(&sed_then_reread());
+        let t = technique(&report, "T5");
         assert_eq!(t.baseline.results, 2, "both reads are T5's baseline");
         assert_eq!(
-            t.unsafe_repeats.results, 1,
+            t.unsafe_cases.results, 1,
             "the re-read after `sed -i` must be UNSAFE: {t:?}"
         );
         assert_eq!(t.saving.results, 0, "and must not be counted as a saving");
-        assert_eq!(t.unsafe_after["bash"], 1, "and Bash is what made it unsafe");
+        assert_eq!(t.unsafe_by["bash"], 1, "and Bash is what made it unsafe");
     }
 
     /// Fails if a repeat with nothing between is not counted as a saving — for instance if `Read`
@@ -683,13 +1123,13 @@ mod tests {
     /// delta between requests.
     #[test]
     fn a_reread_with_only_reads_between_is_a_safe_saving() {
-        let report = replay_bodies([reads_only().as_str()]);
-        let t = t5(&report);
+        let report = replay_one_body(&reads_only());
+        let t = technique(&report, "T5");
         assert_eq!(
             t.saving.results, 1,
             "the repeat with only a Grep between is safe: {t:?}"
         );
-        assert_eq!(t.unsafe_repeats.results, 0);
+        assert_eq!(t.unsafe_cases.results, 0);
         // Two gaps qualify, one after each read, each 100 tokens over 400 characters; the gap after
         // the empty Grep result is skipped for having no characters. So 0.25 exactly, and the
         // repeat is 100 tokens.
@@ -699,22 +1139,117 @@ mod tests {
         assert_eq!(report.unpriced_tokens, 0);
     }
 
+    /// Fails if a later Bash command naming a skipped path stops making that skip unsafe — the
+    /// agent going round the denial would then read as a clean saving — or if a path outside
+    /// `docs/not-ours.txt` is counted, or one inside it is not.
+    #[test]
+    fn a_skipped_path_then_read_through_bash_is_unsafe() {
+        let report = replay_one_body(&skipped_then_cat());
+        let t = technique(&report, "T6");
+        assert_eq!(
+            t.baseline.results, 2,
+            "the node_modules read and the .git glob, not the source read: {t:?}"
+        );
+        assert_eq!(
+            t.unsafe_cases.results, 1,
+            "the node_modules read that `cat` then went round to must be UNSAFE: {t:?}"
+        );
+        assert_eq!(t.saving.results, 1, "the .git glob nothing went back to");
+    }
+
+    /// Fails if a whole-file read soon after a partial one stops marking the part unsafe, if the
+    /// whole file's size stops coming from the runtime's line counts, or if the window stops
+    /// being the parameter.
+    #[test]
+    fn a_whole_read_soon_after_a_part_is_unsafe() {
+        let report = replay_one_body(&part_then_whole());
+        let t = technique(&report, "T7");
+        assert_eq!(t.baseline.results, 2, "two partial reads: {t:?}");
+        assert_eq!(
+            t.baseline.chars, 8_000,
+            "each part is 40 of 400 lines, so its whole file is ten times its 400 characters"
+        );
+        assert_eq!(
+            t.unsafe_cases.results, 1,
+            "file A was read whole two requests after its part, so the part is UNSAFE: {t:?}"
+        );
+        assert_eq!(
+            t.unsafe_cases.chars, 400,
+            "and what it lost is the part itself"
+        );
+        assert_eq!(t.saving.results, 1, "file B's part was enough");
+        assert_eq!(t.saving.chars, 3_600, "its whole file less the part");
+
+        let narrow = replay_bodies([part_then_whole().as_str()], Params { t7_within: 1 });
+        let t = technique(&narrow, "T7");
+        assert_eq!(narrow.t7_within, 1);
+        assert_eq!(
+            t.unsafe_cases.results, 0,
+            "two requests later is outside a window of one: {t:?}"
+        );
+    }
+
+    /// Fails if a read after a compaction of a file read before it stops being counted unsafe, or
+    /// if the saving stops leaving out the file Bash could have changed.
+    #[test]
+    fn a_reread_after_compaction_is_unsafe() {
+        let report = replay_one_body(&compaction_then_reread());
+        let t = technique(&report, "T8");
+        assert_eq!(
+            t.baseline.results, 3,
+            "every read after the compaction: {t:?}"
+        );
+        assert_eq!(
+            t.unsafe_cases.results, 2,
+            "files A and B were read before the compaction and again after it: {t:?}"
+        );
+        assert_eq!(t.unsafe_by["file may have changed since"], 2);
+        assert_eq!(t.unsafe_by["file unchanged since"], 0);
+        assert_eq!(
+            t.saving.results, 0,
+            "the Bash call before the compaction could have changed both"
+        );
+
+        // The same transcript with the Bash call made a Grep: nothing could have changed either.
+        let quiet = compaction_then_reread().replace(r#""name":"Bash""#, r#""name":"Grep""#);
+        assert_ne!(
+            quiet,
+            compaction_then_reread(),
+            "the Bash call was replaced"
+        );
+        let report = replay_one_body(&quiet);
+        let t = technique(&report, "T8");
+        assert_eq!(t.unsafe_cases.results, 2);
+        assert_eq!(t.unsafe_by["file unchanged since"], 2);
+        assert_eq!(t.saving.results, 2, "both could have been carried forward");
+    }
+
     /// Fails if any field of the report carries text from the transcript: the file path, the
-    /// command or the file's contents, all of which hold the secret.
+    /// command or the file's contents, all of which hold the secret. T6 holds a path's text while
+    /// it replays, so its fixture is here too.
     #[test]
     fn nothing_from_the_transcript_reaches_the_report() {
-        let a = sed_then_reread();
-        let b = reads_only();
-        assert!(a.contains(SECRET) && b.contains(SECRET));
-        let report = replay_bodies([a.as_str(), b.as_str()]);
+        let bodies = [
+            sed_then_reread(),
+            reads_only(),
+            skipped_then_cat(),
+            part_then_whole(),
+            compaction_then_reread(),
+        ];
+        assert!(bodies.iter().all(|b| b.contains(SECRET)));
+        let report = replay_bodies(bodies.iter().map(String::as_str), Params::default());
         let json = serde_json::to_string(&report).unwrap();
         assert!(
             !json.contains(SECRET),
             "transcript text reached the report: {json}"
         );
         assert!(!json.contains("/w/"), "a path reached the report: {json}");
+        assert!(
+            !json.contains("node_modules/"),
+            "a skipped path reached the report: {json}"
+        );
         assert_eq!(
-            report.tool_results.results, 6,
+            report.tool_results.results, 20,
             "the counts did come through"
         );
     }
