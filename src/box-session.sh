@@ -11,14 +11,24 @@
 # atomic claim the tracker exists for).
 #
 # It binds those PATHS rather than the whole of $HOME, and the difference is not a refinement — it is
-# the difference between a box that works and one that cannot start. `claude` itself lives at
-# ~/.local/bin/claude and its credentials at ~/.claude/, so a box handed an empty private $HOME has
-# no agent and no way to authenticate one. Binding only what must differ also leaves ~/.cargo,
-# ~/.rustup and ~/.npm SHARED, so boxes reuse one toolchain and one build cache instead of each
-# paying for its own.
+# the difference between a box that works and one that cannot start. The agent's login is a file in
+# $HOME, `~/.claude/.credentials.json`, so a box handed an empty private $HOME has no way to
+# authenticate one; the launcher merges the login keys into each box's own copy at every start
+# (`merge_login` below).
 #
-# Each private path is seeded from the sandbox's copy on first start, which is how a box inherits a
-# working, logged-in agent and then diverges from it.
+# The `claude` a box runs is the first file of that name on the box's PATH (`src/agentpath.rs`).
+# `box_path` below puts the box's own `~/.local/bin` first and the npm prefix
+# `/usr/local/share/npm-global/bin` second (`BOX_PATH_HEAD`, src/place/crossing.rs), and the
+# substrate npm-installs the agent runtimes into that prefix (`ensure_substrate`,
+# src/fleet/substrate.rs). So the copy a box runs is the one in the npm prefix, shared by every box,
+# unless something sits in front of it in `~/.local/bin`. A box can write neither: `~/.local` is a
+# copy-on-write overlay per box and the prefix is bound read-only, or replaced by the depot's copy
+# at the version skein rolled out (SKEIN-963, SKEIN-968, `SKEIN_BOX_VERSIONS`). The root-owned
+# `/usr/local/bin/claude` further down the PATH is not one a box reaches while the prefix has one.
+#
+# A box shares no part of the sandbox's home read-write (`share_paths` is gone, SKEIN-1350). The
+# person's shell and git setup are seeded from the sandbox's copy on first start (`seed_paths`), and
+# each box diverges from there.
 #
 # usage: [SKEIN_FLEET_LIMITS=…] box-session.sh <box> <root> <pidfile> <session> <state> <limits> <cmd…>
 #

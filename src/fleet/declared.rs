@@ -439,6 +439,7 @@ mod tests {
         // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        pins.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         std::fs::write(
             home.join("config.json"),
             serde_json::json!({ "fleet_sandbox": "skein-fleet" }).to_string(),

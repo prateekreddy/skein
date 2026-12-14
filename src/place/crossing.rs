@@ -21,10 +21,10 @@ pub(crate) const FLEET_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/u
 /// /usr/sbin:/usr/bin:/sbin:/bin
 /// ```
 ///
-/// which is `$HOME/.local/bin`, then this, then `FLEET_PATH` exactly. `~/.local/bin` is the one
-/// that matters: it is where Claude Code installs itself, and `box-session.sh` says in as many
-/// words that a box handed a home without it "has no agent and no way to authenticate one"
-/// (`src/box-session.sh:13-18`).
+/// which is `$HOME/.local/bin`, then this, then `FLEET_PATH` exactly. This is the one that matters:
+/// the substrate npm-installs the agent runtimes into this prefix (`ensure_substrate`,
+/// `src/fleet/substrate.rs`), so the `claude` a box runs is the one here unless something sits in
+/// front of it in `~/.local/bin`. The header of `src/box-session.sh` says which copy and why.
 ///
 /// **Neither of the two is writable from inside a box any more** (SKEIN-963, SKEIN-968), and the
 /// name of this constant is why that had to be done twice. `~/.local` was the first entry of

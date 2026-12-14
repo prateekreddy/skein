@@ -1092,6 +1092,10 @@ mod tests {
         // fleet at `/boxes` and walks the boxes it finds there. This test counts complaints about
         // one repo's missing store, and it should count the same number on every machine.
         std::env::set_var("SKEIN_FLEET_ROOT", home.join("no-fleet-here"));
+        // And the cgroup root where nothing is: the report reads the fleet's resources, whose
+        // script names it, and `util::cgroup_root` refuses an unpinned test (SKEIN-1840).
+        let mut cgroups = crate::testutil::env_pins();
+        cgroups.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         // A repo registered against a store nobody made — `skein add` interrupted, or a volume
         // mounted somewhere else since.
         crate::repos::save_repos(&[crate::repos::Repo {
@@ -1262,6 +1266,10 @@ mod tests {
         // holds either way, which is exactly why the wrong route went unnoticed; the pin on
         // `SKEIN_FLEET_ROOT` is still load-bearing for every other check in the report.
         std::env::set_var("SKEIN_FLEET_ROOT", home.join("no-fleet-here"));
+        // And the cgroup root where nothing is: the report reads the fleet's resources, whose
+        // script names it, and `util::cgroup_root` refuses an unpinned test (SKEIN-1840).
+        let mut cgroups = crate::testutil::env_pins();
+        cgroups.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         // **The second time, from a third side** (SKEIN-1632): the disk row also reads the disk
         // skein's volume is on (SKEIN-1286), with `df` on `$SKEIN_HOME` — the temp directory above,
         // on the real disk — so past 85% a full machine was a fault here again. Pinned to a disk
@@ -1339,6 +1347,10 @@ mod tests {
         // `/boxes`, and the disk and liveness checks act on what they find there.
         let fleet = crate::testutil::tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", &fleet);
+        // And the cgroup root where nothing is: the report reads the fleet's resources, whose
+        // script names it, and `util::cgroup_root` refuses an unpinned test (SKEIN-1840).
+        let mut cgroups = crate::testutil::env_pins();
+        cgroups.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         let report = health_report();
         // The one test that builds the real report, so the one place that can see `health_report`
         // write `counted` at all: a report that left it at its placeholder would send the page an

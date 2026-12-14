@@ -120,7 +120,10 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
         // The stop below runs the box's docker teardown, and the machine's daemon is not this
         // test's: `fleet::docker_program` refuses an unpinned test (SKEIN-1408).
-        .set("SKEIN_TEST_DOCKER", common::NO_DOCKER);
+        .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
+        // And skein's own cgroup paths where nothing is (SKEIN-1840): `util::cgroup_root` refuses
+        // an unpinned test. The launcher's cgroup is box-session.sh's, which this does not move.
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
     // **Named, because every address below is checked against it.** `Place` refuses an address for
     // a sandbox that is not the one this process is standing in — there is no `sbx` hop left to
     // reach another with (SKEIN-576) — and "the one it is standing in" is the configured fleet. A

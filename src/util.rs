@@ -125,6 +125,56 @@ pub fn fleet_root() -> String {
     DEFAULT_FLEET_ROOT.to_string()
 }
 
+/// Where the kernel's cgroup v2 file system is mounted: the root every cgroup path skein reads,
+/// writes or puts in a script is built on — the boxes' `skein/<box>`, the containers' cgroups
+/// beside them, a granted job's, and the pressure counters.
+pub const DEFAULT_CGROUP_ROOT: &str = "/sys/fs/cgroup";
+
+/// The cgroup root: [`DEFAULT_CGROUP_ROOT`] — and **in a test process, the fixture
+/// `$SKEIN_TEST_CGROUP_ROOT` names, or a refusal** (SKEIN-1840), the rule [`fleet_root`] holds for
+/// the fleet and `fleet::docker_program` for the docker daemon.
+///
+/// The cgroup tree is not under `$SKEIN_FLEET_ROOT`: it is the kernel's, one per machine, so
+/// pinning the fleet root does nothing to keep a test off it. And a test reached it. A test
+/// `skein-server`'s unowned pass (`fleet::watch_unowned`) read the machine's real
+/// `/sys/fs/cgroup/skein` against the test fleet's empty box list, so every real box's empty cgroup
+/// read as a gone box's and was handed to `sudo -n rmdir`. Only a `sudo` that refused kept that
+/// from acting on the live fleet. The stop and destroy scripts a test server runs write
+/// `cgroup.kill` under the box's name, and test boxes are given names real ones have.
+///
+/// So every cgroup path skein builds starts here. A test names a scratch tree, or a path where
+/// nothing is (`/nonexistent/cgroup`) when cgroups are not what it asserts; one that names nothing
+/// is refused before a path exists to act on. A pin AT the real mount is refused too, by the same
+/// comparison [`fleet_root`] makes, so a test cannot satisfy the guard by naming what it guards.
+///
+/// **Outside a test the variable is not read at all.** It is a test seam: honouring it in
+/// production would hand whoever sets the server's environment a way to point `cgroup.kill`
+/// somewhere else.
+pub fn cgroup_root() -> String {
+    if !in_test() {
+        return DEFAULT_CGROUP_ROOT.to_string();
+    }
+    match env::var("SKEIN_TEST_CGROUP_ROOT")
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
+        Some(root) if names_the_fleet_root(&root, Path::new(DEFAULT_CGROUP_ROOT)) => panic!(
+            "$SKEIN_TEST_CGROUP_ROOT is pinned at {root} in a test process (${TEST_MARKER}), which \
+             is this machine's real cgroup mount: on a machine running skein, the live boxes' \
+             cgroups are under it (SKEIN-1840). Pin it at this test's own scratch tree."
+        ),
+        Some(root) => root,
+        None => panic!(
+            "$SKEIN_TEST_CGROUP_ROOT is unset in a test process (${TEST_MARKER}). Refusing to use \
+             {DEFAULT_CGROUP_ROOT}: on a machine running skein the live boxes' cgroups are under \
+             it, and a test server's unowned pass offered every one of them to `rmdir` \
+             (SKEIN-1840). Pin $SKEIN_TEST_CGROUP_ROOT to a scratch tree this test made, or to a \
+             path where nothing is (`/nonexistent/cgroup`) if cgroups are not what is being \
+             asserted."
+        ),
+    }
+}
+
 pub fn with_lock<T>(lock_path: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     use fs2::FileExt;
     if let Some(dir) = lock_path.parent() {
@@ -1887,6 +1937,32 @@ mod tests {
         std::os::unix::fs::symlink(&default, &link).unwrap();
         assert!(names_the_fleet_root(link.to_str().unwrap(), &default));
         assert!(!names_the_fleet_root(other.to_str().unwrap(), &default));
+    }
+
+    /// **A test cannot reach the machine's cgroup tree** (SKEIN-1840). Fails if `cgroup_root`
+    /// answers an unpinned test with the real mount, or answers a pin AT the real mount.
+    #[test]
+    fn a_test_that_has_not_pinned_a_cgroup_root_is_refused() {
+        let _g = env_lock();
+        let fixture = tempdir();
+        let mut env = env_pins();
+        env.unset("SKEIN_TEST_CGROUP_ROOT");
+        let unpinned = std::panic::catch_unwind(cgroup_root);
+        assert!(
+            unpinned.is_err(),
+            "a test with no $SKEIN_TEST_CGROUP_ROOT was answered {unpinned:?}"
+        );
+        for spelling in [DEFAULT_CGROUP_ROOT, "/sys/fs/cgroup/", "//sys/fs/cgroup"] {
+            env.set("SKEIN_TEST_CGROUP_ROOT", spelling);
+            let answer = std::panic::catch_unwind(cgroup_root);
+            assert!(
+                answer.is_err(),
+                "a test pinned $SKEIN_TEST_CGROUP_ROOT at {spelling:?} and was answered {answer:?}"
+            );
+        }
+        // Non-vacuity: the refusal is about the real mount, not about pinning.
+        env.set("SKEIN_TEST_CGROUP_ROOT", &fixture);
+        assert_eq!(cgroup_root(), fixture.to_str().unwrap());
     }
 
     /// What would make it fail: `read_settled_with` answering the first miss, so a file that

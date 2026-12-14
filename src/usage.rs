@@ -98,6 +98,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub mod counterfactual;
+
 // ─────────────────────────────── the price table ───────────────────────────────
 
 /// The day the prices below were read, and the only thing to change when they move.
@@ -701,6 +703,13 @@ fn parse_line(line: &str, notes: &mut Notes) -> Option<Turn> {
             return None;
         }
     };
+    turn_of(&v, notes)
+}
+
+/// [`parse_line`] after the JSON parse, for a reader that needs the rest of the record too:
+/// [`counterfactual`] reads the tool calls on the same line, and parsing it twice would double the
+/// cost of a scan whose cost is the reason this module has a cache.
+fn turn_of(v: &serde_json::Value, notes: &mut Notes) -> Option<Turn> {
     if v.get("type").and_then(|t| t.as_str()) != Some("assistant") {
         return None;
     }

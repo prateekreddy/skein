@@ -45,6 +45,7 @@ fn a_box_can_neither_write_nor_run_the_sandboxs_shell_environment_file() {
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         .set("SANDBOX_NAME", "skein-test-allowed");
     // Only now that the fleet root is pinned does `box_root` name a path under the fixture.
     let planted = PathBuf::from(box_root(&skein::util::Name::new(name).unwrap()))

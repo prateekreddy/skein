@@ -140,7 +140,7 @@ pub struct BoxLoad {
 pub fn box_loads() -> Vec<BoxLoad> {
     let sandbox = fleet_sandbox();
     let mut loads = own_sandbox(&sandbox)
-        .exec(BOX_LOAD_SCRIPT, Duration::from_secs(20))
+        .exec(&box_load_script(), Duration::from_secs(20))
         .map(|out| parse_box_loads(&out, BOX_LOAD_INTERVAL_US))
         .unwrap_or_default();
     // Folded in after the sample rather than during it: the disk figures come from their own gate,
@@ -165,10 +165,21 @@ const BOX_LOAD_INTERVAL_US: f64 = 500_000.0;
 /// cgroup that could not answer for `anon` would shift `memory.current` into its place and report a
 /// box's page cache as memory it is holding. Caught by the test for exactly that case. A field that
 /// is always a number cannot shift.
+///
+/// The box cgroups' parent comes from [`crate::util::cgroup_root`], so a test samples its own
+/// scratch tree and never the machine's (SKEIN-1840).
+fn box_load_script() -> String {
+    BOX_LOAD_SCRIPT.replace(
+        "{cgroups}",
+        &crate::util::sh_quote(&format!("{}/skein", crate::util::cgroup_root())),
+    )
+}
+
+/// [`box_load_script`] before its cgroup root is filled in.
 const BOX_LOAD_SCRIPT: &str = "\
 n() { v=$(cat \"$1\" 2>/dev/null); echo \"${v:-0}\"; }; \
 k() { v=$(awk -v k=\"$2\" '$1==k{print $2}' \"$1\" 2>/dev/null); echo \"${v:-0}\"; }; \
-cd /sys/fs/cgroup/skein 2>/dev/null || exit 0; \
+cd {cgroups} 2>/dev/null || exit 0; \
 for d in */; do n=${d%/}; \
   printf 'a %s %s\\n' \"$n\" \"$(k \"$d/cpu.stat\" usage_usec)\"; done; \
 sleep 0.5; \
@@ -315,8 +326,10 @@ fn resource_script() -> String {
          | awk 'NR==2{{print \"images_dev\", $1; print \"images_total\", $2; print \"images_used\", $3; print \"images_avail\", $4}}'; \
          for c in skein skein/containers docker; do \
          awk -v c=$c '/^anon /{{print c, int($2/1048576)}}' \
-         /sys/fs/cgroup/$c/memory.stat 2>/dev/null; done",
+         {cgroups}/$c/memory.stat 2>/dev/null; done",
         root = crate::util::df_pm(&fleet_root()),
+        // The guard's root (SKEIN-1840): a test reads its own scratch tree, not the machine's.
+        cgroups = crate::util::sh_quote(&crate::util::cgroup_root()),
         // Where dockerd's data actually is, not where it conventionally lives. With one pool,
         // `/var/lib/docker` is still a mounted disk — it is simply the one nothing writes to any
         // more, so measuring it would draw a gauge for an empty disk while the disk that filled up
@@ -441,24 +454,36 @@ b idle 5000000 4 1048576 1048576
         assert_eq!(loads[1].cores, 0.0);
     }
 
-    /// The parser against the script's real output, on real cgroups.
+    /// The parser against the script's real output, on a cgroup tree laid out as cgroupfs lays one
+    /// out.
     ///
     /// Every other test here feeds `parse_box_loads` a string somebody typed, and the doc on it says
     /// it "is only correct against exactly the output above" — which nothing checked. The two drift
     /// the moment a field is added, and the failure is silent: fields shift and a box's page cache
     /// is reported as memory it holds. That is not hypothetical; it happened while this was written.
     ///
-    /// Skipped where there are no box cgroups to sample, which is most machines — and it runs here,
-    /// inside a fleet, where `/sys/fs/cgroup/skein` has one directory per box.
+    /// It used to sample the machine's real `/sys/fs/cgroup/skein`, and skipped wherever there was
+    /// none. The script's root now comes from [`crate::util::cgroup_root`], which a test must pin
+    /// (SKEIN-1840), so it runs everywhere against a scratch tree — and the boxes it reports must be
+    /// exactly the fixture's, which is what fails if the script stops taking its root from the guard.
     #[test]
-    fn the_load_script_and_its_parser_agree_on_real_cgroups() {
-        if !std::path::Path::new("/sys/fs/cgroup/skein").is_dir() {
-            crate::testutil::skip("no box cgroups on this machine to sample");
-            return;
+    fn the_load_script_and_its_parser_agree_on_a_cgroup_tree() {
+        let _g = crate::testutil::env_lock();
+        let root = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_TEST_CGROUP_ROOT", &root);
+        for (name, anon, current) in [("busy", 1_073_741_824u64, 4_294_967_296u64), ("idle", 0, 0)]
+        {
+            let dir = root.join("skein").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("cpu.stat"), "usage_usec 1000\nuser_usec 600\n").unwrap();
+            std::fs::write(dir.join("pids.current"), "7\n").unwrap();
+            std::fs::write(dir.join("memory.stat"), format!("anon {anon}\nfile 5\n")).unwrap();
+            std::fs::write(dir.join("memory.current"), format!("{current}\n")).unwrap();
         }
         let out = std::process::Command::new("bash")
             .arg("-c")
-            .arg(BOX_LOAD_SCRIPT)
+            .arg(box_load_script())
             .output()
             .expect("run the load script");
         let text = String::from_utf8_lossy(&out.stdout);
@@ -466,6 +491,14 @@ b idle 5000000 4 1048576 1048576
         assert!(
             !loads.is_empty(),
             "the script produced nothing the parser recognised:\n{text}"
+        );
+        let mut names: Vec<&str> = loads.iter().map(|l| l.name.as_str()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["busy", "idle"],
+            "the script sampled boxes that are not the fixture's, so it read a cgroup tree other \
+             than the pinned one:\n{text}"
         );
         for load in &loads {
             assert!(!load.name.is_empty(), "a box with no name: {text}");
@@ -549,7 +582,7 @@ b idle 5000000 4 1048576 1048576
         // The helpers themselves read directly, of course — it is the *sampling loops* that must
         // not, so the check starts after the definitions.
         let sampling = BOX_LOAD_SCRIPT
-            .split_once("cd /sys/fs/cgroup/skein")
+            .split_once("cd {cgroups}")
             .expect("the script still samples the box cgroups")
             .1;
         for bare in ["$(cat ", "$(awk "] {
@@ -621,6 +654,7 @@ b idle 5000000 4 1048576 1048576
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &home);
+        env.set("SKEIN_TEST_CGROUP_ROOT", home.join("cgroup"));
         let out = std::process::Command::new("sh")
             .args(["-c", &resource_script()])
             .output()
@@ -749,6 +783,7 @@ b idle 5000000 4 1048576 1048576
             let mut env = crate::testutil::env_pins();
             env.set("SKEIN_HOME", &home);
             env.set("SKEIN_FLEET_ROOT", &home);
+            env.set("SKEIN_TEST_CGROUP_ROOT", home.join("cgroup"));
             assert!(
                 !resource_script().contains("loadavg"),
                 "the load average is no longer measured"

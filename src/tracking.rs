@@ -2985,6 +2985,7 @@ exit 0
         env.set("SKEIN_FLEET_ROOT", &fleet);
         // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -3309,6 +3310,7 @@ exit 0
         env.set("SKEIN_FLEET_ROOT", &fleet);
         // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         crate::testutil::placed("gone");
         record_minted("gone", "vanished").unwrap();
         let _crossing = crate::place::seam::doing_nothing();

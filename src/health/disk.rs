@@ -384,6 +384,8 @@ mod tests {
         // is interpolated into the sentence this asserts on.
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("no-fleet-here"));
+        // And the cgroup root where nothing is: `fleet_resources`' script names it (SKEIN-1840).
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         // And the volume's disk, which `disk_health` reads with `df` on `$SKEIN_HOME`: that temp
         // directory is on the real disk, and past 85% its reading turned this Unknown into a fault
         // on a machine that was merely full (SKEIN-1632).
@@ -626,6 +628,8 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", home.join("no-fleet-here"));
+        // And the cgroup root where nothing is: `fleet_resources`' script names it (SKEIN-1840).
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         let blind = disk_verdict(
             &crate::fleet::FleetResources::default(),
             "fleet",
