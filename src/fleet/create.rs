@@ -152,6 +152,22 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> Option<String> {
              doctor` and copy the one it prints."
         )),
     }
+    // **What saying no leaves** (SKEIN-452): the third part of every prompt, taken from the act the
+    // first line belongs to, so this refusal and the warden's prompt for the same command cannot
+    // give two answers. A rebuild's first line is the destroy; a first create's is the create.
+    let declined = match replacing {
+        true => crate::warden_client::Act::Destroy {
+            sandbox: sandbox.clone(),
+        }
+        .if_declined(),
+        false => crate::warden_client::Act::Create {
+            sandbox: sandbox.clone(),
+            argv: Vec::new(),
+            env: Vec::new(),
+        }
+        .if_declined(),
+    };
+    why.push_str(&format!("\n\nIf you don't: {declined}"));
     Some(why)
 }
 
@@ -1417,6 +1433,28 @@ mod tests {
         assert!(
             !create.contains(&destroy) && !create.contains("uncommitted"),
             "a first create was told to destroy something first: {create}"
+        );
+
+        // **And each says what saying no leaves** (SKEIN-452), in the words the warden's prompt for
+        // the same first line uses. What would make this fail: the refusal stopping at the lines,
+        // or a rebuild answering with the create's cost of no (which says there is no sandbox).
+        let rebuild_no = crate::warden_client::Act::Destroy {
+            sandbox: "skein-fleet".to_string(),
+        }
+        .if_declined();
+        assert!(
+            rebuild.contains(&format!("If you don't: {rebuild_no}")),
+            "the rebuild refusal does not say what declining leaves: {rebuild}"
+        );
+        let create_no = crate::warden_client::Act::Create {
+            sandbox: "skein-fleet".to_string(),
+            argv: Vec::new(),
+            env: Vec::new(),
+        }
+        .if_declined();
+        assert!(
+            create.contains(&format!("If you don't: {create_no}")),
+            "the create refusal does not say what declining leaves: {create}"
         );
 
         std::env::remove_var("SKEIN_FLEET_ROOT");
