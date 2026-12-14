@@ -944,7 +944,7 @@ fn gate_run(
         .env("SKEIN_NOSKIP_FROM", log)
         .env("CARGO_TARGET_DIR", scratch.join("target"))
         .env("PYTHONDONTWRITEBYTECODE", "1")
-        .env("RUNNER_TEMP", scratch.to_path_buf())
+        .env("RUNNER_TEMP", scratch.path())
         .env_remove("GITHUB_STEP_SUMMARY")
         .env_remove("SKEIN_GATES_ALLOW_SKIP")
         // What a run inherits is what this is about: a stray receipt must not reach `run`.
