@@ -177,9 +177,16 @@ fn link_stays_inside(link: &Path, target: &Path) -> bool {
 ///
 /// Refused: a link, unless the kind declares [`Links::Internal`] and the link is relative and stays
 /// inside its entry (an entry's top is never a link); anything that is not a regular file, a
-/// directory or such a link (a device, a pipe, a socket); a file with another hard link (a name
-/// for an inode outside the tree); a setuid or setgid bit; anything on another filesystem; a
-/// top-level name that is not the shape of an entry; and more than the kind's fill cap.
+/// directory or such a link (a device, a pipe, a socket); a file with a hard link outside its own
+/// entry (a name for an inode outside the tree, or shared with another entry); a setuid or setgid
+/// bit; anything on another filesystem; a top-level name that is not the shape of an entry; and
+/// more than the kind's fill cap.
+///
+/// **A file may have several names inside its own entry**, as long as the walk meets every one of
+/// them: its `nlink` must equal the names counted for its `(dev, ino)` in that entry, and its blocks
+/// count once. Claude Code's `install.cjs` hard links its platform package's `claude` to
+/// `bin/claude.exe` (measured on 2.1.314: one inode, `nlink` 2, both names in the prefix, none in
+/// npm's cache), and refusing that refused every Claude Code fill (SKEIN-1848).
 pub fn verify(out: &Path, kind: &Kind) -> Result<Staged, String> {
     let top = std::fs::symlink_metadata(out).map_err(|e| format!("nothing was staged ({e})"))?;
     if !top.is_dir() {
@@ -202,6 +209,10 @@ pub fn verify(out: &Path, kind: &Kind) -> Result<Staged, String> {
         if !std::fs::symlink_metadata(&entry).is_ok_and(|m| m.is_dir()) {
             return Err(format!("{name} is not a directory"));
         }
+        // Each file with more than one link, by (device, inode): its link count, the names the walk
+        // has met in this entry, and the first of them, to name it in a refusal.
+        let mut linked: std::collections::HashMap<(u64, u64), (u64, u64, String)> =
+            Default::default();
         let mut stack = vec![entry.clone()];
         while let Some(path) = stack.pop() {
             let meta = std::fs::symlink_metadata(&path)
@@ -227,6 +238,18 @@ pub fn verify(out: &Path, kind: &Kind) -> Result<Staged, String> {
             if meta.mode() & 0o6000 != 0 {
                 return Err(format!("{shown} is setuid or setgid"));
             }
+            if kind_of.is_file() && meta.nlink() != 1 {
+                let seen = linked.entry((meta.dev(), meta.ino())).or_insert((
+                    meta.nlink(),
+                    0,
+                    shown.clone(),
+                ));
+                seen.1 += 1;
+                if seen.1 > 1 {
+                    // Another name for a file already counted: its blocks are counted once.
+                    continue;
+                }
+            }
             bytes += meta.blocks() * 512;
             if kind_of.is_dir() {
                 for child in
@@ -235,15 +258,16 @@ pub fn verify(out: &Path, kind: &Kind) -> Result<Staged, String> {
                     let child = child.map_err(|e| format!("cannot read {shown}: {e}"))?;
                     stack.push(child.path());
                 }
-            } else if kind_of.is_file() {
-                if meta.nlink() != 1 {
-                    return Err(format!("{shown} is a hard link"));
-                }
-            } else {
+            } else if !kind_of.is_file() {
                 return Err(format!(
                     "{shown} is not a file or a directory (a device, pipe or socket)"
                 ));
             }
+        }
+        if let Some((links, met, shown)) = linked.values().find(|(links, met, _)| met != links) {
+            return Err(format!(
+                "{shown} is a hard link with {links} names, {met} of them inside {name}"
+            ));
         }
         entries.push(name);
     }
@@ -594,6 +618,67 @@ mod tests {
             Path::new("bin/cli"),
             Path::new("../lib/node_modules/@a/cli/bin/cli.exe")
         ));
+        make_writable(&dir);
+    }
+
+    /// [`prefix`], shaped as Claude Code's install script leaves it: the platform package's binary
+    /// and `bin/cli.exe` are one inode, two names, both inside the entry (SKEIN-1848).
+    fn prefix_with_platform_binary(out: &Path, name: &str) -> PathBuf {
+        prefix(out, name);
+        let pkg = out.join(name).join("lib/node_modules/@a/cli");
+        let platform = pkg.join("node_modules/@a/cli-linux-arm64");
+        std::fs::create_dir_all(&platform).unwrap();
+        std::fs::remove_file(pkg.join("bin/cli.exe")).unwrap();
+        std::fs::write(platform.join("cli"), vec![7u8; 64 << 10]).unwrap();
+        std::fs::hard_link(platform.join("cli"), pkg.join("bin/cli.exe")).unwrap();
+        platform.join("cli")
+    }
+
+    /// **A file with two names in its own entry is accepted, and its blocks count once.** That is
+    /// what Claude Code's `install.cjs` stages, and refusing it stopped every Claude Code fill.
+    ///
+    /// What would make it fail: `verify` refusing any `nlink` above 1 again (the entry is refused),
+    /// or counting each name's blocks (the bytes read twice the file's).
+    #[test]
+    fn a_file_with_every_name_inside_its_entry_is_published_and_counted_once() {
+        let dir = crate::testutil::tempdir();
+        let out = dir.join("out");
+        let binary = prefix_with_platform_binary(&out, "cli@1.0.0");
+        let both = verify(&out, &LINKS).expect("two names inside one entry are one file");
+        assert_eq!(both.entries, ["cli@1.0.0"]);
+        // The same tree with one name: the directories are the same, so only a double count differs.
+        std::fs::remove_file(&binary).unwrap();
+        let one = verify(&out, &LINKS).unwrap();
+        assert_eq!(
+            both.bytes, one.bytes,
+            "the second name counted the file's blocks again"
+        );
+        make_writable(&dir);
+    }
+
+    /// **A file with a name outside its entry is still refused**: outside the staged tree, and in a
+    /// sibling entry of the same fill.
+    ///
+    /// What would make it fail: `verify` accepting a file once it has met any name for it, rather
+    /// than every name its `nlink` says, or counting names across entries rather than per entry.
+    #[test]
+    fn a_file_with_a_name_outside_its_entry_is_refused() {
+        let dir = crate::testutil::tempdir();
+        let out = dir.join("outside");
+        let binary = prefix_with_platform_binary(&out, "cli@1.0.0");
+        std::fs::hard_link(&binary, dir.join("held-elsewhere")).unwrap();
+        let why = verify(&out, &LINKS).expect_err("a third name, outside the staged tree");
+        assert!(
+            why.contains("is a hard link with 3 names, 2 of them inside cli@1.0.0"),
+            "{why}"
+        );
+
+        let out = dir.join("sibling");
+        let binary = prefix_with_platform_binary(&out, "cli@1.0.0");
+        std::fs::create_dir_all(out.join("cli@2.0.0")).unwrap();
+        std::fs::hard_link(&binary, out.join("cli@2.0.0/cli")).unwrap();
+        let why = verify(&out, &LINKS).expect_err("a name in another entry");
+        assert!(why.contains("is a hard link with 3 names"), "{why}");
         make_writable(&dir);
     }
 }
