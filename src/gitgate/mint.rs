@@ -698,7 +698,11 @@ fn mint_app_token_with(slug: &str, app_id: &str, key_path: &str) -> Result<Secre
         &format!("{}/installation", crate::github::repo_path(slug)),
         &jwt,
     )
-    .map_err(|e| format!("the App is not installed on {slug}: {e}"))?;
+    .map_err(|e| {
+        app_unreachable(slug, e, |e| {
+            format!("the App is not installed on {slug}: {e}")
+        })
+    })?;
     let id = installation
         .get("id")
         .and_then(|v| v.as_i64())
@@ -752,10 +756,28 @@ fn mint_app_token_with(slug: &str, app_id: &str, key_path: &str) -> Result<Secre
                     .ok_or_else(|| format!("GitHub returned no token for {slug}"));
             }
             Err(why) if unprocessable(&why) && !reads.is_empty() => last = why,
-            Err(why) => return Err(why),
+            Err(why) => return Err(app_unreachable(slug, why, |why| why)),
         }
     }
     Err(last)
+}
+
+/// **GitHub failing to answer the App's mint is said as that, never as the App being absent**
+/// (SKEIN-1859).
+///
+/// Every failure of the installation lookup used to read "the App is not installed on {slug}",
+/// so a connection that died sent the person to reinstall an App that was installed and working.
+/// When [`crate::github::unreachable_for_now`] reads `why` as GitHub not answering, the sentence
+/// says so; anything GitHub did answer goes to `answered`, which words it for its own call. The
+/// outage sentence keeps `why` whole, so `unreachable_for_now` still reads it as an outage
+/// further up ([`keeps_through`]). Whether the box keeps a token is not said here: that depends
+/// on what it holds, which only [`refresh_tokens`] knows.
+fn app_unreachable(slug: &str, why: String, answered: impl FnOnce(String) -> String) -> String {
+    if crate::github::unreachable_for_now(&why) {
+        format!("GitHub could not be reached to mint {slug}'s App token ({why})")
+    } else {
+        answered(why)
+    }
 }
 
 /// The read permissions an App-minted write token asks for beyond pushing, as GitHub names them in
@@ -1109,8 +1131,8 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
             // or a rate limit used to take a working token away until the next tick. See
             // [`keeps_through`] for why that one is safe to keep and nothing else is.
             Err(e) if kept => problems.push(format!(
-                "{slug}: {e} — GitHub could not be reached rather than refusing, so the box keeps \
-                 the App token it holds, which GitHub expires within the hour on its own"
+                "{slug}: {e}; the box keeps the App token it has, which GitHub expires within the \
+                 hour on its own, and skein tries again at the next refresh"
             )),
             Err(e) => {
                 problems.push(format!("{slug}: {e}"));
@@ -1568,6 +1590,49 @@ mod tests {
             why.contains("not installed on c/three") && why.contains("Personal"),
             "{why}"
         );
+    }
+
+    /// **A repository GitHub says the App is not on is told to install it** (SKEIN-1859): the
+    /// install sentence is kept for GitHub's own 404, and nothing in it speaks of an outage.
+    ///
+    /// What fails it: reading every failure of the installation lookup as GitHub out of reach,
+    /// or swapping the two branches of [`app_unreachable`].
+    #[test]
+    fn a_repository_the_app_is_not_on_gets_the_install_sentence() {
+        let (_lock, home, mut env) = fresh_home();
+        fake_app(&home, &mut env);
+        identities_and_repos(&[("me", "Personal", &[], true)], &[("c/three", "me")]);
+        let why = mint_token_from("c/three").unwrap_err();
+        assert!(
+            why.starts_with("the App is not installed on c/three: GitHub")
+                && why.contains("404")
+                && !why.contains("could not be reached"),
+            "{why}"
+        );
+    }
+
+    /// **A dying connection is said as GitHub out of reach, never as the App being absent**
+    /// (SKEIN-1859). The connection died on a repository the App is installed on, and the person
+    /// used to be told to install it.
+    ///
+    /// What fails it: wrapping the outage in the install sentence again, as before SKEIN-1859, or
+    /// swapping the two branches of [`app_unreachable`]; and an outage sentence that drops why,
+    /// which refresh would then read as an answer and withdraw the box's App token on.
+    #[test]
+    fn a_dying_connection_gets_the_outage_sentence() {
+        let (_lock, home, mut env) = fresh_home();
+        fake_app(&home, &mut env);
+        identities_and_repos(&[("me", "Personal", &[], true)], &[("a/one", "me")]);
+        // Nothing listens here, so the installation lookup fails as a connection that died.
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        let why = mint_token_from("a/one").unwrap_err();
+        assert!(
+            why.starts_with("GitHub could not be reached to mint a/one's App token (")
+                && crate::github::connection_died(&why)
+                && !why.contains("not installed"),
+            "{why}"
+        );
+        assert!(crate::github::unreachable_for_now(&why), "{why}");
     }
 
     /// **A repository is served only by its own identity's credentials** (SKEIN-1600;
