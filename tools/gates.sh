@@ -853,7 +853,8 @@ if [ -n "${SKEIN_GATES_ALLOW_SKIP:-}" ]; then
     [ -z "$entry" ] && continue
     tier=$(printf '%s' "${entry%%:*}" | sed 's/[[:space:]]*$//')
     reason=""
-    [ "$entry" != "${entry#*:}" ] && reason=$(printf '%s' "${entry#*:}" | sed 's/^[[:space:]]*//')
+    # `browser_suites:"no display"` and `browser_suites:no display` are the same allow.
+    [ "$entry" != "${entry#*:}" ] && reason=$(printf '%s' "${entry#*:}" | sed 's/^[[:space:]]*//; s/^"\(.*\)"$/\1/')
     if ! printf '%s' "$tier" | grep -qE '^[A-Za-z0-9_-]+$' || [ -z "$reason" ]; then
       echo "gates.sh: \$SKEIN_GATES_ALLOW_SKIP entry '$entry' is not '<tier>:<reason>'." >&2
       echo "    An allowed skip has to say which tier and why, and the reason is what the receipt" >&2
