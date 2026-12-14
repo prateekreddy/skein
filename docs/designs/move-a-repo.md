@@ -123,7 +123,7 @@ The last three bullets name things today's whole-skein send leaves behind: its a
 rules and no memory history (`src/volume/send.rs:28`), and only transcripts travel from a box's
 state. That gap is its own item, SKEIN-1716.
 
-What never travels is the list a bundle already keeps out (`src/volume/plan.rs:122`): tokens,
+What never travels is the list a bundle already keeps out (`src/volume/plan.rs:123`): tokens,
 logins, `.credentials*`, SSH keys, the cockpit token. A git config with a password in a remote URL
 refuses the whole send, as today (`src/volume/send.rs:782`). Placement records are not carried
 **[U]**: they describe this sandbox, and a box placed afresh on its first start there needs none.
