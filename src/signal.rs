@@ -299,9 +299,12 @@ pub enum Signal {
     /// throttles nobody had ever looked at. A number that is only readable after somebody thinks to
     /// look is a number that is read after the second occurrence, never the first.
     ///
-    /// Free of subprocesses and **not** free of everything: the counters are files, read by the
-    /// in-sandbox agent, and this is one HTTP call to it. That is the whole reason it can be asked
-    /// by a surface without the board's tick paying for it.
+    /// Free of subprocesses and **not** free of everything: the counters are files under
+    /// `/sys/fs/cgroup` and `/proc`, read in this process by `fleet::pressure` (src/dockerd.rs
+    /// `counters`), and the watchdog's restart count is a variable beside them. It used to be one
+    /// HTTP call to an in-sandbox agent; skein is in the sandbox that owns the files now
+    /// (SKEIN-521), and the route that served the numbers is gone (SKEIN-1823). `skein doctor`
+    /// asks, the board's tick does not.
     MachinePressure,
 }
 
@@ -388,9 +391,10 @@ impl Signal {
             // Source for reading a variable would put a lie in the one place the design is
             // checkable, exactly as it would for `FleetListing`.
             Signal::MachineDoorstep => &[],
-            // The agent, over HTTP. §2.3 names it: `http` reaches "GitHub, and the warden" — and
-            // the fleet agent, which is the same shape of reach into the sandbox.
-            Signal::MachinePressure => &[crate::source::Source::Http],
+            // Files: `memory.events` under `/sys/fs/cgroup` and `/proc/vmstat`, which are paths
+            // visible where skein runs. The watchdog's restart count is this process's own and
+            // reaches nothing, as for `MachineDoorstep`.
+            Signal::MachinePressure => &[File],
         }
     }
 
@@ -509,8 +513,8 @@ impl Signal {
                  per box per tick until the count in `tests/board_cost.rs` made that visible",
             ),
             Signal::MachinePressure => Cost::free(
-                "one HTTP call to the in-sandbox agent, which reads `/sys/fs/cgroup/*/memory.events` \
-                 and `/proc/vmstat` — files, no subprocess on either side",
+                "`/sys/fs/cgroup/*/memory.events` and `/proc/vmstat` read as files in this process, \
+                 src/dockerd.rs `counters` — no subprocess and no socket",
             ),
             Signal::MachineDoorstep => Cost::free(
                 "two integers under each doorstep's lock, the cockpit's and the machine port's, \

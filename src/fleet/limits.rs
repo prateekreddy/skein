@@ -289,9 +289,9 @@ fn gib(bytes: &str) -> String {
 /// asking twice. The cost is stated rather than paid: after a skein restart the first answer has no
 /// rate, and says so.
 ///
-/// It costs no subprocess: the agent reads `/sys/fs/cgroup` and `/proc/vmstat`, which are files, and
-/// this is one HTTP call to it. That is what keeps it off the board's tick — see
-/// `tests/board_cost.rs`, which measures the forks a tick makes.
+/// It costs no subprocess: [`pressure`] reads `/sys/fs/cgroup` and `/proc/vmstat`, which are files,
+/// in this process. It is off the board's tick all the same — `skein doctor` asks for it, and
+/// `tests/board_cost.rs` measures the forks a tick makes.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct Pressure {
     /// Times the whole workload was throttled at its ceiling, per minute, since the last reading.
