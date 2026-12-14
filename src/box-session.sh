@@ -2181,8 +2181,9 @@ rm -f "$sock"
 # **And written only past the already-running refusal above, never before it** (SKEIN-1221). A
 # second launch of a box that is up is turned away there with exit 4, and the box it was turned
 # away from goes on running on the start it already has. Written earlier, the refused launch gave
-# that running box a new id: its kit's `skein-startup.ready.<old id>` stopped matching, and
-# `fleet::box_is_ready` read a working box as not ready.
+# that running box a new id: its kit's `skein-startup.ready.<old id>` stopped matching, and the
+# setup wait (`setup_wait_script` in src/fleet/start.rs, which reads this file) read a working box
+# as not ready.
 #
 # **Every file this launcher writes under `$root` is written beside its target and renamed over it**
 # (SKEIN-1255), here and at every other write in this file. The directory is the box's own (checked

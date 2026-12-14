@@ -231,8 +231,9 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     // SKEIN-1221. The launcher refuses a box that is already up with exit 4, and the box goes on
     // running on the start it has. That start's id is what the kit suffixes `skein-startup.ready`
     // with, so a refused launch that wrote a fresh id anyway left a working box whose `ready`
-    // marker no longer matched, and `fleet::box_is_ready` read it as not ready. Asserted on the
-    // file the real launcher writes, around a real second run of it against the live box.
+    // marker no longer matched, and the setup wait (`setup_wait_script`, which reads this file)
+    // read it as not ready. Asserted on the file the real launcher writes, around a real second
+    // run of it against the live box.
     // What would fail it: the `skein-start-id` write placed back before the already-running test.
     let start_id = format!(
         "{}/tmp/skein-start-id",
