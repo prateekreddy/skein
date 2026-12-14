@@ -1316,7 +1316,7 @@ export function whose(p, repo = REPO, others = otherWorktrees(repo)) {
  * lane that used to be nested here and is gone, which is the main checkout's view of this same
  * item. */
 function foreignManifest(p, repo, others) {
-  const entry = p.envVars.filter(v => v.startsWith("CARGO_MANIFEST_DIR=")).pop();
+  const entry = varsOf(p).filter(v => v.startsWith("CARGO_MANIFEST_DIR=")).pop();
   const dir = entry ? entry.slice("CARGO_MANIFEST_DIR=".length).replace(/\/+$/, "") : "";
   if (!dir.startsWith("/") || dir === repo) return null;
   const inside = (path, c) => path === c || path.startsWith(`${c}/`);
@@ -1348,11 +1348,18 @@ function foreignManifest(p, repo, others) {
  * worktree's. That is the loud direction, and a lane named that way is caught by its manifest above
  * whenever cargo started it. An unreadable cwd is no evidence, and leaves the breadcrumb standing. */
 function passedThrough(p, repo, all) {
-  const held = p.envVars.filter(v => !v.startsWith("OLDPWD=")).join(" ");
+  const held = varsOf(p).filter(v => !v.startsWith("OLDPWD=")).join(" ");
   if (names(held, repo, all)) return false;
   const cwd = cwdOf(p.pid);
   if (!cwd || cwd === repo || cwd.startsWith(`${repo}/`)) return false;
   return !fixtureDirs(repo).test(`${cwd}/`);
+}
+
+/** `p`'s environment as its entries: `envVars` from [`processes`], or `env` split at its spaces for
+ * a record a caller built by hand with no list — which is how `leakcheck.mjs` asks [`whose`] about
+ * layouts no box has. A value with a space in it splits wrongly there, and only there. */
+function varsOf(p) {
+  return p.envVars || p.env.split(" ").filter(Boolean);
 }
 
 /** [`fixtureRegex`] over this repository's derived prefixes, built once per repository — and only
