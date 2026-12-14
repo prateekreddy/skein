@@ -459,9 +459,16 @@ await check("a setting the server refuses says why, and the rest stay as they we
 // SKEIN-864: the route serves `exposure` (`api_box_settings`) so the panel can say what the mount
 // cover is; read as one sentence from the row's label, value and hint, for a box that matches a
 // repository and one that matches none.
+// The panel keeps what it last drew until the settings route answers (`loadBoxSettings` redraws
+// only once it has), so a row read straight after opening can be the previous box state's. Emptied
+// first, a row found is this opening's.
+const openFreshSettings = async () => {
+  await page.evaluate(() => { document.getElementById("boxset").innerHTML = ""; });
+  await page.locator("#boxsetbtn").click();
+};
 const coverSays = async exposure => {
   settings = { ...settings, exposure };
-  await page.locator("#boxsetbtn").click();
+  await openFreshSettings();
   const row = '#boxset .bsrow[data-row="exposure"]';
   await until(async () => (await page.locator(row).count()) > 0);
   const said = (await page.locator(row).count())
@@ -484,13 +491,13 @@ const uncoveredRow = '#boxset .bsrow[data-row="uncovered"]';
 const uncoveredSwitch = `${uncoveredRow} button.sw[data-set="uncovered"]`;
 await check("Start uncovered is drawn for an uncovered box only, and flips the box's flag", async () => {
   settings = { ...settings, exposure: "covered" };
-  await page.locator("#boxsetbtn").click();
-  await until(async () => (await page.locator('#boxset .bsrow[data-row="exposure"]').count()) > 0);
+  await openFreshSettings();
+  if (!(await until(async () => (await page.locator('#boxset .bsrow[data-row="exposure"]').count()) > 0))) throw new Error(`no Mount cover row: ${await text("#boxset")}`);
   if (await page.locator(uncoveredRow).count()) throw new Error("a covered box is offered Start uncovered");
   await page.locator("#boxsetbtn").click();
 
   settings = { ...settings, exposure: "uncovered" };
-  await page.locator("#boxsetbtn").click();
+  await openFreshSettings();
   if (!(await until(async () => (await page.locator(uncoveredSwitch).count()) === 1))) throw new Error(`no Start uncovered switch for an uncovered box: ${await text("#boxset")}`);
   const order = await page.locator("#boxset .bsrow").evaluateAll(els => els.map(e => e.dataset.row));
   if (order[order.indexOf("exposure") + 1] !== "uncovered") throw new Error(`the switch is not right under Mount cover: ${order}`);
