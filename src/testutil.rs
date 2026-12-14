@@ -7,6 +7,8 @@
 
 mod box_script;
 pub(crate) use box_script::{box_shell, moved, PointedWorktree};
+mod github;
+pub(crate) use github::{FakeGithub, GithubRoute};
 
 use crate::place::{record_place, PlaceRecord};
 use crate::registry::Sandbox;

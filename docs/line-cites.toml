@@ -73,7 +73,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:582"]
+["docs/modules.toml:589"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -277,19 +277,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:787"]
+["src/bin/skein-server/main.rs:793"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:797"]
+["src/bin/skein-server/main.rs:803"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:888"]
+["src/bin/skein-server/main.rs:894"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:894"]
+["src/bin/skein-server/main.rs:900"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1613,7 +1613,7 @@ cited_by = ["docs/prose-symbols.toml"]
 historical = "`docs/inventory.md` cites `src/lib.rs:35-50` for what the module graph looked like BEFORE SKEIN-576 split it — “was `pub use <mod>::*` over sixteen modules”, past tense, and the point of the paragraph. Lines 61-76 today are `pub mod` declarations, so relocating the citation would move it onto code that does not support the sentence."
 cited_by = ["docs/inventory.md"]
 
-["src/lib.rs:74"]
+["src/lib.rs:75"]
 line = "mod testutil;"
 cited_by = ["docs/modules.toml"]
 
@@ -1907,20 +1907,20 @@ cited_by = ["docs/citations.toml"]
 line = "pub fn pty_freed() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/testutil.rs:11"]
+["src/testutil.rs:13"]
 line = "use crate::place::{record_place, PlaceRecord};"
 cited_by = ["docs/modules.toml"]
 
-["src/testutil.rs:12"]
+["src/testutil.rs:14"]
 line = "use crate::registry::Sandbox;"
 cited_by = ["docs/modules.toml"]
 
-["src/testutil.rs:104"]
+["src/testutil.rs:106"]
 line = "fn drop(&mut self) {"
 window = "impl Drop for EnvGuard {\u000bfn drop(&mut self) {\u000blet now: std::collections::HashMap<std::ffi::OsString, std::ffi::OsString> ="
 cited_by = ["docs/env-lock.toml"]
 
-["src/testutil.rs:200"]
+["src/testutil.rs:202"]
 line = "fn drop(&mut self) {"
 window = "impl Drop for EnvPins {\u000bfn drop(&mut self) {\u000b// Reverse, so the FIRST pin of a name is the last one undone and therefore the one that"
 cited_by = ["docs/env-lock.toml"]
