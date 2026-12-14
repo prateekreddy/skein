@@ -1545,14 +1545,14 @@ for rel in "${login_rels[@]}"; do
       # here, and that rule is not softening: nothing in a file a box writes is evidence about that
       # file.
       #
-      # And the host's tick does not soften it either, which is what this comment used to say.
-      # `heal_logins` spreads the best copy DOWN and sideways on the file's own claim, because
-      # boxes are one trust domain; it replaces the FLEET's copy only when that copy carries no
-      # usable login at all, or when a model call skein itself made with that copy came back
-      # refused (`login_evidence.json` beside it). So a token refreshed in a box reaches its
-      # siblings within the minute and reaches the fleet's canonical copy when the fleet's copy
-      # has been shown not to work — the same rule as this one, applied by the host on its own
-      # evidence instead of by the box on its own say-so. Until then the answer is `skein login`.
+      # And the host's tick does not soften it either. `heal_logins` spreads the best copy DOWN
+      # and sideways on the file's own claim, because boxes are one trust domain; it replaces the
+      # FLEET's copy only when that copy carries no usable login at all — no token, or a refresh
+      # token past its expiry — which is the vacuum clause below. (It once also did so when a
+      # model call skein made with the fleet's copy came back refused; skein makes no model calls
+      # since SKEIN-1802, and that evidence went with them.) So a token refreshed in a box reaches
+      # its siblings within the minute and reaches the fleet's canonical copy only once the
+      # fleet's has stopped holding a login. Until then the answer is `skein login`.
       echo "skein: ${SKEIN_BOX:-this box} has a longer-lived $rel than the fleet's; a box cannot write the fleet's copy, so it reaches the other boxes within the minute and the fleet's own only if the fleet's stops working — run \`skein login\` to replace it now" >&2
     fi
   elif [ -n "$canon_life" ]; then
