@@ -629,6 +629,11 @@ mod linux {
                     "SKEIN_TEST_DOCKER".to_string(),
                     self.bin.join("docker").display().to_string(),
                 ),
+                // And skein's cgroup paths where nothing is (SKEIN-1840).
+                (
+                    "SKEIN_TEST_CGROUP_ROOT".to_string(),
+                    common::NO_CGROUP.to_string(),
+                ),
                 (
                     "HOME".to_string(),
                     self.base.join("user-home").display().to_string(),

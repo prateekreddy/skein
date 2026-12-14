@@ -486,7 +486,7 @@ pub fn counters(cgroup: &str, vmstat: &str) -> serde_json::Value {
 pub fn reading() -> serde_json::Value {
     json!({
         "docker": snapshot(),
-        "pressure": counters("/sys/fs/cgroup", "/proc/vmstat"),
+        "pressure": counters(&crate::util::cgroup_root(), "/proc/vmstat"),
     })
 }
 

@@ -31,14 +31,14 @@ reported and nothing more.
 
 WHERE A REFUSAL COMES FROM, AND WHY THAT IS NOT A GUESS. `common::skip` and `testutil::skip` are
 `#[track_caller]`, so the panic names the GUARD's own file and line —
-`SKIPPED at src/fleet/resources.rs:<line>: no box cgroups on this machine to sample`. A site
+`SKIPPED at tests/skein_job.rs:<line>: <the guard's reason>`. A site
 under `src/` is the `--lib` binary (`common::LIB`), a site in `tests/<name>.rs` — or in any file of
 `tests/<name>/` beside a `main.rs` — is the `<name>` binary, and anything else is attributed to nothing and therefore blocks nothing — said out loud
 rather than assumed.
 
 THE ONE THING THAT IS DECLARED HERE, AND WHY IT HAS TO BE. `REQUIREMENTS` says what TOOLS a binary
 needs, and a handful of guards in this tree ask the machine something a tool name cannot express:
-whether `/sys/fs/cgroup/skein` exists, whether this run is root, whether the login shell keeps PATH,
+whether `/sys/fs/cgroup` will give this run a subtree of its own, whether this run is root, whether the login shell keeps PATH,
 whether there is a `/proc`. Those are legitimate refusals on a machine that has every declared tool,
 so with no declaration they would be permanent reds — and a permanent red is the failure mode at the
 top of this file, reintroduced by the thing meant to fix it. `ENVIRONMENTAL` below is that
@@ -136,12 +136,6 @@ USAGE = (
 # runs are read out of that file. That is strictly better than this table, because it would also
 # make the refusal FAIL on a machine that does have the capability.
 ENVIRONMENTAL = [
-    (
-        "src/fleet/resources.rs",
-        "the_load_script_and_its_parser_agree_on_real_cgroups",
-        "runs the box-load script against real cgroups, which exist inside a fleet and on no "
-        "ordinary runner: the guard asks whether /sys/fs/cgroup/skein is a directory",
-    ),
     (
         "src/fleet/fleetlogin.rs",
         "the_login_terminal_brings_the_same_scratch_directory_the_model_call_does",

@@ -1607,6 +1607,7 @@ mod tests {
         let mut pins = crate::testutil::env_pins();
         let dir = tempdir();
         recording_docker(&dir, &mut pins);
+        pins.set("SKEIN_TEST_CGROUP_ROOT", dir.join("cgroup"));
         let cg = dir.join("cgroup/skein/thing-x");
         fs::create_dir_all(&cg).unwrap();
         fs::write(cg.join("cgroup.kill"), "").unwrap();
@@ -1631,6 +1632,7 @@ mod tests {
         // A box with no cgroup at all — delegation missing, which the launcher records as
         // `uncapped no-cgroup-delegation` — must still stop exactly the way it did before.
         let bare = tempdir();
+        pins.set("SKEIN_TEST_CGROUP_ROOT", bare.join("cgroup"));
         let bare_sock = bare.join("session.sock");
         fs::write(&bare_sock, "").unwrap();
         assert_eq!(
@@ -1669,6 +1671,7 @@ mod tests {
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
         recording_docker(&dir, &mut pins);
+        pins.set("SKEIN_TEST_CGROUP_ROOT", dir.join("cgroup"));
         env::set_var("SKEIN_FLEET_ROOT", dir.join("boxes"));
         let cg = dir.join("cgroup/skein/thing-x");
         fs::create_dir_all(&cg).unwrap();
@@ -1709,6 +1712,7 @@ mod tests {
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
         recording_docker(&dir, &mut pins);
+        pins.set("SKEIN_TEST_CGROUP_ROOT", dir.join("cgroup"));
         env::set_var("SKEIN_FLEET_ROOT", dir.join("boxes"));
         let cg = dir.join("cgroup/skein/thing-x");
         for child in ["box", "job-j-1"] {
@@ -1727,16 +1731,20 @@ mod tests {
         }
     }
 
-    /// Run a launcher-side script with the cgroup root pointed at `root` and `sudo` made harmless.
+    /// Run a launcher-side script, built with the cgroup root pinned at `<root>/cgroup`, with `sudo`
+    /// made harmless.
     ///
-    /// The path rewrite rather than an environment seam: `/sys/fs/cgroup/skein` is a kernel path,
-    /// not a configurable one, and adding an override to production so a test can run would be a way
-    /// for something else to point the kill somewhere it should not go.
+    /// The root is the test's through `util::cgroup_root`, whose `$SKEIN_TEST_CGROUP_ROOT` is read
+    /// only in a test process (SKEIN-1840). It used to be a rewrite of the literal
+    /// `/sys/fs/cgroup/` here; the scripts now carry no such literal, and this refuses one that
+    /// does, since with `sudo` shimmed it would be written as whoever runs the test.
     fn run_as_root(script: &str, root: &std::path::Path) -> i32 {
-        let harness = format!(
-            "sudo() {{ \"$@\"; }}\n{}\n",
-            script.replace("/sys/fs/cgroup/", &format!("{}/cgroup/", root.display()))
+        assert!(
+            !script.contains("/sys/fs/cgroup"),
+            "the script names the machine's cgroup tree rather than the pinned root under {}:\n{script}",
+            root.display()
         );
+        let harness = format!("sudo() {{ \"$@\"; }}\n{script}\n");
         std::process::Command::new("bash")
             .arg("-c")
             .arg(&harness)
@@ -2125,6 +2133,7 @@ mod tests {
         env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
         // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         crate::config::save_config(&crate::config::Config {
             fleet_sandbox: "skein-fleet".into(),
             ..Default::default()
@@ -2166,6 +2175,7 @@ mod tests {
         env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
         // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         let reg = dir.join("sandboxes.json");
         let marker = dir.join("stopped");
         fs::write(
@@ -2404,6 +2414,7 @@ mod tests {
         env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
         // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         let reg = dir.join("sandboxes.json");
         let marker = dir.join("torn-down");
         fs::write(
@@ -2471,6 +2482,7 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", &fleet);
         // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         env.set("SKEIN_REGISTRY", home.join("sandboxes.json"));
         env.unset("SKEIN_SHARED");
         fs::write(home.join("sandboxes.json"), "{}").unwrap();
@@ -2544,6 +2556,7 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", &fleet);
         // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         env.set("SKEIN_REGISTRY", home.join("sandboxes.json"));
         env.unset("SKEIN_SHARED");
         fs::write(
@@ -2636,6 +2649,7 @@ mod tests {
         env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
         // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         let reg = dir.join("sandboxes.json");
         // a registry too broken to even self-heal: delist will fail, but the sandbox is already gone.
         fs::write(&reg, "{ not json at all").unwrap();

@@ -779,7 +779,9 @@ impl Places {
             requests: PathBuf::from(requests_dir()),
             states: PathBuf::from(crate::fleet::box_state_root()),
             queue: queue_path(),
-            cgroups: PathBuf::from("/sys/fs/cgroup/skein"),
+            // The cgroup root's guard, which a test must pin (SKEIN-1840): the tick writes job
+            // cgroups and weights under this.
+            cgroups: PathBuf::from(crate::util::cgroup_root()).join("skein"),
         }
     }
 }

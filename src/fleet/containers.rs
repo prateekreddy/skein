@@ -16,7 +16,7 @@ pub const CONTAINER_LABEL: &str = "skein.box";
 /// Where one box's containers live: a child of the shared parent, so the fleet ceiling above still
 /// applies to every box's containers together while each box's are separately reachable.
 pub fn box_container_cgroup(name: &str) -> String {
-    format!("/sys/fs/cgroup{CONTAINER_CGROUP}/{name}")
+    format!("{}{CONTAINER_CGROUP}/{name}", crate::util::cgroup_root())
 }
 
 /// End the containers a box started.
@@ -562,6 +562,7 @@ mod tests {
         let _g = env_lock();
         let mut pins = env_pins();
         pins.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        pins.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         let script = box_containers_kill("web-feat-x");
         assert!(
             script.contains("'/dev/null/docker' rm -f"),
@@ -574,13 +575,13 @@ mod tests {
         // The backstop: a wedged dockerd cannot answer `docker ps`, and a container that wedged it
         // is one of the ways a box gets here.
         assert!(
-            script.contains("/sys/fs/cgroup/skein/containers/web-feat-x/cgroup.kill"),
+            script.contains("/dev/null/cgroup/skein/containers/web-feat-x/cgroup.kill"),
             "nothing reaches the containers when the daemon has stopped answering: {script}"
         );
         // And it is a child of the shared parent, so SKEIN-89's fleet ceiling still covers it.
         assert!(
             box_container_cgroup("web-feat-x")
-                .starts_with(&format!("/sys/fs/cgroup{CONTAINER_CGROUP}/")),
+                .starts_with(&format!("/dev/null/cgroup{CONTAINER_CGROUP}/")),
             "the box's containers left the parent the fleet's ceiling is on"
         );
     }
@@ -609,6 +610,7 @@ mod tests {
         );
 
         pins.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        pins.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         assert_eq!(docker_program(), "/dev/null/docker");
         for (what, script) in [
             ("the stop's removal", box_containers_kill("web-feat-x")),

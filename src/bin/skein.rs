@@ -1419,7 +1419,14 @@ fn cmd_doctor() -> Result<(), String> {
             }
         }
         // The ceiling is the whole reason one runaway box does not take the others down.
-        if probe("sudo mkdir -p /sys/fs/cgroup/skein 2>/dev/null && echo yes") == "yes" {
+        // The cgroup root through its guard, which a test must pin (SKEIN-1840): this probe makes
+        // a directory, and `doctor` is run by tests.
+        let cgroups = skein::util::cgroup_root();
+        if probe(&format!(
+            "sudo mkdir -p {} 2>/dev/null && echo yes",
+            skein::util::sh_quote(&format!("{cgroups}/skein"))
+        )) == "yes"
+        {
             println!(
                 "{OK} ceilings      cgroup delegation works {DIM}(per box: {}){RESET}",
                 skein::fleet::box_limits()
@@ -1433,7 +1440,8 @@ fn cmd_doctor() -> Result<(), String> {
         // failed to write looks identical from the host until the sandbox stops answering.
         for (cgroup, what, capped_is_the_goal) in skein::fleet::CEILINGS {
             let live = probe(&format!(
-                "cat /sys/fs/cgroup/{cgroup}/memory.max 2>/dev/null"
+                "cat {}/memory.max 2>/dev/null",
+                skein::util::sh_quote(&format!("{cgroups}/{cgroup}"))
             ));
             // The judgement is `fleet`'s, beside the code that WRITES these values. It was here, and
             // it disagreed with that code: `docker=max/max` is written on purpose and this printed a

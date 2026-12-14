@@ -2122,6 +2122,8 @@ mod tests {
         // The stop names docker too, and docker is not what this asserts (SKEIN-1408).
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        // And the box's cgroup, which is not what this asserts either (SKEIN-1840).
+        pins.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         let record = crate::place::PlaceRecord {
             sandbox: "skein-fleet".into(),
             ns_pid: 4242,

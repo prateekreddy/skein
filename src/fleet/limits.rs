@@ -590,8 +590,17 @@ pub fn apply_box_limits() -> Result<Vec<String>, String> {
 /// `box-session.sh` puts the *session shell* in it before exec'ing bwrap, so the tmux server, the
 /// agent, and every compiler they fork start there and stay there — a process's children begin in
 /// its cgroup and cannot leave by forking.
+///
+/// Under [`crate::util::cgroup_root`], which a test must pin (SKEIN-1840): every script that kills,
+/// caps or measures a box by its cgroup gets the path from here.
 pub fn box_cgroup(name: &str) -> String {
-    format!("/sys/fs/cgroup/skein/{name}")
+    format!("{}{}", crate::util::cgroup_root(), box_cgroup_rel(name))
+}
+
+/// [`box_cgroup`] below the mount, as `/proc/<pid>/cgroup` names it (`0::/skein/<box>`). Reading
+/// that line is parsing text, not reaching a tree, so it needs no root and asks the guard nothing.
+pub fn box_cgroup_rel(name: &str) -> String {
+    format!("/skein/{name}")
 }
 
 /// Shell that ends every process in a box, reparented or not.

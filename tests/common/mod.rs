@@ -1116,8 +1116,17 @@ pub fn skein_server() -> Command {
     // And docker where nothing is: the server's first unowned-container pass runs at boot, and
     // `fleet::docker_program` refuses a test process that has not named a docker (SKEIN-1408).
     server.env("SKEIN_TEST_DOCKER", NO_DOCKER);
+    // And the cgroup tree where nothing is: the same unowned pass removes empty cgroups of boxes
+    // the fleet does not list, and a test fleet lists none (SKEIN-1840). `util::cgroup_root`
+    // refuses a test process that has not named one.
+    server.env("SKEIN_TEST_CGROUP_ROOT", NO_CGROUP);
     server
 }
+
+/// The cgroup root a test's server uses when the test made no tree: a path that cannot exist, so
+/// the unowned pass finds no `skein` directory and does nothing, and every script that would write
+/// a box's `cgroup.kill` writes to nowhere.
+pub const NO_CGROUP: &str = "/dev/null/cgroup";
 
 /// The docker a test's server runs when the test made none: a path that cannot exist, since
 /// `/dev/null` is not a directory. `command -v` finds nothing there and a spawn fails, which every
@@ -1141,7 +1150,8 @@ pub fn skein_server_behind<S: AsRef<std::ffi::OsStr>>(
         .arg(skein_server_binary())
         .env("SKEIN_WARDEN", NO_WARDEN)
         .env("SKEIN_GITHUB_API", NO_GITHUB)
-        .env("SKEIN_TEST_DOCKER", NO_DOCKER);
+        .env("SKEIN_TEST_DOCKER", NO_DOCKER)
+        .env("SKEIN_TEST_CGROUP_ROOT", NO_CGROUP);
     behind
 }
 

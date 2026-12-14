@@ -61,7 +61,10 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         .set("SKEIN_RUNTIME_PACKAGES", "")
         // And docker: the stop and destroy below send `docker rm -f` to whatever carries this
         // box's label, which on this machine is the owner's daemon (SKEIN-1408).
-        .set("SKEIN_TEST_DOCKER", common::NO_DOCKER);
+        .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
+        // And skein's own cgroup paths where nothing is (SKEIN-1840): `util::cgroup_root` refuses
+        // an unpinned test. The launcher's cgroup is box-session.sh's, which this does not move.
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
     // Stand in for the SANDBOX's home. Without this the crossing carries this machine's real
     // $HOME, and the launcher would seed a box from — and reconcile credentials back into — the
     // developer's own ~/.claude. A test must not be able to touch that; the first run of this test

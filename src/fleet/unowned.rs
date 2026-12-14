@@ -559,6 +559,23 @@ fn real_rmdir(dir: &Path) -> bool {
     .is_some_and(|out| out.status.success())
 }
 
+/// One pass of the server's loop, against the cgroup root [`crate::util::cgroup_root`] chooses.
+///
+/// **Through the guard, because this pass removes cgroups** (SKEIN-1840). It took
+/// `/sys/fs/cgroup` as a literal, so a test `skein-server` ran it against the machine's real tree
+/// with the test fleet's empty box list: every real box's empty cgroup read as a gone box's and was
+/// handed to `sudo -n rmdir`. A test now pins a scratch tree or a path where nothing is, and one
+/// that pins nothing is refused before the tree is read.
+///
+/// `rmdir` is a parameter so a test can watch what would be removed; the server passes the real one.
+fn live_pass(rmdir: Rmdir) -> Option<UnownedRow> {
+    let root = PathBuf::from(crate::util::cgroup_root());
+    if !root.join("skein").is_dir() {
+        return None;
+    }
+    reconcile_under(&root, Path::new("/proc"), &mut real_docker, rmdir)
+}
+
 /// The server's loop: one pass now and one every [`RECONCILE_EVERY`]. A sandbox with no
 /// `/sys/fs/cgroup/skein` has no boxes' cgroups and no fleet to reconcile, so the pass does nothing
 /// there and the row stays absent.
@@ -566,14 +583,7 @@ pub async fn watch_unowned() {
     let mut tick = tokio::time::interval(RECONCILE_EVERY);
     loop {
         tick.tick().await;
-        let pass = tokio::task::spawn_blocking(|| {
-            let root = Path::new("/sys/fs/cgroup");
-            if !root.join("skein").is_dir() {
-                return None;
-            }
-            reconcile_under(root, Path::new("/proc"), &mut real_docker, &mut real_rmdir)
-        })
-        .await;
+        let pass = tokio::task::spawn_blocking(|| live_pass(&mut real_rmdir)).await;
         match pass {
             Ok(Some(row)) => *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(row),
             Ok(None) => {}
@@ -926,6 +936,45 @@ mod tests {
         assert!(
             removed.is_empty() && root.join("skein/box-a").is_dir(),
             "cgroups were removed on a fleet whose boxes could not be listed: {removed:?}"
+        );
+    }
+
+    /// **The server's own pass reads the cgroup tree the test pinned, and only that one**
+    /// (SKEIN-1840). A test `skein-server` ran this pass against the machine's real
+    /// `/sys/fs/cgroup/skein` with the test fleet's empty box list, so every real box's empty cgroup
+    /// was a candidate for `sudo -n rmdir`.
+    ///
+    /// What makes it fail: [`live_pass`] taking its root from anywhere but
+    /// [`crate::util::cgroup_root`] — the fixture's gone box is then never seen, and its cgroup is
+    /// still there (the sabotage that was run: the root replaced by a literal path).
+    #[test]
+    fn the_servers_pass_reclaims_under_the_pinned_cgroup_root_and_nowhere_else() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = pinned_fleet(&home);
+        let root = home.join("cgroup");
+        fleet_tree(&root);
+        env.set("SKEIN_TEST_CGROUP_ROOT", &root);
+        // Docker where nothing is: the pass asks it, and this test is about the cgroups.
+        env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        let mut removed = Vec::new();
+        let row = live_pass(&mut fake_rmdir(&mut removed));
+        assert!(
+            removed.iter().all(|dir| dir.starts_with(&root)),
+            "the pass offered cgroups outside the pinned root to rmdir: {removed:?}"
+        );
+        assert!(
+            row.is_some(),
+            "the pass did not run against the pinned tree, which has a `skein` directory"
+        );
+        assert!(
+            !root.join("skein/box-gone").exists(),
+            "the gone box's empty cgroup under the PINNED root was not reclaimed, so the pass read \
+             a cgroup tree other than the one the test pinned"
+        );
+        assert!(
+            root.join("skein/box-a").is_dir(),
+            "a live box's cgroup was removed"
         );
     }
 
