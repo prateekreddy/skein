@@ -695,13 +695,19 @@ fn an_upgrade_reloads_the_running_doorway_rather_than_restarting_it() {
         "there was no doorway to reload, so an upgrade would have to start one from nothing"
     );
     let log = fs::read_to_string(root.join("fleet-scope.log")).unwrap();
-    let serve = &log[before..];
+    // Every script that reaches the doorway carries src/door.sh's definitions in front of the line
+    // that acts (SKEIN-1202), and they spell `new-session` inside `skein_door_start` whether or not
+    // anything calls it. So door.sh is taken out of the transcript first, and what is left is what
+    // the upgrade itself asked for. Its `kill -USR1` is in the definitions too, so the reload is
+    // asked of the call: `skein_door_reload`, and no `skein_door_start`.
+    let serve = log[before..].replace(include_str!("../src/door.sh"), "");
+    let serve = serve.as_str();
     assert!(
-        serve.contains("-USR1"),
+        serve.contains("skein_door_reload"),
         "the upgrade did not reload the running doorway:\n{serve}"
     );
     assert!(
-        !serve.contains("new-session"),
+        !serve.contains("new-session") && !serve.contains("skein_door_start"),
         "the upgrade started a second doorway, which can only mean the first one gave up its \
          socket:\n{serve}"
     );
