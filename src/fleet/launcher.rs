@@ -286,7 +286,10 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
         (box_link_browsers_path(), KIT_LINK_BROWSERS_SH),
         (git_credential_helper_path(), GIT_CREDENTIAL_SH),
     ] {
-        let dir = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("/boxes");
+        let dir = path
+            .rsplit_once('/')
+            .map(|(d, _)| d)
+            .unwrap_or(crate::util::DEFAULT_FLEET_ROOT);
         let script = format!(
             "mkdir -p {} && cat > {} && chmod 755 {}",
             sh_quote(dir),
@@ -300,7 +303,10 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
     // every box loads is always this build's (box-plugin §2.1, SKEIN-1056). Both of its variants,
     // the full one and the turn-state one a fleet with the switch off loads (SKEIN-1062).
     for (path, body) in crate::probes::plugin_install() {
-        let dir = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("/boxes");
+        let dir = path
+            .rsplit_once('/')
+            .map(|(d, _)| d)
+            .unwrap_or(crate::util::DEFAULT_FLEET_ROOT);
         let script = format!(
             "mkdir -p {} && cat > {} && chmod 755 {}",
             sh_quote(dir),

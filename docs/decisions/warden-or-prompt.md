@@ -16,13 +16,13 @@ get those prompts done for them. The middle case is already real, not hypothetic
 built with some doers compiled out (`docs/architecture.md:698`, §8.3), and a create-only warden
 means create is done and destroy is prompted. Two global modes cannot say that, and they would put
 the prompt behind an opt-in — which is how a fallback rots, because the people who need it on the
-day are the ones who never turned it on (`src/warden_client.rs:1205-1212`).
+day are the ones who never turned it on (`src/warden_client.rs:1208-1215`).
 
 **Rules out.**
 
 - Calling the warden dead, or the prompt a stopgap. A change to one privileged act keeps both routes
   working.
-- A setting or a first-run question that picks a route (`src/warden_client.rs:1214`).
+- A setting or a first-run question that picks a route (`src/warden_client.rs:1217`).
 - Reading the warden's advertised capability list to decide. A warden that advertises an act and
   then refuses it falls through to a prompt exactly as one that never claimed it.
 - A prompt that only says what to type. Every prompt carries the command, why skein wants it, and
@@ -31,11 +31,11 @@ day are the ones who never turned it on (`src/warden_client.rs:1205-1212`).
 
 **Enforced at.**
 
-- `src/warden_client.rs:1236` — `perform`, the rule, which every privileged caller goes through:
+- `src/warden_client.rs:1239` — `perform`, the rule, which every privileged caller goes through:
   `src/machine/tunnel.rs:314`. The resize's destroy was another until it was deleted, never having
   been reachable past its refusal (SKEIN-1811), and the fleet create another until its route,
   which nothing posted to, was deleted (SKEIN-1826).
-- `src/warden_client.rs:1159` — `Prompt`, whose three fields are the three parts.
-- `src/warden_client.rs:1953` — the test that every act's prompt carries all three, and renders the
+- `src/warden_client.rs:1162` — `Prompt`, whose three fields are the three parts.
+- `src/warden_client.rs:1956` — the test that every act's prompt carries all three, and renders the
   cost of declining where it can be seen.
 - `docs/architecture.md:628` — §8, the warden's design.

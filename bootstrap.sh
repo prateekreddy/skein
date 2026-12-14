@@ -944,22 +944,11 @@ if [ -z "$skein_home" ]; then
   exit 1
 fi
 
-# The supervisor loop, and its condition. `while [ -f "$doorway" ]` rather than `while true`: a
-# fleet whose `.skein` has been deleted leaves a bash restarting a missing script at 0.5 Hz for
-# ever, and 105 of those were measured before the condition was added. The `sleep` is conditional so
-# a crash-loop backs off while a doorway that had been up is replaced in the time python takes to
-# start — that gap is the port standing empty.
-#
-# The doorway runs through door.sh's `skein_logged`, so what it and the server print is kept in
-# `$skein_home/server.log` as well as in the pane, moved aside past `log_max` bytes — the same
-# reader and the same cap `fleet::start_server` uses (SKEIN-1317). The pane's shell has none of
-# this script's functions, so the definition travels in front of the loop (`declare -f`, below).
+# The supervisor is door.sh's `skein_door_start`, the same function `fleet::start_server` calls, so
+# the loop that keeps the door has one source (SKEIN-1202): its stopping condition, its back-off and
+# the reader that keeps what the doorway and the server print in `$skein_home/server.log`, moved
+# aside past `log_max` bytes (SKEIN-1317) — door.sh says why each is the way it is.
 log_max=10485760
-supervise="while [ -f '$doorway' ]; do \
-began=\$(date +%s); \
-SKEIN_LOG_HOLD='$private/fenced' skein_logged '$skein_home/server.log' $log_max env SKEIN_HOME='$skein_home' python3 '$doorway' '$port' '$server' '$stamp'; \
-[ \$((\$(date +%s) - began)) -lt 5 ] && sleep 2; \
-done"
 
 # Before the `has-session`, not just before the `new-session`: tmux does not create a socket's
 # parent directory, and this script is the one that runs at every sandbox start — including the
@@ -989,9 +978,10 @@ supervising() { tmux -S "$1" has-session -t skein-server 2>/dev/null; }
 # The doorway the stamp names, and the reload: the same bytes `fleet::door_pid` and
 # `fleet::reload_server` run, so the two ways into a cockpit cannot pick different processes.
 # >>> door.sh — a byte-for-byte copy of src/door.sh; edit that file, not this
-# Finding the cockpit's doorway, reloading it, and keeping what it prints. One implementation for
-# both of skein's ways in: `fleet::door_pid`, `fleet::reload_server` and `fleet::start_server`
-# (src/fleet/server.rs) embed this file with include_str!, and bootstrap.sh's start-door.sh, which
+# Starting the cockpit's supervisor, finding its doorway, reloading it, stopping it, and keeping
+# what it prints. One implementation for both of skein's ways in: `fleet::door_pid`,
+# `fleet::reload_server`, `fleet::start_server` and `fleet::stop_server` (src/fleet/server.rs)
+# embed this file with include_str!, and bootstrap.sh's start-door.sh, which
 # runs before any skein binary exists, carries it byte for byte between the `>>> door.sh` and
 # `<<< door.sh` marker lines.
 # `fleet::server`'s `the_doorway_is_found_one_way` fails when that copy differs. Edit this file,
@@ -1000,7 +990,13 @@ supervising() { tmux -S "$1" has-session -t skein-server 2>/dev/null; }
 # Reload used to be two mechanisms: Rust sent `pkill -USR1 -f <pattern>`, a command-line match
 # the repository's own rules ban, and start-door.sh sent `kill -USR1` to the pid in the stamp.
 #
-# POSIX sh, and definitions only: sourcing it runs nothing.
+# The supervisor's loop was two as well (SKEIN-1202): start_server built it in Rust and
+# start-door.sh typed it again in shell. Both call skein_door_start now. And a stop used to end
+# whatever had outlived its session with `pkill -f` on the doorway's and the server's paths, which
+# matches any process whose command line mentions them; skein_door_stop ends the pids it found.
+#
+# Definitions only: sourcing it runs nothing. POSIX sh, except skein_door_pane, which hands the
+# pane skein_logged's definition with bash's `declare -f`; both of its callers run under bash.
 
 # skein_stamped_door STAMP PORT DOORWAY
 #
@@ -1100,6 +1096,100 @@ skein_logged() {
     "$@"
   fi
 }
+
+# _door_q WORD
+#
+# WORD single-quoted for sh, a quote inside it included, so a path stays one word in the pane.
+_door_q() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# skein_door_pane DOORWAY PORT SERVER STAMP HOME HOLD LOG MAX
+#
+# Print what a cockpit supervisor's pane runs: skein_logged's definition, because the pane's shell
+# has none of this file's functions, then the loop.
+#
+# `while [ -f DOORWAY ]` rather than `while true`: a fleet whose `.skein` has been deleted left a
+# shell restarting a missing script at 0.5 Hz for ever, and 105 of those were measured on one box
+# before the condition was added. The doorway is renamed into place, so the file is never absent
+# while it is being replaced. The `sleep` is conditional, so a doorway that cannot start backs off,
+# while one that had been up is restarted in the time python takes to start: that gap is the port
+# standing empty (architecture §9.4). bootstrap.sh's upgrade check and the leak harness find a
+# supervisor by its `while [ -f '<doorway>' ]`, so the loop's first words are kept as they are.
+skein_door_pane() {
+  case "$2" in '' | *[!0-9]*) return 1 ;; esac
+  case "$8" in '' | *[!0-9]*) return 1 ;; esac
+  declare -f skein_logged || return 1
+  printf 'while [ -f %s ]; do began=$(date +%%s); SKEIN_LOG_HOLD=%s skein_logged %s %s env SKEIN_HOME=%s python3 %s %s %s %s; [ $(($(date +%%s) - began)) -lt 5 ] && sleep 2; done\n' \
+    "$(_door_q "$1")" "$(_door_q "$6")" "$(_door_q "$7")" "$8" "$(_door_q "$5")" \
+    "$(_door_q "$1")" "$2" "$(_door_q "$3")" "$(_door_q "$4")"
+}
+
+# skein_door_start SOCKET DOORWAY PORT SERVER STAMP HOME HOLD LOG MAX
+#
+# Start the cockpit's supervisor: a `skein-server` session on SOCKET running skein_door_pane's
+# loop. The doorway runs through skein_logged, so what it and the server print is kept in LOG as
+# well as in the pane, moved aside past MAX bytes, and not kept while the file HOLD names exists.
+# It does not ask whether one is already running: each caller has its own answer to that.
+skein_door_start() {
+  _start_sock=$1
+  shift
+  _start_pane=$(skein_door_pane "$@") || return 1
+  tmux -S "$_start_sock" new-session -d -s skein-server "$_start_pane"
+}
+
+# _door_started PID
+#
+# Field 22 of /proc/PID/stat, the process's start time: with the pid, what makes "the process read a
+# moment ago" a fact rather than a number that may since have been reused. Empty for a process that
+# is gone or a zombie, neither of which is anything to signal.
+_door_started() {
+  awk '{ sub(/^.*\) /, ""); if ($1 != "Z") print $20 }' "/proc/$1/stat" 2>/dev/null
+}
+
+# skein_door_stop STAMP PORT DOORWAY SOCKET...
+#
+# End the cockpit: the `skein-server` session on every SOCKET, and then, by pid, the doorway and its
+# children if they outlived it. Ending the session usually ends both, because tmux hangs up the
+# pane's processes and the server dies with the doorway (`die_with_parent`). What can outlive it is
+# a doorway that is no session's child any more, which still holds the port by its stamp.
+#
+# The doorway is the one the stamp names, and the one a supervisor runs; its children are the
+# processes whose parent it is. All are written down with their start times BEFORE anything is
+# signalled, because a child whose parent has died is no longer findable by its parent. Each is then
+# sent TERM, and KILL three seconds later, only while its start time still matches, so a pid
+# reused in between is never touched. Never a pattern: `pkill -f` matches a command line, and a box's
+# process that mentions the doorway's path would match it too.
+skein_door_stop() {
+  _stop_stamp=$1
+  _stop_port=$2
+  _stop_way=$3
+  shift 3
+  _stop_seen=''
+  for _stop_door in $(skein_stamped_door "$_stop_stamp" "$_stop_port" "$_stop_way") \
+    $(skein_supervised_door "$_stop_way" "$@"); do
+    for _stop_pid in "$_stop_door" $(grep -l "^PPid:[[:space:]]*$_stop_door\$" /proc/[0-9]*/status 2>/dev/null \
+      | sed 's#^/proc/##; s#/status$##'); do
+      _stop_seen="$_stop_seen $_stop_pid:$(_door_started "$_stop_pid")"
+    done
+  done
+  for _stop_sock in "$@"; do
+    tmux -S "$_stop_sock" kill-session -t skein-server 2>/dev/null
+  done
+  for _stop_one in $_stop_seen; do
+    _stop_pid=${_stop_one%%:*}
+    _stop_at=${_stop_one#*:}
+    [ -n "$_stop_at" ] && [ "$(_door_started "$_stop_pid")" = "$_stop_at" ] || continue
+    kill -TERM "$_stop_pid" 2>/dev/null || continue
+    _stop_n=0
+    while [ "$_stop_n" -lt 30 ] && [ "$(_door_started "$_stop_pid")" = "$_stop_at" ]; do
+      sleep 0.1
+      _stop_n=$((_stop_n + 1))
+    done
+    [ "$(_door_started "$_stop_pid")" = "$_stop_at" ] && kill -KILL "$_stop_pid" 2>/dev/null
+  done
+  return 0
+}
 # <<< door.sh
 
 # Is the doorway $2 the one the session on socket $1 runs? The supervisor loop is the pane's shell
@@ -1167,8 +1257,8 @@ else
   # A socket file left by a sandbox that stopped is a file with no server behind it. tmux clears
   # its own stale socket on the way to starting a new one, so this is a plain `new-session` and
   # not a `rm` — and a `rm` here would be a race against a door that IS running.
-  tmux -S "$sock" new-session -d -s skein-server "$(declare -f skein_logged)
-$supervise"
+  skein_door_start "$sock" "$doorway" "$port" "$server" "$stamp" "$skein_home" "$private/fenced" \
+    "$skein_home/server.log" "$log_max"
   say "the cockpit's door is open on :$port"
 fi
 DOOR

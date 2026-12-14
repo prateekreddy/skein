@@ -1120,7 +1120,7 @@ check("and they are gone from the scan once the processes are",
 //     the green cannot be the old rule quietly passing.
 //   * STRANDED — this worktree's, parentless, with NOTHING of its fixture left but its own session
 //     child. That child names the fixture in its argv and has a live parent (the tmux), which is
-//     exactly what `fleet::supervised` leaves behind for nine hours (SKEIN-645), and the paired
+//     exactly what door.sh's `skein_door_pane` leaves behind for nine hours (SKEIN-645), and the paired
 //     assertion is that it is there: a rule that took a descendant for evidence would turn every
 //     stranded tmux into a run in flight, and that is the failure this whole file exists to not
 //     have — silent, and in the direction nobody looks.
@@ -1128,7 +1128,7 @@ const TMUX = "/usr/bin/tmux";
 const TMUX_PLANTS = ["theirs", "inflight", "stranded", "unclear"];
 const tmuxRoot = which => `/tmp/${prefix}leakcheck-tmux-${which}-${process.pid}`;
 const tmuxSock = which => `${tmuxRoot(which)}/fleet/.skein/private/server.tmux`;
-/** The session's command: the supervisor loop `fleet::supervised` really writes, over a doorway
+/** The session's command: the supervisor loop door.sh's `skein_door_pane` really writes, over a doorway
  * script that is not there — so the loop ends at once and the session goes on holding a `sleep`.
  *
  * Not `exec`ed, deliberately — and the trailing `:` is what stops bash `exec`ing it anyway. bash

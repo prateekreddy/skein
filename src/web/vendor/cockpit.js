@@ -603,7 +603,19 @@ const BOX_SETTING_WHEN = {
   identity: "From this box's next start.",
   disk: "Applies at once.",
   privileged: "From this box's next start.",
+  // `fleet::box_exposure` is derived for the box's NEXT start: a namespace is built as a box comes
+  // up, so a running box keeps the cover it was born with until it restarts (the board's `stale`
+  // key "exposure" says when those differ).
+  exposure: "From this box's next start.",
   agent: "From the agent's next start.",
+};
+
+// What the panel says of each `exposure` the settings route serves (`Exposure::spelled`,
+// src/fleet/start.rs): read as "<label>: <value>. <hint>".
+const BOX_COVER_SAYS = {
+  covered: { value: "on", hint: "This box sees only its own repo's folders." },
+  workshop: { value: "off", hint: "This is the skein developer box, and it sees every repo." },
+  uncovered: { value: "off", hint: "This box matches no repo, so it sees every repo." },
 };
 
 const boxGb = mb => (mb >= 1024 ? `${Math.round((mb / 1024) * 10) / 10} GB` : `${mb} MB`);
@@ -650,8 +662,15 @@ function boxSettingRows(cur, connections = []) {
       ? "For developing and debugging skein itself: it reads every other box's credentials and conversations, "
         + "acts at fleet scope, holds the fleet agent token, and the mount cover is off for it, so nothing "
         + "hides the other boxes' files from it. Keep it to the one box you develop skein in."
-      : "Off: the box sees only its own repo's files.",
+      // What the switch itself controls, and no more: whether the box gets the mount cover is the
+      // Mount cover row's to say, and an unmatched box is uncovered with this switch off.
+      : "Off: this box is not the skein developer box.",
   });
+  // The mount cover, read-only: it follows from the switch above and from whether the box's name
+  // matches a repository, so there is nothing here to set (SKEIN-846 served it, SKEIN-864 draws it).
+  // A server that does not send `exposure` gets no row rather than a guess.
+  const cover = Object.hasOwn(BOX_COVER_SAYS, c.exposure || "") ? BOX_COVER_SAYS[c.exposure] : null;
+  if (cover) rows.push({ key: "exposure", label: "Mount cover", when: BOX_SETTING_WHEN.exposure, kind: "fact", ...cover });
   rows.push({ key: "agent", label: "Agent", when: BOX_SETTING_WHEN.agent, kind: "fact", value: c.agent || "claude" });
   return rows;
 }
@@ -4139,11 +4158,18 @@ const TERM_RETRY_MS = [3000, 10000, 30000, 60000, 120000];
 // the board but still refused `wait-box` would otherwise be retried on every fleet reload.
 const TERM_RETRY_FLOOR_MS = 3000;
 
+// A socket refused because this page is on an address skein does not serve its sockets to
+// (`CLOSE_ORIGIN_REFUSED`, `src/bin/skein-server/door.rs`; SKEIN-1822). Not a 4001: no `AFTER_*`
+// word applies, because it is about the page and not the pane, and it lasts until skein-server is
+// restarted with another `SKEIN_ALLOWED_ORIGINS`, which nothing on the page can watch for.
+const TERM_ORIGIN_REFUSED = 4003;
+
 const AFTER_WORDS = ["child-ended", "wait-pty", "wait-box", "retry", "not-restored", "no-watch"];
 
 // What a close means: "drop" for a connection that went away, else the server's word. A 4001 whose
 // word this page does not know is `no-watch`: the one case where it cannot claim to be watching.
 function termAfterClose(code, reason) {
+  if (code === TERM_ORIGIN_REFUSED) return "origin";
   if (code !== TERM_NOTHING_TO_RECONNECT) return "drop";
   const word = String(reason || "").split(" ")[0];
   return AFTER_WORDS.includes(word) ? word : "no-watch";
@@ -4176,7 +4202,9 @@ function termNext(after, tries) {
 // `next` is the pane's `termNext` answer; `tries` the tries made so far including the pending one;
 // `retryAt` when the pending one goes, against `now`. A pane that is trying says when, and has no
 // button; a pane that is not offers the button and says why. Never both, never neither.
-function termSays(after, next, tries, retryAt, now) {
+// `page` is the page's own `location`, which only the "origin" refusal reads.
+function termSays(after, next, tries, retryAt, now, page) {
+  if (after === "origin") return termOriginSays(page);
   const of = TERM_RETRY_MS.length;
   const secs = Math.max(0, Math.ceil((retryAt - now) / 1000));
   if (after === "drop") {
@@ -4210,6 +4238,19 @@ function termSays(after, next, tries, retryAt, now) {
       body: "There is no condition to wait for, so nothing will reopen it by itself.", offer: true };
   }
   return null;
+}
+
+// What a pane refused for the page's origin says. The host is what `SKEIN_ALLOWED_ORIGINS` lists:
+// no port, and an IPv6 literal without its brackets. Try again rather than tries of its own, since
+// the setting is read when skein-server starts and the page cannot see that happen.
+function termOriginSays(page) {
+  const origin = (page && page.origin) || "this address";
+  const host = String((page && page.hostname) || "").replace(/^\[|\]$/g, "") || "this page's host";
+  return { title: "skein does not serve this page's address",
+    body: `This page is open at ${origin}, and skein refuses its terminals to an address it does not serve. `
+      + "Open the cockpit at its own address instead (`skein doctor` prints it). "
+      + `If a proxy of yours serves skein here, add ${host} to SKEIN_ALLOWED_ORIGINS where skein-server is started, `
+      + "restart skein-server, and press Try again.", offer: true };
 }
 
 // Whether an automatic try may go now: the floor above, per terminal.

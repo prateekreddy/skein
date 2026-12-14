@@ -45,7 +45,7 @@ pub(super) async fn terminal(
     headers: axum::http::HeaderMap,
 ) -> Response {
     if !origin_ok(&headers) {
-        return (StatusCode::FORBIDDEN, "cross-origin terminal blocked").into_response();
+        return refuse_origin(ws, &headers);
     }
     if !skein::util::valid_name(&name) {
         return (
@@ -121,14 +121,29 @@ async fn terminal_session(
             .await;
             return;
         }
+        // What the launcher said on the way up comes back rather than being printed: printed, it
+        // went to this server's own stderr, which nobody reads, so a box relaunched here as the
+        // developer box or UNCOVERED said so to no one (SKEIN-862). Written into this socket, as
+        // `skein attach` writes it to its own stderr, ahead of anything the attach prints.
         let boxed = name.clone();
-        if let Ok(Err(e)) =
-            tokio::task::spawn_blocking(move || skein::fleet::ensure_box_session(&boxed)).await
+        if let Ok((said, ensured)) = tokio::task::spawn_blocking(move || {
+            let mut said = Vec::new();
+            let ensured = skein::fleet::ensure_box_session_telling(&boxed, &mut |notice| {
+                said.push(notice.to_string())
+            });
+            (said, ensured)
+        })
+        .await
         {
-            restored = false;
-            let _ = socket
-                .send(Message::Text(session_not_restored(&name, &e)))
-                .await;
+            for notice in said {
+                let _ = socket.send(Message::Text(launcher_notice(&notice))).await;
+            }
+            if let Err(e) = ensured {
+                restored = false;
+                let _ = socket
+                    .send(Message::Text(session_not_restored(&name, &e)))
+                    .await;
+            }
         }
     }
     let dir = skein::sbx::lookup_dir(&name).unwrap_or_default();
@@ -284,6 +299,12 @@ fn watching_for_box(name: &str) -> String {
     )
 }
 
+/// One of the launcher's notices, as a line of this terminal (SKEIN-862): the words
+/// `say_what_the_launcher_said` gives `skein attach`'s stderr, with the `\r\n` a terminal needs.
+fn launcher_notice(notice: &str) -> String {
+    format!("skein: {notice}\r\n")
+}
+
 /// What a box terminal says when `ensure_box_session` could not bring the box's session back, before
 /// the attach is tried anyway (SKEIN-752).
 ///
@@ -368,7 +389,7 @@ fn skeins_own_fault(what: &str, error: &str, likely: &str, after: &str) -> Strin
 /// hold its PTY permit for ever, and generous, because the browser this is for is a slow one.
 const CLOSE_ACK_WAIT: Duration = Duration::from_secs(5);
 
-async fn hang_up(socket: &mut WebSocket) {
+pub(super) async fn hang_up(socket: &mut WebSocket) {
     let _ = tokio::time::timeout(CLOSE_ACK_WAIT, async {
         while let Some(Ok(msg)) = socket.recv().await {
             if matches!(msg, Message::Close(_)) {
@@ -682,7 +703,7 @@ pub(super) async fn login_terminal(
     headers: axum::http::HeaderMap,
 ) -> Response {
     if !origin_ok(&headers) {
-        return (StatusCode::FORBIDDEN, "cross-origin terminal blocked").into_response();
+        return refuse_origin(ws, &headers);
     }
     if !skein::runtime::valid_runtime(&runtime) {
         return (

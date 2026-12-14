@@ -3,40 +3,6 @@
 
 use super::*;
 
-/// The pattern that matches the agent process and **only** the agent process.
-///
-/// `pkill -f` matches against a process's whole command line, so the bare path matched far more than
-/// intended: the `while true` supervisor that would restart the agent, the tmux session holding that
-/// supervisor, and any shell whose command line merely mentions the path — including the one running
-/// the `pkill`. Retiring an agent by killing its own supervisor is a stop, not a restart, and that
-/// is precisely what happened when this was run outside its usual sandwich: the agent went away and
-/// nothing brought it back.
-///
-/// Anchoring at `python` fixes it, because that is what distinguishes the process from everything
-/// that merely refers to it. Dots are escaped since `-f` takes an extended regular expression and an
-/// unescaped `.` would match any character.
-fn agent_pkill_pattern(path: &str) -> String {
-    format!("^python[0-9.]* {}( |$)", regex_literal(path))
-}
-
-/// A path as a regex that matches only itself.
-///
-/// Only `.` used to be escaped, which is the metacharacter people remember. The path comes from
-/// `fleet_root()` — `$SKEIN_FLEET_ROOT`, which an operator sets — so a `+`, `[`, `(`, `*`, `?` or
-/// `|` in it left the pattern matching something OTHER than the intended process. That pattern is
-/// handed to `pkill -f`, so being wrong there does not mean failing to find the agent; it means
-/// killing whatever else matched.
-fn regex_literal(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' | '\\' => {
-                format!("\\{c}")
-            }
-            c => c.to_string(),
-        })
-        .collect()
-}
-
 /// How large the server's log grows before it is moved aside to `server.log.1`, in bytes.
 const SERVER_LOG_MAX: u64 = 10 << 20;
 
@@ -48,40 +14,6 @@ pub fn server_log_path() -> String {
         .join("server.log")
         .to_string_lossy()
         .into_owned()
-}
-
-/// `argv` (shell words, already quoted) run through `src/door.sh`'s `skein_logged`: everything it
-/// prints still printed, and also appended to `log`, moved to `<log>.1` past `max` bytes. The
-/// reader and its reasons live in door.sh, because start-door.sh runs the same supervisor before
-/// any skein binary exists and carries that file byte for byte (SKEIN-1317); a script that calls
-/// this must start with [`DOOR_SH`] so the function is defined.
-fn logged(argv: &str, log: &str, hold: &str, max: u64) -> String {
-    format!(
-        "SKEIN_LOG_HOLD={} skein_logged {} {max} {argv};",
-        sh_quote(hold),
-        sh_quote(log)
-    )
-}
-
-/// A supervisor loop around `script`: run `body` for ever, and stop when `script` itself is gone.
-///
-/// **The stopping condition is the whole reason this is a function.** Both of skein's supervisors
-/// used to say `while true`, and a fleet deleted out from under either of them left a bash
-/// restarting a python script that no longer existed, twice a second, until the machine was
-/// rebooted. Every integration fixture deletes its fleet root on the way out and so does a fleet a
-/// person destroys; 105 doorway loops and one agent loop were alive on one box when somebody
-/// finally read `ps`. Fixing one and leaving the other is how the second one was found, which is
-/// why the reasoning lives here rather than twice.
-///
-/// Safe as a *condition* rather than as a race in both places, for different reasons. The doorway
-/// is renamed into place ([`install_doorway`]), so its path is never momentarily absent. The agent
-/// is written with `cat >`, which truncates rather than unlinks — the file exists throughout, and a
-/// half-written one is a python that fails and is retried, exactly as before.
-///
-/// A script that dies for any *other* reason still has its file and is still restarted. This ends
-/// only the case where there is nothing left to restart it with.
-fn supervised(script: &str, body: &str) -> String {
-    format!("while [ -f {} ]; do {body} done", sh_quote(script))
 }
 
 // --- The move (delivery §3 4c): skein-server runs inside the fleet it operates -------------------
@@ -427,52 +359,6 @@ pub fn doorway_pane_command() -> String {
     )
 }
 
-/// `skein_logged`'s definition, cut out of `src/door.sh` whole: from its first line to the `}` that
-/// closes it at column 0. Only the function and not the file, because the pane command travels as
-/// one tmux argument under tmux's 16 KB ceiling (`TMUX_COMMAND_CEILING`), and door.sh's comments
-/// would spend it.
-fn skein_logged_definition() -> &'static str {
-    let start = DOOR_SH
-        .find("\nskein_logged() {\n")
-        .expect("src/door.sh defines skein_logged")
-        + 1;
-    let end = start
-        + DOOR_SH[start..]
-            .find("\n}\n")
-            .expect("skein_logged closes at column 0")
-        + 3;
-    &DOOR_SH[start..end]
-}
-
-/// The pane command [`start_server`] gives tmux: door.sh's `skein_logged`, then a supervisor loop
-/// running the doorway through it. start-door.sh's loop is the same words, and it hands its pane
-/// the same function with `declare -f`; `start_door_sh_supervises_the_way_start_server_does`
-/// holds the two together.
-fn server_supervisor() -> String {
-    let body = supervised(
-        &server_doorway_path(),
-        &format!(
-            "began=$(date +%s); \
-             {doorway} \
-             [ $(($(date +%s) - began)) -lt 5 ] && sleep 2;",
-            doorway = logged(
-                &format!(
-                    "env SKEIN_HOME={home} python3 {doorway} {port} {server} {stamp}",
-                    home = sh_quote(&skein_home().to_string_lossy()),
-                    doorway = sh_quote(&server_doorway_path()),
-                    port = server_sandbox_port(),
-                    server = sh_quote(&server_path()),
-                    stamp = sh_quote(&server_door_stamp_path()),
-                ),
-                &server_log_path(),
-                &format!("{}/fenced", fleet_private_dir()),
-                SERVER_LOG_MAX,
-            ),
-        ),
-    );
-    format!("{}\n{body}", skein_logged_definition())
-}
-
 /// Start the doorway, which opens the socket and only then runs the server behind it.
 ///
 /// The ordering the item exists for is not enforced here — it is *structural*: there is no
@@ -481,18 +367,20 @@ fn server_supervisor() -> String {
 /// command because the volume is mounted into the sandbox at its host path and the sandbox's own
 /// environment has never heard of it.
 ///
-/// **The supervisor's delay is conditional, and that is the point.** Every second between the
-/// doorway dying and its replacement binding is a second the cockpit's port stands empty with
-/// boxes already running — so a doorway that had been up is restarted in the time python takes to
-/// start, and only one that died in its first five seconds is slept on. Unconditional (which this
-/// was) meant a two-second window on every crash; unconditionally instant would turn a doorway
-/// that cannot start at all into a busy loop on a sandbox that is already unwell.
-///
-/// **The loop ends when the doorway it supervises is gone** — see [`supervised`], which is where
-/// that is decided and why.
+/// **The supervisor is `src/door.sh`'s `skein_door_start`** (SKEIN-1202), the one start-door.sh
+/// calls too, and door.sh says why its loop stops when the doorway is gone and why its back-off is
+/// conditional. It was typed twice — here in Rust, and again in start-door.sh's shell — and held
+/// together by a test comparing the two, which is a guard on a copy rather than one source.
 pub fn start_server(sandbox: &str) -> Result<(), String> {
-    let sock = server_tmux_sock();
-    let inner = server_supervisor();
+    own_sandbox(sandbox)
+        .exec(&start_server_script(), Duration::from_secs(30))
+        .map(|_| ())
+        .map_err(|e| format!("starting skein-server in {sandbox}: {e}"))
+}
+
+/// What [`start_server`] runs in the sandbox. Its own function so the test that holds the
+/// supervisor to one source can read the bytes without a sandbox to run them in.
+fn start_server_script() -> String {
     // The socket lives under `private/`, which — unlike the `.skein` it used to sit in — is not
     // already there on a fleet that has never started a box: `box-session.sh` makes it at box start
     // and `bootstrap.sh` does not make it at all. tmux does not create a socket's parent, so without
@@ -504,43 +392,54 @@ pub fn start_server(sandbox: &str) -> Result<(), String> {
     // re-run `bootstrap.sh` since SKEIN-529 still supervises its doorway there, and starting one on
     // the new socket beside it gives two supervisors contending for one port — SKEIN-1020's state,
     // reached from Rust. So it is asked, and left alone; moving it is `start-door.sh`'s job.
-    let script = format!(
-        "mkdir -p {private} && chmod 700 {private}; \
+    format!(
+        "{DOOR_SH}\nmkdir -p {private} && chmod 700 {private}; \
          tmux -S {sock} has-session -t {session} 2>/dev/null && exit 0; \
          tmux -S {old} has-session -t {session} 2>/dev/null && exit 0; \
-         tmux -S {sock} new-session -d -s {session} {inner}",
+         skein_door_start {sock} {doorway} {port} {server} {stamp} {home} {hold} {log} \
+         {SERVER_LOG_MAX}",
         private = sh_quote(&fleet_private_dir()),
-        sock = sh_quote(&sock),
-        old = sh_quote(&pre_move_server_tmux_sock()),
-        session = sh_quote(SERVER_SESSION),
-        inner = sh_quote(&inner),
-    );
-    own_sandbox(sandbox)
-        .exec(&script, Duration::from_secs(30))
-        .map(|_| ())
-        .map_err(|e| format!("starting skein-server in {sandbox}: {e}"))
-}
-
-/// Stop the doorway and the server it holds. Ending the session ends the supervisor loop, the
-/// doorway and — same process group — the server it forked; the `pkill`s are for anything that
-/// somehow outlived its session, and are allowed to find nothing.
-///
-/// **Both sockets** (SKEIN-1025). On a fleet whose supervisor is still on the pre-move socket
-/// ([`pre_move_server_tmux_sock`]), a kill-session on the new one found nothing, the `pkill` ended
-/// the doorway, and the surviving supervisor loop started it again two seconds later — a stop that
-/// did not stop.
-pub fn stop_server(sandbox: &str) {
-    let script = format!(
-        "tmux -S {sock} kill-session -t {session} 2>/dev/null; \
-         tmux -S {old} kill-session -t {session} 2>/dev/null; \
-         pkill -f {doorway} 2>/dev/null; pkill -f {server} 2>/dev/null; true",
         sock = sh_quote(&server_tmux_sock()),
         old = sh_quote(&pre_move_server_tmux_sock()),
         session = sh_quote(SERVER_SESSION),
-        doorway = sh_quote(&agent_pkill_pattern(&server_doorway_path())),
-        server = sh_quote(&format!("^{}( |$)", regex_literal(&server_path()))),
-    );
-    let _ = own_sandbox(sandbox).exec(&script, Duration::from_secs(30));
+        doorway = sh_quote(&server_doorway_path()),
+        port = server_sandbox_port(),
+        server = sh_quote(&server_path()),
+        stamp = sh_quote(&server_door_stamp_path()),
+        home = sh_quote(&skein_home().to_string_lossy()),
+        hold = sh_quote(&format!("{}/fenced", fleet_private_dir())),
+        log = sh_quote(&server_log_path()),
+    )
+}
+
+/// Stop the doorway and the server it holds: `src/door.sh`'s `skein_door_stop`. Ending the session
+/// ends the supervisor loop, the doorway and — it dies with its parent — the server it forked. What
+/// outlived its session is then ended **by pid**: the doorway the stamp or a supervisor names, and
+/// its children, each written down with its start time before anything is signalled.
+///
+/// It was `pkill -f` on the doorway's path and on the server's (SKEIN-1202). A pattern matches a
+/// command line, so any process that mentioned either path — a box's shell, an editor, a `grep` —
+/// was ended with them, and nothing about the stop needed a guess: door.sh already names the
+/// doorway by pid for the reload.
+///
+/// **Both sockets** (SKEIN-1025). On a fleet whose supervisor is still on the pre-move socket
+/// ([`pre_move_server_tmux_sock`]), a kill-session on the new one found nothing, the doorway was
+/// ended, and the surviving supervisor loop started it again two seconds later — a stop that did
+/// not stop.
+pub fn stop_server(sandbox: &str) {
+    let _ = own_sandbox(sandbox).exec(&stop_server_script(), Duration::from_secs(30));
+}
+
+/// What [`stop_server`] runs in the sandbox, readable without one.
+fn stop_server_script() -> String {
+    format!(
+        "{DOOR_SH}\nskein_door_stop {stamp} {port} {doorway} {sock} {old}",
+        stamp = sh_quote(&server_door_stamp_path()),
+        port = server_sandbox_port(),
+        doorway = sh_quote(&server_doorway_path()),
+        sock = sh_quote(&server_tmux_sock()),
+        old = sh_quote(&pre_move_server_tmux_sock()),
+    )
 }
 
 /// Stop the cockpit **without closing its door** — `skein cockpit-stop`.
@@ -775,13 +674,10 @@ mod tests {
                 .args([
                     "-c",
                     &format!(
-                        "{DOOR_SH}\n{}",
-                        logged(
-                            &format!("sh -c {}", sh_quote(command)),
-                            &log.to_string_lossy(),
-                            &dir.join("held").to_string_lossy(),
-                            64
-                        )
+                        "{DOOR_SH}\nSKEIN_LOG_HOLD={} skein_logged {} 64 sh -c {};",
+                        sh_quote(&dir.join("held").to_string_lossy()),
+                        sh_quote(&log.to_string_lossy()),
+                        sh_quote(command)
                     ),
                 ])
                 .output()
@@ -901,17 +797,19 @@ mod tests {
         std::env::remove_var("SKEIN_HOME");
     }
 
-    /// A supervisor runs its script again and again, and stops when the script is gone.
+    /// A supervisor runs its doorway again and again, and stops when the doorway is gone.
     ///
-    /// Run as `bash` rather than asserted as a string, because the claim is about what the loop
-    /// *does* — and the failure it guards against does not look like a wrong string, it looks like
-    /// a process nobody ever notices. Both of skein's supervisors said `while true`; a fleet
-    /// deleted out from under either left a bash restarting a python script that no longer existed,
-    /// twice a second, for ever. 105 doorway loops and one agent loop were alive on one box.
+    /// Run rather than asserted as a string, because the claim is about what the loop *does* — and
+    /// the failure it guards against does not look like a wrong string, it looks like a process
+    /// nobody ever notices. Both of skein's supervisors said `while true`; a fleet deleted out from
+    /// under either left a bash restarting a python script that no longer existed, twice a second,
+    /// for ever. 105 doorway loops and one agent loop were alive on one box.
     ///
-    /// Under `timeout`, because the bug's symptom *is* not-terminating: without it, reintroducing
-    /// `while true` would hang this test rather than fail it, and a hang is the one result nobody
-    /// reads. Exit 124 is what `timeout` reports when it had to kill, and it is asserted by name.
+    /// The loop is `src/door.sh`'s `skein_door_pane`, the one both supervisors start, run by `sh`
+    /// as tmux runs a pane; the "doorway" is a python script that counts its runs and, in the first
+    /// case, deletes itself. Under `timeout`, because the bug's symptom *is* not-terminating:
+    /// without it, reintroducing `while true` would hang this test rather than fail it. Exit 124 is
+    /// what `timeout` reports when it had to kill, and it is asserted by name.
     ///
     /// The doorway's half of this is also proved end to end, against real tmux and a real fleet
     /// root, by `fleet_move::a_supervisor_whose_fleet_is_gone_stops_rather_than_restarting_for_ever`.
@@ -924,25 +822,38 @@ mod tests {
         let script = dir.join("supervised.py");
         let ticks = dir.join("ticks");
 
-        // Runs while the script is there, and the body removes it — so this must tick exactly once
-        // and then end. Ticking for ever is the bug; ticking never would mean the loop was already
-        // broken for the ordinary case, which is what the second half below rules out.
-        let run = |body: &str| -> std::process::Output {
+        let run = || -> std::process::Output {
+            let pane = format!(
+                "{DOOR_SH}\npane=$(skein_door_pane {d} 7878 {srv} {st} {h} {hold} {log} 4096) \
+                 || exit 3; exec sh -c \"$pane\"",
+                d = sh_quote(&script.to_string_lossy()),
+                srv = sh_quote(&dir.join("server").to_string_lossy()),
+                st = sh_quote(&dir.join("stamp").to_string_lossy()),
+                h = sh_quote(&dir.to_string_lossy()),
+                hold = sh_quote(&dir.join("held").to_string_lossy()),
+                log = sh_quote(&dir.join("server.log").to_string_lossy()),
+            );
             std::process::Command::new("timeout")
-                .arg("5")
-                .arg("bash")
-                .arg("-c")
-                .arg(supervised(&script.to_string_lossy(), body))
+                .args(["5", "bash", "-c", &pane])
                 .output()
                 .expect("bash")
         };
+        let doorway = |and_then: &str| {
+            std::fs::write(
+                &script,
+                format!(
+                    "import os, sys\nopen({t:?}, 'a').write('tick\\n')\n{and_then}\n",
+                    t = ticks.to_string_lossy()
+                ),
+            )
+            .unwrap()
+        };
 
-        std::fs::write(&script, "").unwrap();
-        let out = run(&format!(
-            "echo tick >> {t}; rm -f {s};",
-            t = sh_quote(&ticks.to_string_lossy()),
-            s = sh_quote(&script.to_string_lossy()),
-        ));
+        // Runs while the script is there, and the script removes itself — so this must tick
+        // exactly once and then end. Ticking for ever is the bug; ticking never would mean the loop
+        // was already broken for the ordinary case, which is what the second half rules out.
+        doorway("os.remove(sys.argv[0])");
+        let out = run();
         assert_ne!(
             out.status.code(),
             Some(124),
@@ -951,21 +862,24 @@ mod tests {
              nothing left to run and nothing that will ever reap it"
         );
         assert_eq!(
+            out.status.code(),
+            Some(0),
+            "the pane did not run: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
             std::fs::read_to_string(&ticks)
                 .unwrap_or_default()
                 .lines()
                 .count(),
             1,
             "a supervisor whose script is present must run it — this one did not, so it would \
-             never restart a doorway or an agent that merely crashed either"
+             never restart a doorway that merely crashed either"
         );
 
         // And with nothing there to begin with, it does not run at all.
         let _ = std::fs::remove_file(&ticks);
-        let out = run(&format!(
-            "echo tick >> {};",
-            sh_quote(&ticks.to_string_lossy())
-        ));
+        let out = run();
         assert_ne!(
             out.status.code(),
             Some(124),
@@ -974,63 +888,6 @@ mod tests {
         assert!(!ticks.exists(), "it ran a script that was not there");
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Retiring the agent must not kill the thing that restarts it.
-    ///
-    /// `pkill -f` matches a process's entire command line, and the bare path appears in the command
-    /// line of every process in the chain: the python agent, the `while true` supervisor that
-    /// restarts it, the tmux session holding that supervisor, and any shell that so much as names
-    /// the path — including the one running the `pkill` itself.
-    ///
-    /// This is not theoretical. Run on its own, the old pattern took down the supervisor along with
-    /// the agent, so nothing came back and the transport stayed dead until someone started a new
-    /// tmux session by hand. It was survivable in place only because the agent's retirement was
-    /// sandwiched between its `tmux kill-session` and its restart, which is a dangerous thing for a
-    /// line to depend on.
-    ///
-    /// Checked with `grep -E`, which is the same extended-regex engine `pkill -f` uses, against the
-    /// real command lines taken from `ps` on a live fleet.
-    #[test]
-    fn retiring_the_agent_matches_the_agent_and_nothing_that_restarts_it() {
-        let path = "/boxes/.skein/fleet-agent.py";
-        let pattern = agent_pkill_pattern(path);
-        let matches = |cmdline: &str| -> bool {
-            std::process::Command::new("grep")
-                .arg("-E")
-                .arg(&pattern)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::null())
-                .spawn()
-                .and_then(|mut c| {
-                    use std::io::Write;
-                    c.stdin.take().unwrap().write_all(cmdline.as_bytes())?;
-                    c.wait()
-                })
-                .map(|s| s.success())
-                .unwrap_or(false)
-        };
-
-        assert!(
-            matches("python3 /boxes/.skein/fleet-agent.py 8317 /boxes/.skein/fleet-agent.token\n"),
-            "the agent itself is no longer matched, so a stranded python survives: {pattern}"
-        );
-        for spared in [
-            // The supervisor. Killing this is what turned a retirement into an outage.
-            "bash -c while true; do python3 '/boxes/.skein/fleet-agent.py' 8317 '/boxes/.skein/fleet-agent.token'; sleep 2; done\n",
-            // The tmux session that holds it.
-            "tmux new-session -d -s skein-fleet-agent while true; do python3 '/boxes/.skein/fleet-agent.py' 8317 'x'; sleep 2; done\n",
-            // A shell that merely mentions the path — such as the one running this very pkill.
-            "bash -c pkill -f /boxes/.skein/fleet-agent.py\n",
-            "bash -c install -m 700 src/fleet-agent.py /boxes/.skein/fleet-agent.py\n",
-            // A different file that happens to share the prefix.
-            "python3 /boxes/.skein/fleet-agent.python-backup 1 2\n",
-        ] {
-            assert!(
-                !matches(spared),
-                "would be killed and must not be: {spared:?} against {pattern}"
-            );
-        }
     }
 
     /// **The refusal names the squat**, or a person reads it as a transient fault and retries.
@@ -1389,48 +1246,48 @@ mod tests {
         assert_eq!(publishes.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
-    /// **Both supervisors log the doorway through one reader** (SKEIN-1317).
+    /// **The cockpit's supervisor is started one way, and stopped one way** (SKEIN-1202, and
+    /// SKEIN-1317 for its log).
     ///
-    /// `start_server` ran the doorway through a reader that keeps `server.log`; start-door.sh,
-    /// which bootstrap.sh writes and runs before any skein binary exists, ran it bare. The reader
-    /// is now `src/door.sh`'s `skein_logged`, whose one copy in start-door.sh
-    /// `the_doorway_is_found_one_way` holds byte for byte. What each assertion catches:
-    /// - `start_server`'s pane command not defining it, or not calling it — the Rust path unlogged;
-    /// - start-door.sh's loop not calling it, or calling it with another file or another cap;
-    /// - start-door.sh's pane not given the definition, so the call fails and nothing starts.
+    /// `start_server` built the supervisor loop in Rust while start-door.sh typed it again in
+    /// shell, and a test compared the two; both call `src/door.sh`'s `skein_door_start` now, and
+    /// `stop_server` calls its `skein_door_stop`. What each assertion catches:
+    /// - `start_server` or `stop_server` not running door.sh — a start or a stop typed beside it;
+    /// - either supervisor started with another log file or another cap, so one path is unlogged;
+    /// - a second copy of the loop anywhere under `src/`, `warden/src/`, `tools/` or in
+    ///   `bootstrap.sh` outside its copy of door.sh: a line that runs the doorway with `python3`, or
+    ///   that carries the loop's back-off.
     ///
-    /// That a fresh install's door does write the log is `tests/fleet_move.rs`'s
-    /// `bootstrap_on_a_fresh_fleet_starts_one_supervisor_serving_what_it_built`, for real.
+    /// That the loop it starts does run, log and stop is
+    /// `a_supervisor_stops_when_the_script_it_restarts_is_gone` and `tests/fleet_move.rs`, for real.
     #[test]
-    fn start_door_sh_supervises_the_way_start_server_does() {
+    fn the_supervisor_is_started_and_stopped_one_way() {
         let _g = crate::testutil::env_lock();
         let tmp = crate::testutil::tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_FLEET_ROOT", tmp.join("fleet"))
             .set("SKEIN_HOME", tmp.join("home"));
-        let pane = server_supervisor();
-        let defined = skein_logged_definition();
+        let start = start_server_script();
         assert!(
-            defined.starts_with("skein_logged() {\n") && defined.ends_with("\n}\n"),
-            "skein_logged was not cut out of src/door.sh whole:\n{defined}"
+            start.starts_with(DOOR_SH),
+            "start_server does not run src/door.sh, so its supervisor is not start-door.sh's"
         );
         assert!(
-            pane.starts_with(defined),
-            "start_server's pane does not define src/door.sh's skein_logged"
-        );
-        // One tmux argument, quoted once more by `start_server`: well under the ceiling, so the
-        // definition riding along cannot be what starts refusing the cockpit's door.
-        assert!(
-            sh_quote(&pane).len() < TMUX_COMMAND_CEILING / 4,
-            "the pane command is {} bytes",
-            sh_quote(&pane).len()
-        );
-        assert!(
-            pane.contains(&format!(
-                "skein_logged {} {SERVER_LOG_MAX} env SKEIN_HOME=",
+            start.contains(&format!(
+                "skein_door_start {} {} {} ",
+                sh_quote(&server_tmux_sock()),
+                sh_quote(&server_doorway_path()),
+                server_sandbox_port()
+            )) && start.ends_with(&format!(
+                "{} {SERVER_LOG_MAX}",
                 sh_quote(&server_log_path())
             )),
-            "start_server does not run the doorway through skein_logged into server.log:\n{pane}"
+            "start_server does not start door.sh's supervisor logging into server.log:\n{start}"
+        );
+        let stop = stop_server_script();
+        assert!(
+            stop.starts_with(DOOR_SH) && stop.contains("\nskein_door_stop "),
+            "stop_server does not end the cockpit through src/door.sh:\n{stop}"
         );
 
         let bootstrap = include_str!("../../bootstrap.sh");
@@ -1440,17 +1297,128 @@ mod tests {
         );
         assert!(
             bootstrap.contains(
-                "skein_logged '$skein_home/server.log' $log_max env SKEIN_HOME='$skein_home' \
-                 python3 '$doorway'"
+                "skein_door_start \"$sock\" \"$doorway\" \"$port\" \"$server\" \"$stamp\" \
+                 \"$skein_home\" \"$private/fenced\" \\\n    \"$skein_home/server.log\" \"$log_max\""
             ),
-            "start-door.sh's supervisor does not run the doorway through skein_logged into the \
-             volume's server.log"
+            "start-door.sh does not start door.sh's supervisor logging into the volume's server.log"
         );
+
+        // Spelled in pieces so these lines are not themselves ones the scan finds.
+        let backoff = format!("-lt 5 ] && {} 2", "sleep");
+        let mut copies = Vec::new();
+        for (rel, line) in script_lines_outside_door_sh() {
+            if line.contains(&backoff) || runs_a_doorway(&line) {
+                copies.push(format!("{rel}: {}", line.trim()));
+            }
+        }
         assert!(
-            bootstrap.contains(
-                "new-session -d -s skein-server \"$(declare -f skein_logged)\n$supervise\""
-            ),
-            "start-door.sh's pane is not given skein_logged's definition"
+            copies.is_empty(),
+            "the cockpit's supervisor loop is written outside src/door.sh — call skein_door_start \
+             instead:\n{}",
+            copies.join("\n")
+        );
+    }
+
+    /// Whether `line` runs a doorway with python: `python3`, then a word naming a doorway.
+    fn runs_a_doorway(line: &str) -> bool {
+        let mut words = line.split_whitespace();
+        while let Some(w) = words.next() {
+            if w.ends_with("python3") {
+                if let Some(next) = words.clone().next() {
+                    if next.to_ascii_lowercase().contains("doorway") {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Every line of every script skein ships or runs — `bootstrap.sh`, and the `.rs`, `.sh` and
+    /// `.py` files under `src/`, `warden/src/` and `tools/` — except `src/door.sh`, bootstrap.sh's
+    /// copy of it, and comment lines, as `(path, line)`.
+    fn script_lines_outside_door_sh() -> Vec<(String, String)> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = vec![root.join("bootstrap.sh")];
+        let mut dirs = vec![
+            root.join("src"),
+            root.join("warden/src"),
+            root.join("tools"),
+        ];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p
+                    .extension()
+                    .is_some_and(|x| x == "rs" || x == "sh" || x == "py")
+                {
+                    files.push(p);
+                }
+            }
+        }
+        assert!(files.len() > 100, "the walk found {} files", files.len());
+        let mut lines = Vec::new();
+        for f in &files {
+            let rel = f.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            if rel == "src/door.sh" {
+                continue;
+            }
+            let text = std::fs::read_to_string(f).unwrap();
+            let outside = match (text.find(DOOR_COPY_BEGIN), text.find(DOOR_COPY_END)) {
+                (Some(b), Some(e)) => format!("{}{}", &text[..b], &text[e..]),
+                _ => text,
+            };
+            for line in outside.lines() {
+                let l = line.trim_start();
+                if l.starts_with('#') || l.starts_with("//") {
+                    continue;
+                }
+                lines.push((rel.clone(), line.to_string()));
+            }
+        }
+        lines
+    }
+
+    const DOOR_COPY_BEGIN: &str = "# >>> door.sh";
+    const DOOR_COPY_END: &str = "# <<< door.sh\n";
+
+    /// **No process skein ends is found by its command line** (SKEIN-1202).
+    ///
+    /// `pkill` matches a pattern against a process's name or, with `-f`, its whole command line, so
+    /// it ends whatever else matches: `stop_server` ended any process that mentioned the doorway's
+    /// or the server's path, and a box's shell or editor can. skein ends a process by the pid it
+    /// recorded or the group it made (`util::end_group`, `src/door.sh`'s `skein_door_stop`).
+    ///
+    /// The one `pkill` left is a line skein hands a person rather than runs:
+    /// `warden_client::Act::Untunnel`'s, which ends an `ssh` the person started themselves, so
+    /// there is no pid skein could know. It is anchored at the command's first word, `ssh`, so a
+    /// process that merely mentions the forward does not match it
+    /// (`machine::tunnel`'s `the_line_that_ends_a_forgotten_tunnel_ends_its_ssh_and_no_other`).
+    ///
+    /// **What would make this fail:** a `pkill` on any non-comment line in a scanned file other
+    /// than those two, `pgrep` included, since its pids are a pattern's answer too.
+    #[test]
+    fn no_process_is_ended_by_a_pattern_over_its_command_line() {
+        // The Untunnel line, and the test that runs it.
+        const PERMITTED: &[&str] = &["src/warden_client.rs", "src/machine/tunnel.rs"];
+        let mut found = Vec::new();
+        for (rel, line) in script_lines_outside_door_sh() {
+            if PERMITTED.contains(&rel.as_str()) {
+                continue;
+            }
+            if line
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|w| w == concat!("pk", "ill") || w == concat!("pg", "rep"))
+            {
+                found.push(format!("{rel}: {}", line.trim()));
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "a process is ended by a pattern over its command line — record its pid instead:\n{}",
+            found.join("\n")
         );
     }
 
@@ -1484,8 +1452,8 @@ mod tests {
             );
         }
 
-        const BEGIN: &str = "# >>> door.sh";
-        const END: &str = "# <<< door.sh\n";
+        const BEGIN: &str = DOOR_COPY_BEGIN;
+        const END: &str = DOOR_COPY_END;
         let bootstrap = include_str!("../../bootstrap.sh");
         assert_eq!(
             bootstrap.matches(BEGIN).count(),
@@ -1504,47 +1472,130 @@ mod tests {
              it between the markers, whole."
         );
 
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut files = vec![root.join("bootstrap.sh")];
-        let mut dirs = vec![root.join("src")];
-        while let Some(d) = dirs.pop() {
-            for e in std::fs::read_dir(&d).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    dirs.push(p);
-                } else if p.extension().is_some_and(|x| x == "rs" || x == "sh") {
-                    files.push(p);
-                }
-            }
-        }
-        assert!(files.len() > 100, "the walk found {} files", files.len());
         // Spelled in two pieces so this line is not itself one the scan finds.
         let signal = format!("kill -{}", "USR1");
-        let mut senders = Vec::new();
-        for f in &files {
-            let rel = f.strip_prefix(root).unwrap().to_string_lossy().into_owned();
-            if rel == "src/door.sh" {
-                continue;
-            }
-            let text = std::fs::read_to_string(f).unwrap();
-            let outside = match (text.find(BEGIN), text.find(END)) {
-                (Some(b), Some(e)) => format!("{}{}", &text[..b], &text[e..]),
-                _ => text,
-            };
-            for line in outside.lines() {
-                let l = line.trim_start();
-                if l.starts_with('#') || l.starts_with("//") {
-                    continue;
-                }
-                if l.contains(&signal) {
-                    senders.push(format!("{rel}: {}", line.trim()));
-                }
-            }
-        }
+        let senders: Vec<String> = script_lines_outside_door_sh()
+            .into_iter()
+            .filter(|(_, line)| line.contains(&signal))
+            .map(|(rel, line)| format!("{rel}: {}", line.trim()))
+            .collect();
         assert!(
             senders.is_empty(),
             "the doorway is signalled outside src/door.sh — call skein_door_reload instead:\n{}",
             senders.join("\n")
+        );
+    }
+
+    /// **A stop ends the doorway and its children by pid, and nothing else that looks like it**
+    /// (SKEIN-1202). Run against the real `src/door.sh`, with the supervisor's sockets absent, so
+    /// the stamp is the only way to the doorway: the case a stop exists for, a doorway that
+    /// outlived its session.
+    ///
+    /// The doorway stand-in starts a child that ignores its parent's death, as a server whose
+    /// `die_with_parent` failed would; the stranger's command line is the doorway's own, exactly,
+    /// which is the most any pattern could know about it. **What would make this fail:**
+    /// `skein_door_stop` not signalling the stamped pid (the doorway survives), not recording its
+    /// children before the doorway dies (the child survives, reparented and unfindable), or
+    /// ending processes by their command line, as the `pkill -f` it replaced did (the stranger is
+    /// ended too).
+    #[test]
+    fn a_stop_ends_the_doorway_and_its_children_by_pid_and_spares_a_lookalike() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        let tmp = crate::testutil::tempdir();
+        let doorway = tmp.join("server-doorway.py");
+        let stamp = tmp.join("server.door");
+        let child_pid = tmp.join("child.pid");
+        let port = 47919;
+        let spawn = |script: String| {
+            Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .arg(&doorway)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn a stand-in")
+        };
+        let mut door = spawn(format!(
+            "sleep 300 & echo $! > {}; while :; do sleep 0.05; done",
+            sh_quote(&child_pid.to_string_lossy())
+        ));
+        let mut lookalike = spawn("while :; do sleep 0.05; done".into());
+        std::fs::write(&stamp, format!("{} {port}\n", door.id())).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let child = loop {
+            if let Some(pid) = std::fs::read_to_string(&child_pid)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+            {
+                break pid;
+            }
+            assert!(
+                Instant::now() < until,
+                "the stand-in never started its child"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let alive = |pid: i32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map(|s| {
+                    s.rsplit_once(") ")
+                        .is_some_and(|(_, rest)| !rest.starts_with('Z'))
+                })
+                .unwrap_or(false)
+        };
+        assert!(alive(child), "the child was not running before the stop");
+
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "{DOOR_SH}\nskein_door_stop {} {port} {} {} {}",
+                sh_quote(&stamp.to_string_lossy()),
+                sh_quote(&doorway.to_string_lossy()),
+                sh_quote(&tmp.join("absent.tmux").to_string_lossy()),
+                sh_quote(&tmp.join("absent-too.tmux").to_string_lossy()),
+            ))
+            .output()
+            .expect("run src/door.sh");
+
+        let until = Instant::now() + Duration::from_secs(5);
+        let door_ended = loop {
+            if door.try_wait().unwrap().is_some() {
+                break true;
+            }
+            if Instant::now() > until {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let child_ended = !alive(child);
+        let lookalike_ended = lookalike.try_wait().unwrap().is_some();
+        for c in [&mut door, &mut lookalike] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if !child_ended {
+            let _ = Command::new("kill").arg(child.to_string()).status();
+        }
+        assert!(door_ended, "the doorway its stamp names outlived the stop");
+        assert!(
+            child_ended,
+            "the doorway's child outlived the stop, so a server whose doorway was ended goes on \
+             holding the inherited listener"
+        );
+        assert!(
+            !lookalike_ended,
+            "a process the stamp does not name was ended because its command line is the \
+             doorway's — a stop by pattern"
+        );
+        // Last, because a stop by pattern also ends the shell running it, whose command line
+        // carries the doorway's path too — that failure is the one above, said more plainly.
+        assert!(
+            out.status.success(),
+            "skein_door_stop failed: {}",
+            String::from_utf8_lossy(&out.stderr)
         );
     }
 

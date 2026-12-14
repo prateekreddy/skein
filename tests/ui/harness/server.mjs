@@ -300,7 +300,7 @@ function fixtureTmuxDir(base) {
  *   a Ctrl-C skips it entirely, and node runs no `exit` handler for SIGINT at all.
  * - It would not be enough if it always ran. The tmux server is **not** `skein-server`'s child:
  *   the server starts a detached session at `<fleet>/.skein/server.tmux` (`fleet::server_tmux_sock`)
- *   whose window is `fleet::supervised`'s `while [ -f <doorway> ]; do … done`, and that loop
+ *   whose window is door.sh's `skein_door_pane` loop, `while [ -f <doorway> ]; do … done`, and that loop
  *   outlives whatever started it. Measured: a *passing* `smoke.mjs` left three processes behind —
  *   the tmux server, the loop, and the python it had just respawned.
  *
