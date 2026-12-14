@@ -654,11 +654,11 @@ on the strength of the repair — read them before cutting.** The four comments 
   both are live.
 - `src/bin/skein.rs:1203` — `skein doctor`'s, kept deliberately: `src/fleet/mod.rs`'s module doc records
   that a command whose job is reporting on invariants is the one place to state this one.
-- `src/update.rs:488` — `settle(sandbox: &str)` takes its argument, so a caller may pass anything.
+- `src/update.rs:496` — `settle(sandbox: &str)` takes its argument, so a caller may pass anything.
   Its production callers pass `place::fleet_sandbox()`, which the repair makes non-empty, but the
   module's own tests call `log_from("", 0)`, and this half of the guard is what keeps them from
   asking a sandbox.
-- `src/update.rs:750` — `cancel`'s refusal, "there is no fleet sandbox to stop an update in", added
+- `src/update.rs:758` — `cancel`'s refusal, "there is no fleet sandbox to stop an update in", added
   by SKEIN-1037 after the census above was first taken. The same shape as `settle`: `cancel` takes
   its argument, and its one caller, `api_update_cancel`, passes `place::fleet_sandbox()`. So no
   route in this tree reaches it; by [§0b](#0b-what-the-dequeue-did-to-the-code-skein-777)'s
@@ -947,7 +947,7 @@ their `where` column instead, which is exactly what blinded the misanchor gate t
 | `src/fleet/start.rs:469` | {why} — {name} IS running … but it has no hooks or kit, so the board cannot see its turns. Run `skein restart {name}` again{…} | **R** — the provisioning `exec` failing after the session is already up | `skein start` / Launch whose provisioning failed, and `skein attach` or a cockpit reconnect that relaunched a box (`ensure_box_session`, SKEIN-1220) | y — and `what_to_look_at` appends kill-vs-timeout-specific advice | yes — the box-ready probe, a poll skein already has · **seventh pass (SKEIN-1827):** C on the keystroke arm — the line names `skein restart {name}`, which provisions again; provisioning again unasked, minutes of it inside a running box, is a decision this pass did not make | C |
 | `src/fleet/resize.rs:316` (`room_to_copy_out`) | copying the boxes out needs about {n} MiB and the host has {m} MiB free … | **R** — `skein save` with host free space below `boxes + boxes/5` MiB | `skein save`, cockpit Save | y — "Freeing space, or `skein stop`ping boxes you do not need, makes room." | yes — free space crossing the threshold; a numeric poll · **seventh pass (SKEIN-1827):** C on the keystroke arm — only `skein save` reaches it (`save_boxes` has no server caller), which has exited; freeing space and running it again is the recovery | C |
 | `src/fleet/disk.rs:383` (`stray_advice`) | N directories in {dir} … are neither skein's own nor any box's … if they are yours to delete: rm -rf {paths} | **R** — `skein doctor` above `DISK_FULL_PCT` with orphaned `target-<name>` directories present | `skein doctor` disk section, above `DISK_FULL_PCT` | y — a literal command | yes — the percentage dropping | C |
-| `src/fleet/server.rs:501` (`door_refusal`, for the server-start ask; `cockpit_port_advice` was its other caller) | the cockpit's port :{port} in {sandbox} is not held by the doorway, so do not publish it … | **R** — a sandbox image without python3, so the doorway never starts | the cockpit port-publish flow | y — "check `tmux -S {sock} capture-pane -p -t {session}` in the sandbox, or that python3 is present" | yes — `door_settles` at `src/fleet/server.rs:306` is literally that poll, already written · **seventh pass (SKEIN-1827):** C — re-read 2026-12-14: on the server-start arm nothing can change within one server's life. The ask runs once per start (`src/bin/skein-server/main.rs:287`), and the doorway hands the server its socket (`skein::doorway::inherited`, `src/bin/skein-server/main.rs:775`), so a doorway coming to hold the port is a server started again behind it, which asks again. The `cockpit_port_advice` arm was `request_fleet_create`'s, and went after it (SKEIN-1835), so the server-start ask is the one arm left | C |
+| `src/fleet/server.rs:495` (`door_refusal`, for the server-start ask; `cockpit_port_advice` was its other caller) | the cockpit's port :{port} in {sandbox} is not held by the doorway, so do not publish it … | **R** — a sandbox image without python3, so the doorway never starts | the cockpit port-publish flow | y — "check `tmux -S {sock} capture-pane -p -t {session}` in the sandbox, or that python3 is present" | yes — `door_settles` at `src/fleet/server.rs:300` is literally that poll, already written · **seventh pass (SKEIN-1827):** C — re-read 2026-12-14: on the server-start arm nothing can change within one server's life. The ask runs once per start (`src/bin/skein-server/main.rs:287`), and the doorway hands the server its socket (`skein::doorway::inherited`, `src/bin/skein-server/main.rs:775`), so a doorway coming to hold the port is a server started again behind it, which asks again. The `cockpit_port_advice` arm was `request_fleet_create`'s, and went after it (SKEIN-1835), so the server-start ask is the one arm left | C |
 | `src/fleet/fleetlogin.rs:408` (`share_outcome`) | logged in, but could not hand it to the boxes already running ({why}) — they pick it up when their session next starts | **R** — `skein login` while the sandbox is too busy to answer the share `exec` | `skein login` tail | y — **and it is self-healing by design**, saying so | yes — already | C |
 | `src/fleet/resize.rs:251` | there is no box named {name} in {sandbox} — {root} holds no checkout … Nothing was copied out. `skein ls` lists the boxes there are, and `skein save` with no name saves every one that has a checkout (SKEIN-752, 2026-12) | **R** — `skein save <box>` for a name with no checkout under the fleet root | `skein save <box>` | y — the listing, and the save with no name, which takes every checkout on disk and so cannot name one that is not there | no — the person's next keystroke is the recovery | C |
 | `src/fleet/resize.rs:262` | no box in {sandbox} has a checkout, so there is nothing to save and nothing to do: no box's work is in there to lose (SKEIN-752, 2026-12) — it said no box was *placed*, which is not what `checkouts_on_disk` counts | **R** — `skein save` with no arguments on a fleet with no checkout on disk | `skein save` | y — says there is nothing to do, which is true: nothing of a box's is at risk | no — nothing to watch for | C |
@@ -986,11 +986,13 @@ the reason: the input-validation one-liners guarding `pub(crate)` writers, whose
 `src/files.rs:112`, `src/files.rs:119`, `src/files.rs:392`, `src/files.rs:461`. For the name guards
 in `src/fleet/` — `src/fleet/declared.rs:27`, `src/fleet/declared.rs:63`,
 `src/fleet/declared.rs:146`, `src/fleet/declared.rs:155`, `src/fleet/disk.rs:475`,
-`src/fleet/create.rs:619`, `src/fleet/start.rs:1045`, `src/fleet/install.rs:245` and
-`src/fleet/server.rs:51` — **cannot tell**: the callers are in-crate and were not all traced.
+`src/fleet/create.rs:619` and `src/fleet/start.rs:1045` — **cannot tell**: the callers are
+in-crate and were not all traced. Two more, the detached session's "invalid session name" guards
+in `install.rs` and `server.rs`, are gone: their functions take a checked `util::Name`, so no
+string reaches them unchecked and there is nothing left to refuse (SKEIN-537).
 
-That list is derived, not carried (SKEIN-877). On 2026-12-14 this prints fifteen lines: those
-nine, `src/fleet/resize.rs:202`, whose sentence is person-facing and has its own row below, and five
+That list is derived, not carried (SKEIN-877). On 2026-12-14 this prints thirteen lines: those
+seven, `src/fleet/resize.rs:202`, whose sentence is person-facing and has its own row below, and five
 guards added after the list was written (`10d6160e`, 2026-09-23):
 
 ```sh
@@ -1002,7 +1004,7 @@ is reached in production only from `api_create_box`, which refuses an invalid na
 before calling it, so no person can be shown it while that check stands. The other four — `start_visiting_box`'s
 (`src/fleet/visiting.rs:23`), `box_cleanables`'s (`src/fleet/clean.rs:86`),
 `forget_failed_start`'s (`src/fleet/start.rs:863`) and `record_repo`'s (`src/fleet/names.rs:85`) —
-are **cannot tell** for the nine's reason: their callers were not all traced. None of the five has
+are **cannot tell** for the seven's reason: their callers were not all traced. None of the five has
 a row.
 
 This paragraph used to name four addresses in the old `src/fleet.rs`, and two
@@ -1157,8 +1159,8 @@ page offers only those, so the list is the step.
 - **`src/fleet.rs:2059`** and its five twins — `src/board.rs:44` records that `load_config` repairs
   a blank sandbox name, which would make some of the six unreachable. That cannot be settled by
   reading; it needs a run with a blanked config.
-- **`src/fleet/declared.rs:27`, `src/fleet/declared.rs:146`, `src/fleet/declared.rs:155`,
-  `src/fleet/server.rs:51`** — `pub(crate)` writers whose callers were not
+- **`src/fleet/declared.rs:27`, `src/fleet/declared.rs:146`, `src/fleet/declared.rs:155`** —
+  `pub(crate)` writers whose callers were not
   all traced.
 - **`warden/src/doer.rs:331`** and its siblings — refusals aimed at a skein developer that surface
   as 400 bodies. Whether a person ever reads one was not established.

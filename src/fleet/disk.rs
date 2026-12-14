@@ -296,7 +296,7 @@ fn installed_substrate_dirs() -> std::collections::BTreeSet<String> {
         crate::runtime::turn_state_plugin_dir(),
         // `detached/<session>.sh` is a script named for a session, so the session is a placeholder
         // and only its parent is the directory skein makes.
-        detached_script_path("any")
+        detached_script_path(&Name::new("any").expect("a placeholder session name"))
             .rsplit_once('/')
             .map(|(dir, _)| dir.to_string())
             .unwrap_or_default(),

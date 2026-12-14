@@ -240,10 +240,7 @@ pub fn skein_source_ref() -> String {
 /// Beside the build script rather than beside `detach_named` and `detached_alive` only because
 /// those live in a file another piece of work is changing as this is written; the three are one
 /// family and belong together.
-pub fn stop_detached(sandbox: &str, session: &str) -> Result<(), String> {
-    if !crate::util::valid_name(session) {
-        return Err(format!("invalid session name {session:?}"));
-    }
+pub fn stop_detached(sandbox: &str, session: &Name) -> Result<(), String> {
     own_sandbox(sandbox)
         .exec(
             &stop_command_at(&detached_tmux_sock(), session),
@@ -254,7 +251,7 @@ pub fn stop_detached(sandbox: &str, session: &str) -> Result<(), String> {
 
 /// What [`stop_detached`] runs, against the detached runs' socket `sock` — named with `-S` on both
 /// calls, never left to `$TMUX` (see [`detached_tmux_sock`]).
-pub(super) fn stop_command_at(sock: &str, session: &str) -> String {
+pub(super) fn stop_command_at(sock: &str, session: &Name) -> String {
     let sock = sh_quote(sock);
     let exact = sh_quote(&format!("={session}"));
     let pane = sh_quote(&format!("={session}:"));
