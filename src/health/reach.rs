@@ -107,7 +107,7 @@ pub(super) fn github_reach_health(fleet: &str) -> HealthCheck {
 
 /// **The credential the probe sends, and the only one it ever sends.**
 ///
-/// `skein-test-` by convention across this tree — `tests/github_reach_live.rs:47` sends the same
+/// `skein-test-` by convention across this tree — `status_honouring_env` in `tests/github_reach_live.rs` sends the same
 /// shape for the same reason — so that a copy of it in a log, a terminal or a health report is not
 /// a disclosure. The probe reads a **status code and one rate-limit header** back, and discards
 /// the rest of the response unread: no body, and no credential of anybody's in either direction.
@@ -134,7 +134,7 @@ const ANONYMOUS_CEILING: u32 = 60;
 
 /// **What the sandbox proxy did with a credential it was handed** (SKEIN-548).
 ///
-/// The question `NO_PROXY` cannot answer. `src/box-session.sh:2098` routes a scoped box's `git`
+/// The question `NO_PROXY` cannot answer. `gh_direct` in `src/box-session.sh` routes a scoped box's `git`
 /// and `gh` around the proxy, and the launcher says in its own comment that this narrows the
 /// normal path rather than containing anything — "a variable anything can set again is not a
 /// containment". So what matters is what the proxy does to a request that *is* on it, and the only
@@ -207,7 +207,7 @@ pub(crate) fn proxy_injection_line(seen: ProxyCredential, fleet: &str) -> Health
 /// Send [`PROBE_CREDENTIAL`] to `target` **through `proxy`** and classify what comes back.
 ///
 /// `--noproxy ''` empties curl's bypass list rather than inheriting it, and that is load-bearing:
-/// in a scoped box `$NO_PROXY` names exactly the GitHub hosts (`src/box-session.sh:2098`), so a
+/// in a scoped box `$NO_PROXY` names exactly the GitHub hosts (`gh_direct` in `src/box-session.sh`), so a
 /// probe that honoured it would go direct and answer a question nobody asked — "does GitHub refuse
 /// a garbage token", to which the answer is always yes.
 ///

@@ -1480,7 +1480,7 @@ mod cockpit_routes {
     /// behaviour, so no input makes this see less than the per-line filter saw. The one it cannot
     /// answer is a line of a multi-line template literal that begins with `/*` and is never closed; no
     /// page has one — every line-start opener in the scanned pages closes, the longest span is 26
-    /// lines (`cockpit.js:612`) — and the `<!--` span carries the same exposure.
+    /// lines (in `cockpit.js`) — and the `<!--` span carries the same exposure.
     ///
     /// Measured over the scanned pages after the `<!--` mask: `index.html` 160 openers blanking 370
     /// lines, 210 of them interiors that do not begin with `*` and were read as code before this;

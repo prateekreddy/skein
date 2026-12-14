@@ -102,9 +102,9 @@ impl Place {
     ///
     /// The tempting argument for leaving this unpinned is that `skein-server` is exec'd by
     /// `src/server-doorway.py`, which copies `dict(os.environ)` through untouched
-    /// (`src/server-doorway.py:212-220`), from a `tmux new-session` skein started at fleet scope:
+    /// (its `spawn`), from a `tmux new-session` skein started at fleet scope:
     /// [`crate::fleet::start_server`] does go through `own_sandbox(..).exec(..)`, so that one is
-    /// under `env PATH={FLEET_PATH}` (`src/fleet/server.rs:422-435`). A tmux session does take its
+    /// under `env PATH={FLEET_PATH}`. A tmux session does take its
     /// environment from the **client** that asked for it, so that much survives contact — measured
     /// on tmux 3.6 here, a session created by a client holding a clean PATH got the clean one even
     /// though the tmux server had been started with a planted directory at its head.
@@ -118,7 +118,7 @@ impl Place {
     /// | `skein-server` | sbx's `commands.startup` runs `start-door.sh` at every sandbox start (`src/fleet-kit-spec.yaml:31`) | `FLEET_PATH`, pinned by `skein_door_start` (SKEIN-840) |
     /// | `skein-server` | `bootstrap.sh` runs `start-door.sh` (the bare `"$skein_dir/start-door.sh"` after the kit's `spec.yaml` is written), having done `export PATH="$CARGO_HOME/bin:$PATH"` (its "the toolchain" section) | `FLEET_PATH`, pinned by `skein_door_start` (SKEIN-840) |
     /// | `skein-server` | a person putting the door back: `sbx exec -i <sandbox> /boxes/.skein/start-door.sh` (the comment above `start-door.sh`'s heredoc in `bootstrap.sh`) | `FLEET_PATH`, pinned by `skein_door_start` (SKEIN-840) |
-    /// | `skein-server` | a developer: `./target/release/skein-server` (`README.md:162`) | that developer's shell's |
+    /// | `skein-server` | a developer: `./target/release/skein-server` (`README.md`) | that developer's shell's |
     /// | `skein` | **a person typing `skein attach <box>`** — `run_attach` spawns the crossing argv with `Command::new(program)` (`src/bin/skein.rs`) | that person's shell's, `~/.local/bin` at its head |
     /// | `skein` | spawned by `skein-server`, which copies its whole environment in (`terminal_session` in `src/bin/skein-server/terminal.rs`) | the server's, whatever the rows above left it |
     ///
@@ -381,8 +381,8 @@ impl Place {
     ///
     /// **The tempting fix is to carry the caller's PATH across the hop instead of the pin, and it
     /// is wrong**: it makes what a box resolves depend on who spawned the crossing.
-    /// [`crate::fleet::start_server`] starts the server through `own_sandbox(..).exec(..)`
-    /// (`src/fleet/server.rs:433`), which is itself under `env PATH={FLEET_PATH}` — so on that start path
+    /// [`crate::fleet::start_server`] starts the server through `own_sandbox(..).exec(..)`,
+    /// which is itself under `env PATH={FLEET_PATH}` — so on that start path
     /// the caller's PATH *is* `FLEET_PATH`, and carrying it would reproduce this same bug while
     /// looking like a fix. The box's PATH has to be derived from the box.
     ///

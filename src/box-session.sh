@@ -142,7 +142,7 @@ box_path="$HOME/.local/bin:/usr/local/share/npm-global/bin:$HOME/.repo-tools/too
 # --- Why every one of those twelve is `sudo -n` ---------------------------------------------------
 #
 # Nobody is watching when this runs. skein spawns it through `util::run_bounded`, which hands every
-# launcher call `Stdio::null()` for stdin and captures stdout and stderr (`src/util.rs:384-390`),
+# launcher call `Stdio::null()` for stdin and captures stdout and stderr,
 # and the calls that start and repair boxes come from `skein-server` — which itself lives in a
 # detached tmux session with nothing attached to it.
 #

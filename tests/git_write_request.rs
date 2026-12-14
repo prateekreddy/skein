@@ -924,7 +924,7 @@ fn git_env(cmd: &mut Command) -> &mut Command {
 /// A repository to push from, with somewhere on this disk for the push to land.
 ///
 /// `origin`'s **fetch** URL is whatever the case under test needs it to read as, and that is the one
-/// the gate reads: `src/box-session.sh:1638` runs `git remote get-url "$remote"`, which answers the
+/// the gate reads: `skein_git_run` in `src/box-session.sh` runs `git remote get-url "$remote"`, which answers the
 /// fetch URL and applies no `pushurl`. `git push` prefers `remote.origin.pushurl`, so the transfer
 /// itself goes into `bare` and no further. The gate decision and the push are thereby split — which
 /// is what lets these tests keep asserting on a real push without one leaving the machine.

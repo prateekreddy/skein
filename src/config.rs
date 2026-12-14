@@ -810,7 +810,7 @@ mod tests {
     /// Stated as an invariant rather than as the case that found it, because the case was only one
     /// route: `POST /api/settings -d '{"fleet_sandbox":""}'` answered 200 and left `""` in the file
     /// while `GET /api/settings` went on reporting `skein-fleet`, since the GET returns
-    /// `load_config()` (`src/bin/skein-server/settings.rs:244`), which repairs a blank, and the POST writes
+    /// `load_config()` (in `api_settings`), which repairs a blank, and the POST writes
     /// through `update_config`, which read the raw file and never saw the repair. Asserting that one
     /// POST would leave every other writer free to reintroduce it.
     ///

@@ -81,12 +81,11 @@ fn on_the_first_descriptor(fd: RawFd) -> std::io::Result<()> {
 /// a reason to bind one (`skein::doorway::inherited_only`, asserted by
 /// `told_the_socket_comes_from_outside_and_given_none_the_server_refuses_to_bind` below).
 ///
-/// It is also the shape the fleet actually starts a server in — `src/server-doorway.py:213` sets
+/// It is also the shape the fleet actually starts a server in — `spawn` in `src/server-doorway.py` sets
 /// the same `LISTEN_FDS=1` on the same descriptor — so every server this file spawns through here
 /// or through [`serving`] now exercises the production start, the way only the doorway's own spawn
-/// used to. That is the line in the doorway's `spawn`, which is the one that starts a *server*; the
-/// cite here used to be `:186`, which is the same assignment in `reexec`, where the doorway
-/// replaces its own image.
+/// used to. It is `spawn`'s assignment that is meant, because `spawn` is the one that starts a
+/// *server*; `reexec` makes the same assignment where the doorway replaces its own image.
 ///
 /// **No count of spawns here, on purpose** (SKEIN-993). An earlier version of this paragraph said
 /// "the thirteen spawns in this file now exercise the production start"; the file grew and the
@@ -97,8 +96,7 @@ fn on_the_first_descriptor(fd: RawFd) -> std::io::Result<()> {
 ///
 /// `LISTEN_PID` is removed rather than set: it is the half of the convention that names the process
 /// the descriptors are for, and this side of the fork there is no pid to name. `descriptor` accepts
-/// its absence deliberately (`src/doorway.rs:251`, and
-/// `one_descriptor_is_the_one_the_convention_names` asserts it).
+/// its absence deliberately (`one_descriptor_is_the_one_the_convention_names` asserts it).
 pub(super) fn handed(cmd: &mut Command) -> (Child, String) {
     handed_with(cmd, TheDoorwaysPin::Set)
 }

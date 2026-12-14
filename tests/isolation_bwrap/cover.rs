@@ -41,7 +41,7 @@ fn a_box_on_a_mounted_volume_cannot_read_the_fleets_credentials() {
     // **The "gone" assertions above are only worth having if the files were there to hide.** A
     // fixture that failed to write one would report "gone" for a path that never existed, and the
     // loop would pass while proving nothing — the exact shape of a test that cannot fail. So the
-    // same volume is read again by a WORKSHOP box, which `box-session.sh:1109` deliberately exempts
+    // same volume is read again by a WORKSHOP box, which `box-session.sh` deliberately exempts
     // from the cover: it must see the secret the ordinary box could not.
     let workshop = fleet.seen_by_box(Born::Workshop);
     assert_ne!(

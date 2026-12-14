@@ -580,7 +580,7 @@ mod tests {
     /// **The grandchild is killed HERE, and not by `begin`** (SKEIN-912). The same defect at the
     /// warden's `bounded` was fixed in the production code, because a wedged command is nobody's
     /// intention; this site is the opposite case. An act is *allowed* to leave work behind — skein's
-    /// own box observer is a `setsid` under an act (`src/runtime.rs:164`) and exists precisely to
+    /// own box observer is a `setsid` under an act (`runtime::pane_observer_start`) and exists precisely to
     /// outlive it — so a `begin` that ended its child's process group would kill the daemons acts
     /// are for. What was wrong was not the grandchild but this test's silence about it: a `sleep 30`
     /// after every run made `tests/ui/harness/leaks.mjs` red for thirty seconds and green after, and
