@@ -22,7 +22,8 @@ pub fn read_journal(name: &str) -> Option<String> {
     const JOURNAL_READ_CAP: u64 = 16 << 20;
     // Both copies are the box's to write, so both are read through `boxfile` (SKEIN-1257).
     let read = |p: &Path| crate::boxfile::read_text(p, JOURNAL_READ_CAP).ok();
-    let from_store = store_for_box(name)
+    let from_store = crate::util::Name::new(name)
+        .and_then(|name| store_for_box(&name))
         .map(|s| s.join("journals").join(format!("{name}.md")))
         .and_then(|p| read(&p));
     let dir = lookup_dir(name);

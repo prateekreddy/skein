@@ -2028,19 +2028,22 @@ mod tests {
 
         // The committer: the identity's, under the box's own choice, over this host's git config.
         assert_eq!(
-            crate::fleet::box_identity("a-one-main"),
+            crate::fleet::box_identity(&crate::util::Name::new("a-one-main").unwrap()),
             ("Pat Personal".into(), "pat@personal.example".into()),
             "a box of Personal does not commit as Personal"
         );
         assert_eq!(
-            crate::fleet::box_identity("w-two-main"),
+            crate::fleet::box_identity(&crate::util::Name::new("w-two-main").unwrap()),
             ("Host".into(), "host@example.com".into()),
             "an identity with no committer of its own is this host's git config"
         );
-        crate::fleet::set_box_identity("a-one-main", Some(("Client A", "a@client.example")))
-            .unwrap();
+        crate::fleet::set_box_identity(
+            &crate::util::Name::new("a-one-main").unwrap(),
+            Some(("Client A", "a@client.example")),
+        )
+        .unwrap();
         assert_eq!(
-            crate::fleet::box_identity("a-one-main"),
+            crate::fleet::box_identity(&crate::util::Name::new("a-one-main").unwrap()),
             ("Client A".into(), "a@client.example".into()),
             "the identity outranked the box's own choice"
         );
@@ -2479,7 +2482,7 @@ mod tests {
             "the rename changed what the running box holds"
         );
         assert_eq!(
-            crate::fleet::box_identity("w-two-main"),
+            crate::fleet::box_identity(&crate::util::Name::new("w-two-main").unwrap()),
             ("Pat Work".into(), "pat@work.example".into())
         );
 

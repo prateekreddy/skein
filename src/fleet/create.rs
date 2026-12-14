@@ -216,7 +216,7 @@ fn destroy_costs(sandbox: &str) -> String {
             },
             boxes
                 .into_iter()
-                .map(|(name, _)| name)
+                .map(|(name, _)| name.to_string())
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -1045,7 +1045,7 @@ mod tests {
             Some("plane_secret"),
         )
         .unwrap();
-        set_box_privileged("web-main", true).unwrap();
+        set_box_privileged(&crate::util::Name::new("web-main").unwrap(), true).unwrap();
         crate::place::record_place("web-main", &crate::place::PlaceRecord::default()).unwrap();
         crate::config::save_config(&crate::config::Config::default()).unwrap();
         // The warden's pairing secret, at the home both ends derive from the volume root

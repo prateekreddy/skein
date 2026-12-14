@@ -346,7 +346,7 @@ pub(super) fn live_box_names() -> Result<std::collections::BTreeSet<String>, Str
         .filter(|name| !name.starts_with('.'))
         .collect();
     let placed = crate::place::placed_boxes(&fleet_sandbox())?;
-    names.extend(placed.names().map(str::to_string));
+    names.extend(placed.names().map(Name::to_string));
     Ok(names)
 }
 
@@ -442,7 +442,7 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 /// **[`box_state`] is deliberately absent**, and that is a decision rather than an omission: it
 /// holds the box's conversation, and `sandbox::forget_box_files`' own doc says that must outlive
 /// the box.
-fn box_side_state(name: &str) -> Vec<std::path::PathBuf> {
+fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
     vec![
         box_declared(name),
         std::path::PathBuf::from(crate::substrate::box_requests_dir(name)),
@@ -471,9 +471,9 @@ fn box_side_state(name: &str) -> Vec<std::path::PathBuf> {
 /// Every directory is attempted even when an earlier one fails, because they are independent and
 /// the first is the one with teeth.
 pub fn forget_departed_box(name: &str) -> Result<Vec<String>, String> {
-    if !crate::util::valid_name(name) {
+    let Some(checked) = Name::new(name) else {
         return Err(format!("unusable box name {name:?}"));
-    }
+    };
     let live = live_box_names().map_err(|why| {
         format!(
             "skein could not read which boxes exist ({why}), so it cannot tell whether {name} is \
@@ -491,7 +491,7 @@ pub fn forget_departed_box(name: &str) -> Result<Vec<String>, String> {
     }
     let mut gone = Vec::new();
     let mut trouble = Vec::new();
-    for dir in box_side_state(name) {
+    for dir in box_side_state(&checked) {
         match std::fs::remove_dir_all(&dir) {
             Ok(()) => gone.push(dir.display().to_string()),
             // Never made, or already swept. Both are the state this is trying to reach.
@@ -1492,7 +1492,7 @@ mod tests {
         let dir = crate::testutil::tempdir();
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
-        set_box_privileged("web-main", true).unwrap();
+        set_box_privileged(&crate::util::Name::new("web-main").unwrap(), true).unwrap();
         std::fs::create_dir_all(crate::substrate::box_requests_dir("web-main")).unwrap();
 
         let why = forget_departed_box("web-main")
@@ -1502,7 +1502,7 @@ mod tests {
             "the refusal does not say why it refused, so nobody can tell it from a failure: {why}"
         );
         assert!(
-            box_is_privileged("web-main"),
+            box_is_privileged(&crate::util::Name::new("web-main").unwrap()),
             "a LIVE box lost the decisions skein had made about it, which is the direction that \
              costs somebody their work rather than some bytes"
         );
@@ -1512,7 +1512,7 @@ mod tests {
         std::fs::remove_dir_all(root.join("web-main")).unwrap();
         let gone = forget_departed_box("web-main").expect("a box that is gone is answerable");
         assert!(
-            !box_is_privileged("web-main"),
+            !box_is_privileged(&crate::util::Name::new("web-main").unwrap()),
             "the same call that refused a live box also refuses one that is gone, so the refusal \
              above proved nothing"
         );

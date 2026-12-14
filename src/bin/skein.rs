@@ -405,6 +405,7 @@ fn cmd_shared(args: &[String]) -> Result<(), String> {
     let Some(box_name) = args.get(1) else {
         return Err("usage: skein shared import <box> [--include <name> ...] [--apply]".into());
     };
+    let box_name = &box_named(box_name)?;
     let opts = &args[2..];
     let selected = flags(opts, "--include");
     let apply = opts.iter().any(|arg| arg == "--apply");

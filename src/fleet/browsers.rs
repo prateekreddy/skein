@@ -752,28 +752,28 @@ pub fn link_running_boxes() -> LinkPass {
              new browser now; it links it at its next start",
             unreadable.name, unreadable.why
         ));
-        pass.later.push(unreadable.name);
+        pass.later.push(unreadable.name.to_string());
     }
     for (name, _) in placed.boxes {
-        if !live.get(&name).copied().unwrap_or(false) {
+        if !live.get(name.as_str()).copied().unwrap_or(false) {
             pass.log.push(format!(
                 "{name} is not running; it links the new browser at its next start"
             ));
-            pass.later.push(name);
+            pass.later.push(name.to_string());
             continue;
         }
         match crate::place::place_of(&name)
             .ok_or_else(|| crate::place::unplaced(&name))
             .and_then(|p| p.exec(&script, Duration::from_secs(30)))
         {
-            Ok(_) => pass.linked.push(name),
+            Ok(_) => pass.linked.push(name.to_string()),
             Err(why) => {
                 pass.log.push(format!(
                     "could not link the new browser into {name} now ({}); it links it at its next \
                      start",
                     why.lines().next().unwrap_or("")
                 ));
-                pass.later.push(name);
+                pass.later.push(name.to_string());
             }
         }
     }

@@ -301,12 +301,9 @@ pub fn drop_dest(batch: &str, rel: &str) -> Result<(String, String), String> {
 ///
 /// Returns the full argv including `sbx`, since where a box lives decides the program as well as its
 /// arguments — a legacy box is still `sbx exec`, a fleet box is `sbx exec … nsenter …`.
-pub fn box_write_argv(name: &str, dir: &str, path: &str) -> Result<Vec<String>, String> {
-    // Validated before the lookup so the refusal says which problem it is: a name that could never
-    // be a box is a caller bug, a valid name with no placement is a box that is not there.
-    if !valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
-    }
+pub fn box_write_argv(name: &Name, dir: &str, path: &str) -> Result<Vec<String>, String> {
+    // A name that could never be a box was refused where it entered, by `Name`'s mint; what is left
+    // to say here is the other problem, a valid name with no placement.
     let place = place_of(name)
         .ok_or_else(|| format!("no box named {name}: `skein ls` lists the boxes there are"))?;
     Ok(place.write_argv(&box_write_script(dir, path)))
@@ -392,10 +389,7 @@ pub(crate) fn destroy_script(name: &Name, rec: &crate::place::PlaceRecord) -> St
 /// **The cleanup does not sit behind the registry rewrite's `?`.** The two are independent — one
 /// edits a file the whole fleet shares, the other removes files belonging to a box that is already
 /// gone — and ordering them the other way is what made the second conditional on the first.
-pub(crate) fn delist_box(name: &str) -> Result<(), String> {
-    if !valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
-    }
+pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
     let store = store_for_box(name).ok_or_else(|| {
         format!(
             "can't locate {name}'s store ({})",
@@ -791,14 +785,14 @@ fn forget_what_skein_decided(name: &str) {
 /// A missing tmux is a broken Skein box contract, not a reason to start a second direct process.
 /// Mirror of [`shell_argv`], which backs the shell tab the same way. Override wholesale with
 /// `$SKEIN_ATTACH_CMD`.
-pub fn attach_argv(name: &str, _dir: &str) -> Vec<String> {
+pub fn attach_argv(name: &Name, _dir: &str) -> Vec<String> {
     let agent = agent_for_box(name);
     attach_argv_as(name, _dir, &agent)
 }
 
 /// Attach using an explicit runtime. Normal operation uses the configured runtime in `skein-agent`.
 /// A different runtime gets a session of its own.
-pub fn attach_argv_as(name: &str, _dir: &str, agent: &str) -> Vec<String> {
+pub fn attach_argv_as(name: &Name, _dir: &str, agent: &str) -> Vec<String> {
     let runtime = resolve_runtime(agent);
     let agent = runtime.info.id;
     let tmux_name = agent_session_name(name, agent);
@@ -808,7 +802,7 @@ pub fn attach_argv_as(name: &str, _dir: &str, agent: &str) -> Vec<String> {
 /// The first agent attach after `sbx create`. It deliberately uses the same primary tmux session
 /// name as all future reconnects, but starts a new native conversation instead of asking the
 /// provider to resume some unrelated prior transcript.
-pub fn initial_attach_argv_as(name: &str, agent: &str) -> Vec<String> {
+pub fn initial_attach_argv_as(name: &Name, agent: &str) -> Vec<String> {
     let runtime = resolve_runtime(agent);
     // A box that was rebuilt from a snapshot is new to sbx but not new to its user: a fleet resize
     // restores the previous conversation into the fresh checkout, and starting the runtime clean
@@ -926,7 +920,7 @@ fn first_task_command(task: &str, first: &str, otherwise: &str) -> String {
 }
 
 pub(crate) fn agent_attach_argv(
-    name: &str,
+    name: &Name,
     runtime: &RuntimeAdapter,
     tmux_name: &str,
     command: &str,
@@ -1321,7 +1315,7 @@ fn refusal_argv(name: &str) -> Vec<String> {
 /// terminal survives reconnects). tmux is part of the managed-box contract; refusing to open a
 /// direct shell avoids presenting a terminal whose process dies on reload. Override the whole
 /// command with $SKEIN_SHELL_CMD (`sh -c`).
-pub fn shell_argv(name: &str) -> Vec<String> {
+pub fn shell_argv(name: &Name) -> Vec<String> {
     // No placement ⇒ not a box skein made. Refusing in-band rather than addressing a sandbox named
     // after the box: that guess is what turned "your start failed" into sbx's `no sandbox named …`,
     // arriving from the wrong layer. `absent_box_reason` says the same thing earlier and better; this
@@ -1506,7 +1500,9 @@ mod tests {
 
         // A box with no snapshot behind it starts fresh, as it always has.
         write_launch_spec_for_agent("web-feat-x", "feat/x", &repo, "claude").unwrap();
-        let fresh = initial_attach_argv_as("web-feat-x", "claude").join(" ");
+        let fresh =
+            initial_attach_argv_as(&crate::util::Name::new("web-feat-x").unwrap(), "claude")
+                .join(" ");
         assert!(
             !fresh.contains("--continue"),
             "an ordinary new box has nothing to continue: {fresh}"
@@ -1520,7 +1516,9 @@ mod tests {
                 "handoff":{"source":"web-feat-x","dir":"skein/handoff-snapshots/web-feat-x/r1"}}"#,
         )
         .unwrap();
-        let restored = initial_attach_argv_as("web-feat-x", "claude").join(" ");
+        let restored =
+            initial_attach_argv_as(&crate::util::Name::new("web-feat-x").unwrap(), "claude")
+                .join(" ");
         // `--name` sits between the two, so this asserts the pair rather than the spelling.
         assert!(
             restored.contains("claude --name") && restored.contains("--continue"),
@@ -1773,7 +1771,7 @@ mod tests {
         fs::write(dir.join("status/thing-x.json"), "{}").unwrap();
         fs::write(dir.join("skein/launch/thing-x.json"), "{}").unwrap();
 
-        delist_box("thing-x").unwrap();
+        delist_box(&crate::util::Name::new("thing-x").unwrap()).unwrap();
         let after: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&reg).unwrap()).unwrap();
         assert!(after.get("thing-x").is_none());
@@ -1784,8 +1782,7 @@ mod tests {
         let hist = fs::read_to_string(dir.join("history.jsonl")).unwrap();
         assert!(hist.contains("thing-x") && hist.contains("archivedAt"));
         assert!(dir.join(".sandboxes.lock").exists()); // shares the hooks' flock file
-        assert!(delist_box("thing-x").is_err()); // already gone
-        assert!(delist_box("../escape").is_err()); // name guard
+        assert!(delist_box(&crate::util::Name::new("thing-x").unwrap()).is_err()); // already gone
 
         env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
@@ -1851,7 +1848,8 @@ mod tests {
             fs::write(&f, "{}").unwrap();
         }
 
-        delist_box("demo-task").expect("delisting reads the box's own repo store");
+        delist_box(&crate::util::Name::new("demo-task").unwrap())
+            .expect("delisting reads the box's own repo store");
         let after: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&reg).unwrap()).unwrap();
         assert!(
@@ -1869,7 +1867,7 @@ mod tests {
             fs::write(&f, "{}").unwrap();
         }
         assert!(
-            delist_box("demo-ghost").is_err(),
+            delist_box(&crate::util::Name::new("demo-ghost").unwrap()).is_err(),
             "a box that is not in the registry must still report that it could not be delisted"
         );
         for f in files("demo-ghost") {
@@ -2516,7 +2514,7 @@ mod tests {
             "the destroyed box's launch spec is still in the store of the repo it was made in"
         );
         assert!(
-            !crate::fleet::box_declared("web-api-x").exists(),
+            !crate::fleet::box_declared(&crate::util::Name::new("web-api-x").unwrap()).exists(),
             "the sweep did not run, so this test did not exercise the order it is about"
         );
     }
@@ -2573,14 +2571,15 @@ mod tests {
         // It is the workshop box, and it has asked both queues for something — the drop-boxes the
         // launcher makes outside its namespace at every start (`src/box-session.sh`, the
         // `for asking in substrate gitgate` loop).
-        crate::fleet::set_box_privileged("web-main", true).unwrap();
+        crate::fleet::set_box_privileged(&crate::util::Name::new("web-main").unwrap(), true)
+            .unwrap();
         for asking in ["substrate", "gitgate"] {
             let drop = fleet.join(format!(".skein/{asking}/requests/web-main"));
             fs::create_dir_all(&drop).unwrap();
             fs::write(drop.join("ask.json"), "{}").unwrap();
         }
         assert!(
-            crate::fleet::box_is_privileged("web-main"),
+            crate::fleet::box_is_privileged(&crate::util::Name::new("web-main").unwrap()),
             "the fixture never made the box privileged, so nothing below is a test of anything"
         );
         for asking in ["substrate", "gitgate"] {
@@ -2609,14 +2608,14 @@ mod tests {
 
         // The property. A box of the same name, created now, is NOT the workshop box.
         assert!(
-            !crate::fleet::box_is_privileged("web-main"),
+            !crate::fleet::box_is_privileged(&crate::util::Name::new("web-main").unwrap()),
             "a box created with a destroyed box's name came up PRIVILEGED — every isolation bind \
              skipped, off a decision made about a box that no longer exists"
         );
         assert!(
-            !crate::fleet::box_declared("web-main").exists(),
+            !crate::fleet::box_declared(&crate::util::Name::new("web-main").unwrap()).exists(),
             "the destroyed box's declared answers are still on disk at {}",
-            crate::fleet::box_declared("web-main").display()
+            crate::fleet::box_declared(&crate::util::Name::new("web-main").unwrap()).display()
         );
         for asking in ["substrate", "gitgate"] {
             let drop = fleet.join(format!(".skein/{asking}/requests/web-main"));
@@ -2759,7 +2758,10 @@ mod tests {
         )
         .unwrap();
 
-        for argv in [attach_argv("thing-x", "/d"), shell_argv("thing-x")] {
+        for argv in [
+            attach_argv(&crate::util::Name::new("thing-x").unwrap(), "/d"),
+            shell_argv(&crate::util::Name::new("thing-x").unwrap()),
+        ] {
             // The whole argv, program included: it is not `sbx` at all, so a builder that returned
             // arguments for a program it did not name could not say so. This used to open with
             // `sbx exec -it skein-fleet` — the host's hop, with the pty flags on it. Skein is
@@ -2817,10 +2819,12 @@ mod tests {
 
         // The observer runs its own tmux commands in a detached process, so it needs the socket too
         // — otherwise turn state for this box would be read off a neighbour's pane.
-        assert!(attach_argv("thing-x", "/d")
-            .last()
-            .unwrap()
-            .contains("SKEIN_TMUX_SOCK='/boxes/thing-x/session.sock'"));
+        assert!(
+            attach_argv(&crate::util::Name::new("thing-x").unwrap(), "/d")
+                .last()
+                .unwrap()
+                .contains("SKEIN_TMUX_SOCK='/boxes/thing-x/session.sock'")
+        );
 
         forget_place("thing-x");
         env::remove_var("SKEIN_HOME");
@@ -2839,7 +2843,7 @@ mod tests {
         placed("thing-x");
         // attach opens the agent inside a persistent `skein-agent` tmux session so the live process
         // survives a disconnect; `claude --continue` is the (re)create command.
-        let a = attach_argv("thing-x", "/d");
+        let a = attach_argv(&crate::util::Name::new("thing-x").unwrap(), "/d");
         // No hop in front of the crossing (SKEIN-576) — asserted as an absence, because an index
         // that shifted back would pass a prefix check while the hop was back.
         assert!(!a.iter().any(|x| x == "sbx"), "{a:?}");
@@ -2862,7 +2866,7 @@ mod tests {
         assert!(a.last().unwrap().contains("tmux is required"));
         assert!(a.last().unwrap().contains("-u attach-session"));
         assert!(!a.last().unwrap().contains("else exec bash"));
-        let first = initial_attach_argv_as("thing-x", "claude");
+        let first = initial_attach_argv_as(&crate::util::Name::new("thing-x").unwrap(), "claude");
         assert!(first
             .last()
             .unwrap()
@@ -2910,7 +2914,7 @@ mod tests {
         );
         assert_eq!(agent_resume_cmd("shell"), "shell");
         // shell requires the same durable-session substrate; it never opens a reload-fragile shell.
-        let sh = shell_argv("thing-x");
+        let sh = shell_argv(&crate::util::Name::new("thing-x").unwrap());
         assert!(!sh.iter().any(|x| x == "sbx"), "{sh:?}");
         assert!(sh.last().unwrap().contains("new-session -d -s skein-shell"));
         assert!(sh.last().unwrap().contains("tmux is required"));
@@ -2957,11 +2961,15 @@ mod tests {
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
 
-        assert!(box_write_argv("../escape", "/tmp/x", "/tmp/x/y").is_err());
         // An unplaced name is refused rather than addressed. It used to build `sbx exec -i thing-x`,
         // which is a sandbox name — true only under the per-VM model, and a guess for anything else.
         assert!(
-            box_write_argv("thing-x", "/tmp/x", "/tmp/x/y").is_err(),
+            box_write_argv(
+                &crate::util::Name::new("thing-x").unwrap(),
+                "/tmp/x",
+                "/tmp/x/y"
+            )
+            .is_err(),
             "a box skein has not placed has nowhere for a write to land"
         );
 
@@ -2984,7 +2992,7 @@ mod tests {
         )
         .unwrap();
         let argv = box_write_argv(
-            "thing-x",
+            &crate::util::Name::new("thing-x").unwrap(),
             "/tmp/skein-drop-b1",
             "/tmp/skein-drop-b1/a b.pdf",
         )

@@ -14,7 +14,7 @@
 use crate::mailbox::sandboxes_in;
 use crate::repos::{load_repos, repo_for_box};
 use crate::sbx::Liveness;
-use crate::util::ago;
+use crate::util::{ago, Name};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -117,7 +117,7 @@ pub(crate) fn store_dir() -> Option<PathBuf> {
 /// every per-box read for it silently answers out of the legacy store instead, which is a different
 /// box's data or none. Once per box per process, for `load_config`'s reason: this is on the path of
 /// every board row on every tick, and a line per call buries itself.
-pub(crate) fn store_for_box(name: &str) -> Option<PathBuf> {
+pub(crate) fn store_for_box(name: &Name) -> Option<PathBuf> {
     if let Some(repo) = repo_for_box(name) {
         let p = PathBuf::from(&repo.store);
         if p.is_dir() {
@@ -208,7 +208,8 @@ pub(crate) fn all_sandboxes() -> BTreeMap<String, Sandbox> {
 }
 
 pub(crate) fn registry_entry_for_box(name: &str) -> Option<Sandbox> {
-    store_for_box(name)
+    Name::new(name)
+        .and_then(|checked| store_for_box(&checked))
         .and_then(|store| sandboxes_in(&store).remove(name))
         .or_else(|| all_sandboxes().remove(name))
 }

@@ -18,18 +18,17 @@ pub(super) async fn api_set_box_tracking(
     Path(name): Path<String>,
     Json(r): Json<TrackingReq>,
 ) -> Response {
-    // Nineteen `:name` routes in this file open with this line and this one did not, which is how
-    // `..%2F..%2Fx` reached `~/.skein/boxes/<name>/tracking`. `tracking::set_box_tracking` refuses
-    // it too now — the library is where a guard cannot be skipped by the next caller — and this
-    // line stays because the two answer different questions: the library's is 500-shaped ("skein
-    // could not do that"), and a name a client sent is a 400.
-    if !skein::util::valid_name(&name) {
+    // Nineteen `:name` routes once opened with a `valid_name` guard and this one did not, which is
+    // how `..%2F..%2Fx` reached `~/.skein/boxes/<name>/tracking`. The guard is a mint now
+    // (SKEIN-1844): `tracking::set_box_tracking` takes the `Name` this makes, so a route that left
+    // it out would not compile, and a name a client sent is refused here, as a 400.
+    let Some(name) = skein::util::Name::new(&name) else {
         return (
             StatusCode::BAD_REQUEST,
             skein::util::box_name_refusal(&name),
         )
             .into_response();
-    }
+    };
     // The same split for the choice: the library refuses it too, and a value a client sent is a 400.
     if let Some(Err(why)) = r
         .connection
@@ -57,6 +56,13 @@ pub(super) async fn api_set_box_identity(
     Path(name): Path<String>,
     Json(r): Json<IdentityReq>,
 ) -> Response {
+    let Some(name) = skein::util::Name::new(&name) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
+    };
     let who = match (r.name.as_deref(), r.email.as_deref()) {
         (None, None) => None,
         (n, e) => Some((n.unwrap_or_default(), e.unwrap_or_default())),
@@ -73,18 +79,18 @@ pub(super) async fn api_set_box_identity(
 /// question is "what does this box do today, and is that its own choice or the default?" — so each
 /// field carries the override (possibly empty) and the value in force.
 pub(super) async fn api_box_settings(Path(name): Path<String>) -> Response {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return (
             StatusCode::BAD_REQUEST,
             skein::util::box_name_refusal(&name),
         )
             .into_response();
-    }
+    };
     let repo = skein::repos::repo_for_box(&name);
     let (git_name, git_email) = skein::fleet::box_identity(&name);
     let own_identity = skein::fleet::box_identity_override(&name);
     Json(serde_json::json!({
-        "name": name,
+        "name": name.as_str(),
         "repo": repo.as_ref().map(|r| r.id.clone()).unwrap_or_default(),
         // the box's own choice, empty when it inherits
         "connection": skein::tracking::box_tracking(&name).unwrap_or_default(),
@@ -148,6 +154,13 @@ pub(super) async fn api_box_settings(Path(name): Path<String>) -> Response {
 /// disk is one filesystem shared by every box, so this is the number skein measures against, not a
 /// wall the box hits. Absent `limit` restores the fleet default; an empty one means unlimited.
 pub(super) async fn api_set_box_disk(Path(name): Path<String>, Json(r): Json<DiskReq>) -> Response {
+    let Some(name) = skein::util::Name::new(&name) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
+    };
     match skein::fleet::set_box_disk_limit(&name, r.limit.as_deref()) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
@@ -286,13 +299,13 @@ pub(super) async fn api_forget_connection_token(Path(id): Path<String>) -> Respo
 /// as it started, so a success always carries `restart_agent: true`: the tracker's tools reach the
 /// agent at its next start, and the page offers `POST /api/boxes/:name/restart-agent` (SKEIN-1616).
 pub(super) async fn api_sync_provision(Path(name): Path<String>) -> Response {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return (
             StatusCode::BAD_REQUEST,
             skein::util::box_name_refusal(&name),
         )
             .into_response();
-    }
+    };
     match tokio::task::spawn_blocking(move || skein::tracking::sync_provision_box(&name)).await {
         Ok(Ok(note)) => provisioned(note).into_response(),
         Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
@@ -618,7 +631,7 @@ mod tests {
             "a configured connection was refused: {why}"
         );
         assert_eq!(
-            skein::tracking::box_tracking("probe-a").as_deref(),
+            skein::tracking::box_tracking(&skein::util::Name::new("probe-a").unwrap()).as_deref(),
             Some("plane"),
             "a configured connection was not recorded as the box's choice"
         );
@@ -630,7 +643,7 @@ mod tests {
             "clearing a box's choice with \"\" was refused: {why}"
         );
         assert_eq!(
-            skein::tracking::box_tracking("probe-a").as_deref(),
+            skein::tracking::box_tracking(&skein::util::Name::new("probe-a").unwrap()).as_deref(),
             Some(""),
             "an empty choice did not record \"this box claims no work\""
         );
@@ -726,5 +739,186 @@ mod tests {
             me.contains("declared_read(&name, \"disk\")"),
             "the settings panel stopped reading these through `declared_read`"
         );
+    }
+
+    /// **A box name is checked where a settings request enters, and a bad one touches nothing**
+    /// (SKEIN-1844), the sibling of `boxes::tests::a_climbing_box_name_is_refused_at_every_route_and_nothing_is_touched`
+    /// for the routes that write what skein decides about a box. Tracking, identity, disk and the
+    /// workshop and cover switches go to `fleet::declared_write` and `tracking::box_tracking_path`,
+    /// which take a [`skein::util::Name`], so each of these routes mints one first and `../x` is
+    /// answered here, in [`skein::util::box_name_refusal`]'s words and in the route's own shape,
+    /// and no file under the fleet's home may appear, vanish or change.
+    ///
+    /// What would make this fail: `valid_name` loosened to let `..` or `/` through, or a route
+    /// minting something other than the name it was sent. Either way the route goes on to its work:
+    /// `../x` reaches `<home>/declared/../x/identity`, which is `<home>/x/identity`, the answer is
+    /// not this refusal, and the snapshot moves. A route that skipped the mint does not compile.
+    #[test]
+    fn a_climbing_box_name_is_refused_at_every_settings_route_and_nothing_is_touched() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("1844");
+        let mut env = super::env_pins();
+        env.set("SKEIN_HOME", home.join("home"))
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_LS_CMD", "printf '[]'")
+            // Where nothing listens, so a route that got past its mint could not report anywhere.
+            .set("SKEIN_WARDEN", "127.0.0.1:1");
+        // A box beside the climb's target, with a setting of each kind, so a stray write has
+        // somewhere to land beside and the snapshot is of something rather than of nothing.
+        for dir in [
+            "home/boxes/web-main",
+            "home/declared/web-main",
+            "fleet/web-main/tree",
+        ] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        std::fs::write(home.join("home/boxes/web-main/tracking"), "").unwrap();
+        std::fs::write(home.join("home/declared/web-main/disk"), "10g").unwrap();
+        fn snapshot(root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+            let mut out = Vec::new();
+            let mut stack = vec![root.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                    let path = entry.path();
+                    let rel = path.strip_prefix(root).unwrap().display().to_string();
+                    match entry.file_type().unwrap().is_dir() {
+                        true => {
+                            out.push((format!("{rel}/"), Vec::new()));
+                            stack.push(path);
+                        }
+                        false => out.push((rel, std::fs::read(&path).unwrap_or_default())),
+                    }
+                }
+            }
+            out.sort();
+            out
+        }
+        let before = snapshot(&home);
+        assert!(
+            before.len() >= 8,
+            "the fixture is not there, so an unchanged snapshot would prove nothing: {before:?}"
+        );
+
+        let bad = "../x";
+        let refusal = skein::util::box_name_refusal(bad);
+        fn name() -> Path<String> {
+            Path("../x".to_string())
+        }
+        fn body<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> Json<T> {
+            Json(serde_json::from_value(v).unwrap())
+        }
+        let read = |r: Response| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let status = r.status();
+                    let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+                        .await
+                        .unwrap();
+                    (status, String::from_utf8_lossy(&bytes).into_owned())
+                })
+        };
+        let block = |f: std::pin::Pin<Box<dyn std::future::Future<Output = Response>>>| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(f)
+        };
+        type Route =
+            Box<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Response>>>>;
+        // Reads first, so a mint that has stopped refusing fails on one of them before a route
+        // that would go on to write.
+        let routes: Vec<(&str, Route)> = vec![
+            (
+                "box settings",
+                Box::new(move || Box::pin(api_box_settings(name()))),
+            ),
+            (
+                "tracking",
+                Box::new(move || {
+                    let r = body(serde_json::json!({ "connection": "" }));
+                    Box::pin(api_set_box_tracking(name(), r))
+                }),
+            ),
+            (
+                "identity",
+                Box::new(move || {
+                    let r = body(serde_json::json!({ "name": "A", "email": "a@example.com" }));
+                    Box::pin(api_set_box_identity(name(), r))
+                }),
+            ),
+            (
+                "disk",
+                Box::new(move || {
+                    let r = body(serde_json::json!({ "limit": "20g" }));
+                    Box::pin(api_set_box_disk(name(), r))
+                }),
+            ),
+            (
+                "decide disk ask",
+                Box::new(move || {
+                    let r = body(
+                        serde_json::json!({ "id": "d-00000001", "mb": 20480, "approve": true }),
+                    );
+                    Box::pin(api_decide_disk_ask(name(), r))
+                }),
+            ),
+            (
+                "wire up tracking",
+                Box::new(move || Box::pin(api_sync_provision(name()))),
+            ),
+            (
+                "workshop",
+                Box::new(move || {
+                    let r = body(serde_json::json!({ "on": true }));
+                    Box::pin(super::super::git::api_set_box_privileged(name(), r))
+                }),
+            ),
+            (
+                "uncovered",
+                Box::new(move || {
+                    let r = body(serde_json::json!({ "on": true }));
+                    Box::pin(super::super::git::api_set_box_uncovered(name(), r))
+                }),
+            ),
+        ];
+        assert_eq!(routes.len(), 8, "every per-box settings route is driven");
+        for (route, call) in routes {
+            let (got, said) = read(block(call()));
+            assert_eq!(
+                (got, said.as_str()),
+                (StatusCode::BAD_REQUEST, refusal.as_str()),
+                "the {route} route did not refuse {bad:?} at the door"
+            );
+        }
+        // The upload answers in its own shape, `{ok:false, error}` beside its clock, and minted its
+        // name for the write's argv in the same change.
+        let upload = block(Box::pin(async {
+            super::super::upload::api_upload(
+                name(),
+                axum::http::HeaderMap::new(),
+                axum::body::Body::empty(),
+            )
+            .await
+            .into_response()
+        }));
+        let (got, said) = read(upload);
+        let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(
+            (got, &said["ok"], &said["error"]),
+            (
+                StatusCode::OK,
+                &serde_json::json!(false),
+                &serde_json::json!(refusal)
+            ),
+            "the upload route did not refuse {bad:?} at the door: {said}"
+        );
+        assert_eq!(
+            snapshot(&home),
+            before,
+            "a refused name still changed something under the fleet's home"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

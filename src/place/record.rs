@@ -346,7 +346,7 @@ pub fn placed_boxes(sandbox: &str) -> Result<Placed, String> {
 #[derive(Debug, Default, Clone)]
 pub struct Placed {
     /// Each box placed in the sandbox, with its record, sorted by name.
-    pub boxes: Vec<(String, PlaceRecord)>,
+    pub boxes: Vec<(Name, PlaceRecord)>,
     /// Each record that is there and could not be read, in any sandbox, sorted by name.
     pub unreadable: Vec<Unreadable>,
 }
@@ -354,18 +354,18 @@ pub struct Placed {
 impl Placed {
     /// Every name this could not rule out as a box in the sandbox: the boxes, then the unreadable
     /// records. For a caller that only needs names, and errs toward a name too many.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
+    pub fn names(&self) -> impl Iterator<Item = &Name> {
         self.boxes
             .iter()
-            .map(|(name, _)| name.as_str())
-            .chain(self.unreadable.iter().map(|u| u.name.as_str()))
+            .map(|(name, _)| name)
+            .chain(self.unreadable.iter().map(|u| &u.name))
     }
 }
 
 /// A placement record skein could not read: the box's name, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unreadable {
-    pub name: String,
+    pub name: Name,
     pub why: String,
 }
 
@@ -379,12 +379,17 @@ pub(crate) fn unlistable(dir: &str, e: &std::io::Error) -> String {
 }
 
 /// A box name and its placement record, or why that record could not be read.
-pub(crate) type ReadRecord = (String, Result<PlaceRecord, String>);
+pub(crate) type ReadRecord = (Name, Result<PlaceRecord, String>);
 
 /// Every placement record on disk, in any sandbox, each with why it could not be read if it could
 /// not, sorted by name. `Err` is a `places` directory that could not be listed; an absent one is no
 /// records. The one reader of `places/` as a whole: [`placed_boxes`] filters it to a sandbox, and
 /// the callers that need every sandbox read it directly.
+///
+/// **The name is minted here** (SKEIN-1844), because this is where a placed box's name enters skein:
+/// it is the record's file name. [`record_place`] refuses to write a record under a name that is not
+/// one, so a file whose stem is not a box name was put there by something else, and it is passed
+/// over with the lock files rather than handed to [`place_of`] or a path as if it were a box.
 ///
 /// A record listed and then gone when read, after [`crate::util::read_settled`]'s second look, was
 /// removed by [`forget_place`] in between: that box was destroyed, and it is left out rather than
@@ -401,7 +406,7 @@ pub(crate) fn place_records() -> Result<Vec<ReadRecord>, String> {
     for entry in entries {
         let entry = entry.map_err(|e| format!("reading an entry of {}: {e}", dir.display()))?;
         let file = entry.file_name().to_string_lossy().into_owned();
-        let Some(name) = file.strip_suffix(".json") else {
+        let Some(name) = file.strip_suffix(".json").and_then(Name::new) else {
             continue; // the lock files and whatever else lives beside the records
         };
         let path = entry.path();
@@ -412,7 +417,7 @@ pub(crate) fn place_records() -> Result<Vec<ReadRecord>, String> {
                 serde_json::from_str(&text).map_err(|e| format!("parsing {}: {e}", path.display()))
             }
         };
-        records.push((name.to_string(), record));
+        records.push((name, record));
     }
     records.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(records)
@@ -428,7 +433,7 @@ fn read_place_record(name: &str) -> Option<PlaceRecord> {
 /// here, so a box with no place is refused one way. It used to be refused through two wrappers in
 /// `sandbox` (`sbx_guest_output` and `guest_write`) that did nothing else, beside callers that
 /// spelled the lookup out.
-pub fn located(name: &str) -> Result<Place, String> {
+pub fn located(name: &Name) -> Result<Place, String> {
     place_of(name).ok_or_else(|| unplaced(name))
 }
 
@@ -451,17 +456,15 @@ pub fn unplaced(name: &str) -> String {
 
 /// Resolve a box to where it runs.
 ///
-/// `None` for a name that isn't one — every path into a box is gated here, so no caller has to
-/// remember to validate before building an argv.
+/// It takes a [`Name`], so a string that could be a path never reaches the record read or an argv:
+/// the check is the type's, made where the name entered skein (SKEIN-1844). This used to take
+/// `&str` and answer `None` for a name that was not one, which was the same guard asked at the sink.
 ///
 /// A box that skein started in a shared sandbox says so in its own record; everything else is the
 /// original one-sandbox-per-box mapping. That ordering is deliberate: turning the fleet sandbox on
 /// must not retroactively claim boxes that are still running as their own VM, or skein would exec
 /// into a namespace that was never created.
-pub fn place_of(name: &str) -> Option<Place> {
-    if !valid_name(name) {
-        return None;
-    }
+pub fn place_of(name: &Name) -> Option<Place> {
     if let Some(rec) = read_place_record(name) {
         // The record is authoritative, and deliberately not gated on the anchor being alive.
         //
@@ -509,8 +512,10 @@ mod tests {
     // What `valid_name` guarantees is that a name is not a *path* — it may contain spaces and
     // shell metacharacters, which are inert here because the name is an argv element, never
     // interpolated into a shell string. The paths that DO build shell strings quote it.
-    /// `located` refuses the two ways `place_of` can say no in different words, because they send
-    /// a person to different places: their typing, or a box that does not exist or failed to start.
+    /// A box with no place and a name that is not one are refused in different words, because they
+    /// send a person to different places: their typing, or a box that does not exist or failed to
+    /// start. The second is refused by `Name::checked` now, where the name enters, since `located`
+    /// cannot be handed one (SKEIN-1844); the words are still `box_name_refusal`'s.
     ///
     /// **What would make this fail:** one message for both, which is what "invalid box name" was.
     #[test]
@@ -519,12 +524,13 @@ mod tests {
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &dir);
-        let unrecorded = located("thing-none").expect_err("an unrecorded box has no place");
+        let unrecorded = located(&crate::util::Name::new("thing-none").unwrap())
+            .expect_err("an unrecorded box has no place");
         assert!(
             unrecorded.contains("has not placed a box called thing-none"),
             "an unrecorded box must be refused as unplaced, not as a bad name: {unrecorded}"
         );
-        let bad = located("../etc").expect_err("a path is no box name");
+        let bad = crate::util::Name::checked("../etc").expect_err("a path is no box name");
         assert!(
             bad.contains("invalid box name") && bad.contains("may not begin with"),
             "a name that cannot be a box must be refused as a name, with the grammar: {bad}"
@@ -540,8 +546,9 @@ mod tests {
         let _g = env_lock();
         let dir = tempdir();
         std::env::set_var("SKEIN_HOME", &dir);
+        // None of these can reach `place_of`, which takes a `Name`: the mint refuses each one.
         for bad in ["", "../etc", "a/b", "a\\b", "x\0y", &"n".repeat(129)] {
-            assert!(place_of(bad).is_none(), "resolved {bad:?}");
+            assert!(crate::util::Name::new(bad).is_none(), "minted {bad:?}");
         }
         // A dot is not a traversal, so such a name is placeable — checked through a real record now
         // that an unrecorded name resolves to nothing at all.
@@ -566,7 +573,8 @@ mod tests {
             },
         )
         .unwrap();
-        let spaced = place_of("a.b").expect("a dot is not a traversal");
+        let spaced =
+            place_of(&crate::util::Name::new("a.b").unwrap()).expect("a dot is not a traversal");
         // The argv no longer names a sandbox anywhere: there is no hop to address one with
         // (SKEIN-576), so what used to be asserted at index 2 has no position to be at. What the
         // record still decides is below — the box, and the paths that come from it.
@@ -589,7 +597,7 @@ mod tests {
         // per-VM model; with that gone, guessing would hand any name at all a Place — including a
         // sandbox skein never made.
         assert!(
-            place_of("web-main").is_none(),
+            place_of(&crate::util::Name::new("web-main").unwrap()).is_none(),
             "an unrecorded name must not resolve to a sandbox"
         );
 
@@ -608,7 +616,7 @@ mod tests {
             },
         )
         .unwrap();
-        let p = place_of("web-main").unwrap();
+        let p = place_of(&crate::util::Name::new("web-main").unwrap()).unwrap();
         assert_eq!(p.sandbox, "skein-fleet");
         assert!(matches!(p.at, Where::Shared { .. }));
 
@@ -632,7 +640,7 @@ mod tests {
             },
         )
         .unwrap();
-        let p = place_of("web-main").unwrap();
+        let p = place_of(&crate::util::Name::new("web-main").unwrap()).unwrap();
         assert_eq!(p.sandbox, "skein-fleet", "a placed box stays placed");
         assert!(
             matches!(p.at, Where::Shared { ns_pid: 0, .. }),
@@ -642,7 +650,7 @@ mod tests {
         // Forgetting a placement is how a destroyed box stops being addressable at all — not how it
         // reverts to being its own sandbox, which is what this asserted while that model existed.
         forget_place("web-main");
-        assert!(place_of("web-main").is_none());
+        assert!(place_of(&crate::util::Name::new("web-main").unwrap()).is_none());
         std::env::remove_var("SKEIN_HOME");
     }
 
@@ -682,7 +690,7 @@ mod tests {
              when a person asked — reading it any other way invents an intention"
         );
         assert!(
-            place_of("web-main").is_some(),
+            place_of(&crate::util::Name::new("web-main").unwrap()).is_some(),
             "the box became unreachable, which is what an unparseable placement record costs"
         );
 

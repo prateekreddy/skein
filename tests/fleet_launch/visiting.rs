@@ -157,7 +157,7 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
         agent_token = agent_token.display()
     );
     let window = skein::fleet::open_window(
-        name,
+        &skein::util::Name::new(name).unwrap(),
         "job-j-test",
         &tree,
         &["bash".to_string(), "-c".to_string(), script],
