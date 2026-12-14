@@ -2148,19 +2148,20 @@ mod tests {
     /// test worth anything comes from `$PATH`, which is asserted rather than assumed, because on a
     /// short `$PATH` this whole test would pass at a cap of 400 and prove nothing.
     ///
-    /// `$PATH` is EXTENDED rather than replaced, and put back afterwards. A replaced `$PATH` that
-    /// leaked — a panic between the set and the restore — would take every test that spawns a
-    /// command with it; appended directories that do not exist cannot, however this test ends.
+    /// `$PATH` is EXTENDED rather than replaced, and the pins put it back however this test ends.
+    /// A replaced `$PATH` that leaked would take every test that spawns a command with it; appended
+    /// directories that do not exist cannot, even if the restore were somehow skipped.
     #[test]
     fn a_recorded_start_failure_keeps_the_clause_that_says_what_to_do() {
         let _g = env_lock();
         let home = tempdir();
-        std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
         let path = std::env::var("PATH").unwrap_or_default();
-        std::env::set_var(
-            "PATH",
-            format!("{path}{}", ":/opt/skein-no-such-dir".repeat(24)),
-        );
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
+            .set(
+                "PATH",
+                format!("{path}{}", ":/opt/skein-no-such-dir".repeat(24)),
+            );
 
         let why = crate::sandbox::launch_never_ran("web-main", 127)
             .expect("127 is a launch whose `skein` never ran");
@@ -2182,9 +2183,6 @@ mod tests {
             "`clip` marks a cut with an ellipsis, so this reason was cut: {kept}"
         );
         assert_eq!(kept, why, "what was recorded is not what comes back");
-
-        std::env::set_var("PATH", path);
-        std::env::remove_var("SKEIN_HOME");
     }
 
     /// **Nothing in this module runs a tmux client on a socket a box can replace** (ISO-6).
