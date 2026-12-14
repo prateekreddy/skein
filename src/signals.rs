@@ -135,9 +135,10 @@ pub(crate) struct TurnState {
     /// Where `status` came from; see [`StatusFrom`].
     pub from: StatusFrom,
     /// The last observation as written, refusals *not* applied — [`screen_health`] needs it to say
-    /// which refusal applied. `None`, with `pane` and `level`, whenever the engine decided: the
-    /// screen file is then not opened at all (SKEIN-1583).
-    pub raw_pane: Option<PaneObs>,
+    /// which refusal applied, and whether the file could be read at all. [`PaneFile::Absent`], with
+    /// `pane` and `level` `None`, whenever the engine decided: the screen file is then not opened at
+    /// all (SKEIN-1583).
+    pub raw_pane: PaneFile,
     /// The usable observation (`pane_usable`), which is what was classified.
     pub pane: Option<PaneObs>,
     /// What the usable observation classified as, with its timestamp.
@@ -169,7 +170,7 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
             status: Some("ended".to_string()),
             blocked_kind: "",
             from: StatusFrom::Launcher,
-            raw_pane: None,
+            raw_pane: PaneFile::Absent,
             pane: None,
             level: None,
             engine,
@@ -186,7 +187,7 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
             status: Some(status.to_string()),
             blocked_kind,
             from: StatusFrom::Engine,
-            raw_pane: None,
+            raw_pane: PaneFile::Absent,
             pane: None,
             level: None,
             engine,
@@ -225,7 +226,7 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     // The raw observation is kept beside it because `screen_health` needs what was on disk to say
     // WHICH of the three refused it.
     let raw_pane = read_pane_raw(name);
-    let pane = raw_pane.clone().filter(|obs| pane_usable(obs, name));
+    let pane = raw_pane.obs().filter(|obs| pane_usable(obs, name)).cloned();
     let level = pane.as_ref().map(|obs| (classify_pane(agent, obs), obs.ts));
     let (status, blocked_kind, from) = fuse_status(edge, level.clone());
     TurnState {
@@ -970,13 +971,47 @@ pub(crate) const PANE_FRESH_SECS: i64 = 35;
 /// now". Beyond this it is the residue of an earlier tool call.
 pub(crate) const TITLE_FRESH_SECS: i64 = 90;
 
+/// What `<store>/status/<box>.pane.json` held, before any refusal is applied.
+///
+/// Three answers, not two, because "no file" and "a file that does not parse" ask for different
+/// moves (SKEIN-330). The reader once ended in `.ok()?`, so an observation cut short, or one an old
+/// probe wrote with a value missing (`"dead":,`, two live files on 2026-08-25), came back exactly
+/// as no file did: [`screen_health`] said `none`, "no observer", about a box whose observer was
+/// running and writing, and sent somebody to reattach a box the reattach would not fix.
+#[derive(Debug, Clone)]
+pub enum PaneFile {
+    /// No file: no observer has written for this box, or the box has no store to write into.
+    Absent,
+    /// A file is there and is not an observation: it does not parse, is not UTF-8, or could not be
+    /// opened for a reason other than its absence.
+    Corrupt,
+    /// The observation as written.
+    Obs(PaneObs),
+}
+
+impl PaneFile {
+    /// The observation, when there is one to look at.
+    pub fn obs(&self) -> Option<&PaneObs> {
+        match self {
+            PaneFile::Obs(obs) => Some(obs),
+            PaneFile::Absent | PaneFile::Corrupt => None,
+        }
+    }
+}
+
 /// The last observation as written, freshness *not* applied. For callers that must tell "no observer
-/// at all" apart from "an observer that stopped" — see [`screen_health`].
-pub fn read_pane_raw(name: &str) -> Option<PaneObs> {
-    let p = store_for_box(&Name::new(name)?)?
-        .join("status")
-        .join(format!("{name}.pane.json"));
-    serde_json::from_str(&read_signal(&p).ok()?).ok()
+/// at all" apart from "an observer that stopped", or from one whose file cannot be read — see
+/// [`screen_health`].
+pub fn read_pane_raw(name: &str) -> PaneFile {
+    let Some(store) = Name::new(name).and_then(|n| store_for_box(&n)) else {
+        return PaneFile::Absent;
+    };
+    let p = store.join("status").join(format!("{name}.pane.json"));
+    match read_signal(&p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => PaneFile::Absent,
+        Err(_) => PaneFile::Corrupt,
+        Ok(text) => serde_json::from_str(&text).map_or(PaneFile::Corrupt, PaneFile::Obs),
+    }
 }
 
 /// True when the sample is recent enough to act on. Clock skew between host and guest would otherwise
@@ -1017,7 +1052,10 @@ pub(crate) fn pane_usable(obs: &PaneObs, name: &str) -> bool {
 /// is too old to trust, it was written to a contract this build does not know, or it turns out to
 /// be another box's screen filed under this one's name.
 pub fn read_pane(name: &str) -> Option<PaneObs> {
-    read_pane_raw(name).filter(|obs| pane_usable(obs, name))
+    match read_pane_raw(name) {
+        PaneFile::Obs(obs) if pane_usable(&obs, name) => Some(obs),
+        _ => None,
+    }
 }
 
 /// Whether the **screen** half of turn-state is contributing for this box, and if not, why.
@@ -1029,6 +1067,9 @@ pub fn read_pane(name: &str) -> Option<PaneObs> {
 ///
 /// * `""` — reading the screen (or the box isn't running, where a screen means nothing)
 /// * `"none"` — nothing has ever been written: the observer isn't running. Reattach the box.
+/// * `"corrupt"` — the box cannot read its observation: a file is there and does not parse (cut
+///   short, or a value missing). Not `none`, because an observer did write, and reattaching is not
+///   the fix: what wrote that file, and the file itself at `<store>/status/<box>.pane.json`, are.
 /// * `"stale"` — observations stopped arriving: the agent session or the observer is gone. Reattach.
 /// * `"unreadable"` — a fresh sample the grammar does not recognise: a TUI change, worth reporting.
 ///   The sample itself is on disk at `<store>/status/<box>.pane.json`.
@@ -1041,12 +1082,7 @@ pub fn read_pane(name: &str) -> Option<PaneObs> {
 ///   it is refused. Distinct from `none` because the recipe differs in the part that matters: this
 ///   is not a missing observer, it is one that could not establish which box it was in, and the
 ///   file on disk is somebody else's turn state.
-pub fn screen_health(
-    runtime: &str,
-    name: &str,
-    raw: Option<&PaneObs>,
-    running: bool,
-) -> &'static str {
+pub fn screen_health(runtime: &str, name: &str, raw: &PaneFile, running: bool) -> &'static str {
     if !running {
         return "";
     }
@@ -1054,18 +1090,22 @@ pub fn screen_health(
         return "unsupported";
     }
     match raw {
-        None => "none",
+        PaneFile::Absent => "none",
+        // Before anything is asked of an observation, because there is none: a file that does not
+        // parse says nothing about attribution, contract or age, and folding it into `none` is the
+        // fault SKEIN-330 named.
+        PaneFile::Corrupt => "corrupt",
         // First, because attribution is prior to every other question here: an observation that is
         // not this box's tells us nothing about this box's probe, so calling it stale or newer
         // would send somebody to fix a probe that is fine.
-        Some(obs) if !pane_is_ours(obs, name) => "misfiled",
+        PaneFile::Obs(obs) if !pane_is_ours(obs, name) => "misfiled",
         // Before staleness, because a newer contract is a statement about the whole observation:
         // calling it stale would send somebody to restart an observer that is working perfectly.
-        Some(obs) if !pane_is_readable(obs) => "newer",
-        Some(obs) if !pane_is_fresh(obs) => "stale",
+        PaneFile::Obs(obs) if !pane_is_readable(obs) => "newer",
+        PaneFile::Obs(obs) if !pane_is_fresh(obs) => "stale",
         // A dead pane is a real answer ("the agent is gone"), not a failure to read one.
-        Some(obs) if classify_pane(runtime, obs) == Screen::Unknown => "unreadable",
-        Some(_) => "",
+        PaneFile::Obs(obs) if classify_pane(runtime, obs) == Screen::Unknown => "unreadable",
+        PaneFile::Obs(_) => "",
     }
 }
 
@@ -1918,11 +1958,21 @@ mod tests {
         // working perfectly, and `unreadable` would send them to report a TUI change that has not
         // happened.
         assert_eq!(
-            screen_health("claude", "web-main", Some(&at(PANE_CONTRACT + 1)), true),
+            screen_health(
+                "claude",
+                "web-main",
+                &PaneFile::Obs(at(PANE_CONTRACT + 1)),
+                true
+            ),
             "newer"
         );
         assert_eq!(
-            screen_health("claude", "web-main", Some(&at(PANE_CONTRACT)), true),
+            screen_health(
+                "claude",
+                "web-main",
+                &PaneFile::Obs(at(PANE_CONTRACT)),
+                true
+            ),
             ""
         );
 
@@ -1942,18 +1992,21 @@ mod tests {
         };
         // Reading the screen: no caveat to show.
         assert_eq!(
-            screen_health("claude", "web-main", Some(&fresh()), true),
+            screen_health("claude", "web-main", &PaneFile::Obs(fresh()), true),
             ""
         );
         // No observer has ever written: the common case until a box is reattached.
-        assert_eq!(screen_health("claude", "web-main", None, true), "none");
+        assert_eq!(
+            screen_health("claude", "web-main", &PaneFile::Absent, true),
+            "none"
+        );
         // An observer that stopped — the agent session went away, or it was killed.
         let stopped = PaneObs {
             ts: Utc::now().timestamp() - (PANE_FRESH_SECS + 5),
             ..fresh()
         };
         assert_eq!(
-            screen_health("claude", "web-main", Some(&stopped), true),
+            screen_health("claude", "web-main", &PaneFile::Obs(stopped.clone()), true),
             "stale"
         );
         // A screen the grammar does not recognise. Distinct from "stale" because the fix is
@@ -1963,23 +2016,31 @@ mod tests {
             ..fresh()
         };
         assert_eq!(
-            screen_health("claude", "web-main", Some(&unreadable), true),
+            screen_health("claude", "web-main", &PaneFile::Obs(unreadable), true),
             "unreadable"
         );
         // A runtime with no grammar at all is hooks-only by design, not by fault.
         assert_eq!(
-            screen_health("gemini", "web-main", None, true),
+            screen_health("gemini", "web-main", &PaneFile::Absent, true),
             "unsupported"
         );
         assert!(has_screen_grammar("claude"));
         assert!(!has_screen_grammar("gemini"));
         // A box that isn't running has no screen to read, so there is nothing to caveat.
-        for h in [None, Some(&fresh()), Some(&stopped)] {
-            assert_eq!(screen_health("claude", "web-main", h, false), "");
+        for h in [
+            PaneFile::Absent,
+            PaneFile::Corrupt,
+            PaneFile::Obs(fresh()),
+            PaneFile::Obs(stopped),
+        ] {
+            assert_eq!(screen_health("claude", "web-main", &h, false), "");
         }
         // A crashed agent is a real reading, not a failure to read one.
         let dead = PaneObs { dead: 1, ..fresh() };
-        assert_eq!(screen_health("claude", "web-main", Some(&dead), true), "");
+        assert_eq!(
+            screen_health("claude", "web-main", &PaneFile::Obs(dead), true),
+            ""
+        );
     }
 
     #[test]
