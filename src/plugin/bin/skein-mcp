@@ -740,6 +740,36 @@ def jobs_busy(locks):
     return None
 
 
+def by_worktree(rows):
+    """The listed items totalled per linked worktree (SKEIN-1507): a Next.js lane's `node_modules`,
+    `.next` and `target` are three rows, and the worktree is one thing to judge. For each, biggest
+    first: its total, how many items, the branch facts skein listed with them (whether it is
+    pushed, merged, has work not committed), and whether a process in this box uses any of them
+    now, with what. Built from the rows as this call read them, so `in_use` is as fresh as each
+    row's `safe_now`."""
+    worktrees = {}
+    for r in rows:
+        w = r.get("worktree")
+        if r.get("where") != "box" or not isinstance(w, str) or not w:
+            continue
+        t = worktrees.setdefault(w, {"worktree": w, "bytes": 0, "items": 0, "in_use": False})
+        t["bytes"] += r["bytes"]
+        t["items"] += 1
+        for k in ("branch", "merged", "unpushed", "uncommitted"):
+            if k in r and k not in t:
+                t[k] = r[k]
+        if "unpushed" in t:
+            t["pushed"] = not t["unpushed"]
+        why = r.get("why_not") or ""
+        if r.get("held_by") or why.startswith("a build is running") or why.startswith(
+                "a process in this box is using it"):
+            t["in_use"] = True
+            who = r.get("held_by")
+            if who and who not in t.setdefault("held_by", []):
+                t["held_by"].append(who)
+    return sorted(worktrees.values(), key=lambda t: (-t["bytes"], t["worktree"]))
+
+
 def clean_rows(sig):
     """Every item on skein's list for this box that is still there, with where the box sees it and
     whether it may be removed now, and why not when it may not."""
@@ -857,7 +887,7 @@ def clean_rows(sig):
                 rows[i]["why_not"] = "a build is running in it now: %s" % who
             else:
                 rows[i]["why_not"] = "%s in this box is using it now" % who
-    out = {"listed_at": clean.get("at"), "items": rows}
+    out = {"listed_at": clean.get("at"), "items": rows, "by_worktree": by_worktree(rows)}
     rc = clean.get("repo_cache")
     if isinstance(rc, dict) and isinstance(rc.get("path"), str):
         running = int(rc.get("others_running") or 0)
@@ -1280,6 +1310,8 @@ def clean(args):
             "items": visible,
             "removable_now_bytes": removable_now_bytes(rows),
         }
+        if listing.get("by_worktree"):
+            out["by_worktree"] = listing["by_worktree"]
         if "shared_repo_cache" in listing:
             out["shared_repo_cache"] = listing["shared_repo_cache"]
         if "repo_tools" in listing:
@@ -2278,7 +2310,8 @@ TOOLS = [
         "tools area nobody has used for a while, each with its size, whether it is safe to remove "
         "now, and what skein can tell about it: when it was last touched, a build's branch and "
         "whether that is merged or has work not committed or pushed, whether a scratchpad's "
-        "session is running. Which items are stale is yours to judge. Call it with no paths to see "
+        "session is running. `by_worktree` totals each worktree's items with whether its branch "
+        "is pushed and whether a process uses it. Which items are stale is yours to judge. Call it with no paths to see "
         "the list; pass paths from "
         "that list to remove them. Nothing else is removed, a link is never followed, and config "
         "and logins are never on the list. A removal reports what it measured freeing, which can be "

@@ -1730,6 +1730,69 @@ fn the_list_carries_skeins_facts_and_no_order_of_its_own() {
     assert_eq!(got["removed"], json!([lane]), "{got} {said}");
 }
 
+/// **`skein_clean` totals the caches per worktree, with whether its branch is pushed and whether
+/// a process uses it** (SKEIN-1507). Worktree `a` holds a `node_modules` and a `.next`, one of them
+/// held by a process skein named, its branch with nothing unpushed; worktree `b` holds a `target`,
+/// its branch with commits nothing else has. The download cache belongs to no worktree and is in
+/// no total.
+///
+/// What would make it fail: no `by_worktree` in the listing; a total of one row rather than every
+/// row in the worktree (`a` reads 8192 or 4096); `pushed` read the wrong way round; `in_use` not
+/// carried from the held row (`a` reads false), or carried to a worktree with nothing held (`b`
+/// reads true); or the order not biggest first.
+#[test]
+fn the_list_totals_each_worktrees_caches_with_its_branch_and_use() {
+    let b = Box_::new("skein-tools-it-clean-worktrees");
+    let c = Cleanable::plant(&b);
+    for rel in [
+        "fleet/web-main/tree/.worktrees/a/node_modules/left-pad/index.js",
+        "fleet/web-main/tree/.worktrees/a/apps/web/.next/cache/x",
+        "fleet/web-main/tree/.worktrees/b/target/debug/x",
+    ] {
+        b.put(rel, "built");
+    }
+    let at = |rel: &str| c.root.join(rel).display().to_string();
+    let (wa, wb) = (at("tree/.worktrees/a"), at("tree/.worktrees/b"));
+    let file = json!({
+        "at": stamp_ago(5),
+        "disk": {"mb": 2048, "limit_mb": 10240, "fleet": "under", "fleet_over_by_mb": 0},
+        "asks": [],
+        "clean": {
+            "at": stamp_ago(30),
+            "box_root": c.root.display().to_string(),
+            "items": [
+                {"path": c.pip(), "shown": "~/.cache/pip", "kind": "download cache",
+                 "bytes": 65536},
+                {"path": at("tree/.worktrees/a/node_modules"), "shown": "a/node_modules",
+                 "kind": "build output", "bytes": 8192, "branch": "lane/a",
+                 "merged": "not merged", "uncommitted": false, "unpushed": false,
+                 "worktree": wa},
+                {"path": at("tree/.worktrees/b/target"), "shown": "b/target",
+                 "kind": "build output", "bytes": 6144, "branch": "lane/b",
+                 "merged": "2 commits not in origin/master", "unpushed": true, "worktree": wb},
+                {"path": at("tree/.worktrees/a/apps/web/.next"), "shown": "a/.next",
+                 "kind": "build output", "bytes": 4096, "branch": "lane/a",
+                 "merged": "not merged", "uncommitted": false, "unpushed": false,
+                 "worktree": wa, "live": true, "held_by": "next-server (pid 4242)"},
+            ],
+        },
+    });
+    b.put("state/signals/resources.json", &file.to_string());
+    let listing = b.call("web-main", "skein_clean", json!({}));
+    assert_eq!(
+        listing["by_worktree"],
+        json!([
+            {"worktree": wa, "bytes": 12288, "items": 2, "branch": "lane/a",
+             "merged": "not merged", "unpushed": false, "pushed": true, "uncommitted": false,
+             "in_use": true, "held_by": ["next-server (pid 4242)"]},
+            {"worktree": wb, "bytes": 6144, "items": 1, "branch": "lane/b",
+             "merged": "2 commits not in origin/master", "unpushed": true, "pushed": false,
+             "in_use": false},
+        ]),
+        "{listing}"
+    );
+}
+
 /// **A scratchpad is removable unless its session is running, and a running one is refused at
 /// the call** (SKEIN-1814): by skein's word from its last tick, and by this box's processes now,
 /// though skein said it was not running. A process carries its session's id in its environment

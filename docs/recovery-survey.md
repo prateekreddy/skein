@@ -1016,7 +1016,7 @@ grep -rn -A1 'valid_name(' src/fleet/ | grep 'return Err('
 Of those four, one is gated by its caller: `admit_new_box`'s refusal (`src/fleet/names.rs:173`)
 is reached in production only from `api_create_box`, which refuses an invalid name itself
 before calling it, so no person can be shown it while that check stands. The other three —
-`box_cleanables`'s (`src/fleet/clean.rs:86`), `forget_failed_start`'s (`src/fleet/start.rs:912`)
+`box_cleanables`'s (`src/fleet/clean.rs:117`), `forget_failed_start`'s (`src/fleet/start.rs:912`)
 and `record_repo`'s repo-id refusal (`src/fleet/names.rs:85`) — are **cannot tell** for the six's
 reason: their callers were not all traced. None of the four has a row. Two the command used to
 print are mints now, which it does not match: `save_boxes`'s refusal, whose sentence is

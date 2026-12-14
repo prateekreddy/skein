@@ -146,6 +146,10 @@ const GATED: &[(&str, &str)] = &[
         "without_a_job_cgroup_the_owners_stop_kills_what_is_under_the_wrapper",
         "walks `/proc/<pid>/stat` for parent links and reads `/proc/<pid>/environ`, which only Linux has",
     ),
+    (
+        "without_a_job_cgroup_the_owners_stop_kills_a_child_the_job_sent_away_with_setsid",
+        "finds the job's processes by `/proc/<pid>/environ` and runs util-linux `setsid -f`, which only Linux has",
+    ),
 ];
 
 /// Every `.rs` file under `dir`, at any depth, sorted.

@@ -78,6 +78,37 @@ const BUILD_DEPTH: usize = 5;
 /// build's output, and removing it broke the box's local CI with exit 127.
 const INSTALLED_TOOLS: &str = "opt";
 
+/// A framework's build cache, found by its directory's own name (SKEIN-1507): Next's `.next`,
+/// Turborepo's `.turbo`, Parcel's `.parcel-cache`, a bundler's `dist`, and a `target` that carries
+/// no cargo marker (Maven's, sbt's). A Next.js worktree held 856M of `.next` beside its
+/// `node_modules`, and the box found it only with `du`.
+///
+/// **By name is weaker evidence than a marker**, since `dist` and `target` are also names a person
+/// gives a directory of their own. So one of these is offered only inside a git checkout whose git
+/// says the path is ignored: the checkout's own `.gitignore` is what says it is output. Outside
+/// every checkout, and tracked or untracked inside one, it is not offered.
+const BUILD_CACHE_NAMES: &[&str] = &[".next", ".turbo", ".parcel-cache", "dist", "target"];
+
+/// Where a test pins the browsers it drives inside what is otherwise build output (SKEIN-1507),
+/// relative to the item: `PLAYWRIGHT_BROWSERS_PATH=0` puts Playwright's in
+/// `node_modules/playwright-core/.local-browsers`, a CI cache setup points it at
+/// `node_modules/.cache/ms-playwright`, and Puppeteer's are in `puppeteer/.local-chromium` or
+/// `.cache/puppeteer`. An install of the packages does not fetch them again, so an item holding
+/// one is a runtime, as `~/.cache/ms-playwright` is ([`NEVER_OFFERED`]), and is never offered.
+const PINNED_BROWSERS: &[&str] = &[
+    "playwright-core/.local-browsers",
+    ".cache/ms-playwright",
+    "puppeteer/.local-chromium",
+    ".cache/puppeteer",
+];
+
+/// Whether `item` holds browsers a test pinned there ([`PINNED_BROWSERS`]).
+fn holds_pinned_browsers(item: &Path) -> bool {
+    PINNED_BROWSERS
+        .iter()
+        .any(|rel| std::fs::symlink_metadata(item.join(rel)).is_ok())
+}
+
 /// Everything in box `name` that can be removed and made again, biggest first.
 ///
 /// Reading only; a running box is measured like any other.
@@ -127,8 +158,16 @@ pub fn box_cleanables(name: &str) -> Result<Vec<Cleanable>, String> {
     for top in ["home", "tree", "vartmp"] {
         build_dirs(&box_dir.join(top), dev, BUILD_DEPTH, &skip, &mut builds);
     }
-    for build in builds {
-        if !inside_a_checkout_and_kept(&box_dir, &build) {
+    for (build, by_name) in builds {
+        if holds_pinned_browsers(&build) {
+            continue;
+        }
+        let offered = match by_name {
+            // Only where the checkout's git says it is output.
+            true => ignored_in_a_checkout(&box_dir, &build) == Some(true),
+            false => !inside_a_checkout_and_kept(&box_dir, &build),
+        };
+        if offered {
             found.push((build, "build output"));
         }
     }
@@ -840,14 +879,15 @@ fn newest(paths: impl Iterator<Item = std::path::PathBuf>) -> Option<std::path::
         .map(|(_, p)| p)
 }
 
-/// Cargo target directories (they carry [`CARGO_TARGET_MARKER`]) and `node_modules`, under `dir`,
-/// never through a link, never into one already found or into `skip`.
+/// Cargo target directories (they carry [`CARGO_TARGET_MARKER`]), `node_modules`, and the
+/// framework caches of [`BUILD_CACHE_NAMES`], under `dir`, never through a link, never into one
+/// already found or into `skip`. Each is paired with whether it was found by its name alone.
 fn build_dirs(
     dir: &std::path::Path,
     dev: u64,
     depth: usize,
     skip: &[std::path::PathBuf],
-    found: &mut Vec<std::path::PathBuf>,
+    found: &mut Vec<(std::path::PathBuf, bool)>,
 ) {
     if depth == 0 || !is_real_dir(dir, dev) {
         return;
@@ -861,9 +901,14 @@ fn build_dirs(
         }
         let is_build = path.file_name().is_some_and(|n| n == "node_modules")
             || std::fs::symlink_metadata(path.join(CARGO_TARGET_MARKER)).is_ok_and(|m| m.is_file());
-        match is_build {
-            true => found.push(path),
-            false => build_dirs(&path, dev, depth - 1, skip, found),
+        let by_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| BUILD_CACHE_NAMES.contains(&n));
+        match (is_build, by_name) {
+            (true, _) => found.push((path, false)),
+            (false, true) => found.push((path, true)),
+            (false, false) => build_dirs(&path, dev, depth - 1, skip, found),
         }
     }
 }
@@ -1088,14 +1133,21 @@ fn old_build_copies(profile: &Path, dev: u64) -> Vec<std::path::PathBuf> {
 /// that checkout that could run a program: no fsmonitor, no hooks, and only `check-ignore`, which
 /// runs no filter, diff driver or credential helper. Any answer but "ignored" keeps the directory.
 fn inside_a_checkout_and_kept(box_dir: &std::path::Path, build: &std::path::Path) -> bool {
+    ignored_in_a_checkout(box_dir, build) == Some(false)
+}
+
+/// Whether the git checkout `build` sits in says it is ignored there: `None` outside every
+/// checkout, `Some(false)` for any answer but "ignored". How git is run is
+/// [`inside_a_checkout_and_kept`]'s note.
+fn ignored_in_a_checkout(box_dir: &std::path::Path, build: &std::path::Path) -> Option<bool> {
     let mut at = build.parent();
     while let Some(dir) = at {
         if !dir.starts_with(box_dir) || dir == box_dir {
-            return false;
+            return None;
         }
         if std::fs::symlink_metadata(dir.join(".git")).is_ok() {
             let Ok(rel) = build.strip_prefix(dir) else {
-                return true;
+                return Some(false);
             };
             let ignored = std::process::Command::new("git")
                 .args([
@@ -1114,11 +1166,11 @@ fn inside_a_checkout_and_kept(box_dir: &std::path::Path, build: &std::path::Path
                 .stderr(std::process::Stdio::null())
                 .status()
                 .is_ok_and(|s| s.success());
-            return !ignored;
+            return Some(ignored);
         }
         at = dir.parent();
     }
-    false
+    None
 }
 
 fn shown(box_dir: &std::path::Path, path: &std::path::Path) -> String {
@@ -2007,6 +2059,76 @@ mod tests {
                 .iter()
                 .all(|c| c.kind != OLD_BUILD_COPIES_KIND),
             "the box's settings list old build copies beside the whole directory"
+        );
+    }
+
+    /// **A framework's build cache is found by its kind under a worktree, and only where the
+    /// checkout's git says it is output; browsers a test pinned inside one are never offered**
+    /// (SKEIN-1507). A linked worktree under the checkout's `.worktrees/` holds one of each
+    /// cache by name (`.next`, `.turbo`, `.parcel-cache`, `dist`, and a `target` with no cargo
+    /// marker), all ignored by the checkout's `.gitignore`. Beside them, a `dist` the checkout
+    /// tracks, a `dist` outside every checkout, and two `node_modules` that hold a test's
+    /// browsers (`PLAYWRIGHT_BROWSERS_PATH=0`'s `.local-browsers`, and a `.cache/ms-playwright`
+    /// a CI setup points it at) are not offered. A plain ignored `node_modules` is, so the walk
+    /// reached that far.
+    ///
+    /// What would make it fail: [`BUILD_CACHE_NAMES`] emptied (none of the five is offered); a
+    /// cache found by name offered outside a checkout as a marked build is (`~/dist` is offered);
+    /// [`holds_pinned_browsers`] answering false (both browser-holding `node_modules` are).
+    #[test]
+    fn framework_build_caches_are_found_by_kind_and_pinned_browsers_are_not() {
+        let _lock = env_lock();
+        let dir = tempdir();
+        let base: &Path = dir.as_ref();
+        let root = base.join("fleet");
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", &root);
+        pins.set("SKEIN_HOME", base.join("skein"));
+        let b = root.join("web-main");
+        let tree = b.join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(
+            tree.join(".gitignore"),
+            ".next/\n.turbo/\n.parcel-cache/\ndist/\ntarget/\nnode_modules/\n.worktrees/\n",
+        )
+        .unwrap();
+        put(&tree.join("docs/dist/index.html"));
+        git(&tree, &["init", "-q"]);
+        git(&tree, &["add", ".gitignore"]);
+        git(&tree, &["add", "-f", "docs/dist/index.html"]);
+        git(&tree, &["commit", "-q", "-m", "fixture"]);
+        git(
+            &tree,
+            &["worktree", "add", "-q", ".worktrees/a", "-b", "lane/a"],
+        );
+        let lane = tree.join(".worktrees/a");
+        put(&lane.join("apps/web/.next/cache/webpack/x.pack"));
+        put(&lane.join(".turbo/cache/x"));
+        put(&lane.join(".parcel-cache/x"));
+        put(&lane.join("packages/ui/dist/index.js"));
+        put(&lane.join("java/target/classes/X.class"));
+        put(&lane.join("node_modules/left-pad/index.js"));
+        put(&lane.join("e2e/node_modules/playwright-core/.local-browsers/chromium-1140/chrome"));
+        put(&lane.join("ci/node_modules/.cache/ms-playwright/chromium-1140/chrome"));
+        put(&b.join("home/dist/notes.txt"));
+
+        let mut offered: Vec<String> = box_cleanables("web-main")
+            .unwrap()
+            .into_iter()
+            .map(|c| c.shown)
+            .collect();
+        offered.sort();
+        assert_eq!(
+            offered,
+            vec![
+                "web-main/tree/.worktrees/a/.parcel-cache".to_string(),
+                "web-main/tree/.worktrees/a/.turbo".to_string(),
+                "web-main/tree/.worktrees/a/apps/web/.next".to_string(),
+                "web-main/tree/.worktrees/a/java/target".to_string(),
+                "web-main/tree/.worktrees/a/node_modules".to_string(),
+                "web-main/tree/.worktrees/a/packages/ui/dist".to_string(),
+            ],
+            "the wrong caches were offered"
         );
     }
 
