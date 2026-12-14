@@ -372,7 +372,10 @@ await check("a tracking change that saved with a warning says it saved, and the 
   try {
     await boxSettings();
     await page.locator('#boxset select[data-set="tracking"]').selectOption("none");
-    await until(() => (document.querySelector('[data-said="tracking"]')?.textContent || "").startsWith("Saved"));
+    // A saved change reads the settings again before its row says so (`saveBoxSetting`), and that
+    // read asks the real server for /api/sync, so the wait has the room an instrumented server
+    // needs rather than 3s (SKEIN-1860).
+    await until(() => (document.querySelector('[data-said="tracking"]')?.textContent || "").startsWith("Saved"), undefined, 30000);
     const said = await text('[data-said="tracking"]');
     if (said !== `Saved, but ${warning}`) throw new Error(JSON.stringify(said));
   } finally { await page.unroute(`**/api/boxes/${BOX}/tracking`); }
