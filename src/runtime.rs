@@ -355,6 +355,10 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
     ("hooks/band.tsx", include_str!("plugin/hooks/band.tsx")),
     ("hooks/keeper.ts", include_str!("plugin/hooks/keeper.ts")),
     ("hooks/guide.ts", include_str!("plugin/hooks/guide.ts")),
+    (
+        "hooks/housekeeping.ts",
+        include_str!("plugin/hooks/housekeeping.ts"),
+    ),
     ("hooks/tracker.ts", include_str!("plugin/hooks/tracker.ts")),
     // An idle agent woken with the owner's answer to its question (SKEIN-1467).
     ("hooks/wake.ts", include_str!("plugin/hooks/wake.ts")),

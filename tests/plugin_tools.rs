@@ -1360,9 +1360,10 @@ fn stamp_ago(ago: i64) -> String {
 }
 
 /// Box `web-main` under the fixture's fleet root, laid out as a real one is, with `$HOME` its own
-/// home. Planted: a download cache holding a link to `outside/keep`, a build directory, an ended
-/// session's scratchpad, the agent's own notes in `~/.cache` (not on the list), and the repo's
-/// shared cache with cargo's credentials in it (never on the list).
+/// home. Planted: a download cache holding a link to `outside/keep`, a build directory, a
+/// session's scratchpad (listed as running, `listed_with`), the agent's own notes in `~/.cache`
+/// (not on the list), and the repo's shared cache with cargo's credentials in it (never on the
+/// list).
 struct Cleanable {
     root: std::path::PathBuf,
     cache: std::path::PathBuf,
@@ -1434,14 +1435,17 @@ impl Cleanable {
         extra: Vec<Value>,
     ) {
         let item = |path: std::path::PathBuf, kind: &str| json!({"path": path.display().to_string(), "shown": "x", "kind": kind, "bytes": 4096});
+        let mut pad = item(
+            self.root
+                .join("home/.cache/skein/claude/claude-1000/-p/old"),
+            "scratchpad",
+        );
+        // skein's word from its last tick: a process of the box carries this session's id.
+        pad["session_running"] = json!(true);
         let mut items = vec![
             item(self.root.join("home/.cache/pip"), "download cache"),
             item(self.root.join("tree/target"), "build output"),
-            item(
-                self.root
-                    .join("home/.cache/skein/claude/claude-1000/-p/old"),
-                "scratchpad",
-            ),
+            pad,
         ];
         items.extend(extra);
         let file = json!({
@@ -1670,19 +1674,19 @@ fn a_path_not_on_the_list_is_refused_and_nothing_is_removed() {
     );
 }
 
-/// **`skein_clean` lists finished work first and says why**, with the worktree that can go with
-/// it, ahead of bigger items that only speed up the next run (2026-11-13: two merged lanes' build
-/// folders, 15G, were listed as plain build output beside the build output the box was using).
+/// **`skein_clean` passes skein's facts on with each item and keeps the list's own order**,
+/// biggest first: no verdict, and no item put first for one (SKEIN-1814; owner, 2026-12-14: the
+/// agent judges what is stale). An item may be named by the name the list shows.
 ///
-/// What would make it fail: the tool dropping skein's class (no `finished_work`), or keeping the
-/// list's own order, biggest first (the 4K pip cache first). Watched: with the `rows.sort` line
-/// removed from skein-mcp's listing, the pip cache came first and this failed.
+/// What would make it fail: the tool dropping a fact (no `merged`, no `uncommitted` when it is
+/// false), sorting the list by anything of its own, or refusing a path given as its shown name.
+/// Watched: with `FACTS` emptied in skein-mcp, `merged` was missing and this failed.
 #[test]
-fn the_list_puts_finished_work_first_and_says_why() {
-    let b = Box_::new("skein-tools-it-clean-dead");
+fn the_list_carries_skeins_facts_and_no_order_of_its_own() {
+    let b = Box_::new("skein-tools-it-clean-facts");
     let c = Cleanable::plant(&b);
     b.put("fleet/web-main/tree/.worktrees/a/target/debug/x", "built");
-    let dead = c
+    let lane = c
         .root
         .join("tree/.worktrees/a/target")
         .display()
@@ -1697,10 +1701,10 @@ fn the_list_puts_finished_work_first_and_says_why() {
             "box_root": c.root.display().to_string(),
             "items": [
                 {"path": c.pip(), "shown": "~/.cache/pip", "kind": "download cache",
-                 "bytes": 8192, "class": "warm"},
-                {"path": dead, "shown": "tree/.worktrees/a/target", "kind": "build output",
-                 "bytes": 4096, "class": "dead", "dead_because": "lane/a is merged into master",
-                 "worktree": worktree},
+                 "bytes": 8192, "used_at": "2026-12-01T00:00:00Z"},
+                {"path": lane, "shown": "tree/.worktrees/a/target", "kind": "build output",
+                 "bytes": 4096, "branch": "lane/a", "merged": "merged into master",
+                 "uncommitted": false, "unpushed": false, "worktree": worktree},
             ],
         },
     });
@@ -1710,13 +1714,141 @@ fn the_list_puts_finished_work_first_and_says_why() {
     assert_eq!(items.len(), 2, "{listing}");
     assert_eq!(
         items[0]["path"],
-        json!(dead),
-        "finished work is not first: {listing}"
+        json!(c.pip()),
+        "the order moved: {listing}"
     );
-    assert_eq!(items[0]["finished_work"], "lane/a is merged into master");
-    assert_eq!(items[0]["worktree"], json!(worktree));
-    assert_eq!(items[0]["safe_now"], true, "{listing}");
-    assert!(items[1].get("finished_work").is_none(), "{listing}");
+    assert_eq!(items[0]["used_at"], "2026-12-01T00:00:00Z");
+    assert_eq!(items[1]["branch"], "lane/a");
+    assert_eq!(items[1]["merged"], "merged into master");
+    assert_eq!(items[1]["uncommitted"], false, "{listing}");
+    assert_eq!(items[1]["unpushed"], false, "{listing}");
+    assert_eq!(items[1]["worktree"], json!(worktree));
+    assert_eq!(items[1]["safe_now"], true, "{listing}");
+    assert!(items[0].get("finished_work").is_none(), "{listing}");
+
+    let (got, said) = clean_said(&b, &["tree/.worktrees/a/target".to_string()]);
+    assert_eq!(got["removed"], json!([lane]), "{got} {said}");
+}
+
+/// **A scratchpad is removable unless its session is running, and a running one is refused at
+/// the call** (SKEIN-1814): by skein's word from its last tick, and by this box's processes now,
+/// though skein said it was not running. A process carries its session's id in its environment
+/// as the agent's CLI puts it there; here a real child does, read through the fake root's
+/// `/proc/<pid>`, which links to the real one. Once it is gone, the scratchpad goes.
+///
+/// What would make it fail: scratchpads refused whatever their session (the ended one is
+/// refused); the call believing skein's word alone (the live one is offered and removed under its
+/// session); skein's word not read (the planted one is offered). Watched: with the `pads` recheck
+/// in `clean_rows` removed, the live scratchpad read `safe_now: true` and this failed; with the
+/// `session_running` arm removed, the planted one did.
+#[test]
+fn a_running_sessions_scratchpad_is_refused_at_the_call() {
+    let b = Box_::new("skein-tools-it-clean-session");
+    let c = Cleanable::plant(&b);
+    let pads = "fleet/web-main/home/.cache/skein/claude/claude-1000/-p";
+    b.put(&format!("{pads}/live-session/scratchpad/notes"), "mine");
+    b.put(&format!("{pads}/ended-session/scratchpad/notes"), "old");
+    let live = c
+        .root
+        .join("home/.cache/skein/claude/claude-1000/-p/live-session")
+        .canonicalize()
+        .unwrap();
+    let ended = c
+        .root
+        .join("home/.cache/skein/claude/claude-1000/-p/ended-session")
+        .canonicalize()
+        .unwrap();
+    let pad = |p: &std::path::Path, shown: &str| {
+        json!({"path": p.display().to_string(), "shown": shown, "kind": "scratchpad",
+               "bytes": 4096})
+    };
+    let root = c.root.canonicalize().unwrap();
+    c.listed_with(
+        &b,
+        &root,
+        (0, 0),
+        Some(stamp_ago(10)),
+        30,
+        vec![
+            pad(&live, "~/.cache/skein/claude/claude-1000/-p/live-session"),
+            pad(&ended, "~/.cache/skein/claude/claude-1000/-p/ended-session"),
+        ],
+    );
+    b.put("root/proc/locks", "");
+    b.in_cgroup("/skein/web-main/box");
+    let session = Holder(
+        Command::new("python3")
+            .arg("-c")
+            .arg("import time; print('ready', flush=True); time.sleep(60)")
+            .env("CLAUDE_CODE_SESSION_ID", "live-session")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("python3"),
+    );
+    let mut session = session;
+    // Read only once it has started: before its exec a child's environment is its parent's.
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(session.0.stdout.take().unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    assert_eq!(line.trim(), "ready");
+    let pid = session.0.id();
+    std::os::unix::fs::symlink(format!("/proc/{pid}"), b.at(&format!("root/proc/{pid}"))).unwrap();
+    b.put(
+        "root/sys/fs/cgroup/skein/web-main/cgroup.procs",
+        &format!("{pid}\n"),
+    );
+
+    let listing = b.call("web-main", "skein_clean", json!({}));
+    let row = |path: &std::path::Path| {
+        listing["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["path"] == path.display().to_string())
+            .cloned()
+            .unwrap_or_else(|| panic!("{path:?} not listed: {listing}"))
+    };
+    let r = row(&live);
+    assert_eq!(r["safe_now"], false, "{r}");
+    assert_eq!(
+        r["why_not"],
+        format!("its session is running in this box: python3 (pid {pid})"),
+        "{r}"
+    );
+    let planted = root.join("home/.cache/skein/claude/claude-1000/-p/old");
+    let r = row(&planted);
+    assert_eq!(r["why_not"], "its session is running in this box", "{r}");
+    assert_eq!(row(&ended)["safe_now"], true, "{listing}");
+
+    let (got, said) = clean_said(&b, &[live.display().to_string()]);
+    assert_eq!(got["error"], "not-safe-now", "{got}");
+    assert!(
+        said.contains("its session is running in this box"),
+        "{said}"
+    );
+    assert!(live.exists(), "a running session's scratchpad was removed");
+
+    let (got, said) = clean_said(
+        &b,
+        &["~/.cache/skein/claude/claude-1000/-p/ended-session".to_string()],
+    );
+    assert_eq!(
+        got["removed"],
+        json!([ended.display().to_string()]),
+        "{got} {said}"
+    );
+
+    drop(session);
+    let (got, said) = clean_said(&b, &[live.display().to_string()]);
+    assert_eq!(
+        got["removed"],
+        json!([live.display().to_string()]),
+        "{got} {said}"
+    );
 }
 
 /// A process that takes an exclusive `flock` on the file it is given and holds it itself, as cargo
