@@ -749,23 +749,120 @@ pub fn engine_turn_state(name: &str) -> Option<String> {
         .map(|(status, _)| status.to_string())
 }
 
-/// Whether skein's mod is reporting for this box, said quietly beside the row: `""` when it is,
-/// or when it is not expected to (a box that is not running, a runtime other than Claude);
-/// `"absent"` for a running Claude box with no mod signal — the account's
-/// `tengu_plugin_hooks_modules` is off, the CLI is too old, or the session started before skein
-/// shipped the mod; `"stale"` for one whose mod stopped beating.
+/// Whether skein's mod is reporting for this box, said quietly beside the row: [`mod_load`] as the
+/// row's key, with the box's hook edge and the clock read here. `"absent"` is what the cockpit says
+/// as "mod not loaded" (SKEIN-1381).
 ///
 /// Not a fault in either case, and not in `skein doctor`: the board falls back to the inference it
 /// had before the mod existed, and says where its state came from through [`StatusFrom`].
-pub fn engine_health(agent: &str, engine: &EngineRead, running: bool) -> &'static str {
+pub fn engine_health(
+    name: &str,
+    agent: &str,
+    engine: &EngineRead,
+    launch: Option<&AgentLaunch>,
+    running: bool,
+) -> &'static str {
+    let edge = edge_as_written(name);
+    mod_load(
+        agent,
+        running,
+        engine,
+        launch,
+        edge.as_ref(),
+        Utc::now().timestamp(),
+    )
+    .key()
+}
+
+/// How long after the agent's process started a session with no word from its mod waits before
+/// it reads as [`ModLoad::NotLoaded`]: two of the mod's 30 s heartbeats. The command hooks that
+/// say a session started run before the mod's own part of `session.start` (`register.tsx` calls
+/// `next` first), so for a moment every session that is loading its mod looks like one that is not.
+pub const MOD_GRACE_SECS: i64 = 60;
+
+/// [`mod_load`]'s answer: whether skein's mod loaded in the box's **current** session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModLoad {
+    /// Not a running Claude box: nothing to load a mod into, or a runtime that loads none.
+    NotExpected,
+    /// The current agent process has no session yet that the hooks reported, or its session
+    /// started less than [`MOD_GRACE_SECS`] after the process did and the mod has not written yet.
+    NoSession,
+    /// The mod is beating for this process's session.
+    Loaded,
+    /// The mod wrote for this process's session and stopped beating: the row is `not-reporting`.
+    Stale,
+    /// The session started, the grace is over, and its mod has written nothing.
+    NotLoaded,
+}
+
+impl ModLoad {
+    /// The row's `engine_health`: `"absent"` for [`ModLoad::NotLoaded`], `"stale"`, else `""`.
+    pub fn key(self) -> &'static str {
+        match self {
+            ModLoad::NotLoaded => "absent",
+            ModLoad::Stale => "stale",
+            ModLoad::NotExpected | ModLoad::NoSession | ModLoad::Loaded => "",
+        }
+    }
+}
+
+/// **Did skein's mod load in this box's current session?** Whether it does is the account's
+/// `tengu_plugin_hooks_modules` flag (SKEIN-1381), and when it does not nothing says so: the
+/// command hooks, the MCP server and the monitor still run.
+///
+/// Two records, neither of them new, and both keyed to the current agent process:
+///
+/// * **the process**: `launch`, the shell that ran the agent ([`agent_launch`]). Its `at` is when
+///   the current process started (or the last one ended), so anything written before it belongs to
+///   a previous session. A mod file a restart left behind therefore never reads as this session's
+///   mod: its last `seen` is older than the start. With no launch record, nothing is set aside.
+/// * **the session**: `edge`, the hook edge as written ([`edge_as_written`]). The settings'
+///   `SessionStart` runs `box-status.sh started`, a command hook that runs whatever the flag says,
+///   and it writes `waiting` where the edge was absent (a box start removes it) or `ended`. An edge
+///   written after the process started, and not `ended`, is a session of this process the hooks saw.
+///   Before one, the agent has not started a session (it is booting, or at a sign-in or trust
+///   screen, all before `session.start`), so the mod not having written is not news.
+///
+/// The mod's own file is believed as this session's when its `seen` is after the process started:
+/// fresh is [`ModLoad::Loaded`], stale [`ModLoad::Stale`]. A session with no such file is
+/// [`ModLoad::NotLoaded`] once [`MOD_GRACE_SECS`] have passed since the process started (or since
+/// the edge, with no launch record).
+///
+/// What it does not see: a process killed without its `SessionEnd` and started again leaves the
+/// edge at its last turn state, which `started` does not rewrite, so the new session is
+/// [`ModLoad::NoSession`] until its first prompt writes the edge. That errs quiet, never loud.
+pub fn mod_load(
+    agent: &str,
+    running: bool,
+    engine: &EngineRead,
+    launch: Option<&AgentLaunch>,
+    edge: Option<&(String, i64)>,
+    now: i64,
+) -> ModLoad {
     if !running || agent != "claude" {
-        return "";
+        return ModLoad::NotExpected;
     }
-    match engine {
-        EngineRead::Fresh(_) => "",
-        EngineRead::Stale(_) => "stale",
-        EngineRead::Absent => "absent",
+    let since = launch.filter(|l| l.agent == agent).map(|l| l.at);
+    let this_process = |at: i64| since.is_none_or(|p| at > p);
+    if let EngineRead::Fresh(sig) | EngineRead::Stale(sig) = engine {
+        let seen = DateTime::parse_from_rfc3339(&sig.seen).map(|t| t.timestamp());
+        if seen.is_ok_and(this_process) {
+            return match engine {
+                EngineRead::Fresh(_) => ModLoad::Loaded,
+                _ => ModLoad::Stale,
+            };
+        }
     }
+    let Some((_, at)) =
+        edge.filter(|(status, at)| status != "ended" && *at > 0 && this_process(*at))
+    else {
+        return ModLoad::NoSession;
+    };
+    if now - since.unwrap_or(*at) < MOD_GRACE_SECS {
+        return ModLoad::NoSession;
+    }
+    ModLoad::NotLoaded
 }
 
 /// The same edge signal with the timestamp it was written at (epoch seconds), which the level/edge
