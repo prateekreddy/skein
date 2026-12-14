@@ -114,8 +114,7 @@
 //! go to [`Counterfactual::unpriced_tokens`].
 
 use super::{
-    merge_turn, price_of, turn_of, walk_jsonl, Notes, Price, Turn, PRICES_AS_OF,
-    TRANSCRIPT_READ_CAP,
+    merge_turn, price_of, turn_of, walk_jsonl, Lines, Notes, Price, Turn, LINE_CAP, PRICES_AS_OF,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -172,7 +171,9 @@ pub struct Technique {
     pub unsafe_by: BTreeMap<String, u64>,
 }
 
-/// The replay's answer. Every field is a count, a dollar figure, a date or a label from this file.
+/// The replay's answer. Every field is a count, a dollar figure, a date or a label from this file,
+/// except [`Counterfactual::skipped`], which names transcript files — the runtime's own path for a
+/// conversation, never text from inside one.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Counterfactual {
     pub prices_as_of: String,
@@ -199,6 +200,20 @@ pub struct Counterfactual {
     pub t7_whole_cap: u64,
     pub notes: Notes,
     pub techniques: Vec<Technique>,
+    /// Every transcript not counted in full, by path: one that could not be read at all, or one
+    /// with a line longer than `LINE_CAP` passed over. The text report names each one, because a
+    /// count in `notes` is all `--json` ever said about a 596 MB transcript left out (SKEIN-1846).
+    pub skipped: Vec<Skipped>,
+}
+
+/// A transcript the replay did not count in full.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Skipped {
+    pub path: String,
+    /// Its length when the walk listed it.
+    pub bytes: u64,
+    /// What was left out of it, as a person reads it.
+    pub what: String,
 }
 
 // ─────────────────────────────── T5's rule ───────────────────────────────
@@ -451,7 +466,11 @@ impl Replayed {
     }
 }
 
-fn replay_one(body: &str, params: Params, notes: &mut Notes) -> Replayed {
+fn replay_one<R: std::io::BufRead>(
+    lines: &mut Lines<R>,
+    params: Params,
+    notes: &mut Notes,
+) -> std::io::Result<Replayed> {
     let mut r = Replayed::default();
     let mut seq: u64 = 0;
     let mut epoch: u32 = 0;
@@ -467,11 +486,7 @@ fn replay_one(body: &str, params: Params, notes: &mut Notes) -> Replayed {
     // T7: a file key → its partial reads not yet followed by a whole one, as (request, row).
     let mut parts_open: HashMap<u64, Vec<(usize, usize)>> = HashMap::new();
 
-    for line in body.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
+    while let Some(line) = lines.next_line(notes)? {
         let v: serde_json::Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(_) => {
@@ -651,7 +666,7 @@ fn replay_one(body: &str, params: Params, notes: &mut Notes) -> Replayed {
             _ => {}
         }
     }
-    r
+    Ok(r)
 }
 
 // ─────────────────────────────── the totals ───────────────────────────────
@@ -724,7 +739,7 @@ fn replay_bodies<'a>(bodies: impl IntoIterator<Item = &'a str>, params: Params) 
     let mut notes = Notes::default();
     let replayed: Vec<Replayed> = bodies
         .into_iter()
-        .map(|b| replay_one(b, params, &mut notes))
+        .map(|b| replay_one(&mut Lines::new(b.as_bytes()), params, &mut notes).unwrap())
         .collect();
     total(replayed, params, notes)
 }
@@ -884,19 +899,57 @@ fn total(replayed: Vec<Replayed>, params: Params, notes: Notes) -> Counterfactua
 /// Each file is its own conversation, as it is to the runtime: a subagent's reads are not repeats
 /// of its parent's, because the subagent never saw them.
 pub fn replay(roots: &[PathBuf], params: Params) -> Counterfactual {
+    replay_with(roots, params, LINE_CAP)
+}
+
+/// [`replay`], holding no line longer than `cap`: [`LINE_CAP`] outside a test.
+fn replay_with(roots: &[PathBuf], params: Params, cap: usize) -> Counterfactual {
     let mut notes = Notes::default();
     let mut files = Vec::new();
     for root in roots {
         walk_jsonl(root, &mut files, &mut notes);
     }
     let mut replayed = Vec::with_capacity(files.len());
-    for (path, _, _) in &files {
-        match crate::boxfile::read_text(path, TRANSCRIPT_READ_CAP) {
-            Ok(body) => replayed.push(replay_one(&body, params, &mut notes)),
-            Err(_) => notes.unreadable_files += 1,
+    let mut skipped = Vec::new();
+    for (path, bytes, _) in &files {
+        let skip = |what: String| Skipped {
+            path: path.display().to_string(),
+            bytes: *bytes,
+            what,
+        };
+        // A transcript is read a line at a time, so its size alone never leaves it out.
+        let read = Lines::open(path, cap).and_then(|mut lines| {
+            let r = replay_one(&mut lines, params, &mut notes)?;
+            Ok((r, lines.over))
+        });
+        match read {
+            Ok((r, over)) => {
+                replayed.push(r);
+                if over > 0 {
+                    skipped.push(skip(format!(
+                        "{over} line(s) longer than {} passed over, the rest counted",
+                        bytes_named(cap)
+                    )));
+                }
+            }
+            Err(e) => {
+                notes.unreadable_files += 1;
+                skipped.push(skip(format!("not read: {e}")));
+            }
         }
     }
-    total(replayed, params, notes)
+    Counterfactual {
+        skipped,
+        ..total(replayed, params, notes)
+    }
+}
+
+/// `cap` as the report says it: in MiB when it is a whole number of them, as [`LINE_CAP`] is.
+fn bytes_named(cap: usize) -> String {
+    match cap % (1 << 20) {
+        0 => format!("{} MiB", cap >> 20),
+        _ => format!("{cap} bytes"),
+    }
 }
 
 /// [`replay`] over every box's transcripts, the same directories [`super::refresh`] reads.
@@ -1284,5 +1337,44 @@ mod tests {
             report.tool_results.results, 21,
             "the counts did come through"
         );
+    }
+
+    /// Two transcripts read from disk at a line limit of 1 KiB: one over twice that, read
+    /// whole, and one with a line past it. Fails if the long file is left out (`transcripts` 1,
+    /// or its four requests missing), or if the line passed over is not named in `skipped` with
+    /// the file's path and size — the count in `notes` being all `--json` said before
+    /// SKEIN-1846.
+    #[test]
+    fn a_long_transcript_is_replayed_and_a_line_passed_over_is_named() {
+        let dir = crate::testutil::tempdir();
+        let cap = 1 << 10;
+        let long = dir.join("long.jsonl");
+        std::fs::write(&long, reads_only()).unwrap();
+        let long_len = std::fs::metadata(&long).unwrap().len();
+        assert!(
+            long_len > 2 * cap as u64,
+            "the long file is only {long_len} bytes"
+        );
+        let gap = dir.join("gap.jsonl");
+        let pad = format!("{{\"type\":\"user\",\"pad\":\"{}\"}}", "x".repeat(cap));
+        let body = [request(9, 100, 10, serde_json::json!([])), pad].join("\n");
+        std::fs::write(&gap, &body).unwrap();
+
+        let report = replay_with(&[dir.to_path_buf()], Params::default(), cap);
+        assert_eq!(report.transcripts, 2, "both files replayed");
+        assert_eq!(
+            report.requests, 5,
+            "four requests in the long file, one beside the gap"
+        );
+        assert_eq!(
+            report.skipped,
+            vec![Skipped {
+                path: gap.display().to_string(),
+                bytes: body.len() as u64,
+                what: format!("1 line(s) longer than {cap} bytes passed over, the rest counted"),
+            }],
+            "only the file with a line passed over is named, with its size"
+        );
+        assert_eq!(report.notes.oversized_lines, 1);
     }
 }

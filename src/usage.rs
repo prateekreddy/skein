@@ -449,6 +449,9 @@ pub struct ModelRow {
 pub struct Notes {
     pub unreadable_files: u64,
     pub unparsable_lines: u64,
+    /// Lines longer than the most one line may hold, passed over unread. See `LINE_CAP`.
+    #[serde(default)]
+    pub oversized_lines: u64,
     pub undated_records: u64,
     pub synthetic_records: u64,
     /// Records dropped because a copy of the same `(message.id, requestId)` was kept.
@@ -463,6 +466,7 @@ impl Notes {
     fn add(&mut self, o: &Notes) {
         self.unreadable_files += o.unreadable_files;
         self.unparsable_lines += o.unparsable_lines;
+        self.oversized_lines += o.oversized_lines;
         self.undated_records += o.undated_records;
         self.synthetic_records += o.synthetic_records;
         self.duplicates_collapsed += o.duplicates_collapsed;
@@ -825,28 +829,134 @@ fn walk_jsonl(root: &Path, out: &mut Vec<(PathBuf, u64, u128)>, notes: &mut Note
     }
 }
 
-/// The most of one transcript a scan reads. The largest measured on this fleet was 87MB; a file
-/// past this is counted as unreadable rather than held in memory whole.
-const TRANSCRIPT_READ_CAP: u64 = 512 << 20;
-
-/// Parse one transcript into its distinct turns, resolving duplicates within the file.
+/// The longest single line a scan holds, in bytes. A line past it is passed over without being
+/// held, and counted in [`Notes::oversized_lines`].
 ///
-/// Read through [`crate::boxfile`]: the box writes this directory, and a FIFO here parked the scan
-/// while it held the scan lock, so every `/api/usage` behind it waited too (SKEIN-1257).
-fn scan_file(path: &Path, notes: &mut Notes) -> Vec<Turn> {
-    let body = match crate::boxfile::read_text(path, TRANSCRIPT_READ_CAP) {
-        Ok(b) => b,
+/// **A transcript is read a line at a time, so no file is too large to count** (SKEIN-1846). Until
+/// then it was read whole and refused past 512 MB, and the refusal surfaced only as
+/// `notes.unreadable_files` in `--json`: the coordinator's own 596 MB transcript, the largest
+/// spender on its box, dropped out of every total without a word in the text report.
+///
+/// **Why a limit on a line remains at all.** A box writes this directory, so the length of a line
+/// is the box's to choose, and a file with no newline in it would otherwise be held whole — the
+/// memory a whole-file read used to spend, moved one level down. The longest line in any
+/// transcript on this box on 2026-12-14 was 1,149,285 bytes, so 64 MiB is over fifty times what a
+/// real record needs and still a bound on what one line can cost.
+const LINE_CAP: usize = 64 << 20;
+
+/// One transcript, read a line at a time with one line held.
+///
+/// Generic over the reader so that a test can hand it a string ([`Lines::new`] over
+/// `body.as_bytes()`) and drive the same per-line rules a file goes through.
+pub(crate) struct Lines<R> {
+    reader: R,
+    buf: Vec<u8>,
+    cap: usize,
+    /// Lines passed over for being longer than `cap`, in this file.
+    pub(crate) over: u64,
+}
+
+impl Lines<std::io::BufReader<std::io::Take<std::fs::File>>> {
+    /// Open the transcript at `path` through [`crate::boxfile`]: the box writes this directory,
+    /// and a FIFO here parked the scan while it held the scan lock, so every `/api/usage` behind
+    /// it waited too (SKEIN-1257).
+    ///
+    /// Read only to the length the file had when it was opened. A conversation still being
+    /// written grows while it is read, and a read that chased its end could go on as long as the
+    /// box kept writing; what was appended after the open is the next refresh's to count.
+    ///
+    /// `cap` is the longest line held: [`LINE_CAP`] everywhere but a test, which passes a small
+    /// one so that a file several times its size takes kilobytes to write rather than 64 MiB.
+    pub(crate) fn open(path: &Path, cap: usize) -> std::io::Result<Self> {
+        use std::io::Read;
+        let (file, meta) = crate::boxfile::open(path)?;
+        let reader = std::io::BufReader::with_capacity(1 << 20, file.take(meta.len()));
+        Ok(Lines {
+            cap,
+            ..Lines::new(reader)
+        })
+    }
+}
+
+impl<R: std::io::BufRead> Lines<R> {
+    pub(crate) fn new(reader: R) -> Self {
+        Lines {
+            reader,
+            buf: Vec::new(),
+            cap: LINE_CAP,
+            over: 0,
+        }
+    }
+
+    /// The next non-blank line, trimmed, or `None` at the end of the file.
+    ///
+    /// A line over the limit is skipped and counted in [`Notes::oversized_lines`]; a line that is
+    /// not UTF-8 is counted in [`Notes::unparsable_lines`]. Neither ends the file, as a bad line
+    /// did not when the file was read whole — except that invalid UTF-8 anywhere used to cost the
+    /// whole file, and now costs only its own line.
+    pub(crate) fn next_line(&mut self, notes: &mut Notes) -> std::io::Result<Option<&str>> {
+        let Some(range) = self.fill(notes)? else {
+            return Ok(None);
+        };
+        // `fill` checked these bytes are UTF-8, so this cannot fail; the check is repeated rather
+        // than skipped with `unsafe`, at the cost of reading one line twice.
+        Ok(std::str::from_utf8(&self.buf[range]).ok())
+    }
+
+    /// Read lines into `buf` until one is worth returning, and say which bytes of it are.
+    fn fill(&mut self, notes: &mut Notes) -> std::io::Result<Option<std::ops::Range<usize>>> {
+        use std::io::{BufRead, Read};
+        loop {
+            self.buf.clear();
+            let read = (&mut self.reader)
+                .take(self.cap as u64 + 1)
+                .read_until(b'\n', &mut self.buf)?;
+            if read == 0 {
+                return Ok(None);
+            }
+            if self.buf.last() != Some(&b'\n') && self.buf.len() > self.cap {
+                // The rest of this line, up to and including its newline, passed over unheld.
+                self.reader.skip_until(b'\n')?;
+                self.over += 1;
+                notes.oversized_lines += 1;
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(&self.buf) else {
+                notes.unparsable_lines += 1;
+                continue;
+            };
+            let line = text.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let start = line.as_ptr() as usize - text.as_ptr() as usize;
+            return Ok(Some(start..start + line.len()));
+        }
+    }
+}
+
+/// Parse one transcript into its distinct turns, resolving duplicates within the file. `cap` is
+/// the longest line held, [`LINE_CAP`] outside a test.
+fn scan_file(path: &Path, cap: usize, notes: &mut Notes) -> Vec<Turn> {
+    let mut lines = match Lines::open(path, cap) {
+        Ok(l) => l,
         Err(_) => {
             notes.unreadable_files += 1;
             return Vec::new();
         }
     };
     let mut by_key: HashMap<u64, Turn> = HashMap::new();
-    for line in body.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
+    loop {
+        let line = match lines.next_line(notes) {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            // A read that fails part way counts the file as unreadable, as a failed whole-file
+            // read did, rather than as the turns before the failure.
+            Err(_) => {
+                notes.unreadable_files += 1;
+                return Vec::new();
+            }
+        };
         let Some(turn) = parse_line(line, notes) else {
             continue;
         };
@@ -935,7 +1045,9 @@ struct Stored {
 
 /// Changing this discards every cached digest. Bump it whenever [`parse_line`] changes what it
 /// counts — a cache half-written by the old rule and half by the new is a number nobody can defend.
-const CACHE_VERSION: u32 = 2;
+/// 3 is the first that reads a transcript a line at a time (SKEIN-1846): a file a 2 had refused for
+/// its size is cached as empty under its length and mtime, and would stay empty until it changed.
+const CACHE_VERSION: u32 = 3;
 
 /// The shape of `usage.json` alone, apart from [`CACHE_VERSION`] so that a new report shape costs
 /// the 0.11 s re-summing of the digests rather than the 5.2 s re-reading of every transcript.
@@ -998,7 +1110,7 @@ pub fn cells_for(projects: &Path) -> (BTreeMap<(String, String), Tokens>, Notes)
     walk_jsonl(projects, &mut files, &mut notes);
     let mut turns: HashMap<u64, Turn> = HashMap::new();
     for (path, _, _) in &files {
-        for turn in scan_file(path, &mut notes) {
+        for turn in scan_file(path, LINE_CAP, &mut notes) {
             merge_turn(&mut turns, turn, &mut Notes::default());
         }
     }
@@ -1105,7 +1217,7 @@ pub fn refresh() -> Result<UsageReport, String> {
                 Some(d) if d.len == len && d.mtime_ns == mtime_ns => d.clone(),
                 _ => {
                     let mut file_notes = Notes::default();
-                    let parsed = scan_file(&path, &mut file_notes);
+                    let parsed = scan_file(&path, LINE_CAP, &mut file_notes);
                     let rows = parsed
                         .iter()
                         .map(|t| {
@@ -1919,6 +2031,72 @@ mod tests {
             fingerprint(&dir).0,
             1,
             "only the regular file is a transcript"
+        );
+    }
+
+    /// A transcript many times longer than the longest line the scan holds, at a line limit
+    /// lowered to 1 KiB so the file is 50 KiB rather than gigabytes. Fails if any bound on the
+    /// line is applied to the file instead — the 512 MB whole-file refusal SKEIN-1846 removed, at
+    /// a smaller size: fewer than all 200 requests come back, or the file reads as unreadable.
+    #[test]
+    fn a_transcript_far_longer_than_the_line_limit_is_counted_whole() {
+        let dir = crate::testutil::tempdir();
+        let path = dir.join("big.jsonl");
+        let body: Vec<String> = (0..200)
+            .map(|n| {
+                line(
+                    &format!("m{n}"),
+                    &format!("r{n}"),
+                    "claude-opus-4-1",
+                    "2026-10-01T00:00:00Z",
+                    (1, 2, 0, 0, 0),
+                )
+            })
+            .collect();
+        std::fs::write(&path, body.join("\n")).unwrap();
+        let cap = 1 << 10;
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert!(
+            len > 40 * cap as u64,
+            "the file is {len} bytes, not far past the limit"
+        );
+        let mut notes = Notes::default();
+        let turns = scan_file(&path, cap, &mut notes);
+        assert_eq!(turns.len(), 200, "every request in the file is counted");
+        assert_eq!(notes.unreadable_files, 0);
+        assert_eq!(notes.oversized_lines, 0);
+    }
+
+    /// A line past the limit, between two ordinary requests. Fails if the long line is held or
+    /// lost differently: if the rest of it is not passed over, its tail is read again a limit at a
+    /// time and `oversized_lines` reads 4, as it did when that was planted; if it is not counted,
+    /// `oversized_lines` reads 0; and if any bound falls on the file rather than the line, the
+    /// request after it is missing. `unparsable_lines` 0 holds a tail that fits the limit.
+    #[test]
+    fn a_line_over_the_limit_is_passed_over_and_the_lines_after_it_counted() {
+        let dir = crate::testutil::tempdir();
+        let path = dir.join("long-line.jsonl");
+        let ok = |n: u32| {
+            line(
+                &format!("m{n}"),
+                &format!("r{n}"),
+                "claude-opus-4-1",
+                "2026-10-01T00:00:00Z",
+                (1, 2, 0, 0, 0),
+            )
+        };
+        let long = format!("{{\"type\":\"user\",\"pad\":\"{}\"}}", "x".repeat(5000));
+        std::fs::write(&path, [ok(1), long, ok(2)].join("\n")).unwrap();
+        let mut notes = Notes::default();
+        let turns = scan_file(&path, 1 << 10, &mut notes);
+        assert_eq!(turns.len(), 2, "the requests either side of the long line");
+        assert_eq!(
+            notes.oversized_lines, 1,
+            "the long line is counted, not lost"
+        );
+        assert_eq!(
+            notes.unparsable_lines, 0,
+            "no part of the long line is parsed"
         );
     }
 
