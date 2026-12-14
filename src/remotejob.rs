@@ -758,6 +758,7 @@ pub fn read_output(drop: &Path, id: &str, from: u64) -> Result<(OutputHead, Vec<
             len: bytes.len() as u64,
             size,
             ended,
+            not_started: false,
         },
         bytes,
     ))
@@ -1314,6 +1315,7 @@ mod tests {
                     len: bytes.len() as u64,
                     size: self.output.len() as u64,
                     ended: self.exit,
+                    not_started: false,
                 },
                 bytes,
             ))
