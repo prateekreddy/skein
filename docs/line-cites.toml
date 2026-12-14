@@ -1667,6 +1667,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"hook signals filed under the wrong box's name, so they are refused: {}\","
 cited_by = ["docs/recovery-survey.md"]
 
+["src/health/report.rs:967"]
+line = "format!(\"install {name} in a directory on the server's PATH: {path}\")"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/health/sandbox.rs:27"]
 line = "(Some(boxes), true) => HealthCheck::unknown(format!("
 cited_by = ["docs/recovery-survey.md"]
