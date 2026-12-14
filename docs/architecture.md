@@ -2416,8 +2416,9 @@ number wrong while the rule it was standing for stayed exactly right.
 
 Restored, because an earlier draft removed the whole list after one entry was found wrong — which
 made the other seven unauditable rather than fixing the one. **Every entry here is a mechanism.
-Anything user-visible belongs in `docs/parity.md` §7 instead, and the transport *readout* is there
-for exactly that reason.**
+Anything user-visible went to `docs/parity.md` §7 instead, which is why the transport *readout* is
+there; since the swap retired that file (SKEIN-1734), what a person stops being told is said beside
+the code that stopped telling them.**
 
 | deleted | why it can go |
 |---|---|
