@@ -300,26 +300,33 @@ Three, noted for a decision rather than fixed here:
 ## 0. How this was enumerated
 
 Twelve enumerations, each counted whole before anything was concluded from it. Run from the
-repository root; the numbers below are what they printed.
+repository root. Each comment gives what the line printed on 2026-12-14, then what it printed when
+this survey was taken: at `e8ff1468` (2026-09-09), the commit that added this document, except the
+`src/fleet/` loop, which was rewritten for the split and printed 37 at `d55a92b3` (2026-09-23). The
+second number is the one everything below this block is derived from.
 
 ```sh
-grep -rn 'HealthCheck::unsatisfied(' src/ --include='*.rs' | wc -l                    # 18
-grep -rn 'HealthCheck::unknown('     src/ --include='*.rs' | wc -l                    # 20
-grep -c  '{BAD}\|{WARN}'             src/bin/skein.rs                                 # 24
-grep -c  'Err("\|Err(format!'        src/bin/skein.rs                                 # 21
-grep -c  'eprintln!'                 src/bin/skein-server.rs                          # 22
-grep -cE '\(StatusCode::[A-Z_]+, "'  src/bin/skein-server.rs                          # 32
-grep -cE 'toast\((`|")[^`"]*(fail|could not|couldn|not connected|refused|blocked|did not|went wrong)' src/web/index.html   # 32
-grep -cE '(innerHTML|textContent) *= *[^;]*(could not|couldn|fail|error|not read|no session|blocked)' src/web/index.html   # 14
-grep -rcE 'Response::fault\(|Err\(format!' warden/src/*.rs | awk -F: '{s+=$2} END {print s}'   # 41
-grep -cE 'error|failed|refus'        src/board.rs                                     # 7
-grep -rnE 'Err\((format!\(|")'       src/*.rs | wc -l                                 # 200
+grep -rn 'HealthCheck::unsatisfied(' src/ --include='*.rs' | wc -l                    # 35, was 18
+grep -rn 'HealthCheck::unknown('     src/ --include='*.rs' | wc -l                    # 16, was 20
+grep -c  '{BAD}\|{WARN}'             src/bin/skein.rs                                 # 20, was 24
+grep -c  'Err("\|Err(format!'        src/bin/skein.rs                                 # 25, was 21
+cat src/bin/skein-server/*.rs | grep -c  'eprintln!'                                  # 59, was 22
+cat src/bin/skein-server/*.rs | grep -cE '\(StatusCode::[A-Z_]+, "'                   # 18, was 32
+git show e8ff1468:src/web/index.html | grep -cE 'toast\((`|")[^`"]*(fail|could not|couldn|not connected|refused|blocked|did not|went wrong)'   # historical: 32 at e8ff1468
+cat src/web/next/*.js | grep -cE '(innerHTML|textContent) *= *[^;]*(could not|couldn|fail|error|not read|no session|blocked)'   # 7, was 14
+grep -rcE 'Response::fault\(|Err\(format!' warden/src/*.rs | awk -F: '{s+=$2} END {print s}'   # 49, was 41
+grep -cE 'error|failed|refus'        src/board.rs                                     # 36, was 7
+grep -rnE 'Err\((format!\(|")'       src/*.rs | wc -l                                 # 163, was 200
 for f in src/fleet/*.rs; do awk '/^#\[cfg\(test\)\]/{exit} /eprintln!/{c++} END{print c+0}' "$f"; done \
-  | awk '{s+=$1} END{print s}'                                                         # 37
+  | awk '{s+=$1} END{print s}'                                                         # 43, was 37
 ```
 
-The two `src/web/index.html` counts are the old page's, which went at the swap (SKEIN-1734); they
-run against `53e4d198`.
+`src/bin/skein-server.rs` became the `src/bin/skein-server/` directory, so those two lines read
+every file in it. `src/web/index.html` went at the swap (SKEIN-1734, `b440439a`). The cockpit that
+replaced it has no `toast`, because it says these things through `notice()`, so the toast line is
+historical and reads the old page out of `e8ff1468`. The `innerHTML`/`textContent` pattern still
+matches in the new page's sources, `src/web/next/`, so that line reads them. This paragraph used
+to say both lines ran against `53e4d198`, where they print 8 and 19.
 
 **468 candidate sites.** The 200 split 146 `format!` and 54 literal, and the two patterns are
 disjoint. The `src/*.rs` glob is flat, so `src/bin/` is excluded from it automatically and counted
@@ -617,7 +624,7 @@ deleted 21 of them, SKEIN-772 the remaining four in the files 756 did not own �
 rather than headed:
 
 ```sh
-grep -rn "sandbox.is_empty()\|sandbox\.trim()\.is_empty()\|fleet\.is_empty()" src/ | wc -l   # 11 -> 7
+grep -rn "sandbox.is_empty()\|sandbox\.trim()\.is_empty()\|fleet\.is_empty()" src/ | wc -l   # 11 on 2026-12-14; historical: 11 -> 8 across dbe2318f (SKEIN-772, 2026-09-10)
 ```
 
 **Five of the seven that remained were code, and none of them was dead — read them before cutting.**
@@ -826,7 +833,7 @@ does it by reaching for
 | `src/bin/skein-server/main.rs:887` | skein-server: cannot accept connections ({e}) — N in a row. The usual cause is running out of file descriptors; the cockpit keeps trying. | **R** — fd exhaustion (EMFILE) in the accept loop | a server under fd exhaustion | y — names the cause, and says it keeps trying | yes, and it *does*: this is a retry loop that narrates itself | C |
 | `src/bin/skein-server/main.rs:893` | skein-server: N consecutive accept failures ({e}) and not one connection ever served … Exiting rather than sitting up and quiet, which is indistinguishable from working. | **R** — the same, before a single connection has been served | the same, never having served | y — both branches named | n/a — it exits deliberately | C |
 | `src/bin/skein-server.rs:3245` | skein: ssh key not loaded ({e}) | **X** — these words are gone: SKEIN-947 deleted the line with the `ssh_key` setting, because skein in the fleet cannot read a key file on the host (its ledger entry is historical), and skein no longer speaks SSH to git hosts (SKEIN-1671). **Dequeued by SKEIN-752 — code already gone** (2026-12) | pressing Save in cockpit settings | **cannot tell** — a person causes it and a person will not see it: it goes to the server's stderr while the Save returns 200 | yes | N |
-| `src/bin/skein-server/boxes.rs:41` | invalid box name {name}: a box name is at most 128 letters, digits, `.`, `_` and `-` … `skein ls` lists the boxes there are — `box_name_refusal` (`src/util.rs:1603`), which every server site now returns (SKEIN-752, 2026-12) | **R** — any API call carrying a box name with `/`, a space, a leading `-`/`.`, or `..`; seventeen sites, derived rather than listed: `cat src/bin/skein-server/*.rs | grep -c 'box_name_refusal'` | any cockpit action on a name with a disallowed character | y — the grammar, as `warden/src/serve.rs:676` gives it for the same class, and where the names are | no — a keystroke | C |
+| `src/bin/skein-server/boxes.rs:41` | invalid box name {name}: a box name is at most 128 letters, digits, `.`, `_` and `-` … `skein ls` lists the boxes there are — `box_name_refusal` (`src/util.rs:1603`), which every server site now returns (SKEIN-752, 2026-12) | **R** — any API call carrying a box name with `/`, a space, a leading `-`/`.`, or `..`; seventeen sites, derived rather than listed: `awk '/box_name_refusal/{c++} END{print c}' src/bin/skein-server/*.rs` | any cockpit action on a name with a disallowed character | y — the grammar, as `warden/src/serve.rs:676` gives it for the same class, and where the names are | no — a keystroke | C |
 | `src/bin/skein-server/memories.rs:51`, `src/bin/skein-server/repos.rs:716`, `src/bin/skein-server/repos.rs:399` | no repo with id {id}: `skein repos` lists the ones this machine holds — `no_such_repo` (`src/repos/list.rs:24`), for the memory pages, a repo's kinds and an identity picked for a repo removed meanwhile (SKEIN-752, 2026-12); derived rather than listed: `grep -n 'no_such_repo' src/bin/skein-server/*.rs` prints every return | **R** — remove a repo in Settings while a stale tab still names its id | a cockpit action against a repo that was removed | y — where the repos are listed | no — reading the list again is the recovery | C |
 | `src/bin/skein-server/terminal.rs:48`, `src/bin/skein-server/terminal.rs:685`, `src/bin/skein-server/boxes.rs:252` | cross-origin terminal blocked · cross-origin stream blocked | **X** through the page — all three are refusals of a WebSocket handshake, and a browser shows page script nothing of a refused handshake but the close: the /next pane reads it as a dropped connection and reconnects (`termAfterClose`, `cockpit/src/reconnect.mjs:31`). Only a browser sends `Origin`; a client that sends none is allowed (`origin_ok`, `src/bin/skein-server/door.rs:195`), so the words reach a person only on a request sent by hand with a forged `Origin`. **Dequeued by SKEIN-752 — code KEPT** (2026-12); what a person does see is the reconnect, which needs an owner's decision to say this cause | opening the cockpit on an origin not in `$SKEIN_ALLOWED_ORIGINS` | **n** — the variable that governs it is never named | yes — the origin being added | N |
 | `src/bin/skein-server/boxes.rs:235` | no such act — it may have finished longer ago than the warden keeps them | **R** — poll an act more than `RETENTION` (30 min) after it ended — a sleeping laptop | polling an act that has aged out | partly — names the cause | no — the act is gone | U |
