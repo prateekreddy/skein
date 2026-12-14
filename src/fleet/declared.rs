@@ -371,7 +371,8 @@ mod tests {
     fn the_refusal_names_the_switch_the_settings_pane_draws() {
         let _g = env_lock();
         let home = tempdir();
-        std::env::set_var("SKEIN_HOME", &home);
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home);
         let page = include_str!("../../cockpit/src/boxview.mjs");
         assert!(
             page.contains(r#"label: "Start uncovered""#),
