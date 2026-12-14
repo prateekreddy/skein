@@ -343,17 +343,41 @@ fn word(name: &str) -> String {
 /// cgroup per container and a container can make its own beneath that, so the depth is not skein's
 /// to know. `find` reads every `cgroup.procs` at any depth, and `-exec cat {} +` is POSIX, so it
 /// needs no shell of its own on the far side of `sbx exec`. The path is one word for the person's
-/// shell: quoted when it holds anything but the characters a cgroup path made of box names has.
+/// shell ([`path_word`]).
 fn see_procs(sandbox: &str, path: &str) -> String {
+    format!(
+        "sbx exec {sandbox} find {} -name cgroup.procs -exec cat {{}} +",
+        path_word(path)
+    )
+}
+
+/// The command that ends every process the count beside it counts: `1` written to the gone box's
+/// own `cgroup.kill`. On cgroup v2 that kills the cgroup **and every cgroup under it**, `box/`,
+/// `job-<id>/` and a container's nested cgroups alike, so one write covers the whole subtree that
+/// [`procs_in`] counts, and the kernel deals with forks made while it runs.
+///
+/// `sudo`, because `cgroup.kill` is root's, and `sbx exec`, because the cgroup is in the sandbox
+/// and the person reading this is not. The redirect needs a shell, so there are two to quote for:
+/// the path is one word for the `sh -c` run as root ([`path_word`]), and that whole script is one
+/// word for the person's shell. A path made of box names is quoted by neither, so the command
+/// reads as it always has; any other path can no longer split, or leave the quotes, as root
+/// (SKEIN-1849).
+fn end_procs(sandbox: &str, path: &str) -> String {
+    let script = format!("echo 1 > {}", path_word(&format!("{path}/cgroup.kill")));
+    format!("sbx exec {sandbox} sudo sh -c {}", sh_quote(&script))
+}
+
+/// A path as one shell word: as it is when it holds only the characters a cgroup path made of box
+/// names has, and quoted when it holds anything else.
+fn path_word(path: &str) -> String {
     let plain = !path.is_empty()
         && path
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'));
-    let path = match plain {
+    match plain {
         true => path.to_string(),
         false => sh_quote(path),
-    };
-    format!("sbx exec {sandbox} find {path} -name cgroup.procs -exec cat {{}} +")
+    }
 }
 
 /// The row, from what one pass found. `containers` is `Err` when docker did not answer.
@@ -399,12 +423,7 @@ pub fn unowned_row(
                         1 => "if it is yours to end:".into(),
                         _ => "if they are yours to end:".into(),
                     },
-                    // `sudo`, because `cgroup.kill` is root's, and `sbx exec`, because the cgroup
-                    // is in the sandbox and the person reading this is not.
-                    command: format!(
-                        "sbx exec {sandbox} sudo sh -c 'echo 1 > {}/cgroup.kill'",
-                        stale.path
-                    ),
+                    command: end_procs(sandbox, &stale.path),
                     destructive: true,
                 },
             ],
@@ -903,6 +922,158 @@ mod tests {
                 stale.procs,
                 "shown and counted differ: {}",
                 stale.path
+            );
+        }
+    }
+
+    /// **The command offered to end a gone box's processes ends every one the row counts, and no
+    /// other**, run with real `sh` against the launcher's layout (SKEIN-1849): the box's own cgroup
+    /// empty, its processes in `box` and `job-<id>`, and a container's cgroup with one of its own
+    /// beneath it under `containers/<box>`. The fixture's root has a space and a `'` in it, so both
+    /// shells' quoting is run: the person's, and the `sh -c` that `sudo` runs. Fakes on `PATH`
+    /// stand in for `sbx` (runs what follows `exec <sandbox>`), `sudo` (writes down what it was
+    /// asked to run, then runs it) and `kill` (writes down its arguments). What the command ended
+    /// is read back as the kernel would act on it: every pid handed to `kill`, and every process
+    /// in the subtree of a cgroup whose `cgroup.kill` was written `1`, since on cgroup v2 that file
+    /// kills the cgroup and all its descendants. The pids are above 2^22, the most Linux allows,
+    /// so a `kill` that reached the real one could signal nothing.
+    ///
+    /// What makes it fail: the path unquoted inside `sh -c '…'` (the command before SKEIN-1849),
+    /// whose `'` ends the person's quotes so nothing is ended; or a command that ends only what is
+    /// one level down, which misses the container's nested cgroup and its process.
+    #[test]
+    fn the_command_to_end_a_gone_boxs_processes_ends_every_one_it_counts() {
+        let dir = tempdir();
+        let root = dir.join("cg root's");
+        cgroup(&root, "skein/box-new", "");
+        cgroup(&root, "skein/box-new/box", "9000101\n9000102\n");
+        cgroup(&root, "skein/box-new/job-7", "9000201\n");
+        cgroup(&root, "skein/containers/box-new", "");
+        let ctr = format!("skein/containers/box-new/{}", "5".repeat(64));
+        cgroup(&root, &ctr, "");
+        cgroup(&root, &format!("{ctr}/init.scope"), "9000301\n");
+
+        let bin = dir.join("bin");
+        let sudo_log = dir.join("sudo.log");
+        let kill_log = dir.join("kill.log");
+        for (name, body) in [
+            (
+                "sbx",
+                "#!/bin/sh\n[ \"$1\" = exec ] || exit 64\nshift 2\nexec \"$@\"\n".to_string(),
+            ),
+            (
+                "sudo",
+                format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$1\" >> {}\nexec \"$@\"\n",
+                    sh_quote(&sudo_log.display().to_string())
+                ),
+            ),
+            (
+                "kill",
+                format!(
+                    "#!/bin/sh\nfor a; do printf '%s\\n' \"$a\"; done >> {}\n",
+                    sh_quote(&kill_log.display().to_string())
+                ),
+            ),
+        ] {
+            write(&bin.join(name), &body);
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        // Every pid in a cgroup's subtree, as the kernel's recursive `cgroup.kill` reaches them.
+        fn pids_under(dir: &Path) -> Vec<String> {
+            subtree_deepest_first(dir)
+                .iter()
+                .flat_map(|d| {
+                    std::fs::read_to_string(d.join("cgroup.procs"))
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        }
+
+        let got = reclaim(&root, &BTreeSet::new(), &mut |_: &Path| false);
+        let counted: Vec<(&str, usize)> = got
+            .held
+            .iter()
+            .map(|h| (h.path.as_str(), h.procs))
+            .collect();
+        assert_eq!(
+            counted,
+            vec![
+                ("/sys/fs/cgroup/skein/box-new", 3),
+                ("/sys/fs/cgroup/skein/containers/box-new", 1),
+            ],
+            "the fixture is not the one this test means: the counts are the premise"
+        );
+
+        for stale in &got.held {
+            let rel = stale.path.strip_prefix("/sys/fs/cgroup/").unwrap();
+            let here = StaleCgroup {
+                path: root.join(rel).display().to_string(),
+                ..stale.clone()
+            };
+            let row = unowned_row(&Ok(Vec::new()), std::slice::from_ref(&here), "example");
+            let end = &row.said[1].offers[1];
+            assert!(end.lead.contains("yours to end"), "{end:?}");
+            for log in [&sudo_log, &kill_log] {
+                let _ = std::fs::remove_file(log);
+            }
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&end.command)
+                .env("PATH", &path)
+                .output()
+                .unwrap();
+
+            let mut ended: Vec<String> = std::fs::read_to_string(&kill_log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|a| !a.starts_with('-'))
+                .map(str::to_string)
+                .collect();
+            let mut written = Vec::new();
+            for d in subtree_deepest_first(&root) {
+                let kill = d.join("cgroup.kill");
+                if let Ok(text) = std::fs::read_to_string(&kill) {
+                    std::fs::remove_file(&kill).unwrap();
+                    written.push(d.strip_prefix(&root).unwrap().display().to_string());
+                    if text.trim() == "1" {
+                        ended.extend(pids_under(&d));
+                    }
+                }
+            }
+            ended.sort();
+            ended.dedup();
+            let want: Vec<&str> = match rel {
+                "skein/box-new" => vec!["9000101", "9000102", "9000201"],
+                _ => vec!["9000301"],
+            };
+            assert_eq!(
+                ended,
+                want,
+                "the command did not end exactly the processes the row counts for {}: `{}` \
+                 (status {}, stderr {}, cgroup.kill written in {written:?})",
+                stale.path,
+                end.command,
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(ended.len(), stale.procs, "ended and counted differ");
+            assert_eq!(
+                std::fs::read_to_string(&sudo_log).unwrap_or_default(),
+                "sh\n",
+                "the ending did not run as root, through one `sudo sh`: `{}`",
+                end.command
             );
         }
     }
