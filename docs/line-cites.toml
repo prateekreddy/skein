@@ -506,8 +506,8 @@ cited_by = ["docs/recovery-survey.md"]
 line = "println!(\"{BAD} {prog:<13} {}\", not_on_path(prog, why));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:933"]
-line = "if !w.fix.is_empty() {"
+["src/bin/skein.rs:936"]
+line = "check_way_out(&w);"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:937"]
@@ -522,20 +522,20 @@ cited_by = ["docs/recovery-survey.md"]
 line = "GhToken::None => println!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1020"]
-line = "\"{DIM} → every box holds the same dead token, so each one only LOOKS \\"
+["src/bin/skein.rs:1023"]
+line = "own sign-in; one `skein login {}` heals the whole fleet\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1030"]
-line = "\"{WARN} logins none — `skein login <runtime>` signs the fleet in once \\"
+["src/bin/skein.rs:1034"]
+line = "println!(\"{WARN} logins none {DIM}(fine if the fleet runs on API keys){RESET}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1055"]
-line = "if !g.fix.is_empty() {"
+["src/bin/skein.rs:1062"]
+line = "check_way_out(&g);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1081"]
-line = "println!(\"{DIM} → {}{RESET}\", t.fix);"
+["src/bin/skein.rs:1085"]
+line = "check_way_out(&t);"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1101"]
@@ -543,16 +543,16 @@ line = "println!("
 window = "} else {\u000bprintln!(\u000b\"{BAD} box ceilings {} running outside the fleet's ceiling: {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1107"]
-line = "\"{DIM} → a runaway build in one of these reaches the whole sandbox; \\"
+["src/bin/skein.rs:1110"]
+line = "\"`skein restart <box>` puts it under the current plan\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1124"]
-line = "if !d.fix.is_empty() {"
+["src/bin/skein.rs:1128"]
+line = "check_way_out(&d);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1143"]
-line = "if !c.fix.is_empty() {"
+["src/bin/skein.rs:1145"]
+line = "check_way_out(&c);"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1159"]
@@ -1579,8 +1579,8 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fix: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/check.rs:94"]
-line = "pub fn unsatisfied(detail: impl Into<String>, fix: impl Into<String>) -> HealthCheck {"
+["src/health/check.rs:110"]
+line = "pub fn unsatisfied("
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/health/check.rs:126"]
@@ -1608,8 +1608,8 @@ cited_by = ["docs/recovery-survey.md"]
 line = "strays()"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/disk.rs:321"]
-line = "let check = HealthCheck::unsatisfied(detail, fix);"
+["src/health/disk.rs:334"]
+line = "let check = HealthCheck::unsatisfied(detail, fix, costs.join(\"; and \"));"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/health/repair.rs:26"]
@@ -1663,8 +1663,8 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"{} running outside that ceiling entirely: {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:913"]
-line = "false => \"this sandbox does not delegate cgroups, so skein cannot bound a box in it — \\"
+["src/health/report.rs:937"]
+line = "\"this sandbox does not delegate cgroups, so skein cannot bound a box in it — \\"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/health/report.rs:954"]
