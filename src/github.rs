@@ -1396,8 +1396,7 @@ mod tests {
     #[test]
     fn the_sso_address_is_passed_on_only_when_it_is_a_page_on_github() {
         let with = |value: &str| format!("HTTP/2 403\r\nX-GitHub-SSO: {value}\r\n\r\n");
-        let real =
-            "https://github.com/orgs/acme/sso?authorization_request=AZSCKtL4U8yX1H3sCQIVnVgm";
+        let real = "https://github.com/orgs/acme/sso?authorization_request=skein-test-sso-request";
         assert_eq!(
             sso_url_in_headers(&with(&format!("required; url={real}"))).as_deref(),
             Some(real)

@@ -445,7 +445,7 @@ test("a token's line carries its expiry: said while far, a warning inside the we
 
 // ---------- the address GitHub gives for single sign-on ----------
 
-const SSO = "https://github.com/orgs/acme/sso?authorization_request=AZSCKtL4U8yX1H3sCQIVnVgm";
+const SSO = "https://github.com/orgs/acme/sso?authorization_request=skein-test-sso-request";
 const SAML = "GitHub rejected it for acme/infra (403: Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization.)";
 
 test("only a page on github.com is ever a link", () => {
