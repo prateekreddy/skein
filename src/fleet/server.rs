@@ -965,8 +965,9 @@ mod tests {
     /// environment to skein-server, so the caller of `skein_door_start` used to choose every
     /// program the cockpit's server ran by name. Started here through door.sh, under real tmux,
     /// with a directory planted at the head of the caller's PATH that holds a `python3` of its own,
-    /// and `BASH_ENV` naming a file that marks it was read. The stand-in doorway writes down the
-    /// PATH and `BASH_ENV` it was handed, then removes itself so the loop ends.
+    /// and `BASH_ENV` naming a file that marks it was read inside the supervisor's tmux. The
+    /// stand-in doorway writes down the PATH and `BASH_ENV` it was handed, then removes itself so
+    /// the loop ends.
     ///
     /// What makes it fail: `skein_door_start` without its `env … PATH=` pin. The pane then runs the
     /// planted `python3`, which is the first assertion; a pin that kept `BASH_ENV` fails the third.
@@ -1005,10 +1006,19 @@ mod tests {
                 sh_quote(&ran_planted.to_string_lossy())
             ),
         );
+        let sock = dir.join("s");
         let bash_env = dir.join("bash-env");
         write_exec(
             &bash_env,
-            format!("touch {}\n", sh_quote(&read_env.to_string_lossy())),
+            // Only inside this test's tmux server, whose socket `$TMUX` names first: the `bash -c`
+            // below that calls skein_door_start reads it too, and that one is the caller's own
+            // shell, which no pin in door.sh can reach. Not merely "inside tmux", because the
+            // test itself may run in a pane of some other server.
+            format!(
+                "case \"${{TMUX:-}}\" in {},*) touch {} ;; esac\n",
+                sh_quote(&sock.to_string_lossy()),
+                sh_quote(&read_env.to_string_lossy())
+            ),
         );
         let seen = dir.join("seen");
         let doorway = dir.join("doorway.py");
@@ -1022,7 +1032,6 @@ mod tests {
             ),
         )
         .unwrap();
-        let sock = dir.join("s");
         let started = std::process::Command::new("bash")
             .args([
                 "-c",
