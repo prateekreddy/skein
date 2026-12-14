@@ -112,8 +112,12 @@ const probe = page => page.evaluate(b => {
   const s = terms.get(b);
   if (!s) return { missing: true };
   const buf = s.term.buffer.active;
-  const lines = [];
-  for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? "");
+  // A row the terminal wrapped continues the one before it, so it is joined with nothing between.
+  let text = "";
+  for (let i = 0; i < buf.length; i++) {
+    const line = buf.getLine(i);
+    text += (line?.isWrapped ? "" : " ") + (line?.translateToString(true) ?? "");
+  }
   const disco = s.host.querySelector(".disco");
   return {
     dead: !!s.dead,
@@ -123,7 +127,7 @@ const probe = page => page.evaluate(b => {
     display: disco ? getComputedStyle(disco).display : "no card",
     headLine: document.getElementById("boxtermsaid")?.textContent || "",
     button: !!document.getElementById("boxtermretry"),
-    said: lines.join(" ").replace(/\s+/g, " ").trim(),
+    said: text.replace(/\s+/g, " ").trim(),
   };
 }, BOX);
 const until = (page, fn, arg, timeout = 15000) => page.waitForFunction(fn, arg, { timeout });
