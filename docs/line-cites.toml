@@ -64,12 +64,12 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return { ...none, choices: [{ label: \"Open its terminal\", note: \"Only its terminal can take this answer\", open: item.box }] };"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/reconnect.mjs:31"]
-line = "export function termAfterClose(code, reason) {"
+["cockpit/src/reconnect.mjs:54"]
+line = "export function termNext(after, tries) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/reconnect.mjs:47"]
-line = "export function termNext(after, tries) {"
+["cockpit/src/reconnect.mjs:115"]
+line = "return { title: \"skein does not serve this page's address\","
 cited_by = ["docs/recovery-survey.md"]
 
 ["docs/architecture.md:626"]
@@ -221,7 +221,7 @@ line = "\"error\": \"no such act — it may have finished longer ago than the wa
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/boxes.rs:252"]
-line = "return (StatusCode::FORBIDDEN, \"cross-origin stream blocked\").into_response();"
+line = "return refuse_origin(ws, &headers);"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/door.rs:123"]
@@ -230,6 +230,14 @@ cited_by = ["docs/threat-model.md"]
 
 ["src/bin/skein-server/door.rs:195"]
 line = "pub(super) fn origin_ok(headers: &axum::http::HeaderMap) -> bool {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/door.rs:248"]
+line = "pub(super) fn refuse_origin(ws: WebSocketUpgrade, headers: &axum::http::HeaderMap) -> Response {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/door.rs:268"]
+line = "fn origin_refusal(origin: &str) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/events.rs:25"]
@@ -368,8 +376,8 @@ line = "static PTY_LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/terminal.rs:48"]
-line = "return (StatusCode::FORBIDDEN, \"cross-origin terminal blocked\").into_response();"
-window = "if !origin_ok(&headers) {\u000breturn (StatusCode::FORBIDDEN, \"cross-origin terminal blocked\").into_response();\u000b}"
+line = "return refuse_origin(ws, &headers);"
+window = "if !origin_ok(&headers) {\u000breturn refuse_origin(ws, &headers);\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/terminal.rs:83"]
@@ -431,8 +439,8 @@ window = "let _ = in_tx.send(b);\u000b}\u000bSome(Ok(Message::Text(t))) => {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/terminal.rs:685"]
-line = "return (StatusCode::FORBIDDEN, \"cross-origin terminal blocked\").into_response();"
-window = "if !origin_ok(&headers) {\u000breturn (StatusCode::FORBIDDEN, \"cross-origin terminal blocked\").into_response();\u000b}"
+line = "return refuse_origin(ws, &headers);"
+window = "if !origin_ok(&headers) {\u000breturn refuse_origin(ws, &headers);\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/terminal.rs:690"]

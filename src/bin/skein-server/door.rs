@@ -199,13 +199,7 @@ pub(super) fn origin_ok(headers: &axum::http::HeaderMap) -> bool {
     else {
         return true;
     };
-    let authority = origin.split("://").nth(1).unwrap_or("");
-    let authority = authority.split('/').next().unwrap_or(authority);
-    let host = if let Some(rest) = authority.strip_prefix('[') {
-        rest.split(']').next().unwrap_or(rest) // [::1]:port -> ::1
-    } else {
-        authority.split(':').next().unwrap_or(authority)
-    };
+    let host = origin_host(origin);
     if matches!(host, "localhost" | "127.0.0.1" | "::1")
         || host.ends_with(".ts.net")
         || is_tailnet_ip(host)
@@ -217,6 +211,69 @@ pub(super) fn origin_ok(headers: &axum::http::HeaderMap) -> bool {
             .map(str::trim)
             .any(|h| !h.is_empty() && h == host)
     })
+}
+
+/// The host of an `Origin` value, which is what [`origin_ok`] and `$SKEIN_ALLOWED_ORIGINS` compare:
+/// no scheme, no port, and an IPv6 literal without its brackets.
+fn origin_host(origin: &str) -> &str {
+    let authority = origin.split("://").nth(1).unwrap_or("");
+    let authority = authority.split('/').next().unwrap_or(authority);
+    if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest) // [::1]:port -> ::1
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    }
+}
+
+/// The close code on a socket refused by [`origin_ok`] (SKEIN-1822). In the 4000-4999 range an
+/// application may define, for the reason `CLOSE_NOTHING_TO_RECONNECT` gives in `terminal.rs`, and a
+/// code of its own rather than that one's because it is not about one terminal: every socket this
+/// page opens is refused the same way until the server is restarted with another setting. Spelled
+/// here and as `TERM_ORIGIN_REFUSED` in `cockpit/src/reconnect.mjs`; `tests/ui/origin.mjs` checks
+/// it arrives.
+const CLOSE_ORIGIN_REFUSED: u16 = 4003;
+
+/// Refuse a WebSocket whose `Origin` skein does not serve, in words the page can read.
+///
+/// **It accepts the upgrade in order to refuse it.** A handshake answered 403 shows page script
+/// nothing but a close with no code, which `/next` reads as a dropped connection: it reconnected
+/// five times and then asked for skein to be reachable, which it was (SKEIN-1822). Upgraded, the
+/// socket carries one sentence and [`CLOSE_ORIGIN_REFUSED`], and then nothing: no box is looked up,
+/// no name is checked and no act is found, so what a page on a foreign origin learns is that skein
+/// is here and refuses it, which the 403 told it too. A client that sends no `Origin` never gets
+/// here (see [`origin_ok`]).
+///
+/// The sentence names the origin as the browser sent it. `HeaderValue::to_str` admits only visible
+/// ASCII, so nothing in it can drive the terminal it is written to.
+pub(super) fn refuse_origin(ws: WebSocketUpgrade, headers: &axum::http::HeaderMap) -> Response {
+    let origin = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let sentence = origin_refusal(origin);
+    ws.on_upgrade(move |mut socket| async move {
+        let _ = socket.send(Message::Text(sentence)).await;
+        let _ = socket
+            .send(Message::Close(Some(CloseFrame {
+                code: CLOSE_ORIGIN_REFUSED,
+                reason: "origin".into(),
+            })))
+            .await;
+        hang_up(&mut socket).await;
+    })
+}
+
+/// What a refused origin is told: what happened, the address to use instead, and, for a proxy the
+/// person runs, the setting and that it takes a restart.
+fn origin_refusal(origin: &str) -> String {
+    let host = origin_host(origin);
+    format!(
+        "skein: this page is open at {origin}, which is not an address skein serves, so skein \
+         refused this connection. Open the cockpit at its own address instead: `skein doctor` \
+         prints it. If a proxy of yours serves skein at {host}, add {host} to \
+         SKEIN_ALLOWED_ORIGINS (comma-separated, in skein-server's environment or its .env) and \
+         restart skein-server.\r\n"
+    )
 }
 
 /// Is `host` an IP literal inside Tailscale's assigned ranges — CGNAT `100.64.0.0/10` (IPv4) or the
@@ -277,6 +334,23 @@ mod tests {
         assert!(!origin_ok(&with_origin(Some("http://192.168.1.10:7878"))));
         assert!(!origin_ok(&with_origin(Some("http://8.8.8.8"))));
         assert!(!origin_ok(&with_origin(Some("http://[2001:db8::1]:7878"))));
+    }
+
+    /// **What would make this fail:** the sentence losing the setting's name, the restart, or the
+    /// address the page is at, or [`origin_host`] keeping the port, which the setting never matches.
+    #[test]
+    fn an_origin_refusal_names_the_setting_and_the_host_to_put_in_it() {
+        let said = origin_refusal("https://proxy.local:8443");
+        assert!(said.contains("open at https://proxy.local:8443,"), "{said}");
+        assert!(
+            said.contains("add proxy.local to SKEIN_ALLOWED_ORIGINS"),
+            "{said}"
+        );
+        assert!(said.contains("restart skein-server"), "{said}");
+        assert!(
+            !said.contains("  "),
+            "a continuation was joined by the shell: {said}"
+        );
     }
 
     #[test]
