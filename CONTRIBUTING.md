@@ -18,6 +18,15 @@ the code does not have, and it exists because one review cut left nine live refe
 machinery, two of them in the acceptance gate of the day (a parity document, since retired with the
 old page) for as long as nobody looked.
 
+**Name a struct field as `Type::field`, `Repo::work`, never as `repo.work`.** The gate reads a name
+through `::` and stops at a `.`, so `repo.work` is never looked up at all, and that is the form
+both of the stale field claims it once missed took (SKEIN-816). Written with `::`, the field's
+name is checked like any other symbol: a field gone from the whole tree is a finding. Know the
+limit: the module rule skips a qualifier that is a type rather than a module, so a field that
+merely moved to another type still passes, and a one-word field such as `work` is not shaped like
+a symbol to the gate at all. The convention makes the name findable and checkable where it can be;
+it does not make a sentence about a field true.
+
 ## Be honest with yourself about what you can run
 
 skein drives a **fleet of sandboxes**: `sbx` (Docker Sandboxes) makes one microVM, and skein runs a
@@ -274,7 +283,7 @@ tools/gates.sh --list | wc -l                        # → 25
 | `shell-path-check` | a test that writes the process's `PATH` — `set_var`, `EnvPins::set` or anything that passes through to them — leaves a shell on it: it prepends to the existing `PATH` or names `/bin` or `/usr/bin`, and a value it cannot read is refused rather than passed (SKEIN-437) | `WRITERS` in `tools/shell-path-check.py`, for the helpers that write a name they were handed |
 | `fleet-pin-check` | a test that pins `$SKEIN_HOME` or `$SKEIN_FLEET_ROOT` says something about the other | `docs/fleet-pins.toml` |
 | `box-script-check` | a test runs a script from `src/store/` or `src/probe/` only through `box_shell`, which keeps it off the live store, the owner's inbox and their seen-file | a `box-script-check: not a box script` comment, with its reason |
-| `prose-check` | every backticked symbol in prose exists, and every `file:line` citation can be followed | `docs/prose-symbols.toml`, `docs/prose-debt.toml` |
+| `prose-check` | every symbol the prose names exists, whether in backticks or written bare as a lower-case `a::b`; every `mod::name` whose module this tree has names something that module has (the module rule, SKEIN-695); no doc block is glued onto the one above it, and no doc comment resumes after an attribute (the two doc-block rules); and every `file:line` citation can be followed | `docs/prose-symbols.toml`, `docs/prose-debt.toml` |
 | `link-check` | every markdown link, and every backticked repo path, names a file git tracks; every record in `docs/decisions/` is in its README's index | `docs/links.toml` |
 | `install-check` | every install command in the docs fetches the file `src/fleet/install.rs` compiles in, from the repository it clones, saves it under that name, passes it only variables it reads, and passes sbx only flags skein's own code passes or sbx's usage was read for | `docs/sbx-flags.toml` |
 | `line-cite-check` | every `file:line` cited in `docs/` still says what it said when it was cited | `docs/line-cites.toml`, and `historical = "<why>"` in it |
