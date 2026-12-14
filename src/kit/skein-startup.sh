@@ -865,11 +865,11 @@ if [ "$selected_agent" = "claude" ]; then
       agent_login="absent"
     else
       agent_login="$(jq -r --argjson now "$(date +%s)000" '
-        [ (.claudeAiOauth, .tokens, .) | objects
-          | select(any(.accessToken, .refreshToken, .access_token, .refresh_token, .OPENAI_API_KEY;
+        [ .claudeAiOauth | objects
+          | select(any(.accessToken, .refreshToken;
               (. // "") | tostring | test("[^[:space:]]"))) ] as $blocks
         | if ($blocks | length) == 0 then "absent"
-          elif any($blocks[]; (.refreshTokenExpiresAt // .refresh_token_expires_at) as $dies
+          elif any($blocks[]; .refreshTokenExpiresAt as $dies
               | ($dies | type) != "number" or $dies > $now) then "live"
           else "expired" end' "$agent_cred" 2>/dev/null)" || agent_login="unknown"
     fi
