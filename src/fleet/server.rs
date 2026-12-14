@@ -1693,11 +1693,6 @@ mod tests {
         if !child_ended {
             let _ = Command::new("kill").arg(child.to_string()).status();
         }
-        assert!(
-            out.status.success(),
-            "skein_door_stop failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
         assert!(door_ended, "the doorway its stamp names outlived the stop");
         assert!(
             child_ended,
@@ -1708,6 +1703,13 @@ mod tests {
             !lookalike_ended,
             "a process the stamp does not name was ended because its command line is the \
              doorway's — a stop by pattern"
+        );
+        // Last, because a stop by pattern also ends the shell running it, whose command line
+        // carries the doorway's path too — that failure is the one above, said more plainly.
+        assert!(
+            out.status.success(),
+            "skein_door_stop failed: {}",
+            String::from_utf8_lossy(&out.stderr)
         );
     }
 
