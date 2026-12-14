@@ -52,9 +52,7 @@ pub fn host_token_source() -> GhToken {
 
 /// Whether `why` is GitHub's 401: the credential itself was refused.
 fn unauthorized(why: &str) -> bool {
-    why.strip_prefix("GitHub said ")
-        .or_else(|| why.strip_prefix("GitHub answered "))
-        .is_some_and(|said| said.starts_with("401"))
+    crate::github::answered_status(why) == Some(401)
 }
 
 // ---------- how long each credential has left (SKEIN-928) ----------

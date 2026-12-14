@@ -373,7 +373,7 @@ fn ask(
 /// Whether `why` is `github::get_json` reporting a 401 — the status GitHub gives a credential it
 /// does not accept, in either of the two sentences that module words a non-2xx with.
 fn refused_credentials(why: &str) -> bool {
-    why.starts_with("GitHub said 401:") || why.starts_with("GitHub answered 401")
+    crate::github::answered_status(why) == Some(401)
 }
 
 /// `owner/repo` out of whatever `SKEIN_SOURCE_URL` is set to.
