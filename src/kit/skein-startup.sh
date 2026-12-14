@@ -36,12 +36,19 @@ startup_done="false"
 rm -f "$markers"/skein-startup.ready* "$markers"/skein-startup.failed*
 trap '[ "$startup_done" = "true" ] || touch "$startup_failed" 2>/dev/null || true' EXIT
 
+# Each step this takes names itself as it begins, on one stderr line of its own (SKEIN-409). The fleet
+# runs this whole script as one command that can take minutes, and skein reads these lines while it
+# runs, so a person watching a box start sees which step it is on rather than minutes of nothing. Only
+# lines that begin `skein-step: ` are read that way; the rest of what this says stays diagnosis.
+skein_step() { printf 'skein-step: %s\n' "$*" >&2; }
+
 # The fleet's Playwright browsers, one link per entry in this box's own browsers directory
 # (SKEIN-1341). Inside the box and as the box, by `skein-link-browsers.sh` beside this script, which
 # is the one copy of that logic: skein runs the same file in a running box after a fill, and the
 # box's agent can run it too (SKEIN-1355). Before the early exit below, so every start relinks. A
 # sandbox with no such file beside this script (per-VM, whose kit is this script alone) has no store
 # either, so there is nothing to link.
+skein_step "linking the browsers"
 skein_linker="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/skein-link-browsers.sh"
 [ ! -f "$skein_linker" ] || bash "$skein_linker" || true
 unset skein_linker
@@ -116,6 +123,7 @@ fi
 # A box never adopts another repository's store. When the clone names a repo's mirror as a remote
 # (`fleet::clone_script` clones from `<repo>/mirror`), only that repo's store is taken; when it names
 # none, one store with this box's launch spec is taken and several are refused.
+skein_step "finding the repo's store"
 store="$(printenv SKEIN_STORE 2>/dev/null || true)"
 [ -n "$store" ] && [ -d "$store" ] || store=""
 # The host named it, so it is recorded where box-self.sh looks first: the checkout's git directory,
@@ -205,6 +213,7 @@ fi
 # "first startup" and "branch not yet asserted" are the same condition.
 marker="$clone_root/.git/skein-branch-checked-out"
 if [ -n "$branch" ] && [ ! -e "$marker" ]; then
+  skein_step "checking out the branch"
   git -C "$clone_root" checkout "$branch" 2>/dev/null \
     || git -C "$clone_root" checkout -b "$branch" 2>/dev/null \
     || echo "[skein-kit] could not checkout $branch" >&2
@@ -223,6 +232,7 @@ fi
 # any box exists, which is just as well: a box runs in an unprivileged user namespace, where a
 # setuid `sudo` has nothing to escalate to. The verification below still applies, and is what turns
 # that into a diagnostic rather than an agent starting without a session to live in.
+skein_step "checking the box's tools"
 need=""
 command -v jq >/dev/null 2>&1 || need="$need jq"
 command -v tmux >/dev/null 2>&1 || need="$need tmux"
@@ -422,6 +432,7 @@ skein_npm_install() {
 }
 # <<< package-install.sh
 if [ -n "$need" ] && command -v apt-get >/dev/null 2>&1; then
+  skein_step "installing the box's tools"
   apt_log="$(mktemp)"
   if skein_apt_install "$apt_log" $need; then
     # Package indexes dwarf jq itself and are useless after the one setup pass.
@@ -480,6 +491,7 @@ archive_members_ok() {
   esac
 }
 if [ -n "$handoff_dir" ] && [ ! -e "$handoff_marker" ]; then
+  skein_step "restoring the handed-over work"
   handoff_run="$(printf '%s' "$handoff_dir" | sed -n 's#^handoff/\([A-Za-z0-9][A-Za-z0-9._-]*\)$#\1#p')"
   [ "handoff/$handoff_run" = "$handoff_dir" ] || handoff_run=""
   case "$handoff_run" in
@@ -580,6 +592,7 @@ fi
 # the entries linked one by one, and its memory through `autoMemoryDirectory`. In layout 2, an untracked
 # `settings.json` a past merge created is moved aside to `settings.json.skein-old`, once, which
 # Claude does not load; nothing is deleted.
+skein_step "linking the repo's settings and hooks"
 link_state="failed"
 claude_note=""
 rc="$clone_root/.claude"
@@ -774,6 +787,7 @@ fi
 # Expose the project-scoped durable workspace without sharing literal HOME. The helper is
 # provider-neutral and refuses to overwrite a real HOME/shared path. Keep startup gated on its
 # verified result: silent non-sharing would risk data loss.
+skein_step "linking the shared folder"
 shared_home_state="failed"
 shared_home_helper="$skein_probe/shared-home.sh"
 if [ -r "$shared_home_helper" ] && bash "$shared_home_helper" "$store"; then
@@ -786,6 +800,7 @@ fi
 # The adapter manifest owns the paths, so a future runtime adds one registry row rather than
 # another provider conditional here. Existing user instructions are preserved around one
 # replaceable Skein-managed block.
+skein_step "writing the agent's guide"
 agent_guide_state="failed"
 instruction_file=""
 instruction_override=""
@@ -878,6 +893,7 @@ fi
 # Boot report: one small JSON the cockpit (and `skein doctor`) can read instead of guessing
 # why a box is dark. Written into the store when reachable, best-effort, and under the box's own
 # name only: a box that cannot say which it is writes none rather than the sandbox's.
+skein_step "writing the boot report"
 if [ -d "$store" ] && [ -n "$vmid" ]; then
   mkdir -p "$store/skein/boot" 2>/dev/null || true
   jqp="false"; command -v jq >/dev/null 2>&1 && jqp="true"

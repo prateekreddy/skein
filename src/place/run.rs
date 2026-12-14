@@ -19,6 +19,18 @@ pub struct Ran {
     pub err: String,
 }
 
+/// **How a script says which step it is on**: a stderr line beginning with this, followed by the
+/// step in a few plain words (SKEIN-409). [`Place::exec_steps`] reads it; `skein-startup.sh`'s
+/// `skein_step` and the substrate script print it.
+pub const STEP_MARK: &str = "skein-step: ";
+
+/// The step a stderr line names, or `None` for any other line. Empty or over-long words are not a
+/// step: a person is shown these, and a line that ran away is not a step name.
+pub fn step_named(line: &str) -> Option<&str> {
+    let words = line.strip_prefix(STEP_MARK)?.trim();
+    (!words.is_empty() && words.chars().count() <= 80).then_some(words)
+}
+
 impl Place {
     fn command(&self, script: &str) -> Command {
         // The one place a fleet-scope command is turned into a process, and therefore the one place
@@ -35,6 +47,50 @@ impl Place {
     pub fn exec(&self, script: &str, timeout: Duration) -> Result<String, String> {
         let out = self.bytes(script, timeout)?;
         Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// [`Self::exec`], for a script that takes minutes, saying which step it is on as it goes
+    /// (SKEIN-409).
+    ///
+    /// A script names a step by printing a line to stderr that begins [`STEP_MARK`]; the rest of
+    /// that line goes to `step` the moment it is read, while the script is still running. Every
+    /// other stderr line is the script's own business and is not handed on: apt's and npm's output
+    /// is not something to put in front of a person as progress. Marker lines are kept out of a
+    /// failure's reason too, which is the script's other stderr, as [`Self::exec`] gives it.
+    pub fn exec_steps(
+        &self,
+        script: &str,
+        timeout: Duration,
+        step: &dyn Fn(&str),
+    ) -> Result<String, String> {
+        let mut command = self.command(script);
+        let mut see = |line: &str| {
+            if let Some(words) = step_named(line) {
+                step(words);
+            }
+        };
+        let out = crate::util::output_with_timeout_watched(&mut command, timeout, &mut see)
+            .map_err(|_| {
+                format!(
+                    "the crossing failed to start or exceeded the {}s timeout",
+                    timeout.as_secs()
+                )
+            })?;
+        if !out.status.success() {
+            let detail = String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .filter(|l| step_named(l).is_none())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim()
+                .to_string();
+            return Err(if detail.is_empty() {
+                format!("the crossing exited {}", out.status)
+            } else {
+                detail
+            });
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
     /// Run `script` with `feed` on its **stdin**, and report what happened, rather than whether it

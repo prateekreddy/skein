@@ -452,21 +452,30 @@ pub fn provision_script(name: &Name, store: &str) -> String {
 /// Through the placement, so it lands in the box's private HOME rather than the sandbox's. What it
 /// says on the way goes to `tell`, which is stderr for `skein start` and the cockpit's terminal for
 /// a relaunch made there (SKEIN-1837).
-fn provision_box(name: &Name, store: &str, tell: &mut dyn FnMut(&str)) -> Result<(), String> {
+///
+/// Each step the kit names as it goes (its `skein_step` lines, SKEIN-409) goes to `step`: a start
+/// puts it on its record, so the board names it for the whole of the minutes this takes.
+fn provision_box(
+    name: &Name,
+    store: &str,
+    tell: &mut dyn FnMut(&str),
+    step: &dyn Fn(&str),
+) -> Result<(), String> {
     let boxed = place_of(name).ok_or_else(|| {
         format!("box {name} was not placed, so this start stopped: run `skein start {name}` again")
     })?;
-    // **Said before it starts, because this step can take minutes and says nothing while it does.**
-    // It installs the kit, the hooks and any approved packages, over a captured `exec` with a
-    // five-minute budget — so a start that is working normally prints two lines and then goes
-    // completely quiet, which reads as a hang. Reported as "somebody ran restart and it never
-    // completed"; it had completed, or was about to.
+    // **Said before it starts, because this step can take minutes.** It installs the kit, the hooks
+    // and any approved packages, over one `exec` with a fifteen-minute budget, and it used to say
+    // nothing at all until that ended — a start working normally printed two lines and went
+    // completely quiet, which read as a hang. Reported as "somebody ran restart and it never
+    // completed"; it had completed, or was about to. So the kit now names each of its steps as it
+    // starts it, and `exec_steps` hands those on while it runs (SKEIN-409).
     tell(&format!(
         "provisioning {name} (kit, hooks, approved packages) — up to {} minutes",
         PROVISION_BUDGET.as_secs() / 60
     ));
     boxed
-        .exec(&provision_script(name, store), PROVISION_BUDGET)
+        .exec_steps(&provision_script(name, store), PROVISION_BUDGET, step)
         .map(|_| ())
         .map_err(|why| {
             format!(
@@ -632,6 +641,7 @@ impl StartStep {
             doing: self.doing().to_string(),
             number: StartStep::ALL.iter().position(|s| *s == self).unwrap_or(0) + 1,
             of: StartStep::ALL.len(),
+            now: None,
             what_to_do: failed.then(|| self.what_to_do().to_string()),
         }
     }
@@ -648,6 +658,12 @@ pub struct StartView {
     /// This step's place in the order, from 1, and how many there are.
     pub number: usize,
     pub of: usize,
+    /// Within the step, what it is doing this moment, in the script's own few words (SKEIN-409):
+    /// provisioning and bringing the fleet into line each take minutes, and a step named once and
+    /// then silent for all of them reads as a hang. Only while a start runs; `None` before the step
+    /// has said anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
     /// On a failed start only: where the failure leaves the box and what to do next.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub what_to_do: Option<String>,
@@ -670,6 +686,8 @@ struct Starting {
     at: String,
     /// The step under way; read back by [`start_box`] when the start fails.
     step: std::cell::Cell<Option<StartStep>>,
+    /// What the step is doing this moment ([`StartView::now`]), cleared as each step begins.
+    now: std::cell::RefCell<Option<String>>,
 }
 
 impl Starting {
@@ -678,6 +696,7 @@ impl Starting {
             path: None,
             at: chrono::Utc::now().to_rfc3339(),
             step: std::cell::Cell::new(None),
+            now: std::cell::RefCell::new(None),
         };
         if let Some(path) = starting_path(name) {
             if starting.write(&path) {
@@ -698,6 +717,9 @@ impl Starting {
         if let Some(step) = self.step.get() {
             body["step"] = step.key().into();
         }
+        if let Some(now) = self.now.borrow().as_deref() {
+            body["now"] = now.into();
+        }
         std::fs::create_dir_all(dir).is_ok()
             && crate::util::write_atomic(path, dir, body.to_string().as_bytes()).is_ok()
     }
@@ -706,11 +728,24 @@ impl Starting {
     /// output, which is the act's transcript when the cockpit started it.
     fn reached(&self, name: &str, step: StartStep) {
         self.step.set(Some(step));
+        *self.now.borrow_mut() = None;
         let view = step.view(false);
         eprintln!(
             "skein: {name}: step {} of {} ({}): {}",
             view.number, view.of, view.step, view.doing
         );
+        if let Some(path) = &self.path {
+            let _ = self.write(path);
+        }
+    }
+}
+
+impl Starting {
+    /// Within the step under way, the start is now doing `words` (SKEIN-409): on the record, so the
+    /// board's row names it, and on the start's own output, which is the create act's transcript.
+    fn doing_now(&self, name: &str, words: &str) {
+        *self.now.borrow_mut() = Some(words.to_string());
+        eprintln!("skein: {name}:   {words}");
         if let Some(path) = &self.path {
             let _ = self.write(path);
         }
@@ -812,7 +847,17 @@ pub fn start_step_now(name: &str) -> Option<StartView> {
     start_in_progress(name)
         .then(|| recorded_step(name))
         .flatten()
-        .map(|s| s.view(false))
+        .map(|s| StartView {
+            now: recorded_now(name),
+            ..s.view(false)
+        })
+}
+
+/// What a start record says its step is doing this moment ([`StartView::now`]).
+fn recorded_now(name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(starting_path(name)?).ok()?;
+    let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    Some(v.get("now")?.as_str()?.to_string())
 }
 
 /// Where this box's last start stopped, and what to do, beside [`start_failure_now`]'s reason and
@@ -1072,7 +1117,7 @@ fn start_box_inner(
     // before anything starts a box under them. On a sandbox that is asleep or busy it is where the
     // first minute goes, and it used to go there in silence.
     eprintln!("skein: bringing {sandbox} into line with this build…");
-    ensure_fleet(&sandbox)?;
+    ensure_fleet_steps(&sandbox, &|words| starting.doing_now(name, words))?;
     // There were two calls here that copied a repo's gitignored files — `.env`, a `CLAUDE.md` some
     // repos take their direction from — out of the user's checkout and into the store. They went
     // with local-path repos: a repo is a remote now, no checkout is reachable from inside the fleet,
@@ -1268,7 +1313,9 @@ fn start_box_inner(
         write_launch_spec_for_agent(name, branch, repo, &agent_for_box(name))?;
     }
 
-    provision_box(name, &repo.store, &mut say_on_stderr)?;
+    provision_box(name, &repo.store, &mut say_on_stderr, &|words| {
+        starting.doing_now(name, words)
+    })?;
     starting.reached(name, StartStep::Ready);
     // The rest of this start still needs the placement, for the identity script below.
     let boxed = place_of(name).ok_or_else(|| {
@@ -1649,7 +1696,9 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     // because someone allowed it uncovered — so it keeps what its last provisioning wrote, and says
     // so rather than reading as provisioned.
     match repo_for_box(name) {
-        Some(repo) => provision_box(name, &repo.store, tell)?,
+        // Its steps are not passed on: a relaunch has no start record to put them on, and `tell`
+        // is a terminal a person is typing into.
+        Some(repo) => provision_box(name, &repo.store, tell, &|_| {})?,
         None => tell(&format!(
             "{name} belongs to no registered repository, so its kit was not run for this start; \
              it keeps the settings and hooks its last provisioning gave it"
@@ -3133,6 +3182,161 @@ mod tests {
         assert!(
             !body.contains("sbx rm"),
             "the refusal forbids the command the message beside it instructs:\n{body}"
+        );
+    }
+
+    /// Watch the record the board reads a starting box's row from ([`start_step_now`], which
+    /// `board.rs` puts in the row's `start`), from another thread, until it names `step` and,
+    /// within it, `now` — or `within` passes. The last row seen comes back on a miss.
+    fn watch_the_row(
+        name: &'static str,
+        step: &'static str,
+        now: &'static str,
+        within: Duration,
+    ) -> std::thread::JoinHandle<Result<StartView, Option<StartView>>> {
+        std::thread::spawn(move || {
+            let until = std::time::Instant::now() + within;
+            let mut last = None;
+            while std::time::Instant::now() < until {
+                if let Some(row) = start_step_now(name) {
+                    if row.step == step && row.now.as_deref() == Some(now) {
+                        return Ok(row);
+                    }
+                    last = Some(row);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(last)
+        })
+    }
+
+    /// **Provisioning names the step it is stalled in, for as long as it stalls** (SKEIN-409).
+    ///
+    /// Provisioning is one command with a fifteen-minute budget, and it used to say nothing until
+    /// it ended, so a start that was working read as a hang. Here the kit is stood in for by a
+    /// script that names a step the way `skein-startup.sh`'s `skein_step` does, prints some
+    /// ordinary stderr after it, and stalls; while it stalls, the board's row must say the start is
+    /// at `provision` and, within it, name that step — not only "starting", and not the chatter.
+    ///
+    /// What would make this fail: [`Place::exec_steps`] reading stderr only once the script has
+    /// ended (`util::run_bounded` not handing lines on from its wait loop), [`provision_box`] not
+    /// passing its steps on, or [`Starting::doing_now`] not writing them to the record. Sabotaged
+    /// by removing the in-loop hand-on in `run_bounded`: the row stayed at `provision` with no
+    /// step named until the stall was over, and this failed.
+    #[test]
+    fn a_stalled_provisioning_step_is_named_on_the_row_while_it_stalls() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
+            .set("SKEIN_FLEET_ROOT", fleet.as_ref() as &std::path::Path);
+        let name = crate::util::Name::new("web-main").unwrap();
+        record_place(
+            &name,
+            &crate::place::PlaceRecord {
+                sandbox: "skein-fleet".into(),
+                ns_pid: 42,
+                home: "/home/agent".into(),
+                tree: "/boxes/web-main/tree".into(),
+                sock: "/boxes/web-main/session.sock".into(),
+                generation: "test-boot".into(),
+                ns_start: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let _crossing = crate::place::seam::install(Box::new(|argv: &[String]| {
+            argv.iter().any(|a| a.contains("SKEIN_PROVISION=1")).then(|| {
+                vec![
+                    "sh".to_string(),
+                    "-c".into(),
+                    "printf 'skein-step: linking the shared folder\\nReading package lists...\\n' >&2; \
+                     sleep 6; echo done"
+                        .into(),
+                ]
+            })
+        }));
+
+        let starting = Starting::begin(&name);
+        starting.reached(&name, StartStep::Provision);
+        let row = watch_the_row(
+            "web-main",
+            "provision",
+            "linking the shared folder",
+            Duration::from_secs(5),
+        );
+        provision_box(&name, "/no/store", &mut |_| {}, &|words| {
+            starting.doing_now(&name, words)
+        })
+        .expect("the stand-in kit exits 0");
+        let seen = row.join().unwrap();
+        assert!(
+            seen.is_ok(),
+            "while provisioning stalled in a step it had named, the row did not name it: {seen:?}"
+        );
+        assert_eq!(
+            starting.now.borrow().as_deref(),
+            Some("linking the shared folder"),
+            "the script's other stderr was taken for a step"
+        );
+    }
+
+    /// **Bringing the fleet into line names the step it is stalled in** (SKEIN-409), driven through
+    /// [`start_box`] for real: the substrate script is stood in for by one that names an install
+    /// and stalls in it, and every other crossing answers `ok` and does nothing.
+    ///
+    /// What would make this fail: [`ensure_fleet_steps`] or [`ensure_substrate`] not passing the
+    /// script's steps on, `start_box_inner` calling plain [`ensure_fleet`], or the streaming in
+    /// [`Place::exec_steps`] going (the same sabotage as the provisioning test above fails this).
+    #[test]
+    fn a_stalled_fleet_step_is_named_on_the_row_while_it_stalls() {
+        let _g = env_lock();
+        let _warden = no_warden();
+        let dir = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", &fleet)
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        crate::config::save_config(&crate::config::Config {
+            fleet_sandbox: "skein-fleet".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let repo = Repo {
+            id: "thing".into(),
+            source: dir.join("no-such-remote").to_string_lossy().into(),
+            store: dir.join("store/.claude").to_string_lossy().into(),
+            ..Default::default()
+        };
+        crate::repos::save_repos(std::slice::from_ref(&repo)).unwrap();
+        let _crossing = crate::place::seam::install(Box::new(|argv: &[String]| {
+            let script = if argv.iter().any(|a| a.contains("SKEIN_RUNTIME_PACKAGES=")) {
+                "printf 'npm warn deprecated\\nskein-step: installing npm packages\\n' >&2; sleep 6"
+            } else {
+                "cat >/dev/null; echo ok"
+            };
+            Some(vec!["sh".into(), "-c".into(), script.into()])
+        }));
+        let row = watch_the_row(
+            "thing-x",
+            "fleet",
+            "installing npm packages",
+            Duration::from_secs(5),
+        );
+        let _ = start_box(
+            &crate::util::Name::new("thing-x").unwrap(),
+            &repo,
+            "feat/x",
+            "exec bash -l",
+            crate::place::Purpose::Manual,
+        );
+        let seen = row.join().unwrap();
+        assert!(
+            seen.is_ok(),
+            "while the fleet step stalled in an install it had named, the row did not name it: \
+             {seen:?}"
         );
     }
 

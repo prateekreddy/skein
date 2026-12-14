@@ -434,7 +434,7 @@ function boxSince(iso, now) {
 // never disagree, and none of them folds one of these into "stale" (which reads as a stopped box).
 //
 // `box` is an `/api/boxes` row: `state`, and for these states `failure` (why the last start failed),
-// `start` (`{ step, doing, number, of, what_to_do? }`: where a start is, or where a failed one
+// `start` (`{ step, doing, number, of, now?, what_to_do? }`: where a start is, or where a failed one
 // stopped and what to do; null before the first step) and `engine_seen` (when the box's engine last
 // beat). `now` is milliseconds since the epoch. Each answer is
 //   word    the state in words;           tone    its colour ("work" | "attn" | "dim");
@@ -446,7 +446,10 @@ function boxEngineState(box, now) {
   const st = box && box.start && typeof box.start === "object" && box.start.number > 0 ? box.start : null;
   const at = st ? `step ${st.number} of ${st.of}` : "";
   if (state === "starting") {
-    const step = st ? `Step ${st.number} of ${st.of}: ${st.doing || st.step}` : "";
+    // `now` is what the step is doing this moment, in the script's own words (SKEIN-409): the
+    // provisioning and fleet steps take minutes, and the step's name alone reads as a hang.
+    const now = st && typeof st.now === "string" ? st.now.trim() : "";
+    const step = st ? `Step ${st.number} of ${st.of}: ${st.doing || st.step}${now ? ` — ${now}` : ""}` : "";
     return {
       word: "starting", tone: "work", detail: "", step, todo: "",
       note: at || "starting", doing: step || "Starting", group: "working",

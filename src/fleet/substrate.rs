@@ -54,10 +54,12 @@ const SUBSTRATE_SCRIPT: &str = concat!(
          apt_want="$need$extra";
          [ -n "$apt_want" ] || [ -n "$npm" ] || exit 0;
          : >"$log";
+         [ -z "$apt_want" ] || echo 'skein-step: installing system packages' >&2;
          [ -z "$apt_want" ] || skein_apt_install "$log" $apt_want;
          # npm's failure does not fail the launch: a runtime or an approved package that did not
          # arrive is named by what later needs it, and a box that needs neither still starts.
          if [ -n "$npm" ] && command -v npm >/dev/null 2>&1; then
+           echo 'skein-step: installing npm packages' >&2;
            skein_npm_install "$log" $npm || true;
          fi;
          missing=''; for t in $need; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done;
@@ -105,7 +107,9 @@ skein_runtime_at() {{ ( PATH="$skein_box_path"; command -v "$1" 2>/dev/null ); }
 /// bwrap is checked but never installed: without it there is no isolation to be had, and quietly
 /// continuing would give every box the sandbox's own `/tmp` and `$HOME` — the exact collision this
 /// design exists to prevent.
-pub fn ensure_substrate(sandbox: &str) -> Result<(), String> {
+///
+/// The script names its installs as it starts them (`skein-step:` lines), and they go to `step`.
+pub fn ensure_substrate(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), String> {
     // The packages are named by the caller, not by the script, so a harness can ask for none.
     // Without that seam the integration test — whose `sbx exec` runs on the developer's own machine
     // — npm-installs an agent runtime onto it, which is both a 50s test and software nobody asked
@@ -116,9 +120,10 @@ pub fn ensure_substrate(sandbox: &str) -> Result<(), String> {
     // `substrate::manifest_path` for why keeping it in the sandbox would defeat the whole point.
     let (apt, npm) = crate::substrate::approved_packages();
     own_sandbox(sandbox)
-        .exec(
+        .exec_steps(
             &substrate_script(&packages, &apt.join(" "), &npm.join(" ")),
             Duration::from_secs(900),
+            step,
         )
         .map(|_| ())
 }

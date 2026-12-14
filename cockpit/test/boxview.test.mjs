@@ -59,6 +59,16 @@ test("a start says its step, and a failed one where it stopped and what to do", 
   assert.equal(head({ state: "starting", start: null }).step, "");
 });
 
+// Within a long step, what it is doing this moment (`StartView.now`, SKEIN-409), after the step's
+// name. Fails on: `now` dropped, so a stalled provisioning reads only as its step.
+test("a starting box names what its step is doing now", () => {
+  const prov = { step: "provision", doing: "Installing the kit, hooks and approved packages", number: 6, of: 7, now: "linking the shared folder" };
+  assert.equal(head({ state: "starting", start: prov }).step,
+    "Step 6 of 7: Installing the kit, hooks and approved packages — linking the shared folder");
+  assert.equal(head({ state: "starting", start: { ...prov, now: undefined } }).step,
+    "Step 6 of 7: Installing the kit, hooks and approved packages");
+});
+
 // The rail's and the Fleet page's words for the same states, from the one definition.
 test("the rail's note and the Fleet page's line for the engine's states", () => {
   const e = box => boxEngineState(box, NOW);
