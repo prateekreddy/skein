@@ -1525,7 +1525,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn mint_token_from(slug: &str) -> Result<(Secret, Minted), String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:833"]
+["src/gitgate/mint.rs:855"]
 line = "\"could not withdraw {}. skein tries again each time it refreshes the box's tokens, \\"
 cited_by = ["docs/recovery-survey.md"]
 

@@ -1743,7 +1743,7 @@ mod tests {
             json((503, r#"{"message":"Service Unavailable"}"#.into())).unwrap_err(),
             complaint(502, "<html>502 Bad Gateway</html>"),
             format!(
-                "the App is not installed on a/b: {}",
+                "GitHub could not be reached to mint a/b's App token ({})",
                 transport_failure(Some(92), "")
             ),
         ] {
