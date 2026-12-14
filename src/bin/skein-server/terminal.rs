@@ -816,9 +816,9 @@ mod tests {
     /// going back to the bare error, or losing the page reload or the `skein restart` it names.
     #[test]
     fn a_session_that_could_not_be_restarted_says_how_to_try_again() {
-        let said = session_not_restored("acme-fox", "box acme-fox has no checkout");
+        let said = session_not_restored("acme-fox", "acme-fox has no checkout");
         assert!(
-            said.starts_with("skein: box acme-fox has no checkout\r\n"),
+            said.starts_with("skein: acme-fox has no checkout\r\n"),
             "{said}"
         );
         assert!(
