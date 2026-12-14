@@ -319,11 +319,12 @@ unplaced box already does. And **the cockpit's terminal stopped naming `sbx`**: 
 API authentication survived the shared netns before the move reached it: the API takes a token
 (`src/apiauth.rs` — measured from a box first, `curl` to the cockpit answered 200 with no
 credential), connecting is rate-limited pre-auth (`src/knock.rs`), and the socket handover below is
-what answers the one attack the token cannot (§9.4's squat). And the review queue's credential path
-mostly rides the volume already: `prq::host_credential` resolves `$GH_TOKEN`, then the read token
-and any write PAT — both `gitgate` files under the volume, which travels — and only its *last
-resort* is host-only (`gh`'s keyring). A host whose sole credential was that keyring loses the queue
-in-fleet, and `host_token`'s refusal already names the three ways to hand it one.
+what answers the one attack the token cannot (§9.4's squat). And the host's GitHub credential
+mostly rides the volume already: `gitgate::host_token_source` resolves `$GH_TOKEN`, then the read
+token and any stored repository token — `gitgate` files under the volume, which travels — and only
+its *last resort* is host-only (`gh`'s keyring). A host whose sole credential was that keyring
+loses its repository-less GitHub calls in-fleet. (This row was written about the review queue,
+which held the path until SKEIN-1735 cut the queue and moved it to `src/gitgate/host.rs`.)
 
 **The mechanics landed (SKEIN-109), and each piece was found rather than invented.** The binary is
 carried, not embedded — a binary cannot `include_str!` itself — as the sibling of the running
