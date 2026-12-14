@@ -390,54 +390,54 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"skein: login exited {code} — nothing changed\\r\\n\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:44"]
+["src/bin/skein.rs:43"]
 line = "// half-read, and never a second empty installation filling up beside the real one."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:45"]
+["src/bin/skein.rs:44"]
 line = "//"
 window = "// half-read, and never a second empty installation filling up beside the real one.\u000b//\u000b// Except for the two verbs that exist to *answer* a refusal. `repoint` is named by the one about"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:72"]
+["src/bin/skein.rs:71"]
 line = "None => Err(\"usage: skein add <git-url> [--id <id>]\".into()),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:189"]
+["src/bin/skein.rs:188"]
 line = "\"attach\" => match rest.first() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:208"]
+["src/bin/skein.rs:207"]
 line = "}"
 window = "Ok(())\u000b}\u000bother => Err(format!(\"unknown command {other:?} (try: skein help)\")),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:213"]
+["src/bin/skein.rs:212"]
 line = "eprintln!(\"{DIM}skein:{RESET} {e}\");"
 window = "if let Err(e) = result {\u000beprintln!(\"{DIM}skein:{RESET} {e}\");\u000bstd::process::exit(1);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:409"]
+["src/bin/skein.rs:408"]
 line = "\"unknown shared action {action:?}; usage: skein shared import <box>\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:867"]
-line = "Err(e) => {"
+["src/bin/skein.rs:866"]
+line = "println!(\"{BAD} registry {}\", registry.detail);"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:911"]
 historical = "SKEIN-777 deleted this arm. `fleet_exists` is `then_some(true)`, so `Some(false)` was a state no value could hold and the sentence it printed was one nobody could be shown; the survey row is the record of that, and §0b names what replaced it. The address is the 2026-09-09 measurement and is meant to stay put."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:925"]
-line = "println!(\"{BAD} {prog:<13} not on PATH — {why} unavailable\");"
+["src/bin/skein.rs:924"]
+line = "println!(\"{BAD} {prog:<13} {}\", not_on_path(prog, why));"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:937"]
 historical = "the survey records `skein doctor`'s model line as it read it. SKEIN-1735 cut that line with the settings that wanted the model (review summaries and AI enrichment), so there is no line left to re-point it at."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:944"]
+["src/bin/skein.rs:943"]
 line = "if !w.fix.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -445,97 +445,100 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records `skein doctor`'s model line as it read it. SKEIN-1735 cut that line with the settings that wanted the model (review summaries and AI enrichment), so there is no line left to re-point it at."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:959"]
+["src/bin/skein.rs:958"]
 line = "let s = skein::health::model_scratch_health();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:968"]
+["src/bin/skein.rs:967"]
 line = "if !s.fix.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:995"]
+["src/bin/skein.rs:994"]
 line = "GhToken::None => println!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1055"]
+["src/bin/skein.rs:1054"]
 line = "\"{DIM} → every box holds the same dead token, so each one only LOOKS \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1065"]
+["src/bin/skein.rs:1064"]
 line = "\"{WARN} logins none — `skein login <runtime>` signs the fleet in once \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1090"]
+["src/bin/skein.rs:1089"]
 line = "if !g.fix.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1116"]
+["src/bin/skein.rs:1115"]
 line = "println!(\"{DIM} → {}{RESET}\", t.fix);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1133"]
+["src/bin/skein.rs:1132"]
 line = "println!("
 window = "} else {\u000bprintln!(\u000b\"{BAD} box ceilings {} running outside the fleet's ceiling: {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1142"]
+["src/bin/skein.rs:1141"]
 line = "\"{DIM} → a runaway build in one of these reaches the whole sandbox; \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1159"]
+["src/bin/skein.rs:1158"]
 line = "if !d.fix.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1178"]
+["src/bin/skein.rs:1177"]
 line = "if !c.fix.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1194"]
+["src/bin/skein.rs:1193"]
 line = "println!(\"{WARN} kit {DIM}not written yet (server startup / `skein add` installs it){RESET}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1195"]
+["src/bin/skein.rs:1194"]
 line = "}"
 window = "println!(\"{WARN} kit {DIM}not written yet (server startup / `skein add` installs it){RESET}\");\u000b}\u000blet cfg = skein::config::load_config();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1201"]
+["src/bin/skein.rs:1195"]
+line = "let cfg = skein::config::load_config();"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein.rs:1200"]
 line = "println!(\"{BAD} settings unreadable — {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1227"]
+["src/bin/skein.rs:1223"]
 line = "println!("
 window = "skein::gitgate::BoxCredential::None => {\u000bprintln!(\u000b\"{WARN} boxes push nothing chosen — no GitHub credential is placed in a box\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1230"]
+["src/bin/skein.rs:1226"]
 line = "println!(\" {DIM}Add a GitHub App, or a write token ticked for each repo, to an identity under Settings → GitHub identities.{RESET}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1241"]
+["src/bin/skein.rs:1237"]
 line = "if fleet.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1242"]
+["src/bin/skein.rs:1238"]
 line = "// **Unreachable, and kept for that reason.** `load_config` repairs a blank `fleet_sandbox`"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1247"]
+["src/bin/skein.rs:1243"]
 line = "println!("
 window = "// line names the invariant rather than telling somebody to set a value they did not unset.\u000bprintln!(\u000b\"\\n{BAD} fleet no sandbox named, which load_config is supposed to make \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1256"]
+["src/bin/skein.rs:1252"]
 line = "// (SKEIN-777). `fleet_exists` is `(sandbox == fleet_sandbox()).then_some(true)`, and"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1268"]
-line = "\"{BAD} sandbox cannot tell if it exists — {}\","
+["src/bin/skein.rs:1269"]
+line = "renamed_while_asking(&fleet, &skein::place::fleet_sandbox())"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1319"]
-line = "println!("
-window = "if stated_cpus != cpus {\u000bprintln!(\u000b\"{WARN} this sandbox now reports {cpus} CPUs, so it is not the one \\"
+["src/bin/skein.rs:1321"]
+line = "cpus_changed(&fleet, &memory, &stated_cpus, &cpus)"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1327"]
@@ -547,7 +550,7 @@ line = "\"{DIM} sbx fixes both at create and has no resize, so changing them \\"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1358"]
-line = "println!(\"{BAD} {tool:<13} missing in the sandbox — {why}\");"
+line = "println!(\"{BAD} {tool:<13} {}\", missing_in_the_sandbox(tool, why));"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1439"]
@@ -556,11 +559,7 @@ window = ");\u000b} else {\u000bprintln!(\"{BAD} ceilings no cgroup delegation �
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1440"]
-line = "println!(\"{BAD} ceilings no cgroup delegation — boxes run UNCAPPED, so one runaway build can kill every other box\");"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein.rs:1450"]
-line = "// The judgement is `fleet`'s, beside the code that WRITES these values. It was here, and"
+line = "println!(\"{BAD} ceilings {NO_DELEGATION}\");"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1454"]
@@ -580,43 +579,47 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\" — the directory is there, but nothing in this namespace is mounted at it. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1732"]
+["src/bin/skein.rs:1606"]
+line = "\"missing in the sandbox — {why}. `sudo apt-get install -y {package}` in the fleet sandbox \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein.rs:1793"]
 line = "return Err(skein::runtime::runtime_refusal(&agent));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1769"]
+["src/bin/skein.rs:1830"]
 line = "let Some((program, args)) = argv.split_first() else {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1776"]
+["src/bin/skein.rs:1837"]
 line = "Ok(s) => Err(format!(\"{program} exited non-zero ({s})\")),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1778"]
+["src/bin/skein.rs:1839"]
 line = "\"sbx\" => \"sbx not found on PATH — attaching from the host needs the sbx CLI\".into(),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1868"]
+["src/bin/skein.rs:1929"]
 line = "\"{} of {} box{} could not be copied out ({}) — that work is still only inside {sandbox}, \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1904"]
+["src/bin/skein.rs:1965"]
 line = "let asked = [(\"memory\", memory), (\"cpus\", cpus), (\"disk\", disk)]"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1906"]
+["src/bin/skein.rs:1967"]
 line = ".filter(|(_, v)| !v.trim().is_empty())"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1911"]
+["src/bin/skein.rs:1972"]
 line = "\"\\n\\nThe size you asked for ({asked}) is not in that create line — it renders the size \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1935"]
+["src/bin/skein.rs:1996"]
 line = "return Err(skein::runtime::runtime_refusal(runtime));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1955"]
+["src/bin/skein.rs:2016"]
 line = "return Err(skein::runtime::runtime_refusal(&agent));"
 window = "if !skein::runtime::valid_runtime(&agent) {\u000breturn Err(skein::runtime::runtime_refusal(&agent));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
@@ -840,6 +843,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/config.rs:604"]
 line = "let mut current = read_config()"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/config.rs:607"]
+line = "\"not saving over settings skein cannot read ({why}). Saving now would replace \\"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/doorway.rs:14"]
@@ -1520,33 +1527,33 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\" The kernel has killed {n} process(es) for memory since skein last looked{}.\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:523"]
-line = "None => HealthCheck::unsatisfied("
-cited_by = ["docs/recovery-survey.md"]
-
-["src/health/report.rs:560"]
+["src/health/report.rs:501"]
 line = "Err(error) => HealthCheck::unsatisfied("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:571"]
+["src/health/report.rs:563"]
+line = "None => HealthCheck::unsatisfied("
+cited_by = ["docs/recovery-survey.md"]
+
+["src/health/report.rs:578"]
 line = "(false, true) => HealthCheck::unsatisfied("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:573"]
+["src/health/report.rs:580"]
 line = "format!(\"install {name}, or start the server from a shell whose PATH has it\"),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:592"]
+["src/health/report.rs:599"]
 line = "false => HealthCheck::unsatisfied("
 window = "let gh = match crate::github::have_curl() {\u000bfalse => HealthCheck::unsatisfied(\u000b\"curl is not installed, and skein reads GitHub with it — pull requests, diffs, merges, \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:715"]
+["src/health/report.rs:722"]
 line = "false => HealthCheck::unsatisfied("
 window = "true => HealthCheck::satisfied(format!(\"installed for {} managed repos\", repos.len())),\u000bfalse => HealthCheck::unsatisfied(\u000bprobe_errors.join(\"; \"),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:725"]
+["src/health/report.rs:732"]
 line = "false => HealthCheck::unsatisfied("
 window = "}\u000bfalse => HealthCheck::unsatisfied(\u000bmailbox_errors.join(\"; \"),"
 cited_by = ["docs/recovery-survey.md"]

@@ -247,9 +247,13 @@ pub enum Ceiling {
 pub fn ceiling_reading(what: &str, capped_is_the_goal: bool, live: &str) -> Ceiling {
     match live.trim() {
         "" => Ceiling::Absent(format!("no such cgroup ({what})")),
+        // `fleet_limits` writes this ceiling at every box start, and dockerd's cycling of the
+        // sandbox is what clears it — so the step is a start, unless the sandbox will not let skein
+        // make cgroups at all, which `skein doctor` says on its `ceilings` line (SKEIN-752).
         "max" if capped_is_the_goal => Ceiling::Bad(format!(
             "UNBOUNDED — {what} can reach the VM's memory, and with no swap that ends the sandbox \
-             rather than the build"
+             rather than the build. Starting any box writes this ceiling, unless the `ceilings` \
+             line above says there is no cgroup delegation"
         )),
         // The designed state. Named as such rather than merely tolerated, because "uncapped" on its
         // own is the word somebody is scanning for when they are looking for what is wrong.
@@ -1584,6 +1588,17 @@ mod tests {
             matches!(says("skein", "max"), Ceiling::Bad(said) if said.contains("UNBOUNDED")),
             "an uncapped `skein` is one runaway box taking every other box down, and must be loud"
         );
+        // And it says what writes the ceiling (SKEIN-752). What would make it fail: the step
+        // dropped, or naming something other than a box start as what writes it.
+        match says("skein", "max") {
+            Ceiling::Bad(said) => assert_eq!(
+                said,
+                "UNBOUNDED — all boxes together can reach the VM's memory, and with no swap that \
+                 ends the sandbox rather than the build. Starting any box writes this ceiling, \
+                 unless the `ceilings` line above says there is no cgroup delegation"
+            ),
+            _ => panic!("an uncapped `skein` is not a fault"),
+        }
         assert!(
             matches!(says("skein", "25566023680"), Ceiling::Good(said) if said.contains("23.8G")),
             "a capped `skein` should read back the size it is capped to"

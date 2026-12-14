@@ -1,7 +1,6 @@
 //! skein — CLI surface over the fleet (status table + attach).
 //! The terminal-native client; `skein-server` is the web client. Both share `skein` (lib).
 
-use skein::registry::load_registry;
 use std::env;
 use std::io::ErrorKind;
 use std::process::Command;
@@ -858,17 +857,17 @@ fn cmd_doctor() -> Result<(), String> {
         false => OK,
     };
     println!("{mark} fleet owner   {DIM}{owner}{RESET}");
-    match load_registry() {
-        Ok((b, p)) => println!(
-            "{OK} registry      {DIM}{}{RESET} ({} boxes)",
-            p.display(),
-            b.len()
-        ),
-        Err(e) => {
-            println!("{BAD} registry      {e}");
+    // The health report's own line, so the two cannot disagree (SKEIN-752): an unreadable
+    // registry is a fault only when something names one, and then the fix says what to unset.
+    let registry = skein::health::registry_health();
+    match registry.is_fault() {
+        false => println!("{OK} registry      {DIM}{}{RESET}", registry.detail),
+        true => {
+            println!("{BAD} registry      {}", registry.detail);
             println!(
-                "{DIM}              from {}{RESET}",
-                skein::registry::registry_origin()
+                "{DIM}              from {} — {}{RESET}",
+                skein::registry::registry_origin(),
+                registry.fix
             );
         }
     }
@@ -922,7 +921,7 @@ fn cmd_doctor() -> Result<(), String> {
         if have(prog) {
             println!("{OK} {prog:<13} on PATH  {DIM}{why}{RESET}");
         } else {
-            println!("{BAD} {prog:<13} not on PATH — {why} unavailable");
+            println!("{BAD} {prog:<13} {}", not_on_path(prog, why));
         }
     }
     // The warden, which is not a tool on PATH and is checked here beside the ones that are — because
@@ -1199,10 +1198,7 @@ fn cmd_doctor() -> Result<(), String> {
     // anything anyone chose — and a default is indistinguishable from a choice on sight.
     if let Some(why) = skein::config::config_error() {
         println!("{BAD} settings      unreadable — {why}");
-        println!(
-            "{DIM}                every setting below is a fallback default, not your choice; \
-             skein has not overwritten the file{RESET}"
-        );
+        println!("{DIM}                {SETTINGS_UNREADABLE}{RESET}");
     }
     println!(
         "{DIM}·{RESET} settings      {DIM}{}{RESET}",
@@ -1264,9 +1260,13 @@ fn cmd_doctor() -> Result<(), String> {
             // `_` rather than `None` so the compiler does not ask the arm back. Narrowing the
             // return type to `bool` is the real fix and belongs beside `fleet_exists` itself
             // (SKEIN-787), which needs `src/volume.rs` as well as this file.
+            //
+            // `None` is `fleet_exists` asked about a name that is not the one the settings give
+            // NOW, so the only way here is the name changing while this ran — `cfg` was read
+            // above. It used to print `sbx`'s last failure, which this question never asks.
             _ => println!(
-                "{BAD} sandbox       cannot tell if it exists — {}",
-                skein::sbx::fleet_failure().unwrap_or_else(|| "sbx did not answer".into())
+                "{WARN} sandbox       {}",
+                renamed_while_asking(&fleet, &skein::place::fleet_sandbox())
             ),
         }
         // The exact `sbx create` line for THIS installation, printed whether or not the sandbox
@@ -1317,8 +1317,8 @@ fn cmd_doctor() -> Result<(), String> {
                     println!("{DIM}·{RESET} fleet size    {memory}, {stated_cpus} CPUs — stated at install");
                     if stated_cpus != cpus {
                         println!(
-                            "{WARN}              this sandbox now reports {cpus} CPUs, so it is not the one \
-                             that was approved"
+                            "{WARN}              {}",
+                            cpus_changed(&fleet, &memory, &stated_cpus, &cpus)
                         );
                     }
                 }
@@ -1355,7 +1355,7 @@ fn cmd_doctor() -> Result<(), String> {
             if probe(&format!("command -v {tool} >/dev/null && echo yes")) == "yes" {
                 println!("{OK} {tool:<13} in the sandbox");
             } else {
-                println!("{BAD} {tool:<13} missing in the sandbox — {why}");
+                println!("{BAD} {tool:<13} {}", missing_in_the_sandbox(tool, why));
             }
         }
 
@@ -1437,7 +1437,7 @@ fn cmd_doctor() -> Result<(), String> {
                 skein::fleet::box_limits()
             );
         } else {
-            println!("{BAD} ceilings      no cgroup delegation — boxes run UNCAPPED, so one runaway build can kill every other box");
+            println!("{BAD} ceilings      {NO_DELEGATION}");
         }
         // What actually bounds the sandbox, and read back from the kernel rather than reported from
         // config: a per-box cap can never bound their sum, and it does not reach inside the Docker
@@ -1555,6 +1555,67 @@ fn cmd_doctor() -> Result<(), String> {
 }
 
 /// Is `prog` runnable on PATH? (NotFound = absent; any other outcome means it exists.)
+/// `skein doctor`'s line for `git` or `curl` missing, with the step the health report's own `git`
+/// line gives (SKEIN-752). The doctor is the poll: it asks again each time it runs.
+fn not_on_path(prog: &str, why: &str) -> String {
+    format!(
+        "not on PATH — {why} unavailable. Install {prog}, or run skein from a shell whose PATH has \
+         it"
+    )
+}
+
+/// Under `skein doctor`'s unreadable-settings line. "Fix or move the file" is what a save already
+/// says when it refuses to write over the same file (`config::update_config`), and moving it aside
+/// is safe because skein writes no `config.json` until something is saved (SKEIN-752).
+const SETTINGS_UNREADABLE: &str = "every setting below is a fallback default, not your choice; \
+     skein has not overwritten the file. Fix what it names, or move the file aside to run on \
+     defaults; `skein doctor` reads it again each time it runs";
+
+/// The fleet's name changing between the doctor's read of the settings and its question about the
+/// sandbox: the only way `fleet_exists` answers `None` here (SKEIN-752).
+fn renamed_while_asking(asked: &str, now: &str) -> String {
+    format!(
+        "{asked} is not the name the settings give now ({now}): they changed while this ran, so \
+         run `skein doctor` again to ask about the one they name"
+    )
+}
+
+/// A sandbox whose CPU count is not the one `bootstrap.sh` checked and recorded at install
+/// (SKEIN-752). The next update re-runs that gate with the recorded size and stops on this, so the
+/// step is the gate's own refusal: state the size it has, or rebuild it at the one recorded. The
+/// memory is the recorded one; if that is wrong too, the gate says so with its own number.
+fn cpus_changed(fleet: &str, memory: &str, stated: &str, cpus: &str) -> String {
+    format!(
+        "this sandbox now reports {cpus} CPUs, so it is not the one that was approved ({stated}), \
+         and the next update will stop on it. If {cpus} is what you want, state it on the host: \
+         `sbx exec -i {fleet} env SKEIN_FLEET_MEMORY={memory} SKEIN_FLEET_CPUS={cpus} bash < \
+         bootstrap.sh`. If not, `skein resize` prints the host lines that rebuild the sandbox"
+    )
+}
+
+/// One of the three tools a box cannot start without, missing from the fleet sandbox (SKEIN-752).
+/// The sandbox is Debian's `apt`, as `bootstrap.sh` and the launch's substrate both assume, and
+/// `bwrap`'s package is `bubblewrap`. The README's `shell` image carries all three; a box start
+/// installs `tmux` itself and refuses without `bwrap`.
+fn missing_in_the_sandbox(tool: &str, why: &str) -> String {
+    let package = match tool {
+        "bwrap" => "bubblewrap",
+        other => other,
+    };
+    format!(
+        "missing in the sandbox — {why}. `sudo apt-get install -y {package}` in the fleet sandbox \
+         puts it there; `skein doctor` asks again each time it runs"
+    )
+}
+
+/// `skein doctor`'s line when the sandbox will not let skein make its cgroup (SKEIN-752). There is
+/// no step skein can offer: `docs/architecture.md` calls this the sandbox's answer, which no
+/// setting changes, so the line says that rather than inventing one.
+const NO_DELEGATION: &str = "no cgroup delegation — boxes run UNCAPPED, so one runaway build can \
+     kill every other box. No setting in skein changes this: it is the sandbox's answer, and \
+     ceilings come back only in a sandbox where `sudo mkdir -p /sys/fs/cgroup/skein` succeeds, \
+     which `skein doctor` tries each time it runs";
+
 fn have(prog: &str) -> bool {
     !matches!(
         Command::new(prog).arg("--version").output(),
@@ -2102,5 +2163,55 @@ mod tests {
             "a failed start must leave its reason for the reconnect to read"
         );
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **Each of `skein doctor`'s own fault lines says what to do next** (SKEIN-752), read whole.
+    ///
+    /// What would make each fail: its step dropped or reworded; `missing_in_the_sandbox` naming
+    /// `bwrap` as the package, which apt does not have; `cpus_changed` putting the stated count
+    /// where the one the sandbox has belongs, which would state the old size back.
+    #[test]
+    fn the_doctors_own_lines_each_say_what_to_do_next() {
+        assert_eq!(
+            super::not_on_path("curl", "reading GitHub (PRs, diffs, merges)"),
+            "not on PATH — reading GitHub (PRs, diffs, merges) unavailable. Install curl, or run \
+             skein from a shell whose PATH has it"
+        );
+        assert_eq!(
+            super::SETTINGS_UNREADABLE,
+            "every setting below is a fallback default, not your choice; skein has not overwritten \
+             the file. Fix what it names, or move the file aside to run on defaults; `skein \
+             doctor` reads it again each time it runs"
+        );
+        assert_eq!(
+            super::renamed_while_asking("skein-fleet", "other-fleet"),
+            "skein-fleet is not the name the settings give now (other-fleet): they changed while \
+             this ran, so run `skein doctor` again to ask about the one they name"
+        );
+        assert_eq!(
+            super::cpus_changed("skein-fleet", "26g", "7", "4"),
+            "this sandbox now reports 4 CPUs, so it is not the one that was approved (7), and the \
+             next update will stop on it. If 4 is what you want, state it on the host: `sbx exec \
+             -i skein-fleet env SKEIN_FLEET_MEMORY=26g SKEIN_FLEET_CPUS=4 bash < bootstrap.sh`. \
+             If not, `skein resize` prints the host lines that rebuild the sandbox"
+        );
+        assert_eq!(
+            super::missing_in_the_sandbox("bwrap", "without it a box shares another box's /tmp"),
+            "missing in the sandbox — without it a box shares another box's /tmp. `sudo apt-get \
+             install -y bubblewrap` in the fleet sandbox puts it there; `skein doctor` asks again \
+             each time it runs"
+        );
+        assert!(
+            super::missing_in_the_sandbox("tmux", "x").contains("`sudo apt-get install -y tmux`"),
+            "{}",
+            super::missing_in_the_sandbox("tmux", "x")
+        );
+        assert_eq!(
+            super::NO_DELEGATION,
+            "no cgroup delegation — boxes run UNCAPPED, so one runaway build can kill every other \
+             box. No setting in skein changes this: it is the sandbox's answer, and ceilings come \
+             back only in a sandbox where `sudo mkdir -p /sys/fs/cgroup/skein` succeeds, which \
+             `skein doctor` tries each time it runs"
+        );
     }
 }
