@@ -430,6 +430,15 @@ impl Scratch {
         Scratch::at(std::env::temp_dir(), prefix)
     }
 
+    /// Under cargo's per-target temp directory, for a fixture that writes programs it then runs: a
+    /// stub `docker`, a hook git fires. The ordinary temp directory may be mounted `noexec` (a
+    /// `TMPDIR=/dev/shm` is), and a stub that cannot be exec'd fails as "Permission denied" — or,
+    /// worse, a check that the stub did NOT run passes for that reason (SKEIN-1820). This directory
+    /// sits beside the test binaries cargo has just run, so it can execute what it holds.
+    pub fn exec(prefix: &str) -> Scratch {
+        Scratch::at(env!("CARGO_TARGET_TMPDIR"), prefix)
+    }
+
     /// Something to run before the directory would be removed, on every path including a panic.
     pub fn quiesce_with(mut self, f: impl Fn(&Path) + Send + Sync + 'static) -> Scratch {
         self.quiesce = Some(Box::new(f));
