@@ -193,7 +193,8 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
 
     // ---- 3. allowed, deliberately, and then it starts ----
     // `skein start <box> --uncovered` writes exactly this, in `src/bin/skein.rs`.
-    skein::fleet::allow_uncovered(adrift, true).expect("record the permission");
+    skein::fleet::allow_uncovered(&skein::util::Name::new(adrift).unwrap(), true)
+        .expect("record the permission");
     start_box(
         &skein::util::Name::new(adrift).unwrap(),
         &repo,

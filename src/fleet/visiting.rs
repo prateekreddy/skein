@@ -114,7 +114,7 @@ pub fn open_window_argv(sock: &str, window: &str, cwd: &str, command: &[String])
 /// Open a window in box `name`'s session running `command` ([`open_window_argv`]), and answer the
 /// window's id.
 pub fn open_window(
-    name: &str,
+    name: &Name,
     window: &str,
     cwd: &str,
     command: &[String],

@@ -142,7 +142,8 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     // than registering a repo: registering one would hand the launcher a manifest and change the
     // mounts this test is measuring, which is a different test. The refusal itself is asserted in
     // `an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someone_is_looking`.
-    skein::fleet::allow_uncovered(BOX, true).expect("this fixture's box is uncovered on purpose");
+    skein::fleet::allow_uncovered(&skein::util::Name::new(BOX).unwrap(), true)
+        .expect("this fixture's box is uncovered on purpose");
 
     // ---- the launcher reaches a sandbox that has never seen this repo ----
     install_launcher(FLEET).expect("install box-session.sh");
@@ -339,7 +340,7 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
         },
     )
     .unwrap();
-    let refused = place_of(BOX)
+    let refused = place_of(&skein::util::Name::new(BOX).unwrap())
         .expect("placed")
         .exec("pwd", Duration::from_secs(30))
         .expect_err("a recycled pid must not be entered");
@@ -369,7 +370,7 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     .unwrap();
 
     // ---- and now every ordinary skein call lands inside that box ----
-    let boxed = place_of(BOX).expect("placed");
+    let boxed = place_of(&skein::util::Name::new(BOX).unwrap()).expect("placed");
     assert_eq!(
         boxed.sandbox, FLEET,
         "the box is not its own sandbox any more"
@@ -644,7 +645,7 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     );
     forget_place(BOX);
     assert!(
-        place_of(BOX).is_none(),
+        place_of(&skein::util::Name::new(BOX).unwrap()).is_none(),
         "a forgotten box must resolve to nothing, not to a dead namespace — and not to a sandbox \
          named after it, which was the per-VM model and is gone"
     );

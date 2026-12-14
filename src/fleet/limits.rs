@@ -592,7 +592,7 @@ pub fn apply_box_limits() -> Result<Vec<String>, String> {
             writes.join(" && ")
         );
         if fleet.exec(&script, Duration::from_secs(30)).is_err() {
-            failed.push(name);
+            failed.push(name.to_string());
         }
     }
     Ok(failed)

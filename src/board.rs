@@ -30,7 +30,7 @@ use crate::signals::{
     launch_line, read_pane, screen_health, session_signal, title_activity, title_is_fresh,
     turn_state, EngineRead, Pause, Screen, StatusFrom, TurnState,
 };
-use crate::util::{first_line, shorten};
+use crate::util::{first_line, shorten, Name};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::env;
@@ -63,10 +63,10 @@ pub fn load_views() -> Vec<BoxView> {
     let mut unreadable: std::collections::BTreeMap<String, String> = Default::default();
     match placed_boxes(&fleet) {
         Ok(placed) => {
-            names.extend(placed.boxes.into_iter().map(|(name, _)| name));
+            names.extend(placed.boxes.into_iter().map(|(name, _)| name.to_string()));
             for u in placed.unreadable {
                 unreadable.insert(
-                    u.name,
+                    u.name.to_string(),
                     format!(
                         "skein cannot read this box's placement record ({}), so it cannot reach \
                          the box until that file reads",
@@ -423,7 +423,9 @@ pub fn load_views() -> Vec<BoxView> {
                     .filter(|_| live == Some(Liveness::Running))
                     .and_then(|rec| rec.scoped),
                 disk_mb: usage.get(&name).copied(),
-                disk_limit_mb: usage.get(&name).and(box_disk_limit(&name)),
+                disk_limit_mb: usage
+                    .get(&name)
+                    .and(Name::new(&name).and_then(|name| box_disk_limit(&name))),
             }
         })
         .collect();

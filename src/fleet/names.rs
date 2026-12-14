@@ -87,7 +87,7 @@ pub fn record_repo(key: &str, repo_id: &str) -> Result<(), String> {
     let Some(name) = Name::new(key) else {
         return Err(format!("unusable box name {key:?}"));
     };
-    declared_write(key, REPO_FLAG, repo_id.as_bytes())?;
+    declared_write(&name, REPO_FLAG, repo_id.as_bytes())?;
     let state = std::path::PathBuf::from(box_state(&name));
     if let Err(why) = std::fs::create_dir_all(&state)
         .map_err(|e| e.to_string())
@@ -110,10 +110,8 @@ pub fn record_repo(key: &str, repo_id: &str) -> Result<(), String> {
 /// and `box_state` is under the fleet root — a stat nobody needs, and one a test that pinned only
 /// `$SKEIN_HOME` would be refused (`util::fleet_root`).
 pub fn recorded_repo(key: &str) -> Option<String> {
-    if !valid_name(key) {
-        return None;
-    }
-    std::fs::read_to_string(box_declared(key).join(REPO_FLAG))
+    let name = Name::new(key)?;
+    std::fs::read_to_string(box_declared(&name).join(REPO_FLAG))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -363,7 +361,10 @@ mod tests {
         let admitted = admit_new_box("web-swift-otter", Some("web")).expect("admitted");
         assert_eq!(admitted.id, "web");
         assert_eq!(recorded_repo("web-swift-otter").as_deref(), Some("web"));
-        std::fs::remove_dir_all(box_declared("web-swift-otter")).unwrap();
+        std::fs::remove_dir_all(box_declared(
+            &crate::util::Name::new("web-swift-otter").unwrap(),
+        ))
+        .unwrap();
         assert_eq!(recorded_repo("web-swift-otter"), None);
         assert_eq!(
             made_in_repo("web-swift-otter").as_deref(),

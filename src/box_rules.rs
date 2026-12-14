@@ -518,7 +518,7 @@ fn read_owner(name: &Name) -> Vec<Record> {
 }
 
 /// The box's own record, read inside it, or why it could not be.
-fn read_own(name: &str) -> Result<(Vec<Record>, String, bool), String> {
+fn read_own(name: &Name) -> Result<(Vec<Record>, String, bool), String> {
     if box_liveness(name) != Some(Liveness::Running) {
         return Err(
             "this box is not running, and the rules it set itself are read from inside it — start \

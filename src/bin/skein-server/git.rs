@@ -536,6 +536,13 @@ pub(super) async fn api_set_box_privileged(
     Path(name): Path<String>,
     Json(r): Json<PrivilegedReq>,
 ) -> Response {
+    let Some(name) = skein::util::Name::new(&name) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
+    };
     match skein::fleet::set_box_privileged(&name, r.on) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
@@ -553,6 +560,13 @@ pub(super) async fn api_set_box_uncovered(
     Path(name): Path<String>,
     Json(r): Json<PrivilegedReq>,
 ) -> Response {
+    let Some(name) = skein::util::Name::new(&name) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
+    };
     match skein::fleet::allow_uncovered(&name, r.on) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),

@@ -500,6 +500,7 @@ pub fn receive(
     .map_err(|e| (400, e))?;
     crate::fleet::start_visiting_box(&v)
         .map_err(|e| (503, format!("its visiting box would not start: {e}")))?;
+    let name = crate::util::Name::checked(&v.box_name).map_err(|e| (400, e))?;
     let tree = tree_of(&v)?;
     let stage = home
         .join("private")
@@ -536,7 +537,7 @@ pub fn receive(
         .and_then(|_| std::fs::write(&mark, b""))
         .map_err(|e| (500, format!("the job could not be recorded here: {e}")))?;
     let window = crate::fleet::open_window(
-        &v.box_name,
+        &name,
         &format!("job-{}", job.id),
         &cwd.to_string_lossy(),
         &wrapper_argv(&job),

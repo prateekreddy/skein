@@ -357,7 +357,7 @@ fn room_to_copy_out(fleet: &Place) -> Result<(), String> {
 /// A leftover box root with no live box therefore fails the census. That is the direction to be
 /// wrong in: clearing it is one `ls` and a decision by a person, and the alternative is a count
 /// that leaves out a `tree` full of unpushed work.
-pub(super) fn census_placed_boxes(sandbox: &str) -> Result<Vec<(String, PlaceRecord)>, String> {
+pub(super) fn census_placed_boxes(sandbox: &str) -> Result<Vec<(Name, PlaceRecord)>, String> {
     let dir = skein_home().join("places");
     let placed = placed_boxes(sandbox)?;
     if !placed.unreadable.is_empty() {
@@ -386,7 +386,7 @@ pub(super) fn census_placed_boxes(sandbox: &str) -> Result<Vec<(String, PlaceRec
     let root = fleet_root();
     let unaccounted: Vec<String> = checkouts_on_disk()?
         .into_iter()
-        .filter(|name| !found.iter().any(|(placed, _)| placed == name))
+        .filter(|name| !found.iter().any(|(placed, _)| placed.as_str() == name))
         .collect();
     if !unaccounted.is_empty() {
         return Err(format!(
@@ -651,7 +651,7 @@ mod tests {
             census_placed_boxes("skein-fleet")
                 .unwrap()
                 .into_iter()
-                .map(|(name, _)| name)
+                .map(|(name, _)| name.to_string())
                 .collect::<Vec<_>>(),
             ["api-worker", "web-main"],
             "the census does not find the boxes that are there"

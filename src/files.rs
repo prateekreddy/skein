@@ -210,7 +210,7 @@ pub(crate) fn sort_entries(entries: &mut [FileEntry]) {
 
 /// List a directory inside the box itself. `Err` when the box can't be asked — the caller then
 /// falls back to the host clone rather than showing nothing.
-pub(crate) fn list_files_in_box(name: &str, rel: &str) -> Result<FileListing, String> {
+pub(crate) fn list_files_in_box(name: &Name, rel: &str) -> Result<FileListing, String> {
     list_files_in_box_in(Scope::Checkout, name, rel)
 }
 
@@ -219,7 +219,7 @@ pub(crate) fn list_files_in_box(name: &str, rel: &str) -> Result<FileListing, St
 /// read in the same crossing as the listing.
 pub(crate) fn list_files_in_box_in(
     scope: Scope,
-    name: &str,
+    name: &Name,
     rel: &str,
 ) -> Result<FileListing, String> {
     let raw = located(name)?.exec(&listing_script(scope, rel), Duration::from_secs(20))?;
@@ -268,14 +268,14 @@ pub(crate) fn listing_from_guest(
 }
 
 /// Read a file inside the box. The status line comes first as text, the file's raw bytes after it.
-pub(crate) fn read_file_in_box(name: &str, rel: &str) -> Result<(Vec<u8>, bool), String> {
+pub(crate) fn read_file_in_box(name: &Name, rel: &str) -> Result<(Vec<u8>, bool), String> {
     read_file_in_box_in(Scope::Checkout, name, rel)
 }
 
 /// [`read_file_in_box`] relative to `scope`'s root.
 pub(crate) fn read_file_in_box_in(
     scope: Scope,
-    name: &str,
+    name: &Name,
     rel: &str,
 ) -> Result<(Vec<u8>, bool), String> {
     let script = format!(

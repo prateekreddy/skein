@@ -1005,10 +1005,15 @@ type DigestRow = (u64, u32, u32, u64, u64, u64, u64, u64, u64);
 /// * mtime granularity. Two writes inside one filesystem tick that leave the length unchanged are
 ///   one event as far as this is concerned. Nanoseconds are recorded, so this needs a filesystem
 ///   that does not provide them.
-/// * **Not** "the file only ever grows" — that was the assumption worth checking, and it is false.
-///   A 114 MB transcript on this fleet was observed being rewritten in place rather than appended
-///   to, losing two days of records. Length moved, so the fingerprint caught it; a scheme keyed on
-///   length *alone* would have been wrong for as long as the file stayed the same size.
+/// * **Not** "the file only ever grows" — nothing in Claude Code promises it, and a scheme keyed on
+///   length *alone* would be wrong for as long as a rewritten file stayed the same size. No rewrite
+///   has been seen on this fleet, though. The loss once read as one (SKEIN-843: two days gone from
+///   a box between 02:56 and 04:00 on 2026-09-12) was Claude Code's own `cleanupPeriodDays` sweep,
+///   default 30, which at 03:12:03 deleted whole session files last written before 2026-08-13
+///   03:12; the 114 MB transcript it was blamed on is in append order and still holds every
+///   record it ever had for those days.
+/// * **A file that is gone takes its turns with it.** The digests are rebuilt from the files that
+///   are there, so once that sweep deletes a session, its spend leaves the tally too.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct FileDigest {
     len: u64,

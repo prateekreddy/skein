@@ -236,7 +236,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     );
 
     // Provisioning ran *inside* the box: its shared home resolves under the store, not under /.
-    let boxed = place_of(name).expect("placed");
+    let boxed = place_of(&skein::util::Name::new(name).unwrap()).expect("placed");
     let link = boxed
         .exec("readlink \"$HOME/shared\" || true", Duration::from_secs(30))
         .expect("read the shared-home link");

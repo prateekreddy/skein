@@ -51,8 +51,9 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
     // Two keys for one decision, because two different switches move it and the person is told
     // which: the workshop setting, or a repository registered or removed under the box's name
     // (covered and uncovered).
-    if let Some(born) = record.exposure.as_deref() {
-        let now = box_exposure(name).spelled();
+    // The record was read under this name, so it mints; one that did not has no cover to compare.
+    if let (Some(born), Some(checked)) = (record.exposure.as_deref(), Name::new(name)) {
+        let now = box_exposure(&checked).spelled();
         if (born == "workshop") != (now == "workshop") {
             stale.push("workshop");
         } else if born != now {
