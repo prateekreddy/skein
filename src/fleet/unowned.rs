@@ -503,6 +503,9 @@ pub fn reconcile_under(
     docker: Docker,
     rmdir: Rmdir,
 ) -> Option<UnownedRow> {
+    // An absent fleet root is no boxes to `live_box_names`, and here it is a fleet that cannot be
+    // seen: every cgroup would read as gone. So it is asked first, as it always was.
+    std::fs::read_dir(fleet_root()).ok()?;
     // Either register unreadable stops the pass the same way (SKEIN-360): a box missing from
     // `live` reads as gone, and its cgroup would be reclaimed.
     let live = super::disk::live_box_names().ok()?;
