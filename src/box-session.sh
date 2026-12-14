@@ -1141,28 +1141,6 @@ pin_dir bin_at "$root/bin"
 # security boundary, but they are not entitled to read them by accident either.
 chmod 700 "$home_at" "$tmp_at" 2>/dev/null || true
 
-# Which START this is, for the provisioning handshake. The box's /tmp is $tmp on disk, and a
-# restart keeps it — so the `skein-startup.ready` / `skein-startup.failed` markers the kit writes
-# there outlive the start that wrote them. Read bare, the previous start's `ready` satisfies the
-# next start's setup wait before its provisioning has done anything (a box whose provisioning timed
-# out came up "working"), and a leftover `failed` would refuse every later launch until someone
-# deleted a file by hand — which is also why the fix is NOT to delete markers here: the id makes a
-# stale marker inert without making a persistent one fatal. The kit suffixes its markers with this
-# id and the agent launch waits on the suffixed names, so "ready" can only mean ready for THIS
-# start. Written fresh on every launch, before anything that could read it: provisioning and the
-# setup wait both run inside the namespace this launcher is about to build.
-#
-# **Every file this launcher writes under `$root` is written beside its target and renamed over it**
-# (SKEIN-1255), here and at each write below. The directory is the box's own (checked above), but
-# the NAME in it is the box's to choose: a link left at the target would make a plain `>` write, and
-# a `chmod` change, whatever the link points at, at fleet scope. A rename replaces the link itself,
-# and the temporary is made by `open_new`, which refuses a name that already exists and holds what
-# it made open (SKEIN-1287). `chmod =rw` gives the temporary the mode `>` would have: read and write
-# for all, less the umask. `mv -T`, because a link to a directory at the target would otherwise take
-# the file INTO that directory.
-start_id="$(date -u +%Y%m%d%H%M%S)-$$"
-open_new "$tmp_at" skein-start-id && printf '%s\n' "$start_id" >&"$new_fd" && land_new =rw || { drop_new; exit 1; }
-
 # Private by DEFAULT, with a short list of deliberate escapes.
 #
 # The earlier shape was the other way round — share $HOME, bind over the paths known to matter — and
@@ -2188,6 +2166,34 @@ fi
 # Only now is unlinking safe: kill-server leaves the socket behind, so a socket nothing answers on is
 # a dead box's litter. Unlinking one that IS answering is what strands a namespace.
 rm -f "$sock"
+
+# Which START this is, for the provisioning handshake. The box's /tmp is $tmp on disk, and a
+# restart keeps it — so the `skein-startup.ready` / `skein-startup.failed` markers the kit writes
+# there outlive the start that wrote them. Read bare, the previous start's `ready` satisfies the
+# next start's setup wait before its provisioning has done anything (a box whose provisioning timed
+# out came up "working"), and a leftover `failed` would refuse every later launch until someone
+# deleted a file by hand — which is also why the fix is NOT to delete markers here: the id makes a
+# stale marker inert without making a persistent one fatal. The kit suffixes its markers with this
+# id and the agent launch waits on the suffixed names, so "ready" can only mean ready for THIS
+# start. Written fresh on every launch, before anything that could read it: provisioning and the
+# setup wait both run inside the namespace this launcher is about to build.
+#
+# **And written only past the already-running refusal above, never before it** (SKEIN-1221). A
+# second launch of a box that is up is turned away there with exit 4, and the box it was turned
+# away from goes on running on the start it already has. Written earlier, the refused launch gave
+# that running box a new id: its kit's `skein-startup.ready.<old id>` stopped matching, and
+# `fleet::box_is_ready` read a working box as not ready.
+#
+# **Every file this launcher writes under `$root` is written beside its target and renamed over it**
+# (SKEIN-1255), here and at every other write in this file. The directory is the box's own (checked
+# above), but the NAME in it is the box's to choose: a link left at the target would make a plain `>`
+# write, and a `chmod` change, whatever the link points at, at fleet scope. A rename replaces the
+# link itself, and the temporary is made by `open_new`, which refuses a name that already exists and
+# holds what it made open (SKEIN-1287). `chmod =rw` gives the temporary the mode `>` would have: read
+# and write for all, less the umask. `mv -T`, because a link to a directory at the target would
+# otherwise take the file INTO that directory.
+start_id="$(date -u +%Y%m%d%H%M%S)-$$"
+open_new "$tmp_at" skein-start-id && printf '%s\n' "$start_id" >&"$new_fd" && land_new =rw || { drop_new; exit 1; }
 
 # The box's ceiling, applied HERE — before exec'ing bwrap — for two reasons that both matter.
 #

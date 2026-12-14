@@ -227,6 +227,49 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
         "the launcher reported one pid and wrote another"
     );
 
+    // ---- a second launch of the running box is refused, and leaves its start alone ----
+    // SKEIN-1221. The launcher refuses a box that is already up with exit 4, and the box goes on
+    // running on the start it has. That start's id is what the kit suffixes `skein-startup.ready`
+    // with, so a refused launch that wrote a fresh id anyway left a working box whose `ready`
+    // marker no longer matched, and `fleet::box_is_ready` read it as not ready. Asserted on the
+    // file the real launcher writes, around a real second run of it against the live box.
+    // What would fail it: the `skein-start-id` write placed back before the already-running test.
+    let start_id = format!(
+        "{}/tmp/skein-start-id",
+        box_root(&skein::util::Name::new(BOX).unwrap())
+    );
+    let first_start = fs::read_to_string(&start_id).expect("the launch wrote its start id");
+    assert!(
+        !first_start.trim().is_empty(),
+        "the launch wrote an empty start id, so an unchanged one below would prove nothing"
+    );
+    // The id is `<seconds>-<pid>`: a second later, a rewrite cannot come out equal by accident.
+    std::thread::sleep(Duration::from_millis(1100));
+    let refused = place
+        .exec(
+            &session_script(
+                &skein::util::Name::new(BOX).unwrap(),
+                "skein-agent",
+                "exec sleep 400",
+            ),
+            Duration::from_secs(60),
+        )
+        .expect_err("a second launch of a running box must be refused");
+    assert!(
+        refused.contains("is already running"),
+        "the second launch failed, but not at the already-running refusal: {refused}"
+    );
+    assert_eq!(
+        fs::read_to_string(&start_id).unwrap_or_default(),
+        first_start,
+        "a refused second launch gave the running box a new start id, so its kit's ready marker \
+         no longer matches it"
+    );
+    assert!(
+        Path::new(&format!("/proc/{anchor}")).exists(),
+        "the refused second launch ended the running box"
+    );
+
     // ---- the ceiling that keeps one box from taking the fleet down ----
     // The limit is applied to the LAUNCHER before it execs bwrap, so the tmux server and everything
     // the agent forks inherit it. Moving the anchor pid afterwards would move one process and leave
