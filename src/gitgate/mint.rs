@@ -684,9 +684,7 @@ pub(super) fn app_installed_on(slug: &str) -> Result<bool, String> {
         &jwt,
     ) {
         Ok(_) => Ok(true),
-        Err(e) if e.starts_with("GitHub said 404") || e.starts_with("GitHub answered 404") => {
-            Ok(false)
-        }
+        Err(e) if crate::github::answered_status(&e) == Some(404) => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -698,11 +696,7 @@ fn mint_app_token_with(slug: &str, app_id: &str, key_path: &str) -> Result<Secre
         &format!("{}/installation", crate::github::repo_path(slug)),
         &jwt,
     )
-    .map_err(|e| {
-        app_unreachable(slug, e, |e| {
-            format!("the App is not installed on {slug}: {e}")
-        })
-    })?;
+    .map_err(|e| app_unreachable(slug, e, |e| lookup_refused(slug, e)))?;
     let id = installation
         .get("id")
         .and_then(|v| v.as_i64())
@@ -780,6 +774,25 @@ fn app_unreachable(slug: &str, why: String, answered: impl FnOnce(String) -> Str
     }
 }
 
+/// **Only GitHub's 404 says the App is not installed** (SKEIN-1864): the sentence for an
+/// installation lookup GitHub answered and refused.
+///
+/// Every refusal used to read "the App is not installed on {slug}", so a 401, which is GitHub
+/// turning down the App's own JWT, sent the person to install an App that was installed. A 401 now
+/// points at the App's key; any other answer says only that GitHub would not tell, with what it
+/// said. The status is read with [`crate::github::answered_status`], from the sentence that
+/// module wrote.
+fn lookup_refused(slug: &str, why: String) -> String {
+    match crate::github::answered_status(&why) {
+        Some(404) => format!("the App is not installed on {slug}: {why}"),
+        Some(401) => format!(
+            "GitHub refused the App's own credentials while looking up {slug} ({why}); the App's \
+             key in Settings → GitHub identities may be wrong or replaced"
+        ),
+        _ => format!("GitHub would not say whether the App is installed on {slug} ({why})"),
+    }
+}
+
 /// The read permissions an App-minted write token asks for beyond pushing, as GitHub names them in
 /// a token request and as its settings page shows them (SKEIN-1344).
 const APP_READS: [(&str, &str); 2] = [("checks", "Checks: read"), ("actions", "Actions: read")];
@@ -787,7 +800,7 @@ const APP_READS: [(&str, &str); 2] = [("checks", "Checks: read"), ("actions", "A
 /// Whether `why` is [`crate::github`]'s sentence for a 422: the answer GitHub gives a token request
 /// that names a permission the App was not granted.
 fn unprocessable(why: &str) -> bool {
-    why.starts_with("GitHub said 422") || why.starts_with("GitHub answered 422")
+    crate::github::answered_status(why) == Some(422)
 }
 
 /// Where skein records, per repository, which of [`APP_READS`] the GitHub App could not be given a
@@ -1355,6 +1368,14 @@ mod tests {
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
                 let (status, reply) = if path == "/repos/a/one/installation" {
                     (200, r#"{"id":7}"#.to_string())
+                } else if path == "/repos/d/four/installation" {
+                    // GitHub's answer to a JWT it does not accept (SKEIN-1864).
+                    (401, r#"{"message":"Bad credentials"}"#.to_string())
+                } else if path == "/repos/e/five/installation" {
+                    (
+                        403,
+                        r#"{"message":"Resource not accessible by integration"}"#.to_string(),
+                    )
                 } else if path == "/app/installations" {
                     (200, r#"[{"id":7,"account":{"login":"a"}}]"#.to_string())
                 } else if path == "/app/installations/7/access_tokens" {
@@ -1460,8 +1481,9 @@ mod tests {
     }
 
     /// A configured GitHub App with a real throwaway key (openssl), answering through
-    /// [`app_installation`]: installed on `a/one` only, so every other repository is "not
-    /// installed". The fake GitHub's address is set as `SKEIN_GITHUB_API`.
+    /// [`app_installation`]: installed on `a/one` only, GitHub refusing the lookup with 401 for
+    /// `d/four` and 403 for `e/five`, and every other repository "not installed" (404). The fake
+    /// GitHub's address is set as `SKEIN_GITHUB_API`.
     fn fake_app(home: &std::path::Path, env: &mut crate::testutil::EnvPins) {
         let key = home.join("app.pem");
         let made = Command::new("openssl")
@@ -1607,6 +1629,46 @@ mod tests {
             why.starts_with("the App is not installed on c/three: GitHub")
                 && why.contains("404")
                 && !why.contains("could not be reached"),
+            "{why}"
+        );
+    }
+
+    /// **GitHub turning down the App's own JWT points at the App's key, not at installing it**
+    /// (SKEIN-1864). The lookup's 401 is about the App's credentials, and says nothing about
+    /// whether it is on the repository.
+    ///
+    /// What fails it: wording every refused lookup as "not installed" again, as before SKEIN-1864.
+    #[test]
+    fn a_refused_app_key_gets_the_credentials_sentence() {
+        let (_lock, home, mut env) = fresh_home();
+        fake_app(&home, &mut env);
+        identities_and_repos(&[("me", "Personal", &[], true)], &[("d/four", "me")]);
+        let why = mint_token_from("d/four").unwrap_err();
+        assert!(
+            why.starts_with("GitHub refused the App's own credentials while looking up d/four (")
+                && why.contains("401")
+                && why.contains("Settings → GitHub identities")
+                && !why.contains("not installed"),
+            "{why}"
+        );
+    }
+
+    /// **Any other refusal says GitHub would not tell, never that the App is absent**
+    /// (SKEIN-1864): a 403 on the lookup is not GitHub saying the App is not there.
+    ///
+    /// What fails it: wording every refused lookup as "not installed" again, or reading every
+    /// non-404 as the App's key being wrong.
+    #[test]
+    fn another_refused_lookup_says_github_would_not_say() {
+        let (_lock, home, mut env) = fresh_home();
+        fake_app(&home, &mut env);
+        identities_and_repos(&[("me", "Personal", &[], true)], &[("e/five", "me")]);
+        let why = mint_token_from("e/five").unwrap_err();
+        assert!(
+            why.starts_with("GitHub would not say whether the App is installed on e/five (")
+                && why.contains("403")
+                && !why.contains("not installed")
+                && !why.contains("credentials"),
             "{why}"
         );
     }
