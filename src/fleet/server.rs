@@ -46,10 +46,7 @@ const SERVER_SESSION: &str = "skein-server";
 /// does: the deleted agent's supervisor wanted "leave a running one alone", and an update
 /// wants "say so", because a person who pressed the button twice needs to be told the first press
 /// is still going rather than shown a session that ignores them.
-pub fn detach_named(sandbox: &str, session: &str, script: &str) -> Result<(), String> {
-    if !crate::util::valid_name(session) {
-        return Err(format!("invalid session name {session:?}"));
-    }
+pub fn detach_named(sandbox: &str, session: &Name, script: &str) -> Result<(), String> {
     let place = own_sandbox(sandbox);
     let path = detached_script_path(session);
     // **The script goes to a file, never into tmux's argv** — see [`detached_script_path`]. Through
@@ -81,10 +78,7 @@ pub fn detach_named(sandbox: &str, session: &str, script: &str) -> Result<(), St
 /// `; echo $?` rather than the exec's own status, because [`crate::place::Place::exec`] reports "it
 /// ran and said no" as `Ok` — so "the session is gone" and "the sandbox never answered" would come
 /// back indistinguishable, which is exactly the distinction this function exists to make.
-pub fn detached_alive(sandbox: &str, session: &str) -> Option<bool> {
-    if !crate::util::valid_name(session) {
-        return None;
-    }
+pub fn detached_alive(sandbox: &str, session: &Name) -> Option<bool> {
     let said = own_sandbox(sandbox)
         .exec(
             &alive_command_at(&detached_tmux_sock(), session),
@@ -102,11 +96,11 @@ pub fn detached_alive(sandbox: &str, session: &str) -> Option<bool> {
 
 /// What [`detached_alive`] asks, on `sock`. Its own function so the test that holds every detached
 /// call to [`detached_tmux_sock`] can read the bytes without a sandbox to run them in.
-fn alive_command_at(sock: &str, session: &str) -> String {
+fn alive_command_at(sock: &str, session: &Name) -> String {
     format!(
         "tmux -S {} has-session -t {} >/dev/null 2>&1; echo $?",
         sh_quote(sock),
-        sh_quote(session)
+        sh_quote(session.as_str())
     )
 }
 
@@ -129,7 +123,7 @@ pub fn detached_tmux_sock() -> String {
 /// The old version interpolated the whole script here. It cannot now: there is no parameter to put
 /// one in, so the command's length depends on the session name alone and `util::valid_name` bounds
 /// that. See [`detached_script_path`] for what the length used to be and what tmux said about it.
-fn detach_command(session: &str) -> String {
+fn detach_command(session: &Name) -> String {
     detach_command_at(
         &detached_script_path(session),
         &detached_tmux_sock(),
@@ -145,7 +139,7 @@ fn detach_command(session: &str) -> String {
 /// command here and the expected path there read the variable TWICE, and a neighbour setting it in
 /// between made the two disagree — which is an order-dependent failure that says nothing about the
 /// code under test. Production still has exactly one reader of the variable, one line above.
-fn detach_command_at(path: &str, sock: &str, session: &str) -> String {
+fn detach_command_at(path: &str, sock: &str, session: &Name) -> String {
     let dir = sock.rsplit_once('/').map(|(d, _)| d).unwrap_or("/tmp");
     format!(
         "mkdir -p {dir} && chmod 700 {dir} || exit 1; \
@@ -154,7 +148,7 @@ fn detach_command_at(path: &str, sock: &str, session: &str) -> String {
          tmux -S {sock} new-session -d -s {name} {run}",
         dir = sh_quote(dir),
         sock = sh_quote(sock),
-        name = sh_quote(session),
+        name = sh_quote(session.as_str()),
         run = sh_quote(&format!("sh {}", sh_quote(path))),
     )
 }
@@ -186,7 +180,7 @@ const TMUX_COMMAND_CEILING: usize = 16_384;
 /// Beside the fleet's other installed pieces rather than in `/tmp`: this is a thing skein put in
 /// the sandbox, it is worth being able to read after a run that went wrong, and a sandbox's `/tmp`
 /// is shared by everything skein runs in it.
-pub(super) fn detached_script_path(session: &str) -> String {
+pub(super) fn detached_script_path(session: &Name) -> String {
     format!("{}/.skein/detached/{session}.sh", fleet_root())
 }
 
@@ -930,9 +924,10 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", dir.join("fleet"));
-        let path = detached_script_path("skein-update");
+        let session = Name::new("skein-update").unwrap();
+        let path = detached_script_path(&session);
         let sock = detached_tmux_sock();
-        let command = detach_command_at(&path, &sock, "skein-update");
+        let command = detach_command_at(&path, &sock, &session);
         assert!(
             command.len() < TMUX_COMMAND_CEILING,
             "the command tmux is sent is {} bytes, and tmux refuses one over {TMUX_COMMAND_CEILING}",
@@ -989,10 +984,11 @@ mod tests {
             sock.starts_with(&format!("{}/", fleet_private_dir())),
             "the detached runs' socket is outside the private directory, where every box can reach it: {sock}"
         );
+        let session = Name::new("skein-update").unwrap();
         let commands = [
-            detach_command_at(&detached_script_path("skein-update"), &sock, "skein-update"),
-            alive_command_at(&sock, "skein-update"),
-            stop_command_at(&sock, "skein-update"),
+            detach_command_at(&detached_script_path(&session), &sock, &session),
+            alive_command_at(&sock, &session),
+            stop_command_at(&sock, &session),
         ];
         let named = format!("tmux -S {} ", sh_quote(&sock));
         let mut calls = 0;

@@ -1662,6 +1662,49 @@ pub fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+/// **A name [`valid_name`] has passed, as a type** (SKEIN-537).
+///
+/// `valid_name` is a `fn(&str) -> bool`, and a bool is something a caller has to remember to ask
+/// for: the four write paths that once reached outside `$SKEIN_HOME` from an HTTP request were four
+/// places that did not. A function that takes a `&Name` cannot be handed an unchecked string,
+/// because the field is private and [`Name::new`] is the only way to make one — so the check
+/// happens once, where the string enters, and every sink after it is safe by its signature.
+///
+/// Nothing outside this module can build one around a raw string:
+///
+/// ```compile_fail
+/// let escape = skein::util::Name(String::from("../../etc"));
+/// ```
+///
+/// It derefs to `str`, so a checked name still goes anywhere a `&str` does; only the reverse is
+/// closed.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Name(String);
+
+impl Name {
+    /// `Some` exactly when [`valid_name`] accepts `name`. The one constructor.
+    pub fn new(name: &str) -> Option<Name> {
+        valid_name(name).then(|| Name(name.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for Name {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// **The disk a test says it has**, in place of the real `df` (SKEIN-1632).
 ///
 /// Every disk reading skein takes is `df` on a path, and a test's paths are temp directories on the
@@ -2219,6 +2262,31 @@ mod tests {
             "a.b-c_d",
         ] {
             assert!(valid_name(real), "{real:?} is a name skein makes");
+        }
+    }
+
+    /// **A string becomes a [`Name`] only by passing the check** (SKEIN-537), so a sink that takes
+    /// `&Name` cannot be handed a path escape or a shell word. That the field cannot be filled by
+    /// hand is the `compile_fail` example on [`Name`]; this is the other half, that the constructor
+    /// refuses what `valid_name` refuses and keeps what it keeps.
+    ///
+    /// **What would make this fail:** `Name::new` building its value without asking
+    /// [`valid_name`], or `valid_name` losing its `..` rule — `x..y` and `../etc` then come back
+    /// as names.
+    #[test]
+    fn a_string_becomes_a_name_only_by_passing_the_check() {
+        for bad in [
+            "", "../etc", "x..y", "a/b", "-rf", ".skein", "a$(id)b", "a b",
+        ] {
+            assert_eq!(
+                Name::new(bad),
+                None,
+                "{bad:?} became a Name, so every sink that trusts the type would take it"
+            );
+        }
+        for good in ["skein-update", "web-main", "a.b-c_d"] {
+            let name = Name::new(good).expect("a name valid_name accepts");
+            assert_eq!(name.as_str(), good, "the check changed the name it passed");
         }
     }
 

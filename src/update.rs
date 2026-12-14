@@ -445,6 +445,14 @@ fn done_path() -> std::path::PathBuf {
 /// state below would then be permanent for a build that was going perfectly well.
 const SESSION: &str = "skein-update";
 
+/// [`SESSION`] as the checked name the session's three verbs take (SKEIN-537): it reaches a tmux
+/// target and a script path, so `fleet` will not take it as a bare string.
+/// `the_update_session_is_a_name` holds the constant to the grammar, so this cannot panic in a
+/// build whose tests passed.
+fn session() -> crate::util::Name {
+    crate::util::Name::new(SESSION).expect("SESSION is a constant valid_name accepts")
+}
+
 /// How often the liveness of a believed-running build is actually asked.
 ///
 /// The log is polled roughly once a second while a build is watched, and each ask is a round trip
@@ -495,7 +503,7 @@ pub fn settle(sandbox: &str) {
         }
         *at = Some(Instant::now());
     }
-    settle_with(|| crate::fleet::detached_alive(sandbox, SESSION));
+    settle_with(|| crate::fleet::detached_alive(sandbox, &session()));
 }
 
 /// [`settle`] with the question injected, which is the only way to test the answer to it.
@@ -681,7 +689,7 @@ fn launch(sandbox: &str, log: &std::path::Path, done: &std::path::Path) -> Resul
         .map_err(|e| format!("preparing {}: {e}", run_path().display()))?;
     std::fs::write(log, b"").map_err(|e| format!("preparing {}: {e}", log.display()))?;
     let script = run_script(&log.to_string_lossy(), &done.to_string_lossy());
-    crate::fleet::detach_named(sandbox, SESSION, &script)
+    crate::fleet::detach_named(sandbox, &session(), &script)
 }
 
 /// Which run the log belongs to: a name [`launch`] writes before anything else, and [`cancel`]
@@ -764,7 +772,7 @@ pub fn cancel(sandbox: &str, run: &str) -> Result<Cancelled, String> {
     // Through `fleet`, which already owns the session's other two verbs (`detach_named`,
     // `detached_alive`): which sandbox a command runs in is not this module's business
     // (docs/modules.toml, `[current.update]`).
-    let out = crate::fleet::stop_detached(sandbox, SESSION);
+    let out = crate::fleet::stop_detached(sandbox, &session());
     let ended = out.map(|()| finish_cancelled());
     CANCELLING.store(false, std::sync::atomic::Ordering::SeqCst);
     ended
@@ -868,6 +876,15 @@ fn run_script_with(build: &str, log: &str, done: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`session`] turns the constant into the checked name `fleet` takes, and panics if the
+    /// constant ever stops being one. **What would make this fail:** renaming [`SESSION`] to
+    /// something `valid_name` refuses, a space or a leading `-` — the panic would then be in the
+    /// Update button, not here.
+    #[test]
+    fn the_update_session_is_a_name() {
+        assert_eq!(session().as_str(), SESSION);
+    }
 
     /// **The installed build is read out of the line `skein-server --version` prints**
     /// (SKEIN-1029), and a restart is offered only for a different, known one.
