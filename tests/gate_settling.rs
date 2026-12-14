@@ -1,8 +1,9 @@
 //! An act settles every remembered answer it makes wrong — the other three gates.
 //!
-//! `tests/fleet_launch/` covers the liveness gate for the three box acts. This covers the two
-//! *sandbox* acts and the gate that was invalidated from nowhere in production at all: the sandbox
-//! listing.
+//! `tests/fleet_launch/` covers the liveness gate for the three box acts. This covers the wrapper
+//! itself, `fleet::disturbing`, against the sandbox listing. The two *sandbox* acts it was written
+//! for are gone from skein: the resize with SKEIN-1811, and the create with the route that was its
+//! only caller (SKEIN-1826), so what is left here is the wrapper on its unhappy paths.
 //!
 //! **Through `tests/` for the same reason as the others.** `cfg!(test)` is false for the library
 //! these tests link, so the gates are live here and disabled in unit tests — a missing settle is
@@ -16,7 +17,6 @@ mod common;
 
 use common::{env_lock, env_pins, EnvPins, Scratch};
 use skein::config::{load_config, save_config};
-use skein::sbx::fleet_boxes;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -118,106 +118,13 @@ fn stage(what: &str) -> (Scratch, PathBuf, Arc<AtomicUsize>, EnvPins) {
     (root, marker, asked, pins)
 }
 
-/// Creating the sandbox settles the answer that says it does not exist — **whichever answer that
-/// is in this deployment**.
-///
-/// The gate is warmed with the truth — there is no sandbox — and the act makes that answer wrong.
-/// Without the settle the next reader is handed "no sandbox" by a gate that has no reason to doubt
-/// itself, which is how a fleet gets created twice or reported missing while it runs.
-///
-/// **The property did not change; its source did** (SKEIN-576). Host-side the answer is `sbx ls`.
-/// In-fleet `sbx ls` cannot answer at all — it is a question about the *machine*, and this process
-/// is not standing on it — so the answer comes from the warden's sighting, which is where
-/// `fleet::create_fleet_operation` reads it. Both are remembered, both go stale the instant a
-/// create succeeds, and both are asserted here, because a test that checked only the one this
-/// machine happens to use would go green on a deployment where the thing it protects is broken.
-///
-/// It found a real one: nothing settled the sighting. A create through the warden left it saying
-/// "no sandboxes" for its whole freshness window, so the pane that had just made a fleet reported
-/// it absent — which is the same failure as the listing's, at the answer's new source.
-#[test]
-fn creating_the_sandbox_settles_the_listing_that_said_it_was_absent() {
-    let _env = env_lock();
-    // A stand-in for the crossing. What is asserted here is which remembered answers the act
-    // settles, not what the act ran: `request_fleet_create` probes the fixture's doorway through
-    // a fleet-scope command, and `Place::spawning` refuses a test process that installed no
-    // stand-in rather than running one for real (SKEIN-530).
-    let _crossing = skein::place::seam::doing_nothing();
-    let (_root, marker, asked, _pins) = stage("create");
-
-    assert!(
-        fleet_boxes().unwrap_or_default().is_empty(),
-        "the gate must start warm and right: there is no sandbox yet"
-    );
-    // The other answer, warmed the same way. Both gates now hold "absent", which is the truth
-    // until the line below makes it false — and a remembered truth is exactly what this is about.
-    assert!(
-        skein::warden_client::sighting()
-            .map(|s| s.sandboxes.is_empty())
-            .unwrap_or(false),
-        "the sighting must start warm and right: the warden can see no sandbox yet"
-    );
-
-    // `request_fleet_create` rather than `ensure_fleet` (SKEIN-576): creating a fleet stopped
-    // being a side effect of starting a box and became the explicit act a person initiates, so the
-    // settle it owes is owed by the act. The property is unchanged — what is under test is that
-    // the listing does not go on saying "absent" after something made the sandbox.
-    let _ = skein::fleet::request_fleet_create(FLEET, &[]);
-    assert_eq!(asked.load(Ordering::SeqCst), 1, "the warden was not asked");
-    assert!(marker.exists(), "the fake warden did not create anything");
-
-    // One read, no `forget_fleet_boxes` in between.
-    let listing = fleet_boxes();
-    let seen: Vec<String> = listing
-        .clone()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|b| b.name)
-        .collect();
-    // The other answer, read the same way: once, with nothing forgotten in between. The fake
-    // warden lists the sandbox now, so a sighting that still says otherwise is a remembered one.
-    let sighted = skein::warden_client::sighting()
-        .map(|s| s.sandboxes)
-        .unwrap_or_default();
-    std::env::remove_var("SKEIN_WARDEN");
-    // **The listing may not answer at all**, and that is the assertion rather than a precondition
-    // for one. `sbx ls` asks about the machine this process is not standing on, so `None` is honest
-    // — "cannot ask" rather than "absent" — and there is no remembered lie for a settle to correct.
-    // This used to be one arm of two, the other asserting that a host's listing DID see the new
-    // sandbox; that arm went with the host (SKEIN-576). What is left can still fail, and fails in
-    // the direction that matters: a listing that answers here has started guessing, and a caller
-    // will act on it.
-    assert!(
-        listing.is_none(),
-        "the sandbox listing produced an answer ({listing:?}), which it cannot do honestly in-fleet \
-         — it is a question about the host, and an answer here is a guess a caller will act on"
-    );
-    // And it declined for the in-fleet reason, which is what a person reads on the board. With no
-    // `sbx` on this `$PATH`, a listing that had grown its `sbx` arm back would also come back `None`
-    // — from a failed spawn — so the reason is what tells the two apart.
-    let why = skein::sbx::fleet_failure().unwrap_or_default();
-    assert!(
-        why.contains("inside the fleet"),
-        "the listing declined, but not because skein is inside the fleet — so something on this \
-         path tried to ask after all: {why:?}"
-    );
-    let _ = &seen;
-    assert!(
-        sighted.contains(&FLEET.to_string()),
-        "the sandbox was created and the warden's sighting still says it is not there: \
-         {sighted:?} — in-fleet that sighting IS the answer to whether the fleet exists, so a \
-         person who just made one is told to make another"
-    );
-}
-
 /// An act that **fails** settles what it disturbed, which is the path a call at the end would miss.
 ///
 /// This is the wrapper itself, against a real gate and a real change in the world — not a
-/// particular act, because the acts are the thing that keeps changing. The create is wrapped, and
-/// `resize_fleet` was until SKEIN-1811 deleted it; a resize re-read the listing on its way through
-/// `ensure_fleet`, so that one gate was self-correcting there whether or not anything settled it. What the wrapper actually
-/// buys is the other three gates and every path out that is not the happy one — and a test that
-/// passes either way is not a test.
+/// particular act, because the acts are the thing that keeps changing: the fleet create and
+/// `resize_fleet` were both wrapped, and both are deleted (SKEIN-1826, SKEIN-1811). What the
+/// wrapper buys is every path out that is not the happy one — and a test that passes either way is
+/// not a test.
 #[test]
 fn an_act_that_fails_still_settles_what_it_disturbed() {
     let _env = env_lock();

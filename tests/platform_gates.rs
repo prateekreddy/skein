@@ -1080,12 +1080,10 @@ fn every_binary_that_skips_declares_what_this_machine_needs() {
 /// line in a diff, and one that is not is a quiet subtraction. Checked in both directions by
 /// `the_library_skip_exemptions_are_still_true`, so an entry that stops being needed fails this file
 /// rather than sitting here describing a tree that has moved on.
-const UNREFUSABLE: &[(&str, &str, &str)] = &[(
-    "fleet/create.rs",
-    "creating_a_fleet_is_asked_of_the_warden_and_never_run_here",
-    "NOT a skip at all: the `return` is a stub server thread leaving its accept loop when the \
-         listener is gone. It is here because the scanner reads `return` and cannot read intent",
-)];
+///
+/// Empty since its one entry, a create test whose `return` was a stub server leaving its accept
+/// loop, went with the fleet-create route it tested (SKEIN-1826).
+const UNREFUSABLE: &[(&str, &str, &str)] = &[];
 
 /// One `#[test]` in the library: where it is, and the text of its body.
 struct LibTest {

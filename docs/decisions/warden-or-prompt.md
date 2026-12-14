@@ -13,16 +13,16 @@ Which route is taken is detected, never configured.
 **Why.** Some people will not install anything on their own machine. `sbx` is already required, so
 asking them to run the commands skein wants costs them nothing more, and people who do run a warden
 get those prompts done for them. The middle case is already real, not hypothetical: a warden can be
-built with some doers compiled out (`docs/architecture.md:695`, §8.3), and a create-only warden
+built with some doers compiled out (`docs/architecture.md:696`, §8.3), and a create-only warden
 means create is done and destroy is prompted. Two global modes cannot say that, and they would put
 the prompt behind an opt-in — which is how a fallback rots, because the people who need it on the
-day are the ones who never turned it on (`src/warden_client.rs:1208-1215`).
+day are the ones who never turned it on (`src/warden_client.rs:1206-1213`).
 
 **Rules out.**
 
 - Calling the warden dead, or the prompt a stopgap. A change to one privileged act keeps both routes
   working.
-- A setting or a first-run question that picks a route (`src/warden_client.rs:1217`).
+- A setting or a first-run question that picks a route (`src/warden_client.rs:1215`).
 - Reading the warden's advertised capability list to decide. A warden that advertises an act and
   then refuses it falls through to a prompt exactly as one that never claimed it.
 - A prompt that only says what to type. Every prompt carries the command, why skein wants it, and
@@ -31,10 +31,11 @@ day are the ones who never turned it on (`src/warden_client.rs:1208-1215`).
 
 **Enforced at.**
 
-- `src/warden_client.rs:1239` — `perform`, the rule, which every privileged caller goes through:
-  `src/fleet/create.rs:468` and `src/machine/tunnel.rs:314`. The resize's destroy was the third
-  until it was deleted, never having been reachable past its refusal (SKEIN-1811).
-- `src/warden_client.rs:1162` — `Prompt`, whose three fields are the three parts.
-- `src/warden_client.rs:1956` — the test that every act's prompt carries all three, and renders the
+- `src/warden_client.rs:1237` — `perform`, the rule, which every privileged caller goes through:
+  `src/machine/tunnel.rs:314`. The resize's destroy was another until it was deleted, never having
+  been reachable past its refusal (SKEIN-1811), and the fleet create another until its route,
+  which nothing posted to, was deleted (SKEIN-1826).
+- `src/warden_client.rs:1160` — `Prompt`, whose three fields are the three parts.
+- `src/warden_client.rs:1954` — the test that every act's prompt carries all three, and renders the
   cost of declining where it can be seen.
-- `docs/architecture.md:625` — §8, the warden's design.
+- `docs/architecture.md:626` — §8, the warden's design.

@@ -616,12 +616,13 @@ pub fn update_config<T>(f: impl FnOnce(&mut Config) -> Result<T, String>) -> Res
         // on the way IN, and they are NOT duplicates of each other — deleting either one reopens a
         // different defect, and the test names which.
         //
-        // **This one is for a closure that READS the name.** `api_fleet_create` returns
-        // `config.fleet_sandbox` out of its closure and its caller refuses on an empty one
-        // (`src/bin/skein-server/fleet.rs:270`); with a blank on disk that refusal fired on a fleet whose
-        // every other reader had been handed `skein-fleet`. Repairing before `f` is the only thing
-        // that can reach a closure's read — the repair below runs after the closure has already
-        // answered.
+        // **This one is for a closure that READS the name.** The cockpit's fleet-create route
+        // returned `config.fleet_sandbox` out of its closure and refused on an empty one; with a
+        // blank on disk that refusal fired on a fleet whose every other reader had been handed
+        // `skein-fleet`. That route is deleted (SKEIN-1826) and no closure in `src/` reads the name
+        // today, but the repair stays: it is what lets the next one trust it. Repairing before `f`
+        // is the only thing that can reach a closure's read — the repair below runs after the
+        // closure has already answered.
         if current.fleet_sandbox.trim().is_empty() {
             current.fleet_sandbox = default_fleet_sandbox();
         }
@@ -887,7 +888,7 @@ mod tests {
         );
 
         // 3. A file that was ALREADY blank — hand-edited, or written by a build without this repair
-        //    — and a route that never names the field (`api_fleet_create` writes only the sizes).
+        //    — and a closure that never names the field.
         //    Nothing in the closure can fix this one; only the write can.
         fs::write(config_json(), r#"{"fleet_sandbox":"","fleet_cpus":"2"}"#).unwrap();
         update_config(|c| {
@@ -926,10 +927,10 @@ mod tests {
     ///
     /// The sibling above is about what reaches the disk, and the repair that holds it runs after the
     /// caller's closure — too late to be of any use to a closure that reads the field. This is the
-    /// other half, and it is a different defect rather than a restatement: `api_fleet_create`
-    /// returns `config.fleet_sandbox.trim()` out of its closure and refuses on an empty one
-    /// (`src/bin/skein-server/fleet.rs:270`, `no fleet sandbox is named (fleet_sandbox is empty)`), so
-    /// with `""` on disk a create failed on a fleet that every other reader — the pane, the board,
+    /// other half, and it is a different defect rather than a restatement: the cockpit's
+    /// fleet-create route, deleted since (SKEIN-1826), returned `config.fleet_sandbox.trim()` out of
+    /// its closure and refused on an empty one (`no fleet sandbox is named (fleet_sandbox is
+    /// empty)`), so with `""` on disk a create failed on a fleet that every other reader — the pane, the board,
     /// all ~43 `place::fleet_sandbox` callers — had been told was `skein-fleet`. Measured: against a
     /// server with one repair and not the other, that refusal was still reachable on the FIRST such
     /// call, and only stopped being reachable because the call itself repaired the file.
@@ -951,8 +952,8 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
 
-        // `api_fleet_create`'s closure, spelled the way it spells it — and what its caller then
-        // tests is exactly `sandbox.is_empty()`.
+        // The deleted create route's closure, spelled the way it spelled it — and what its caller
+        // then tested was exactly `sandbox.is_empty()`.
         let what_the_closure_saw =
             || update_config(|c| Ok(c.fleet_sandbox.trim().to_string())).unwrap();
 

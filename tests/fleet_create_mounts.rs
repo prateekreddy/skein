@@ -2,6 +2,8 @@
 //!
 //! There were two, and they disagreed. `fleet::create_line` — the line a person is given to type —
 //! passed `fleet_serve_mounts()`; the cockpit's `POST /api/fleet/create` passed `fleet_mounts()`.
+//! That route had no caller and was deleted with everything only it reached (SKEIN-1826), so
+//! `create_line` is the one create path today, and this file is what makes a second one visible.
 //! The two differ by exactly one entry, the volume root, and it is the entry the install cannot
 //! start without: `bootstrap.sh` finds the volume by scanning `/proc/self/mountinfo` for a mount
 //! point ending in `/.skein` and **refuses rather than guess** when it finds none. `fleet_mounts()`
@@ -12,17 +14,12 @@
 //!
 //! # Why this is a source scan and not two calls compared
 //!
-//! The choice under test is *which set a call site passes*, and that is only visible in the source:
-//! `api_fleet_create` lives in a binary, and a test that called it would write the settings and ask
-//! a warden to build a sandbox. More importantly, a test that drove the two paths it knows about
-//! could never see a **third** path added later — and a third path diverging in silence is the
-//! whole failure. So the create entry points are found by scanning the whole of `src/`, the
+//! The choice under test is *which set a call site passes*, and that is only visible in the source.
+//! A test that drove the paths it knows about could never see a **new** path added later — and a
+//! second path diverging in silence is the whole failure. So the create entry points are found by scanning the whole of `src/`, the
 //! expected answer is *derived from `create_line`* rather than written down here, and
 //! [`the_only_production_readers_of_a_mount_set_are_the_ones_that_must_read_that_one`] closes the
 //! gap a scan of call arguments leaves: a new function that computes the wrong set into a local.
-//!
-//! Same technique, and the same reason, as `the_create_route_reaches_its_work_only_through_the_act_that_asks_the_warden`
-//! in `src/bin/skein-server/fleet.rs`.
 
 mod common;
 
@@ -35,15 +32,10 @@ const MOUNT_SETS: [&str; 2] = ["fleet_serve_mounts", "fleet_mounts"];
 
 /// Everything that takes a mount set on its way to `sbx create`.
 ///
-/// `create_argv` renders the command, `create_through_warden` and `create_fleet_operation` and
-/// `request_fleet_create` carry one down to it. Listing the funnel rather than the callers is what
-/// makes a create path added tomorrow visible to this file without anybody editing it.
-const CREATE_ENTRY_POINTS: [&str; 4] = [
-    "create_argv(",
-    "create_through_warden(",
-    "create_fleet_operation(",
-    "request_fleet_create(",
-];
+/// `create_argv` renders the command, and every create reaches `sbx create` through it. Listing
+/// the funnel rather than the callers is what makes a create path added tomorrow visible to this
+/// file without anybody editing it.
+const CREATE_ENTRY_POINTS: [&str; 1] = ["create_argv("];
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -185,9 +177,9 @@ fn blessed(fleet_rs: &str) -> &'static str {
 
 /// **Nobody creates a fleet with a different mount set from the one `skein doctor` prints.**
 ///
-/// Would fail if: `api_fleet_create` went back to `fleet_mounts()` (SKEIN-678's bug), or a third
-/// create path were added passing it, or `create_line` were changed and the cockpit route left
-/// behind. Both directions, because the expected value is one of the two call sites.
+/// Would fail if: a second create path were added passing `fleet_mounts()` (SKEIN-678's bug, which
+/// the deleted cockpit route had), or `create_line` were changed and that path left behind. Both
+/// directions, because the expected value is one of the call sites.
 #[test]
 fn every_fleet_create_path_hands_over_the_mount_set_create_line_hands_over() {
     let src = repo().join("src");
@@ -233,13 +225,12 @@ fn every_fleet_create_path_hands_over_the_mount_set_create_line_hands_over() {
          create funnel has been renamed and this scan now recognises nothing, which is green about \
          anything"
     );
-    for expected in ["src/fleet/create.rs", "src/bin/skein-server/fleet.rs"] {
-        assert!(
-            sites.iter().any(|(file, ..)| file == expected),
-            "{expected} chose a mount set for a create when this was written and no longer does; \
-             if the path moved, the scan must be able to see where it moved to. Found: {sites:?}"
-        );
-    }
+    let expected = "src/fleet/create.rs";
+    assert!(
+        sites.iter().any(|(file, ..)| file == expected),
+        "{expected} chose a mount set for a create when this was written and no longer does; \
+         if the path moved, the scan must be able to see where it moved to. Found: {sites:?}"
+    );
     for (file, line, owner, named) in &sites {
         assert_eq!(
             *named, want,
@@ -369,11 +360,11 @@ fn the_only_production_readers_of_a_mount_set_are_the_ones_that_must_read_that_o
             readers.push((shown.clone(), line_of(&text, at), owner, name));
         }
     }
-    // Five when this was written, and the scan names each with its enclosing function:
-    // `create_line`, `api_fleet_create`, `cmd_doctor`, and the two exceptions above.
+    // Four since the cockpit's create route was deleted (SKEIN-1826), and the scan names each with
+    // its enclosing function: `create_line`, `cmd_doctor`, and the two exceptions above.
     assert!(
-        readers.len() >= 5,
-        "only {} production readers of a mount set found, where there were five — the scan has \
+        readers.len() >= 4,
+        "only {} production readers of a mount set found, where there were four — the scan has \
          stopped seeing them, and a scan that sees nothing agrees with everything: {readers:?}",
         readers.len()
     );
