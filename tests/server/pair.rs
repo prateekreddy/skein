@@ -434,8 +434,11 @@ fn forgetting_a_machine_tells_it_and_it_forgets_this_one_too() {
     let (status, gone) = http_delete(&mini, &format!("/api/machine/peers/{max_id}"));
     assert_eq!(status, 200, "{gone}");
     assert_eq!(json_body(&gone)["told"]["told"], "no_address", "{gone}");
+    // Both halves, in one wait: `was_forgotten_by` drops the peer and then writes the note, and the
+    // page reads the two files without the pairing lock, so a read between those writes sees the
+    // peer gone and no note yet.
     until("m3-max never found out that mini-01 forgot it", || {
-        peers_on(&max) == serde_json::json!([])
+        peers_on(&max) == serde_json::json!([]) && !notes_on(&max)[0]["name"].is_null()
     });
     assert!(
         !max_home

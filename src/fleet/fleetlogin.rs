@@ -115,25 +115,6 @@ pub fn sync_fleet_login_saving_only(sandbox: &str) {
     }
 }
 
-/// Capture the fleet's logins to the host, **and say so if any of them could not be read**.
-///
-/// For the one caller that is about to destroy the sandbox. Everywhere else a failed read is a
-/// minute lost and the next tick tries again; at a resize it is the last chance the credential
-/// will ever have, and the comment at that call site records the loss having already happened once
-/// (SKEIN-347). Same reading as the Docker check beside it: could not ask is not the same as
-/// nothing to lose.
-pub fn capture_fleet_login(sandbox: &str) -> Result<(), String> {
-    let failed = sync_fleet_login_with(sandbox, true);
-    if failed.is_empty() {
-        return Ok(());
-    }
-    Err(failed
-        .into_iter()
-        .map(|(rel, why)| format!("{rel}: {why}"))
-        .collect::<Vec<_>>()
-        .join("; "))
-}
-
 /// Returns the login files that could not be read out of the sandbox, and why.
 ///
 /// **A failed read is not an absent login.** This asked for the bytes with `.unwrap_or_default()`,
@@ -856,9 +837,11 @@ mod tests {
     /// timed out, or a sandbox that was not answering, produced an empty `Vec<u8>` — and
     /// `login_move` judged that emptiness as "the sandbox carries no credential". From there
     /// `(absent here, present there)` is `Restore`, which pushes the host's copy back DOWN over a
-    /// live login the read simply failed to see. At a resize the same emptiness means nothing is
-    /// saved before the HOME holding it is destroyed, which is the loss the comment at that call
-    /// site already records having happened once.
+    /// live login the read simply failed to see.
+    ///
+    /// Asked of [`sync_fleet_login_with`], which every sync goes through. `capture_fleet_login`,
+    /// which turned its failures into an `Err` for the resize that was about to destroy the HOME,
+    /// went with that resize (SKEIN-1811); the property it was tested through did not.
     ///
     /// Driven against a sandbox that does not exist, because that is a read that genuinely fails
     /// rather than one that answers "no file" — and the two used to be the same value.
@@ -880,11 +863,11 @@ mod tests {
         let live = br#"{"claudeAiOauth":{"accessToken":"skein-test-sk-live","refreshToken":"r"}}"#;
         std::fs::write(&kept, live).unwrap();
 
-        let refused = capture_fleet_login("skein-no-such-sandbox-for-a-test")
-            .expect_err("a capture that could not read anything reported success");
+        let failed = sync_fleet_login_with("skein-no-such-sandbox-for-a-test", true);
         assert!(
-            refused.contains(LOGIN_FILES[0]),
-            "the failure has to name the login file it could not read: {refused}"
+            failed.iter().any(|(rel, _)| *rel == LOGIN_FILES[0]),
+            "a read that could not run reported no failure for the login file it could not read: \
+             {failed:?}"
         );
         assert_eq!(
             std::fs::read(&kept).unwrap(),

@@ -1217,3 +1217,99 @@ fn the_app_is_set_up_through_its_route_only_when_github_accepts_the_key() {
         "the identity named was not given the App: {grants}"
     );
 }
+
+/// A GitHub with one repository, `acme/web`, whose default branch `master` has a failing check
+/// run `clippy` at a known commit and a passing `build`.
+fn github_with_red_master() -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let url = head.split_whitespace().nth(1).unwrap_or("");
+            let (status, body) = match url.split('?').next().unwrap_or("") {
+                "/repos/acme/web" => (200, r#"{"default_branch":"master"}"#),
+                "/repos/acme/web/commits/master/check-runs" => (
+                    200,
+                    r#"{"total_count":2,"check_runs":[
+                        {"name":"build","head_sha":"a1b2c3d4e5f6","status":"completed","conclusion":"success"},
+                        {"name":"clippy","head_sha":"a1b2c3d4e5f6","status":"completed","conclusion":"failure",
+                         "html_url":"https://github.com/acme/web/actions/runs/1/job/2"}]}"#,
+                ),
+                _ => (404, r#"{"message":"Not Found"}"#),
+            };
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// **A red default branch reaches `/api/queue` as one `ci` row, from the server's own GitHub tick**
+/// (SKEIN-1554). The tick fires as the server starts, so the row appears without anything being
+/// pressed; `ci::tests` covers red twice, green and unreadable against a fake GitHub in the library.
+///
+/// What makes this fail: the server's twenty-minute tick not running `ci::watch_pass`, or
+/// `queue::who_needs_you` not extending its rows with `ci::rows`.
+#[test]
+fn a_red_default_branch_reaches_the_queue_from_the_servers_github_tick() {
+    let home = token_home("ci-red");
+    std::fs::write(
+        home.join("repos.json"),
+        r#"[{"id":"web","source":"https://github.com/acme/web.git","store":"/nonexistent","agent":"claude"}]"#,
+    )
+    .unwrap();
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_GITHUB_API", github_with_red_master())
+            .env("GH_TOKEN", "skein-test-ci-token")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("SKEIN_SHARED")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let ci_rows = loop {
+        let (st, queue) = http_get(&addr, "/api/queue");
+        assert_eq!(st, 200);
+        let body = queue
+            .split("\r\n\r\n")
+            .nth(1)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let queued: serde_json::Value = serde_json::from_str(&body).expect("the queue is JSON");
+        let rows: Vec<serde_json::Value> = queued["waiting"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| r["source"] == "ci")
+            .collect();
+        if !rows.is_empty() {
+            break rows;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no ci row reached the queue within a minute: {body}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(ci_rows.len(), 1, "{ci_rows:?}");
+    assert_eq!(ci_rows[0]["headline"], "clippy failed on master at a1b2c3d");
+    assert_eq!(ci_rows[0]["name"], "acme/web");
+    assert_eq!(ci_rows[0]["repo"], "web");
+}

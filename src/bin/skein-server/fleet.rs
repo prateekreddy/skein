@@ -333,7 +333,7 @@ pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
 ///
 /// What is NOT restored is a fallback: with no warden reachable this refuses and prints the line,
 /// exactly as `docs/delivery.md:143` requires. Nothing here runs `sbx`, in either deployment.
-pub(super) async fn api_fleet_create(Json(r): Json<ResizeReq>) -> Response {
+pub(super) async fn api_fleet_create(Json(r): Json<FleetSizeReq>) -> Response {
     let out = tokio::task::spawn_blocking(move || {
         let sandbox = skein::config::update_config(|config| {
             for (field, value) in [
@@ -372,32 +372,35 @@ pub(super) async fn api_fleet_create(Json(r): Json<ResizeReq>) -> Response {
     }
 }
 
-/// Change the fleet sandbox's memory/CPUs, carrying every box across.
+/// Changing the fleet sandbox's memory, CPUs or disk: **refused, always, with the lines to run on
+/// the host.**
 ///
-/// Its own endpoint rather than a side effect of saving settings, because it is destructive and
-/// slow: sbx fixes both at creation, so this rebuilds the sandbox and every box in it. Saving the
-/// numbers alone only changes what the NEXT create uses — which is why the settings pane offers this
-/// separately rather than appearing to apply them and quietly doing nothing.
+/// sbx fixes all three at creation, so a resize is a destroy followed by a create, and this process
+/// is inside the sandbox the destroy takes. The destroy is the half that cannot be undone, and
+/// in-fleet it is the half that would succeed (SKEIN-467). So this answers with
+/// [`skein::fleet::fleet_lifecycle_refusal`], the same refusal `skein resize` gives.
 ///
-/// It used to answer 200 with the boxes that failed to come back. There is no such list any more:
-/// nothing brings a box back from here, because the destroy takes this process with it
-/// (SKEIN-679), so the phases that would have produced one are gone from
-/// [`skein::fleet::resize_fleet`].
+/// It used to go on, past that refusal, to `fleet::resize_fleet`, which copied every box out and
+/// asked the warden for the destroy. The refusal has always answered first since SKEIN-576, so
+/// that body was never reached, and it was deleted (SKEIN-1811). The route stays for the reason
+/// `cockpit_routes` gives: a post can still arrive, and what should meet it is this refusal, not a
+/// 404.
 ///
-/// Refused in-fleet, and it is the sharpest case of the two: a rebuild is a destroy followed by a
-/// create, the destroy is the half that cannot be undone, and it is the half that would succeed.
-pub(super) async fn api_fleet_resize(Json(r): Json<ResizeReq>) -> Response {
-    if let Some(why) = skein::fleet::fleet_lifecycle_refusal("rebuild", true) {
-        return (StatusCode::CONFLICT, why).into_response();
-    }
-    match skein::fleet::resize_fleet(&r.memory, &r.cpus, &r.disk, r.drop_docker) {
-        Ok(()) => StatusCode::OK.into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-    }
+/// **No body is read.** What was asked for changes nothing here, so a page's JSON, a script's or
+/// none at all get the same refusal. They do not get a 415 or a 422 about the shape of a request
+/// this was never going to act on.
+pub(super) async fn api_fleet_resize() -> Response {
+    let why = skein::fleet::fleet_lifecycle_refusal("rebuild", true).unwrap_or_else(|| {
+        "skein is running inside the fleet sandbox, so it cannot rebuild it from here, and no \
+         `sbx create` line could be worked out to give you instead. `skein doctor` prints what it \
+         can work out about this installation."
+            .to_string()
+    });
+    (StatusCode::CONFLICT, why).into_response()
 }
 
 #[derive(serde::Deserialize)]
-pub(super) struct ResizeReq {
+pub(super) struct FleetSizeReq {
     #[serde(default)]
     memory: String,
     #[serde(default)]
@@ -405,12 +408,6 @@ pub(super) struct ResizeReq {
     /// Root filesystem size. Empty keeps the configured one — see [`skein::config::Config::fleet_disk`].
     #[serde(default)]
     disk: String,
-    /// Proceed even though the rebuild destroys locally-built images and named volumes.
-    ///
-    /// Defaults to false, so a client that predates this field gets the refusal rather than the
-    /// destruction — which is the right way round for a field that means "yes, lose it".
-    #[serde(default)]
-    drop_docker: bool,
 }
 
 #[cfg(test)]
@@ -531,13 +528,60 @@ mod tests {
         );
     }
 
-    /// **Neither lifecycle route can do its work by a path that skips the check**, and this keeps
-    /// it so — but the two checks are no longer the same check (SKEIN-576).
+    /// **The rebuild route refuses, with the host lines, and asks the warden nothing** (SKEIN-1811).
     ///
-    /// `api_fleet_resize` still asks the deployment first, and that guard is the sharpest in the
-    /// file: a rebuild is a destroy followed by a create, the destroy is the half that cannot be
-    /// undone, and in-fleet it is the half that would succeed — taking the machine this process is
-    /// on with it (SKEIN-467).
+    /// Driven for real, which this test could not do while the route went on to
+    /// `fleet::resize_fleet`: on the day the gate broke that call copied every box out and asked
+    /// the warden to destroy the sandbox. That body is deleted, so what is left can be called.
+    /// The warden is pinned at a listener this test holds, so a destroy the route asked for is a
+    /// connection that arrived.
+    ///
+    /// What would make it fail: any answer but 409 (an `OK` reads to a page as a resize under way);
+    /// a body without the destroy and create lines, which leaves a person nothing to run; or a
+    /// route that asks the warden for anything.
+    #[test]
+    fn the_rebuild_route_refuses_with_the_host_lines_and_asks_the_warden_nothing() {
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("1811");
+        let warden = std::net::TcpListener::bind("127.0.0.1:0").expect("a stand-in warden");
+        warden.set_nonblocking(true).unwrap();
+        let mut env = super::super::env_pins();
+        env.set("SKEIN_HOME", home.join("skein"))
+            .set("SKEIN_FLEET_ROOT", home.join("boxes"))
+            .set(
+                "SKEIN_WARDEN",
+                format!("127.0.0.1:{}", warden.local_addr().unwrap().port()),
+            );
+        let (status, said) = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a tokio runtime for this test's body")
+            .block_on(async {
+                let response = api_fleet_resize().await;
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                    .await
+                    .unwrap();
+                (status, String::from_utf8_lossy(&body).to_string())
+            });
+        assert_eq!(status, StatusCode::CONFLICT, "{said}");
+        assert!(
+            said.contains("cannot rebuild it from here"),
+            "the refusal does not say what was refused: {said}"
+        );
+        assert!(
+            said.contains("'rm' '-f'") && said.contains("create it on the host with"),
+            "the refusal does not carry the destroy and create lines a person runs: {said}"
+        );
+        assert!(
+            matches!(warden.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "the rebuild route asked the warden for something, and the only act it has ever had to \
+             ask for is the destroy"
+        );
+        drop(env);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **The create route reaches a create only through the act that asks the warden** (SKEIN-576).
     ///
     /// `api_fleet_create` no longer refuses in-fleet, because §7.5 is about where the *doer* runs
     /// and never about who may ask. What replaces the refusal is narrower and stronger: the route
@@ -546,15 +590,13 @@ mod tests {
     /// not call `ensure_fleet` — the caller it used to have, which would create as a side effect of
     /// making sure a fleet was ready.
     ///
-    /// Read out of the source rather than by calling the handlers, and that is not laziness:
-    /// `api_fleet_create` writes the settings and `api_fleet_resize` destroys the sandbox, so a
-    /// test that drove the gate through them would — on the day the gate broke, which is the only
-    /// day it matters — do the exact irreversible thing it exists to prevent. Same technique as
-    /// `cockpit_routes` below, which reads the router out of this file for its own reason.
+    /// Read out of the source rather than by calling the handler, because `api_fleet_create` writes
+    /// the settings and asks a warden for a create. Same technique as `cockpit_routes` below, which
+    /// reads the router out of this file for its own reason.
     #[test]
-    fn neither_lifecycle_route_reaches_its_work_by_a_path_that_skips_the_check() {
-        // Production code only. This test names both handlers in its own body, and a scan that
-        // read itself would find the guard in its own assertion.
+    fn the_create_route_reaches_its_work_only_through_the_act_that_asks_the_warden() {
+        // Production code only. This test names the handler in its own body, and a scan that
+        // read itself would find the call in its own assertion.
         let production: String = server_production()
             .lines()
             .take_while(|l| !l.starts_with("#[cfg(test)]"))
@@ -566,23 +608,6 @@ mod tests {
                 .nth(1)
                 .unwrap_or_else(|| panic!("{name} is gone"))
         };
-
-        // The destroy half, unchanged: the deployment is asked before anything is destroyed.
-        let resize = handler("async fn api_fleet_resize");
-        let guard = resize.find("fleet_lifecycle_refusal(").unwrap_or_else(|| {
-            panic!(
-                "api_fleet_resize no longer asks where skein is running — in-fleet what it calls \
-                 next destroys the machine this process is on (docs/architecture.md §7.5)"
-            )
-        });
-        let doing = resize
-            .find("skein::fleet::resize_fleet(")
-            .expect("api_fleet_resize no longer resizes");
-        assert!(
-            guard < doing,
-            "api_fleet_resize does its work before it checks the deployment, so the refusal \
-             arrives after the damage"
-        );
 
         // The create half: one way in, and it is the one that asks the warden.
         let create = handler("async fn api_fleet_create");

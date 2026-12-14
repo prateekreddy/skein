@@ -335,6 +335,10 @@ export async function startServer({ door, env = {}, token = "", cwd = REPO, trie
   // Before the spread and therefore overridable, for `$GH_TOKEN`'s reason: a suite that stands up
   // its own fake warden says so in its own `env`, and what is being ruled out is the AMBIENT one.
   childEnv.SKEIN_WARDEN = "127.0.0.1:1";
+  // GitHub, likewise, where nothing listens: the server's GitHub tick reads CI for every repo with a
+  // GitHub remote at boot (`ci::watch_pass`, SKEIN-1554), and `github::api_base` refuses an unpinned
+  // test process by panicking on that thread. Before the spread: a suite with a stub names it.
+  childEnv.SKEIN_GITHUB_API = "http://127.0.0.1:1";
   // **`$SKEIN_LISTEN_INHERITED_ONLY` goes, and it is the pin the block above says to write when a
   // name is given a real meaning again** (SKEIN-962). It now has one: `apiauth` reads it to decide
   // where `$SKEIN_NO_API_AUTH` is refused, so a server carrying it and the switch serves nothing

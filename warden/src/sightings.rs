@@ -54,6 +54,12 @@ pub fn look() -> Result<Sighting, String> {
     parse(&out)
 }
 
+/// The step under every failure to list the host's sandboxes, wherever one is reported (SKEIN-752):
+/// the reasons above are `sbx`'s, and the same question can be put to it directly. Nothing here
+/// remembers a failure, so the next look is a fresh ask.
+pub const ASK_BY_HAND: &str = "`sbx ls --json` on this host asks the same question by hand, and \
+     the warden asks again each time it is asked";
+
 /// Names out of `sbx ls --json`, whichever of its three shapes it used.
 ///
 /// An **empty document is a fleet with nothing in it**, and an unparseable one is an error. Those

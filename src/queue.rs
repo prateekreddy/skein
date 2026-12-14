@@ -76,6 +76,9 @@ pub enum Source {
     /// A box asking to change a standing rule it may not change itself, or to add one for every
     /// box of its repo (`crate::box_rules`), accepted or declined on the row itself (SKEIN-1646).
     Rule,
+    /// CI on a repository's default branch: red at a commit, or unreadable (`crate::ci`,
+    /// SKEIN-1554). Nothing to answer; a later commit whose checks pass clears it.
+    Ci,
 }
 
 /// One thing waiting on you.
@@ -294,6 +297,9 @@ pub fn who_needs_you() -> Vec<Row> {
     rows.extend(disk_decisions(disks, &repo_of));
     rows.extend(permission_decisions(prompts, &repo_of));
     rows.extend(rule_decisions(rule_asks, &repo_of));
+    // A red default branch, and CI skein cannot read: read from what the server's GitHub tick kept,
+    // so asking costs one small file and no network.
+    rows.extend(ci_rows(crate::ci::alerts()));
 
     rows.sort_by(|a, b| {
         a.need
@@ -488,6 +494,38 @@ fn lock_decision_lists() -> std::sync::MutexGuard<'static, Fresh<DecisionLists>>
 /// "already answered", which says the cache is stale (SKEIN-1769).
 pub fn forget_decisions() {
     lock_decision_lists().forget();
+}
+
+/// CI's rows (`crate::ci`, SKEIN-1554). A red default branch is [`Need::You`]: a red `master` is
+/// fixed before anything else (the owner, 2026-11-24). CI skein cannot read is
+/// [`Need::YourAttention`]: something to look at, not a failure, and never drawn as one. `state` is
+/// what the page tells them apart by: `red` or `unreadable`.
+pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
+    alerts
+        .into_iter()
+        .map(|a| Row {
+            source: Source::Ci,
+            need: if a.red {
+                Need::You
+            } else {
+                Need::YourAttention
+            },
+            repo: a.repo,
+            name: a.slug,
+            headline: a.headline,
+            state: if a.red { "red" } else { "unreadable" }.into(),
+            waiting_secs: a.secs,
+            url: a.url,
+            fix: a.fix,
+            blocked: String::new(),
+            why: String::new(),
+            id: String::new(),
+            asked: String::new(),
+            disk: None,
+            permission: None,
+            rule: None,
+        })
+        .collect()
 }
 
 /// A box's row, carrying which dialog holds it.
@@ -1233,5 +1271,44 @@ mod tests {
         done.proposal.state = "accepted".into();
         done.decided = "2026-12-10T12:05:00Z".into();
         assert!(rule_decisions(vec![done], &repo_of).is_empty());
+    }
+
+    /// **A red default branch needs you, and CI skein cannot read only wants a look**, each a
+    /// `ci` row the page tells apart by its state (SKEIN-1554).
+    ///
+    /// What fails it: [`ci_rows`] ranking unreadable CI with a red branch (its need), or spelling
+    /// either state otherwise than `cockpit/src/inbox.mjs` reads it (`red`, `unreadable`, and the
+    /// source `ci`).
+    #[test]
+    fn a_red_branch_needs_you_and_unreadable_ci_only_wants_a_look() {
+        let alert = |red: bool| crate::ci::Alert {
+            slug: "acme/web".into(),
+            repo: "web".into(),
+            red,
+            headline: "clippy failed on master at a1b2c3d".into(),
+            fix: String::new(),
+            url: String::new(),
+            secs: Some(60),
+        };
+        let rows = ci_rows(vec![alert(true), alert(false)]);
+        let wire: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|r| serde_json::to_value(r).unwrap())
+            .collect();
+        assert_eq!(
+            wire.iter()
+                .map(|r| (
+                    r["source"].as_str(),
+                    r["need"].as_str(),
+                    r["state"].as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (Some("ci"), Some("you"), Some("red")),
+                (Some("ci"), Some("your-attention"), Some("unreadable")),
+            ]
+        );
+        assert_eq!(wire[0]["name"], "acme/web");
+        assert_eq!(wire[0]["repo"], "web");
     }
 }
