@@ -80,6 +80,15 @@ says `SKIPPED at` on the line after `panicked at`, and anything else is a failur
 reports and fails on. So does a failed count with no failure block to match it, and a test binary
 that died without reporting a result: neither can be shown to be a skip.
 
+IN A FULL `tools/gates.sh` RUN A SKIPPED TIER FAILS (SKEIN-1555). "Reported and nothing more" is
+how cb262d49 reached master red: a fresh worktree had no browser packages, `browser_suites` was a
+binary this machine could not host, and its skips were reported under a green. So when a full run
+names its receipt in `$SKEIN_GATES_RECEIPT`, a skip in a binary this machine cannot host fails this
+gate, unless the receipt carries an `allow-skip` line for that binary — which `tools/gates.sh`
+writes from `$SKEIN_GATES_ALLOW_SKIP='<tier>:<reason>'` — and what was allowed, refused or left
+unused goes back into that receipt (`judge_tiers`). `tools/gates.sh run noskip-check`, which is
+what CI calls, unsets the variable, so CI judges exactly as before.
+
 WHERE THE RUN COMES FROM. With `$SKEIN_NOSKIP_FROM` unset, this runs the suite itself, as it always
 has — what a local `tools/gates.sh` does. With it set to a log, it judges that log instead, and runs
 nothing: that is how CI's `coverage` job hands over the run `tools/coverage-check.py rust
@@ -760,6 +769,70 @@ def run_suite(root):
 # ---------------------------------------------------------------------------------------------
 
 
+# A full `tools/gates.sh` run names its receipt here (SKEIN-1555); `run <name>`, which CI calls,
+# unsets it. With it, a skip in a tier this machine cannot host stops being report-only: it FAILS,
+# unless the receipt carries an `allow-skip <tier> "<reason>"` line, which `tools/gates.sh` wrote
+# from `$SKEIN_GATES_ALLOW_SKIP` — parsed there, once, and only read here.
+RECEIPT_ENV = "SKEIN_GATES_RECEIPT"
+ALLOW_ENV = "SKEIN_GATES_ALLOW_SKIP"
+ALLOW_LINE = re.compile(r'^allow-skip ([A-Za-z0-9_-]+) "(.*)"$')
+
+
+def judge_tiers(skipped_tiers, out):
+    """The tiers that skipped with no allow, in a full run; `[]` outside one.
+
+    Each skipped tier and each allow is written back into the receipt as a `skip …` line, which
+    `tools/gates.sh` prints after the gates. Every one of those lines ends in `.` or a quote, never
+    in a gate line's `ok` or `FAILED`, which `--verify` counts. An allow for a tier that did not
+    skip is reported as unused — accepting it silently would let a stale allow outlive its reason.
+    """
+    receipt = os.environ.get(RECEIPT_ENV)
+    if not receipt:
+        return []
+    try:
+        with open(receipt, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError as exc:
+        raise Refusal(f"${RECEIPT_ENV} names {receipt}, which cannot be read: {exc}") from exc
+    allows = {}
+    for line in text.splitlines():
+        if line.startswith("allow-skip "):
+            m = ALLOW_LINE.match(line)
+            if not m or not m.group(2).strip():
+                raise Refusal(
+                    f"the receipt {receipt} carries an allow this cannot read: {line!r}. "
+                    "`tools/gates.sh` writes them; one it did not write is not an allow"
+                )
+            allows[m.group(1)] = m.group(2)
+
+    said, refused = [], []
+    for tier in sorted(skipped_tiers):
+        n = len(skipped_tiers[tier])
+        if tier in allows:
+            said.append(f'skip {tier} allowed, {n} test(s) skipped: "{allows[tier]}"')
+        else:
+            said.append(f"skip {tier} REFUSED, {n} test(s) skipped and no allow names it.")
+            refused.append(tier)
+    for tier in sorted(set(allows) - set(skipped_tiers)):
+        said.append(f'skip {tier} allow unused, the tier did not skip: "{allows[tier]}"')
+    try:
+        with open(receipt, "a", encoding="utf-8") as fh:
+            fh.write("".join(line + "\n" for line in said))
+    except OSError as exc:
+        raise Refusal(f"cannot write what this found into the receipt {receipt}: {exc}") from exc
+
+    out.append("")
+    out.append(
+        f"**A full gate run** (`${RECEIPT_ENV}`): a skipped tier fails it unless `${ALLOW_ENV}` "
+        "named that tier with a reason (SKEIN-1555)."
+    )
+    for line in said:
+        out.append(f"- {line}")
+    if not said:
+        out.append("- no tier skipped, and no allow was given.")
+    return refused
+
+
 def emit(lines):
     text = "\n".join(lines)
     print(text)
@@ -891,6 +964,7 @@ def main(argv):
 
     refusals = sorted({(f, int(n), why) for f, n, why in REFUSED.findall(log)})
     findings, expected, reported = [], [], []
+    skipped_tiers = {}
     for path, line, why in refusals:
         binary = attribute(root, path, lib)
         excuse = next(
@@ -905,6 +979,7 @@ def main(argv):
             reported.append(
                 (path, line, why, f"`{binary}` is missing {missing[binary]} on this machine")
             )
+            skipped_tiers.setdefault(binary, []).append((path, line, why))
         else:
             findings.append((path, line, why, binary))
 
@@ -949,6 +1024,7 @@ def main(argv):
             out.append(f"- {unmatched} more failure(s) counted by `test result:` with no output to read")
         if died:
             out.append(f"- {died} test binar{'y' if died == 1 else 'ies'} that failed without reporting a result")
+    refused_tiers = judge_tiers(skipped_tiers, out)
     out.append("")
     out.append(f"Full log: `{logpath}`")
     emit(out)
@@ -962,7 +1038,14 @@ def main(argv):
         print(f"error: {name} failed, and not by skipping", file=sys.stderr)
     if unmatched or died:
         print(f"error: {unmatched + died} failure(s) in the run that no output names", file=sys.stderr)
-    return 1 if findings or not_skips or unmatched or died else 0
+    for tier in refused_tiers:
+        print(
+            f"error: the `{tier}` tier skipped in a full gate run, and no allow names it — it is "
+            f"missing {missing[tier]} here. Make it runnable, or run again with "
+            f"{ALLOW_ENV}='{tier}:<why this run may skip it>'",
+            file=sys.stderr,
+        )
+    return 1 if findings or not_skips or unmatched or died or refused_tiers else 0
 
 
 if __name__ == "__main__":
