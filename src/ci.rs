@@ -38,7 +38,6 @@
 //! Commit statuses (the older `/statuses` API) are not read: check runs are what GitHub Actions and
 //! the GitHub Apps that run CI report through.
 
-use crate::queue::{Need, Row, Source};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -65,7 +64,8 @@ pub enum Reading {
 }
 
 /// A conclusion that makes a commit red. `cancelled` is not one: a run cancelled because a newer
-/// push superseded it says nothing about the commit, and `action_required` waits on a person.
+/// push superseded it says nothing about the commit, and a run that asks for an action waits on a
+/// person rather than having failed.
 fn failed(conclusion: &str) -> bool {
     matches!(conclusion, "failure" | "timed_out" | "startup_failure")
 }
@@ -303,39 +303,43 @@ pub fn watch_pass() -> Vec<String> {
     said.unwrap_or_else(|why| vec![format!("could not keep what CI said: {why}")])
 }
 
-/// The Inbox's rows: one per repository whose default branch is red, and one per repository whose
-/// CI skein cannot read. Reads `ci.json` only; no network.
-pub fn rows() -> Vec<Row> {
-    let row = |watch: &Watch, slug: &str| Row {
-        source: Source::Ci,
-        need: Need::You,
-        repo: watch.repo.clone(),
-        name: slug.to_string(),
-        headline: String::new(),
-        state: String::new(),
-        waiting_secs: None,
-        url: String::new(),
-        fix: String::new(),
-        blocked: String::new(),
-        why: String::new(),
-        id: String::new(),
-        asked: String::new(),
-        disk: None,
-        permission: None,
-        rule: None,
-    };
-    let mut rows = Vec::new();
+/// What the Inbox is told about one repository's CI: a red commit, or CI skein cannot read.
+/// `queue::ci_rows` makes each a row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alert {
+    /// `owner/name`.
+    pub slug: String,
+    /// The registered repo's id.
+    pub repo: String,
+    /// True for a red commit; false for CI skein cannot read, which is never red or green.
+    pub red: bool,
+    pub headline: String,
+    /// What clears it.
+    pub fix: String,
+    /// The first failing run's page on GitHub, when GitHub said one. Empty when unreadable.
+    pub url: String,
+    /// How long ago the commit was first read red; `None` for unreadable.
+    pub secs: Option<i64>,
+}
+
+/// One alert per repository whose default branch is red, and one per repository whose CI skein
+/// cannot read — both, for a repository red before it became unreadable. Reads `ci.json` only; no
+/// network.
+pub fn alerts() -> Vec<Alert> {
+    let mut alerts = Vec::new();
     for (slug, watch) in watches() {
         if !watch.unreadable.is_empty() {
-            rows.push(Row {
-                need: Need::YourAttention,
+            alerts.push(Alert {
+                slug: slug.clone(),
+                repo: watch.repo.clone(),
+                red: false,
                 headline: format!("skein cannot read CI for {slug}: {}", watch.unreadable),
-                state: "unreadable".into(),
                 fix: format!(
                     "skein asks again {ASKED_EVERY}, and says nothing about red or green until it \
                      can read it."
                 ),
-                ..row(&watch, &slug)
+                url: String::new(),
+                secs: None,
             });
         }
         if let Some(failing) = &watch.failing {
@@ -343,19 +347,20 @@ pub fn rows() -> Vec<Row> {
                 "" => "its default branch",
                 b => b,
             };
-            rows.push(Row {
+            alerts.push(Alert {
+                slug: slug.clone(),
+                repo: watch.repo.clone(),
+                red: true,
                 headline: red_headline(&watch.branch, failing),
-                state: "red".into(),
-                waiting_secs: chrono::DateTime::parse_from_rfc3339(&failing.since)
+                fix: format!("A later commit on {branch} whose checks pass."),
+                url: failing.url.clone(),
+                secs: chrono::DateTime::parse_from_rfc3339(&failing.since)
                     .ok()
                     .map(|t| (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_seconds()),
-                url: failing.url.clone(),
-                fix: format!("A later commit on {branch} whose checks pass."),
-                ..row(&watch, &slug)
             });
         }
     }
-    rows
+    alerts
 }
 
 #[cfg(test)]
@@ -406,7 +411,7 @@ mod tests {
             // No GitHub remote: never asked about, never a row.
             crate::repos::Repo {
                 id: "notes".into(),
-                source: "https://git.example.org/me/notes.git".into(),
+                source: "https://gitlab.example.com/me/notes.git".into(),
                 ..Default::default()
             },
         ])
@@ -448,12 +453,10 @@ mod tests {
         );
 
         let said = watch_pass();
-        let red: Vec<Row> = rows();
+        let red: Vec<Alert> = alerts();
         assert_eq!(red.len(), 1, "one red commit is one row: {red:?}");
-        assert_eq!(red[0].source, Source::Ci);
-        // As the page reads it (`cockpit/src/inbox.mjs`, `INBOX_KINDS`).
-        assert_eq!(serde_json::to_value(&red[0]).unwrap()["source"], "ci");
-        assert_eq!(red[0].need, Need::You);
+        assert!(red[0].red);
+        assert_eq!(red[0].slug, "acme/web");
         assert_eq!(red[0].repo, "web");
         assert_eq!(
             red[0].headline, "clippy and ui tests failed on master at a1b2c3d",
@@ -468,7 +471,7 @@ mod tests {
         // The same red commit, read again: still one row, and nothing new said.
         let again = watch_pass();
         assert_eq!(
-            rows().len(),
+            alerts().len(),
             1,
             "the same red commit seen twice is still one row"
         );
@@ -487,9 +490,9 @@ mod tests {
         );
         let cleared = watch_pass();
         assert!(
-            rows().is_empty(),
+            alerts().is_empty(),
             "a passing commit leaves a row: {:?}",
-            rows()
+            alerts()
         );
         assert_eq!(cleared.len(), 1, "the clearing is said once: {cleared:?}");
 
@@ -514,7 +517,7 @@ mod tests {
 
         api.answer_with(CHECKS, 200, &runs(&[]));
         watch_pass();
-        assert!(rows().is_empty(), "a repository with no CI shows a row");
+        assert!(alerts().is_empty(), "a repository with no CI shows a row");
 
         api.answer_with(
             CHECKS,
@@ -532,14 +535,14 @@ mod tests {
         );
         watch_pass();
         assert_eq!(
-            rows().iter().map(|r| r.state.as_str()).collect::<Vec<_>>(),
-            ["red"],
+            alerts().iter().map(|a| a.red).collect::<Vec<_>>(),
+            [true],
             "a commit still running cleared the red one"
         );
         api.answer_with(CHECKS, 200, &runs(&[]));
         watch_pass();
         assert_eq!(
-            rows().len(),
+            alerts().len(),
             1,
             "a commit with no checks yet cleared the red one"
         );
@@ -549,7 +552,7 @@ mod tests {
     /// a red one and not a cleared one, and the red commit it knew of before is still there.
     ///
     /// What fails it: [`apply`] treating unreadable as green (the red row goes), or as red (a second
-    /// red row); [`rows`] not drawing it (no unreadable row); [`apply`] saying it every pass (the
+    /// red row); [`alerts`] not drawing it (no unreadable alert); [`apply`] saying it every pass (the
     /// second pass's log).
     #[test]
     fn ci_that_cannot_be_read_is_its_own_state_and_said_once() {
@@ -570,11 +573,14 @@ mod tests {
         );
         let first = watch_pass();
         let second = watch_pass();
-        let now = rows();
-        let states: Vec<&str> = now.iter().map(|r| r.state.as_str()).collect();
-        assert_eq!(states, ["unreadable", "red"], "{now:?}");
+        let now = alerts();
+        let red: Vec<bool> = now.iter().map(|a| a.red).collect();
+        assert_eq!(
+            red,
+            [false, true],
+            "unreadable, and the red commit kept: {now:?}"
+        );
         let unreadable = &now[0];
-        assert_eq!(unreadable.need, Need::YourAttention);
         assert!(
             unreadable.headline.contains("cannot read CI for acme/web")
                 && unreadable.headline.contains("Resource not accessible"),
@@ -591,7 +597,7 @@ mod tests {
             &runs(&[run("test", GREEN, "completed", Some("success"))]),
         );
         watch_pass();
-        assert!(rows().is_empty(), "{:?}", rows());
+        assert!(alerts().is_empty(), "{:?}", alerts());
     }
 
     /// A run that was cancelled, skipped or neutral is not a failure; a red commit names each
