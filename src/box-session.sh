@@ -2271,6 +2271,14 @@ printf "SKEIN_LIMITS %s\n" "$limits_state"
 #
 # Conditional on the credential existing, so a fleet that genuinely runs on API keys is untouched:
 # no login, no unset, and the proxy path works exactly as before.
+#
+# **This is the session's answer, given once, and not the agent's** (SKEIN-543). The box's tmux
+# server keeps it for its whole life, so a login that lands after this line (the fleet's own copy
+# absent when the box started, then healed down or made with `skein login`) does not reach it.
+# Every agent session is therefore made through `runtime::guarded_agent_command`, which asks the
+# same question again as that session starts (SKEIN-1334), the way every model-call script does
+# (SKEIN-172). `tests/fleet_launch/environment.rs::an_agent_session_made_after_a_login_lands_drops_the_placeholder_key`
+# starts a box here with no login, places one, and holds the next agent session to it.
 [ -s "$claude_at/.credentials.json" ] && unset ANTHROPIC_API_KEY
 
 # --- Every box's drop-boxes, the workshop box's too (SKEIN-1463) -------------------------------
