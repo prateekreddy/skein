@@ -38,6 +38,9 @@ machinery run.
 
 - `src/util.rs:66-78` — `fleet_root` refuses an unset `$SKEIN_FLEET_ROOT` in a test.
 - `src/config.rs:24-29` — `skein_home` refuses an unset `$SKEIN_HOME` in a test.
-- `src/util.rs:39` — `in_test`, the predicate both guards read.
+- `src/fleet/containers.rs:88-106` — `docker_program` refuses a test that names no docker
+  (`$SKEIN_TEST_DOCKER`). The live daemon is reached through its socket, not under the fleet root
+  (SKEIN-1408).
+- `src/util.rs:39` — `in_test`, the predicate the guards read.
 - `.cargo/config.toml:13-14` — the marker every `cargo test` carries.
 - `tools/alone-check.py` — the gate that runs every lib test alone.
