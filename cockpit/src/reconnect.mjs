@@ -116,7 +116,8 @@ export function termOriginSays(page) {
     body: `This page is open at ${origin}, and skein refuses its terminals to an address it does not serve. `
       + "Open the cockpit at its own address instead (`skein doctor` prints it). "
       + `If a proxy of yours serves skein here, add ${host} to SKEIN_ALLOWED_ORIGINS where skein-server is started, `
-      + "restart skein-server, and press Try again.", offer: true };
+      + "restart skein-server, and press Try again. Until you do one or the other, no terminal opens on this page; "
+      + "the boxes themselves go on working.", offer: true };
 }
 
 // Whether an automatic try may go now: the floor above, per terminal.

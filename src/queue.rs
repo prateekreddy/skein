@@ -111,6 +111,11 @@ pub struct Row {
     /// out is on another screen may as well not have one.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub fix: String,
+    /// What leaving it costs, beside `fix` (SKEIN-1839): a failed check's
+    /// [`crate::health::HealthCheck::if_declined`], carried for the reason `fix` is. Empty on every
+    /// row that is not a failed check.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub if_declined: String,
     /// Which dialog is holding a box, from `BoxView::blocked_kind`: `question` is the agent's own
     /// question on its screen, which only its terminal can answer. Empty on every other row.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -263,6 +268,7 @@ pub fn who_needs_you() -> Vec<Row> {
             waiting_secs: None,
             url: "/#health".into(),
             fix: check.fix.clone(),
+            if_declined: check.if_declined.clone(),
             blocked: String::new(),
             disk: None,
             permission: None,
@@ -349,6 +355,7 @@ pub(crate) fn disk_decisions(asks: Vec<DiskAsk>, repo_of: &HashMap<String, Strin
             // The board, where its card carries the buttons: there is no panel to open.
             url: "/".into(),
             fix: String::new(),
+            if_declined: String::new(),
             blocked: String::new(),
             why: a.why,
             id: a.id.clone(),
@@ -379,6 +386,7 @@ pub(crate) fn permission_decisions(
             waiting_secs: seconds_since(&p.asked),
             url: format!("/#box={}", p.box_name),
             fix: String::new(),
+            if_declined: String::new(),
             blocked: String::new(),
             why: String::new(),
             disk: None,
@@ -419,6 +427,7 @@ pub(crate) fn rule_decisions(
                 waiting_secs: seconds_since(&p.at),
                 url: format!("/#box={}", a.box_name),
                 fix: String::new(),
+                if_declined: String::new(),
                 blocked: String::new(),
                 why: p.reason,
                 disk: None,
@@ -517,6 +526,7 @@ pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
             waiting_secs: a.secs,
             url: a.url,
             fix: a.fix,
+            if_declined: String::new(),
             blocked: String::new(),
             why: String::new(),
             id: String::new(),
@@ -543,6 +553,7 @@ fn box_row(view: &BoxView) -> Row {
         waiting_secs: view.age_secs,
         url: format!("/#box={}", view.name),
         fix: String::new(),
+        if_declined: String::new(),
         blocked: view.blocked_kind.clone(),
         disk: None,
         permission: None,
@@ -587,6 +598,7 @@ pub(crate) fn decisions(
                 waiting_secs: seconds_since(&a.asked),
                 url: "/#askq".into(),
                 fix: String::new(),
+                if_declined: String::new(),
                 blocked: String::new(),
                 disk: None,
                 permission: None,
@@ -610,6 +622,7 @@ pub(crate) fn decisions(
                 waiting_secs: seconds_since(&r.asked),
                 url: "/#subq".into(),
                 fix: String::new(),
+                if_declined: String::new(),
                 blocked: String::new(),
                 disk: None,
                 permission: None,
@@ -629,6 +642,7 @@ pub(crate) fn decisions(
         waiting_secs: seconds_since(&r.asked),
         url: "/#gitq".into(),
         fix: String::new(),
+        if_declined: String::new(),
         blocked: String::new(),
         disk: None,
         permission: None,
@@ -696,6 +710,7 @@ mod tests {
             waiting_secs: secs,
             url: String::new(),
             fix: String::new(),
+            if_declined: String::new(),
             blocked: String::new(),
             disk: None,
             permission: None,

@@ -210,6 +210,8 @@ await check("with an agent mid-turn, Wait for the agents is first and Move now s
   await page.locator("#mvagain").fill(PASS.slice(0, -1));
   if (!(await text("#mvpasssays")).includes("differ")) throw new Error(`a mistyped passphrase says ${JSON.stringify(await text("#mvpasssays"))}`);
   await page.locator("#mvagain").fill(PASS);
+  // Beside the command it offers, what doing neither costs (SKEIN-1839).
+  if (await text("#mvifnot") !== "If you do neither, nothing is stopped and web stays on this machine as it is.") throw new Error(`declining says ${JSON.stringify(await text("#mvifnot"))}`);
   if (!(await text("#mvflight")).startsWith("1 agent is mid-turn. They are stopped at step 1.")) throw new Error(`the warning is ${JSON.stringify(await text("#mvflight"))}`);
   const order = await page.locator("#rpmovebox .rpcfoot button").evaluateAll(els => els.map(e => `${e.id || e.dataset.mvd}${e.classList.contains("primary") ? "*" : ""}`));
   if (JSON.stringify(order) !== JSON.stringify(["close", "mvnow", "mvwait*"])) throw new Error(`the buttons are ${order}`);
@@ -274,6 +276,7 @@ await check("Settings, Import a repo takes the file, refuses a wrong passphrase 
   await other.locator("#nav-settings").click();
   await other.locator('.setnav [data-setting="import"]').click();
   if (!(await until(() => visible("#rifile", other), 8000, other))) throw new Error("no file field");
+  if (!(await text("#riifnot", other)).startsWith("If you do neither, nothing of the repo is on this machine")) throw new Error(`declining says ${JSON.stringify(await text("#riifnot", other))}`);
   await other.locator("#rifile").setInputFiles(file);
   if (!(await until(() => visible("#ripass", other), 8000, other))) throw new Error(`the file was not taken: ${JSON.stringify(await text("#risaid", other))}`);
   await other.locator("#ripass").fill("wrong horse battery");
