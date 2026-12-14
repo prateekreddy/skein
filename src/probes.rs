@@ -1341,16 +1341,22 @@ mod tests {
         // descriptor: in a full `cargo test --lib`, the install leg then installed nothing.
         // Holding `bin/claude` open for write across that leg gives exactly the recorded failure.
         let installs = root.join("installs");
+        // Every call the stub has no case for, which must stay empty (SKEIN-396): a stub that
+        // answers an unexpected argv with a quiet default lets the test run on an answer nobody
+        // wrote. A file and not a non-zero exit, because the block reads these exits.
+        let unmatched = root.join("claude.unmatched");
         let script = format!(
             "#!/bin/sh\nif [ -e {installs} ]; then works=true; else works=false; fi\n\
              echo \"claude $* (installs: $works)\" >> {trace}\n\
              case \"$1 $2\" in\n\
              'plugin list') cat {listed} 2>/dev/null || true ;;\n\
              'plugin install') if $works; then echo \"$3\" >> {listed}; fi ;;\n\
-             *) : ;;\nesac\nexit 0\n",
+             'plugin marketplace') ;;\n\
+             *) echo \"$*\" >> {unmatched} ;;\nesac\nexit 0\n",
             installs = installs.display(),
             trace = trace.display(),
             listed = root.join("listed").display(),
+            unmatched = unmatched.display(),
         );
         let mut writer = box_shell(root)
             .arg("-c")
@@ -1392,6 +1398,13 @@ mod tests {
                 out.status.success(),
                 "{}",
                 String::from_utf8_lossy(&out.stderr)
+            );
+            let missed = std::fs::read_to_string(&unmatched).unwrap_or_default();
+            assert!(
+                missed.is_empty(),
+                "the `claude` stub of probes' `a_box_retries_the_plugins_it_failed_to_install` \
+                 fixture matched none of its cases for these calls, so the test ran on a default \
+                 answer nobody wrote:\n{missed}"
             );
             std::fs::read_to_string(&marker).unwrap_or_default()
         };
