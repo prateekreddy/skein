@@ -2136,7 +2136,8 @@ pub(crate) fn clean_list(
     let mut list = match fresh {
         Some(p) => p.clone(),
         None => {
-            let items = crate::fleet::box_cleanables_with_parts(name).ok()?;
+            let table = procs.get_or_insert_with(crate::fleet::box_processes);
+            let items = crate::fleet::box_cleanables_with_parts(name, table).ok()?;
             let items = with_facts(name, items);
             let cache = crate::fleet::repo_cache_for_box(name, liveness, repo_caches)
                 .ok()

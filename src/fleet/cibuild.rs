@@ -300,7 +300,7 @@ mod tests {
     }
 
     fn kind_of(rel: &str) -> Option<&'static str> {
-        box_cleanables("synapse-master")
+        box_cleanables("synapse-master", &BoxProcesses::default())
             .unwrap()
             .into_iter()
             .find(|c| c.path.ends_with(rel))
