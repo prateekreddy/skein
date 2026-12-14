@@ -115,7 +115,7 @@ send takes:
 - each box of the repo, the box's repo read as every start reads it (`src/repos/boxes.rs:15`),
   with its checkout and home, and download caches out unless ticked;
 - each box's transcripts, its owner rules (`src/box_rules.rs:8`), and its declared files
-  (`src/fleet/declared.rs:106`);
+  (`src/fleet/declared.rs:100`);
 - the repo's own rules (`src/box_rules.rs:25`) and its memory history (`src/memories.rs:193`);
 - the repo's one row of `repos.json`, and nothing else of the settings.
 
