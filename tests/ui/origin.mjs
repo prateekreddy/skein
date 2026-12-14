@@ -83,12 +83,12 @@ const door = await openDoor();
 const port = door.port;
 const server = await startServer({ door, token: API_TOKEN, env });
 
-// And with no proxy: chromium on Linux takes one from `$HTTP_PROXY`, and a box's proxy resolves
-// names itself, knows nothing of this mapping, and answered 502 for it (`--proxy-bypass-list` did
-// not stop it). This page talks to nothing but the local server, so nothing needs a proxy.
-const browser = await chromium.launch({
-  args: [`--host-resolver-rules=MAP ${ELSEWHERE} 127.0.0.1`, "--no-proxy-server"],
-});
+// And with no proxy in its environment: a box's `$HTTP_PROXY` resolves names itself, knows nothing
+// of this mapping, and answered 502 for it. `--no-proxy-server` and `--proxy-bypass-list` did not
+// stop that; a launch environment without the variables did (measured on a box, 2026-12-14). This
+// page talks to nothing but the local server, so nothing here needs a proxy.
+const noProxy = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/_proxy$/i.test(k)));
+const browser = await chromium.launch({ args: [`--host-resolver-rules=MAP ${ELSEWHERE} 127.0.0.1`], env: noProxy });
 const noise = [];
 const sockets = { "127.0.0.1": 0, [ELSEWHERE]: 0 };
 
