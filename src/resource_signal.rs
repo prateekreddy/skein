@@ -3738,7 +3738,10 @@ mod tests {
 
         let bare = over(
             8192,
-            vec![item("~/.cache/skein/claude/x/old", "scratchpad", 4096)],
+            vec![CleanItem {
+                session_running: true,
+                ..item("~/.cache/skein/claude/x/old", "scratchpad", 4096)
+            }],
         );
         assert_eq!(
             bare.hold,
@@ -5242,7 +5245,11 @@ mod tests {
     #[test]
     fn a_box_under_the_near_line_is_told_nothing() {
         let s = next(None, &near(0, 84, Some(near_items())));
-        assert!(s.notes.is_empty(), "84% was told: {:?}", s.notes);
+        assert!(
+            s.notes.iter().all(|n| n.kind != "disk-near"),
+            "84% was told: {:?}",
+            s.notes
+        );
         assert!(s.asks.is_empty());
         assert!(near_said(&next(None, &near(0, 85, Some(near_items())))).is_some());
     }
@@ -5362,9 +5369,14 @@ mod tests {
         assert_eq!(h.context("prompt", "s2"), None);
 
         // Under the line, then over it again: a new crossing, said once more.
+        // Under the line the daily housekeeping note may be said (SKEIN-1814); the near note is not.
         let under = write(2, 70);
-        assert!(under.notes.is_empty());
-        assert_eq!(h.context("prompt", "s1"), None);
+        assert!(under.notes.iter().all(|n| n.kind != "disk-near"));
+        assert!(
+            h.context("prompt", "s1")
+                .is_none_or(|t| t.starts_with(words::HOUSEKEEPING)),
+            "the near note was said under the line"
+        );
         let again = write(3, 88);
         assert_ne!(again.notes[0].crossing_id, first.notes[0].crossing_id);
         assert!(
@@ -5443,7 +5455,7 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(write(0, 70).notes.is_empty());
+        assert!(write(0, 70).notes.iter().all(|n| n.kind != "disk-near"));
         let over = write(1, 112);
         assert_eq!(near_said(&over), None);
         assert!(h.tool("s1").is_some(), "112% of the allowance was not held");
@@ -5879,6 +5891,11 @@ mod tests {
             }
         }
 
+        /// How the words name `target(n)`.
+        fn shown(n: &str) -> String {
+            format!("tree/.worktrees/{n}/target")
+        }
+
         fn target(&self, n: &str) -> String {
             self.root
                 .join(format!("tree/.worktrees/{n}/target"))
@@ -5892,7 +5909,7 @@ mod tests {
                 .iter()
                 .map(|n| CleanItem {
                     path: self.target(n),
-                    shown: format!("tree/.worktrees/{n}/target"),
+                    shown: Removed::shown(n),
                     kind: "build output".into(),
                     bytes: 7 * GIB,
                     ..Default::default()
@@ -5929,7 +5946,7 @@ mod tests {
         let b = Removed::new();
         b.write(0, 13 * 1024, &["a", "b"]);
         let before = b.h.tool("s0").expect("the file holds while both are there");
-        assert!(before.contains(&b.target("a")), "{before}");
+        assert!(before.contains(&Removed::shown("a")), "{before}");
 
         std::fs::remove_dir_all(b.target("a")).unwrap();
         assert_eq!(
@@ -5942,10 +5959,10 @@ mod tests {
         b.write(60, 6 * 1024, &["b"]);
         let after = b.h.tool("s1").expect("the next file, still over, holds");
         assert!(
-            !after.contains(&b.target("a")),
+            !after.contains(&Removed::shown("a")),
             "named what is gone: {after}"
         );
-        assert!(after.contains(&b.target("b")), "{after}");
+        assert!(after.contains(&Removed::shown("b")), "{after}");
     }
 
     /// **A carried list drops what the box has removed, on the next tick, and that tick measures
