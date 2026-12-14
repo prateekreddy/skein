@@ -1471,7 +1471,26 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
 /// and sbx starts that itself). Never clones: a missing tree is a different problem and saying so is
 /// more useful than silently rebuilding one. It does provision: the launch is a new start, and
 /// [`provision_box`] says why a start without its kit is a box without its settings.
+///
+/// What the launcher said on the way up (its `SKEIN_NOTICE` lines) goes to this process's stderr,
+/// which is right for `skein attach`: its stderr is the screen of whoever typed it. The cockpit's
+/// terminal is not that, and calls [`ensure_box_session_telling`] instead.
 pub fn ensure_box_session(name: &str) -> Result<(), String> {
+    ensure_box_session_telling(name, &mut |notice| eprintln!("skein: {notice}"))
+}
+
+/// [`ensure_box_session`], handing each of the launcher's notices to `tell` rather than printing
+/// it (SKEIN-862).
+///
+/// The cockpit's terminal handler runs the relaunch inside `skein-server`, whose stderr nobody
+/// reads, so a box that came back UNCOVERED or as the developer box said so to no one when its
+/// terminal was opened. The banners are the launcher's (`box-session.sh`, SKEIN-846); this is only
+/// where they are delivered, and the handler writes them into the terminal's own socket.
+///
+/// A sink rather than a returned list, because a relaunch can fail after the launcher has spoken
+/// (stamping the anchor, recording the placement, provisioning): the notices are told as they are
+/// read, so an `Err` does not swallow them.
+pub fn ensure_box_session_telling(name: &str, tell: &mut dyn FnMut(&str)) -> Result<(), String> {
     let Some(record) = shared_record(name) else {
         return Ok(()); // not skein's to start — see `absent_box_reason`
     };
@@ -1547,7 +1566,9 @@ pub fn ensure_box_session(name: &str) -> Result<(), String> {
         &session_script(name, "skein-shell", "exec bash -l"),
         Duration::from_secs(120),
     )?;
-    say_what_the_launcher_said(&out);
+    for notice in notices_from_launch(&out) {
+        tell(&notice);
+    }
     // The anchor is a new process, so the old record addresses nothing. Re-record before anyone
     // tries to enter the namespace — that is the whole point of doing this here.
     let ns_pid = anchor_from_launch(&out)?;

@@ -121,14 +121,29 @@ async fn terminal_session(
             .await;
             return;
         }
+        // What the launcher said on the way up comes back rather than being printed: printed, it
+        // went to this server's own stderr, which nobody reads, so a box relaunched here as the
+        // developer box or UNCOVERED said so to no one (SKEIN-862). Written into this socket, as
+        // `skein attach` writes it to its own stderr, ahead of anything the attach prints.
         let boxed = name.clone();
-        if let Ok(Err(e)) =
-            tokio::task::spawn_blocking(move || skein::fleet::ensure_box_session(&boxed)).await
+        if let Ok((said, ensured)) = tokio::task::spawn_blocking(move || {
+            let mut said = Vec::new();
+            let ensured = skein::fleet::ensure_box_session_telling(&boxed, &mut |notice| {
+                said.push(notice.to_string())
+            });
+            (said, ensured)
+        })
+        .await
         {
-            restored = false;
-            let _ = socket
-                .send(Message::Text(session_not_restored(&name, &e)))
-                .await;
+            for notice in said {
+                let _ = socket.send(Message::Text(launcher_notice(&notice))).await;
+            }
+            if let Err(e) = ensured {
+                restored = false;
+                let _ = socket
+                    .send(Message::Text(session_not_restored(&name, &e)))
+                    .await;
+            }
         }
     }
     let dir = skein::sbx::lookup_dir(&name).unwrap_or_default();
@@ -282,6 +297,12 @@ fn watching_for_box(name: &str) -> String {
         "skein is watching the board for {name}, and reopens this terminal on its own once the box \
          is there.\r\n"
     )
+}
+
+/// One of the launcher's notices, as a line of this terminal (SKEIN-862): the words
+/// `say_what_the_launcher_said` gives `skein attach`'s stderr, with the `\r\n` a terminal needs.
+fn launcher_notice(notice: &str) -> String {
+    format!("skein: {notice}\r\n")
 }
 
 /// What a box terminal says when `ensure_box_session` could not bring the box's session back, before
