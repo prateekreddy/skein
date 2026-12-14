@@ -190,6 +190,14 @@ pub fn set_box_disk_limit(name: &Name, limit: Option<&str>) -> Result<(), String
 /// "This host's git config" means its **global** one, and the scope is load-bearing rather than
 /// incidental — see `from_host` below (SKEIN-541).
 pub fn box_identity(name: &Name) -> (String, String) {
+    box_identity_with(name, &[])
+}
+
+/// `box_identity`, with `git_env` added to the environment of the `git` it asks. Production passes
+/// nothing. A test passes the repository and the configs it owns here, on the one `git` it means,
+/// rather than with `set_var`: a process-wide `GIT_DIR` is read by every `git` any other test runs
+/// meanwhile, and `env_lock` only holds off the tests that take it (SKEIN-1857).
+fn box_identity_with(name: &Name, git_env: &[(&str, &std::path::Path)]) -> (String, String) {
     // The host's own git identity. This used to ask an adopted repo's checkout first, for the
     // per-repo identity somebody may have set in its `.git/config` — there is no checkout to ask
     // now, and a URL repo never had one worth asking.
@@ -215,6 +223,7 @@ pub fn box_identity(name: &Name) -> (String, String) {
             .find_map(|scope| {
                 std::process::Command::new("git")
                     .args(["config", scope, "--get", key])
+                    .envs(git_env.iter().copied())
                     .output()
                     .ok()
                     .filter(|o| o.status.success())
@@ -590,7 +599,10 @@ mod tests {
     /// directory: cwd is process-global and `env_lock` does not cover it, and the local config of
     /// this very checkout is shared between every worktree on the machine, so writing one would
     /// reach three other lanes. Pointing `GIT_DIR` at the fixture's own repo is the same question
-    /// asked hermetically.
+    /// asked hermetically. It and the two config paths go on the `git` that `box_identity_with`
+    /// runs, never into the process's environment: set there, they were read by every other test's
+    /// `git` for as long as this one held them, and a test that took no `env_lock` ran against this
+    /// fixture's repository instead of its own (SKEIN-1857).
     ///
     /// **What would make this fail**: dropping the scope from `from_host`. Proved — putting
     /// `["config", "--get", key]` back made the first assertion read `Repo Level`.
@@ -607,6 +619,7 @@ mod tests {
             std::process::Command::new("git")
                 .args(args)
                 .current_dir(&work)
+                .env_remove("GIT_DIR")
                 .output()
                 .expect("git");
         };
@@ -619,7 +632,6 @@ mod tests {
             "[user]\n\tname = Host Default\n\temail = host@example.com\n",
         )
         .unwrap();
-        std::env::set_var("GIT_CONFIG_GLOBAL", &gitconfig);
         git(&["init", "-q"]);
         // **And a repository-level identity that must lose**, which is the half that was missing.
         // Written into the fixture's own repo and pointed at with `GIT_DIR`, so the answer cannot
@@ -631,7 +643,11 @@ mod tests {
              [user]\n\tname = Repo Level\n\temail = repo@example.invalid\n",
         )
         .unwrap();
-        std::env::set_var("GIT_DIR", work.join(".git"));
+        let repo_git_dir = work.join(".git");
+        let mut git_env: Vec<(&str, &std::path::Path)> = vec![
+            ("GIT_DIR", &repo_git_dir),
+            ("GIT_CONFIG_GLOBAL", &gitconfig),
+        ];
         let _repo = Repo {
             id: "web".into(),
             source: work.to_string_lossy().into_owned(),
@@ -643,7 +659,7 @@ mod tests {
 
         save_config(&Config::default()).unwrap();
         assert_eq!(
-            box_identity(&crate::util::Name::new("web-main").unwrap()),
+            box_identity_with(&crate::util::Name::new("web-main").unwrap(), &git_env),
             ("Host Default".into(), "host@example.com".into()),
             "with nothing configured, this host's global git config already knows — asking the \
              user would be a question skein can answer itself. `Repo Level` here means the answer \
@@ -657,19 +673,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            box_identity(&crate::util::Name::new("web-main").unwrap()),
+            box_identity_with(&crate::util::Name::new("web-main").unwrap(), &git_env),
             ("Client A".into(), "a@client.example".into()),
             "a box created on someone else's behalf commits as them"
         );
         assert_eq!(
-            box_identity(&crate::util::Name::new("web-other").unwrap()).0,
+            box_identity_with(&crate::util::Name::new("web-other").unwrap(), &git_env).0,
             "Host Default",
             "and only that box — its siblings keep the default"
         );
 
         set_box_identity(&crate::util::Name::new("web-main").unwrap(), None).unwrap();
         assert_eq!(
-            box_identity(&crate::util::Name::new("web-main").unwrap()).0,
+            box_identity_with(&crate::util::Name::new("web-main").unwrap(), &git_env).0,
             "Host Default"
         );
 
@@ -698,19 +714,14 @@ mod tests {
         let systemwide = home.join("systemconfig");
         std::fs::write(&systemwide, "[user]\n\tname = System Wide\n").unwrap();
         std::fs::write(&gitconfig, "").unwrap();
-        std::env::set_var("GIT_CONFIG_SYSTEM", &systemwide);
+        git_env.push(("GIT_CONFIG_SYSTEM", &systemwide));
         save_config(&Config::default()).unwrap();
         assert_eq!(
-            box_identity(&crate::util::Name::new("web-main").unwrap()).0,
+            box_identity_with(&crate::util::Name::new("web-main").unwrap(), &git_env).0,
             "System Wide",
             "a host whose identity lives in /etc/gitconfig has one, and a box that came up without \
              it finds out at `git commit`"
         );
-        std::env::remove_var("GIT_CONFIG_SYSTEM");
-        // `GIT_DIR` especially: it names a directory this test's guard is about to remove, and left
-        // set it would point every later `git` in this process at a repository that is not there.
-        std::env::remove_var("GIT_DIR");
-        std::env::remove_var("GIT_CONFIG_GLOBAL");
         std::env::remove_var("SKEIN_HOME");
     }
 

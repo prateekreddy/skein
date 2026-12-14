@@ -27,6 +27,8 @@
 // - `api_move_cancel` not unarchiving (the `set_archived` call removed): "Cancel before the file is
 //   whole …".
 // - `receive_repo_file` saying age's own words for a wrong passphrase: "on the other machine, …".
+// - the stub of the repo pages' kinds read removed (SKEIN-1858): "nothing the pages asked for made a
+//   server clone a repository".
 //
 //   node tests/ui/next-move.mjs
 import { chromium } from "playwright";
@@ -37,6 +39,7 @@ import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 import { writeExecutable } from "./harness/executable.mjs";
+import { noCloneAsked, refuseClones } from "./harness/refusing-git.mjs";
 
 const API_TOKEN = "d".repeat(64);
 const PASS = "correct horse battery";
@@ -48,6 +51,9 @@ const bin = path.join(root, "bin");
 fs.mkdirSync(bin);
 const sbx = path.join(bin, "sbx");
 writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
+// Both servers run this `git`, which refuses a clone and writes it down; the last check says none
+// was asked for (SKEIN-1858).
+const clones = refuseClones(bin, root);
 
 // Two homes: `from` holds web (to move by file) and spare (to move and cancel); `to` holds none.
 const homes = { from: path.join(root, "from"), to: path.join(root, "to") };
@@ -102,6 +108,12 @@ const open = async which => {
   const page = await ctx.newPage();
   page.setDefaultTimeout(6000);
   page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
+  // **A repo page's kinds are answered here, so neither server mirrors a repo** (SKEIN-1858).
+  // `GET /api/repos/<id>/kinds` reads the repo's mirror and makes it first if there is none, which
+  // is a `git clone --mirror` of the record's `source`, github.com here. The source's page opens
+  // web's page three times (the rail, Move again, the dialog closed) and the other machine's once
+  // (Open after the import), and each was a clone. Nothing here is about the kinds.
+  await page.route("**/api/repos/*/kinds", r => r.fulfill({ json: { chosen: null, detected: [], unread: null, known: [] } }));
   return page;
 };
 const page = await open("from");
@@ -300,6 +312,11 @@ await check("the pages raised no errors", () => {
   }
   if (dialogs.length) throw new Error(`the page raised ${JSON.stringify(dialogs)}`);
 });
+
+// Fails if anything either page asked for made a server clone a repository: the kinds read above
+// unstubbed, or another read that makes a mirror. Asked of the fixture's `git`, which is the git
+// both servers run.
+await check("nothing the pages asked for made a server clone a repository", () => noCloneAsked(clones));
 
 const failed = report({ log: logs.from });
 if (failed.length) {
