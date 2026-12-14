@@ -67,6 +67,9 @@ test("a red default branch is a failure about its repository, and unreadable CI 
   assert.equal(items[1].link, "");
   assert.equal(items[0].fix, "A later commit on master whose checks pass.");
   assert.deepEqual(inboxAnswers(items[0], null).choices, []);
+  // One repository red and unreadable at once is two items, not one selection for both.
+  const both = inboxItems([row("ci", { name: "acme/web", state: "red" }), row("ci", { name: "acme/web", state: "unreadable" })]);
+  assert.notEqual(both[0].key, both[1].key);
 });
 
 // What would make it fail: a record matched by id alone, which another box can file too.

@@ -2585,7 +2585,9 @@ function inboxSentence(text) {
 // row that is no request, what it is about.
 function inboxKeyOf(r) {
   const id = r.id || (r.disk && r.disk.id) || "";
-  return `${r.source}/${r.name || ""}/${id || r.blocked || ""}`;
+  // A repository can have a red commit and CI skein cannot read at once: two items, two keys.
+  const ci = r.source === "ci" ? r.state || "" : "";
+  return `${r.source}/${r.name || ""}/${id || r.blocked || ci}`;
 }
 
 // The record a request row was drawn from, out of the lists the panels read, or null.
