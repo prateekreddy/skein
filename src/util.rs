@@ -990,6 +990,14 @@ pub(crate) fn spawn_failure(cmd: &Command, e: &std::io::Error) -> String {
     )
 }
 
+/// [`spawn_failure`]'s sentence for a program spawned by something other than a
+/// `std::process::Command` — the seam the server's terminal reaches it through (SKEIN-673), the way
+/// `sandbox::launch_never_ran` lets the server say it about `skein`. `spawn_failure` stays
+/// crate-private; this names the program by its argv[0] and says the same thing about it.
+pub fn could_not_start(program: &str, e: &std::io::Error) -> String {
+    spawn_failure(&Command::new(program), e)
+}
+
 /// SHA-256 over a stream, so a file of any size is hashed without holding it in memory.
 pub(crate) struct Sha256 {
     state: [u32; 8],
