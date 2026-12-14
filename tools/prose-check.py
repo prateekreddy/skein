@@ -6,10 +6,11 @@ or gives the command, and prose that *summarises* code drifts. Nothing enforced 
 
 The E3/B-C review cut is what made the gap concrete. It removed a drafted review, its vetting
 panel, its thread panel and the routes behind them, and left NINE live references to that
-machinery — two of them in `docs/parity.md`, which is the acceptance gate, so the gate was
+machinery — two of them in `docs/parity.md`, which was then the acceptance gate, so the gate was
 asserting the rewrite must still do things the owner had explicitly cut. The numeric checks in
-that same file reproduced throughout: it counts routes (93) and page functions (443), and both
-were right the whole time. Counting cannot see a sentence.
+that same file reproduced throughout: it counted routes (93) and page functions (443), and both
+were right the whole time. Counting cannot see a sentence. (That file was retired at the cockpit
+swap, SKEIN-1734.)
 
 WHAT IS CHECKED, one. An identifier the prose names — backticked, or written as a bare lower-case
 `a::b` path (see `names_in`) — shaped like a symbol in this tree, snake_case or a `rev*`/`api*`
@@ -462,7 +463,7 @@ def prose_sources():
     root markdown, all four in the README. One is a POSIX socket option and was declared in
     `docs/prose-symbols.toml` as somebody else's name; one was declared there already. The other
     two were environment variables the README's own knob table promised, whose readers had been
-    deleted (`78495f34`, SKEIN-521, which `docs/parity.md` §7 records; and `d0eb4581`, whose job
+    deleted (`78495f34`, SKEIN-521, which `docs/parity.md` §7 recorded; and `d0eb4581`, whose job
     `base_branch` now does from the config). Both rows are gone from the README rather than
     exempted here — a documented knob nothing reads is the defect this gate is for, not an
     exception to it.
