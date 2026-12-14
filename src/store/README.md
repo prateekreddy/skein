@@ -105,6 +105,9 @@ Managed by skein (don't edit):
                    is what the cockpit's inbox headline, fork-detector, and session digest read.
                    Kept across a restart, removed when the box is destroyed: a later box of the
                    same name would show it as its own last words.
+    tasks/         tasks/<vmid>.json — the box's in-progress TodoWrite item (box-task.sh), what its
+                   row says it is doing. Overwritten at each TodoWrite, and removed when the box is
+                   destroyed, for the reason sessions/ is.
     hook-log/      hook-log/<vmid>.jsonl — one heartbeat line per probe firing (appended before any
                    real work, size-rotated). How the cockpit tells "hooks broken" apart from "box
                    quiet": a Running box with no heartbeat and no status has dark hooks and gets a
@@ -123,7 +126,7 @@ Managed by skein (don't edit):
                    gitignored files into every checkout. Ones left in an old store are yours:
                    move what you still want from shared-rw/ to ../shared-home/.
 
-Everything under `journals/`, `diffs/`, `tasks/`, and `telemetry/` deliberately **outlives** the box
+Everything under `journals/`, `diffs/`, and `telemetry/` deliberately **outlives** the box
 that wrote it — skein's box-teardown path only ever cleans up *live* state (turn-status, launch
-spec, hook-log heartbeat, boot report, narrative signal), never these per-box histories. That's what makes them useful for reviewing past runs, not
+spec, hook-log heartbeat, boot report, narrative signal, current task), never these per-box histories. That's what makes them useful for reviewing past runs, not
 just the live one.
