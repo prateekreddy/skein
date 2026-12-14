@@ -26,6 +26,7 @@
 //   node tests/ui/next-inbox.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
@@ -54,9 +55,29 @@ fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox:
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
+// The tracker: repo `alpha` claims work through connection `t`, a gateway on this machine that
+// answers a mint, a tool call and a revocation, and keeps what it was asked (SKEIN-1375).
+const PROJECT = "5b00388b-e528-4770-94f5-c0e9dccfcfb5";
+const gatewayAsked = [];
+const gateway = http.createServer((req, res) => {
+  let body = "";
+  req.on("data", c => { body += c; });
+  req.on("end", () => {
+    gatewayAsked.push({ method: req.method, url: req.url, auth: req.headers.authorization || "", body });
+    const answer = req.method === "POST" && req.url === "/v1/agent-tokens" ? { token: "skein-test-answers-fake", agent: "pro/.skein-answers" }
+      : req.url === "/v1/tools/call" ? { content: [{ type: "text", text: "{\"id\":\"c-1\"}" }] }
+      : { revoked: "pro/.skein-answers" };
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(answer));
+  });
+});
+await new Promise(r => gateway.listen(0, "127.0.0.1", r));
+fs.writeFileSync(path.join(home, "connections.json"), JSON.stringify([{ id: "t", label: "T", gateway_url: `http://127.0.0.1:${gateway.address().port}` }]));
+fs.mkdirSync(path.join(home, "private", "tokens"), { recursive: true, mode: 0o700 });
+fs.writeFileSync(path.join(home, "private", "tokens", "t"), "skein-test-plane-secret", { mode: 0o600 });
 fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{
   id: "alpha", source: "/src/alpha", work: path.join(root, "work", "alpha"), store: path.join(root, "store", "alpha"),
-  agent: "claude", check: "", plane_project: "", sync_connection: "", review_queue: false,
+  agent: "claude", check: "", plane_project: PROJECT, sync_connection: "t", review_queue: false,
 }]));
 const bin = path.join(root, "bin");
 fs.mkdirSync(bin);
@@ -73,7 +94,7 @@ fs.mkdirSync(asked, { recursive: true });
 const putAsk = (id, body) => fs.writeFileSync(path.join(asked, `${id}.json`), JSON.stringify({ id, box: BOX, ...body }));
 putAsk("q-00000001", {
   question: "Should the enclave tests run against <b>staging</b> or the local stub?",
-  options: ["Staging", "<i>Local</i> stub"], asked: ASKED,
+  options: ["Staging", "<i>Local</i> stub"], recommended: "<i>Local</i> stub", item: "SKEIN-42", asked: ASKED,
 });
 const packages = path.join(fleet, ".skein", "substrate", "requests", BOX);
 fs.mkdirSync(packages, { recursive: true });
@@ -250,15 +271,29 @@ await until(async () => (await rows()).length === 2);
 
 console.log("\nthe selected item");
 // What would make this fail: the question drawn without `esc` (a <b> element appears), or the
-// options not read from the question's own record.
-await check("the first item is open beside the list, in the box's words as plain text", async () => {
+// options not read from the question's own record; the box's recommendation (its second option)
+// not put first or not marked (SKEIN-1375).
+await check("the first item is open beside the list, in the box's words as plain text, its recommendation first", async () => {
   await until(async () => (await detail.locator(".opt").count()) === 2);
   const ask = await detail.locator(".idask").innerText();
   if (ask !== "Should the enclave tests run against <b>staging</b> or the local stub?") throw new Error(`ask: ${ask}`);
   if (await detail.locator(".idask b, .opt i").count()) throw new Error("markup the box wrote was rendered");
   const labels = (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
-  if (JSON.stringify(labels) !== JSON.stringify(["1 Staging", "2 <i>Local</i> stub"])) throw new Error(`labels: ${JSON.stringify(labels)}`);
+  if (JSON.stringify(labels) !== JSON.stringify(["1 <i>Local</i> stub", "2 Staging"])) throw new Error(`labels: ${JSON.stringify(labels)}`);
+  const marked = await detail.locator(".opt.rec").allInnerTexts();
+  if (marked.length !== 1 || !/<i>Local<\/i> stub/.test(marked[0]) || !/Recommended/.test(marked[0])) {
+    throw new Error(`marked: ${JSON.stringify(marked)}`);
+  }
   if (!(await detail.locator("#inboxreply").isVisible())) throw new Error("no reply field");
+});
+// SKEIN-1375. What would make this fail: the item not read from the question's record, or drawn
+// on neither the item nor its row.
+await check("the question names its tracker item, in its row and beside it, and says the answer goes there", async () => {
+  if (!(await until(async () => (await detail.locator(".iditem").count()) === 1))) throw new Error("no item beside the question");
+  const said = (await detail.locator(".iditem").innerText()).replace(/\s+/g, " ");
+  if (!said.includes("SKEIN-42. Your answer is posted there as a comment as well.")) throw new Error(`item: ${said}`);
+  const from = await page.locator("#inboxlist .qrow").first().locator(".from").innerText();
+  if (from !== "alpha-main · alpha · SKEIN-42") throw new Error(`from: ${from}`);
 });
 // What would make this fail: the steps not read with `before=` (the message after the ask shows),
 // or not read at all.
@@ -308,6 +343,23 @@ await check("pressing an offered answer records it and the box's inbox gets it, 
   const want = 'question q-00000001 "Should the enclave tests run against <b>staging</b> or the local stub?", '
     + 'answered late, after you had moved on: "<i>Local</i> stub"';
   if (!(await until(() => mail().includes(want)))) throw new Error(`mail: ${JSON.stringify(mail())}`);
+});
+// SKEIN-1375. What would make this fail: the page not sending the item it drew, the server not
+// posting on it, or the page not saying where the answer went once the route answered.
+await check("the answer is posted on the question's tracker item, and the page says so", async () => {
+  const call = () => gatewayAsked.find(r => r.url === "/v1/tools/call");
+  if (!(await until(() => !!call()))) throw new Error(`the gateway was asked: ${JSON.stringify(gatewayAsked.map(r => `${r.method} ${r.url}`))}`);
+  const body = JSON.parse(call().body);
+  if (body.name !== "plane_comments" || body.arguments.issue_id !== "SKEIN-42" || body.arguments.project_id !== PROJECT
+    || !body.arguments.comment_html.includes("<strong>&lt;i&gt;Local&lt;/i&gt; stub</strong> (the box's recommendation)")) {
+    throw new Error(`the call: ${call().body}`);
+  }
+  if (call().auth !== "Bearer skein-test-answers-fake") throw new Error(`called as ${call().auth}`);
+  if (!gatewayAsked.some(r => r.method === "DELETE" && r.url === "/v1/agent-tokens/.skein-answers")) throw new Error("the token was not revoked");
+  const notes = () => page.locator("#notices .ntext").allInnerTexts();
+  if (!(await until(async () => (await notes()).includes("Sent to alpha-main, and posted on SKEIN-42.")))) {
+    throw new Error(`notices: ${JSON.stringify(await notes())}`);
+  }
 });
 // What would make this fail: the answered item left in the list (the queue's cache not dropped),
 // or the selection not moving to the next item.
@@ -862,5 +914,6 @@ if (failed.length) {
 if (process.env.SKEIN_INBOX_SHOT) await page.screenshot({ path: process.env.SKEIN_INBOX_SHOT }).catch(() => {});
 await browser.close();
 listener.close();
+gateway.close();
 const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
 process.exit(failed.length || leftRunning.length ? 1 : 0);

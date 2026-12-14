@@ -116,6 +116,11 @@ reaches = {}
 # mints and revokes a box's sync-gateway token with `curl -X POST` and `curl -X DELETE` under
 # `sh -c`, the Plane token passed in the environment rather than on argv.
 #
+# **`tracking` is 3 from 2** (SKEIN-1375): the third is `call_tool`, which posts the owner's answer
+# to a box's question on the tracker item it names, through the same gateway with `curl -X POST
+# /v1/tools/call`. It is not a new host: the gateway is the box's own connection, the token is one
+# minted for that call and revoked after it, and the token and the body go in the environment.
+#
 # `machine` is pairing (SKEIN-1740, docs/designs/jobs-on-another-machine.md): the joining machine
 # connects to the address the person typed for the other one (`pair.rs`, one
 # `TcpStream::connect_timeout`) and sends one request to its machine port. That is the design's
@@ -125,7 +130,7 @@ reaches = {}
 # of the TLS stream it is wrapped in (`Open::tls`). The status, the forget notice and the pairing
 # all go through that one `open` (SKEIN-1741, SKEIN-1777); after pairing it trusts only the
 # certificate it pinned.
-reaches = { doorway = 1, fleet = 3, github = 1, health = 2, machine = 2, place = 1, repos = 1, tracking = 2, "warden/serve" = 2, warden_client = 3 }
+reaches = { doorway = 1, fleet = 3, github = 1, health = 2, machine = 2, place = 1, repos = 1, tracking = 3, "warden/serve" = 2, warden_client = 3 }
 
 [sbx]
 # The warden's two are the point of the whole component: `warden/doer` is where `sbx create` and
