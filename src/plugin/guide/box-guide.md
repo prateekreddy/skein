@@ -75,7 +75,9 @@ exits with its status.
 ## Asking the owner
 
 When you are blocked on a decision only the owner can make, ask with the `skein_ask_person` tool,
-giving `options` when the choices are clear. It may be listed by name only: load it through tool
+giving `options` when the choices are clear, `recommended` (one of them, word for word) when you
+would pick one, and `item` (such as SKEIN-12) when it is about a tracker item: the answer is then
+posted on that item as a comment too. It may be listed by name only: load it through tool
 search first. At most 5 questions may wait, each at most 2 KB. The answer comes later as mail,
 delivered at a turn boundary, quoting your question: `question <id> "<question>", answered
 "<answer>"`, or `question <id> "<question>" was dismissed without an answer`; `skein_requests` shows

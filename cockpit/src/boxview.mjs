@@ -91,12 +91,27 @@ export function boxEngineState(box, now) {
 // does not say what to do, and for a start the step it is on or stopped at (`step`) and, for a
 // failed one, what to do (`todo`). The engine's states are `boxEngineState`'s; every other state is
 // the rail's word and dot.
+//
+// Two of those words say nothing of what to do, and the line under them does (SKEIN-752). A box
+// that is `stale` is not running, and opening one of its terminals starts it again
+// (`fleet::ensure_box_session`, behind the terminal route). A box under an older cover started
+// before something only its start picks up, which the row's `stale` keys name; Restart is the
+// whole-box restart then (`boxRestartPlan`), and the board stops reading `older` once it has run.
 export function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
   const state = (box && box.state) || "";
   const dot = railDot(state, groupOf);
   const e = boxEngineState(box, now);
   if (e) return { dot, word: e.word, tone: e.tone, detail: e.detail, step: e.step, todo: e.todo };
-  return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail: "", step: "", todo: "" };
+  let detail = "";
+  if (state === "stale") {
+    detail = "It is not running. Opening its Agent or Shell tab starts it again, as it was left.";
+  } else if (box && box.cover === "older" && groupOf(state) !== "stale") {
+    const said = (box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
+    const reasons = [...new Set(said.length ? said : [BOX_RESTART_REASONS.launcher])];
+    detail = `It started before ${reasons.join(" and before ")}, which only a restart of the whole box `
+      + `picks up: Restart does that.`;
+  }
+  return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail, step: "", todo: "" };
 }
 
 // ---------- Files: the whole box, from its `/` ----------

@@ -105,6 +105,8 @@ TOP_MAX = 50
 # The owner's numbers (box-plugin.md answer 2; feature-wording.md, SKEIN-1060).
 CAP = 5
 MAX_ASK_BYTES = 2048
+# A tracker item's readable id, as `asks::tracker_item` accepts it.
+TRACKER_ITEM = re.compile(r"^[A-Z][A-Z0-9]{0,11}-[0-9]{1,9}$")
 
 # A disk ask's reason, at most, in bytes: `diskask::MAX_WHY`, which does not show a longer one.
 MAX_DISK_WHY = 300
@@ -1793,6 +1795,22 @@ def ask_person(args):
         isinstance(o, str) and o.strip() and "\n" not in o and "\r" not in o for o in options
     ):
         return {"error": "options-must-be-one-line-each"}
+    # The answer the box would pick, which the cockpit puts first and marks: one of its own options,
+    # so it can be pressed (SKEIN-1375).
+    recommended = args.get("recommended", "")
+    if not isinstance(recommended, str) or (recommended and recommended not in options):
+        return reply(
+            {"error": "recommended-must-be-an-option"},
+            "skein: recommended has to be one of the options, word for word.",
+        )
+    # The tracker item the question is about, such as SKEIN-12: the answer is posted on it as a
+    # comment. Its shape is `asks::tracker_item`'s.
+    item = args.get("item", "")
+    if not isinstance(item, str) or (item and not TRACKER_ITEM.fullmatch(item)):
+        return reply(
+            {"error": "item-must-be-a-tracker-id"},
+            "skein: item is a tracker item's id, such as SKEIN-12.",
+        )
     size = len(question.encode("utf-8")) + sum(len(o.encode("utf-8")) for o in options)
     if size > MAX_ASK_BYTES:
         return reply(
@@ -1826,6 +1844,8 @@ def ask_person(args):
         "box": os.environ.get("SKEIN_BOX", ""),
         "question": question,
         "options": options,
+        "recommended": recommended,
+        "item": item,
         "asked": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     tmp = os.path.join(d, ".tmp." + rid)
@@ -2261,12 +2281,17 @@ TOOLS = [
         "name": "skein_ask_person",
         "description": "Ask the fleet's owner a question, at most 2 KB, optionally with the answers "
         "to choose from. They see it in the cockpit as your own words; the answer arrives in your "
-        "inbox, and is one of your options or the owner's own words. At most 5 may wait at once.",
+        "inbox, and is one of your options or the owner's own words. At most 5 may wait at once. "
+        "Give `recommended`, one of the options word for word, when you would pick one; it is shown "
+        "first. Give `item`, the tracker item the question is about (such as SKEIN-12), and the "
+        "answer is also posted on it as a comment.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "question": {"type": "string"},
                 "options": {"type": "array", "items": {"type": "string"}},
+                "recommended": {"type": "string"},
+                "item": {"type": "string"},
             },
             "required": ["question"],
             "additionalProperties": False,

@@ -121,13 +121,40 @@ export function pure(name) {
   return text.replace(/^export\s+/gm, "");
 }
 
-// Where cargo puts what it builds. `$CARGO_TARGET_DIR` overrides the whole directory — not a
-// subdirectory beneath the ordinary `target/` — and it is the normal state on this box and on any
-// CI with a cached target dir, not an edge case: hardcoding `<repo>/target` there builds a binary
-// and then looks for it somewhere nothing was ever written, and a fixture that scans `<repo>/target`
-// for its own leftovers finds a directory that was never created at all (UI-4).
-export function targetDir() {
-  return process.env.CARGO_TARGET_DIR || join(root, "target");
+// The cargo settings a build of `repo` uses, asked of `tools/gates.sh --build-env` rather than
+// derived a third time (SKEIN-1810). `build_env` there is the one derivation (SKEIN-1808), and
+// `tools/buildenv.py` asks it the same way for the python tools: an explicit `$CARGO_TARGET_DIR`
+// wins unchanged; in a linked worktree the default is the MAIN checkout's `.target`, with
+// `$CARGO_PROFILE_DEV_DEBUG=line-tables-only` unless that is set too; anywhere else `<repo>/.target`.
+//
+// This used to read `$CARGO_TARGET_DIR || <repo>/target`, so a suite run by hand in a lane
+// worktree that had not exported the variable built a second multi-GB copy of every dependency
+// inside that worktree. The profile is returned as well as the folder because a different debug
+// setting builds a second copy in the SAME folder, which is the same disk spent another way.
+//
+// Throws rather than guessing when the script cannot answer: building somewhere unasked is the
+// defect this exists to stop.
+export function buildEnv(repo = root) {
+  const asked = spawnSync("bash", [join(root, "tools", "gates.sh"), "--build-env", repo], { encoding: "utf8" });
+  if (asked.status !== 0) {
+    throw new Error(`\`tools/gates.sh --build-env ${repo}\` exited ${asked.status}: ${(asked.stderr || "").trim() || "(nothing)"}`);
+  }
+  const env = {};
+  for (const line of asked.stdout.split("\n").filter(Boolean)) {
+    const at = line.indexOf("=");
+    if (at < 0 || !line.startsWith("CARGO_")) throw new Error(`\`tools/gates.sh --build-env\` printed a line this cannot read: ${line}`);
+    env[line.slice(0, at)] = line.slice(at + 1);
+  }
+  if (!env.CARGO_TARGET_DIR) throw new Error("`tools/gates.sh --build-env` named no CARGO_TARGET_DIR");
+  return env;
+}
+
+// Where cargo puts what it builds for `repo`. `$CARGO_TARGET_DIR` overrides the whole directory —
+// not a subdirectory beneath the ordinary `target/` — so the binary this spawns and the path
+// [`serverBinary`] returns have to agree about where the build landed, and both come from
+// [`buildEnv`] (UI-4, SKEIN-1810).
+export function targetDir(repo = root) {
+  return buildEnv(repo).CARGO_TARGET_DIR;
 }
 
 // Where a browser suite puts its throwaway fixture, and it is NOT under `$CARGO_TARGET_DIR`
@@ -301,9 +328,11 @@ reader; do not list the files by hand.`);
 export function serverBinary(repo = root) {
   const given = process.env.SKEIN_SERVER_BIN;
   if (given) return refuseIfStale(given, repo);
-  const build = spawnSync("cargo", ["build", "--bin", "skein-server", "--bin", "skein"], { cwd: repo, stdio: "inherit" });
+  const env = buildEnv(repo);
+  const build = spawnSync("cargo", ["build", "--bin", "skein-server", "--bin", "skein"],
+    { cwd: repo, stdio: "inherit", env: { ...process.env, ...env } });
   if (build.status !== 0) throw new Error("cargo build failed");
-  return join(targetDir(), "debug", "skein-server");
+  return join(env.CARGO_TARGET_DIR, "debug", "skein-server");
 }
 
 // `bin` when it is not older than anything [`embeddedWebAssets`] says it serves, or a refusal

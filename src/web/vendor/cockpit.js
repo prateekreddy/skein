@@ -489,12 +489,27 @@ function boxEngineState(box, now) {
 // does not say what to do, and for a start the step it is on or stopped at (`step`) and, for a
 // failed one, what to do (`todo`). The engine's states are `boxEngineState`'s; every other state is
 // the rail's word and dot.
+//
+// Two of those words say nothing of what to do, and the line under them does (SKEIN-752). A box
+// that is `stale` is not running, and opening one of its terminals starts it again
+// (`fleet::ensure_box_session`, behind the terminal route). A box under an older cover started
+// before something only its start picks up, which the row's `stale` keys name; Restart is the
+// whole-box restart then (`boxRestartPlan`), and the board stops reading `older` once it has run.
 function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
   const state = (box && box.state) || "";
   const dot = railDot(state, groupOf);
   const e = boxEngineState(box, now);
   if (e) return { dot, word: e.word, tone: e.tone, detail: e.detail, step: e.step, todo: e.todo };
-  return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail: "", step: "", todo: "" };
+  let detail = "";
+  if (state === "stale") {
+    detail = "It is not running. Opening its Agent or Shell tab starts it again, as it was left.";
+  } else if (box && box.cover === "older" && groupOf(state) !== "stale") {
+    const said = (box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
+    const reasons = [...new Set(said.length ? said : [BOX_RESTART_REASONS.launcher])];
+    detail = `It started before ${reasons.join(" and before ")}, which only a restart of the whole box `
+      + `picks up: Restart does that.`;
+  }
+  return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail, step: "", todo: "" };
 }
 
 // ---------- Files: the whole box, from its `/` ----------
@@ -2577,6 +2592,27 @@ function inboxRecord(item, lists) {
   return list.find(x => x && x.id === item.id && x.box === item.box) || null;
 }
 
+// A question's recommendation and tracker item, as the page may use them: the recommendation
+// only when it is one of the options word for word, and the item only in a tracker id's shape
+// (`asks::tracker_item`), so the page never marks or names what the server would not act on.
+const INBOX_ITEM = /^[A-Z][A-Z0-9]{0,11}-[0-9]{1,9}$/;
+function inboxQuestion(record) {
+  const options = (record && Array.isArray(record.options)) ? record.options : [];
+  const rec = record && typeof record.recommended === "string" ? record.recommended : "";
+  const item = record && typeof record.item === "string" ? record.item : "";
+  return { recommended: rec && options.includes(rec) ? rec : "", item: INBOX_ITEM.test(item) ? item : "" };
+}
+
+// What the page says once a question's answer is sent: where it went, and whether it reached its
+// tracker item (`posted`, from the answer route). `null` for an answer the server said nothing
+// about, a dismissal or one with no item.
+function inboxAnswerSaid(box, posted) {
+  if (!posted || !posted.item) return null;
+  return posted.ok
+    ? { ok: true, text: `Sent to ${box}, and posted on ${posted.item}.` }
+    : { ok: false, text: `Sent to ${box}, but not posted on ${posted.item}: ${String(posted.why || "the tracker did not say why").replace(/[.\s]+$/, "")}.` };
+}
+
 // What follows each grant of write access: hours to the route, where 0 means no expiry, and
 // `pair` for every box of this box's repo that asks for the same one (`gitgate::decide_for_pair`).
 const INBOX_WRITE_GRANTS = [
@@ -2647,10 +2683,16 @@ function inboxAnswers(item, record) {
   }
   if (!record) return none;
   if (item.source === "question") {
-    const shown = { box: record.box, question: record.question || "", options: record.options || [] };
+    const q = inboxQuestion(record);
+    const shown = { box: record.box, question: record.question || "", options: record.options || [],
+      recommended: q.recommended, item: q.item };
     const send = body => ({ url: `/api/fleet/asks/${enc(record.id)}`, method: "POST", body: { ...shown, ...body } });
+    // The box's recommendation first and marked; the rest in the box's order. Only the order
+    // drawn changes: what is sent is the options as the box wrote them.
+    const order = q.recommended ? [q.recommended, ...shown.options.filter(o => o !== q.recommended)] : shown.options;
     return {
-      choices: shown.options.map(o => ({ label: o, note: "", send: send({ answer: o }) })),
+      choices: order.map(o => ({ label: o, note: o === q.recommended ? "Recommended" : "", recommended: o === q.recommended,
+        send: send({ answer: o }) })),
       reply: true,
       dismiss: { label: "Dismiss", send: send({ dismiss: true }) },
       // The typed line's answer, built the same way (`inboxReply`).

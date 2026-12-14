@@ -907,6 +907,12 @@ pub struct MintedToken {
     pub agent: String,
 }
 
+/// A connection saved with no gateway, refused where a token would be minted at it (SKEIN-752):
+/// the sentence names the page that takes one, as the missing-token refusal beside it does.
+fn no_gateway_url(label: &str) -> String {
+    format!("the {label} connection has no gateway URL yet — add it in Settings → Work tracking")
+}
+
 /// Mint a gateway token for one box, from the operator's Plane personal token.
 ///
 /// curl rather than an HTTP crate: skein already shells out to `gh` and `sbx`, and a work-tracking
@@ -923,10 +929,7 @@ pub fn sync_mint_token(
     // how a box ends up holding a token for a backlog it is not talking to.
     let base = conn.gateway_url.trim().trim_end_matches('/').to_string();
     if base.is_empty() {
-        return Err(format!(
-            "the {} connection has no gateway URL yet",
-            conn.label
-        ));
+        return Err(no_gateway_url(&conn.label));
     }
     let token = connection_token(&conn.id)
         .ok_or_else(|| format!("no Plane token stored for {}", conn.label))?;
@@ -955,7 +958,11 @@ pub fn sync_mint_token(
     if !out.status.success() {
         let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if detail.is_empty() {
-            format!("the gateway could not be reached ({})", out.status)
+            format!(
+                "the gateway at {base} could not be reached ({}) — check that address in Settings \
+                 → Work tracking, then wire the box up again",
+                out.status
+            )
         } else {
             detail
         });
@@ -1013,10 +1020,7 @@ pub fn sync_provision_box(name: &str) -> Result<String, String> {
     )?;
     let gateway = conn.gateway_url.clone();
     if gateway.is_empty() {
-        return Err(format!(
-            "the {} connection has no gateway URL yet",
-            conn.label
-        ));
+        return Err(no_gateway_url(&conn.label));
     }
     if connection_token(&conn.id).is_none() {
         return Err(format!(
@@ -1025,7 +1029,10 @@ pub fn sync_provision_box(name: &str) -> Result<String, String> {
         ));
     }
     if box_liveness(name) != Some(Liveness::Running) {
-        return Err(format!("{name} is not running"));
+        return Err(format!(
+            "{name} is not running, and a box is wired up while it runs: start it with `skein \
+             start {name}` or by opening it in the cockpit, then wire it up again"
+        ));
     }
     // A token given the box earlier at this gateway that is still waiting to be revoked goes
     // first: the gateway names a token by its agent, so revoking it after the new one is minted
@@ -1228,7 +1235,10 @@ fn revoke_at(agent: &str, conn: &SyncConnection, recorded: bool) -> Result<(), S
     let out = bounded_output(&mut command, "curl", Duration::from_secs(30))?;
     let body = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {
-        return Err(format!("the gateway could not be reached ({})", out.status));
+        return Err(format!(
+            "the gateway at {base} could not be reached ({})",
+            out.status
+        ));
     }
     revocation_outcome(&body)
 }
@@ -1244,6 +1254,104 @@ pub(crate) fn revocation_outcome(body: &str) -> Result<(), String> {
         Ok(v) if v.get("revoked").is_some() => Ok(()),
         _ => Err(gateway_said(body)),
     }
+}
+
+/// The agent the cockpit posts as, at a box's gateway. The gateway keys a token on its agent's
+/// name and minting one rotates it, so this is a name no box can have: a box name never starts
+/// with a dot (`util::valid_name`), and the gateway keeps the dot (its `agentName`).
+pub const ANSWERS_AGENT: &str = ".skein-answers";
+
+/// Post `html` as a comment on tracker item `item` (such as `SKEIN-12`), through the gateway box
+/// `box_name` claims work through, in its repo's project (SKEIN-1375).
+///
+/// The server holds no gateway token of its own, only each connection's Plane token, and the
+/// gateway serves Plane's tools to agent tokens alone. So it does what wiring a box does — mint a
+/// token with the connection's Plane token ([`sync_mint_token`]) — calls `plane_comments` once
+/// through the gateway's `/v1/tools/call`, and revokes the token ([`revoke_at`]). The token lives
+/// for those two calls, in this process and in curl's environment, and is never written down. The
+/// gateway attributes the comment to the Plane token's owner: the person who answered
+/// (docs/decisions/one-identity.md).
+///
+/// One at a time: every post mints the same name, and a second mint rotates the first token while
+/// its call is still on the way, which the gateway would then refuse.
+pub fn comment_on_item(box_name: &str, item: &str, html: &str) -> Result<(), String> {
+    static POSTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = POSTING.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = connection_for_box(box_name)
+        .ok_or_else(|| format!("{box_name} is not connected to a tracker"))?;
+    let project = repo_for_box(box_name)
+        .map(|r| r.plane_project)
+        .and_then(|p| plane_project_id(&p))
+        .ok_or_else(|| format!("{box_name}'s repo names no tracker project"))?;
+    let minted = sync_mint_token(ANSWERS_AGENT, Some(&project), &conn)?;
+    let token = crate::secret::Secret::new(minted.token);
+    let posted = call_tool(
+        &conn,
+        &token,
+        "plane_comments",
+        serde_json::json!({
+            "action": "add",
+            "project_id": project,
+            "issue_id": item,
+            "comment_html": html,
+        }),
+    );
+    if let Err(why) = revoke_at(ANSWERS_AGENT, &conn, true) {
+        // Minting the same name again rotates it, so a token left here lasts until the next answer.
+        eprintln!("skein: the token minted to post on {item} was not revoked: {why}");
+    }
+    posted
+}
+
+/// Call one gateway tool as the agent `token` names, through `/v1/tools/call`. The token and the
+/// body travel in curl's environment, not its argv. A tool's refusal comes back as a result with
+/// `isError` set, not as a failed transfer, so that is read too.
+fn call_tool(
+    conn: &SyncConnection,
+    token: &crate::secret::Secret,
+    name: &str,
+    arguments: serde_json::Value,
+) -> Result<(), String> {
+    let base = conn.gateway_url.trim().trim_end_matches('/').to_string();
+    let body = serde_json::json!({ "name": name, "arguments": arguments }).to_string();
+    let script = format!(
+        "curl -sS -m 30 -X POST {}/v1/tools/call \
+         -H \"Authorization: Bearer $SKEIN_AGENT_TOKEN\" \
+         -H 'Content-Type: application/json' --data-binary \"$SKEIN_TOOL_BODY\"",
+        sh_quote(&base)
+    );
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(&script)
+        .env("SKEIN_AGENT_TOKEN", token.expose())
+        .env("SKEIN_TOOL_BODY", &body);
+    let out = bounded_output(&mut command, "curl", Duration::from_secs(45))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.status.success() {
+        return Err(format!("the gateway could not be reached ({})", out.status));
+    }
+    tool_outcome(&stdout)
+}
+
+/// Did the gateway's tool do what it was asked? A result whose `isError` is not set; anything else
+/// — a refusal, a gateway error, an HTML page from a proxy — is the gateway's words, trimmed.
+pub(crate) fn tool_outcome(body: &str) -> Result<(), String> {
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|_| gateway_said(body))?;
+    if v.get("content").is_none() {
+        return Err(gateway_said(body));
+    }
+    if v.get("isError").and_then(|e| e.as_bool()) != Some(true) {
+        return Ok(());
+    }
+    let text = v["content"]
+        .as_array()
+        .and_then(|c| {
+            c.iter()
+                .find_map(|p| p.get("text").and_then(|t| t.as_str()))
+        })
+        .unwrap_or("");
+    Err(gateway_said(text))
 }
 
 #[cfg(test)]
@@ -1843,7 +1951,26 @@ mod tests {
         // that cannot receive it.
         set_connection_token("shared", "skein-test-plane-x").unwrap();
         let e = sync_provision_box("web-main").unwrap_err();
-        assert!(e.contains("not running"), "{e}");
+        // In full (SKEIN-752): it said "web-main is not running" and stopped.
+        assert_eq!(
+            e,
+            "web-main is not running, and a box is wired up while it runs: start it with `skein \
+             start web-main` or by opening it in the cockpit, then wire it up again"
+        );
+        // A connection with no gateway names where one is added (SKEIN-752).
+        assert_eq!(
+            sync_mint_token(
+                "web-main",
+                None,
+                &SyncConnection {
+                    id: "bare".into(),
+                    label: "bare".into(),
+                    gateway_url: " ".into(),
+                }
+            )
+            .unwrap_err(),
+            "the bare connection has no gateway URL yet — add it in Settings → Work tracking"
+        );
         assert!(
             sync_mint_token(
                 "web-main",
@@ -1856,6 +1983,39 @@ mod tests {
             )
             .is_err(),
             "minting must not be attempted against an unreachable gateway in a test"
+        );
+        // A curl that fails and says nothing: the refusal is skein's own words, and names the
+        // gateway and where its address is checked (SKEIN-752). A stand-in ahead on `$PATH`, as
+        // `repos::testkit::no_host_credential` puts its `gh`.
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("quiet-curl");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("curl"), "#!/bin/sh\nexit 7\n").unwrap();
+        fs::set_permissions(bin.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
+        env.set(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+        let why = sync_mint_token(
+            "web-main",
+            None,
+            &SyncConnection {
+                id: "shared".into(),
+                label: "shared".into(),
+                gateway_url: "http://127.0.0.1:9/".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            why.starts_with("the gateway at http://127.0.0.1:9 could not be reached (")
+                && why.ends_with(
+                    ") — check that address in Settings → Work tracking, then wire the box up again"
+                ),
+            "{why}"
         );
     }
 
@@ -1885,9 +2045,13 @@ mod tests {
             Some("skein-test-plane-x"),
         )
         .unwrap();
+        let why = sync_revoke_token("web-main")
+            .expect_err("an unreachable gateway must be reported, not silently treated as revoked");
+        // Which gateway, so the person told to revoke it by hand knows where (SKEIN-752).
         assert!(
-            sync_revoke_token("web-main").is_err(),
-            "an unreachable gateway must be reported, not silently treated as revoked"
+            why.starts_with("the gateway at http://127.0.0.1:9 could not be reached (")
+                && why.ends_with(')'),
+            "{why}"
         );
     }
 
@@ -3570,5 +3734,204 @@ exit 0
             vec![("web-one".to_string(), "b".to_string())]
         );
         assert_eq!(box_minted_at("web-one"), None);
+    }
+
+    /// A gateway that answers `bodies` in turn, one request each, and hands back every request it
+    /// was asked, whole: headers and body, read to the end of `Content-Length`, because curl may
+    /// send the body after the headers. Stops at the first request not made within the deadline.
+    fn gateway_in_turn(bodies: Vec<&'static str>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let seen = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for body in bodies {
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(_) if std::time::Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(20))
+                        }
+                        Err(_) => return asked,
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let text = String::from_utf8_lossy(&got).into_owned();
+                    if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                        let want = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|n| n.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if rest.len() >= want {
+                            break;
+                        }
+                    }
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+                asked.push(String::from_utf8_lossy(&got).into_owned());
+            }
+            asked
+        });
+        (port, seen)
+    }
+
+    /// The tracker project the fixture's repo names.
+    const PROJECT: &str = "5b00388b-e528-4770-94f5-c0e9dccfcfb5";
+
+    /// A home where box `web-main` belongs to repo `web`, which claims work through the connection
+    /// at `port` in [`PROJECT`].
+    fn tracked_box(port: u16) {
+        save_repos(&[Repo {
+            id: "web".into(),
+            source: "/src/web".into(),
+            sync_connection: "t".into(),
+            plane_project: PROJECT.into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        upsert_connection(
+            Some("t"),
+            "T",
+            &format!("http://127.0.0.1:{port}"),
+            Some("skein-test-plane-secret"),
+        )
+        .unwrap();
+    }
+
+    /// **An answer is posted on its item by minting a token, calling `plane_comments` with it, and
+    /// revoking it** (SKEIN-1375), each at the box's own connection.
+    ///
+    /// What would make it fail: the mint not authorised by the connection's Plane token, or made
+    /// under a box's name (it would rotate that box's token); the call not carrying the minted
+    /// token, or the item, the repo's project or the comment not in it; the token not revoked
+    /// after.
+    #[test]
+    fn an_answer_is_posted_on_its_item_with_a_token_minted_and_revoked_for_it() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir);
+        env.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let (port, seen) = gateway_in_turn(vec![
+            r#"{"token":"skein-test-answers-fake","agent":"pro/.skein-answers"}"#,
+            r#"{"content":[{"type":"text","text":"{\"id\":\"c-1\"}"}]}"#,
+            r#"{"revoked":"pro/.skein-answers"}"#,
+        ]);
+        tracked_box(port);
+
+        let posted = comment_on_item("web-main", "SKEIN-12", "<p>keep &amp; drop</p>");
+        let asked = seen.join().unwrap();
+        assert_eq!(posted, Ok(()), "{asked:#?}");
+        assert_eq!(asked.len(), 3, "{asked:#?}");
+        assert!(
+            asked[0].starts_with("POST /v1/agent-tokens ")
+                && asked[0].contains("Authorization: Bearer skein-test-plane-secret")
+                && asked[0].contains(r#""agent":".skein-answers""#)
+                && asked[0].contains(PROJECT),
+            "not minted as the answers agent with the Plane token: {}",
+            asked[0]
+        );
+        let body: serde_json::Value =
+            serde_json::from_str(asked[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert!(
+            asked[1].starts_with("POST /v1/tools/call ")
+                && asked[1].contains("Authorization: Bearer skein-test-answers-fake"),
+            "the comment was not asked for with the minted token: {}",
+            asked[1]
+        );
+        assert_eq!(
+            body,
+            serde_json::json!({"name": "plane_comments", "arguments": {"action": "add",
+                "project_id": PROJECT, "issue_id": "SKEIN-12",
+                "comment_html": "<p>keep &amp; drop</p>"}}),
+        );
+        assert!(
+            asked[2].starts_with("DELETE /v1/agent-tokens/.skein-answers ")
+                && asked[2].contains("Authorization: Bearer skein-test-plane-secret"),
+            "the minted token was not revoked: {}",
+            asked[2]
+        );
+    }
+
+    /// **A tool's refusal is a failure, in the gateway's words, and the token is still revoked.**
+    /// The gateway answers a refused tool with a result marked `isError`, over a transfer that
+    /// succeeded.
+    ///
+    /// What would make it fail: `tool_outcome` reading any JSON as success (the refusal reads as
+    /// posted), or the revocation skipped when the call failed.
+    #[test]
+    fn a_refused_comment_is_said_and_its_token_still_revoked() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir);
+        env.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let (port, seen) = gateway_in_turn(vec![
+            r#"{"token":"skein-test-answers-fake","agent":"pro/.skein-answers"}"#,
+            r#"{"isError":true,"content":[{"type":"text","text":"NOT_FOUND: no item SKEIN-12\n\nWhat to do: check the id"}]}"#,
+            r#"{"revoked":"pro/.skein-answers"}"#,
+        ]);
+        tracked_box(port);
+
+        let posted = comment_on_item("web-main", "SKEIN-12", "<p>x</p>");
+        let asked = seen.join().unwrap();
+        assert_eq!(posted, Err("NOT_FOUND: no item SKEIN-12".to_string()));
+        assert!(
+            asked.len() == 3 && asked[2].starts_with("DELETE /v1/agent-tokens/.skein-answers "),
+            "{asked:#?}"
+        );
+    }
+
+    /// **A box with no tracker, or a repo with no project, is refused before the gateway is
+    /// asked anything**, in words that say which.
+    ///
+    /// What would make it fail: a mint tried with no project (the gateway would mint a token
+    /// scoped to nothing, and the comment would be refused for want of a project).
+    #[test]
+    fn nothing_is_minted_for_a_box_with_no_tracker_project() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir);
+        env.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let (port, seen) = gateway_in_turn(vec![r#"{}"#]);
+        tracked_box(port);
+        let mut repos = load_repos();
+        repos[0].plane_project = String::new();
+        save_repos(&repos).unwrap();
+        assert_eq!(
+            comment_on_item("web-main", "SKEIN-12", "<p>x</p>"),
+            Err("web-main's repo names no tracker project".to_string())
+        );
+        repos[0].plane_project = PROJECT.into();
+        repos[0].sync_connection = String::new();
+        save_repos(&repos).unwrap();
+        assert_eq!(
+            comment_on_item("web-main", "SKEIN-12", "<p>x</p>"),
+            Err("web-main is not connected to a tracker".to_string())
+        );
+        assert!(seen.join().unwrap().is_empty(), "the gateway was asked");
     }
 }

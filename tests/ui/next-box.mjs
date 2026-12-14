@@ -313,6 +313,8 @@ await check("a box under an older cover restarts whole, says why, and closes its
   await tab("agent").click();
   await rowIs({ state: "idle", cover: "older", stale: ["scope"] });
   if (!(await page.locator("#boxrestartbtn").getAttribute("title")).includes("its GitHub access was changed")) throw new Error(`its title is ${await page.locator("#boxrestartbtn").getAttribute("title")}`);
+  // Under the word, not only in the button's title (SKEIN-752).
+  if (!(await until(async () => (await page.locator("#boxdetail").count()) && (await text("#boxdetail")) === "It started before its GitHub access was changed, which only a restart of the whole box picks up: Restart does that."))) throw new Error(`the header says ${await text("#boxhead")}`);
   await page.locator("#boxrestartbtn").click();
   if (!(await until(async () => (await page.locator("#boxrestartask").count()) === 1))) throw new Error("a whole-box restart did not ask");
   const ask = await text("#boxrestartask");
@@ -333,6 +335,7 @@ await check("a refused restart says the server's reason, and a stopped box has n
   if (!(await until(async () => (await page.locator("#boxrestartsaid.bad").count()) && (await text("#boxrestartsaid")) === "Claude not restarted in alpha-main: the box would not stop"))) throw new Error(`the header says ${await text("#boxhead")}`);
   restartAnswer = { ok: true };
   await rowIs({ state: "stale" });
+  if (!(await until(async () => (await page.locator("#boxdetail").count()) && (await text("#boxdetail")) === "It is not running. Opening its Agent or Shell tab starts it again, as it was left."))) throw new Error(`a stopped box's header says ${await text("#boxhead")}`);
   if (browserDialogs.length) throw new Error(`a browser dialog was used: ${JSON.stringify(browserDialogs)}`);
   rowOver = null;
   await page.evaluate(() => loadBoxes());

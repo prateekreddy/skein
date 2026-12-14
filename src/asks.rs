@@ -45,6 +45,14 @@ pub struct Ask {
     /// may type a one-line reply instead (SKEIN-1466).
     #[serde(default)]
     pub options: Vec<String>,
+    /// The option the box would pick, which the cockpit puts first and marks (SKEIN-1375). The
+    /// box's word: shown only when it is one of `options`, and never an answer.
+    #[serde(default)]
+    pub recommended: String,
+    /// The tracker item the question is about, such as `SKEIN-12`, on which the answer is posted
+    /// as a comment ([`tracker_item`]). The box's word.
+    #[serde(default)]
+    pub item: String,
     #[serde(default)]
     pub asked: String,
     /// `waiting`, `answered` or `dismissed`. **As [`list`] returns it, this is the host's**, from
@@ -91,6 +99,45 @@ impl Ask {
     pub fn size(&self) -> usize {
         self.question.len() + self.options.iter().map(String::len).sum::<usize>()
     }
+}
+
+/// A tracker item's readable id — a project's key, a dash and a number, such as `SKEIN-12` — or
+/// `None` for anything else. The shape `skein_ask_person` refuses others with
+/// (`src/plugin/bin/skein-mcp`); checked again here because a box can write its file by hand.
+pub fn tracker_item(item: &str) -> Option<&str> {
+    let (key, number) = item.split_once('-')?;
+    let key_ok = (1..=12).contains(&key.len())
+        && key.starts_with(|c: char| c.is_ascii_uppercase())
+        && key
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    let number_ok = (1..=9).contains(&number.len()) && number.chars().all(|c| c.is_ascii_digit());
+    (key_ok && number_ok).then_some(item)
+}
+
+/// The comment an answer leaves on its tracker item: who asked, the question, and the owner's
+/// answer, each escaped, because the question and a label are the box's words and the tracker
+/// renders HTML.
+pub fn item_comment(done: &Ask) -> String {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let took = if !done.recommended.is_empty() && done.answer == done.recommended {
+        " (the box's recommendation)"
+    } else {
+        ""
+    };
+    format!(
+        "<p>{} asked the owner (question {}):</p><blockquote>{}</blockquote><p>The owner answered: \
+         <strong>{}</strong>{took}</p>",
+        esc(&done.box_name),
+        esc(&done.id),
+        esc(&done.question),
+        esc(&done.answer),
+    )
 }
 
 /// What the owner did with a question.
@@ -359,6 +406,61 @@ mod tests {
             asked: asked.into(),
             ..Default::default()
         }
+    }
+
+    /// **Only a tracker id's shape names an item** (SKEIN-1375): a box writes the field, and the
+    /// server posts on what it names.
+    ///
+    /// What would make it fail: `tracker_item` accepting a lower-case key, a missing number, a
+    /// trailing newline or text after the number (anything that is not an id the tracker reads).
+    #[test]
+    fn only_a_tracker_id_names_an_item() {
+        for good in ["SKEIN-12", "A-1", "SYNC2-123456789"] {
+            assert_eq!(tracker_item(good), Some(good), "{good}");
+        }
+        for bad in [
+            "",
+            "skein-12",
+            "SKEIN-",
+            "-12",
+            "SKEIN-12\n",
+            "SKEIN-12 and more",
+            "SKEIN-12-3",
+            "1SKEIN-12",
+            "ABCDEFGHIJKLM-1",
+            "SKEIN-1234567890",
+        ] {
+            assert_eq!(tracker_item(bad), None, "{bad:?}");
+        }
+    }
+
+    /// **The comment on the item escapes the box's words and says when the owner took the box's
+    /// recommendation.**
+    ///
+    /// What would make it fail: the question or the answer put in unescaped (a `<script>` survives),
+    /// or the recommendation said for an answer that was not it.
+    #[test]
+    fn the_comment_on_an_item_escapes_the_boxs_words() {
+        let mut done = ask("web-main", "q-00000001", "2026-09-24T10:00:00Z");
+        done.question = "drop <script>x</script> & go?".into();
+        done.recommended = "Keep it".into();
+        done.answer = "Keep it".into();
+        let html = item_comment(&done);
+        assert!(!html.contains("<script>"), "{html}");
+        assert!(
+            html.contains("drop &lt;script&gt;x&lt;/script&gt; &amp; go?"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<strong>Keep it</strong> (the box's recommendation)"),
+            "{html}"
+        );
+        done.answer = "Drop it".into();
+        assert!(
+            !item_comment(&done).contains("recommendation"),
+            "{}",
+            item_comment(&done)
+        );
     }
 
     /// **A box's own `state` and `answer` are never the answer**, and the host's record is.

@@ -96,7 +96,7 @@ function renderInbox() {
   }
   ibPut(ibList, items.map(i => `<button type="button" class="qrow${i.key === IB.sel ? " on" : ""}" data-item="${esc(i.key)}">`
     + `<span class="qtop"><span class="tag${i.bad ? " bad" : ""}">${esc(i.tag)}</span>`
-    + `<span class="from">${esc([i.box || i.check, i.repo].filter(Boolean).join(" · "))}</span>`
+    + `<span class="from">${esc([i.box || i.check, i.repo, ibItemOf(i)].filter(Boolean).join(" · "))}</span>`
     + (i.secs === null ? `<span class="age"></span>` : agedSpan(i.secs, NX.queueAt, "age")) + `</span>`
     + `<span class="qtext">${esc(i.text)}</span>`
     // A failed check says what clears it in the list itself, so the list reads as what to do.
@@ -105,6 +105,9 @@ function renderInbox() {
     + ibTodayHtml(false));
   renderInboxDetail(ibSelected(items));
 }
+
+// The tracker item a question names, for its row, once its record is read.
+const ibItemOf = i => i.source === "question" ? inboxQuestion(inboxRecord(i, IB.lists)).item : "";
 
 // Screen 14: nothing waiting is said, then what is working and what was decided today.
 function ibCalmHtml() {
@@ -144,6 +147,8 @@ function renderInboxDetail(item) {
     + `<button type="button" class="btn quiet idclose" data-close>Close <kbd>esc</kbd></button></div>`;
   let body = `<h2 class="idask">${esc(item.text)}</h2>`;
   if (item.why) body += `<div class="idwhy"><span class="lab">Its reason, in its own words</span><span>${esc(item.why)}</span></div>`;
+  const about = item.source === "question" ? inboxQuestion(record).item : "";
+  if (about) body += `<div class="idwhy iditem"><span class="lab">Tracker item</span><span><span class="mono">${esc(about)}</span>. Your answer is posted there as a comment as well.</span></div>`;
   if (item.stops) body += `<div class="idwhy"><span class="lab">What it stops</span><span>${esc(item.stops)}</span></div>`;
   if (item.fix) body += `<div class="idwhy"><span class="lab">What clears it</span><span>${esc(item.fix)}</span></div>`;
   const cannot = inboxWriteBlocked(item, record);
@@ -180,7 +185,7 @@ function renderInboxDetail(item) {
   if (item.box && item.asked) body += ibStepsHtml(item);
   if (answers.choices.length || answers.reply) {
     body += `<div class="idans"><span class="lab">Your answer</span><div class="idopts">`
-      + answers.choices.map((c, i) => `<button type="button" class="opt" data-choice="${i}"${busy}>`
+      + answers.choices.map((c, i) => `<button type="button" class="opt${c.recommended ? " rec" : ""}" data-choice="${i}"${busy}>`
         + `<span class="ot">${i < 9 ? `<kbd>${i + 1}</kbd>` : ""}${esc(c.label)}</span>`
         + (c.note ? `<span class="on">${esc(c.note)}</span>` : "") + `</button>`).join("")
       + `</div>`;
@@ -276,6 +281,9 @@ async function ibSend(item, send) {
       const why = (await r.text().catch(() => "")).trim();
       IB.said = { key: item.key, text: why || `Not recorded (HTTP ${r.status}).` };
     } else {
+      // Where a question's answer went, said once it is there (SKEIN-1375).
+      const said = inboxAnswerSaid(item.box, (await r.json().catch(() => null) || {}).posted);
+      if (said) notice(said.text, said.ok ? undefined : "warn");
       IB.typed.delete(item.key);
       // The next item takes the selection, so answering down the list is one key after another.
       const items = ibItems();

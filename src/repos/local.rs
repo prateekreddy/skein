@@ -119,9 +119,12 @@ pub fn guard_master_copy(at: &Path) -> Result<(), String> {
         let out = bounded_output(&mut command, "git config", Duration::from_secs(20))?;
         if !out.status.success() {
             return Err(format!(
-                "setting {key} in {}: {}",
-                config.display(),
-                String::from_utf8_lossy(&out.stderr).trim()
+                "setting {key} in {config}: {git}. skein will not leave a master copy that takes \
+                 a forced push, so it stopped here and nothing was started or added.\n  `git \
+                 config --file {config} {key} true` on the fleet is what failed; once it \
+                 succeeds, do again what this refused.",
+                config = config.display(),
+                git = String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
     }
@@ -455,7 +458,9 @@ fn start_empty(id: &str, at: &Path) -> Result<(), String> {
 fn start_from_folder(id: &str, at: &Path, folder: &Path) -> Result<(), String> {
     if !folder.is_dir() || folder.is_symlink() {
         return Err(format!(
-            "{} is not a folder skein holds, so there is nothing to start {id} from",
+            "{} is not a folder skein holds, so there is nothing to start {id} from. Nothing \
+             was added.\n  Choose the folder again in the add dialog, which sends its files to \
+             skein, then add {id}.",
             folder.display()
         ));
     }
@@ -490,7 +495,11 @@ fn start_from_folder(id: &str, at: &Path, folder: &Path) -> Result<(), String> {
     let said = |out: &std::process::Output| String::from_utf8_lossy(&out.stderr).trim().to_string();
     let added = over(&["add", "--all", "."], 600)?;
     if !added.status.success() {
-        return Err(format!("reading the folder's files: {}", said(&added)));
+        return Err(format!(
+            "reading the folder's files: {}. Nothing was added.\n  git names the file it could \
+             not take: choose the folder again without it, or start {id} empty.",
+            said(&added)
+        ));
     }
     let listed = over(&["ls-files", "--cached"], 60)?;
     if !listed.status.success() || listed.stdout.iter().all(u8::is_ascii_whitespace) {
@@ -515,7 +524,8 @@ fn start_from_folder(id: &str, at: &Path, folder: &Path) -> Result<(), String> {
     match committed.status.success() {
         true => Ok(()),
         false => Err(format!(
-            "committing the folder's files: {}",
+            "committing the folder's files: {}. Nothing was added.\n  git's words say what \
+             stopped it; once that is put right, add {id} again, or start it empty.",
             said(&committed)
         )),
     }
@@ -579,6 +589,113 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         no_host_credential(&home, &mut env);
         (home, env)
+    }
+
+    /// **A machine-only repo refused at its master copy says what to do next, in full**
+    /// (SKEIN-752): a folder that is not there names the add dialog that sends one, a folder git
+    /// cannot read names the file-or-empty choice, and a guard git cannot write names the command
+    /// that failed. What would make it fail: any of the three going back to the bare cause ("is
+    /// not a folder skein holds, so there is nothing to start {id} from", "reading the folder's
+    /// files: {git}", "setting {key} in {config}: {git}"), or the refused add leaving a repo.
+    #[test]
+    fn a_master_copy_refused_says_what_to_do_next() {
+        let _g = env_lock();
+        let (home, mut env) = home();
+        let gone = home.join("nowhere");
+        assert_eq!(
+            add_machine_only_repo("notes", LocalStart::Folder(&gone)).unwrap_err(),
+            format!(
+                "{} is not a folder skein holds, so there is nothing to start notes from. \
+                 Nothing was added.\n  Choose the folder again in the add dialog, which sends \
+                 its files to skein, then add notes.",
+                gone.display()
+            )
+        );
+        // A file git cannot open: its `git add` names it.
+        let folder = home.join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let locked = folder.join("secret.txt");
+        std::fs::write(&locked, "x").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let why = add_machine_only_repo("notes", LocalStart::Folder(&folder)).unwrap_err();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            why.starts_with("reading the folder's files: ")
+                && why.contains("secret.txt")
+                && why.ends_with(
+                    ". Nothing was added.\n  git names the file it could not take: choose the \
+                     folder again without it, or start notes empty."
+                ),
+            "{why}"
+        );
+        assert!(load_repos().is_empty(), "a refused add left a repo");
+        assert!(
+            !master_path("notes").exists(),
+            "a refused add left a master copy"
+        );
+        // A master copy whose config git cannot parse, so it cannot be guarded.
+        let master = home.join("master");
+        std::fs::create_dir_all(&master).unwrap();
+        let config = master.join("config");
+        std::fs::write(&config, "[core\n").unwrap();
+        let why = guard_master_copy(&master).unwrap_err();
+        let lead = format!(
+            "setting receive.denyNonFastForwards in {}: ",
+            config.display()
+        );
+        let tail = format!(
+            ". skein will not leave a master copy that takes a forced push, so it stopped here \
+             and nothing was started or added.\n  `git config --file {} \
+             receive.denyNonFastForwards true` on the fleet is what failed; once it succeeds, do \
+             again what this refused.",
+            config.display()
+        );
+        assert!(
+            why.starts_with(&lead) && why.ends_with(&tail) && why.len() > lead.len() + tail.len(),
+            "{why}"
+        );
+        // A folder git reads but will not commit: a `git` ahead on `$PATH` that refuses `commit`
+        // and hands every other command to the real one, the stand-in `no_host_credential` uses.
+        let real = std::process::Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
+        assert!(real.starts_with('/'), "no git on $PATH: {real:?}");
+        let bin = home.join("no-commit");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            bin.join("git"),
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = commit ] && {{ echo 'fatal: the stand-in \
+                 refuses commits' >&2; exit 128; }}; done\nexec {real} \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        env.set(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+        let readable = home.join("readable");
+        std::fs::create_dir_all(&readable).unwrap();
+        std::fs::write(readable.join("notes.txt"), "x").unwrap();
+        assert_eq!(
+            add_machine_only_repo("notes", LocalStart::Folder(&readable)).unwrap_err(),
+            "committing the folder's files: fatal: the stand-in refuses commits. Nothing was \
+             added.\n  git's words say what stopped it; once that is put right, add notes again, \
+             or start it empty."
+        );
+        assert!(load_repos().is_empty(), "a refused commit left a repo");
+        assert!(
+            !master_path("notes").exists(),
+            "a refused commit left a master copy"
+        );
     }
 
     /// **On a machine set to hold no repos every way of adding one is refused with the switch's
