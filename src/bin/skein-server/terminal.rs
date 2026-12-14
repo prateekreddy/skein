@@ -687,6 +687,24 @@ async fn pump_pty(socket: &mut WebSocket, cmd: CommandBuilder, own_fault: &str) 
         tokio::select! {
             out = out_rx.recv() => match out {
                 Some(bytes) => {
+                    // **This await is the input side's defect pointing the other way, and it is
+                    // left on purpose** (SKEIN-753). A client that stops reading stalls the whole
+                    // loop here: measured with a raw socket that paused after the upgrade under a
+                    // `yes` flood, a resize and then a Close frame went unseen for the 10s each was
+                    // watched for, and only dropping the TCP connection ended the session.
+                    //
+                    // No browser is that client. Against Chromium with xterm.js under the same
+                    // flood, 86 resizes reached the PTY within 233ms at worst. Chromium stops
+                    // draining only while the page's main thread is blocked (8s of busy loop held
+                    // this send for up to 7.3s), a blocked page sends no input, resize or Close
+                    // either, and resizes after the block were back under 260ms. A tab closed while
+                    // blocked ended the session in 80-170ms, and `ws.close()` under the flood in
+                    // 202ms, because a live page keeps reading until the close handshake is done.
+                    // A peer that is gone without a FIN is caught by TCP's own timeout whether
+                    // or not this awaits, as the keepalive ping only queues behind it. So the await
+                    // is backpressure and costs nothing a person can see. Bounding it with a
+                    // disconnect or a drop would build for a client that does not exist, and the
+                    // output channel must not be made unbounded: the PTY produces without limit.
                     if socket.send(Message::Binary(bytes)).await.is_err() { break; }
                 }
                 None => { child_ended = true; break; } // PTY closed (child exited)
