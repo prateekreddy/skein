@@ -969,7 +969,7 @@ mod tests {
     /// stand-in doorway writes down the PATH and `BASH_ENV` it was handed, then removes itself so
     /// the loop ends.
     ///
-    /// What makes it fail: `skein_door_start` without its `env … PATH=` pin. The pane then runs the
+    /// What makes it fail: `skein_door_start` without its `PATH=` pin. The pane then runs the
     /// planted `python3`, which is the first assertion; a pin that kept `BASH_ENV` fails the third.
     #[test]
     fn the_supervisor_runs_on_the_fixed_path_whatever_path_started_it() {
@@ -1102,7 +1102,7 @@ mod tests {
     fn door_sh_pins_the_same_path_a_place_does() {
         assert!(
             DOOR_SH.contains(&format!(
-                "env -u BASH_ENV -u ENV PATH={}",
+                "unset BASH_ENV ENV\n    PATH={}\n    export PATH\n",
                 crate::place::FLEET_PATH
             )),
             "src/door.sh's skein_door_start no longer pins FLEET_PATH"

@@ -161,12 +161,21 @@ skein_door_pane() {
 # which names a file a box can write. Every program skein-server runs by bare name is in /usr/bin;
 # `skein` is the sibling of the server's own executable, a build exports its own cargo, and the
 # fleet login exports the PATH a box runs on.
+#
+# A subshell rather than `env`: `tmux` itself is found on the caller's PATH, as everything else the
+# caller runs is, and only what tmux starts gets the fixed one. The caller's shell is its own; the
+# server's is what this decides.
 skein_door_start() {
   _start_sock=$1
   shift
   _start_pane=$(skein_door_pane "$@") || return 1
-  env -u BASH_ENV -u ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    tmux -S "$_start_sock" new-session -d -s skein-server "$_start_pane"
+  _start_tmux=$(command -v tmux) || return 1
+  (
+    unset BASH_ENV ENV
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    export PATH
+    exec "$_start_tmux" -S "$_start_sock" new-session -d -s skein-server "$_start_pane"
+  )
 }
 
 # _door_started PID
