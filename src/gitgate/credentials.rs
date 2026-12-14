@@ -687,19 +687,19 @@ fn missing_reads(token: &Secret, slug: &str, branch: Option<&str>) -> Vec<&'stat
 
 /// Whether `why` is [`crate::github`]'s sentence for a 403.
 fn forbidden(why: &str) -> bool {
-    rejected(why).is_some_and(|said| said.starts_with("403"))
+    crate::github::answered_status(why) == Some(403)
 }
 
 /// GitHub's own words, when `why` is [`crate::github`]'s sentence for a 401, 403 or 404 — the
 /// statuses that mean this token was turned down — and `None` for anything else.
+///
+/// The status is read with [`crate::github::answered_status`] (SKEIN-1866). Its sentence is
+/// "GitHub said {status}: …" or "GitHub answered {status}…", so GitHub's words are what follows the
+/// first two of its words: the status onward, as this has always quoted them.
 fn rejected(why: &str) -> Option<&str> {
-    let said = why
-        .strip_prefix("GitHub said ")
-        .or_else(|| why.strip_prefix("GitHub answered "))?;
-    ["401", "403", "404"]
-        .iter()
-        .any(|s| said.starts_with(s))
-        .then_some(said)
+    matches!(crate::github::answered_status(why), Some(401 | 403 | 404))
+        .then(|| why.splitn(3, ' ').nth(2))
+        .flatten()
 }
 
 /// What GitHub said about one token for every repository it is to cover.
@@ -839,7 +839,7 @@ fn owner_repos(token: &Secret, owner: &str) -> Result<(Vec<String>, bool), Strin
         crate::github::get_json_and_headers(&path, token, within)
     };
     let (listed, headers) = match ask("orgs") {
-        Err(e) if rejected(&e).is_some_and(|said| said.starts_with("404")) => ask("users")?,
+        Err(e) if crate::github::answered_status(&e) == Some(404) => ask("users")?,
         other => other?,
     };
     let classic = crate::github::header_in(&headers, "x-oauth-scopes").is_some_and(|scopes| {
@@ -2983,6 +2983,41 @@ mod tests {
             .asked()
             .iter()
             .any(|p| p == "/a/two.git/info/refs?service=git-receive-pack"));
+    }
+
+    /// **An owner GitHub has no organisation for is asked about as a user** — `owner_repos` reads
+    /// a 404 on `/orgs/{owner}/repos` as "not an organisation" and lists `/users/{owner}/repos`
+    /// instead, so a personal account's sibling repositories are still tried.
+    ///
+    /// What fails it: `owner_repos` falling back on any status other than 404, or reading the
+    /// status from anywhere but [`crate::github::answered_status`] in a way that misses this one
+    /// (SKEIN-1866) — the 404 is then returned as an error, the reach is incomplete, and a/two is
+    /// never listed.
+    #[test]
+    fn an_owner_that_is_no_organisation_is_listed_as_a_user() {
+        let (_lock, home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        let api = github_for_a(LISTING, &[("a/two", 200)]);
+        {
+            let mut routes = api.routes.lock().unwrap();
+            routes.iter_mut().for_each(|r| {
+                if r.0 == "/orgs/a/repos" {
+                    r.1 = 404;
+                    r.2 = r#"{"message":"Not Found"}"#.into();
+                }
+            });
+            routes.push(route("/users/a/repos", 200, LISTING));
+        }
+        pinned(&mut env, &home, &api.url);
+
+        store_repo_token_checked("a/one", "skein-test-personal").unwrap();
+        let c = credential_for("a/one").unwrap().0;
+        assert_eq!(
+            (c.reaches_all, c.reaches_more.clone()),
+            (false, vec!["a/two".to_string()]),
+            "the user's repositories were not asked about after the organisation 404: {:?}",
+            api.asked()
+        );
     }
 
     /// **A token that can push to its own repo alone is not flagged — even where the REST API says
