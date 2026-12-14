@@ -720,6 +720,23 @@ If you touched the page, run the browser suite for what you touched as well. The
 the cockpit bundle are embedded in the binary and `cargo build` does not run node, so a stale one is
 a cockpit quietly serving last week's code.
 
+**And after any change under `src/web/next/` or `cockpit/src/`, run the whole node tier, whatever
+you touched:**
+
+```sh
+cargo test --test browser_suites the_cockpit_suites_that_need_no_browser_pass
+```
+
+A node suite lifts page functions out of `src/web/next.html` by name (`grab` in
+`tests/ui/lift.mjs`) and runs them with only what it lifted or stubbed beside them. So a lifted
+function that gains a call to anything else fails in that suite with a `ReferenceError`, and in no
+other. Which suite that is has nothing to do with which page or feature you changed. b5728ed added
+one such call; the lane ran the suite for its own page, and the break surfaced only in the
+coordinator's full run (SKEIN-1170). The suites that lift are the ones
+`grep -l 'grab(' tests/ui/*.mjs` names. Each is in `NODE_SUITES`, so the command above runs them
+all without chromium. A lifting suite added to `BROWSER_SUITES` would need the whole
+`cargo test --test browser_suites` instead.
+
 After every browser run, check that it left nothing running:
 
 ```sh
