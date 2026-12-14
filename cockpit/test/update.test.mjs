@@ -58,9 +58,18 @@ test("a refused token is sent where that token is replaced", () => {
 
 test("a refused restart says why, and offers the command when there is one", () => {
   const h = { port: 7878, server: 42, doorway: 0 };
-  assert.deepEqual(updRestartRefused({ ok: false, why: "no-doorway", holder: h }), { tone: "warn", text: UPD_WORDS.noDoorway(h), cmd: "kill 42" });
-  assert.deepEqual(updRestartRefused({ ok: false, why: "nothing-newer" }), { tone: "", text: UPD_WORDS.nothingNewer, cmd: "" });
+  assert.deepEqual(updRestartRefused({ ok: false, why: "no-doorway", holder: h }), { tone: "warn", text: UPD_WORDS.noDoorway(h), cmd: "kill 42", declined: UPD_WORDS.noDoorwayDeclined(h) });
+  assert.deepEqual(updRestartRefused({ ok: false, why: "nothing-newer" }), { tone: "", text: UPD_WORDS.nothingNewer, cmd: "", declined: "" });
   assert.equal(updRestartRefused({ ok: false, error: "boom" }).text, "Could not restart: boom");
+});
+
+test("the restart's kill line says what leaving it unrun leaves (SKEIN-452)", () => {
+  // Fails if the line is offered with no cost of declining, or if that sentence stops naming the
+  // server it is about, or reads as a fault.
+  const r = updRestartRefused({ ok: false, why: "no-doorway", holder: { port: 7878, server: 42, doorway: 0 } });
+  assert.match(r.declined, /^If you don't: this server \(pid 42\) goes on serving this page/);
+  assert.match(r.declined, /Nothing breaks\.$/);
+  assert.equal(updRestartRefused({ ok: false, why: "no-doorway" }).declined, "", "no command, so nothing to decline");
 });
 
 test("Claude Code offers no Roll out, a Rust toolchain that passed does, and Remove is the server's word", () => {

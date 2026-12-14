@@ -393,6 +393,28 @@ export function fleetJoinTunnel(status, text) {
   } catch { return null; }
 }
 
+// What the join says above the tunnel's line, when the other machine is reached through SSH and
+// its tunnel is not open: `{ said, tone }`. An offer, not a fault (SKEIN-452), so not in red.
+export function fleetJoinTunnelSaid() {
+  return { said: "The other machine is reached through SSH, and the tunnel to it is not open. Run this in a terminal on this Mac:", tone: "" };
+}
+
+// What became of the tunnel to a machine just forgotten, from the forget answer's `tunnel`
+// (`{ ended, said }` or `{ ended: false, prompt }`, SKEIN-1794): a sentence, and the line for the
+// person when the ssh is still running and nobody ended it. Null for a machine not reached
+// through SSH. The line is offered, not demanded: an ssh left running carries nothing to a machine
+// that is forgotten (`Act::Untunnel`'s cost of no), so it is not said as a fault (SKEIN-452).
+export function fleetForgetTunnel(answer) {
+  const t = answer && answer.tunnel;
+  if (!t || typeof t !== "object") return null;
+  const said = typeof t.said === "string" ? t.said.trim().replace(/\.$/, "") : "";
+  const prompt = fleetTunnelPrompt(t.prompt);
+  if (prompt) return { said: "Its ssh is still running on this Mac. To end it, run this in a terminal here:", prompt, tone: "" };
+  if (t.ended === true) return { said: "Its tunnel is closed: the warden ended the ssh.", prompt: null, tone: "ok" };
+  if (t.ended === false) return { said: said ? `Its tunnel stays open: ${said}.` : "Its tunnel stays open.", prompt: null, tone: "ok" };
+  return { said: `Whether its tunnel was closed is not known${said ? `: ${said}` : ""}.`, prompt: null, tone: "bad" };
+}
+
 // What the page says while it waits for a tunnel it asked the person to open, from
 // `POST /api/machine/tunnel/up` (`{ up, said }`): `done` once it answers.
 export function fleetTunnelWaiting(res) {
@@ -411,7 +433,9 @@ export function fleetTunnelRow(row) {
   if (r.up === true) return { text: `${name}: the SSH tunnel${through} is up.`, tone: "ok", prompt: null };
   return {
     text: `${name}: the SSH tunnel${through} is not up, so this machine cannot reach ${name}. Open it with the warden, or run the line below in a terminal on this Mac.`,
-    tone: "bad",
+    // Not a fault (SKEIN-452): a tunnel nobody opened is what declining the line leaves, and the
+    // line's own "If you don't" says nothing else changes. Said plainly, in the page's dim voice.
+    tone: "",
     prompt: fleetTunnelPrompt(r.tunnel),
   };
 }
@@ -426,7 +450,8 @@ export function fleetTunnelOpened(status, text) {
   if (status === 200 && v && v.tunnel) {
     const prompt = fleetTunnelPrompt(v.tunnel);
     const warden = prompt && prompt.wardenSaid ? ` The warden said: ${prompt.wardenSaid}` : "";
-    return { said: `The warden did not open it, so it is yours to run.${warden}`, tone: "bad", prompt };
+    // The warden declining, or not being there, hands the line over; it is not a failure.
+    return { said: `The warden did not open it, so it is yours to run.${warden}`, tone: "", prompt };
   }
   const why = v && typeof v.error === "string" && v.error ? v.error : (raw || `the server answered ${status}`);
   return { said: `Not opened: ${why}`, tone: "bad", prompt: null };

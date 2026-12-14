@@ -59,6 +59,8 @@ export const UPD_WORDS = {
   didNotTake: (h, want, secs) => h
     ? `The restart did not take: after ${secs} seconds this page is still served by ${h.build} (pid ${h.server}), not ${want}. ${h.doorway ? `The doorway (pid ${h.doorway}) holds port ${h.port}.` : `No skein doorway holds port ${h.port}.`} What the doorway says is here:`
     : `The restart did not take: nothing has answered this page for ${secs} seconds. The doorway should be starting ${want}; what it says is here:`,
+  // What leaving the `kill` line unrun leaves (SKEIN-452): the third part of a proposed command.
+  noDoorwayDeclined: h => `If you don't: this server (pid ${h && h.server}) goes on serving this page on the build it runs now, and the installed build waits until this server next stops. Nothing breaks.`,
   restartFailed: why => `Could not restart: ${why}`,
   copy: "Copy",
   copied: "Copied",
@@ -128,12 +130,16 @@ export function updStalledMinutes(quiet) {
   return Math.max(5, Math.floor((Number(quiet) || 0) / 60));
 }
 
-// What a refused restart says: `{ tone, text, cmd }`, `cmd` a command to copy when there is one.
+// What a refused restart says: `{ tone, text, cmd, declined }`, `cmd` a command to copy when there
+// is one and `declined` what leaving it unrun leaves, "" when there is no command.
 export function updRestartRefused(r) {
   r = r || {};
-  if (r.why === "no-doorway") return { tone: "warn", text: UPD_WORDS.noDoorway(r.holder), cmd: r.holder ? `kill ${r.holder.server}` : "" };
-  if (r.why === "nothing-newer") return { tone: "", text: UPD_WORDS.nothingNewer, cmd: "" };
-  return { tone: "warn", text: UPD_WORDS.restartFailed(r.error || r.why || "no reason given"), cmd: "" };
+  if (r.why === "no-doorway") {
+    const cmd = r.holder ? `kill ${r.holder.server}` : "";
+    return { tone: "warn", text: UPD_WORDS.noDoorway(r.holder), cmd, declined: cmd ? UPD_WORDS.noDoorwayDeclined(r.holder) : "" };
+  }
+  if (r.why === "nothing-newer") return { tone: "", text: UPD_WORDS.nothingNewer, cmd: "", declined: "" };
+  return { tone: "warn", text: UPD_WORDS.restartFailed(r.error || r.why || "no reason given"), cmd: "", declined: "" };
 }
 
 // One version's state, in words.

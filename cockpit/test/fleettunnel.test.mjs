@@ -1,7 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  fleetJoinTunnel, fleetTunnelOpened, fleetTunnelPrompt, fleetTunnelRow, fleetTunnelWaiting,
+  fleetForgetTunnel, fleetJoinTunnel, fleetJoinTunnelSaid, fleetTunnelOpened, fleetTunnelPrompt,
+  fleetTunnelRow, fleetTunnelWaiting,
 } from "../src/fleetset.mjs";
 
 const line = "ssh '-N' '-L' '127.0.0.1:41900:127.0.0.1:7879' '-p' '22' '--' 'agent@mini-01.example.net'";
@@ -33,7 +34,7 @@ test("the page waits for the tunnel until the server says it answers", () => {
 test("a paired machine's tunnel says up or down, and down offers the line", () => {
   // Fails if a down tunnel offers no line, an up one offers one, or the name is lost.
   const down = fleetTunnelRow({ name: "mini-01", address: "ssh://agent@mini-01.example.net", up: false, tunnel });
-  assert.equal(down.tone, "bad");
+  assert.notEqual(down.tone, "bad", "a tunnel nobody opened is shown as a fault (SKEIN-452)");
   assert.match(down.text, /mini-01: the SSH tunnel \(ssh:\/\/agent@mini-01\.example\.net\) is not up/);
   assert.equal(down.prompt.command, line);
   const up = fleetTunnelRow({ name: "mini-01", up: true, tunnel });
@@ -51,4 +52,19 @@ test("opening a tunnel says up, yours to run with what the warden said, or the r
   const no = fleetTunnelOpened(502, JSON.stringify({ error: "nothing answered through it" }));
   assert.equal(no.said, "Not opened: nothing answered through it");
   assert.equal(no.prompt, null);
+});
+
+test("a declined tunnel line is an offer, not a fault (SKEIN-452)", () => {
+  // Fails if any surface that hands the person the ssh line, or shows what declining it left, says
+  // so in red: the down row, the warden handing the line over, the join's lead, and the forget's
+  // still-running ssh. A tunnel whose fate is not known stays red, because that is not a decline.
+  assert.notEqual(fleetTunnelRow({ name: "mini-01", up: false, tunnel }).tone, "bad", "the down row");
+  assert.notEqual(fleetTunnelOpened(200, JSON.stringify({ up: false, tunnel })).tone, "bad", "the warden handing over the line");
+  assert.notEqual(fleetJoinTunnelSaid().tone, "bad", "the join's lead");
+  assert.match(fleetJoinTunnelSaid().said, /Run this in a terminal on this Mac:$/);
+  const forgot = fleetForgetTunnel({ tunnel: { ended: false, prompt: tunnel } });
+  assert.equal(forgot.prompt.command, line);
+  assert.notEqual(forgot.tone, "bad", "the forget's still-running ssh");
+  assert.equal(fleetForgetTunnel({ tunnel: {} }).tone, "bad", "not knowing is still not a decline");
+  assert.equal(fleetForgetTunnel({}), null);
 });
