@@ -607,6 +607,8 @@ const BOX_SETTING_WHEN = {
   // up, so a running box keeps the cover it was born with until it restarts (the board's `stale`
   // key "exposure" says when those differ).
   exposure: "From this box's next start.",
+  // `fleet::refuse_if_uncovered` reads it as a box is started, so it is a start that it changes.
+  uncovered: "From this box's next start.",
   agent: "From the agent's next start.",
 };
 
@@ -671,6 +673,24 @@ function boxSettingRows(cur, connections = []) {
   // A server that does not send `exposure` gets no row rather than a guess.
   const cover = Object.hasOwn(BOX_COVER_SAYS, c.exposure || "") ? BOX_COVER_SAYS[c.exposure] : null;
   if (cover) rows.push({ key: "exposure", label: "Mount cover", when: BOX_SETTING_WHEN.exposure, kind: "fact", ...cover });
+  // Under it, the one thing about the cover a person can set (SKEIN-863): whether skein may start
+  // this box with none, which it otherwise refuses (`fleet::refuse_if_uncovered`, whose refusal
+  // names this row by its label). Only where it means something: a box that matches no repo, or
+  // one already allowed, so the permission can be taken back. The repository is the fix and is
+  // named first; this is the way round it.
+  if (c.exposure === "uncovered" || c.uncovered_allowed) {
+    rows.push({
+      key: "uncovered", label: "Start uncovered", when: BOX_SETTING_WHEN.uncovered, kind: "switch",
+      value: !!c.uncovered_allowed,
+      hint: c.exposure !== "uncovered"
+        ? "On, but it no longer matters: this box matches a repo now, so it starts with its cover."
+        : c.uncovered_allowed
+          ? "On: skein starts this box with no mount cover, so it reads and writes every repo's files. "
+            + "Adding the repo it is for gives it its cover, and then this no longer matters."
+          : "Off: skein will not start this box. The fix is its repo: add the repo it is for, or name "
+            + "the box after one. On starts it anyway, reading and writing every repo's files.",
+    });
+  }
   rows.push({ key: "agent", label: "Agent", when: BOX_SETTING_WHEN.agent, kind: "fact", value: c.agent || "claude" });
   return rows;
 }
@@ -692,6 +712,7 @@ function boxSettingWrite(key, value) {
     return { path: "disk", body: { limit: v || null } };
   }
   if (key === "privileged") return { path: "privileged", body: { on: !!value } };
+  if (key === "uncovered") return { path: "uncovered", body: { on: !!value } };
   return null;
 }
 
@@ -2581,6 +2602,9 @@ function inboxItems(rows) {
       text: r.source === "setup" || ci ? inboxSentence(r.headline || "") : (r.headline || r.state || ""),
       why: r.why || "",
       fix: r.fix || "",
+      // What leaving a failed check costs (`HealthCheck::if_declined`, SKEIN-1839), drawn under
+      // "What it stops" as a dead login's is: the third part of what a fix line proposes.
+      stops: r.if_declined || "",
       blocked: r.blocked || "",
       id: r.id || (r.disk && r.disk.id) || "",
       asked: r.asked || "",
@@ -3667,7 +3691,7 @@ function loginRestartAlso(name, health) {
 // health, not by the answer: `ok` only once the check no longer names the box.
 function loginRestarted(name, plan, answer, health) {
   if (!answer || !answer.ok) {
-    return { ok: false, text: `${plan.failed}: ${String((answer && answer.error) || "no reason given").trim().replace(/[.\s]+$/, "")}. Restart it again, or run \`skein restart ${name}\` in a shell.` };
+    return { ok: false, text: `${plan.failed}: ${String((answer && answer.error) || "no reason given").trim().replace(/[.\s]+$/, "")}. Restart it again, or run \`skein restart ${name}\` in a shell. Until one works, ${name} waits at Claude Code's sign-in screen and does no work.` };
   }
   if (!signInBoxes(health).includes(name)) {
     return { ok: true, text: `${plan.done} It started with the fleet's login, and Claude Code no longer waits at its sign-in screen.` };
@@ -3707,10 +3731,14 @@ function loginClosed(runtime, said, live) {
   return {
     ok: false,
     text: told
-      ? `${close(told.charAt(0).toUpperCase() + told.slice(1))} ${runtime} is still not signed in; log in again, or run \`skein login\` in a shell.`
-      : `The sign-in closed and ${runtime} is still not signed in. Log in again, and type /login once it starts; or run \`skein login\` in a shell.`,
+      ? `${close(told.charAt(0).toUpperCase() + told.slice(1))} ${runtime} is still not signed in; log in again, or run \`skein login\` in a shell. ${loginUntil(runtime)}`
+      : `The sign-in closed and ${runtime} is still not signed in. Log in again, and type /login once it starts; or run \`skein login\` in a shell. ${loginUntil(runtime)}`,
   };
 }
+
+// What not logging in again costs, said after the command (SKEIN-1839): the fleet's login is what
+// every box is handed when it starts.
+const loginUntil = runtime => `Until one works, every box that starts or restarts has no working ${runtime} login.`;
 
 // Whether `/api/health` says a runtime's fleet login works: listed as signed in, and not dead.
 function loginLive(health, runtime) {
@@ -4275,7 +4303,8 @@ function termOriginSays(page) {
     body: `This page is open at ${origin}, and skein refuses its terminals to an address it does not serve. `
       + "Open the cockpit at its own address instead (`skein doctor` prints it). "
       + `If a proxy of yours serves skein here, add ${host} to SKEIN_ALLOWED_ORIGINS where skein-server is started, `
-      + "restart skein-server, and press Try again.", offer: true };
+      + "restart skein-server, and press Try again. Until you do one or the other, no terminal opens on this page; "
+      + "the boxes themselves go on working.", offer: true };
 }
 
 // Whether an automatic try may go now: the floor above, per terminal.

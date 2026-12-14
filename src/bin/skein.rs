@@ -854,10 +854,13 @@ fn cmd_doctor() -> Result<(), String> {
         false => println!("{OK} registry      {DIM}{}{RESET}", registry.detail),
         true => {
             println!("{BAD} registry      {}", registry.detail);
-            println!(
-                "{DIM}              from {} — {}{RESET}",
-                skein::registry::registry_origin(),
-                registry.fix
+            way_out(
+                &format!(
+                    "from {} — {}",
+                    skein::registry::registry_origin(),
+                    registry.fix
+                ),
+                &registry.if_declined,
             );
         }
     }
@@ -930,9 +933,7 @@ fn cmd_doctor() -> Result<(), String> {
             skein::health::label("warden"),
             w.detail
         );
-        if !w.fix.is_empty() {
-            println!("{DIM}              {}{RESET}", w.fix);
-        }
+        check_way_out(&w);
     }
 
     {
@@ -1016,19 +1017,25 @@ fn cmd_doctor() -> Result<(), String> {
             .collect::<Vec<_>>();
         if !expired.is_empty() {
             println!("{BAD} logins        {said}");
-            println!(
-                "{DIM}              → every box holds the same dead token, so each one only LOOKS \
-                 like it wants its own sign-in; one `skein login {}` heals the whole fleet{RESET}",
-                expired[0]
+            way_out(
+                &format!(
+                    "every box holds the same dead token, so each one only LOOKS like it wants its \
+                     own sign-in; one `skein login {}` heals the whole fleet",
+                    expired[0]
+                ),
+                "every box that starts or restarts is handed the dead login and waits at its \
+                 sign-in screen, doing no work, until the fleet is signed in again",
             );
         } else if logins.iter().any(|l| matches!(l.state, LoginState::Live)) {
             println!("{OK} logins        {DIM}{said} — every new box inherits this{RESET}");
         } else {
             // Not a fault: all three model-credential paths are opt-in and a fleet on API keys
             // never has a login here.
-            println!(
-                "{WARN} logins        none — `skein login <runtime>` signs the fleet in once \
-                 {DIM}(unless the fleet runs on API keys){RESET}"
+            println!("{WARN} logins        none {DIM}(fine if the fleet runs on API keys){RESET}");
+            way_out(
+                "`skein login <runtime>` signs the fleet in once, and every box inherits it",
+                "each box opens on its agent's sign-in screen and does no work until it is \
+                 signed in by hand, one box at a time",
             );
         }
     }
@@ -1052,9 +1059,7 @@ fn cmd_doctor() -> Result<(), String> {
         );
         // The way out, on its own line and indented under the fault it clears. A diagnostic that
         // names a problem and not its remedy has handed over the half nobody can act on.
-        if !g.fix.is_empty() {
-            println!("{DIM}              → {}{RESET}", g.fix);
-        }
+        check_way_out(&g);
     }
 
     // How long that credential has left (SKEIN-928). Directly under the scope line, because the two
@@ -1077,9 +1082,7 @@ fn cmd_doctor() -> Result<(), String> {
             skein::health::label("token_expiry"),
             t.detail
         );
-        if !t.fix.is_empty() {
-            println!("{DIM}              → {}{RESET}", t.fix);
-        }
+        check_way_out(&t);
     }
 
     // Which boxes nothing bounds. Beside the fleet cgroups above and not folded into them, because
@@ -1103,9 +1106,10 @@ fn cmd_doctor() -> Result<(), String> {
                 },
                 uncapped.join(", ")
             );
-            println!(
-                "{DIM}              → a runaway build in one of these reaches the whole sandbox; \
-                 `skein restart <box>` puts it under the current plan{RESET}"
+            way_out(
+                "`skein restart <box>` puts it under the current plan",
+                "a runaway build in any of these can use all the memory the boxes share and get \
+                 processes in every other box killed, until each is restarted",
             );
         }
     }
@@ -1121,9 +1125,7 @@ fn cmd_doctor() -> Result<(), String> {
             skein::health::Level::Unknown => WARN,
         };
         println!("{mark} {:<13} {}", skein::health::label("disk"), d.detail);
-        if !d.fix.is_empty() {
-            println!("{DIM}              → {}{RESET}", d.fix);
-        }
+        check_way_out(&d);
     }
 
     // Which boxes are running under an older isolation. Its own line because there is no other way
@@ -1140,9 +1142,7 @@ fn cmd_doctor() -> Result<(), String> {
             skein::health::Level::Unknown => WARN,
         };
         println!("{mark} {:<13} {}", skein::health::label("cover"), c.detail);
-        if !c.fix.is_empty() {
-            println!("{DIM}              → {}{RESET}", c.fix);
-        }
+        check_way_out(&c);
     }
 
     // skein-managed repos + its own kit (the repo-agnostic path).
@@ -1413,9 +1413,7 @@ fn cmd_doctor() -> Result<(), String> {
                     skein::health::Level::Unknown => WARN,
                 };
                 println!("{mark} box agent     {}", a.detail);
-                if !a.fix.is_empty() {
-                    println!("{DIM}              → {}{RESET}", a.fix);
-                }
+                check_way_out(&a);
             }
         }
         // The ceiling is the whole reason one runaway box does not take the others down.
@@ -1548,6 +1546,22 @@ fn cmd_doctor() -> Result<(), String> {
         "\n{DIM}host notes:{RESET}\n  {DIM}· runtimes: {runtimes}; each uses its native resume command and its own tmux session.\n  · jq and tmux are required managed-box dependencies; creation fails if either cannot be installed.\n  · a box reaches GitHub over HTTPS with its repository's identity's token, and none when the\n    repository has no identity. skein speaks only HTTPS to git hosts: it uses no key and no\n    ssh-agent, and sets none up for a box.{RESET}"
     );
     Ok(())
+}
+
+/// The way out under a doctor line, and what leaving it costs (SKEIN-452, SKEIN-1839): every
+/// command skein proposes says what happens if the person does not run it. Both are arguments, so
+/// a line cannot offer the first without saying the second.
+fn way_out(fix: &str, if_declined: &str) {
+    println!("{DIM}              → {fix}{RESET}");
+    println!("{DIM}                if you don't: {if_declined}{RESET}");
+}
+
+/// [`way_out`] for a check from the health report, which carries both, and only when it is a
+/// fault: a satisfied or unknown check proposes nothing.
+fn check_way_out(check: &skein::health::HealthCheck) {
+    if !check.fix.is_empty() {
+        way_out(&check.fix, &check.if_declined);
+    }
 }
 
 /// Is `prog` runnable on PATH? (NotFound = absent; any other outcome means it exists.)

@@ -40,6 +40,9 @@ pub(crate) fn github_reach_line(reach: GithubReach, fleet: &str) -> HealthCheck 
                  command for the owner to run on their host:  sbx policy allow network --sandbox \
                  {fleet} github.com,api.github.com"
             ),
+            "every GitHub call skein makes with its own tokens fails — a box's push with its \
+             scoped token, and the Inbox's reads of pull requests and CI — for as long as the \
+             policy blocks GitHub",
         ),
     }
 }
@@ -183,6 +186,8 @@ pub(crate) fn proxy_injection_line(seen: ProxyCredential, fleet: &str) -> Health
                  tokens. Set it again after any fleet rebuild: `sbx rm` deletes a sandbox-scoped \
                  secret along with the sandbox"
             ),
+            "any box can go on reading and pushing to every repository the account reaches, \
+             whatever token skein gave it, until what the sandbox injects is changed on the host",
         ),
         ProxyCredential::Untouched => HealthCheck::satisfied(
             "the sandbox proxy adds no credential of its own to GitHub — a deliberately invalid \

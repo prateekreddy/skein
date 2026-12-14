@@ -129,19 +129,13 @@ USAGE = (
 # **What would delete this table.** `REQUIREMENTS` holds `common::Tool`s, each either a name probed
 # with `command -v` or a CAPABILITY carrying the probe that answers it, which `bwrap` and `chromium`
 # both are. Every entry here is another capability of that shape that has no name yet. Give them one
-# — `cgroups`, `not-root`, `login-shell-path`, `proc` — write the `pub fn … -> bool` beside
+# — `cgroups`, `not-root`, `proc` — write the `pub fn … -> bool` beside
 # `bwrap_works` and `chromium_ready`, declare a `Tool` that names it in its `probe:`, and each row
 # here becomes an ordinary requirement that scopes the binary instead of excusing a guard inside it.
 # **Nothing here or in `capabilities()` needs teaching the new name**: the probe and the command it
 # runs are read out of that file. That is strictly better than this table, because it would also
 # make the refusal FAIL on a machine that does have the capability.
 ENVIRONMENTAL = [
-    (
-        "src/fleet/fleetlogin.rs",
-        "the_login_terminal_brings_the_same_scratch_directory_the_model_call_does",
-        "a login shell that rewrites PATH never reaches the stub the test plants, and which shell "
-        "that is is a property of the machine rather than of this tree",
-    ),
     (
         "src/fleet/resize.rs",
         "a_places_directory_that_cannot_be_listed_fails_the_census",

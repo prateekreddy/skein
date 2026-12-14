@@ -272,7 +272,7 @@ pub fn ensure_fleet_door(sandbox: &str) -> Result<(), String> {
 /// pid is a number that gets reused, so it counts only when the process is alive **and** is this
 /// doorway, which `/proc/<pid>/cmdline` says exactly. A stamp left by a doorway that was killed
 /// names a dead pid and reads as closed, which is the honest answer.
-fn door_holds_port(sandbox: &str, port: u16) -> bool {
+pub fn door_holds_port(sandbox: &str, port: u16) -> bool {
     door_pid(sandbox, port).is_some()
 }
 
@@ -302,7 +302,7 @@ fn door_pid_script(port: u16) -> String {
 /// A start returns before the python behind it has bound, so an immediate read of the stamp is a
 /// question asked too early — and the answer it gets ("no doorway") is the one that refuses to
 /// publish. The window is generous because what it guards is a mapping skein will not take back —
-/// see [`publish_cockpit_port`], which is where that rule and its reason live.
+/// see [`door_refusal`], which is where that rule and its reason live.
 fn door_settles(sandbox: &str, port: u16) -> bool {
     let attempts = 20;
     for attempt in 0..attempts {
@@ -350,7 +350,7 @@ pub fn reload_command() -> String {
 }
 
 /// What the doorway's pane last said — where a server that will not start says why. The same
-/// command [`cockpit_port_advice`] gives for a door that is not held.
+/// command `door_refusal` names for a door that is not held.
 pub fn doorway_pane_command() -> String {
     format!(
         "tmux -S {} capture-pane -p -t {}",
@@ -447,7 +447,7 @@ fn stop_server_script() -> String {
 /// Deliberately not [`stop_server`], which is a teardown: ending the session ends the doorway, and
 /// a doorway that lets go of the port reopens exactly the hole the doorway exists to close. The
 /// `sbx` mapping outlives the process holding it and skein does not withdraw it
-/// ([`cockpit_port_advice`]) — a box that binds the freed port becomes the cockpit, and the browser
+/// (`door_refusal`) — a box that binds the freed port becomes the cockpit, and the browser
 /// hands it the fleet token on the first request (architecture §9.4). Note the hole is the SANDBOX
 /// end of the mapping, which no host-side withdrawal reaches: `--unpublish` would not close this
 /// one even if skein called it. A stop that costs you that is not a stop anybody wants.
@@ -485,29 +485,17 @@ pub fn stop_serving(sandbox: &str) -> Result<String, String> {
     Ok(was)
 }
 
-/// **Is it safe to tell somebody to publish the cockpit's port?** — §9.4's guard, moved to the
-/// actor that now performs the act.
+/// Why the cockpit's port is not to be published while the doorway does not hold it — §9.4's
+/// guard, which [`ask_warden_to_publish_cockpit_port_at_start`] puts before every ask.
 ///
-/// `ensure_fleet_server` used to hold this: it refused to publish onto a port the doorway did not
-/// hold, because a mapping published to a squatter has handed the browser and the fleet token over
-/// by the time anyone could take it back — and skein withdraws nothing. Deleting it (SKEIN-576)
-/// deleted that refusal, and the person who now runs `sbx ports --publish` is acting on what skein
-/// told them. **So the guard did not go with the publisher; it went with the advice.** A guard that
-/// is fooled no longer publishes to a squatter itself. It advises somebody else to, and that holds
-/// for the warden's `publish` doer too (SKEIN-1130): nothing is put to it for a port this refuses.
+/// `ensure_fleet_server` used to hold this guard: it refused to publish onto a port the doorway did
+/// not hold, because a mapping published to a squatter has handed the browser and the fleet token
+/// over by the time anyone could take it back — and skein withdraws nothing. Deleting it (SKEIN-576)
+/// did not delete the hazard. **The guard went with whoever is asked to publish next**, which is
+/// the warden's `publish` doer (SKEIN-1130): nothing is put to it for a port this refuses.
 ///
 /// The judgement is the stamp and never a TCP connect ([`door_holds_port`]): a squatter accepts
 /// exactly as the doorway does, which is the whole of §9.4.
-pub fn cockpit_port_advice(sandbox: &str) -> Result<crate::operation::Operation, String> {
-    let port = server_sandbox_port();
-    if !door_holds_port(sandbox, port) {
-        return Err(door_refusal(sandbox, port));
-    }
-    Ok(publish_cockpit_port(sandbox))
-}
-
-/// Why the cockpit's port is not to be published while the doorway does not hold it — the one
-/// refusal both [`cockpit_port_advice`] and [`ask_warden_to_publish_cockpit_port_at_start`] give.
 fn door_refusal(sandbox: &str, port: u16) -> String {
     format!(
         "the cockpit's port :{port} in {sandbox} is not held by the doorway, so do not publish \
@@ -517,69 +505,6 @@ fn door_refusal(sandbox: &str, port: u16) -> String {
          token to whatever holds it. Nothing takes that back afterwards.",
         look = doorway_pane_command(),
     )
-}
-
-/// **Publishing the cockpit's port, as an Operation a person performs** (§2.4, SKEIN-576).
-///
-/// Skein does not publish this mapping and no longer tries. That is not a gap left by deleting
-/// host-driven skein — it is the shape `docs/delivery.md` records for every privileged act: *"an
-/// unreachable warden does not fall back to running `sbx` here, because that fallback would be
-/// taken on exactly the day something was wrong. The failure names the fix and gives the line to
-/// run by hand."* What used to be here was that fallback: two candidate ports, a publish attempt
-/// per candidate, and a prompt only once both had failed.
-///
-/// **The warden has a doer for this act now, and this operation still names none.**
-/// [`crate::warden_client::Act::Publish`] is asked of the warden's `publish` doer (SKEIN-1130).
-/// Publishing opens a host port into the network namespace every box shares, which is why it stays
-/// a prompted act: the warden performs it only after the person types the operation id at its
-/// terminal, so the person stays in the decision. `doer` is still `None` here because nothing
-/// drives this operation. The owner's decision (SKEIN-1140, "keep Publish for repair") makes a
-/// publish a repair: `sbx create` publishes this port itself (`-p` in `create_argv`), and the
-/// warden looks at `sbx ports` before it asks. Skein has nothing that observes a missing mapping
-/// (`sbx ports` is the only reader, and it is on the host), so this operation is not driven: the repair is asked of the warden once per server start instead, by
-/// [`ask_warden_to_publish_cockpit_port_at_start`]. [`crate::operation::Operation::may_drive`] is
-/// false here, and the recipe is what skein prints.
-///
-/// **The check is always `unknown`, because from in here it is** (SKEIN-1811). Which host ports
-/// forward to this one is a fact about the host, and `sbx ports` is how it is learnt — a command
-/// that is not in the sandbox, so skein asking it answered `None` on every call. The three-valued
-/// judgement that read a listing (`satisfied` when a mapping answered, `unsatisfied` when none did)
-/// had no listing to read anywhere skein runs, and went with the spawn. Not "no mapping", which
-/// would be a lie that reads as an instruction to make one; the warden looks at `sbx ports` itself
-/// before it publishes anything ([`ask_warden_to_publish_cockpit_port_at_start`]).
-pub fn publish_cockpit_port(sandbox: &str) -> crate::operation::Operation {
-    use crate::operation::{Check, Class, Operation};
-    let sandbox_port = server_sandbox_port();
-    let act = crate::warden_client::Act::Publish {
-        sandbox: sandbox.to_string(),
-        host_port: sandbox_port,
-        sandbox_port,
-    };
-    let recipe = vec![act.command()];
-    let check = Check::Unknown(format!(
-        "cannot ask this machine which ports {sandbox} forwards — `sbx` runs on the host and \
-         skein runs inside the fleet, so the mapping is only visible from out there"
-    ));
-    Operation {
-        // Derived from the recipe, not minted, so a person who runs it twice is running one
-        // operation twice rather than two — the property `warden_client::operation_id` implements
-        // and asserts.
-        id: crate::warden_client::operation_id("publish-cockpit-port", sandbox, &recipe),
-        desired: format!(
-            "a browser on this machine reaches the cockpit inside {sandbox} on :{sandbox_port}"
-        ),
-        check,
-        recipe,
-        class: Class::Idempotent,
-        // Nothing drives this operation, though the warden has a `publish` doer (SKEIN-1130). See
-        // `publish_cockpit_port`'s doc: a publish is a repair, asked of the warden once per server
-        // start rather than through this operation (SKEIN-1140).
-        doer: None,
-        // The act's own words, so the operation and the warden's prompt for the same mapping
-        // cannot give a person two reasons (SKEIN-452).
-        why: act.why(),
-        if_declined: act.if_declined(),
-    }
 }
 
 /// Whether this process has asked the warden to publish the cockpit's port yet.
@@ -595,8 +520,14 @@ const ASK_QUIETLY_FOR: Duration = Duration::from_secs(5);
 ///
 /// The owner's trigger (2026-09-24). `sbx create` publishes this port itself (`-p` in
 /// `create_argv`), so a publish is a repair, and skein cannot see a missing mapping from in-fleet
-/// ([`publish_cockpit_port`]'s check is `unknown` here). A server start is the moment that repair is asked for:
-/// the warden looks at `sbx ports` first, so the usual answer is `already` and nobody is asked.
+/// — which host ports forward here is a fact about the host, and `sbx ports`, the one thing that
+/// knows it, is not in the sandbox (SKEIN-1811). A server start is the moment that repair is asked
+/// for: the warden looks at `sbx ports` first, so the usual answer is `already` and nobody is asked.
+///
+/// **Asked of the warden, and never run here.** `docs/delivery.md` rules out the fallback for every
+/// privileged act — *"an unreachable warden does not fall back to running `sbx` here, because that
+/// fallback would be taken on exactly the day something was wrong"* — so a warden that does not
+/// answer leaves the mapping as `sbx create` made it, and nothing else is tried.
 ///
 /// **Spawned, and never waited on.** The warden's approval blocks on its terminal until a person
 /// types, so the ask runs on its own thread and holds nothing the server needs; the call returns
@@ -959,68 +890,173 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// **Skein does not publish the cockpit's port, and says so with the line to run** (SKEIN-576).
+    /// **The supervisor runs on the fixed PATH, whatever PATH started it** (SKEIN-840).
     ///
-    /// This used to drive `ensure_server_port`, which tried two candidate ports through `sbx` and
-    /// prompted only once both had failed. That is the fallback `docs/delivery.md:143` rules out —
-    /// *"an unreachable warden does not fall back to running `sbx` here, because that fallback
-    /// would be taken on exactly the day something was wrong"* — so the publishing went and what
-    /// remains is [`publish_cockpit_port`], an Operation nothing drives. The warden has a
-    /// `publish` doer since SKEIN-1130, but it is asked only with the person typing the operation
-    /// id at its terminal, and never by `sbx` here.
+    /// A tmux pane takes its PATH from the client that made it, and the doorway hands its whole
+    /// environment to skein-server, so the caller of `skein_door_start` used to choose every
+    /// program the cockpit's server ran by name. Started here through door.sh, under real tmux,
+    /// with a directory planted at the head of the caller's PATH that holds a `python3` of its own,
+    /// and `BASH_ENV` naming a file that marks it was read inside the supervisor's tmux. The
+    /// stand-in doorway writes down the PATH and `BASH_ENV` it was handed, then removes itself so
+    /// the loop ends.
     ///
-    /// **The check is `unknown`, and nothing else** (SKEIN-1811). It used to read `sbx ports` from
-    /// here and judge the listing three ways, and in the fleet that read failed on every call — `sbx`
-    /// is on the host — so `unknown` was the only answer a person ever got. The read and the two
-    /// judgements that needed a listing are gone, and with them the fake `sbx` this test put on the
-    /// `PATH` to watch a spawn that no longer exists.
-    ///
-    /// *The wire format is sbx's spelling and not a guess* — `HOST:SANDBOX/PROTOCOL`. It used to be
-    /// `publish_forward`'s; it is the recipe's now, and a person pastes it, so a typo is worth more
-    /// than it was.
-    ///
-    /// **What makes this fail**: giving the operation a doer (`may_drive` turns true only with one
-    /// and an `unsatisfied` check, so the check is asserted too); answering anything but `unknown`,
-    /// which reads as a fact about the host that nothing here can know; a recipe in any spelling
-    /// but sbx's; or a rendering that leaves out the line or whose it is to run.
+    /// What makes it fail: `skein_door_start` without its `PATH=` pin. The pane then runs the
+    /// planted `python3`, which is the first assertion; a pin that kept `BASH_ENV` fails the third.
     #[test]
-    fn the_cockpits_port_is_a_recipe_a_person_runs_and_never_a_command_skein_runs() {
-        use crate::operation::Check;
-        // `server_sandbox_port` reads `$SKEIN_SERVER_PORT`, which other tests set.
-        let _g = env_lock();
-        let op = publish_cockpit_port("skein-fleet");
+    fn the_supervisor_runs_on_the_fixed_path_whatever_path_started_it() {
+        let have = |p: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", &format!("command -v {p}")])
+                .env("PATH", crate::place::FLEET_PATH)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !have("tmux") || !have("python3") {
+            crate::testutil::skip(
+                "no tmux or python3 on the fixed PATH, so no supervisor to start",
+            );
+            return;
+        }
+        // Under /var/tmp, short, because a tmux socket's path has a length limit.
+        let dir = std::path::PathBuf::from("/var/tmp")
+            .join(format!("skein-doorpath-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let planted = dir.join("planted");
+        std::fs::create_dir_all(&planted).unwrap();
+        let ran_planted = dir.join("planted-ran");
+        let read_env = dir.join("bash-env-read");
+        let write_exec = |at: &std::path::Path, body: String| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(at, body).unwrap();
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        write_exec(
+            &planted.join("python3"),
+            format!(
+                "#!/bin/sh\ntouch {}\n",
+                sh_quote(&ran_planted.to_string_lossy())
+            ),
+        );
+        let sock = dir.join("s");
+        let bash_env = dir.join("bash-env");
+        write_exec(
+            &bash_env,
+            // Only inside this test's tmux server, whose socket `$TMUX` names first: the `bash -c`
+            // below that calls skein_door_start reads it too, and that one is the caller's own
+            // shell, which no pin in door.sh can reach. Not merely "inside tmux", because the
+            // test itself may run in a pane of some other server.
+            format!(
+                "case \"${{TMUX:-}}\" in {},*) touch {} ;; esac\n",
+                sh_quote(&sock.to_string_lossy()),
+                sh_quote(&read_env.to_string_lossy())
+            ),
+        );
+        let seen = dir.join("seen");
+        let doorway = dir.join("doorway.py");
+        std::fs::write(
+            &doorway,
+            format!(
+                "import os, sys\nopen({seen:?} + '.new', 'w').write(os.environ.get('PATH', '') + \
+                 '\\n' + os.environ.get('BASH_ENV', '-'))\nos.rename({seen:?} + '.new', {seen:?})\n\
+                 os.remove(sys.argv[0])\n",
+                seen = seen.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let started = std::process::Command::new("bash")
+            .args([
+                "-c",
+                &format!(
+                    "{DOOR_SH}\nskein_door_start {sock} {d} 7878 {srv} {st} {h} {hold} {log} 4096",
+                    sock = sh_quote(&sock.to_string_lossy()),
+                    d = sh_quote(&doorway.to_string_lossy()),
+                    srv = sh_quote(&dir.join("server").to_string_lossy()),
+                    st = sh_quote(&dir.join("stamp").to_string_lossy()),
+                    h = sh_quote(&dir.to_string_lossy()),
+                    hold = sh_quote(&dir.join("held").to_string_lossy()),
+                    log = sh_quote(&dir.join("server.log").to_string_lossy()),
+                ),
+            ])
+            .env(
+                "PATH",
+                format!("{}:{}", planted.display(), crate::place::FLEET_PATH),
+            )
+            .env("BASH_ENV", &bash_env)
+            .output()
+            .expect("bash runs");
+        let mut said = None;
+        for _ in 0..100 {
+            if let Ok(s) = std::fs::read_to_string(&seen) {
+                said = Some(s);
+                break;
+            }
+            if ran_planted.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = std::process::Command::new("tmux")
+            .args(["-S", &sock.to_string_lossy(), "kill-server"])
+            .env("PATH", crate::place::FLEET_PATH)
+            .output();
+        let planted_ran = ran_planted.exists();
+        let env_read = read_env.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+
         assert!(
-            matches!(&op.check, Check::Unknown(d) if d.contains("only visible from out there")),
-            "the check claims to know which host ports forward here, and nothing in the fleet can \
-             see that: {:?}",
-            op.check
+            started.status.success(),
+            "skein_door_start failed: {}",
+            String::from_utf8_lossy(&started.stderr)
         );
         assert!(
-            op.doer.is_none() && !op.may_drive(),
-            "an operation nothing drives was cleared to run, and the only way to obey is to run `sbx`"
+            !planted_ran,
+            "the supervisor ran the python3 planted at the head of its caller's PATH: the caller's \
+             PATH reached the doorway, and through it every program skein-server runs by name"
         );
-        // Every argument quoted, which is `warden_client::by_hand`'s rule and not an accident: a
-        // line a person pastes has to be right for the argument that needs quoting, and quoting
-        // uniformly is how that stays true when somebody adds one.
-        let line = format!(
-            "sbx 'ports' 'skein-fleet' '--publish' '{p}:{p}/tcp'",
-            p = server_sandbox_port()
-        );
+        let said =
+            said.expect("the stand-in doorway never ran, and the planted python3 did not either");
+        let (path, bash_env_seen) = said.split_once('\n').unwrap();
         assert_eq!(
-            op.recipe,
-            vec![line.clone()],
-            "the recipe is not the command sbx takes"
-        );
-        // The recipe is the whole of what skein offers here, so a rendering that hid it would leave
-        // a person with nothing.
-        let said = op.render();
-        assert!(
-            said.contains(&line),
-            "the recipe was not in what a person reads:\n{said}"
+            path,
+            crate::place::FLEET_PATH,
+            "the doorway, and so skein-server, did not run on the fixed PATH"
         );
         assert!(
-            said.contains("yours to run"),
-            "nothing told the person it was theirs to run:\n{said}"
+            bash_env_seen == "-" && !env_read,
+            "BASH_ENV reached the supervisor ({bash_env_seen}; read: {env_read}), and it names a \
+             file a box can write"
+        );
+    }
+
+    /// door.sh spells the fixed PATH out, being shell; this holds it to the constant it copies.
+    #[test]
+    fn door_sh_pins_the_same_path_a_place_does() {
+        assert!(
+            DOOR_SH.contains(&format!(
+                "unset BASH_ENV ENV\n    PATH={}\n    export PATH\n",
+                crate::place::FLEET_PATH
+            )),
+            "src/door.sh's skein_door_start no longer pins FLEET_PATH"
+        );
+    }
+
+    /// **The refusal names the squat**, or a person reads it as a transient fault and retries.
+    ///
+    /// It is what the server log carries when the warden's ask at a start is withheld (§9.4), and
+    /// what tells the reader it is not a flake. **What makes this fail**: rewording it so it no
+    /// longer says the port is not the doorway's or no longer cites §9.4.
+    #[test]
+    fn the_door_refusal_names_the_squat() {
+        // `doorway_pane_command` reads the fleet root, which a test must pin.
+        let _g = env_lock();
+        let tmp = tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", tmp.join("fleet"))
+            .set("SKEIN_HOME", tmp.join("home"));
+        let said = door_refusal("skein-fleet", 7878);
+        assert!(
+            said.contains("§9.4") && said.contains("not held by the doorway"),
+            "the refusal does not name the squat: {said}"
         );
     }
 

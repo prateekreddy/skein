@@ -78,6 +78,9 @@ export function inboxItems(rows) {
       text: r.source === "setup" || ci ? inboxSentence(r.headline || "") : (r.headline || r.state || ""),
       why: r.why || "",
       fix: r.fix || "",
+      // What leaving a failed check costs (`HealthCheck::if_declined`, SKEIN-1839), drawn under
+      // "What it stops" as a dead login's is: the third part of what a fix line proposes.
+      stops: r.if_declined || "",
       blocked: r.blocked || "",
       id: r.id || (r.disk && r.disk.id) || "",
       asked: r.asked || "",

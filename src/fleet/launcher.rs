@@ -235,9 +235,13 @@ pub fn notices_from_launch(out: &str) -> Vec<String> {
 
 /// Put what the launcher said in front of the person who ran the command.
 ///
-/// Plain `eprintln!`, which is the point: this process is `skein start` or `skein attach` — run
-/// from a terminal, or in the PTY the cockpit opens for it — so its stderr is a screen somebody is
-/// looking at, which is exactly what the launcher's own stderr was not.
+/// Plain `eprintln!`, which is the point: the callers here are `start_box` and a visiting box's
+/// start, which run as `skein start` — from a terminal, or in the PTY the cockpit opens for it — so
+/// their stderr is a screen somebody is looking at, which is exactly what the launcher's own stderr
+/// was not. A relaunch is the other road: [`super::ensure_box_session_telling`] hands each notice
+/// to its `tell`, which `skein attach` prints on its stderr and the cockpit's terminal handler
+/// writes into the terminal's socket, because inside `skein-server` stderr is nobody's screen
+/// (SKEIN-862, SKEIN-1837).
 pub(super) fn say_what_the_launcher_said(out: &str) {
     for notice in notices_from_launch(out) {
         eprintln!("skein: {notice}");

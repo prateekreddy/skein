@@ -329,12 +329,24 @@ fn login_move(in_sandbox: &[u8], on_host: Option<&[u8]>, now_ms: i64) -> LoginMo
 ///
 /// Prefixed on the front of every arm, including `exec bash -l` — a runtime skein does not know
 /// still gets a shell whose agent, whatever it is, is not standing in the shared `/tmp`.
+///
+/// **And it runs on the PATH a box runs on**, [`crate::place::box_path`] of the sandbox's own
+/// `$HOME`, so the `claude` that logs in is the one every box will run. The cockpit's login
+/// terminal is spawned with skein-server's environment, and the server runs on the fixed
+/// `FLEET_PATH` (door.sh's `skein_door_start`, SKEIN-840), which has no npm-global `bin`: a bare
+/// `claude` there is the substrate's root-owned `/usr/local/bin/claude` or nothing, the same
+/// lookup `fleet::substrate`'s `runtime_lookup` was written to avoid. `bash -l` rebuilds no PATH
+/// on this substrate (`Place::wrap` carries the measurement), so the PATH has to be handed over.
 pub fn fleet_login_command(runtime: &str) -> String {
     let command = match runtime {
         "claude" => "claude", // then /login inside it
         _ => "exec bash -l",
     };
-    format!("{}\n{command}", model_scratch_export())
+    format!(
+        "{}\nexport PATH=\"{}\"\n{command}",
+        model_scratch_export(),
+        crate::place::box_path("$HOME")
+    )
 }
 
 /// Log in to a runtime once, in the sandbox's own HOME, so every box inherits it.
@@ -740,7 +752,9 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
-        let bin = dir.join("bin");
+        let home = dir.join("sandbox-home");
+        // Where a box's PATH looks first, because that is the PATH the login hands its runtime.
+        let bin = home.join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let stub = bin.join("claude");
         std::fs::write(
@@ -754,29 +768,16 @@ mod tests {
         // is the same command behind an `sbx exec` hop, which the assertion below pins separately.
         let (program, argv) = login_argv("skein-fleet", "claude");
 
-        let home = dir.join("sandbox-home");
-        std::fs::create_dir_all(&home).unwrap();
-        let path = format!(
-            "{}:{}",
-            bin.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
         let out = std::process::Command::new(program)
             .args(&argv)
             .env("HOME", &home)
-            .env("PATH", &path)
+            .env("PATH", crate::place::FLEET_PATH)
             .output()
             .expect("run the login command");
         let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        // A login shell on some machines rewrites PATH, and then this ran nothing at all. Said out
-        // loud rather than passed over: a test that cannot run must not be silently green.
-        if said.is_empty() {
-            crate::testutil::skip(
-                "this machine's login shell did not reach the stub on PATH, so the login \
-                 environment was NOT exercised here",
-            );
-            return;
-        }
+        // Not skipped when empty, as it was while the stub stood at the head of the caller's PATH,
+        // where a login shell's profile could rewrite it away. The login sets the box's PATH after
+        // the profile has run, so a stub it did not reach is the login's fault and fails here.
         assert_eq!(
             said,
             model_scratch_dir(&home).display().to_string(),

@@ -108,6 +108,16 @@ pub(crate) fn token_expiry_line(
                     credential.label
                 ),
                 renew_recipe(credential.source, fleet),
+                match days {
+                    d if d < 0 => format!(
+                        "it has already gone: {loses}, and that lasts until it is renewed — \
+                         pushes, pull requests and reading CI all fail"
+                    ),
+                    _ => format!(
+                        "on {when}, {loses}, and that lasts until it is renewed — pushes, pull \
+                         requests and reading CI all fail"
+                    ),
+                },
             );
         }
     }
@@ -243,6 +253,14 @@ pub(crate) fn credential_refusal_line(
             refused.join(" and ")
         ),
         renew_recipe(first.source, fleet),
+        match repos.as_slice() {
+            [] => "whatever uses it goes on being refused until it is replaced".to_string(),
+            some => format!(
+                "the boxes of {} cannot push or open a pull request, and their CI cannot be read, \
+                 until it is replaced",
+                some.join(", ")
+            ),
+        },
     )
 }
 

@@ -152,6 +152,7 @@ mod tests {
             waiting_secs: Some(60),
             url: String::new(),
             fix: String::new(),
+            if_declined: String::new(),
             blocked: String::new(),
             disk: None,
             permission: None,

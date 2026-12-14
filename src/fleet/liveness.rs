@@ -38,16 +38,6 @@ impl Remembered {
     fn forget(self) {
         match self {
             Remembered::BoxLiveness => LIVENESS_GATE.invalidate(),
-            // **Both readers of the same fact.** "Which sandboxes exist" has two sources and
-            // which one answers depends on where skein is standing: `sbx ls` on a host, the
-            // warden's sighting in the fleet, where `sbx ls` cannot be asked at all (SKEIN-576).
-            // Settling only the first left the second remembering "no sandboxes" through the
-            // freshness window after a create — the same staleness this enum exists to name, at
-            // the source that answers in the deployment skein is moving to.
-            Remembered::SandboxListing => {
-                crate::sbx::forget_fleet_boxes();
-                crate::warden_client::forget_sighting();
-            }
             Remembered::BoxDisk => DISK_GATE.invalidate(),
             Remembered::FleetResources => RESOURCE_GATE.invalidate(),
         }

@@ -35,6 +35,9 @@
 // - SKEIN-864, each alone, the page rebuilt: the Mount cover row not pushed ("the settings say what
 //   the mount cover is", at "covered: no mount cover row"); the cover read from `repo` instead of
 //   `exposure` (the same, at "uncovered: Mount cover: on").
+// - SKEIN-863, each alone, the page rebuilt: the row's `exposure === "uncovered"` test dropped
+//   ("Start uncovered is drawn…", at "no Start uncovered switch"); `boxSettingWrite("uncovered")`
+//   sending `on: true` always (the same, at "turning it off left the flag on disk").
 //
 //   node tests/ui/next-box.mjs
 import { chromium } from "playwright";
@@ -153,7 +156,12 @@ let settings = {
   own_disk: "", effective_connection: "", effective_git_name: "A Dev", effective_git_email: "dev@example.com",
   effective_disk_mb: 10240, wired: false, agent: "claude", repo_connection: "",
 };
-await page.route(`**/api/boxes/${BOX}/settings`, route => { seen(route); route.fulfill(json(settings)); });
+// `uncovered_allowed` is the one field read from what the REAL server wrote: the Start uncovered
+// switch POSTs to the real `/api/boxes/<box>/uncovered` (SKEIN-863), which writes
+// `declared/<box>/uncovered` under this fixture's SKEIN_HOME, and the panel is redrawn from that.
+const uncoveredFlag = path.join(home, "declared", BOX, "uncovered");
+const allowedOnDisk = () => fs.existsSync(uncoveredFlag) && fs.readFileSync(uncoveredFlag, "utf8").trim() === "1";
+await page.route(`**/api/boxes/${BOX}/settings`, route => { seen(route); route.fulfill(json({ ...settings, uncovered_allowed: allowedOnDisk() })); });
 await page.route("**/api/sync", route => route.fulfill(json({ connections: [{ id: "c1", label: "Plane", ready: true }], ready: true })));
 const posts = [];
 let refuseDisk = false;
@@ -451,22 +459,71 @@ await check("a setting the server refuses says why, and the rest stay as they we
 // SKEIN-864: the route serves `exposure` (`api_box_settings`) so the panel can say what the mount
 // cover is; read as one sentence from the row's label, value and hint, for a box that matches a
 // repository and one that matches none.
-const coverSays = async exposure => {
-  settings = { ...settings, exposure };
+//
+// **Waited for, not read at the first row** (CI run 49277073324). Reopened on the same box,
+// `loadBoxSettings` leaves the last panel drawn while it asks again, so the row is there at once
+// holding the PREVIOUS answer; read then, an uncovered box read "on" wherever the answer was slow.
+// So this waits for the sentence it wants and, if that never comes, reports what the row last said.
+//
+// The panel keeps what it last drew until the settings route answers (`loadBoxSettings` redraws
+// only once it has), so a row read straight after opening can be the previous box state's. Emptied
+// first, a row found is this opening's.
+const openFreshSettings = async () => {
+  await page.evaluate(() => { document.getElementById("boxset").innerHTML = ""; });
   await page.locator("#boxsetbtn").click();
+};
+const coverSays = async (exposure, want) => {
+  settings = { ...settings, exposure };
+  await openFreshSettings();
   const row = '#boxset .bsrow[data-row="exposure"]';
-  await until(async () => (await page.locator(row).count()) > 0);
-  const said = (await page.locator(row).count())
+  const read = async () => ((await page.locator(row).count())
     ? `${await text(`${row} .bsl`)}: ${await text(`${row} .bsv`)}. ${await text(`${row} .bshint`)}`
-    : `no mount cover row; the panel says ${await text("#boxset")}`;
+    : `no mount cover row; the panel says ${await text("#boxset")}`);
+  await until(async () => (await read()) === want);
+  const said = await read();
   await page.locator("#boxsetbtn").click();
   return said;
 };
 await check("the settings say what the mount cover is, from the box's exposure", async () => {
-  const covered = await coverSays("covered");
-  if (covered !== "Mount cover: on. This box sees only its own repo's folders.") throw new Error(`covered: ${covered}`);
-  const uncovered = await coverSays("uncovered");
-  if (uncovered !== "Mount cover: off. This box matches no repo, so it sees every repo.") throw new Error(`uncovered: ${uncovered}`);
+  const coveredWant = "Mount cover: on. This box sees only its own repo's folders.";
+  const covered = await coverSays("covered", coveredWant);
+  if (covered !== coveredWant) throw new Error(`covered: ${covered}`);
+  const uncoveredWant = "Mount cover: off. This box matches no repo, so it sees every repo.";
+  const uncovered = await coverSays("uncovered", uncoveredWant);
+  if (uncovered !== uncoveredWant) throw new Error(`uncovered: ${uncovered}`);
+});
+
+// SKEIN-863: under Mount cover, the switch that lets a box skein would refuse start anyway. Drawn
+// only for an uncovered box (or one already allowed); pressed, it goes to the real server, and the
+// flag the refusal reads is checked on disk, on and then off again.
+const uncoveredRow = '#boxset .bsrow[data-row="uncovered"]';
+const uncoveredSwitch = `${uncoveredRow} button.sw[data-set="uncovered"]`;
+await check("Start uncovered is drawn for an uncovered box only, and flips the box's flag", async () => {
+  settings = { ...settings, exposure: "covered" };
+  await openFreshSettings();
+  if (!(await until(async () => (await page.locator('#boxset .bsrow[data-row="exposure"]').count()) > 0))) throw new Error(`no Mount cover row: ${await text("#boxset")}`);
+  if (await page.locator(uncoveredRow).count()) throw new Error("a covered box is offered Start uncovered");
+  await page.locator("#boxsetbtn").click();
+
+  settings = { ...settings, exposure: "uncovered" };
+  await openFreshSettings();
+  if (!(await until(async () => (await page.locator(uncoveredSwitch).count()) === 1))) throw new Error(`no Start uncovered switch for an uncovered box: ${await text("#boxset")}`);
+  const order = await page.locator("#boxset .bsrow").evaluateAll(els => els.map(e => e.dataset.row));
+  if (order[order.indexOf("exposure") + 1] !== "uncovered") throw new Error(`the switch is not right under Mount cover: ${order}`);
+  const row = await text(uncoveredRow);
+  if (!row.includes("Start uncovered") || /workshop/i.test(row)) throw new Error(`the row says ${row}`);
+  if ((await page.locator(uncoveredSwitch).getAttribute("aria-checked")) !== "false" || allowedOnDisk()) throw new Error("the switch starts on");
+
+  await page.locator(uncoveredSwitch).click();
+  if (!(await until(() => allowedOnDisk()))) throw new Error(`the server never wrote the flag; the row says ${await text(uncoveredRow)}`);
+  if (!(await until(async () => (await page.locator(uncoveredSwitch).getAttribute("aria-checked")) === "true"))) throw new Error(`the switch is not drawn on: ${await text(uncoveredRow)}`);
+  if (!(await until(async () => (await text(`${uncoveredRow} .bssaid`)).includes("Saved")))) throw new Error(`the row says ${await text(uncoveredRow)}`);
+
+  await page.locator(uncoveredSwitch).click();
+  if (!(await until(() => !fs.existsSync(uncoveredFlag)))) throw new Error("turning it off left the flag on disk");
+  if (!(await until(async () => (await page.locator(uncoveredSwitch).getAttribute("aria-checked")) === "false"))) throw new Error(`the switch is not drawn off: ${await text(uncoveredRow)}`);
+  await page.locator("#boxsetbtn").click();
+  settings = { ...settings, exposure: "covered" };
 });
 
 console.log("\nStop and Delete");

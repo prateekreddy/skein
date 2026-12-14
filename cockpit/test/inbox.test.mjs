@@ -50,6 +50,19 @@ test("a failed check reads as a sentence, and its fix is left as written", () =>
   assert.equal(inboxSentence("Is it?"), "Is it?");
 });
 
+// SKEIN-1839. What would make it fail: `inboxItems` dropping the row's `if_declined`, or putting
+// it anywhere but `stops`, which the detail draws under "What it stops"; or a row with none
+// growing one.
+test("a failed check carries what leaving it costs, where the detail draws it", () => {
+  const items = inboxItems([
+    row("setup", { name: "cover", headline: "started before the current isolation: web-main", fix: "`skein restart web-main`",
+      if_declined: "web-main keeps the isolation it was started with for as long as it runs" }),
+    row("question", { id: "q-1" }),
+  ]);
+  assert.equal(items[0].stops, "web-main keeps the isolation it was started with for as long as it runs");
+  assert.equal(items[1].stops, "");
+});
+
 // What would make it fail: a CI row drawn as a box (an "Open box" for a repository), red drawn as
 // anything but a failure, CI skein cannot read drawn as red, or a link that is not GitHub's kept.
 test("a red default branch is a failure about its repository, and unreadable CI is not", () => {

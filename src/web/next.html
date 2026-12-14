@@ -3577,7 +3577,8 @@ async function showRules(name) {
 // ---------- a box's settings, beside its tabs (screen 12, SKEIN-1593) ----------
 //
 // The existing routes: `GET /api/boxes/<name>/settings` for what is set and what is in force, and
-// one POST per setting (`tracking`, `identity`, `disk`, `privileged`). Each change is
+// one POST per setting (`tracking`, `identity`, `disk`, `privileged`, and `uncovered`, the Start
+// uncovered switch drawn under Mount cover only for a box that matches no repo, SKEIN-863). Each change is
 // saved as it is made, alone, and its row says whether it saved or the server's reason it did not.
 // Each setting says when it takes effect; which is which is cockpit/src/boxview.mjs's
 // `BOX_SETTING_WHEN`, from the code that reads each one.
@@ -5088,7 +5089,8 @@ function renderRepoMove() {
       if (file) left += `<div class="mvsec"><label class="rptype">Passphrase<input type="password" id="mvpass" value="${esc(MV.pass)}" autocomplete="new-password"></label>`
         + `<label class="rptype">The same again<input type="password" id="mvagain" value="${esc(MV.again)}" autocomplete="new-password"></label>`
         + `<div class="dim" id="mvpasssays">${esc(problem || "It is not kept anywhere. Without it the file cannot be opened.")}</div>`
-        + `<div class="dim">Or run it yourself: ${repoMoveCommand("mvcmd", `skein send-repo ${id} <file> --seal${MV.caches ? " --with-caches" : ""}`)}</div></div>`;
+        + `<div class="dim">Or run it yourself: ${repoMoveCommand("mvcmd", `skein send-repo ${id} <file> --seal${MV.caches ? " --with-caches" : ""}`)}</div>`
+        + `<div class="dim" id="mvifnot">If you do neither, nothing is stopped and ${esc(id)} stays on this machine as it is.</div></div>`;
       if (flight.says) left += `<div class="rpsaid bad" id="mvflight">${esc(flight.says)}</div>`;
     }
     const ready = p && !p.error && (file ? !problem : !!peer) && !MV.busy;
@@ -5272,7 +5274,8 @@ function drawRepoImport() {
       + `<div class="rpmvbtns"><button type="button" class="btn primary" id="rigo"${RI.busy ? " disabled" : ""}>${esc(RI.busy === "import" ? "Importing…" : "Import")}</button></div>` : "")
     + `<div class="rpsaid${RI.tone ? ` ${RI.tone}` : ""}" id="risaid" aria-live="polite">${esc(RI.busy === "send" ? `Sending ${RI.name} to skein…` : RI.said)}</div>`
     + (RI.repo ? `<div class="rpmvbtns"><button type="button" class="btn" id="riopen" data-repo="${esc(RI.repo)}">Open ${esc(RI.repo)}'s page for its code</button></div>` : "")
-    + `<div class="dim">Or on this machine's command line: ${repoMoveCommand("ricmd", "skein receive-repo <file>")}</div></div>`;
+    + `<div class="dim">Or on this machine's command line: ${repoMoveCommand("ricmd", "skein receive-repo <file>")}</div>`
+    + `<div class="dim" id="riifnot">If you do neither, nothing of the repo is on this machine, and the machine it left keeps it archived, with its boxes stopped.</div></div>`;
 }
 async function repoImportForget() {
   if (!RI.ticket) return;

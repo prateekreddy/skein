@@ -34,7 +34,21 @@ fn forget_turn_state(repo: &Repo, name: &str) {
 }
 
 /// The shell that starts a box: its namespace, its tmux server, and the agent inside it.
+///
+/// What building it has to say about the box's mount cover goes to this process's stderr; see
+/// [`session_script_telling`] for a caller whose stderr is nobody's screen.
 pub fn session_script(name: &str, session: &str, agent_command: &str) -> String {
+    session_script_telling(name, session, agent_command, &mut say_on_stderr)
+}
+
+/// [`session_script`], handing what [`mount_manifest`] has to say to `tell` (SKEIN-1837): the
+/// relaunch the cockpit's terminal makes runs inside `skein-server`.
+pub fn session_script_telling(
+    name: &str,
+    session: &str,
+    agent_command: &str,
+    tell: &mut dyn FnMut(&str),
+) -> String {
     format!(
         // The shared ceilings ride in the environment rather than as an eighth positional, because
         // the launcher already installed in a running sandbox does not know about them: a new
@@ -71,7 +85,7 @@ pub fn session_script(name: &str, session: &str, agent_command: &str) -> String 
         //
         // Empty when there is no repo for this box, and that is the safe direction: the box gets a
         // covered view with nothing bound back rather than an uncovered one.
-        mounts_q = sh_quote(&mount_manifest(name)),
+        mounts_q = sh_quote(&mount_manifest(name, tell)),
         store_q = sh_quote(&repo_for_box(name).map(|r| r.store).unwrap_or_default()),
         // The third path a box may be entitled to, and only a box of a repo that lives only on
         // this machine is (SKEIN-1660): its repo's master copy, which is `origin` in its checkout,
@@ -158,12 +172,13 @@ pub fn session_script(name: &str, session: &str, agent_command: &str) -> String 
 /// come up with no store, and provisioning gates startup. Said out loud, because a cover that
 /// silently did not apply is the failure this whole mechanism exists to prevent.
 ///
-/// **And said in the BOX as well, not only here** (SKEIN-836). This `eprintln!` goes to the
-/// server's own stderr, which SKEIN-799 established nobody reads, so for a long time the only
-/// difference between a box that is uncovered on purpose — the workshop box, which announces
-/// itself at every start — and one that is uncovered because its name matched nothing was that the
-/// deliberate one said so. `box-session.sh` now announces the accidental one beside it, off the
-/// empty manifest this returns. (Neither announcement is *delivered* yet; SKEIN-846 is that.)
+/// **And said in the BOX as well, not only here** (SKEIN-836). This sentence was once an
+/// `eprintln!` to the server's own stderr, which SKEIN-799 established nobody reads, so for a long
+/// time the only difference between a box that is uncovered on purpose — the workshop box, which
+/// announces itself at every start — and one that is uncovered because its name matched nothing
+/// was that the deliberate one said so. `box-session.sh` now announces the accidental one beside
+/// it, off the empty manifest this returns, and this one goes to `tell` (SKEIN-1837): the stderr of
+/// `skein start` or `skein attach`, or the cockpit terminal that relaunched the box.
 ///
 /// **What "uncovered" is not**, because this line claimed for a long time that such a box "starts
 /// with the sandbox's whole view, as boxes did before covers", and it does not. An empty manifest
@@ -176,15 +191,15 @@ pub fn session_script(name: &str, session: &str, agent_command: &str) -> String 
 /// narrower than "everything" and much worse than "nothing", and a message that overstates it is
 /// one a reader learns to discount. `tests/isolation_bwrap/` asserts both halves against real
 /// bwrap rather than leaving this paragraph to be believed.
-fn mount_manifest(name: &str) -> String {
+fn mount_manifest(name: &str, tell: &mut dyn FnMut(&str)) -> String {
     if repo_for_box(name).is_none() {
-        eprintln!("{}", uncovered_box(name));
+        tell(&uncovered_box(name));
         return String::new();
     }
     let mut out = String::new();
-    for mount in fleet_mounts() {
+    for mount in fleet_mounts_telling(tell) {
         if mount.contains('\n') {
-            eprintln!("{}", unmountable_path(&mount));
+            tell(&unmountable_path(&mount));
             continue;
         }
         out.push_str(&mount);
@@ -295,6 +310,7 @@ pub fn refuse_if_uncovered(name: &str) -> Result<(), String> {
          To start it uncovered anyway, having read that, add --uncovered to the command you just \
          ran:\n\
          \x20 skein start {name} --uncovered   \u{2014} or skein attach {name} --uncovered\n\
+         or, in the cockpit, turn on \"Start uncovered\" under Mount cover in {name}'s settings.\n\
          skein remembers that for {name}, so its restarts, attaches and heals do not ask again."
     ))
 }
@@ -429,8 +445,10 @@ pub fn provision_script(name: &str, store: &str) -> String {
 /// added only when absent. What a re-run does do is convert a `.claude` that is still the store's
 /// own link — once, and exactly as SKEIN-1053 says a box is converted "at its next start".
 ///
-/// Through the placement, so it lands in the box's private HOME rather than the sandbox's.
-fn provision_box(name: &str, store: &str) -> Result<(), String> {
+/// Through the placement, so it lands in the box's private HOME rather than the sandbox's. What it
+/// says on the way goes to `tell`, which is stderr for `skein start` and the cockpit's terminal for
+/// a relaunch made there (SKEIN-1837).
+fn provision_box(name: &str, store: &str, tell: &mut dyn FnMut(&str)) -> Result<(), String> {
     let boxed = place_of(name).ok_or_else(|| {
         format!("box {name} was not placed, so this start stopped: run `skein start {name}` again")
     })?;
@@ -439,10 +457,10 @@ fn provision_box(name: &str, store: &str) -> Result<(), String> {
     // five-minute budget — so a start that is working normally prints two lines and then goes
     // completely quiet, which reads as a hang. Reported as "somebody ran restart and it never
     // completed"; it had completed, or was about to.
-    eprintln!(
-        "skein: provisioning {name} (kit, hooks, approved packages) — up to {} minutes",
+    tell(&format!(
+        "provisioning {name} (kit, hooks, approved packages) — up to {} minutes",
         PROVISION_BUDGET.as_secs() / 60
-    );
+    ));
     boxed
         .exec(&provision_script(name, store), PROVISION_BUDGET)
         .map(|_| ())
@@ -1249,7 +1267,7 @@ fn start_box_inner(
         write_launch_spec_for_agent(name, branch, repo, &agent_for_box(name))?;
     }
 
-    provision_box(name, &repo.store)?;
+    provision_box(name, &repo.store, &mut say_on_stderr)?;
     starting.reached(name, StartStep::Ready);
     // The rest of this start still needs the placement, for the identity script below.
     let boxed = place_of(name).ok_or_else(|| {
@@ -1294,7 +1312,7 @@ fn start_box_inner(
 /// exposure meanwhile while keeping its checkout.
 fn uncovered_box(name: &str) -> String {
     format!(
-        "skein: {name} matches no repository skein knows, so it cannot be told which mounts are \
+        "{name} matches no repository skein knows, so it cannot be told which mounts are \
          its own — it comes up with no mount cover over the host's, so every other repo's store \
          and work tree, and whatever this fleet's state sits on, are readable from it. Its own \
          checkout and the other boxes' are still separate. Register its repository again (`skein \
@@ -1307,7 +1325,7 @@ fn uncovered_box(name: &str) -> String {
 /// no setting that passes it: the step is a path without one.
 fn unmountable_path(mount: &str) -> String {
     format!(
-        "skein: {mount:?} has a newline in it, so boxes cannot be told about it — it stays covered, \
+        "{mount:?} has a newline in it, so boxes cannot be told about it — it stays covered, \
          and a box of that repo will not see it. Move it to a path without a newline, register \
          it there, and restart that repo's boxes, which are given their mounts as they start; \
          skein cannot pass this one to a box."
@@ -1383,7 +1401,7 @@ fn uncapped_warning(name: &str, why: &str) -> String {
 /// anything and stops, saying why, when it cannot — so it is both the retry and the diagnosis.
 fn launcher_not_refreshed(sandbox: &str, name: &str, e: &str) -> String {
     format!(
-        "skein: could not refresh the launcher in {sandbox} ({e}); {name} starts with whichever \
+        "could not refresh the launcher in {sandbox} ({e}); {name} starts with whichever \
          copy is already there. `skein restart {name}` refreshes it first, and stops saying why if \
          it still cannot."
     )
@@ -1472,15 +1490,26 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
 /// more useful than silently rebuilding one. It does provision: the launch is a new start, and
 /// [`provision_box`] says why a start without its kit is a box without its settings.
 ///
-/// What the launcher said on the way up (its `SKEIN_NOTICE` lines) goes to this process's stderr,
-/// which is right for `skein attach`: its stderr is the screen of whoever typed it. The cockpit's
-/// terminal is not that, and calls [`ensure_box_session_telling`] instead.
+/// Everything it says to a person on the way — the launcher's `SKEIN_NOTICE` lines, and its own
+/// sentences about the relaunch — goes to this process's stderr, which is right for `skein
+/// attach`: its stderr is the screen of whoever typed it. The cockpit's terminal is not that, and
+/// calls [`ensure_box_session_telling`] instead.
 pub fn ensure_box_session(name: &str) -> Result<(), String> {
-    ensure_box_session_telling(name, &mut |notice| eprintln!("skein: {notice}"))
+    ensure_box_session_telling(name, &mut say_on_stderr)
 }
 
-/// [`ensure_box_session`], handing each of the launcher's notices to `tell` rather than printing
-/// it (SKEIN-862).
+/// How the commands a person types say a sentence meant for them: on their own stderr, after
+/// `skein: `. The sink [`ensure_box_session`], [`session_script`] and `start_box` hand to the
+/// functions that take a `tell`.
+pub(super) fn say_on_stderr(said: &str) {
+    eprintln!("skein: {said}");
+}
+
+/// [`ensure_box_session`], handing everything it says to a person to `tell` rather than printing
+/// it: the launcher's notices (SKEIN-862), and the relaunch's own sentences — that the box had no
+/// live session, that an orphaned one was ended, that its launcher could not be refreshed, its
+/// mount cover, its provisioning (SKEIN-1837). Each is one line without the `skein: ` prefix,
+/// which the sink adds.
 ///
 /// The cockpit's terminal handler runs the relaunch inside `skein-server`, whose stderr nobody
 /// reads, so a box that came back UNCOVERED or as the developer box said so to no one when its
@@ -1519,10 +1548,10 @@ pub fn ensure_box_session_telling(name: &str, tell: &mut dyn FnMut(&str)) -> Res
                 // tmux answers for it, but no crossing can enter it, so it is not the box — it is
                 // what a half-failed restart left running. End it and start over; the tree, the
                 // private HOME and the ceiling survive either way.
-                eprintln!(
-                    "skein: {name} has a session nothing can enter — {why} — so it is being ended \
-                     and {name} started again"
-                );
+                tell(&format!(
+                    "{name} has a session nothing can enter — {why} — so it is being ended and \
+                     {name} started again"
+                ));
                 fleet.exec(&stop_script(name, &record), Duration::from_secs(30))?;
                 LIVENESS_GATE.invalidate();
                 progress = None; // the stop just changed both of its answers
@@ -1560,10 +1589,10 @@ pub fn ensure_box_session_telling(name: &str, tell: &mut dyn FnMut(&str)) -> Res
         crate::repos::refuse_if_archived(&repo.id, name)?;
     }
     if let Err(e) = install_launcher(&record.sandbox) {
-        eprintln!("{}", launcher_not_refreshed(&record.sandbox, name, &e));
+        tell(&launcher_not_refreshed(&record.sandbox, name, &e));
     }
     let out = fleet.exec(
-        &session_script(name, "skein-shell", "exec bash -l"),
+        &session_script_telling(name, "skein-shell", "exec bash -l", tell),
         Duration::from_secs(120),
     )?;
     for notice in notices_from_launch(&out) {
@@ -1598,17 +1627,19 @@ pub fn ensure_box_session_telling(name: &str, tell: &mut dyn FnMut(&str)) -> Res
     // cause and the one this exists for, but it is not the only one — a killed server or an OOM'd
     // box reach here identically — and asserting it sends anyone debugging to look for a restart
     // that never happened. The tree, the private HOME and the ceiling are all intact either way.
-    eprintln!("skein: {name} had no live session, so it was restarted (its work is untouched)");
+    tell(&format!(
+        "{name} had no live session, so it was restarted (its work is untouched)"
+    ));
     // The launcher above wrote a new start id, and nothing but the kit answers one (SKEIN-1220).
     // A box with no registered repository has no store to provision from — it can only be here
     // because someone allowed it uncovered — so it keeps what its last provisioning wrote, and says
     // so rather than reading as provisioned.
     match repo_for_box(name) {
-        Some(repo) => provision_box(name, &repo.store)?,
-        None => eprintln!(
-            "skein: {name} belongs to no registered repository, so its kit was not run for this \
-             start; it keeps the settings and hooks its last provisioning gave it"
-        ),
+        Some(repo) => provision_box(name, &repo.store, tell)?,
+        None => tell(&format!(
+            "{name} belongs to no registered repository, so its kit was not run for this start; \
+             it keeps the settings and hooks its last provisioning gave it"
+        )),
     }
     Ok(())
 }
@@ -1735,7 +1766,7 @@ mod tests {
         }
         assert_eq!(
             launcher_not_refreshed("skein-fleet", "web-main", "timed out"),
-            "skein: could not refresh the launcher in skein-fleet (timed out); web-main starts \
+            "could not refresh the launcher in skein-fleet (timed out); web-main starts \
              with whichever copy is already there. `skein restart web-main` refreshes it first, \
              and stops saying why if it still cannot."
         );
@@ -2353,7 +2384,7 @@ mod tests {
              warn about every ordinary box and the warning would stop meaning anything"
         );
         assert!(
-            !mount_manifest("web-main").is_empty(),
+            !mount_manifest("web-main", &mut |_| {}).is_empty(),
             "the panel and the launcher disagree: `covered`, over an empty manifest"
         );
 
@@ -2364,7 +2395,7 @@ mod tests {
              where nothing anywhere distinguished it from a covered box"
         );
         assert!(
-            mount_manifest("adrift-main").is_empty(),
+            mount_manifest("adrift-main", &mut |_| {}).is_empty(),
             "the panel and the launcher disagree: `uncovered`, over a manifest with mounts in it"
         );
 

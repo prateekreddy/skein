@@ -162,6 +162,14 @@ pub fn trust_health(asking: &[(String, TrustPrompt)]) -> HealthCheck {
             their(&ignoring)
         ));
     }
+    let costs = format!(
+        "{first} waits at that question {} and does no work until someone answers Yes in its \
+         terminal",
+        match why {
+            TrustPrompt::Untrusted => "when it next starts",
+            TrustPrompt::IgnoresTrust => "every time it starts",
+        }
+    );
     HealthCheck::unsatisfied(
         said.join("; "),
         match why {
@@ -175,6 +183,7 @@ pub fn trust_health(asking: &[(String, TrustPrompt)]) -> HealthCheck {
                  environment and `skein restart {first}`"
             ),
         },
+        costs,
     )
 }
 
@@ -200,6 +209,16 @@ pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> Healt
             false => format!(
                 "`skein login`, then `skein restart {first}` — the fleet holds no working login, \
                  so there is none to hand the box"
+            ),
+        },
+        match fleet_live {
+            true => format!(
+                "{first} waits at Claude Code's sign-in screen and does no work until it is \
+                 restarted or someone signs it in from its terminal"
+            ),
+            false => format!(
+                "{first}, and every box started after it, opens on the sign-in screen and does no \
+                 work until the fleet holds a login"
             ),
         },
     );

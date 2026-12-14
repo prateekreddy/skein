@@ -2962,8 +2962,11 @@ fi
 if [ -n "$announce" ]; then
   # SURFACE 2 — the skein command that started this box. STDOUT is the channel skein actually reads:
   # `Place::bytes` returns it on success, and `fleet::notices_from_launch` lifts these lines back out
-  # for `start_box` and `ensure_box_session` to print on the person's own stderr. The anchor pid, the
-  # launcher revision and the ceiling all travel this way; this is the same road, not a new one.
+  # for skein to put in front of whoever started the box: `start_box` prints them on the stderr of
+  # `skein start`, and `ensure_box_session_telling` hands them to its caller's sink — the stderr of
+  # `skein attach`, or, when the cockpit's terminal is what relaunched the box, that terminal's own
+  # socket (SKEIN-862), since skein-server's stderr reaches nobody. The anchor pid, the launcher
+  # revision and the ceiling all travel this way; this is the same road, not a new one.
   printf 'SKEIN_NOTICE %s\n' "$announce"
   # And stderr as well, unchanged, because the FAILURE path does deliver it: a launcher that exits
   # non-zero has its stderr turned into the error text, which is the one case that always worked.
