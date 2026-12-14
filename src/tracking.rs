@@ -2791,6 +2791,79 @@ exit 0
         );
     }
 
+    /// **A box whose repo is unwired gives back the `SYNC_MCP_URL` skein wrote, and only that one**
+    /// (SKEIN-1343). The script used to stop at "no URL" and leave the old one in the box's
+    /// `~/.claude/settings.json`, so its plugin went on reaching a gateway the repo had left.
+    ///
+    /// The second start runs with `SYNC_MCP_URL` already in its environment, because under Claude
+    /// Code it is: the session exports `settings.json`'s `env`, so the stale value is offered back
+    /// as if it were an override.
+    ///
+    /// What would make it fail: the `exit 0` leaving the setting alone again, or the inherited
+    /// value taken as an override (the first assertion); removing the setting whatever its value
+    /// (the second).
+    #[test]
+    fn an_unwired_repos_box_loses_the_url_skein_wrote_but_keeps_one_set_by_hand() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let (store, project, bin, _log, boxhome) = plugin_box(&home);
+        let settings_path = boxhome.join(".claude/settings.json");
+        let start = |inherited: Option<&str>| {
+            let mut cmd = box_shell(&home);
+            cmd.arg(store.join("skein").join("bin").join("sync-install.sh"))
+                .env("HOME", &boxhome)
+                .env("WORKSPACE_DIR", &project)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env_remove("SYNC_MCP_URL")
+                .env_remove("SYNC_GATEWAY_URL")
+                .env_remove("SYNC_AGENT_TOKEN")
+                .env_remove("SKEIN_SYNC_FORCE");
+            if let Some(url) = inherited {
+                cmd.env("SYNC_MCP_URL", url);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_stub_matched("plugin_box", &bin);
+            let settings: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&settings_path).unwrap_or_default())
+                    .unwrap_or_default();
+            settings["env"]["SYNC_MCP_URL"].clone()
+        };
+
+        fs::write(store.join("skein/sync/gateway"), "https://gw.test/mcp\n").unwrap();
+        assert_eq!(
+            start(None),
+            "https://gw.test/mcp",
+            "the wired box got no URL, so its removal below would prove nothing"
+        );
+        fs::remove_file(store.join("skein/sync/gateway")).unwrap();
+        assert_eq!(
+            start(Some("https://gw.test/mcp")),
+            serde_json::Value::Null,
+            "a box whose repo was unwired kept the SYNC_MCP_URL skein wrote for it"
+        );
+
+        // Set by hand, with skein's record of its own earlier write still there to be confused with.
+        fs::write(store.join("skein/sync/gateway"), "https://gw.test/mcp\n").unwrap();
+        start(None);
+        fs::remove_file(store.join("skein/sync/gateway")).unwrap();
+        let mut settings: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+        settings["env"]["SYNC_MCP_URL"] = "https://mine.test/mcp".into();
+        fs::write(&settings_path, settings.to_string()).unwrap();
+        assert_eq!(
+            start(None),
+            "https://mine.test/mcp",
+            "a SYNC_MCP_URL set by hand was removed as if skein had written it"
+        );
+    }
+
     /// A box laid out for the plugin tests: a store, a project, and a `claude` on PATH that keeps
     /// Claude Code's own record of installed plugins the way the real one does, so the script's
     /// file test and its `plugin list` both see what the fake installed. Returns the store, the

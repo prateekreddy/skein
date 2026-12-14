@@ -111,10 +111,55 @@ url="${SYNC_GATEWAY_URL:-}"
 # for Claude Code to pick up from the store's settings: project-scope `env` does not reach the
 # plugin's `.mcp.json`. Measured, not assumed — with the variable set only in project settings, the
 # plugin still resolved to the default gateway compiled into it. User scope does work.
-[ -n "$url" ] || url="${SYNC_MCP_URL:-}"
+#
+# **What skein wrote is recorded, beside the file it wrote it into** (SKEIN-1343), so a URL skein put
+# there can be told from one a person set by hand. Two things need that. A box whose repo is no
+# longer wired must lose the URL skein gave it, or its plugin goes on reaching the old gateway; and a
+# session's environment carries `~/.claude/settings.json`'s `env`, so under Claude Code
+# `$SYNC_MCP_URL` is usually skein's own earlier write read back, not an override. Taken as one, it
+# would keep the old gateway alive for ever and hide the repo's gateway file behind it. A value equal
+# to the record is that echo and is passed over; any other value is a person's, and is honoured.
+url_record="$HOME/.claude/skein-sync-url"
+written="$(sed -n '1p' "$url_record" 2>/dev/null)"
+url_is_skeins="yes"
+if [ -z "$url" ] && [ -n "${SYNC_MCP_URL:-}" ] && [ "$SYNC_MCP_URL" != "$written" ]; then
+  url="$SYNC_MCP_URL"
+  url_is_skeins="no"
+fi
 [ -n "$url" ] || [ -z "$src" ] || url="$(sed -n '1s/[[:space:]]*$//p' "$src/gateway" 2>/dev/null)"
+
+# Take back the `SYNC_MCP_URL` skein wrote, and only that one: a value that differs from the record
+# was set or changed by hand, and it stays. Merged like the write below, and fail-soft like it.
+unset_sync_url() {
+  python3 - "$HOME/.claude/settings.json" "$1" <<'PY' 2>/dev/null
+import json, os, sys, tempfile
+path, ours = sys.argv[1], sys.argv[2]
+try:
+    with open(path) as f:
+        data = json.load(f)
+except FileNotFoundError:
+    sys.exit(0)
+except Exception:
+    sys.exit(1)
+env = data.get("env") if isinstance(data, dict) else None
+if not isinstance(env, dict) or env.get("SYNC_MCP_URL") != ours:
+    sys.exit(0)
+del env["SYNC_MCP_URL"]
+if not env:
+    del data["env"]
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+with os.fdopen(fd, "w") as f:
+    json.dump(data, f, indent=2)
+os.replace(tmp, path)
+PY
+}
+
 if [ -z "$url" ]; then
   # The common case at box startup. Quiet on purpose: a box with no tracker is not a broken box.
+  # But a box that HAD one, from a repo since unwired, gives back the URL skein wrote for it.
+  if [ -n "$written" ] && unset_sync_url "$written"; then
+    rm -f "$url_record"
+  fi
   exit 0
 fi
 if [ -z "$store" ]; then
@@ -308,6 +353,10 @@ PY
 # only when the value differs, so a box already pointed here is not touched.
 url_set="no"
 command -v claude >/dev/null 2>&1 && set_sync_url "$url" && url_set="yes"
+# Recorded only when the URL is skein's to take back: one that came in by hand is not.
+if [ "$url_set" = "yes" ] && [ "$url_is_skeins" = "yes" ]; then
+  printf '%s\n' "$url" > "$url_record" 2>/dev/null || true
+fi
 
 # --- the box's own token, as the `sync` server's credential (SKEIN-1650) ---------------------------
 #
