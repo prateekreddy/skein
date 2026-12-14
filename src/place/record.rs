@@ -311,27 +311,102 @@ pub fn shared_record(name: &str) -> Option<PlaceRecord> {
     read_place_record(name)
 }
 
-/// Every box skein has placed in `sandbox`, running or not.
+/// Every box skein has placed in `sandbox`, running or not — **or why that could not be read**.
 ///
-/// Read off the placement records rather than by asking the sandbox what is inside it: a resize has
-/// to account for boxes that are *stopped* too — their checkouts are still VM-local and still hold
-/// unpushed work, and a sandbox that is about to be destroyed cannot be asked about them.
-/// Sorted, so a resize processes them in the same order every time and its log can be followed.
-pub fn placed_boxes(sandbox: &str) -> Vec<(String, PlaceRecord)> {
+/// Read off the placement records rather than by asking the sandbox what is inside it: a stopped
+/// box still has a checkout and still holds unpushed work, and the sandbox cannot be asked about
+/// boxes it is not running. Sorted, so whatever walks the list walks it in the same order each time.
+///
+/// **Two failures, and neither reads as "no boxes"** (SKEIN-360). This used to be
+/// `read_dir(..).into_iter().flatten().flatten()` with unparseable records dropped, so a `places`
+/// directory skein could not list and a record truncated by a crash both came back as a sandbox
+/// holding nothing, which is also exactly what an empty fleet looks like.
+///
+/// * `Err` is a `places` directory that exists and could not be listed. Every box is unknown.
+/// * [`Placed::unreadable`] is a record that is there and could not be read or parsed. Its name is
+///   the file's, so it is known; which sandbox it is in is not, so it is listed whatever `sandbox`
+///   was asked about.
+///
+/// An absent `places` directory is the one empty answer that is a fact: nothing was ever placed.
+/// Every caller decides what each failure means for it, and says so where it calls this.
+pub fn placed_boxes(sandbox: &str) -> Result<Placed, String> {
+    let mut placed = Placed::default();
+    for (name, record) in place_records()? {
+        match record {
+            Ok(record) if record.sandbox == sandbox => placed.boxes.push((name, record)),
+            Ok(_) => {}
+            Err(why) => placed.unreadable.push(Unreadable { name, why }),
+        }
+    }
+    Ok(placed)
+}
+
+/// What [`placed_boxes`] found in one sandbox: the boxes it could read, and the records it could
+/// not.
+#[derive(Debug, Default, Clone)]
+pub struct Placed {
+    /// Each box placed in the sandbox, with its record, sorted by name.
+    pub boxes: Vec<(String, PlaceRecord)>,
+    /// Each record that is there and could not be read, in any sandbox, sorted by name.
+    pub unreadable: Vec<Unreadable>,
+}
+
+impl Placed {
+    /// Every name this could not rule out as a box in the sandbox: the boxes, then the unreadable
+    /// records. For a caller that only needs names, and errs toward a name too many.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.boxes
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .chain(self.unreadable.iter().map(|u| u.name.as_str()))
+    }
+}
+
+/// A placement record skein could not read: the box's name, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreadable {
+    pub name: String,
+    pub why: String,
+}
+
+/// A box name and its placement record, or why that record could not be read.
+pub(crate) type ReadRecord = (String, Result<PlaceRecord, String>);
+
+/// Every placement record on disk, in any sandbox, each with why it could not be read if it could
+/// not, sorted by name. `Err` is a `places` directory that could not be listed; an absent one is no
+/// records. The one reader of `places/` as a whole: [`placed_boxes`] filters it to a sandbox, and
+/// the callers that need every sandbox read it directly.
+///
+/// A record listed and then gone when read, after [`crate::util::read_settled`]'s second look, was
+/// removed by [`forget_place`] in between: that box was destroyed, and it is left out rather than
+/// reported as unreadable.
+pub(crate) fn place_records() -> Result<Vec<ReadRecord>, String> {
     let dir = skein_home().join("places");
-    let mut found: Vec<(String, PlaceRecord)> = fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let name = name.strip_suffix(".json")?.to_string();
-            let record = read_place_record(&name)?;
-            (record.sandbox == sandbox).then_some((name, record))
-        })
-        .collect();
-    found.sort_by(|a, b| a.0.cmp(&b.0));
-    found
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        // Nothing has ever been placed. The one reading of "no boxes" that is a fact.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("listing {}: {e}", dir.display())),
+    };
+    let mut records = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("reading an entry of {}: {e}", dir.display()))?;
+        let file = entry.file_name().to_string_lossy().into_owned();
+        let Some(name) = file.strip_suffix(".json") else {
+            continue; // the lock files and whatever else lives beside the records
+        };
+        let path = entry.path();
+        let record = match crate::util::read_settled(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => Err(format!("reading {}: {e}", path.display())),
+            Ok(text) => {
+                serde_json::from_str(&text).map_err(|e| format!("parsing {}: {e}", path.display()))
+            }
+        };
+        records.push((name.to_string(), record));
+    }
+    records.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(records)
 }
 
 fn read_place_record(name: &str) -> Option<PlaceRecord> {

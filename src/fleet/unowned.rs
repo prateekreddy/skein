@@ -494,16 +494,21 @@ fn containers_said(found: &[Unowned], sandbox: &str) -> Vec<Said> {
 /// `$SKEIN_HOME/places`. A test pins both and hands in a scratch tree, and never reaches the live
 /// `/sys/fs/cgroup/skein`.
 ///
-/// **Nothing is removed when the fleet root cannot be read.** Every box would then look gone, so
-/// the pass reports and removes nothing, and the row keeps whatever the previous pass said.
+/// **Nothing is removed when the fleet root or `places` cannot be read.** Every box would then look
+/// gone, so the pass reports and removes nothing, and the row keeps whatever the previous pass
+/// said.
 pub fn reconcile_under(
     cgroup_root: &Path,
     proc_root: &Path,
     docker: Docker,
     rmdir: Rmdir,
 ) -> Option<UnownedRow> {
+    // An absent fleet root is no boxes to `live_box_names`, and here it is a fleet that cannot be
+    // seen: every cgroup would read as gone. So it is asked first, as it always was.
     std::fs::read_dir(fleet_root()).ok()?;
-    let live = super::disk::live_box_names();
+    // Either register unreadable stops the pass the same way (SKEIN-360): a box missing from
+    // `live` reads as gone, and its cgroup would be reclaimed.
+    let live = super::disk::live_box_names().ok()?;
     let reclaimed = reclaim(cgroup_root, &live, rmdir);
     let containers = running_containers(docker).map(|running| {
         unowned_containers(running, &live, |pid| {

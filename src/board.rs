@@ -56,7 +56,38 @@ pub fn load_views() -> Vec<BoxView> {
     // skein placed it — and a registry entry for a destroyed box must not resurrect one, which is
     // why the registry is not consulted for existence here at all.
     let mut names: BTreeSet<String> = BTreeSet::new();
-    names.extend(placed_boxes(&fleet).into_iter().map(|(name, _)| name));
+    // **A box skein cannot read the placement of is a row that says so, not a missing row**
+    // (SKEIN-360). A record that will not parse still names its box. A `places` that cannot be
+    // listed names none, so the checkouts on disk stand in for it, each saying why; if those
+    // cannot be listed either there is nothing left to name a row after.
+    let mut unreadable: std::collections::BTreeMap<String, String> = Default::default();
+    match placed_boxes(&fleet) {
+        Ok(placed) => {
+            names.extend(placed.boxes.into_iter().map(|(name, _)| name));
+            for u in placed.unreadable {
+                unreadable.insert(
+                    u.name,
+                    format!(
+                        "skein cannot read this box's placement record ({}), so it cannot reach \
+                         the box until that file reads",
+                        u.why
+                    ),
+                );
+            }
+        }
+        Err(why) => {
+            for name in crate::fleet::checkouts_on_disk().unwrap_or_default() {
+                unreadable.insert(
+                    name,
+                    format!(
+                        "skein cannot list its placement records ({why}), so it cannot tell \
+                         where this box runs; it is shown because its checkout is on disk"
+                    ),
+                );
+            }
+        }
+    }
+    names.extend(unreadable.keys().cloned());
     // And every box with a start record: one being started has no placement until late in its
     // start, and one whose create failed never gets one, so without these the board said nothing
     // about either — a box that was asked for and is not there (SKEIN-1580).
@@ -281,6 +312,12 @@ pub fn load_views() -> Vec<BoxView> {
             if let Some(why) = failure.as_deref() {
                 headline = first_line(why);
             }
+            // A placement skein cannot read outranks everything the row says, which it read
+            // without knowing where the box runs.
+            let unreadable = unreadable.get(&name);
+            if let Some(why) = unreadable {
+                headline = Some(why.clone());
+            }
             let pause = if tier == 3 || is_outcome || failure.is_some() {
                 Pause::None // still working, or a terminal outcome whose pill speaks for itself
             } else {
@@ -331,6 +368,8 @@ pub fn load_views() -> Vec<BoxView> {
                     .into_iter()
                     .map(str::to_string)
                     .collect(),
+                // An unreadable record is not an older launcher; the headline says what it is.
+                (true, None) if unreadable.is_some() => Vec::new(),
                 (true, None) => vec!["launcher".to_string()],
             };
             BoxView {
@@ -359,7 +398,9 @@ pub fn load_views() -> Vec<BoxView> {
                 // skein owns. This used to be conditional on a fleet being configured, because an
                 // unconfigured host gave every box its own VM and labelling all of them would have
                 // marked the normal case as the odd one. There is no such host now.
-                foreign: record.is_none(),
+                // A record that is there and unreadable is still skein's: not foreign, so the
+                // row is not hidden behind the `foreign:` filter.
+                foreign: record.is_none() && unreadable.is_none(),
                 // Same record, same tick. `uncapped …` is the launcher's own word for it and the
                 // rest of the line is the reason; empty means no launcher answered, which is not
                 // the same as capped and must not read as it.
@@ -671,6 +712,73 @@ mod tests {
         env::remove_var("SKEIN_LS_CMD");
         env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
+        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// **A box whose placement record will not parse is a row that says so, not a missing row**
+    /// (SKEIN-360), and a `places` that cannot be listed leaves the checkouts on disk as rows that
+    /// say that.
+    ///
+    /// `placed_boxes` used to drop a record that would not parse and flatten a listing error to no
+    /// entries, so either one took boxes off the board with nothing said. A zero-length record is
+    /// what a crash between `write_atomic`'s write and its rename leaves; `places` as a plain file
+    /// is a listing that fails the same way for root and for anyone else.
+    ///
+    /// What would make it fail: not putting the unreadable names on the board (no row); leaving
+    /// `foreign` as `record.is_none()` (the row is hidden behind the `foreign:` filter); not
+    /// standing the checkouts in for an unlistable `places` (no row in the second half).
+    #[test]
+    fn a_box_skein_cannot_read_the_placement_of_has_a_row_that_says_so() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
+            .set("SKEIN_LS_CMD", "echo '[]'")
+            .set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        fs::write(home.join("sandboxes.json"), "{}").unwrap();
+        let mut config = load_config();
+        config.fleet_sandbox = "skein-fleet".into();
+        save_config(&config).unwrap();
+        placed("demo-fine");
+        fs::write(home.join("places").join("demo-torn.json"), b"").unwrap();
+
+        let views = load_views();
+        let torn = views
+            .iter()
+            .find(|v| v.name == "demo-torn")
+            .unwrap_or_else(|| panic!("a box with an unreadable record has no row: {views:?}"));
+        let headline = torn.headline.clone().unwrap_or_default();
+        assert!(
+            headline.contains("cannot read this box's placement record")
+                && headline.contains("demo-torn.json"),
+            "the row does not say its record could not be read, or which file: {headline:?}"
+        );
+        assert!(
+            !torn.foreign,
+            "a box skein placed and cannot read was filed as foreign, which hides it"
+        );
+        assert!(
+            views.iter().any(|v| v.name == "demo-fine"),
+            "the box whose record reads lost its row: {views:?}"
+        );
+
+        // And `places` that cannot be listed at all: the checkouts on disk stand in for it.
+        fs::remove_dir_all(home.join("places")).unwrap();
+        fs::write(home.join("places"), b"not a directory").unwrap();
+        fs::create_dir_all(home.join("boxes").join("demo-fine").join("tree")).unwrap();
+        let views = load_views();
+        let fine = views
+            .iter()
+            .find(|v| v.name == "demo-fine")
+            .unwrap_or_else(|| {
+                panic!("a checkout on disk has no row when places fails: {views:?}")
+            });
+        let headline = fine.headline.clone().unwrap_or_default();
+        assert!(
+            headline.contains("cannot list its placement records"),
+            "the row does not say the records could not be listed: {headline:?}"
+        );
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 

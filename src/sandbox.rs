@@ -1129,9 +1129,22 @@ pub fn restart_agent_session(name: &str, runtime: Option<&str>) -> Result<(), St
 pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), String> {
     // `skein start` of a box that is not on disk yet makes one, so it is refused as the create
     // route is on a machine set to hold no repos. A box already here is left to the rules below.
-    if !crate::fleet::name_taken(name) {
-        if let Some(why) = crate::config::holds_refusal() {
-            return Err(why);
+    //
+    // A census that failed is read as a box not here yet (SKEIN-360): the refusal is then the
+    // cautious answer, and it says that skein could not tell.
+    match crate::fleet::name_taken(name) {
+        Ok(true) => {}
+        Ok(false) => {
+            if let Some(why) = crate::config::holds_refusal() {
+                return Err(why);
+            }
+        }
+        Err(census) => {
+            if let Some(why) = crate::config::holds_refusal() {
+                return Err(format!(
+                    "{why}\n(skein could not tell whether {name} is already here: {census})"
+                ));
+            }
         }
     }
     // **Not answerable with `--uncovered`, and saying so is the point.** A box whose name matches
@@ -1894,7 +1907,7 @@ mod tests {
         assert_eq!(start_target("thing-new", None).err(), Some(said.clone()));
         std::fs::create_dir_all(fleet.join("thing-old/tree")).unwrap();
         assert!(
-            crate::fleet::name_taken("thing-old"),
+            crate::fleet::name_taken("thing-old").unwrap(),
             "the fixture box is not on disk"
         );
         assert_ne!(start_target("thing-old", None).err(), Some(said));

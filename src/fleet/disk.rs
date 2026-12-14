@@ -319,11 +319,22 @@ fn installed_substrate_dirs() -> std::collections::BTreeSet<String> {
 /// belonging to a live box is called unattributed and somebody is offered a command that would
 /// delete work; carrying a name that is no longer a box means one stray goes unreported and 4 GB
 /// stays on the disk. The first is the failure worth two reads.
-pub(super) fn live_box_names() -> std::collections::BTreeSet<String> {
-    let mut names: std::collections::BTreeSet<String> = std::fs::read_dir(fleet_root())
+///
+/// **And `Err` when either register could not be read** (SKEIN-360), since a register that could not
+/// be read is a list of names missing, which is the expensive failure above. Both used to flatten a
+/// listing error to no entries. A placement record that is there and could not be parsed still
+/// names its box, so it counts as one. An absent fleet root or `places` is no names from that half,
+/// which is a fact rather than a failure.
+pub(super) fn live_box_names() -> Result<std::collections::BTreeSet<String>, String> {
+    let root = fleet_root();
+    let entries = match std::fs::read_dir(&root) {
+        Ok(entries) => entries.collect::<Result<Vec<_>, _>>(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+    .map_err(|e| format!("listing {root}: {e}"))?;
+    let mut names: std::collections::BTreeSet<String> = entries
         .into_iter()
-        .flatten()
-        .flatten()
         .filter(|entry| entry.path().is_dir())
         .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
         // `.skein` is the substrate itself, and `util::valid_name` now refuses a name that
@@ -334,12 +345,9 @@ pub(super) fn live_box_names() -> std::collections::BTreeSet<String> {
         // missing from it gets its own build output offered to the owner under an `rm -rf`.
         .filter(|name| !name.starts_with('.'))
         .collect();
-    names.extend(
-        crate::place::placed_boxes(&fleet_sandbox())
-            .into_iter()
-            .map(|(name, _)| name),
-    );
-    names
+    let placed = crate::place::placed_boxes(&fleet_sandbox())?;
+    names.extend(placed.names().map(str::to_string));
+    Ok(names)
 }
 
 /// A directory in the substrate that skein does not install and no box accounts for.
@@ -376,7 +384,12 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
              guess which are not — refusing rather than reporting that nothing is stranded"
         ));
     }
-    let live = live_box_names();
+    let live = live_box_names().map_err(|why| {
+        format!(
+            "skein could not read which boxes exist ({why}), so every directory under {dir} could \
+             read as belonging to nobody. Refusing rather than reporting that as an answer"
+        )
+    })?;
     if live.is_empty() {
         return Err(format!(
             "skein can see no boxes at all — neither a directory in {root} nor a placement record \
@@ -461,7 +474,13 @@ pub fn forget_departed_box(name: &str) -> Result<Vec<String>, String> {
     if !crate::util::valid_name(name) {
         return Err(format!("unusable box name {name:?}"));
     }
-    if live_box_names().contains(name) {
+    let live = live_box_names().map_err(|why| {
+        format!(
+            "skein could not read which boxes exist ({why}), so it cannot tell whether {name} is \
+             gone. What it decided about {name} is left alone until it can."
+        )
+    })?;
+    if live.contains(name) {
         return Err(format!(
             "{name} still reads as a live box — a directory under {root}, or a placement record in \
              {places} — so what skein has decided about it is left alone. A name that can still \
@@ -680,7 +699,12 @@ fn build_sources(
 /// Biggest first, because the only reason anybody runs this is that a disk is full.
 pub fn orphaned_builds() -> Result<Vec<OrphanedBuild>, String> {
     let root = fleet_root();
-    let live = live_box_names();
+    let live = live_box_names().map_err(|why| {
+        format!(
+            "skein could not read which boxes exist ({why}), so it cannot say whose build output \
+             anything is. Refusing rather than offering any of it"
+        )
+    })?;
     if live.is_empty() {
         return Err(format!(
             "skein can see no boxes at all — neither a directory in {root} nor a placement record \
@@ -845,7 +869,12 @@ pub struct StaleBuild {
 /// Biggest first, because the only reason anybody runs this is that a disk is full.
 pub fn stale_builds(older_than_days: u32) -> Result<Vec<StaleBuild>, String> {
     let root = fleet_root();
-    let live = live_box_names();
+    let live = live_box_names().map_err(|why| {
+        format!(
+            "skein could not read which boxes exist ({why}), so it cannot say whose build output \
+             anything is. Refusing rather than offering any of it"
+        )
+    })?;
     if live.is_empty() {
         return Err(format!(
             "skein can see no boxes at all — neither a directory in {root} nor a placement record \
@@ -1453,7 +1482,7 @@ mod tests {
     /// yet; sweeping a box that is really live takes its git scope, its disk allowance and who it
     /// commits as away in the middle of its work.
     ///
-    /// **What would make this fail**: deleting the `live_box_names().contains(name)` guard from
+    /// **What would make this fail**: deleting the `live.contains(name)` guard from
     /// [`forget_departed_box`]. Watched, by making that condition unreachable — the call came back
     /// `Ok` naming both of a live box's directories — *"a box with a tree in the fleet root was
     /// swept as departed"*, followed by its `declared/web-main` and its

@@ -137,8 +137,11 @@ pub fn made_in_repo(key: &str) -> Option<String> {
 /// a second definition. A create that failed before it cloned left neither, so asking again is
 /// allowed and overwrites what that attempt recorded; one that got further left a tree, and the
 /// box is restarted rather than made again.
-pub fn name_taken(key: &str) -> bool {
-    super::disk::live_box_names().contains(key)
+///
+/// `Err` when either register could not be read (SKEIN-360): "no box by that name" is then a guess,
+/// and each caller says what it does instead of guessing.
+pub fn name_taken(key: &str) -> Result<bool, String> {
+    Ok(super::disk::live_box_names()?.contains(key))
 }
 
 /// Why a new box was not admitted.
@@ -203,7 +206,15 @@ pub fn admit_new_box(key: &str, repo: Option<&str>) -> Result<Repo, Refused> {
     };
     // Before the name is recorded, so a box refused for an archived repo leaves nothing behind.
     crate::repos::refuse_if_archived(&repo.id, key).map_err(Refused::Bad)?;
-    if name_taken(key) {
+    // A census that failed refuses the create: a box made over one skein could not see would share
+    // its checkout and its state directory.
+    let taken = name_taken(key).map_err(|why| {
+        Refused::Bad(format!(
+            "skein could not tell whether a box called {key} already exists ({why}), so it made \
+             none. Once skein can read it, ask again."
+        ))
+    })?;
+    if taken {
         return Err(Refused::Taken(format!(
             "a box called {key} already exists. Pick another name, or restart that box if it is \
              the one you meant."
@@ -248,7 +259,9 @@ fn two_words(n: u64) -> String {
 /// itself is what [`admit_new_box`] checks, and two dialogs that were offered the same name meet
 /// its refusal rather than one box.
 pub fn suggest_short_name(repo_id: &str) -> String {
-    suggest_with(repo_id, &mut draw, name_taken)
+    // A census that failed reads as "not taken" here, and only here: a suggestion reserves nothing,
+    // and [`admit_new_box`] refuses the create itself when it cannot tell (SKEIN-360).
+    suggest_with(repo_id, &mut draw, |key| name_taken(key).unwrap_or(false))
 }
 
 fn suggest_with(
@@ -402,6 +415,35 @@ mod tests {
             admit_new_box("other-x", Some("web")),
             Err(Refused::Bad(_))
         ));
+    }
+
+    /// **A create is refused when skein cannot tell whether the name is taken** (SKEIN-360).
+    ///
+    /// `name_taken` read `places` through a `placed_boxes` that flattened a listing error to no
+    /// boxes, so "could not look" answered "not taken" and a second box could be made over a first
+    /// skein could not see. `places` as a plain file fails the listing for root and anyone else.
+    ///
+    /// What would make it fail: `admit_new_box` reading a failed census as not taken (admitted), or
+    /// `live_box_names` flattening the `places` error again (admitted).
+    #[test]
+    fn a_create_is_refused_when_skein_cannot_tell_whether_the_name_is_taken() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        crate::repos::save_repos(&[repo("web", &home)]).unwrap();
+        std::fs::write(home.join("places"), b"not a directory").unwrap();
+
+        match admit_new_box("web-swift-otter", Some("web")) {
+            Err(Refused::Bad(why)) => assert!(
+                why.contains("could not tell whether a box called web-swift-otter already exists")
+                    && why.contains("places"),
+                "the refusal does not say what skein could not read: {why}"
+            ),
+            other => panic!("a create went ahead without knowing the name was free: {other:?}"),
+        }
     }
 
     /// **No new box is admitted into an archived repo, and the refused name is not recorded**

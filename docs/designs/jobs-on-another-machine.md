@@ -208,8 +208,8 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    not take jobs, or its architecture differs. That is the wrapper's rule today: it never strands
    the caller and runs under the box's lock when the queue cannot (`src/plugin/bin/skein-job:298`).
 3. **Send.** The server reads the listed files straight out of the box's checkout, refusing a path
-   that leaves the tree (`src/volume/plan.rs:404`) and leaving out what never travels in a bundle
-   (`src/volume/plan.rs:122`); the leftovers are named in the job's first line. It sends a list of
+   that leaves the tree (`src/volume/plan.rs:405`) and leaving out what never travels in a bundle
+   (`src/volume/plan.rs:123`); the leftovers are named in the job's first line. It sends a list of
    paths, sizes and modification times; mini-01 answers which it lacks; only those cross, as a tar,
    and files gone since the last job are deleted there. Modification times are kept, so cargo's
    freshness checks hold and a second run is incremental. Ignored files, build output among them,

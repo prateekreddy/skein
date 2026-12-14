@@ -1271,8 +1271,20 @@ pub fn test_pass(sandbox: &str) -> Vec<String> {
 pub fn serve_repo_toolchains(sandbox: &str) -> Vec<String> {
     let failed = rollouts().failed;
     let mut wants: BTreeSet<String> = BTreeSet::new();
-    for (name, _) in crate::place::placed_boxes(sandbox) {
-        if let Some(t) = repo_toolchain(&Path::new(&box_root(&name)).join("tree")) {
+    // Only the name is needed — the toolchain is read from the box's own checkout — so a box whose
+    // record could not be read is still served (SKEIN-360). A `places` that could not be listed is
+    // said in the server's log, and the pass serves nothing until it can be.
+    let placed = match crate::place::placed_boxes(sandbox) {
+        Ok(placed) => placed,
+        Err(why) => {
+            return vec![format!(
+                "could not list the boxes to see which Rust toolchains they need ({why}); none is \
+                 fetched until that directory can be read"
+            )]
+        }
+    };
+    for name in placed.names() {
+        if let Some(t) = repo_toolchain(&Path::new(&box_root(name)).join("tree")) {
             wants.insert(t);
         }
     }
@@ -1337,6 +1349,10 @@ pub fn adopt_bootstrap_toolchain(sandbox: &str) -> Result<String, String> {
 /// Every entry a placed box records, running or stopped, plus each component's current and previous.
 /// A stopped box starts on the current entry, but its record is kept as a use until it does, so a
 /// clean never removes something a person could still be looking at.
+///
+/// Every sandbox's records, and `Err` on any record or listing it could not read: a box whose
+/// versions are unknown may be using any entry, so nothing is offered for removal. The listing
+/// used to flatten its own error to no records, which offered every entry no rollout kept.
 pub fn kept(kind: &Kind) -> Result<BTreeSet<String>, String> {
     let mut keep = BTreeSet::new();
     let r = rollouts();
@@ -1346,18 +1362,16 @@ pub fn kept(kind: &Kind) -> Result<BTreeSet<String>, String> {
             keep.extend(rolled.previous.clone());
         }
     }
-    let places = crate::config::skein_home().join("places");
-    for item in std::fs::read_dir(&places).into_iter().flatten().flatten() {
-        let file = item.file_name().to_string_lossy().into_owned();
-        let Some(name) = file.strip_suffix(".json") else {
-            continue;
-        };
-        let Some(record) = crate::place::shared_record(name) else {
-            return Err(format!(
-                "skein cannot read {name}'s placement record, so it cannot say which versions \
-                 {name} uses"
-            ));
-        };
+    let records = crate::place::place_records().map_err(|why| {
+        format!("skein cannot list the boxes ({why}), so it cannot say which versions they use")
+    })?;
+    for (name, record) in records {
+        let record = record.map_err(|why| {
+            format!(
+                "skein cannot read {name}'s placement record ({why}), so it cannot say which \
+                 versions {name} uses"
+            )
+        })?;
         keep.extend(record.versions.unwrap_or_default().into_values());
     }
     Ok(keep)
@@ -1445,7 +1459,13 @@ pub fn view(fleet: &impl Boxes) -> Vec<ComponentView> {
     let r = rollouts();
     let mut users: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut behind: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (name, record) in crate::place::placed_boxes(&crate::place::fleet_sandbox()) {
+    // Who uses what is for reading, and a census that failed shows fewer users (SKEIN-360). It
+    // cannot cost an entry: `removable` is [`kept`]'s answer, which refuses on the same failure,
+    // so with an unreadable record or `places` nothing is offered for removal at all.
+    let placed = crate::place::placed_boxes(&crate::place::fleet_sandbox())
+        .map(|placed| placed.boxes)
+        .unwrap_or_default();
+    for (name, record) in placed {
         for entry in record.versions.clone().unwrap_or_default().into_values() {
             users.entry(entry).or_default().push(name.clone());
         }

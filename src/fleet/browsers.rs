@@ -691,10 +691,19 @@ pub struct LinkPass {
     pub later: Vec<String>,
     /// A line per box that did not link now, and why.
     pub log: Vec<String>,
+    /// Why the boxes could not be listed, when they could not: then nothing was linked now, and
+    /// that is not the same as there being no box to link (SKEIN-360).
+    pub unlisted: Option<String>,
 }
 
 impl LinkPass {
     fn summary(&self) -> String {
+        if let Some(why) = &self.unlisted {
+            return format!(
+                "skein could not list the boxes ({why}), so none linked it now; each links it at \
+                 its next start."
+            );
+        }
         match (self.linked.len(), self.later.len()) {
             (0, 0) => "No box is placed yet; each links it when it starts.".into(),
             (n, 0) => format!("Linked now in {n} running box(es)."),
@@ -724,7 +733,28 @@ pub fn link_running_boxes() -> LinkPass {
     let script = link_script();
     crate::fleet::forget_fleet_liveness();
     let live = crate::fleet::fleet_liveness();
-    for (name, _) in crate::place::placed_boxes(&crate::place::fleet_sandbox()) {
+    // A census that failed links nothing now and says so in the log (SKEIN-360): every box still
+    // links the browser at its next start, so this is a delay, never a box left without it.
+    let placed = match crate::place::placed_boxes(&crate::place::fleet_sandbox()) {
+        Ok(placed) => placed,
+        Err(why) => {
+            pass.log.push(format!(
+                "could not list the boxes to link the new browser into ({why}); each links it at \
+                 its next start"
+            ));
+            pass.unlisted = Some(why);
+            return pass;
+        }
+    };
+    for unreadable in placed.unreadable {
+        pass.log.push(format!(
+            "{}'s placement record could not be read ({}), so skein cannot reach it to link the \
+             new browser now; it links it at its next start",
+            unreadable.name, unreadable.why
+        ));
+        pass.later.push(unreadable.name);
+    }
+    for (name, _) in placed.boxes {
         if !live.get(&name).copied().unwrap_or(false) {
             pass.log.push(format!(
                 "{name} is not running; it links the new browser at its next start"

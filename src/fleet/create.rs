@@ -2008,15 +2008,16 @@ mod tests {
     /// **A census that could not be taken is not a fleet with nothing to lose** (SKEIN-347 again,
     /// on a second surface).
     ///
-    /// [`placed_boxes`] cannot fail — a `read_dir` error and a record that will not parse both come
-    /// back as zero boxes — and zero boxes is exactly what a person needs to be told when it is
-    /// true. So the refusal counts with [`census_placed_boxes`], which refuses instead, and reports
-    /// the refusal as itself. A message that answered "no box is placed in it" because it could not
-    /// read `places` would be the destroy-costs-nothing reading of a fault, printed directly above
-    /// the command that destroys everything.
+    /// Zero boxes is exactly what a person needs to be told when it is true, and a `read_dir` error
+    /// or a record that will not parse used to come back as zero boxes. So the refusal counts with
+    /// [`census_placed_boxes`], which refuses on either, and reports the refusal as itself. A
+    /// message that answered "no box is placed in it" because it could not read `places` would be
+    /// the destroy-costs-nothing reading of a fault, printed directly above the command that
+    /// destroys everything.
     ///
-    /// **What would make this fail**: counting with `placed_boxes`. Proved — swapping it in made
-    /// this fixture report an empty fleet and fired the first assertion.
+    /// **What would make this fail**: counting with the readable boxes alone and ignoring what
+    /// could not be read. Proved — that made this fixture report an empty fleet and fired the
+    /// first assertion.
     #[test]
     fn a_refusal_that_could_not_count_the_boxes_says_so_rather_than_saying_none() {
         let _g = env_lock();

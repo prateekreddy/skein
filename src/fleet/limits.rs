@@ -506,14 +506,26 @@ pub fn uncapped_reason(name: &str) -> Option<String> {
 /// looser per-box ceiling is a setting you can simply change, and it would be wrong to make the user
 /// rebuild the fleet for it — that is the expensive path, and this is not.
 ///
-/// Returns the boxes whose limits could not be written. Best-effort per box on purpose: one box
-/// missing its cgroup (started before delegation existed, say) must not stop the others being
-/// corrected.
+/// Returns the boxes whose limits could not be written, a box whose placement record could not be
+/// read among them. Best-effort per box on purpose: one box missing its cgroup (started before
+/// delegation existed, say) must not stop the others being corrected. `Err` when the boxes could not
+/// be listed at all, since then none was.
 pub fn apply_box_limits() -> Result<Vec<String>, String> {
     let sandbox = fleet_sandbox();
     let limits = box_limits();
     let fleet = own_sandbox(&sandbox);
     let mut failed = Vec::new();
+    // **A census that failed is reported, not read as a fleet with nothing to adjust** (SKEIN-360):
+    // an `Ok` with no failures would say every box had been corrected. Asked first, so a listing
+    // that failed stops the run before anything is written. A record that could not be read is one
+    // box whose ceilings were not written, named with why, so the person can fix the record and
+    // press again.
+    let placed = placed_boxes(&sandbox).map_err(|why| {
+        format!(
+            "skein could not list the boxes in {sandbox} ({why}), so nothing was adjusted — \
+             not the shared ceilings and not any box's. Make that directory readable by skein, then apply the limits again."
+        )
+    })?;
     // The shared ceilings first, and reported under a name no box answers to. They are what keeps
     // the sandbox itself alive (see `fleet_limits`), so a run that fixed every box and silently
     // left these unwritten would have skipped the important half.
@@ -532,7 +544,13 @@ pub fn apply_box_limits() -> Result<Vec<String>, String> {
     if fleet.exec(&ceilings, Duration::from_secs(30)).is_err() {
         failed.push("the fleet's shared ceilings".to_string());
     }
-    for (name, _) in placed_boxes(&sandbox) {
+    for unreadable in &placed.unreadable {
+        failed.push(format!(
+            "{} (its placement record could not be read: {})",
+            unreadable.name, unreadable.why
+        ));
+    }
+    for (name, _) in placed.boxes {
         let mut writes = Vec::new();
         for kv in limits.split(',') {
             let Some((key, value)) = kv.split_once('=') else {
@@ -605,6 +623,30 @@ pub fn box_cgroup_kill(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::testutil::*;
+
+    /// **Applying the limits with `places` unlistable is an error, not "every box corrected"**
+    /// (SKEIN-360). The listing used to flatten to no boxes, so the answer was `Ok` with nothing
+    /// failed: a report that every box had its ceilings when none was asked. `places` as a plain
+    /// file fails the listing for root and anyone else. The seam stands in for every crossing, so a
+    /// regression here reaches no real cgroup.
+    ///
+    /// What would make it fail: reading a failed census as no boxes (`Ok` with the shared ceilings
+    /// alone).
+    #[test]
+    fn applying_the_limits_with_places_unlistable_says_so_and_writes_nothing() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &fleet);
+        std::fs::write(home.join("places"), b"not a directory").unwrap();
+        let _seam = crate::place::seam::doing_nothing();
+        let why = apply_box_limits().expect_err("an unlistable places was read as no boxes");
+        assert!(
+            why.contains("could not list the boxes") && why.contains("nothing was adjusted"),
+            "the error does not say the boxes could not be listed and nothing was written: {why}"
+        );
+    }
 
     /// The ceiling exists so ONE runaway box cannot take the fleet down with it. That means max sits
     /// below the fleet total (or it protects nothing) and high sits below max (or the kernel kills
