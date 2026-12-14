@@ -226,7 +226,7 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    queue rests on today (`src/jobs.rs:22`): a crossing enters a box's namespaces and not its
    cgroup. The wrapper files into mini-01's own queue, which grants cores, gives the job its own
    cgroup and measures it (`src/jobs/cgroup.rs:1`), exactly as for a local box. Nothing in the
-   scheduler (`src/jobs.rs:1080`) changes but one rule: visiting jobs rank after the machine's own
+   scheduler (`src/jobs.rs:1083`) changes but one rule: visiting jobs rank after the machine's own
    (question 3).
 6. **Report.** mini-01 streams the output to m3-max by byte offset, so a dropped link loses nothing.
    m3-max writes it beside the box's job view, which the box reads and cannot write
