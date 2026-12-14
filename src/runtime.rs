@@ -223,7 +223,7 @@ pub(crate) fn agent_instruction_setup(
         ("''".to_string(), "''".to_string())
     };
     format!(
-        r#"root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"; helper="${{SKEIN_FLEET_ROOT:-/boxes}}/.skein/plugin-turn-state/probe/agent-guide.sh"; if [ -r "$helper" ] && . "${{SKEIN_FLEET_ROOT:-/boxes}}/.skein/plugin-turn-state/probe/box-self.sh" 2>/dev/null; then store="$(skein_box_store "$root")" && bash "$helper" "$store" {instruction} {override_} {plugin} {guide} || echo 'skein: durable agent guidance could not be refreshed' >&2; else echo 'skein: agent guide helper is unavailable; restart the host server to refresh this store' >&2; fi"#
+        r#"root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"; helper="${{SKEIN_FLEET_ROOT:-/boxes}}/.skein/plugin-turn-state/probe/agent-guide.sh"; if [ -r "$helper" ] && . "${{SKEIN_FLEET_ROOT:-/boxes}}/.skein/plugin-turn-state/probe/box-self.sh" 2>/dev/null; then store="$(skein_box_store "$root")" && bash "$helper" "$store" {instruction} {override_} {plugin} {guide} || echo 'skein: durable agent guidance could not be refreshed' >&2; else echo 'skein: agent guide helper is unavailable; this box has no fleet .skein to run it from' >&2; fi"#
     )
 }
 
