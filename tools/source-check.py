@@ -174,12 +174,53 @@ def tests_in(paths):
 # unit's Rust does, and the Rust patterns never see it: `box-session.sh`'s git shim probes GitHub
 # with curl, `bootstrap.sh` fetches rustup with it, and neither was counted anywhere.
 #
-# `http` only, for now, and said so rather than implied: the scripts also spell `tmux` and `sbx`,
-# and reading those well needs patterns written for shell (a bare `tmux` there is a server on the
-# default socket, not `tmux -S`), which is its own change. Comment lines are dropped first, as
-# `uncommented` does for Rust.
-SHELL_SPELLINGS = {"http": [CURL_COMMAND]}
+# The Rust patterns cannot simply be reused for the other Sources (SKEIN-1214). A bare `tmux` in
+# shell is a server on the default socket, not `tmux -S`, and the scripts name `tmux`, `sbx` and
+# `nsenter` far more often than they run them: `command -v tmux`, `for tool in jq tmux`, and the
+# `sbx run -d …` lines `bootstrap.sh` hands a person to type on the host. So `socket`, `sbx` and
+# `enter` are counted only where the program is a COMMAND: at the start of a line or a pipeline,
+# after `;`, `&`, `|`, `(`, `{`, `!` or `$(`, or after `if`, `then`, `do`, `else`, `elif`, `while`,
+# `until` or `exec`. A tmux run through a variable that holds its path (`"$tmux_bin" -S …`,
+# `exec "$_start_tmux" -S …`) is the same reach and has its own pattern. What is not seen, and is
+# said so: a program run after `env`, `nice` or `setsid`, which none of these scripts does today.
+#
+# Comment lines are dropped first, as `uncommented` does for Rust, and so is the body of a heredoc
+# fed to `cat >&2`: that is a message to a person, never a script, and `bootstrap.sh`'s closing
+# instructions spell `sbx stop`, `sbx run` and `sbx ports` at the start of a line inside one. A
+# heredoc written to a FILE is kept, because that file is a script: `bootstrap.sh` writes
+# start-door.sh that way, and `box-session.sh` writes its package-install shim.
+SHELL_COMMAND_AT = r"(?:^|[;&|({!]|\$\(|\b(?:then|do|else|elif|if|while|until|exec))[ \t]*"
+SHELL_SPELLINGS = {
+    "http": [CURL_COMMAND],
+    "socket": [
+        SHELL_COMMAND_AT + r"tmux(?=\s|$)",
+        SHELL_COMMAND_AT + r'"\$\{?[A-Za-z_]*tmux[A-Za-z_]*\}?"(?=\s)',
+    ],
+    "sbx": [SHELL_COMMAND_AT + r"sbx(?=\s|$)"],
+    "enter": [SHELL_COMMAND_AT + r"nsenter(?=\s|$)"],
+}
 INCLUDED = re.compile(r'include_str!\(\s*"([^"]+\.sh)"\s*\)')
+TO_STDERR = re.compile(r"""^\s*cat\s+>&2\s+<<-?\s*['"]?(\w+)['"]?""")
+
+
+def shell_text(raw):
+    """A script as the shell patterns read it: comment lines and `cat >&2` heredoc bodies blanked.
+
+    Blanked rather than removed, so a line number counted here is the script's own.
+    """
+    out, end = [], None
+    for line in raw.splitlines():
+        if end is not None:
+            end = None if line.strip() == end else end
+            out.append("")
+            continue
+        if line.lstrip().startswith("#"):
+            out.append("")
+            continue
+        m = TO_STDERR.match(line)
+        end = m.group(1) if m else None
+        out.append(line)
+    return "\n".join(out)
 
 
 def embedded_shell(paths):
@@ -199,9 +240,7 @@ def embedded_shell(paths):
                     f"{os.path.relpath(script, ROOT)}, so its reaches cannot be counted"
                 )
             with open(script) as f:
-                found[script] = "\n".join(
-                    line for line in f.read().splitlines() if not line.lstrip().startswith("#")
-                )
+                found[script] = shell_text(f.read())
     return found
 
 
@@ -209,7 +248,7 @@ def shell_reaches_in(text):
     """{source: hits} for one embedded script's text, by `SHELL_SPELLINGS`."""
     found = {}
     for source, patterns in SHELL_SPELLINGS.items():
-        hits = sum(len(re.findall(pattern, text)) for pattern in patterns)
+        hits = sum(len(re.findall(pattern, text, re.M)) for pattern in patterns)
         if hits:
             found[source] = hits
     return found
@@ -543,6 +582,7 @@ def self_check():
             "gate reports can be located."
         )
     self_check_curl()
+    self_check_shell()
     self_check_whole_file_tests()
     self_check_counts()
     self_check_merge()
@@ -574,6 +614,61 @@ def self_check_curl():
             "source-check: its own reader is broken — `read_reaches` does not read the shell "
             "scripts a unit embeds, so a curl in `box-session.sh` reaches nothing on this list"
         )
+
+
+# One script per shell pattern, each spelling its program once as a command and then again in the
+# ways that reach nothing: asked about, listed, quoted to a person, or told to them in a `cat >&2`
+# heredoc. Read through `shell_text`, which is what `embedded_shell` hands `read_reaches`.
+SELF_CHECK_SHELL = {
+    # bare `tmux` on a `-S` socket, after `{` — `bootstrap.sh`'s `supervising`
+    "socket (a bare tmux)": (
+        'command -v tmux >/dev/null 2>&1 || need="$need tmux"\n'
+        'supervising() { tmux -S "$1" has-session -t skein-server 2>/dev/null; }\n'
+        'echo "add a session with: tmux -S $sock new-session -d -s $session" >&2\n',
+        {"socket": 1},
+    ),
+    # tmux through the variable holding its path — `box-session.sh`'s `"$tmux_bin"`
+    "socket (tmux through a variable)": (
+        'tmux_bin="$(command -v tmux || true)"\n'
+        'anchor="$("$tmux_bin" -S "$sock" display -p "#{pid}")" || exit 1\n',
+        {"socket": 1},
+    ),
+    "sbx": (
+        'if sbx ls >/dev/null 2>&1; then :; fi\n'
+        'say "    sbx rm <sandbox>"\n'
+        "cat >&2 <<EOF\n    sbx stop <sandbox>\nEOF\n",
+        {"sbx": 1},
+    ),
+    "enter": (
+        'need="$need nsenter"\n'
+        'exec nsenter --target "$pid" --mount --user -- "$@"\n',
+        {"enter": 1},
+    ),
+    # A heredoc written to a FILE is a script, and its reaches count.
+    "a heredoc written to a file": (
+        "cat > \"$dir/start-door.sh\" <<'DOOR'\ntmux -S \"$sock\" has-session -t s\nDOOR\n",
+        {"socket": 1},
+    ),
+}
+
+
+def self_check_shell():
+    """Each shell pattern counts the program run as a command, and nothing else (SKEIN-1214).
+
+    Each case names what makes it fail: drop the bare-`tmux` pattern from `SHELL_SPELLINGS["socket"]`
+    and the first case reads nothing; drop the variable pattern and the second does; drop
+    `SHELL_SPELLINGS["sbx"]` or `["enter"]` and the third or fourth does. Loosen any of them to
+    `\\bprogram\\b` and the mentions in the same case are counted. Stop `shell_text` blanking a
+    `cat >&2` heredoc and the third counts `sbx` twice; let it blank every heredoc and the fifth
+    reads nothing.
+    """
+    for name, (script, want) in SELF_CHECK_SHELL.items():
+        got = shell_reaches_in(shell_text(script))
+        if got != want:
+            raise SystemExit(
+                f"source-check: its own shell counting is broken — the {name} fixture should count"
+                f" {want} and counted {got} (SKEIN-1214)"
+            )
 
 
 def self_check_whole_file_tests():
