@@ -197,6 +197,17 @@ the tie on where the process is standing. One it can attribute to neither is pri
 headline saying so and reaches no exit code, because both available guesses are a failure this file
 already has a name for.
 
+**And then the breadcrumb came back through a lane git had forgotten** (SKEIN-1852). The coordinator
+removes a lane's worktree when it merges it, and an orphan that lane left goes on running with its
+`$CARGO_MANIFEST_DIR` and its cwd in the removed directory and this tree in `OLDPWD`. git no longer
+listed the lane, so there was no rival, and the breadcrumb alone made it this run's leak — the same
+blind spot the check had already written down for a lane that is a separate clone. The fix is not to
+stop reading `OLDPWD`: a script of this worktree's that `cd`s into its fixture keeps this tree there
+and nowhere else, and ignoring it would hide this run's real leak. Instead a process's own manifest
+is a rival whether git lists it or not, and a process that names this tree only in `OLDPWD` belongs
+where it is standing — unless it is standing in a fixture directory, which names no checkout and so
+leaves the breadcrumb as the only evidence. `leakcheck.mjs` plants all three shapes.
+
 The suites also stop what they started, on every way out including a throw and a Ctrl-C
 (`quiesceOnExit`, in the same file). A fixture *directory* is still kept when a suite fails, because
 it is the only evidence a failure leaves — but its tmux server and doorway loop go, since a kept

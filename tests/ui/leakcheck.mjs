@@ -30,7 +30,8 @@
 // already gone by the time they look. So the child is started, asked about, and killed with
 // nothing in between, and `quiesceOnExit` takes it on every other way out of this process.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync }
+  from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -1329,6 +1330,108 @@ try { usingIt.kill("SIGKILL"); } catch { /* already gone */ }
 check("and all four are gone from the scan once the servers are",
   await goneFromTheScan(planted.map(t => t.pid)), true);
 dropLane();
+
+// --- a breadcrumb to this worktree, from a lane git has forgotten -------------------------------
+// **git's list of lanes is a list of the lanes that are still there, and a leak outlives its lane**
+// (SKEIN-1852, found by the fixtures lane while proving SKEIN-670). The coordinator removes a lane's
+// worktree when it merges it; a fixture that lane stranded goes on running with
+// `$CARGO_MANIFEST_DIR` and its cwd naming the removed directory, and `OLDPWD=<this worktree>`
+// from the `cd` its agent made on the way in. `whose` found no rival in `git worktree list` and
+// answered "mine" off the breadcrumb, so the gate went red here over another lane's leak.
+//
+// Four plants, and the last is the one that keeps the fix honest. Simply not reading `OLDPWD`
+// would turn GONE and UNLISTED green — and would also make a script of THIS worktree's that has `cd`'d
+// into its fixture somebody else's, which is this run's real leak gone silent:
+//
+//   * GONE — manifest and cwd a lane directory that is removed after the process stands in it, so
+//     the kernel reports the cwd `(deleted)`, exactly as a merged lane's orphan does;
+//   * SHARED TARGET — the same, but building into THIS worktree's `.target`, which is what every lane
+//     does under a coordinator (`docs/decisions/build-output-stays-in-the-worktree.md`): this tree is
+//     then named for real and not only in `OLDPWD`, and only the manifest says whose run it was;
+//   * UNLISTED — no manifest at all, standing in a directory git has never listed and that names
+//     no fixture: the separate-clone shape `otherWorktrees` writes down as its blind spot;
+//   * CD'D AWAY — no manifest, standing in a FIXTURE directory, this worktree in `OLDPWD` only.
+//
+// Each is a child of this suite, so its parent is alive and the bucket that says "this worktree's"
+// is `attached`: what is asserted is WHOSE, and parentage is asserted by the tmux section above.
+// Each has a fixture of its own for the reason given there.
+const crumbFixture = which => `/tmp/${prefix}leakcheck-crumb-${which}-${process.pid}`;
+const crumbLane = which => path.join(os.tmpdir(), `oldpwd-lane-${which}-${process.pid}`);
+const crumbDirs = [crumbLane("gone"), crumbLane("target"), crumbLane("unlisted"),
+  crumbFixture("cdaway")];
+const crumbKids = [];
+const dropCrumbs = () => {
+  for (const k of crumbKids) { try { k.kill("SIGKILL"); } catch { /* already gone */ } }
+  for (const d of crumbDirs) rmSync(d, { recursive: true, force: true });
+};
+quiesceOnExit([], dropCrumbs);
+const plantCrumb = (which, cwd, extra) => {
+  mkdirSync(cwd, { recursive: true });
+  const kid = spawn("sleep", ["45"], {
+    cwd,
+    env: { PATH: "/usr/bin:/bin", SKEIN_HOME: `${crumbFixture(which)}/home`, PWD: cwd,
+      OLDPWD: worktree || "/nonexistent-worktree",
+      [markerName || "SKEIN_MARKER_WAS_NOT_DERIVED"]: "1", ...extra },
+    stdio: "ignore",
+  });
+  crumbKids.push(kid);
+  return kid.pid;
+};
+const gone = plantCrumb("gone", crumbLane("gone"), { CARGO_MANIFEST_DIR: crumbLane("gone") });
+const target = plantCrumb("target", crumbLane("target"), {
+  CARGO_MANIFEST_DIR: crumbLane("target"), CARGO_TARGET_DIR: `${worktree || "/nonexistent-worktree"}/.target` });
+const unlisted = plantCrumb("unlisted", crumbLane("unlisted"), {});
+const cdAway = plantCrumb("cdaway", crumbFixture("cdaway"), {});
+// Settled when each pid is in the scan with its environment readable: a `spawn` returns before the
+// child has exec'd, and a scan landing in between reads node's fork, not the plant.
+await (async () => {
+  const until = Date.now() + PROBE_DEADLINE_MS;
+  while (Date.now() < until) {
+    const seen = under.processes().filter(p => [gone, target, unlisted, cdAway].includes(p.pid)
+      && p.args.startsWith("sleep") && p.envState === "read");
+    if (seen.length === 4) return;
+    await new Promise(r => setTimeout(r, 25));
+  }
+})();
+rmSync(crumbLane("gone"), { recursive: true, force: true });
+rmSync(crumbLane("target"), { recursive: true, force: true });
+
+/** The paired facts for one plant: the only mention of this worktree in its environment is
+ * `OLDPWD` (without it the green below would be the uninteresting one, a process that never named
+ * this tree), git does not list where it stands, and whether that place names a fixture. */
+const crumbFacts = pid => {
+  if (!pid || !worktree) return { made: false };
+  const vars = environOf(pid).envVars;
+  let cwd = null;
+  try { cwd = readlinkSync(`/proc/${pid}/cwd`); } catch { /* reported as null */ }
+  const lanes = (() => { try { return under.otherWorktrees(); } catch { return []; } })();
+  const at = (cwd || "").replace(/ \(deleted\)$/, "");
+  return {
+    onlyOldpwd: vars.filter(v => v.includes(worktree)).map(v => v.split("=")[0]).sort().join(","),
+    deleted: / \(deleted\)$/.test(cwd || ""),
+    gitLists: lanes.some(l => at === l || at.startsWith(`${l}/`)),
+    fixtureDir: fixtureRegex(prefixes).test(`${at}/`),
+  };
+};
+check("a lane's orphan standing in its removed directory, with its manifest there, is not this worktree's",
+  { ...classifyTmux(gone), ...crumbFacts(gone) },
+  { prefix: "theirs", marker: "theirs", onlyOldpwd: "OLDPWD", deleted: true, gitLists: false,
+    fixtureDir: false });
+check("nor one that also builds into this worktree's target: its own manifest says whose run it is",
+  { ...classifyTmux(target), ...crumbFacts(target) },
+  { prefix: "theirs", marker: "theirs", onlyOldpwd: "CARGO_TARGET_DIR,OLDPWD", deleted: true,
+    gitLists: false, fixtureDir: false });
+check("nor is one with no manifest, standing in a directory git never listed that is not a fixture",
+  { ...classifyTmux(unlisted), ...crumbFacts(unlisted) },
+  { prefix: "theirs", marker: "theirs", onlyOldpwd: "OLDPWD", deleted: false, gitLists: false,
+    fixtureDir: false });
+check("but a script of this worktree's that cd'd into its fixture is still this worktree's",
+  { ...classifyTmux(cdAway), ...crumbFacts(cdAway) },
+  { prefix: "attached", marker: "attached", onlyOldpwd: "OLDPWD", deleted: false, gitLists: false,
+    fixtureDir: true });
+dropCrumbs();
+check("and all four are gone from the scan once they are killed",
+  await goneFromTheScan([gone, target, unlisted, cdAway]), true);
 
 // --- the marker's NAME is read out of the code, and a disagreement refuses ----------------------
 // The derive-and-refuse idiom `fixturePrefixes` already uses, one variable over, and for the same
