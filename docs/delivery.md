@@ -199,23 +199,23 @@ supervisor restarts, and a compromised skein on the warden's uid (§8.1) — bot
 harm, which the decision accepts.
 
 **4b′ — the rest of §9.5.** Eleven requirements exist and an earlier version of this page sequenced
-two. The other nine are the security backlog, and they are where a decomposition starts rather than
-where it discovers a hole:
+two. The other nine were the security backlog. Each is now done or dropped, and none is planned
+work: what is left open is what only a box meaning harm would use, which the trust decision accepts:
 
 | requirement | shape of the work | notes |
 |---|---|---|
 | ~~R3 control API on a covered socket~~ **dropped, deliberately** | the port stays; §9.5 R3 names what that leaves open | the owner's call: a browser cannot open a socket, and every way of keeping a working URL cost more than the exposure |
-| R4 no shared writable executable path | read-only toolchains with a per-box overlay | **user-visible** — one box's `cargo install` stops reaching the others, and the shared build cache goes. In `docs/parity.md` §7. |
+| ~~R4 no shared writable executable path~~ **done between repos** | a copy-on-write `~/.local` and a read-only npm prefix per box (SKEIN-963, SKEIN-968); caches and installed tools in one area per repo (SKEIN-1350, SKEIN-1431) | within a repo the area stays shared, by the trust decision; architecture §9.2 path 1 |
 | ~~R5 warden secret under the cover~~ **done** | the warden mints it, skein reads it, checked before routing | fails closed: a warden that cannot read its own copy refuses everything and says which failure it is |
-| R6 audit log, warden-written, host-side | new: the sink endpoint, and skein reporting into it | never compilable-out |
+| ~~R6 audit log, warden-written, host-side~~ **done** | the sink endpoint, and skein reporting into it | never compilable-out; §9.5 R6 lists what is and is not logged |
 | R7 credentials never win on self-asserted freshness | ~~replace the expiry comparison~~ — **done**: the comparison could not be fixed, the *direction* was | The expiry is a field inside a file a box writes, and a box legitimately holds the refresh token — so nothing it can produce honestly it cannot also produce dishonestly, and no field in that file is evidence about it. The fleet's login now flows **down only**; a box's reaches the fleet solely when the fleet has none, where there is nothing to poison. Cost, stated: a token refreshed in a box no longer improves the fleet's copy, which ages until `skein login`. |
-| R8 no privileged actor follows a box-influenced path | the resize archive, `git-tokens/`, `disk`/`identity`, and the anchor | the largest of the nine; several distinct sites |
+| ~~R8 no privileged actor follows a box-influenced path~~ **done** | the resize archive, `git-tokens/`, `disk`/`identity`, and the anchor | SKEIN-79 and its three children; see the next table |
 | ~~R9 workshop toggle states its terms~~ **done** | the switch and the per-start banner name the same grants — every box's files, fleet scope, the fleet agent token — and say the mount cover is off for it | the last of those is the one a person cannot discover by using the box, and it is what R8's two guards lean on |
 | ~~R10 cross-box messaging renders provenance~~ **done** | two directories, not a field: the shared store's `mailbox/` is writable from every box, a box's own `inbox/` under its state is bound read-only into it | §9.2.2 is kept, so this is the mitigation. A box's message still arrives — it arrives *saying* it is a box's |
 | ~~R11 `/run` covered, or its exposure stated~~ **both** | `/run/user/<uid>` and `/run/secrets` are private tmpfs per box; `$SSH_AUTH_SOCK` was already covered | `/run/docker.sock` is left reachable **deliberately** — skein configures the daemon for box workloads — and §9.5 R11 states what that grants, because it bounds the mount cover and the R8 guards alike |
 
-R5, R7 and R9 are small. R4 is a product decision as much as a security one. R8 is a cluster, not an
-item.
+R4 turned out to be a product decision as much as a security one, and the repos decision made it.
+R8 was a cluster, not an item.
 
 **Which of these gate 4c**, since 4c is the point of no return and the rest is a backlog:
 
@@ -223,7 +223,7 @@ item.
 |---|---|
 | ~~**R3**~~ — **decided: the port stays** (SKEIN-76, owner's call). It was never a transport swap — a browser cannot open a filesystem socket, so it decided how a person reaches their own board, and every alternative cost either a proxy the browser then depends on or a tunnel before the first page load. §9.5 R3 records the three residual exposures; the one that mattered is port squatting, which the socket would have closed for free. **Not a gate any more**, so 4c is unblocked | R4 (a product decision, and the exposure is unchanged by the move) |
 | ~~**R5**~~ — **done**: the warden checks a shared secret before it routes, and refuses everything if it cannot read its own copy. 4a supplied the mechanism — a file under the cover is readable by skein and unreachable from every box. The narrow bind still stands beside it; the secret is what survives the bind widening at 4c | R9, R10, R11 |
-| **R6** — skein cannot audit itself once it shares a sandbox with the agents | |
+| ~~**R6**~~ — **done**: skein cannot audit itself once it shares a sandbox with the agents, so the warden writes the log off the volume | |
 | ~~R7~~ — **done**, and not by fixing the comparison: the fleet's login flows **down only**, so there is no field a box asserts that anything trusts | |
 | ~~**R8**~~ — **done** (SKEIN-79 and its three children). Four sites, and the plan was wrong about which were open: the resize *restore* was already safe and its **create** was not; `git-tokens` was safe where the token is written and not where the directory is made; the settings were closed in the library and open in the cockpit's panel; the anchor was closed and is now a test rather than a sentence | |
 

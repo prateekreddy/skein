@@ -1566,8 +1566,9 @@ design stays below as the record of what was weighed; nothing builds it. `docs/d
      the answer has to be that the port is never free for a box to take — the listening socket is
      opened once, before any box exists, and inherited across restarts rather than re-bound. That
      is 4c's work, where there is a fleet start to hang it on, and it is not a reason to hold 4c up.
-4. **No shared writable path contains an executable another box runs** (§9.2.1). Either the shared
-   toolchains become read-only with a per-box overlay for writes, or they stop being shared.
+4. **No shared writable path contains an executable another box runs** (§9.2.1). **Done between
+   repos**: §9.2 path 1 says how, and within one repo the tools area stays shared by the trust
+   decision. The two qualifications below were written while it was open.
 
    Two honest qualifications. This hardens **durability and blast radius, not control**: §9.2.2 is a
    shipped feature that lets one box drive another's agent directly, so R4 does not close the cheapest
@@ -2489,8 +2490,7 @@ trust boundary needs to be able to answer:
 
 `grant` exists because nothing owned the *deciding*. `state` owns the rules an artifact obeys;
 until this row, no module owned who decides — which is where §8.4's three-step fix, R6, R7 and most of
-R8 live, i.e. the heaviest security work in the plan. Two people decomposing without it would invent
-two different owners.
+R8 live. Two people decomposing without it would invent two different owners.
 
 `server` was one row owning "everything", which cannot be decomposed against — it is split into
 `api`, `stream` and `cockpit`, because the single-producer fan-out and the cockpit build are separate
