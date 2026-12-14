@@ -325,6 +325,15 @@ fn installed_substrate_dirs() -> std::collections::BTreeSet<String> {
 /// listing error to no entries. A placement record that is there and could not be parsed still
 /// names its box, so it counts as one. An absent fleet root or `places` is no names from that half,
 /// which is a fact rather than a failure.
+///
+/// **An empty directory is not a box** (SKEIN-1242), unless a start of that name is running now.
+/// The launcher makes a box's root and its `tree` in one `mkdir -p`, and `destroy_script` removes
+/// the root whole, so an empty `<root>/<name>` is neither a box nor one being made: it is what
+/// something left after the box went. Counted as live, it pinned a departed name for good —
+/// [`forget_departed_box`] refused it at every destroy, a create of the name was turned away as
+/// taken, and the name's build output under `.skein` was credited to a box that was not there. The
+/// start that is running is the one moment an empty root is a box on its way, so it keeps the name.
+/// A root whose contents cannot be listed is counted, which is the cheap direction above.
 pub(super) fn live_box_names() -> Result<std::collections::BTreeSet<String>, String> {
     let root = fleet_root();
     let entries = match std::fs::read_dir(&root) {
@@ -344,10 +353,18 @@ pub(super) fn live_box_names() -> Result<std::collections::BTreeSet<String>, Str
         // subtracts this list to decide what under `.skein` is unattributed, and a live box
         // missing from it gets its own build output offered to the owner under an `rm -rf`.
         .filter(|name| !name.starts_with('.'))
+        .filter(|name| holds_a_box(&std::path::Path::new(&root).join(name), name))
         .collect();
     let placed = crate::place::placed_boxes(&fleet_sandbox())?;
     names.extend(placed.names().map(Name::to_string));
     Ok(names)
+}
+
+/// Whether a directory under the fleet root holds a box, for [`live_box_names`]: anything in it, or
+/// a start of the name running now. One that cannot be listed holds one.
+fn holds_a_box(dir: &std::path::Path, name: &str) -> bool {
+    let empty = std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none());
+    !empty || start_in_progress(name)
 }
 
 /// A directory in the substrate that skein does not install and no box accounts for.
@@ -439,12 +456,17 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 ///   [`crate::asks::box_requests_dir`] and [`crate::jobs::box_requests_dir`] rather than spelled
 ///   again here, so there is one path per queue and not two.
 ///
-/// **[`box_state`] is deliberately absent**, and that is a decision rather than an omission: it
-/// holds the box's conversation, and `sandbox::forget_box_files`' own doc says that must outlive
-/// the box.
+/// * the box's **`git-tokens/`** inside [`box_state`] (SKEIN-1242): the credentials the host
+///   minted for it, one per repository. Nothing reads them once the box is gone, and on the owner's
+///   fleet seven departed boxes still held theirs — live tokens for repositories no box served.
+///
+/// **The rest of [`box_state`] is deliberately absent**, and that is a decision rather than an
+/// omission: it holds the box's conversation, and `sandbox::forget_box_files`' own doc says that
+/// must outlive the box. Only `git-tokens/` is taken from it.
 fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
     vec![
         box_declared(name),
+        std::path::Path::new(&box_state(name)).join(crate::secret::FOR_A_BOX),
         std::path::PathBuf::from(crate::substrate::box_requests_dir(name)),
         std::path::PathBuf::from(crate::gitgate::box_requests_dir(name)),
         std::path::PathBuf::from(crate::asks::box_requests_dir(name)),
@@ -1090,6 +1112,259 @@ fn parse_disk_usage(out: &str) -> std::collections::HashMap<String, u64> {
         .collect()
 }
 
+// ──────── space a departed box leaves behind (SKEIN-1242) ─────────────────────────────────────────
+//
+// What skein keeps under `$SKEIN_HOME/boxes` outlives the box on purpose — the conversation is in
+// there — so nothing removes it, and nothing said how much of it there was: measured on the owner's
+// fleet at 2.3 GB of records for eight boxes long gone, and 16.2 GB of copies a resize took and
+// never let go of. These say what is there and spell out the commands. None of them removes
+// anything: what to keep of a box's past is the person's call.
+
+/// What skein still keeps under [`box_state_root`] for a box that is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DepartedRecord {
+    pub name: String,
+    /// The whole record, as [`tree_bytes`] walks it.
+    pub bytes: u64,
+    /// Whether it still holds a `git-tokens/`: credentials minted for a box nothing will run again.
+    pub tokens: bool,
+}
+
+/// Every record under [`box_state_root`] whose name [`live_box_names`] does not account for.
+///
+/// **`Err` rather than an empty answer when the live set could not be read or came back empty**,
+/// [`substrate_strays`]' discipline: with no live names every record reads as departed, and the
+/// offer would name a running box's conversation under a `rm -rf`. An absent `boxes/` is no
+/// records, which is a fact.
+///
+/// Biggest first, because the only reason anybody runs this is that a disk is full.
+pub fn departed_box_records() -> Result<Vec<DepartedRecord>, String> {
+    let state = box_state_root();
+    let entries = match std::fs::read_dir(&state) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{state} could not be listed: {e}")),
+    };
+    let live = live_box_names()
+        .map_err(|why| format!("skein could not read which boxes exist ({why})"))?;
+    if live.is_empty() {
+        return Err(format!(
+            "skein can see no boxes at all, so every record in {state} would read as departed"
+        ));
+    }
+    use std::os::unix::fs::MetadataExt;
+    let on_disk = std::fs::metadata(&state).map(|m| m.dev()).ok();
+    let mut departed: Vec<DepartedRecord> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_string();
+            (!name.starts_with('.') && !live.contains(&name)).then(|| DepartedRecord {
+                bytes: tree_bytes(&entry.path(), on_disk),
+                tokens: entry.path().join(crate::secret::FOR_A_BOX).exists(),
+                name,
+            })
+        })
+        .collect();
+    departed.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.name.cmp(&b.name)));
+    Ok(departed)
+}
+
+/// A copy of a box a resize took, still under the box's record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResizeBackup {
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// Every `resize-*.tar` under a **live** box's record, biggest first.
+///
+/// A resize copied every box out before the sandbox was rebuilt, and a box that is running again
+/// came back from its copy, so the copy is a second one. A departed box's copy is left to
+/// [`departed_box_records`], which counts it inside the record — for a box that never came back,
+/// the copy may be the box. `save-*.tar` is never named: a save is a copy somebody asked for.
+pub fn resize_backups() -> Result<Vec<ResizeBackup>, String> {
+    let live = live_box_names()
+        .map_err(|why| format!("skein could not read which boxes exist ({why})"))?;
+    let state = std::path::PathBuf::from(box_state_root());
+    let mut backups = Vec::new();
+    for name in &live {
+        let Ok(entries) = std::fs::read_dir(state.join(name)) else {
+            continue; // a live box with no record yet
+        };
+        for entry in entries.flatten() {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            if !(file.starts_with("resize-") && file.ends_with(".tar")) {
+                continue;
+            }
+            let Some(meta) = entry.metadata().ok().filter(|m| m.is_file()) else {
+                continue;
+            };
+            backups.push(ResizeBackup {
+                path: entry.path().display().to_string(),
+                bytes: meta.len(),
+            });
+        }
+    }
+    backups.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
+    Ok(backups)
+}
+
+/// What `docker system df` says about volumes no container uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DockerVolumes {
+    /// Docker's own figure, as it printed it: `19.45GB (55%)`.
+    pub reclaimable: String,
+    pub total: u64,
+    pub active: u64,
+}
+
+/// Docker's reading of its volumes, through `docker system df`. `Ok(None)` when it reports none.
+pub fn docker_volumes(docker: super::unowned::Docker) -> Result<Option<DockerVolumes>, String> {
+    let out = docker(&["system", "df", "--format", "{{json .}}"])?;
+    for line in out.lines().filter(|l| !l.trim().is_empty()) {
+        let v: serde_json::Value = serde_json::from_str(line)
+            .map_err(|e| format!("`docker system df` printed a line this cannot read ({e})"))?;
+        if v.get("Type").and_then(|t| t.as_str()) != Some("Local Volumes") {
+            continue;
+        }
+        let count = |key: &str| {
+            v.get(key)
+                .and_then(|n| n.as_str())
+                .and_then(|n| n.trim().parse().ok())
+                .unwrap_or(0)
+        };
+        let reclaimable = v
+            .get("Reclaimable")
+            .and_then(|r| r.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        return Ok(Some(DockerVolumes {
+            total: count("TotalCount"),
+            active: count("Active"),
+            reclaimable,
+        }));
+    }
+    Ok(None)
+}
+
+/// The real `docker system df`, bounded, for `skein doctor`.
+pub fn read_docker_volumes() -> Result<Option<DockerVolumes>, String> {
+    docker_volumes(&mut |args: &[&str]| {
+        let out = crate::util::output_with_timeout_why(
+            std::process::Command::new(docker_program()).args(args),
+            Duration::from_secs(30),
+        )?;
+        match out.status.success() {
+            true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+            false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+        }
+    })
+}
+
+/// What `skein doctor` says about space a departed box left behind: one line, then an offer per
+/// kind, each ending in the command for the reader to run. Nothing here runs one.
+///
+/// A reading that could not be taken is said as such in the line, never as nothing to reclaim.
+pub fn reclaimable_report(
+    departed: Result<Vec<DepartedRecord>, String>,
+    backups: Result<Vec<ResizeBackup>, String>,
+    volumes: Result<Option<DockerVolumes>, String>,
+) -> (String, Vec<String>) {
+    // Under a GiB in MiB, rounded up: a record of a few megabytes is not `0.0G`.
+    let gib = |bytes: u64| match bytes {
+        b if b >= 1 << 30 => format!("{:.1}G", b as f64 / (1u64 << 30) as f64),
+        b => format!("{}M", b.div_ceil(1 << 20)),
+    };
+    let state = box_state_root();
+    let mut said = Vec::new();
+    let mut offers = Vec::new();
+    match &departed {
+        Ok(records) if records.is_empty() => {}
+        Ok(records) => {
+            let total: u64 = records.iter().map(|r| r.bytes).sum();
+            said.push(format!("{} of records for boxes that are gone", gib(total)));
+            let named = records
+                .iter()
+                .map(|r| format!("{} ({})", r.name, gib(r.bytes)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut offer = format!(
+                "{state} still holds records for boxes that are gone: {named}. Most of a record \
+                 is the box's conversation, which skein keeps after a box goes, so it removes \
+                 none of this itself."
+            );
+            let tokens = records
+                .iter()
+                .filter(|r| r.tokens)
+                .map(|r| sh_quote(&format!("{state}/{}/{}", r.name, crate::secret::FOR_A_BOX)))
+                .collect::<Vec<_>>();
+            if !tokens.is_empty() {
+                offer.push_str(&format!(
+                    "\nGit tokens are still in {} of them: credentials for boxes nothing will \
+                     run again. Removing those loses nothing:\n\x20   rm -rf {}",
+                    tokens.len(),
+                    tokens.join(" ")
+                ));
+            }
+            offer.push_str(&format!(
+                "\nTo remove the records whole, conversations included:\n\x20   rm -rf {}",
+                records
+                    .iter()
+                    .map(|r| sh_quote(&format!("{state}/{}", r.name)))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ));
+            offers.push(offer);
+        }
+        Err(why) => said.push(format!("departed boxes' records not read: {why}")),
+    }
+    match &backups {
+        Ok(backups) if backups.is_empty() => {}
+        Ok(backups) => {
+            let total: u64 = backups.iter().map(|b| b.bytes).sum();
+            said.push(format!("{} of resize copies", gib(total)));
+            offers.push(format!(
+                "Copies of boxes a resize took are still under {state}: {n}, {total} in all. Every \
+                 box they were taken of is running again, so each is a second copy. skein does \
+                 not remove them; if you do not need them:\n\x20   rm -f {paths}",
+                n = backups.len(),
+                total = gib(total),
+                paths = backups
+                    .iter()
+                    .map(|b| sh_quote(&b.path))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ));
+        }
+        Err(why) => said.push(format!("resize copies not read: {why}")),
+    }
+    match &volumes {
+        Ok(Some(v)) if v.total > v.active => {
+            said.push(format!("{} of unused Docker volumes", v.reclaimable));
+            offers.push(format!(
+                "Docker reports {} in {} volumes no container is using, of {} in all; volumes a \
+                 removed box's containers left are among them. A named one can hold data a box \
+                 expects back, such as a database, so look before removing any:\n\
+                 \x20   docker volume ls -f dangling=true\n\
+                 To remove every volume no container is using:\n\
+                 \x20   docker volume prune -a",
+                v.reclaimable,
+                v.total - v.active,
+                v.total,
+            ));
+        }
+        Ok(_) => {}
+        Err(why) => said.push(format!("Docker's volumes not read: {why}")),
+    }
+    let line = match said.is_empty() {
+        true => "nothing left behind by boxes that are gone".to_string(),
+        false => said.join("; "),
+    };
+    (line, offers)
+}
+
 /// See [`crate::util::Gate`]: remembered, asked by one caller at a time, and asked less often while the
 /// sandbox is failing to answer — a `du` over every box is the most expensive question skein asks
 /// on a tick, and the last thing a struggling sandbox should be handed more of.
@@ -1391,7 +1666,8 @@ mod tests {
         // The box goes, exactly as `destroy_script`'s `rm -rf <box root>` takes it. Nothing else
         // changes, so what follows is about the box's absence and nothing else.
         std::fs::remove_dir_all(root.join("web-main")).unwrap();
-        std::fs::create_dir_all(root.join("other-main")).unwrap();
+        // With a tree: an empty directory is not a box (SKEIN-1242), and this one has to be.
+        std::fs::create_dir_all(root.join("other-main").join("tree")).unwrap();
 
         let once_gone = substrate_strays().expect("a fleet with a box is answerable");
         assert_eq!(
@@ -1536,6 +1812,235 @@ mod tests {
         assert!(
             !std::path::Path::new(&crate::substrate::box_requests_dir("web-main")).exists(),
             "the destroyed box's substrate drop-box outlived it"
+        );
+    }
+
+    /// **An empty directory under the fleet root does not keep a departed name live** (SKEIN-1242),
+    /// and a start of the name that is running now does.
+    ///
+    /// Measured on the owner's fleet: two departed boxes each had an empty `/boxes/<name>`, so
+    /// [`forget_departed_box`] refused them at every try and their records stayed for good. The
+    /// start half is the other direction: the one moment an empty root is a box, on its way, and
+    /// a sweep then would take a starting box's answers away.
+    ///
+    /// **What would make this fail**: dropping the `holds_a_box` filter from [`live_box_names`] —
+    /// *"an empty directory still pins a departed name"*. Or dropping its `start_in_progress`
+    /// half — *"a box whose start is running was swept"*.
+    #[test]
+    fn an_empty_directory_does_not_keep_a_departed_name_live_but_a_running_start_does() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-other"], &[]);
+        let name = crate::util::Name::new("web-main").unwrap();
+        std::fs::create_dir_all(root.join("web-main")).unwrap();
+        set_box_privileged(&name, true).unwrap();
+
+        // A start of the name is running: this process, written now.
+        let starts = skein_home().join("starts");
+        std::fs::create_dir_all(&starts).unwrap();
+        let record = starts.join("web-main.starting");
+        std::fs::write(
+            &record,
+            serde_json::json!({"pid": std::process::id(), "at": chrono::Utc::now().to_rfc3339()})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(
+            start_in_progress("web-main"),
+            "the fixture start does not read as running"
+        );
+        assert!(
+            forget_departed_box("web-main").is_err() && box_is_privileged(&name),
+            "a box whose start is running was swept, because its root is still empty"
+        );
+
+        std::fs::remove_file(&record).unwrap();
+        assert!(
+            !super::super::name_taken("web-main").unwrap(),
+            "an empty directory still pins a departed name: a create of it is turned away as taken"
+        );
+        forget_departed_box("web-main")
+            .expect("an empty directory still pins a departed name, so the sweep refused it");
+        assert!(
+            !box_is_privileged(&name),
+            "the sweep answered Ok but what skein decided about the departed name is still there"
+        );
+        assert!(
+            live_box_names().unwrap().contains("web-other"),
+            "a box with a tree stopped reading as live"
+        );
+    }
+
+    /// **A departed box's `git-tokens/` goes with it, and its conversation stays** (SKEIN-1242).
+    ///
+    /// The tokens are planted and asserted present first, since an absence that was never a
+    /// presence proves nothing; the transcript beside them is the half that must survive.
+    ///
+    /// **What would make this fail**: `git-tokens/` missing from [`box_side_state`] — *"a departed
+    /// box's git tokens outlived it"*. Or the whole of [`box_state`] in that list — *"the departed
+    /// box's conversation went with its tokens"*.
+    #[test]
+    fn a_departed_boxs_git_tokens_are_removed_and_its_conversation_kept() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-other"], &[]);
+        let state =
+            std::path::PathBuf::from(box_state(&crate::util::Name::new("web-main").unwrap()));
+        let tokens = state.join(crate::secret::FOR_A_BOX);
+        std::fs::create_dir_all(tokens.join("read")).unwrap();
+        std::fs::write(tokens.join("o%2Fweb"), "skein-test-token").unwrap();
+        std::fs::create_dir_all(state.join("projects")).unwrap();
+        std::fs::write(state.join("projects").join("talk.jsonl"), "{}").unwrap();
+        assert!(
+            tokens.join("o%2Fweb").exists(),
+            "the fixture token was never planted"
+        );
+
+        let gone = forget_departed_box("web-main").expect("a box that is gone is answerable");
+        assert!(
+            !tokens.exists(),
+            "a departed box's git tokens outlived it: {gone:?}"
+        );
+        assert!(
+            state.join("projects").join("talk.jsonl").exists(),
+            "the departed box's conversation went with its tokens"
+        );
+    }
+
+    /// **What a departed box left behind is named with its cost and a command, and nothing is
+    /// removed** (SKEIN-1242).
+    ///
+    /// The fixture is the owner's fleet in small: a live box with a record and a resize copy, a
+    /// departed box with a record and git tokens, and a `save-` copy that somebody asked for.
+    ///
+    /// **What would make this fail**: [`departed_box_records`] not subtracting [`live_box_names`] —
+    /// *"a live box's record is offered as departed"*; [`resize_backups`] taking a `save-` copy —
+    /// *"a save somebody asked for is offered as a resize copy"*; the report removing what it
+    /// names — *"the report removed"*.
+    #[test]
+    fn space_a_departed_box_left_is_named_with_the_command_and_nothing_is_removed() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-main"], &[]);
+        let state = std::path::PathBuf::from(box_state_root());
+        std::fs::create_dir_all(state.join("web-main")).unwrap();
+        std::fs::write(
+            state.join("web-main/resize-20260805T1.tar"),
+            vec![0u8; 3000],
+        )
+        .unwrap();
+        std::fs::write(state.join("web-main/save-20260901T1.tar"), vec![0u8; 3000]).unwrap();
+        std::fs::create_dir_all(state.join("web-gone/git-tokens")).unwrap();
+        std::fs::write(
+            state.join("web-gone/git-tokens/o%2Fweb"),
+            "skein-test-token",
+        )
+        .unwrap();
+        std::fs::create_dir_all(state.join("web-gone/projects")).unwrap();
+        std::fs::write(state.join("web-gone/projects/talk.jsonl"), vec![1u8; 5000]).unwrap();
+
+        let departed = departed_box_records().expect("the live set is readable");
+        assert_eq!(
+            departed.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["web-gone"],
+            "a live box's record is offered as departed, or the departed one is missed"
+        );
+        assert!(
+            departed[0].tokens,
+            "the departed box's git tokens were not noticed"
+        );
+        let backups = resize_backups().expect("the live set is readable");
+        assert_eq!(
+            backups.iter().map(|b| b.path.as_str()).collect::<Vec<_>>(),
+            [state
+                .join("web-main/resize-20260805T1.tar")
+                .to_str()
+                .unwrap()],
+            "a save somebody asked for is offered as a resize copy, or the resize copy is missed"
+        );
+
+        let mut docker = |args: &[&str]| -> Result<String, String> {
+            assert_eq!(args, ["system", "df", "--format", "{{json .}}"]);
+            Ok(concat!(
+                r#"{"Active":"3","Reclaimable":"1GB (50%)","Size":"2GB","TotalCount":"4","Type":"Images"}"#,
+                "\n",
+                r#"{"Active":"82","Reclaimable":"19.45GB (55%)","Size":"35GB","TotalCount":"167","Type":"Local Volumes"}"#,
+                "\n"
+            )
+            .to_string())
+        };
+        let volumes = docker_volumes(&mut docker);
+        let (line, offers) = reclaimable_report(Ok(departed), Ok(backups), volumes);
+        assert!(
+            line.contains("19.45GB (55%)") && line.contains("resize"),
+            "the line does not say each kind: {line}"
+        );
+        let all = offers.join("\n");
+        for command in [
+            format!(
+                "rm -rf {}",
+                sh_quote(state.join("web-gone/git-tokens").to_str().unwrap())
+            ),
+            format!(
+                "rm -rf {}",
+                sh_quote(state.join("web-gone").to_str().unwrap())
+            ),
+            format!(
+                "rm -f {}",
+                sh_quote(
+                    state
+                        .join("web-main/resize-20260805T1.tar")
+                        .to_str()
+                        .unwrap()
+                )
+            ),
+            "docker volume prune -a".to_string(),
+        ] {
+            assert!(
+                all.contains(&command),
+                "no `{command}` in the offers:\n{all}"
+            );
+        }
+        assert!(
+            all.contains("85 volumes"),
+            "the unused count is not total less active:\n{all}"
+        );
+        for kept in [
+            "web-gone/git-tokens/o%2Fweb",
+            "web-gone/projects/talk.jsonl",
+            "web-main/resize-20260805T1.tar",
+        ] {
+            assert!(state.join(kept).exists(), "the report removed {kept}");
+        }
+    }
+
+    /// **No live box at all is a refusal, not an offer of every record** (SKEIN-1242), and a
+    /// reading that could not be taken is said rather than read as nothing to reclaim.
+    ///
+    /// **What would make this fail**: dropping the `live.is_empty()` refusal from
+    /// [`departed_box_records`] — *"with no box visible, a record was offered"*; or
+    /// [`reclaimable_report`] dropping an `Err` — *"an unread reading reads as nothing"*.
+    #[test]
+    fn with_no_box_visible_no_record_is_offered_and_the_line_says_why() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (_root, _pins) = pinned_fleet(&dir);
+        let state = std::path::PathBuf::from(box_state_root());
+        std::fs::create_dir_all(state.join("web-main/projects")).unwrap();
+        let departed = departed_box_records();
+        assert!(
+            departed.is_err(),
+            "with no box visible, a record was offered: {departed:?}"
+        );
+        let (line, offers) =
+            reclaimable_report(departed, Ok(vec![]), Err("docker: not found".to_string()));
+        assert!(offers.is_empty(), "something was offered: {offers:?}");
+        assert!(
+            line.contains("not read") && line.contains("docker: not found"),
+            "an unread reading reads as nothing: {line}"
         );
     }
 

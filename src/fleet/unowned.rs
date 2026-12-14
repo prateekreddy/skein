@@ -734,7 +734,8 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("fleet/box-a")).unwrap();
+        // With a tree: an empty directory is not a box (SKEIN-1242), and `box-a` is the live one.
+        std::fs::create_dir_all(home.join("fleet/box-a/tree")).unwrap();
         save_config(&Config {
             fleet_sandbox: "example".into(),
             ..Config::default()

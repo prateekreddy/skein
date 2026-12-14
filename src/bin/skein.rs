@@ -1272,6 +1272,29 @@ fn cmd_doctor() -> Result<(), String> {
         check_way_out(&d);
     }
 
+    // Space boxes that are gone left behind (SKEIN-1242): their records, a resize's copies, and
+    // Docker's volumes nothing uses. Beside the disk line because it is the same question asked of
+    // what no box owns any more. Here and not in the health report, because the walk is of whole
+    // records and the Docker question spawns a process — a person typing `doctor` is asking for
+    // both, a polled report is not. Every offer is a command for the reader; nothing is removed.
+    {
+        let (line, offers) = skein::fleet::reclaimable_report(
+            skein::fleet::departed_box_records(),
+            skein::fleet::resize_backups(),
+            skein::fleet::read_docker_volumes(),
+        );
+        let mark = match line.contains("not read") || !offers.is_empty() {
+            true => WARN,
+            false => OK,
+        };
+        println!("{mark} reclaimable   {DIM}{line}{RESET}");
+        for offer in offers {
+            for said in offer.lines() {
+                println!("{DIM}              {said}{RESET}");
+            }
+        }
+    }
+
     // Which boxes are running under an older isolation. Its own line because there is no other way
     // to learn it: `box-session.sh` in the sandbox is refreshed at every start, so the copy on disk
     // describes the NEXT box and says nothing about the ones already up — and a box keeps the mount
