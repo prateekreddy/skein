@@ -22,17 +22,18 @@
 [enter]
 reaches = { place = 3 }
 
-# `fleet`'s eleven `socket` reaches are `tmux -S`, all at sandbox scope. Six are the cockpit's own
-# session: four on `private/server.tmux` (one of them the `capture-pane` line handed to a person
-# to type), and two on the pre-SKEIN-529 `.skein/server.tmux`, which
-# `start_server` asks and `stop_server` kills so a fleet not yet re-bootstrapped can still be
-# stopped and is not given a second supervisor (SKEIN-1025). Those two go when no fleet carries
+# `fleet`'s eight `socket` reaches are `tmux -S`, all at sandbox scope. Three are the cockpit's own
+# session: the `capture-pane` line on `private/server.tmux` handed to a person to type, and
+# `start_server`'s has-session on that socket and on the pre-SKEIN-529 `.skein/server.tmux`, so a
+# fleet not yet re-bootstrapped is not given a second supervisor (SKEIN-1025). The session's start,
+# reload and stop are `src/door.sh`'s since SKEIN-1202, and this gate does not yet read shell for
+# `tmux`; the pre-move has-session goes when no fleet carries
 # the old socket. Five are a detached run's own socket, `private/detached.tmux`
 # (`fleet::detached_tmux_sock`): has-session and new-session in `detach_command_at`, has-session in
 # `alive_command_at`, display-message and kill-session in `install::stop_command_at`, so `$TMUX`
 # cannot steer a run onto whatever server its caller sits in (SKEIN-952).
 [socket]
-reaches = { fleet = 11, place = 1, sandbox = 1 }
+reaches = { fleet = 8, place = 1, sandbox = 1 }
 
 [file]
 # Empty on purpose, and the emptiness is the claim: every module reads files, so `fs::read` is not
