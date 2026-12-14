@@ -12,6 +12,11 @@
 // - the narrow window SKEIN-1597 built (screen 16): an Inbox item opens as a panel over the list
 //   rather than beside it. `next-inbox.mjs` drives that panel's keys at 820px; this measures it at a
 //   phone's width and checks the wide window still puts the item beside the list.
+// - at 390 and 1280, the repo page, its move dialog, Fleet and Settings (SKEIN-1828): neither the
+//   page nor the place's own scroller scrolls sideways, and its primary controls are on screen,
+//   reached by a scroll down and never by a sideways one (New box, the jobs switch and Move; the
+//   dialog's primary button and Cancel; Fleet's order switch and Name it; Settings' pages, and
+//   Cost's Refresh and period).
 //
 // Restart asking when the agent is working is `next-box.mjs`'s, and is not repeated here.
 //
@@ -33,6 +38,17 @@
 // - `.bsend`'s `position:sticky` taken out: "Settings has Stop and Delete on screen" at 1280.
 // - the 900px media query's `.idetail { position:absolute }` taken out: "an Inbox item opens as a
 //   panel over the list" at 390.
+// - `#rpnew` given a 600px min-width: "the repo page does not scroll sideways, …" at 390 (the page
+//   scrolled 226px).
+// - `.mvleft` given a 600px min-width: "the move dialog is inside the window, …" at 390 (its overlay
+//   and card scrolled sideways).
+// - `.fscroll`'s `overflow-x` made visible: "Fleet does not scroll sideways, …" at 390 (`#fleetlist`
+//   scrolled 350px; the page itself did not, which is why the place's scroller is asked too).
+// - `#costkind` given a 600px min-width: "Settings does not scroll sideways, …" at 390 (`#cost`).
+// - `.rpsk` made `nowrap` with `overflow:hidden` and `.rpsl` 600px wide, so the switch and Move are
+//   clipped off their rows' edge with nothing scrolling: "the repo page …, and New box, the jobs
+//   switch and Move are on screen" at 390 and 1280. This one passed until `reachAll` refused a
+//   sideways scroll: `scrollIntoView` had scrolled the clipped row to show them.
 //
 //   node tests/ui/next-layout.mjs
 import { chromium } from "playwright";
@@ -128,6 +144,42 @@ const hitAll = async (page, sels) => {
   for (const s of sels) { const h = await hittable(page, s); if (h !== "yes") bad.push(`${s}: ${h}`); }
   if (bad.length) throw new Error(bad.join("; "));
 };
+/** Each of `sels` scrolled to, then hittable. Only a scroll down counts: a control that needed any
+ *  container, or the page, scrolled sideways to come into view is not on screen. `scrollIntoView`
+ *  scrolls an `overflow:hidden` row sideways as readily as a scroller, which no person can, so a
+ *  control clipped off a row's edge read as reachable until this was asked. */
+const reachAll = async (page, sels) => {
+  const bad = [];
+  for (const s of sels) {
+    const across = await page.evaluate(sel => {
+      const e = document.querySelector(sel);
+      if (!e) return null;
+      const before = [];
+      for (let a = e.parentElement; a; a = a.parentElement) before.push([a, a.scrollLeft]);
+      const x = scrollX;
+      e.scrollIntoView({ block: "center", inline: "nearest" });
+      const moved = before.filter(([a, l]) => a.scrollLeft !== l).map(([a]) => a.id ? `#${a.id}` : a.className || a.tagName);
+      if (scrollX !== x) moved.push("the page");
+      return moved;
+    }, s);
+    if (across === null) { bad.push(`${s}: absent`); continue; }
+    if (across.length) { bad.push(`${s}: reached only by scrolling ${across.join(", ")} sideways`); continue; }
+    const h = await hittable(page, s);
+    if (h !== "yes") bad.push(`${s}: ${h}`);
+  }
+  if (bad.length) throw new Error(bad.join("; "));
+};
+/** Neither the page nor any of `scrollers`, the place's own scrolling containers, scrolls sideways. */
+const noSideways = async (page, scrollers) => {
+  const over = await sideways(page);
+  const bad = over > 0 ? [`the page scrolls ${over}px sideways`] : [];
+  for (const s of scrollers) {
+    const o = await page.evaluate(sel => { const e = document.querySelector(sel); return e ? e.scrollWidth - e.clientWidth : null; }, s);
+    if (o === null) bad.push(`${s} is not in the page`);
+    else if (o > 0) bad.push(`${s} scrolls ${o}px sideways`);
+  }
+  if (bad.length) throw new Error(bad.join("; "));
+};
 
 /** A page on the cockpit at `w`×`h`, with every box open in a tab and the last one on screen. */
 async function cockpit(w, h) {
@@ -143,6 +195,24 @@ async function cockpit(w, h) {
     }));
   });
   await page.route("**/api/sync", route => route.fulfill(json({ connections: [], ready: true })));
+  // The move dialog's measurements and paired machines, so it draws in full: the plan's shape is
+  // `volume::carry::MovePlan`, the peers' `next-move.mjs`'s.
+  const part = (bytes, size) => ({ bytes, size });
+  await page.route("**/api/repos/alpha/move-plan", route => route.fulfill(json({
+    id: "alpha", boxes: BOXES.map(key => ({ key, bytes: 1288490188, size: "1.2 GB" })), boxes_total: part(3865470566, "3.6 GB"),
+    shared: part(524288000, "500 MB"), memories: part(204800, "200 KB"), caches: part(2147483648, "2 GB"),
+    total: part(4390000000, "4.1 GB"), total_with_caches: part(6537483648, "6.1 GB"), free: part(53687091200, "50 GB"),
+    never_sent: "Never sent: tokens and logins. On the other machine the repo uses the identity you choose there.",
+    not_moved: "Not moved: Docker's volumes. Move them yourself with `docker run --rm -v skein-alpha-postgres-data:/v alpine tar -c /v`.",
+  })));
+  const status = machine => ({ fleet_id: "f", machine, protocol: 1, arch: "aarch64", cores: 12, cores_free: 8, holds_repos: true, takes_jobs: true });
+  await page.route("**/api/machine/peers", route => route.fulfill(json({
+    peers: [{ fleet_id: "aa", name: "mac-studio-in-the-back-office", address: "10.0.0.2:7879", paired_at: 1, heard: { at: 1, ago: 5, status: status("mac-studio-in-the-back-office") } }],
+    forgotten_by: [], fresh_for: 30, protocol: 1,
+  })));
+  // This machine with no name yet, so Fleet draws its longest line: the sandbox's own hostname.
+  await page.route("**/api/fleet/machine", route => route.request().method() === "GET"
+    ? route.fulfill(json({ name: "", hostname: "skein-next-layout-sandbox-0f3a9c" })) : route.continue());
   await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(n => document.querySelectorAll("#railbody .rbox").length + document.querySelectorAll("#railbody .rrepo.folded").length >= 1
     && Array.isArray(NX.boxes) && NX.boxes.length >= n, BOXES.length, { timeout: 15000 });
@@ -159,6 +229,45 @@ async function openSettings(page) {
 }
 async function closeSettings(page) {
   if (await page.locator("#boxset").isVisible()) await page.locator("#boxsetbtn").click();
+}
+
+/** The repo page, its move dialog, Fleet and Settings at `w` (SKEIN-1828): at each, no sideways
+ *  scroll on the page or on the place's own scroller, and its primary controls reachable. */
+async function placesAt(page, w) {
+  await page.evaluate(() => openRepo("alpha"));
+  await page.locator("#rpleave").waitFor();
+  await check(`the repo page does not scroll sideways, and New box, the jobs switch and Move are on screen (${w})`, async () => {
+    await noSideways(page, [".rppage"]);
+    await reachAll(page, ["#rpnew", "#rpleave", "#rpmove"]);
+    await noSideways(page, [".rppage"]);
+  });
+  await page.locator("#rpmove").click();
+  await page.locator("#rpmovebox #mvgoes").waitFor();
+  await check(`the move dialog is inside the window, does not scroll sideways, and its primary button and Cancel are on screen (${w})`, async () => {
+    const card = await rect(page, "#rpmovebox .mvcard");
+    if (card.left < 0 || card.right > w) throw new Error(`the dialog runs from ${card.left} to ${card.right}`);
+    await noSideways(page, ["#rpmovebox", "#rpmovebox .mvcard"]);
+    await reachAll(page, ["#rpmovebox .rpcfoot .btn.primary", '#rpmovebox .rpcfoot [data-mvd="close"]']);
+    await noSideways(page, ["#rpmovebox", "#rpmovebox .mvcard"]);
+  });
+  await page.locator('#rpmovebox .rpcfoot [data-mvd="close"]').click();
+  await page.locator("#rpmovebox").waitFor({ state: "detached" });
+
+  await page.evaluate(() => go("fleet"));
+  await page.locator('#fleetmachine [data-machine="edit"]').waitFor();
+  await check(`Fleet does not scroll sideways, and its order switch and Name it are on screen (${w})`, async () => {
+    await noSideways(page, ["#fleetlist"]);
+    await reachAll(page, ['#fleetby [data-by="state"]', '#fleetby [data-by="repo"]', '#fleetmachine [data-machine="edit"]']);
+    await noSideways(page, ["#fleetlist"]);
+  });
+
+  await page.evaluate(() => go("settings"));
+  await page.locator("#costrefresh").waitFor();
+  await check(`Settings does not scroll sideways, and its pages and Cost's Refresh and period are on screen (${w})`, async () => {
+    await noSideways(page, [".setpage", "#cost"]);
+    await reachAll(page, ['.setnav [data-setting="cost"]', '.setnav [data-setting="identities"]', "#costrefresh", "#costkind button"]);
+    await noSideways(page, [".setpage", "#cost"]);
+  });
 }
 
 try {
@@ -224,6 +333,7 @@ try {
       await page.keyboard.press("Escape");
       await page.locator("#inboxdetail").waitFor({ state: "hidden" });
     });
+    await placesAt(page, 390);
     await check("the page raised no errors at 390", () => {
       page.seen.sayBlips();
       if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));
@@ -266,6 +376,7 @@ try {
       if (d.left < list.right) throw new Error(`the item (${d.left}) overlaps the list (to ${list.right})`);
       await hitAll(page, ["#inboxlist .qrow", "#inboxdetail .opt"]);
     });
+    if (w === 1280) await placesAt(page, w);
     await check(`the page raised no errors at ${w}`, () => {
       page.seen.sayBlips();
       if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));
