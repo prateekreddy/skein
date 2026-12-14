@@ -240,7 +240,11 @@ depends_on = []
 # `agentpath` for `doctor`'s `box agent` line — whether the first file named `claude` on a box's
 # PATH is the agent. The edge is here and not in `health` because it SPAWNS, twice, and the health
 # report is polled every fifteen seconds by every open board.
-depends_on = ["agentpath", "announce", "apiauth", "board", "config", "fence", "fleet", "gitgate", "health", "place", "registry", "repos", "runtime", "sandbox", "sbx", "sharedhome", "util", "volume"]
+#
+# `usage` for `skein usage --rereads`, the offline counterfactual (SKEIN-1072): it replays the
+# transcripts `usage` already reads and calls no model, so it is a verb a person runs by hand, not
+# a route the cockpit polls.
+depends_on = ["agentpath", "announce", "apiauth", "board", "config", "fence", "fleet", "gitgate", "health", "place", "registry", "repos", "runtime", "sandbox", "sbx", "sharedhome", "usage", "util", "volume"]
 
 [current."bin/skein-server"]
 # `dockerd` because this is the process that runs the Docker watchdog. `dockerd` is pid-1-parented
