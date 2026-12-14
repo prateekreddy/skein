@@ -166,6 +166,8 @@ await check("Fleet is a page of Settings, and a reload comes back to it", async 
 await check("what this sandbox has is the measured reading, and the host line is the plan's own", async () => {
   want(await text("#fshas"), "8 CPUs · 16.0G memory · 40.0G disk", "This sandbox has");
   want(await text("#fshostline"), HOST_LINE, "the host line");
+  // SKEIN-688: the line is sized by this page's settings, and says so beside it.
+  want(await text("#fshostsize"), "This line creates the sandbox at the size in Settings → Fleet. Change the size there first, or edit the size flags in the line before you run it.", "the host line's size sentence");
   want(await text("#fsbrowseruse"), "The store holds 5.0G of 6.0G now, in 1 browser. New browser requests wait until there is room for one more fetch.", "the browser store");
 });
 await check("the settings the owner dropped are not on the page", async () => {

@@ -25,6 +25,11 @@
 //     decides from that record whether an ask still waits, so a file here only says what was asked.
 //     The interactive session's start files the box's asks again from its own log: the waiting
 //     ones, and those answered in the last day, which the Inbox lists under "Answered today".
+//
+// The standing rules are also said as a session starts (SKEIN-1506), in the words the compaction
+// uses for them, through `classic.SessionStart`'s context: a fresh session otherwise worked without
+// them until its first compaction. Not on a start that IS a compaction (`source` `compact`): the
+// compaction's own message has just said them.
 
 import type { EngineInterface, On, SessionStartInput } from 'claude-code'
 
@@ -34,6 +39,9 @@ type Engine = EngineInterface
 
 /** The heading the kept message opens with, which also says where it came from. */
 export const KEPT_HEADING = 'skein: what this box must not forget, read again as the conversation was compacted.'
+
+/** The heading the rules said at a session's start open with. */
+export const START_HEADING = "skein: this box's standing rules, read as the session started."
 
 /** The filed ask's shape tag. The host reads only shapes it knows (`box_rules::ASK_SHAPE`). */
 export const RULE_ASK_SHAPE = 'rule-ask-1'
@@ -62,7 +70,7 @@ export async function onStart($: Engine, e: SessionStartInput): Promise<void> {
     name: 'remember_rule',
     description:
       'Record a standing rule the owner gave this box, one that should hold from now on (for example ' +
-      '"never push to main"). skein keeps every active rule in front of you after each compaction. ' +
+      '"never push to main"). skein puts every active rule in front of you as each session starts and after each compaction. ' +
       'A rule for every box of the repo (scope "repo") is asked of the owner, who accepts it in the cockpit.',
     inputSchema: {
       type: 'object',
@@ -129,6 +137,15 @@ export function register(on: On): void {
     return { result: await changeRule($, e as Record<string, unknown>) }
   })
 
+  // Every start but a compaction's, which the `session.compact` hook below has already told.
+  on('classic.SessionStart', { source: ['startup', 'resume', 'clear', 'fork'] }, async ($, e, next) => {
+    const done = await next(e)
+    const said = await startRules($).catch(() => null)
+    if (said === null) return done
+
+    return { ...done, additionalContext: [...(done.additionalContext ?? []), said] }
+  })
+
   // Every compaction but a `precompute`, which installs nothing: its result is kept for the
   // compaction that comes, and this hook runs again there.
   on('session.compact', { trigger: ['manual', 'auto', 'plugin'] }, async ($, e, next) => {
@@ -166,17 +183,28 @@ export async function keep($: Engine, agentId: string | undefined): Promise<stri
   }
 
   const now = await current($)
-  const rules = listRules(now)
-  if (rules !== '') {
-    const cut = rules.length > RULES_MAX ? `${rules.slice(0, RULES_MAX)}\n(more: /skein-rule lists them all)` : rules
-    parts.push(
-      `Standing rules for this box (change_rule changes the ones set in the box; the owner's are asked of the owner):\n${cut}`,
-    )
-  }
+  const rules = rulesPart(now)
+  if (rules !== null) parts.push(rules)
   const waiting = now.asks.filter(p => p.state === 'waiting')
   if (waiting.length > 0) parts.push(`Rule changes you asked the owner for, not yet answered:\n${waiting.map(p => `- ${p.id}: ${askLine(p)}`).join('\n')}`)
 
   return parts.length === 0 ? null : [KEPT_HEADING, ...parts].join('\n\n')
+}
+
+/** The active rules as the compaction and a session's start both say them, or null when there are none. */
+function rulesPart(now: Rules): string | null {
+  const rules = listRules(now)
+  if (rules === '') return null
+  const cut = rules.length > RULES_MAX ? `${rules.slice(0, RULES_MAX)}\n(more: /skein-rule lists them all)` : rules
+
+  return `Standing rules for this box (change_rule changes the ones set in the box; the owner's are asked of the owner):\n${cut}`
+}
+
+/** What a session's start is told: the active rules under their heading, or null when there are none. */
+export async function startRules($: Engine): Promise<string | null> {
+  const rules = rulesPart(await current($))
+
+  return rules === null ? null : `${START_HEADING}\n\n${rules}`
 }
 
 /** The box's waiting requests, one line each, from `skein-mcp requests`; none when it cannot answer. */

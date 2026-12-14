@@ -188,14 +188,24 @@ export function fleetLimitsApplied(res) {
   };
 }
 
+// What the create line is sized by, said beside it (SKEIN-688). The line renders the size this
+// installation is configured for, which is this page's "The next sandbox" rows, so somebody who came
+// to make the sandbox bigger and copies it as it is gets the same size back. `skein resize` says the
+// same in its own words (`cmd_resize`); the route's refusal cannot, because it does not know which
+// page it is shown on.
+export const FLEETSET_HOST_SIZE = "This line creates the sandbox at the size in Settings → Fleet. Change the size there first, or edit the size flags in the line before you run it.";
+
 // The host line, from `GET /api/fleet/plan`: `lifecycle_refusal` is the rebuild route's refusal,
 // which carries the `sbx` lines to run on the host, shown as it is so what somebody is told to type
-// and what skein would have run cannot drift; `why` is why sbx could not be asked about the
-// sandbox. Each is "" when the plan has none.
+// and what skein would have run cannot drift; `size` is what that line is sized by, said only when
+// there is a line; `why` is why sbx could not be asked about the sandbox. Each is "" when the plan
+// has none.
 export function fleetHostLine(plan) {
   const p = plan || {};
+  const line = typeof p.lifecycle_refusal === "string" ? p.lifecycle_refusal : "";
   return {
-    line: typeof p.lifecycle_refusal === "string" ? p.lifecycle_refusal : "",
+    line,
+    size: line ? FLEETSET_HOST_SIZE : "",
     why: typeof p.why === "string" ? p.why : "",
   };
 }
