@@ -24,6 +24,7 @@ async function loadBoxes() {
     renderAll();
     frAfterBoxes();
     termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
+    boxWireOnBoard();           // Wire up held back for a box that was not running (box-settings.js)
   } catch { /* the last list stays up, which is truer than clearing it */ }
 }
 // As with the Inbox's lists (loadInboxLists): an answer older than one already drawn is dropped, so
