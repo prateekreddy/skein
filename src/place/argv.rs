@@ -114,18 +114,19 @@ impl Place {
     ///
     /// | what spawns the crossing | how it was started | the PATH it resolves `nsenter` from |
     /// |---|---|---|
-    /// | `skein-server` | `fleet::start_server`, a `Place` at fleet scope (`src/fleet/server.rs`) | `FLEET_PATH` — the only pinned one |
-    /// | `skein-server` | sbx's `commands.startup` runs `start-door.sh` at every sandbox start (`src/fleet-kit-spec.yaml:31`) | sbx's, for a uid-1000 `bash -c`. Not skein's to set |
-    /// | `skein-server` | `bootstrap.sh` runs `start-door.sh` (the bare `"$skein_dir/start-door.sh"` after the kit's `spec.yaml` is written), having done `export PATH="$CARGO_HOME/bin:$PATH"` (its "the toolchain" section) | a toolchain directory, then whatever ran `bootstrap.sh` |
-    /// | `skein-server` | a person putting the door back: `sbx exec -i <sandbox> /boxes/.skein/start-door.sh` (the comment above `start-door.sh`'s heredoc in `bootstrap.sh`) | that person's shell's |
+    /// | `skein-server` | `fleet::start_server`, a `Place` at fleet scope (`src/fleet/server.rs`) | `FLEET_PATH`, pinned twice: by the `Place` and by `src/door.sh`'s `skein_door_start` |
+    /// | `skein-server` | sbx's `commands.startup` runs `start-door.sh` at every sandbox start (`src/fleet-kit-spec.yaml:31`) | `FLEET_PATH`, pinned by `skein_door_start` (SKEIN-840) |
+    /// | `skein-server` | `bootstrap.sh` runs `start-door.sh` (the bare `"$skein_dir/start-door.sh"` after the kit's `spec.yaml` is written), having done `export PATH="$CARGO_HOME/bin:$PATH"` (its "the toolchain" section) | `FLEET_PATH`, pinned by `skein_door_start` (SKEIN-840) |
+    /// | `skein-server` | a person putting the door back: `sbx exec -i <sandbox> /boxes/.skein/start-door.sh` (the comment above `start-door.sh`'s heredoc in `bootstrap.sh`) | `FLEET_PATH`, pinned by `skein_door_start` (SKEIN-840) |
     /// | `skein-server` | a developer: `./target/release/skein-server` (`README.md:162`) | that developer's shell's |
     /// | `skein` | **a person typing `skein attach <box>`** — `run_attach` spawns the crossing argv with `Command::new(program)` (`src/bin/skein.rs`) | that person's shell's, `~/.local/bin` at its head |
     /// | `skein` | spawned by `skein-server`, which copies its whole environment in (`terminal_session` in `src/bin/skein-server/terminal.rs`) | the server's, whatever the rows above left it |
     ///
-    /// `start-door.sh` pins nothing (its heredoc in `bootstrap.sh`, `<<'DOOR'`, never sets `PATH`),
-    /// and the `SIGUSR1` reload re-execs across the same environment (`reexec`,
-    /// `src/server-doorway.py`), so whatever PATH a fleet's first `start-door.sh` had is frozen
-    /// into every `skein-server` after it, upgrades included.
+    /// `start-door.sh` pinned nothing until SKEIN-840, and the `SIGUSR1` reload re-execs across the
+    /// same environment (`reexec`, `src/server-doorway.py`), so whatever PATH a fleet's first
+    /// `start-door.sh` had was frozen into every `skein-server` after it, upgrades included. A
+    /// supervisor started before that keeps its PATH until the sandbox next starts, because a
+    /// reload is not a start.
     ///
     /// **The last two rows are why this is pinned rather than written down as safe.** `skein
     /// attach` is a documented command a person runs in their own terminal; there is no wording of

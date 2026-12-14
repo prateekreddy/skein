@@ -151,11 +151,22 @@ skein_door_pane() {
 # loop. The doorway runs through skein_logged, so what it and the server print is kept in LOG as
 # well as in the pane, moved aside past MAX bytes, and not kept while the file HOLD names exists.
 # It does not ask whether one is already running: each caller has its own answer to that.
+#
+# On a fixed PATH, the one `Place::shell` pins (`FLEET_PATH`, src/place/crossing.rs), and without
+# BASH_ENV or ENV (SKEIN-840). A pane takes its PATH from the tmux client that made it, the doorway
+# copies its environment into skein-server, and a reload re-execs across that same environment, so
+# whatever PATH started the supervisor stayed the server's through every upgrade after it. That was
+# sbx's startup command's, bootstrap.sh's with its toolchain at the head, or a person's shell. The
+# tmux server this starts inherits the same environment, so a pane's bash does not read BASH_ENV,
+# which names a file a box can write. Every program skein-server runs by bare name is in /usr/bin;
+# `skein` is the sibling of the server's own executable, a build exports its own cargo, and the
+# fleet login exports the PATH a box runs on.
 skein_door_start() {
   _start_sock=$1
   shift
   _start_pane=$(skein_door_pane "$@") || return 1
-  tmux -S "$_start_sock" new-session -d -s skein-server "$_start_pane"
+  env -u BASH_ENV -u ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    tmux -S "$_start_sock" new-session -d -s skein-server "$_start_pane"
 }
 
 # _door_started PID

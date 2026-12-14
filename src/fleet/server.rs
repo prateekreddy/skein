@@ -959,6 +959,147 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **The supervisor runs on the fixed PATH, whatever PATH started it** (SKEIN-840).
+    ///
+    /// A tmux pane takes its PATH from the client that made it, and the doorway hands its whole
+    /// environment to skein-server, so the caller of `skein_door_start` used to choose every
+    /// program the cockpit's server ran by name. Started here through door.sh, under real tmux,
+    /// with a directory planted at the head of the caller's PATH that holds a `python3` of its own,
+    /// and `BASH_ENV` naming a file that marks it was read. The stand-in doorway writes down the
+    /// PATH and `BASH_ENV` it was handed, then removes itself so the loop ends.
+    ///
+    /// What makes it fail: `skein_door_start` without its `env … PATH=` pin. The pane then runs the
+    /// planted `python3`, which is the first assertion; a pin that kept `BASH_ENV` fails the third.
+    #[test]
+    fn the_supervisor_runs_on_the_fixed_path_whatever_path_started_it() {
+        let have = |p: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", &format!("command -v {p}")])
+                .env("PATH", crate::place::FLEET_PATH)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !have("tmux") || !have("python3") {
+            crate::testutil::skip(
+                "no tmux or python3 on the fixed PATH, so no supervisor to start",
+            );
+            return;
+        }
+        // Under /var/tmp, short, because a tmux socket's path has a length limit.
+        let dir = std::path::PathBuf::from("/var/tmp")
+            .join(format!("skein-doorpath-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let planted = dir.join("planted");
+        std::fs::create_dir_all(&planted).unwrap();
+        let ran_planted = dir.join("planted-ran");
+        let read_env = dir.join("bash-env-read");
+        let write_exec = |at: &std::path::Path, body: String| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(at, body).unwrap();
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        write_exec(
+            &planted.join("python3"),
+            format!(
+                "#!/bin/sh\ntouch {}\n",
+                sh_quote(&ran_planted.to_string_lossy())
+            ),
+        );
+        let bash_env = dir.join("bash-env");
+        write_exec(
+            &bash_env,
+            format!("touch {}\n", sh_quote(&read_env.to_string_lossy())),
+        );
+        let seen = dir.join("seen");
+        let doorway = dir.join("doorway.py");
+        std::fs::write(
+            &doorway,
+            format!(
+                "import os, sys\nopen({seen:?} + '.new', 'w').write(os.environ.get('PATH', '') + \
+                 '\\n' + os.environ.get('BASH_ENV', '-'))\nos.rename({seen:?} + '.new', {seen:?})\n\
+                 os.remove(sys.argv[0])\n",
+                seen = seen.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let sock = dir.join("s");
+        let started = std::process::Command::new("bash")
+            .args([
+                "-c",
+                &format!(
+                    "{DOOR_SH}\nskein_door_start {sock} {d} 7878 {srv} {st} {h} {hold} {log} 4096",
+                    sock = sh_quote(&sock.to_string_lossy()),
+                    d = sh_quote(&doorway.to_string_lossy()),
+                    srv = sh_quote(&dir.join("server").to_string_lossy()),
+                    st = sh_quote(&dir.join("stamp").to_string_lossy()),
+                    h = sh_quote(&dir.to_string_lossy()),
+                    hold = sh_quote(&dir.join("held").to_string_lossy()),
+                    log = sh_quote(&dir.join("server.log").to_string_lossy()),
+                ),
+            ])
+            .env(
+                "PATH",
+                format!("{}:{}", planted.display(), crate::place::FLEET_PATH),
+            )
+            .env("BASH_ENV", &bash_env)
+            .output()
+            .expect("bash runs");
+        let mut said = None;
+        for _ in 0..100 {
+            if let Ok(s) = std::fs::read_to_string(&seen) {
+                said = Some(s);
+                break;
+            }
+            if ran_planted.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = std::process::Command::new("tmux")
+            .args(["-S", &sock.to_string_lossy(), "kill-server"])
+            .env("PATH", crate::place::FLEET_PATH)
+            .output();
+        let planted_ran = ran_planted.exists();
+        let env_read = read_env.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            started.status.success(),
+            "skein_door_start failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        assert!(
+            !planted_ran,
+            "the supervisor ran the python3 planted at the head of its caller's PATH: the caller's \
+             PATH reached the doorway, and through it every program skein-server runs by name"
+        );
+        let said =
+            said.expect("the stand-in doorway never ran, and the planted python3 did not either");
+        let (path, bash_env_seen) = said.split_once('\n').unwrap();
+        assert_eq!(
+            path,
+            crate::place::FLEET_PATH,
+            "the doorway, and so skein-server, did not run on the fixed PATH"
+        );
+        assert!(
+            bash_env_seen == "-" && !env_read,
+            "BASH_ENV reached the supervisor ({bash_env_seen}; read: {env_read}), and it names a \
+             file a box can write"
+        );
+    }
+
+    /// door.sh spells the fixed PATH out, being shell; this holds it to the constant it copies.
+    #[test]
+    fn door_sh_pins_the_same_path_a_place_does() {
+        assert!(
+            DOOR_SH.contains(&format!(
+                "env -u BASH_ENV -u ENV PATH={}",
+                crate::place::FLEET_PATH
+            )),
+            "src/door.sh's skein_door_start no longer pins FLEET_PATH"
+        );
+    }
+
     /// **Skein does not publish the cockpit's port, and says so with the line to run** (SKEIN-576).
     ///
     /// This used to drive `ensure_server_port`, which tried two candidate ports through `sbx` and
