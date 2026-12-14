@@ -175,6 +175,42 @@ const topBoxes = (byBox, e) => Object.entries(byBox || {}).sort((x, y) => y[1] -
 
 const SO_FAR = ` <span class="ug-part">· so far</span>`;
 
+// ── how the spend is spread across sessions (SKEIN-838) ───────────────────────────────────────────
+//
+// The payload's `sessions` (fleet-wide) and each box's `sessions`: `{ count, median, mean, p90,
+// top_share }`, every figure null when there is no session to describe (src/usage.rs,
+// `SessionStats`). A total hides this shape entirely: one long-lived session can carry nearly all
+// of a box's spend while the median session costs cents.
+//
+// **Absent and empty are both said.** A reading from a reader that predates the field has no
+// `sessions` at all, and a period with no spend has a count of 0; neither renders as nothing, and
+// neither as a zero.
+
+const sessionsOk = s => !!s && typeof s === "object" && Number.isFinite(Number(s.count));
+
+/** The fleet's session distribution as one sentence. `inWhat` ends the empty case ("this week"). */
+export function usageSessions(s, inWhat) {
+  if (!sessionsOk(s)) return "This reading has no per-session figures, so it cannot show how the spend is spread across sessions.";
+  const n = Number(s.count);
+  if (n === 0) return `No session spent anything${inWhat ? ` ${inWhat}` : ""}.`;
+  if (s.top_share === null || s.top_share === undefined) {
+    return n === 1 ? "One session, but it has no cost at list prices, so there is no spread to show."
+      : `${fmtExact(n)} sessions, but none of them has a cost at list prices, so there is no spread to show.`;
+  }
+  if (n === 1) return `One session, ${usd(s.mean)}: all of the spend.`;
+  return `${fmtExact(n)} sessions. Half cost ${usd(s.median)} or less and 9 in 10 cost ${usd(s.p90)} or less; the mean is ${usd(s.mean)}. The costliest session is ${usagePct(s.top_share, 1)} of the spend.`;
+}
+
+/** A box's session distribution, short enough for the end of its row. */
+export function usageBoxSessions(s) {
+  if (!sessionsOk(s)) return "no session figures";
+  const n = Number(s.count);
+  if (n === 0) return "no sessions";
+  if (n === 1) return "1 session";
+  const top = s.top_share === null || s.top_share === undefined ? "" : `, the costliest ${usagePct(s.top_share, 1)} of it`;
+  return `${fmtExact(n)} sessions, median ${usd(s.median)}${top}`;
+}
+
 // ── the panel ─────────────────────────────────────────────────────────────────────────────────────
 
 const bar = (v, max) =>
@@ -257,7 +293,7 @@ export function usageHtml(u, nowMs, esc, note) {
       <span class="ug-fig"><b>${usd(b.cost)}</b> · ${fmtTok(b.tokens)}${
         b.days ? ` · ${fmtExact(b.days)}d` : ""}${
         b.first && b.last ? ` · ${e(b.first)}→${e(b.last)}` : ""}</span>
-      ${mix ? `<span class="ug-mix">${mix}</span>` : ""}
+      <span class="ug-mix">${e(usageBoxSessions(b.sessions))}${mix ? ` · ${mix}` : ""}</span>
     </div>`;
   }).join("");
 
@@ -324,6 +360,7 @@ export function usageHtml(u, nowMs, esc, note) {
 
   return head + hint + unpriced + insight
     + section("By box", boxRows, "no box reported a reading")
+    + section("By session", `<div class="note ug-sessions">${e(usageSessions(u.sessions, "in this reading"))}</div>`, "")
     + section("By model", modelRows, "no model in this reading")
     + section("By month", monthRows, "no month in this reading")
     + section("By week", weekRows + zone, "no week in this reading")
@@ -510,6 +547,7 @@ export function costBoxes(cur, all, sel, today) {
       ? `${fmtExact(b.days)} of ${fmtExact(run.daysIn)} day${run.daysIn === 1 ? "" : "s"}`
       : `${fmtExact(b.days)} day${Number(b.days) === 1 ? "" : "s"}${b.first && b.last ? `, ${b.first} to ${b.last}` : ""}`,
     mix: Object.entries(b.models || {}).sort((x, y) => y[1] - x[1]).map(([m, c]) => `${m} ${usd(c)}`).join(" · "),
+    sessions: usageBoxSessions(b.sessions),
   }));
   const here = new Set(rows.map(r => r.name));
   const idle = sel && sel.kind !== "all"

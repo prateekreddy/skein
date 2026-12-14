@@ -527,3 +527,138 @@ fn no_window_admits_a_reading_as_old_as_itself() {
          report at the boundary and this test asserted nothing about it"
     );
 }
+
+// ─────────────────────────────── the session distribution ───────────────────────────────
+
+/// One turn of `claude-opus-5` costing `dollars` exactly: output only, at $25 a million, so 40,000
+/// tokens are one dollar and every sum below is a sum of small whole numbers.
+fn spend_line(id: &str, day: &str, dollars: u64) -> String {
+    serde_json::json!({
+        "type": "assistant",
+        "timestamp": format!("{day}T12:00:00.000Z"),
+        "requestId": format!("req-{id}"),
+        "message": {
+            "id": format!("msg-{id}"),
+            "model": "claude-opus-5",
+            "usage": {"input_tokens": 0, "output_tokens": dollars * 40_000,
+                      "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+        }
+    })
+    .to_string()
+        + "\n"
+}
+
+fn write_lines(path: &Path, lines: &[String]) {
+    std::fs::create_dir_all(path.parent().expect("a parent")).expect("a fixture directory");
+    std::fs::write(path, lines.concat()).expect("a fixture transcript");
+}
+
+fn close(got: Option<f64>, want: f64, what: &str) {
+    let got = got.unwrap_or_else(|| panic!("{what} is absent, and it should be {want}"));
+    assert!(
+        (got - want).abs() < 1e-9,
+        "{what} is {got}, and it should be {want}"
+    );
+}
+
+/// **The session distribution is the sessions' own costs, per box and fleet-wide, inside the
+/// period, with a session's subagents counted as the session** (SKEIN-838).
+///
+/// Two boxes. The first has five sessions costing $1, $2, $3, $4 and $10: the $4 one is $1 on the
+/// first day and $3 on the second, and the $10 one is $5 of its own conversation and $5 in a
+/// subagent's transcript under it. The second box has two, $1 and $3. So, sorted:
+///
+/// * the first box, [1, 2, 3, 4, 10]: median 3, mean 4, p90 the 5th (⌈4.5⌉), 10; top share 10/20;
+/// * the second, [1, 3]: median 2, mean 2, p90 the 2nd (⌈1.8⌉), 3; top share 3/4;
+/// * the fleet, [1, 1, 2, 3, 3, 4, 10]: median 3, mean 24/7, p90 the 7th (⌈6.3⌉), 10; top 10/24;
+/// * the second day alone: one session, $3, the whole of it.
+///
+/// What would make it fail: the subagent counted as a session of its own (six sessions, and a $5
+/// top on the first box); sessions keyed by file rather than by conversation; the median of an
+/// even count taken as either middle value rather than their mean; p90 by another rank; the
+/// distribution not restricted to the period, which leaves the second-day reading at five.
+#[test]
+fn the_session_distribution_is_each_sessions_own_cost() {
+    let _env = env_lock();
+    let (home, projects) = fixture_home("skein-usage-sessions-it");
+    let mut pins = env_pins();
+    pins.set("SKEIN_HOME", home.path())
+        .set("SKEIN_FLEET_ROOT", home.path().join("no-fleet-here"));
+    let (d1, d2) = ("2026-09-01", "2026-09-02");
+    for (session, dollars) in [("s1", 1), ("s2", 2), ("s3", 3)] {
+        write_lines(
+            &projects.join(format!("{session}.jsonl")),
+            &[spend_line(session, d1, dollars)],
+        );
+    }
+    write_lines(
+        &projects.join("s4.jsonl"),
+        &[spend_line("s4a", d1, 1), spend_line("s4b", d2, 3)],
+    );
+    write_lines(&projects.join("s5.jsonl"), &[spend_line("s5", d1, 5)]);
+    write_lines(
+        &projects.join("s5").join("subagents").join("agent-x.jsonl"),
+        &[spend_line("s5-sub", d1, 5)],
+    );
+    let other = home
+        .path()
+        .join("boxes")
+        .join("spend-fixture-other")
+        .join("claude-projects")
+        .join("a-project");
+    write_lines(&other.join("t1.jsonl"), &[spend_line("t1", d1, 1)]);
+    write_lines(&other.join("t2.jsonl"), &[spend_line("t2", d1, 3)]);
+
+    let all = usage::refresh().expect("the fixture fleet reads");
+    close(Some(all.totals.cost), 24.0, "the fleet's total");
+    let box_of = |r: &usage::UsageReport, name: &str| {
+        r.boxes
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap_or_else(|| panic!("{name} is not in the report"))
+            .sessions
+            .clone()
+    };
+
+    let first = box_of(&all, FIXTURE_BOX);
+    assert_eq!(first.count, 5, "the first box's sessions: {first:?}");
+    close(first.median, 3.0, "the first box's median");
+    close(first.mean, 4.0, "the first box's mean");
+    close(first.p90, 10.0, "the first box's p90");
+    close(first.top_share, 0.5, "the first box's top share");
+
+    let second = box_of(&all, "spend-fixture-other");
+    assert_eq!(second.count, 2, "the second box's sessions: {second:?}");
+    close(
+        second.median,
+        2.0,
+        "the second box's median, of an even count",
+    );
+    close(second.mean, 2.0, "the second box's mean");
+    close(second.p90, 3.0, "the second box's p90");
+    close(second.top_share, 0.75, "the second box's top share");
+
+    let fleet = &all.sessions;
+    assert_eq!(fleet.count, 7, "the fleet's sessions: {fleet:?}");
+    close(fleet.median, 3.0, "the fleet's median");
+    close(fleet.mean, 24.0 / 7.0, "the fleet's mean");
+    close(fleet.p90, 10.0, "the fleet's p90");
+    close(fleet.top_share, 10.0 / 24.0, "the fleet's top share");
+
+    let later = all.within(&usage::Period::parse(Some(d2), Some(d2)).expect("a period"));
+    assert_eq!(
+        later.sessions.count, 1,
+        "the second day: {:?}",
+        later.sessions
+    );
+    close(later.sessions.median, 3.0, "the second day's median");
+    close(later.sessions.top_share, 1.0, "the second day's top share");
+
+    let none = all.within(&usage::Period::parse(Some("2026-10-01"), None).expect("a period"));
+    assert_eq!(
+        none.sessions,
+        usage::SessionStats::default(),
+        "a period with no spend has no session to describe, and says so with a count of 0 and \
+         no figures rather than with zeros"
+    );
+}

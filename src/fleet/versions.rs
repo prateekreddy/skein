@@ -398,6 +398,10 @@ pub struct Rollouts {
     /// The newest version the registry reported per CLI, and when it was asked.
     #[serde(default)]
     pub upstream: BTreeMap<String, String>,
+    /// The entry the bootstrap's toolchain was adopted as, by [`adopt_default_toolchain`], which
+    /// adopts it once and never again (SKEIN-1417).
+    #[serde(default)]
+    pub adopted: Option<String>,
     /// What the last fill of each entry said when it failed, so the cockpit can show it.
     #[serde(default)]
     pub failed: BTreeMap<String, String>,
@@ -1182,7 +1186,9 @@ fn upstream_versions(sandbox: &str) -> BTreeMap<String, String> {
 /// version [`fetched_versions`] names that the depot lacks and the pinned TypeScript if it lacks
 /// that, test every entry that needs it ([`test_pass`]), roll out the newest Claude Code that
 /// passes ([`roll_forward`]), and then let go of the Claude Code versions nothing names
-/// ([`let_go_of_unneeded`]). Returns a line for each thing it did, for the server's log.
+/// ([`let_go_of_unneeded`]). Before the tests, the bootstrap's Rust toolchain is adopted as the
+/// fleet's first default if it never has been ([`adopt_default_toolchain`]). Returns a line for each
+/// thing it did, for the server's log.
 pub fn watch_pass(sandbox: &str) -> Vec<String> {
     let mut said = Vec::new();
     depot::sweep_staging(&AGENT_CLI);
@@ -1217,6 +1223,7 @@ pub fn watch_pass(sandbox: &str) -> Vec<String> {
             )),
         }
     }
+    said.extend(adopt_default_toolchain(sandbox, adopt_bootstrap_toolchain));
     said.extend(test_pass(sandbox));
     said.extend(roll_forward());
     said.extend(let_go_of_unneeded());
@@ -1303,6 +1310,43 @@ pub fn serve_repo_toolchains(sandbox: &str) -> Vec<String> {
         }];
     }
     Vec::new()
+}
+
+/// **The fleet's first default Rust toolchain** (SKEIN-1417): the bootstrap's toolchain, adopted into
+/// the depot by `adopt` ([`adopt_bootstrap_toolchain`] outside a test), where the versions view
+/// offers "Roll out" for it. Adopting rolls nothing out; the press still does.
+///
+/// Once: nothing when an adoption is recorded in [`Rollouts::adopted`], so a person's Remove of the
+/// adopted entry stands, and nothing when a Rust default is already rolled out. An adoption that
+/// fails is tried again at the next [`watch_pass`], six hours later; it is a copy of a toolchain
+/// already in the sandbox, never a fetch.
+pub fn adopt_default_toolchain(
+    sandbox: &str,
+    adopt: impl FnOnce(&str) -> Result<String, String>,
+) -> Option<String> {
+    let r = rollouts();
+    if r.adopted.is_some() || r.current.contains_key(RUST) {
+        return None;
+    }
+    Some(match adopt(sandbox) {
+        Ok(name) => match update_rollouts(|r| {
+            r.adopted = Some(name.clone());
+            Ok(())
+        }) {
+            Ok(()) => format!(
+                "adopted the bootstrap's Rust toolchain as {name}, which can now be rolled out as \
+                 the fleet's default"
+            ),
+            Err(e) => format!(
+                "adopted the bootstrap's Rust toolchain as {name}, and could not record that it \
+                 was ({e}), so the next pass adopts it again"
+            ),
+        },
+        Err(e) => format!(
+            "could not adopt the bootstrap's Rust toolchain as the fleet's default: {}",
+            e.lines().last().unwrap_or("")
+        ),
+    })
 }
 
 /// Publish the toolchain `bootstrap.sh` installed as the depot's first Rust entry, named for the
@@ -3057,6 +3101,76 @@ mod tests {
             fleet.told.borrow().len(),
             1,
             "a box that ran nothing was told"
+        );
+    }
+
+    /// **The watch pass adopts the bootstrap's Rust toolchain once, and the adopted entry is one the
+    /// versions view offers to roll out** (SKEIN-1417).
+    ///
+    /// What would make it fail: [`watch_pass`] not calling [`adopt_default_toolchain`] (no line
+    /// about the adoption from a pass over an empty record); the step adopting again once an
+    /// adoption is recorded, which would undo a person's Remove six hours later, or while a
+    /// default is already rolled out; the adoption not recorded; or the entry not shown as a Rust
+    /// entry that is not current, which is what the cockpit offers "Roll out" for
+    /// (`updVersionView` in cockpit/src/update.mjs).
+    #[test]
+    fn the_watch_adopts_the_bootstraps_toolchain_once_as_a_default_to_roll_out() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let _pins = let_go_fleet(&dir);
+        // A sandbox this skein is not standing in: every command the pass sends is refused at
+        // once, so nothing is fetched and nothing is copied, and what it says is the wiring.
+        let elsewhere = "not-the-sandbox-skein-runs-in";
+        let adopting = |said: &[String]| {
+            said.iter()
+                .filter(|l| l.contains("adopt the bootstrap's Rust toolchain"))
+                .count()
+        };
+        let said = watch_pass(elsewhere);
+        assert_eq!(adopting(&said), 1, "the pass said: {said:?}");
+        assert_eq!(
+            rollouts().adopted,
+            None,
+            "a failed adoption is not recorded"
+        );
+
+        // The step itself, with an adoption that succeeds.
+        let name = format!("1.91.0-{}", host_triple());
+        let got = adopt_default_toolchain(elsewhere, |_| {
+            publish_fixture(&RUST_TOOLCHAIN, &name);
+            Ok(name.clone())
+        });
+        assert!(got.is_some_and(|l| l.contains(&name)));
+        assert_eq!(rollouts().adopted.as_deref(), Some(name.as_str()));
+        let rust = view(&Fake::default())
+            .into_iter()
+            .find(|c| c.component == RUST)
+            .expect("the rust component");
+        assert!(!rust.automatic);
+        assert_eq!(rust.current, None);
+        assert_eq!(
+            rust.entries
+                .iter()
+                .map(|e| (e.name.as_str(), e.current))
+                .collect::<Vec<_>>(),
+            [(name.as_str(), false)]
+        );
+
+        // Once: neither the step nor the pass adopts again.
+        let again = adopt_default_toolchain(elsewhere, |_| panic!("adopted a second time"));
+        assert_eq!(again, None);
+        assert_eq!(adopting(&watch_pass(elsewhere)), 0);
+
+        // Nor over a default already rolled out, with no adoption recorded.
+        update_rollouts(|r| {
+            r.adopted = None;
+            Ok(())
+        })
+        .unwrap();
+        rollout(RUST, &name).unwrap();
+        assert_eq!(
+            adopt_default_toolchain(elsewhere, |_| panic!("adopted over a rolled-out default")),
+            None
         );
     }
 }
