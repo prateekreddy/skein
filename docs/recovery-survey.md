@@ -287,9 +287,11 @@ Three, noted for a decision rather than fixed here:
   does the server's login websocket (`src/bin/skein-server/terminal.rs:711`), which said
   *"unsupported runtime"* and nothing else.
 - **Fixed (SKEIN-752, 2026-12).** `src/bin/skein.rs:914` printed *"{prog} not on PATH — {why}
-  unavailable"* and stopped, while `src/health/report.rs:580` answers the identical condition with
+  unavailable"* and stopped, while the health report answered the identical condition with
   *"install {name}, or start the server from a shell whose PATH has it"*. It reaches for the same
-  step now.
+  step now. The health report's half of that sentence went with SKEIN-840, which starts the server
+  on a fixed PATH no shell reaches: it says *"install {name} in a directory on the server's PATH:
+  {path}"* (`src/health/report.rs:967`).
 - `src/bin/skein-server/boxes.rs:41` and sixteen sibling sites returned *"invalid box name"* with no
   grammar. `warden/src/serve.rs:676` answers the same class of input with the grammar spelled out.
   **Fixed (SKEIN-752, 2026-12):** the library's twenty-one sites and the server's seventeen now say
@@ -594,7 +596,7 @@ detected and the surface clears with nobody pressing anything.
 | `src/health/report.rs:451` | … The kernel has killed N process(es) for memory since skein last looked | **R** — an OOM kill in the fleet; `pressure().killed > 0` is a kernel counter | health banner after an OOM kill | y — "give the fleet more memory (Settings → Fleet), or stop a box you are not …" | yes — the counter re-read each poll | C |
 | `src/health/report.rs:563` | no memory ceiling anywhere: not per box, not on the boxes together, not on Docker … | **R** — `{"fleet_memory":""}` — `load_config` repairs `fleet_sandbox` and nothing else, so `parse_mib` returns `None` at its first `chars().last()?` and `memory_plan()` is `None` | health banner on a fleet created without limits | y — "skein save, then skein resize 26g (prints the host commands that rebuild the sandbox; it changes nothing itself. Settings → Fleet → Memory applies at the next create)", marked `destroys` | yes, but the fix is destructive and must not be driven | C |
 | `src/health/report.rs:501` | {registry error} | **R** — `SKEIN_REGISTRY=/no/such/file` with no repos added | health banner; `$SKEIN_REGISTRY` pointing at an unreadable file | y — "it is named by $SKEIN_REGISTRY or $SKEIN_SHARED — unset whichever is set, or point it at a readable file" | yes | C |
-| `src/health/report.rs:578` | `{name}` is not on PATH, and skein needs it | **R** — start the server from a shell whose PATH lacks `git` | health banner; `git` missing | y — "install {name}, or start the server from a shell whose PATH has it" | yes — `program_on_path` each poll | C |
+| `src/health/report.rs:578` | `{name}` is not on PATH, and skein needs it | **R** — no `git` in any directory on the server's PATH, which in the fleet is the fixed one door.sh gives it | health banner; `git` missing | y — "install {name} in a directory on the server's PATH: {path}" (SKEIN-840; it said to start the server from a shell whose PATH has it) | yes — `program_on_path` each poll | C |
 | `src/health/report.rs:599` | curl is not installed, and skein reads GitHub with it — pull requests, diffs, merges, and minting App tokens | **R** — the same, without `curl` | health banner | y — "install curl" | yes — `have_curl` each poll | C |
 | `src/health/report.rs:722` | {box} durable agent guidance is unavailable; … | **R** — a box whose probe install did not run — `agent_guide != "installed"` | health banner; probes not installed | y — "restart the server, which recreates every repo's store and reinstalls the probes into it; a box that is missing tmux or jq needs `skein restart <box>` after that" | yes | C |
 | `src/health/report.rs:732` | {mailbox errors} | **R** — a box missing `jq` or its mailbox directory | health banner | y — "a missing mailbox directory is created by restarting the server; a box missing jq needs `skein restart <box>`, which reprovisions it" | yes | C |
