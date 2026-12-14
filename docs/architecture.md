@@ -294,9 +294,9 @@ then has to invent a performer — which is `sbx`, the fallback `docs/delivery.m
 day something was wrong". `Doer` names who may act rather than carrying a closure; the performing
 stays in `warden_client::perform`, where the approval and the audit are.
 
-The lease, `requires` and a registry remain deliberately absent: `crate::attempt` already holds the
-lease machinery for the one operation that needs one (`ensure_fleet`'s create), and a list nothing
-iterates is a second place to keep in step.
+The lease, `requires` and a registry remain deliberately absent. No operation has a lease today:
+the last that did, the fleet create, was deleted with its route and `crate::attempt`, the lease it
+held, went with it (SKEIN-1826). A list nothing iterates is a second place to keep in step.
 
 ### 2.5 Act — a non-idempotent interaction
 

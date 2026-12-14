@@ -26,7 +26,6 @@ pub mod answer;
 pub mod apiauth;
 pub mod asks;
 pub mod assets;
-pub mod attempt;
 pub mod board;
 pub mod box_rules;
 pub mod boxfile;

@@ -32,10 +32,8 @@
 //!
 //! # What it is not
 //!
-//! Not a second lease. `attempt.rs` already stops two skeins from proposing the same create at the
-//! same moment, and the warden's own doorway (§8.5) stops two proposals reaching one person. Those
-//! answer different questions and neither is this: this only carries a request and reports what came
-//! back.
+//! Not a lease. The warden's own doorway (§8.5) stops two proposals reaching one person, which is
+//! a different question from this one: this only carries a request and reports what came back.
 
 use crate::util::{sh_quote, Gate};
 use serde::Deserialize;

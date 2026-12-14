@@ -229,13 +229,6 @@ depends_on = ["signal", "util"]
 # be changed by anything that can change a config file mid-run.
 depends_on = []
 
-[current.attempt]
-# `util` alone, for the locked read-modify-write the claim is. NOT `config`: asking it where the
-# volume lives put this module straight into the eighteen-module knot, which `module-check` said out
-# loud the moment it did — so the directory is a parameter and the caller knows where its own state
-# goes. An attempt lease that had to ask another module anything is a lease that module cannot take.
-depends_on = ["util"]
-
 [current."bin/skein"]
 # `announce` for `skein announce`, which is the other half of `doctor` and deliberately not folded
 # into it: `doctor` is the pull — a person asking how full the disk is — and `announce` is the push,
@@ -429,7 +422,6 @@ depends_on = [
   # `asks` for one path: the box's ask drop-box, removed with the box as the other two queues' are
   # (`disk::box_side_state`, SKEIN-1061).
   "asks",
-  "attempt",
   # `box_rules` for one call: `start_box_inner` copies a repo's repo-wide rules into a new box's
   # owner record before its session starts, so the keeper's first read has them (SKEIN-1645).
   "box_rules",
