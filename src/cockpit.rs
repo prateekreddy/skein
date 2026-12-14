@@ -345,7 +345,7 @@ mod tests {
             "the cpu controller is not delegated, so `cpu.weight` has nowhere to land"
         );
         assert!(
-            launcher.contains("/sys/fs/cgroup/skein/containers/cpu.weight"),
+            launcher.contains(r#""$cgroup_mount/skein/containers/cpu.weight""#),
             "nothing weighs the containers against the boxes"
         );
     }

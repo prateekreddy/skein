@@ -177,6 +177,24 @@ box_path="$HOME/.local/bin:/usr/local/share/npm-global/bin:$HOME/.repo-tools/too
 # is also run straight out of the repo by tests, and a made-up revision there would be a claim.
 launcher_revision="@SKEIN_LAUNCHER_REVISION@"
 
+# --- Where the cgroup tree is (SKEIN-1842) ----------------------------------------------------------
+#
+# Every cgroup this file makes or writes is under `$cgroup_mount`, and the caller names it in
+# `SKEIN_CGROUP_ROOT`: `fleet::session_script` and the two `--ceilings` calls pass
+# `util::cgroup_root()`, which is the real mount in production and, in a test process, the fixture
+# the test pinned or a path where nothing can exist. This file used to spell the mount itself, so a
+# fleet test that launched a box on a machine with passwordless `sudo` rewrote the live boxes'
+# `memory.min` and the shared ceilings — the one cgroup reach the guard on `util::cgroup_root()`
+# (SKEIN-1840) could not see, because it was not in Rust.
+#
+# **No default.** Unset or empty, every cgroup write below is skipped and the launcher says so on
+# stderr; the box still starts, uncapped, and records `uncapped no-cgroup-root`. Falling back to the
+# real mount would make a caller that forgot to say indistinguishable from one that meant it.
+#
+# Read here, before the environment filter further down removes the name, into a variable that is
+# not exported, so no box sees it.
+cgroup_mount="${SKEIN_CGROUP_ROOT-}"
+
 # The ceilings on everything that is not one box — and the ones that actually keep the sandbox
 # answering, because a per-box ceiling cannot bound a sum and does not reach inside Docker.
 #
@@ -218,7 +236,7 @@ ensure_container_cgroup() {
   # only by a parent that was handed it first. Doing these in the wrong order leaves `containers`
   # there but with no memory controller in it, which is worse than not making it at all: dockerd
   # would place containers in a cgroup that cannot hold a limit.
-  for c in /sys/fs/cgroup/skein /sys/fs/cgroup/skein/containers; do
+  for c in "$cgroup_mount/skein" "$cgroup_mount/skein/containers"; do
     sudo -n mkdir -p "$c" 2>/dev/null || return 0
     # `+cpu` too, and it has to be delegated for the same reason the others do: `cpu.weight` on a
     # child only exists if the parent handed the controller down. Best-effort like the rest — a
@@ -230,6 +248,10 @@ ensure_container_cgroup() {
 
 apply_fleet_ceilings() {
   [ -n "${fleet_limits:-}" ] || return 0
+  if [ -z "${cgroup_mount-}" ]; then
+    echo "skein: no cgroup root was named (\$SKEIN_CGROUP_ROOT is unset), so the shared ceilings and the boxes' floors were not written" >&2
+    return 0
+  fi
   ensure_container_cgroup
   planned=""
   for pair in $(printf '%s' "$fleet_limits" | tr ',' ' '); do
@@ -251,7 +273,7 @@ apply_fleet_ceilings() {
   # cannot parse it skips loudly; a *grammar* it cannot parse it would misread as a ceiling. A name
   # an old launcher has never heard of is simply not read, which is the failure mode worth having.
   for pair in $(printf '%s' "${SKEIN_FLEET_GUARANTEES-}" | tr ',' ' '); do
-    dir="/sys/fs/cgroup/${pair%%=*}"
+    dir="$cgroup_mount/${pair%%=*}"
     want="${pair#*=}"
     # Same rule as the ceilings below: only ever write over a cgroup that already exists. Creating
     # `docker` would hand dockerd a cgroup it did not make and expects to own. `boxes` is the one
@@ -273,12 +295,12 @@ apply_fleet_ceilings() {
     # no floor.
     if [ "${pair%%=*}" = boxes ]; then
       boxes_found=0
-      for box_cg in /sys/fs/cgroup/skein/*/; do
-        [ -d "$box_cg" ] && [ "$box_cg" != /sys/fs/cgroup/skein/containers/ ] && boxes_found=$(( boxes_found + 1 ))
+      for box_cg in "$cgroup_mount"/skein/*/; do
+        [ -d "$box_cg" ] && [ "$box_cg" != "$cgroup_mount/skein/containers/" ] && boxes_found=$(( boxes_found + 1 ))
       done
       [ "$boxes_found" -gt 0 ] || continue
-      for box_cg in /sys/fs/cgroup/skein/*/; do
-        [ -d "$box_cg" ] && [ "$box_cg" != /sys/fs/cgroup/skein/containers/ ] || continue
+      for box_cg in "$cgroup_mount"/skein/*/; do
+        [ -d "$box_cg" ] && [ "$box_cg" != "$cgroup_mount/skein/containers/" ] || continue
         sudo -n sh -c 'echo "$1" > "$2"' _ "$(( mib / boxes_found ))M" "${box_cg}memory.min" 2>/dev/null || true
       done
       continue
@@ -298,13 +320,13 @@ apply_fleet_ceilings() {
   # terminal, and a container is work that box started and can wait a little longer for. It is
   # hard-coded here rather than sent from the host because it says what things are worth, not a
   # share of a machine's size — the numbers that scale with the sandbox arrive in the spec above.
-  if [ -d /sys/fs/cgroup/skein/containers ]; then
-    sudo -n sh -c 'echo "$1" > "$2"' _ 50 /sys/fs/cgroup/skein/containers/cpu.weight 2>/dev/null || true
+  if [ -d "$cgroup_mount/skein/containers" ]; then
+    sudo -n sh -c 'echo "$1" > "$2"' _ 50 "$cgroup_mount/skein/containers/cpu.weight" 2>/dev/null || true
   fi
 
   for pair in $(printf '%s' "$fleet_limits" | tr ',' ' '); do
     case "$pair" in total=*) continue ;; esac
-    dir="/sys/fs/cgroup/${pair%%=*}"
+    dir="$cgroup_mount/${pair%%=*}"
     spec="${pair#*=}"
     # Only ever narrow what is already there. Creating `docker` ourselves would hand dockerd a
     # cgroup it did not make and expects to own; a sandbox with no inner Docker simply has none.
@@ -2196,13 +2218,18 @@ rm -f "$sock"
 # `cgroup.kill` needs at stop and what the fleet's accounting is built on. Gating the whole block on
 # `$limits` gave a box with no computed limit neither — so the box that most needed containing was
 # the one with none, and `2>/dev/null || true` on the kill made that silent.
-cgroup_root="/sys/fs/cgroup/skein"
+#
+# Under the root skein named (`$cgroup_mount`, SKEIN-1842), and not at all when it named none.
+cgroup_root="$cgroup_mount/skein"
 cg="$cgroup_root/$box"
 limits_state="uncapped no-cgroup-delegation"
 # A controller is only available in a child if the PARENT delegates it, so the order is: make the
 # parent, delegate, then make the leaf. Processes live only in the leaf — cgroup v2 forbids a
 # cgroup having both children and processes.
-if sudo -n mkdir -p "$cgroup_root" 2>/dev/null \
+if [ -z "$cgroup_mount" ]; then
+  limits_state="uncapped no-cgroup-root"
+  echo "skein: no cgroup root was named (\$SKEIN_CGROUP_ROOT is unset), so $box was given no cgroup and runs WITHOUT a memory ceiling" >&2
+elif sudo -n mkdir -p "$cgroup_root" 2>/dev/null \
   && sudo -n sh -c 'echo "+memory +pids" > '"$cgroup_root"'/cgroup.subtree_control' 2>/dev/null \
   && sudo -n mkdir -p "$cg" 2>/dev/null; then
   # In a subshell, so that no way this can fail becomes a box that will not start. The guard above

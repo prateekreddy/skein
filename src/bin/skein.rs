@@ -1525,7 +1525,7 @@ fn cmd_doctor() -> Result<(), String> {
         // a directory, and `doctor` is run by tests.
         let cgroups = skein::util::cgroup_root();
         if probe(&format!(
-            "sudo mkdir -p {} 2>/dev/null && echo yes",
+            "sudo -n mkdir -p {} 2>/dev/null && echo yes",
             skein::util::sh_quote(&format!("{cgroups}/skein"))
         )) == "yes"
         {
@@ -1728,7 +1728,7 @@ fn missing_in_the_sandbox(tool: &str, why: &str) -> String {
 /// setting changes, so the line says that rather than inventing one.
 const NO_DELEGATION: &str = "no cgroup delegation — boxes run UNCAPPED, so one runaway build can \
      kill every other box. No setting in skein changes this: it is the sandbox's answer, and \
-     ceilings come back only in a sandbox where `sudo mkdir -p /sys/fs/cgroup/skein` succeeds, \
+     ceilings come back only in a sandbox where `sudo -n mkdir -p /sys/fs/cgroup/skein` succeeds, \
      which `skein doctor` tries each time it runs";
 
 fn have(prog: &str) -> bool {
@@ -2355,7 +2355,7 @@ mod tests {
             super::NO_DELEGATION,
             "no cgroup delegation — boxes run UNCAPPED, so one runaway build can kill every other \
              box. No setting in skein changes this: it is the sandbox's answer, and ceilings come \
-             back only in a sandbox where `sudo mkdir -p /sys/fs/cgroup/skein` succeeds, which \
+             back only in a sandbox where `sudo -n mkdir -p /sys/fs/cgroup/skein` succeeds, which \
              `skein doctor` tries each time it runs"
         );
     }

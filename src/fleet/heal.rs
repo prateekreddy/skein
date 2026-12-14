@@ -67,14 +67,8 @@ pub fn heal_fleet() -> Result<(), String> {
     // The same call the cockpit's "apply now" makes, and for the same reason it is handed back to
     // the launcher rather than written from here: these numbers are a share of the *configured*
     // fleet size, and only the sandbox knows what it really got (see `fleet_limits`).
-    let ceilings = format!(
-        "SKEIN_FLEET_LIMITS={} SKEIN_FLEET_GUARANTEES={} {} --ceilings",
-        sh_quote(&fleet_limits()),
-        sh_quote(&fleet_guarantees()),
-        sh_quote(&box_session_path())
-    );
     own_sandbox(&sandbox)
-        .exec(&ceilings, Duration::from_secs(30))
+        .exec(&ceilings_command(), Duration::from_secs(30))
         .map(|_| ())
         .map_err(|e| format!("reapplying the shared ceilings in {sandbox}: {e}"))
 }
