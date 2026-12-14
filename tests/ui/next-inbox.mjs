@@ -900,6 +900,45 @@ await check("a restart that takes the box past the sign-in screen takes the item
   if (!(await until(async () => (await notes()).includes(said)))) throw new Error(`notices: ${JSON.stringify(await notes())}`);
 });
 
+console.log("\nCI on a default branch");
+// `queue::Row`s as `ci::rows` spells them (`ci::tests` covers how the server comes to have them,
+// against a fake GitHub): a red commit, and a repository whose CI skein cannot read.
+const CI_RED = {
+  source: "ci", need: "you", repo: "beta", name: "acme/beta", state: "red", waiting_secs: 300,
+  headline: "clippy and ui tests failed on master at a1b2c3d", fix: "A later commit on master whose checks pass.",
+  url: "https://github.com/acme/beta/actions/runs/1/job/2",
+};
+const CI_UNREAD = {
+  source: "ci", need: "your-attention", repo: "gamma", name: "acme/gamma", state: "unreadable",
+  headline: "skein cannot read CI for acme/gamma: Bad credentials",
+  fix: "skein asks again every 20 minutes, and says nothing about red or green until it can read it.", url: "",
+};
+fakeQueue = [CI_RED, CI_UNREAD];
+await page.evaluate(() => loadQueue());
+// What would make this fail: `ci` rows dropped (a kind the Inbox does not know), the red one not
+// drawn as a failure or not naming its jobs and commit, the unreadable one drawn as red, a CI row
+// offered an "Open box" as if its repository were a box, or the failing job's link not shown.
+await check("a red default branch is one failed item naming its jobs and commit, and unreadable CI is not red", async () => {
+  if (!(await until(async () => (await rows()).length === 2))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  if (JSON.stringify(await rows()) !== JSON.stringify(["clippy and ui tests failed on master at a1b2c3d.", "skein cannot read CI for acme/gamma: Bad credentials."])) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  const tags = (await page.locator("#inboxlist .qrow .tag").allInnerTexts()).map(t => t.toLowerCase());
+  if (JSON.stringify(tags) !== JSON.stringify(["ci failed", "ci unreadable"])) throw new Error(`tags: ${JSON.stringify(tags)}`);
+  const red = page.locator("#inboxlist .qrow").first();
+  if ((await red.locator(".tag.bad").count()) !== 1) throw new Error("the red commit is not drawn as a failure");
+  if ((await page.locator("#inboxlist .qrow").nth(1).locator(".tag.bad").count()) !== 0) throw new Error("unreadable CI is drawn as a failure");
+  await red.click();
+  if (!(await until(async () => (await detail.locator("a", { hasText: "Open the failing job" }).count()) === 1))) throw new Error("no link to the failing job");
+  if (await detail.locator("a", { hasText: "Open the failing job" }).getAttribute("href") !== CI_RED.url) throw new Error("the link goes elsewhere");
+  if (await detail.locator("button", { hasText: "Open box" }).count()) throw new Error("a repository is offered as a box");
+  if (!(await detail.innerText()).includes(CI_RED.fix)) throw new Error("the item does not say what clears it");
+});
+// What would make this fail: the item outliving its row, which a passing commit takes away.
+await check("a passing commit's queue, with the row gone, takes the item away", async () => {
+  fakeQueue = [CI_UNREAD];
+  await page.evaluate(() => loadQueue());
+  if (!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(["skein cannot read CI for acme/gamma: Bad credentials."])))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+});
+
 await check("the page raised no errors", () => {
   page.seen.sayBlips();
   if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));

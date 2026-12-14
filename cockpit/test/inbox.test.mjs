@@ -50,6 +50,25 @@ test("a failed check reads as a sentence, and its fix is left as written", () =>
   assert.equal(inboxSentence("Is it?"), "Is it?");
 });
 
+// What would make it fail: a CI row drawn as a box (an "Open box" for a repository), red drawn as
+// anything but a failure, CI skein cannot read drawn as red, or a link that is not GitHub's kept.
+test("a red default branch is a failure about its repository, and unreadable CI is not", () => {
+  const items = inboxItems([
+    row("ci", { name: "acme/web", state: "red", headline: "clippy failed on master at a1b2c3d",
+      fix: "A later commit on master whose checks pass.", url: "https://github.com/acme/web/actions/runs/1/job/2" }),
+    row("ci", { name: "acme/api", need: "your-attention", state: "unreadable",
+      headline: "skein cannot read CI for acme/api: Bad credentials", url: "javascript:alert(1)" }),
+  ]);
+  assert.deepEqual(items.map(i => [i.tag, i.bad, i.box, i.check, i.text]), [
+    ["CI failed", true, "", "acme/web", "clippy failed on master at a1b2c3d."],
+    ["CI unreadable", false, "", "acme/api", "skein cannot read CI for acme/api: Bad credentials."],
+  ]);
+  assert.equal(items[0].link, "https://github.com/acme/web/actions/runs/1/job/2");
+  assert.equal(items[1].link, "");
+  assert.equal(items[0].fix, "A later commit on master whose checks pass.");
+  assert.deepEqual(inboxAnswers(items[0], null).choices, []);
+});
+
 // What would make it fail: a record matched by id alone, which another box can file too.
 test("a request's record is matched by box and id together", () => {
   const [item] = inboxItems([row("question", { id: "q-1" })]);

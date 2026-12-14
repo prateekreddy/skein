@@ -76,6 +76,9 @@ pub enum Source {
     /// A box asking to change a standing rule it may not change itself, or to add one for every
     /// box of its repo (`crate::box_rules`), accepted or declined on the row itself (SKEIN-1646).
     Rule,
+    /// CI on a repository's default branch: red at a commit, or unreadable (`crate::ci`,
+    /// SKEIN-1554). Nothing to answer; a later commit whose checks pass clears it.
+    Ci,
 }
 
 /// One thing waiting on you.
@@ -294,6 +297,9 @@ pub fn who_needs_you() -> Vec<Row> {
     rows.extend(disk_decisions(disks, &repo_of));
     rows.extend(permission_decisions(prompts, &repo_of));
     rows.extend(rule_decisions(rule_asks, &repo_of));
+    // A red default branch, and CI skein cannot read: read from what the server's GitHub tick kept,
+    // so asking costs one small file and no network.
+    rows.extend(crate::ci::rows());
 
     rows.sort_by(|a, b| {
         a.need

@@ -505,6 +505,12 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
                 for said in skein::gitgate::recheck_expiry() {
                     eprintln!("skein: {said}");
                 }
+                // And CI on each repository's default branch: a red commit becomes one Inbox row
+                // naming its jobs, and a later passing one clears it (SKEIN-1554). This tick rather
+                // than a timer of its own, because it is the one that already asks GitHub.
+                for said in skein::ci::watch_pass() {
+                    eprintln!("skein: {said}");
+                }
             })
             .await;
         }
