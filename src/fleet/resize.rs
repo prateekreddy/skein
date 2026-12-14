@@ -431,7 +431,6 @@ pub(crate) fn checkouts_on_disk() -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fleet::testkit::*;
     use crate::testutil::*;
 
     /// The create does not write through a link somebody planted at the archive's path.
