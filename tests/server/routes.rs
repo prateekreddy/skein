@@ -1313,3 +1313,53 @@ fn a_red_default_branch_reaches_the_queue_from_the_servers_github_tick() {
     assert_eq!(ci_rows[0]["name"], "acme/web");
     assert_eq!(ci_rows[0]["repo"], "web");
 }
+
+/// **The repo page's "Heavy jobs may run on other machines" switch is saved through the settings
+/// route, both ways, and a save of another setting leaves it as it was** (SKEIN-1800). What would
+/// make it fail: the field not read off the request (the switch never turns on, and every job
+/// asked onto another machine runs here saying its page has the switch), or a save that writes a
+/// default for it (turning it off whenever the base branch is changed).
+#[test]
+fn the_repo_switch_for_jobs_on_other_machines_is_saved_both_ways() {
+    let dir = doorway_stopped(Scratch::temp("skein-leave-it"));
+    std::fs::create_dir_all(dir.join("private")).unwrap();
+    std::fs::write(dir.join("private/api-token"), API_TOKEN).unwrap();
+    std::fs::write(
+        dir.join("repos.json"),
+        // As a registry row is written: `store` is required, and the route refuses to save over a
+        // list it cannot read.
+        r#"[{"id":"synapse","source":"https://github.com/acme/synapse.git","store":""}]"#,
+    )
+    .unwrap();
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", dir.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&dir))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env_remove("SKEIN_SHARED")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let saved = || -> bool {
+        let text = std::fs::read_to_string(dir.join("repos.json")).unwrap();
+        let repos: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+        repos[0]["jobs_may_leave"].as_bool().unwrap_or(false)
+    };
+    let post = |body: &[u8]| {
+        let (st, said) = http_post(
+            &addr,
+            "/api/repos/synapse/settings",
+            "Content-Type: application/json\r\n",
+            body,
+        );
+        assert_eq!(st, 200, "{said}");
+    };
+    assert!(!saved(), "off until the owner turns it on");
+    post(br#"{"jobs_may_leave":true}"#);
+    assert!(saved(), "the switch did not turn on");
+    post(br#"{"base_branch":"main"}"#);
+    assert!(saved(), "saving another setting turned the switch off");
+    post(br#"{"jobs_may_leave":false}"#);
+    assert!(!saved(), "the switch did not turn off");
+}

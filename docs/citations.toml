@@ -37,6 +37,11 @@ commit = "0ad554ed98b505df572002207bc3825a7a5a5667"
 subject = "fix(declared): a box cannot decide what skein decides about it"
 date = "2026-08-20T15:50:51Z"
 
+[citations."0fdfb532"]
+commit = "0fdfb532babf5f468a5f1356143e687b398edb99"
+subject = "cut(server): /api/machine/pressure, which nothing asks for (SKEIN-1823)"
+date = "2026-12-14T08:33:22Z"
+
 [citations."11e295a"]
 commit = "11e295a9381480aae1df9d0782c35e75e2003bad"
 subject = "feat(fleet): create and destroy are asked of the warden, from host skein"
@@ -46,6 +51,11 @@ date = "2026-08-21T11:49:49Z"
 commit = "148df143661330f7a8cbcccb8896d887afaf5a1d"
 subject = "feat(repos): a box clones from the repo's mirror, not from somebody's checkout"
 date = "2026-08-20T19:18:52Z"
+
+[citations."1715a2bd"]
+commit = "1715a2bd966ebfe542aa33e5a3036e1836d3cd77"
+subject = "feat(server)!: the settings, cleans and saves the owner dropped go with the old page (SKEIN-1735)"
+date = "2026-12-12T00:23:57Z"
 
 [citations."1e97da5"]
 commit = "1e97da565c9124c2091a1f22641b98760cfea4b1"
@@ -140,6 +150,11 @@ commit = "9d1ddf5839f74b719a4d7622bfc8943cf52685a6"
 subject = "refactor: a reference names the module it comes from, and the graph says something"
 date = "2026-08-20T13:29:21Z"
 
+[citations."9f302e29"]
+commit = "9f302e299d3bd289c199c1324fa296e46a2d23ca"
+subject = "feat(server)!: the away digest, Session, Diff, per-box resume, Update rules, foreign sandboxes and mailbox sending go (SKEIN-1735)"
+date = "2026-12-11T23:50:48Z"
+
 [citations."9f6cf55"]
 commit = "9f6cf5512a3a77cd9d96e3c28ddaa122ee1395b8"
 subject = "fix(checks): the Source law sees how skein actually spawns sbx"
@@ -168,6 +183,11 @@ date = "2026-12-14T05:59:12Z"
 commit = "bedc3fe4db3479ea290f7438994a11d59cf0ae0a"
 subject = "refactor(repos): a URL repo has a mirror and no checkout, and the field says so"
 date = "2026-08-21T05:09:29Z"
+
+[citations."c8549b20"]
+commit = "c8549b20e8709ad8f01bfc9b7324aabc9aa62505"
+subject = "fix(terminal): a pane whose box's session could not be restored tries again by itself, then offers Try again (SKEIN-1821)"
+date = "2026-12-14T08:01:10Z"
 
 [citations."cbdf21c"]
 commit = "cbdf21c0a1ae344b72fc6705fecde12a63966050"

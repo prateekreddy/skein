@@ -369,6 +369,15 @@ pub struct Unreadable {
     pub why: String,
 }
 
+/// A directory skein lists to know which boxes there are, and could not (SKEIN-752). The I/O
+/// error alone named no step, and every caller wraps it in what it did instead — refused, shown the
+/// box as unreadable, adjusted nothing — so the step belongs here, once, where all of them inherit
+/// it: skein reads these as its own user, and every reader lists the directory again when it is
+/// next asked, so making it readable is the whole repair.
+pub(crate) fn unlistable(dir: &str, e: &std::io::Error) -> String {
+    format!("listing {dir}: {e} — make it readable by the user skein runs as")
+}
+
 /// A box name and its placement record, or why that record could not be read.
 pub(crate) type ReadRecord = (String, Result<PlaceRecord, String>);
 
@@ -386,7 +395,7 @@ pub(crate) fn place_records() -> Result<Vec<ReadRecord>, String> {
         Ok(entries) => entries,
         // Nothing has ever been placed. The one reading of "no boxes" that is a fact.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("listing {}: {e}", dir.display())),
+        Err(e) => return Err(unlistable(&dir.display().to_string(), &e)),
     };
     let mut records = Vec::new();
     for entry in entries {
@@ -793,5 +802,16 @@ mod tests {
             Some(&false),
             "an anchor from another boot was believed: {cycled:?}"
         );
+    }
+
+    /// **A directory skein could not list says what makes it readable** (SKEIN-752): every caller
+    /// wraps this in what it did instead, and none of them named the repair.
+    ///
+    /// **What would make this fail:** the line going back to the bare I/O error.
+    #[test]
+    fn a_directory_that_cannot_be_listed_says_what_makes_it_readable() {
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(unlistable("/home/agent/.skein/places", &denied)
+            .ends_with("— make it readable by the user skein runs as"));
     }
 }

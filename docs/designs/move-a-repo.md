@@ -1,6 +1,6 @@
 # Moving one repo to another machine
 
-SKEIN-1626 (plan 7.5, screen 13). A design the owner agreed. Build items 1 to 5 are built, each "As built" note says how. Written
+SKEIN-1626 (plan 7.5, screen 13). A design the owner agreed. Build items 1 to 7 are built, each "As built" note says how. Written
 against master `ffaf5008`, 2026-12-11. A claim marked **[U]** is unverified and is checked by the
 build item that rests on it.
 
@@ -86,15 +86,15 @@ move recorded by a command run beside the server.
 The source asks the target for room, both switches and whether it already has a repo with this id
 or a box with any of these keys. Each refusal is said in the dialog and nothing is touched. On the
 source it lists the repo's boxes, which are running, which are mid-turn, the heavy jobs running
-(`src/jobs.rs:2003` is what stops one), and the containers.
+(`src/jobs.rs:2094` is what stops one), and the containers.
 
 ### 2. Stop the repo here: archive it, and mark where it is going
 
 Archiving exists and does what a move needs first (SKEIN-1657). It writes the flag before stopping
 anything, so no box can start in between; every start refuses an archived repo's box
-(`src/repos/list.rs:556`, called from the create route, the restart, `fleet::start_box` and
+(`src/repos/list.rs:569`, called from the create route, the restart, `fleet::start_box` and
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
-(`src/repos/list.rs:591`).
+(`src/repos/list.rs:604`).
 
 A move adds one field beside the flag (`src/repos/record.rs:116`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
@@ -135,8 +135,11 @@ the skein revision, and a file cut anywhere valid up to its last whole unit (`sr
 ### 4. Carry it
 
 To a paired machine it is streamed over the machine port, encrypted and authenticated as that
-design says. The target writes it to its own disk as it arrives, so a dropped link resumes at the
-last whole unit. To a file it is written and then sealed (`src/volume/seal.rs:1`).
+design says. The target writes it to its own disk as it arrives, and imports it only once it is
+whole. Not built: resuming. A link that drops mid-stream leaves the target nothing, since it removes
+what had arrived (`src/bin/skein-server/repomove.rs:1024`); the repo stays archived here for
+**Cancel** to bring back, and a second move sends it again from a new pack
+(`src/bin/skein-server/repomove.rs:843`). To a file it is written and then sealed (`src/volume/seal.rs:1`).
 
 ### 5. Import into a running skein
 
@@ -180,8 +183,11 @@ two short codes, so it works by file and before the link between machines exists
 with the start of the bundle's id, which only the machine that packed that bundle accepts
 (`skein repo-arrived <id> <code>`); that machine records the move as arrived and answers a second
 code derived from the bundle id, which only the target holding that bundle accepts
-(`skein unarchive <id> --arrived <code>`). The link between paired machines will carry the same two
-codes itself. Before the import, it rewrites the remotes that name the old home's mirror or master
+(`skein unarchive <id> --arrived <code>`). Between paired machines the link carries the same two
+codes itself (SKEIN-1805): the target's import answers its code over the stream
+(`src/bin/skein-server/repomove.rs:1047`), the source records the arrival with it
+(`src/bin/skein-server/repomove.rs:915`), and carries the answer back to the target, which starts
+the repo (`src/bin/skein-server/repomove.rs:1062`). Before the import, it rewrites the remotes that name the old home's mirror or master
 copy, in each box's checkout and in the mirror, as text (SKEIN-1755).
 
 ### Never running on both
@@ -190,16 +196,17 @@ There is no lock shared across two independent skeins, so this holds by order:
 
 - the source stops the repo before the first byte leaves, and refuses every start from then on;
 - the target holds the repo archived until the copy is checked, and starts nothing before that;
-- the copy left behind cannot be unarchived. **Bring it back here** asks the target first and
-  refuses while the repo runs there: "synapse is running on mac-studio. Move it back from there."
+- the copy left behind cannot be unarchived. **Bring it back here** was to ask the target first
+  and refuse while the repo runs there (not built: it never asks, see the As built note below): "synapse is running on mac-studio. Move it back from there."
   When the target cannot be reached, or the move went by file, it asks you to confirm in words:
   "skein cannot see mac-studio. If synapse runs there, both machines will work on it."
 
 That last case is the one an order cannot close, and it is your decision, never skein's. Taking
 over is never automatic (DECISIONS.md, H, 2026-11-23).
 
-As built (SKEIN-1749): until the link exists, the target is never asked, so **Bring it back here**
-(`skein bring-back <id>`) is always the confirm-in-words case and takes the repo's name given
+As built (SKEIN-1749): asking the target is not built, even for a move that went to a paired
+machine over the link, so **Bring it back here** (`skein bring-back <id>`, `src/repos/moved.rs:223`)
+is always the confirm-in-words case and takes the repo's name given
 again. **Delete the copy here** (`skein delete-copy <id>`) lists each path with its size and takes
 the name given again; its boxes go first as a box's Delete does, the row last. The repo page's two
 buttons are built (SKEIN-1774): each opens a dialog on the page that says its cost (the warning
@@ -237,9 +244,9 @@ files every current repo already has.
 | What happens | What is said | What stays |
 |---|---|---|
 | Target refuses (room, switch, same repo) | the reason, in the dialog | nothing has stopped |
-| Link drops while copying | "Copying paused: mac-studio stopped answering. It continues from 61% when it answers." | source stopped; **Cancel** brings it back here |
-| A unit fails its hash | "The copy of amber-fox did not check out on mac-studio, so it was discarded and sent again." | target keeps the other units |
-| Target disk fills mid-import | "mac-studio ran out of disk at amber-fox. Free room there and it continues." | stage kept with its receipt |
+| Link drops while copying | "Copying stopped: mac-studio stopped answering. Nothing was started on mac-studio, and it kept nothing of synapse. synapse stays archived for the move: Cancel brings it back here." (`src/bin/skein-server/repomove.rs:906`) | source stopped; **Cancel** brings it back here; moving again sends it from a new pack |
+| A unit fails its hash | "refused: … the refused unit was discarded. synapse is not registered here. Pack it again on the machine it left …" (`src/volume/repo.rs:780`) | target keeps the units before it; nothing is sent again by itself |
+| Target disk fills while the stream arrives | "Copying stopped: mac-studio ran out of room or could not write …" (`src/bin/skein-server/repomove.rs:1013`) | the target removes what arrived; moving again sends it from a new pack |
 | You press Cancel before step 6 | "synapse runs here again. Nothing was started on mac-studio." | source unarchived; target removes its stage |
 | A wrong passphrase on import | "That passphrase does not open this file." | nothing written |
 | No identity on the target reaches the repo | on its page: "No identity here can reach synapse. Pick one; until then its boxes cannot push." | boxes run |
@@ -263,8 +270,8 @@ files every current repo already has.
 4. Check on the target: hashes, `git fsck`, branch heads; then the confirm back to the source.
    Built (SKEIN-1748), with the confirmation carried as two codes.
 5. The source's after state: "moved to", **Bring it back here** with its two checks, **Delete the
-   copy here**. Built on the command line (SKEIN-1749) and on the repo page (SKEIN-1774); asking
-   the target waits for the link.
+   copy here**. Built on the command line (SKEIN-1749) and on the repo page (SKEIN-1774). Not
+   built: asking the target first; it is never asked, even now the link exists.
 6. The dialog (screen 13), the preflight, the progress, and the file route with its seal. Built
    by file (SKEIN-1750) and to a paired machine (SKEIN-1805). The repo page's **Move to
    another machine** opens it: the paired machines (`GET /api/machine/peers`), one with Holds repos
@@ -293,7 +300,7 @@ files every current repo already has.
    packs and sends (bytes sent of the bundle's size), 3 while the target checks, 4 while it starts.
    **Cancel** works until the last chunk has gone (one atomic decides between the two): the stream
    is cut short, which the target discards, and the repo runs here again. A stream that fails before
-   it is whole leaves Cancel to bring it back; a dropped link does not resume yet, it is sent again
+   it is whole leaves Cancel to bring it back; a dropped link does not resume, it is sent again
    from a new pack. A repo with no boxes places nothing under the fleet root, so its import no longer
    asks the two machines to share one. Cancel during a pack signals the command's whole process
    group, kills it after three seconds, and ends the move when the command ends rather than when

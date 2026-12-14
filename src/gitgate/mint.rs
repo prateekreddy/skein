@@ -825,8 +825,9 @@ fn discard_tokens(dir: &std::path::Path) -> Result<(), String> {
     match failed.is_empty() {
         true => Ok(()),
         false => Err(format!(
-            "could not withdraw {}. Delete those files by hand: until they go, the box can still \
-             use them",
+            "could not withdraw {}. skein tries again each time it refreshes the box's tokens, \
+             which the server does every twenty minutes. Delete those files by hand to have them \
+             gone sooner: until they go, the box can still use them",
             failed.join("; ")
         )),
     }
@@ -2182,6 +2183,42 @@ mod tests {
             held()
         );
         assert_eq!(shown("worker", "b/two").status, "granted");
+    }
+
+    /// **A withdrawal that could not finish is finished by the next refresh, unasked** (SKEIN-1827).
+    /// "could not withdraw" names the files to delete by hand, and says skein tries again: every
+    /// refresh of the box's tokens withdraws whatever is still there, and the server refreshes every
+    /// box every twenty minutes (`refresh_every_box`, on its tick in `skein-server`'s `main`). So a
+    /// person who fixes the permission, or does nothing, is not left with a token that stays.
+    ///
+    /// What would make this fail: a withdrawal tried once and remembered as done (the second
+    /// assertion still finds `read/`), or the archived box's refresh not withdrawing at all (the
+    /// first assertion finds no problem to report).
+    #[test]
+    fn a_withdrawal_that_could_not_finish_is_finished_by_the_next_refresh() {
+        let (_lock, _home, _env) = fresh_home();
+        let _warden = crate::testutil::no_warden();
+        tokens_for(&["a/one"]);
+        repo_has_an_identity("worker", "a/one");
+        let dir = box_tokens_dir("worker");
+        std::fs::create_dir_all(dir.join("read")).unwrap();
+        std::fs::write(dir.join("read/_any"), "skein-test-read-token").unwrap();
+        crate::repos::set_archived("worker", true).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            |m| std::fs::set_permissions(dir.join("read"), std::fs::Permissions::from_mode(m));
+        mode(0o500).unwrap();
+        let first = refresh_tokens("worker");
+        mode(0o700).unwrap();
+        assert!(
+            first.iter().any(|p| p.contains("could not withdraw")),
+            "the withdrawal did not fail, so nothing below shows it being finished: {first:?}"
+        );
+        refresh_tokens("worker");
+        assert!(
+            !dir.join("read").exists(),
+            "the next refresh left behind what the first could not withdraw"
+        );
     }
 
     /// A token directory that is a symbolic link stops the placement, rather than redirecting it.

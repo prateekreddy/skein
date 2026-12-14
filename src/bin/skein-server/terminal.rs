@@ -99,6 +99,8 @@ async fn terminal_session(
     // and cgroup do. Restart the session before we address its namespace, or the terminal opens on
     // `nsenter: cannot open /proc/<pid>/ns/user` — a namespace error for a box that just needs
     // starting again. A no-op for a live box and for one that owns its sandbox.
+    // Whether `ensure_box_session` failed, which decides how a child that then fails is closed.
+    let mut restored = true;
     if launch.is_none() {
         // A box that does not exist cannot be attached to, and trying is not harmless: `sbx exec`
         // names a sandbox, sbx says it has never heard of it, the browser reconnects, and the loop
@@ -123,6 +125,7 @@ async fn terminal_session(
         if let Ok(Err(e)) =
             tokio::task::spawn_blocking(move || skein::fleet::ensure_box_session(&boxed)).await
         {
+            restored = false;
             let _ = socket
                 .send(Message::Text(session_not_restored(&name, &e)))
                 .await;
@@ -217,10 +220,26 @@ async fn terminal_session(
     if let Some(code) = code {
         close_saying(
             &mut socket,
-            AFTER_CHILD_ENDED,
+            after_child(restored, code),
             &format!("the command exited {code}"),
         )
         .await;
+    }
+}
+
+/// How a box terminal whose child exited is closed: [`AFTER_NOT_RESTORED`] when the session could
+/// not be brought back and the attach that was tried anyway failed, else [`AFTER_CHILD_ENDED`]
+/// (SKEIN-1821).
+///
+/// The two read the same from the browser, a child that exited under a live socket, and only this
+/// side knows `ensure_box_session` failed first. Closed as `child-ended`, such a pane offered
+/// nothing, and a reload was the only retry. An attach that exits 0 had a session to enter after
+/// all, so it ended the ordinary way and keeps the ordinary close.
+fn after_child(restored: bool, code: u32) -> &'static str {
+    if restored || code == 0 {
+        AFTER_CHILD_ENDED
+    } else {
+        AFTER_NOT_RESTORED
     }
 }
 
@@ -269,15 +288,17 @@ fn watching_for_box(name: &str) -> String {
 /// the attach is tried anyway (SKEIN-752).
 ///
 /// The attach still runs, because a session that came up part-way may be enterable. When it is not,
-/// the attach exits and the pane closes as `child-ended`, which offers nothing, so this line is the
-/// only place the step can be: opening the terminal again is what calls `ensure_box_session` again,
-/// and `skein restart` is the same start from a shell. `why` is often a step of its own (no checkout,
-/// an uncovered or archived repo), and comes first.
+/// the attach exits and the pane is closed as [`AFTER_NOT_RESTORED`] (SKEIN-1821), so it opens the
+/// terminal again by itself on the `retry` backoff, and opening it is what calls
+/// `ensure_box_session` again; after the fifth try the pane offers Try again. `skein restart` is the
+/// same start from a shell. `why` is often a step of its own (no checkout, an uncovered or archived
+/// repo), and comes first.
 fn session_not_restored(name: &str, why: &str) -> String {
     format!(
         "skein: {why}\r\nskein could not start {name}'s session again, so this terminal may not \
-         open. Once what is above is fixed, reload this page: opening the terminal again starts \
-         the session again. `skein restart {name}` in a shell does the same.\r\n"
+         open. If it does not, this pane tries again by itself for a few minutes and then offers \
+         Try again. Each try starts the session again, so fixing what is above is all there is to \
+         do; `skein restart {name}` in a shell does the same.\r\n"
     )
 }
 
@@ -417,6 +438,12 @@ const AFTER_WAIT_BOX: &str = "wait-box";
 
 /// Skein's own failure, where the pane must not reopen by itself. Offer the control.
 const AFTER_NO_WATCH: &str = "no-watch";
+
+/// The box's session could not be brought back and the attach tried anyway failed (SKEIN-1821, see
+/// [`after_child`]). The pane retries on the same backoff as [`AFTER_RETRY`], since each try calls
+/// `ensure_box_session` again, but this one is not skein's own fault: what stopped it is often the
+/// person's to fix, and the terminal says what.
+const AFTER_NOT_RESTORED: &str = "not-restored";
 
 /// Skein's own failure inside [`pump_pty`], for a box terminal (SKEIN-883). Nothing names the moment
 /// it clears, so the pane retries on a bounded backoff — 3s, 10s, 30s, 60s, 120s — and falls back to
@@ -809,11 +836,13 @@ mod tests {
         );
     }
 
-    /// **A session that could not be brought back says how to try again** (SKEIN-752).
+    /// **A session that could not be brought back says how it is tried again** (SKEIN-752,
+    /// SKEIN-1821).
     ///
-    /// It was `skein: {e}` and nothing else, and the attach that follows it usually fails too and
-    /// closes as `child-ended`, which offers no control. **What would make this fail:** the line
-    /// going back to the bare error, or losing the page reload or the `skein restart` it names.
+    /// It was `skein: {e}` and nothing else, and then it named a page reload, the only retry while
+    /// the failed attach closed as `child-ended`. The pane now retries by itself. **What would make
+    /// this fail:** the line going back to the bare error or to the reload, or losing the retry or
+    /// the `skein restart` it names.
     #[test]
     fn a_session_that_could_not_be_restarted_says_how_to_try_again() {
         let said = session_not_restored("acme-fox", "acme-fox has no checkout");
@@ -823,11 +852,30 @@ mod tests {
         );
         assert!(
             said.contains(
-                "reload this page: opening the terminal again starts the session again. \
+                "this pane tries again by itself for a few minutes and then offers Try again. Each \
+                 try starts the session again, so fixing what is above is all there is to do; \
                  `skein restart acme-fox` in a shell does the same."
             ),
             "{said}"
         );
+        assert!(!said.contains("reload"), "{said}");
+    }
+
+    /// **A failed attach after a session that could not be restored is told apart from a command
+    /// that finished** (SKEIN-1821).
+    ///
+    /// **What would make this fail:** `after_child` answering `child-ended` whatever `restored` is,
+    /// which leaves the pane with no control (the defect), or answering `not-restored` for a child
+    /// that exited 0 or for a session that was restored, which would retry a command that finished.
+    #[test]
+    fn an_attach_that_fails_after_the_session_could_not_be_restored_closes_as_not_restored() {
+        assert_eq!(after_child(false, 1), AFTER_NOT_RESTORED);
+        assert_eq!(after_child(false, 127), AFTER_NOT_RESTORED);
+        assert_eq!(after_child(false, 0), AFTER_CHILD_ENDED);
+        assert_eq!(after_child(true, 1), AFTER_CHILD_ENDED);
+        assert_eq!(after_child(true, 0), AFTER_CHILD_ENDED);
+        // The word the page reads, spelled in `cockpit/src/reconnect.mjs` too.
+        assert_eq!(AFTER_NOT_RESTORED, "not-restored");
     }
 
     /// **A post-login tail that fell over says the login reaches the boxes anyway** (SKEIN-752).

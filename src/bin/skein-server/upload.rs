@@ -264,6 +264,12 @@ impl Sink {
     /// child instead, and the elapsed arm ends the group through [`Self::end_group`] while the
     /// leader is still unreaped — the same order [`Self::abandon`] keeps.
     ///
+    /// **No return can skip that** (SKEIN-1824). The child is held by a [`Writing`] for the whole
+    /// wait, and dropping one ends the group of a write nobody saw exit. Only the deadline used to
+    /// end it: a `wait` that itself failed returned through `?` with the leader still unreaped,
+    /// `kill_on_drop` reached the crossing alone, and the `cat` under it outlived the upload while
+    /// [`stream_upload`] removed the file it was writing.
+    ///
     /// `stderr` is drained on a task of its own because that is what `wait_with_output` was buying:
     /// a crossing that writes more than a pipe holds (~64KB) and is never read would block, and a
     /// blocked child never exits. It is only the verdict's wording, so it is read under a deadline
@@ -275,11 +281,12 @@ impl Sink {
         // `cat` exits on EOF. So it waits the stall budget rather than a whole-transfer one — a
         // write that will not exit used to hold the request with no deadline at all, and the reader
         // saw "uploading…" for as long as that lasted (SKEIN-269).
-        let Sink { mut child, stdin } = self;
+        let Sink { child, stdin } = self;
+        let mut writing = Writing(child);
         let mut stdin = stdin;
         stdin.shutdown().await.ok();
         drop(stdin); // EOF for `cat`
-        let stderr = child.stderr.take();
+        let stderr = writing.0.stderr.take();
         let drain = tokio::spawn(async move {
             let mut said = Vec::new();
             if let Some(mut stderr) = stderr {
@@ -287,11 +294,19 @@ impl Sink {
             }
             said
         });
-        let status = match tokio::time::timeout(stall, child.wait()).await {
-            Ok(r) => r.map_err(|e| format!("the write into the box failed: {e}"))?,
+        let status = match tokio::time::timeout(stall, writing.0.wait()).await {
+            Ok(Ok(status)) => status,
+            // The leader is unreaped and its group may still be writing; `writing` ends it on the
+            // way out, as it does on every return below.
+            Ok(Err(e)) => {
+                drain.abort();
+                return Err(format!("the write into the box failed: {e}"));
+            }
             Err(_) => {
                 drain.abort();
-                Self::end_group(&mut child).await;
+                // Here rather than left to the drop, so the leader is reaped before the answer
+                // goes back instead of whenever tokio next sweeps its orphans.
+                Self::end_group(&mut writing.0).await;
                 return Err(format!(
                     "the box never confirmed the file — the write did not finish within {}",
                     say_stall(stall)
@@ -330,16 +345,38 @@ impl Sink {
     /// End the write's whole process group, then reap its leader. Shared by [`Self::abandon`] and
     /// [`Self::finish_within`]'s deadline, which are the two ways this side gives up on a write.
     async fn end_group(child: &mut tokio::process::Child) {
-        // `id()` is `Some` only while the child is unreaped, and an unreaped pid cannot have been
-        // handed to anybody else — so the group named here is this child's own and can be no
-        // stranger's. That is the same invariant `skein::util::end_group`'s SAFETY note states.
-        if let Some(pid) = child.id() {
-            // SAFETY: `kill` has no memory effects, and `-pid` names the group led by a child this
-            // process spawned with `process_group(0)` and has not reaped. A failure means the group
-            // is already empty, which is the outcome being asked for.
-            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
-        }
+        signal_group(child);
         let _ = child.kill().await;
+    }
+}
+
+/// `SIGKILL` to the whole process group `child` leads, if `child` is still unreaped. Nothing is
+/// waited for: [`Sink::end_group`] reaps after it, and a [`Writing`] dropped without an `await`
+/// leaves the leader to `kill_on_drop` and tokio's orphan reaping.
+fn signal_group(child: &tokio::process::Child) {
+    // `id()` is `Some` only while the child is unreaped, and an unreaped pid cannot have been
+    // handed to anybody else — so the group named here is this child's own and can be no
+    // stranger's. That is the same invariant `skein::util::end_group`'s SAFETY note states.
+    if let Some(pid) = child.id() {
+        // SAFETY: `kill` has no memory effects, and `-pid` names the group led by a child this
+        // process spawned with `process_group(0)` and has not reaped. A failure means the group is
+        // already empty, which is the outcome being asked for.
+        unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+    }
+}
+
+/// The write [`Sink::finish_within`] is waiting on, whose group is ended when this is dropped.
+///
+/// A guard rather than a call in each error arm, because the arm that lacked one was the bug
+/// (SKEIN-1824): a return added later cannot leave the group running either. A write seen to exit
+/// has been reaped, so `id()` is `None` and the drop signals nothing — the group is not named
+/// after its leader's pid has been given back. What that leaves alone is a write that exited
+/// non-zero with descendants of its own still in the group.
+struct Writing(tokio::process::Child);
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        signal_group(&self.0);
     }
 }
 
@@ -631,6 +668,62 @@ mod upload_deadline {
         assert!(
             why.contains("never confirmed"),
             "the deadline did not say what it gave up on: {why}"
+        );
+        escapee.gone(pid);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A wait that fails ends the write whole, as the deadline does** (SKEIN-1824).
+    ///
+    /// The wait is made to fail the way a real one can: the leader is reaped out from under tokio,
+    /// so its `waitpid` answers `ECHILD`. The script exits at once and leaves its backgrounded
+    /// `sleep` in the group, and that grandchild is asserted THERE before the wait and GONE after
+    /// it. The group outlives its leader, so its id cannot have been handed to anybody else.
+    ///
+    /// **What makes it fail:** emptying [`Writing`]'s `drop`, which puts back what the `?` on that
+    /// arm used to do — return with the child dropped, `kill_on_drop` signalling a pid already
+    /// reaped, and the `sleep` left running for `gone` to name.
+    #[test]
+    fn an_upload_whose_wait_fails_takes_its_grandchildren_with_it() {
+        let dir = scratch_dir("dl1824-wait");
+        let escapee = Escapee::new(&dir);
+        let argv: Vec<String> = vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!(
+                "sleep {} & echo $! > {}",
+                escapee.token,
+                escapee.pidfile.display()
+            ),
+        ];
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a tokio runtime for this test's body");
+        let sink = runtime.block_on(async { Sink::open(&argv) });
+        let sink = sink.expect("the write did not start");
+
+        let pid = escapee.there();
+        let leader = sink
+            .child
+            .id()
+            .expect("the leader was reaped before the test could") as i32;
+        let mut status = 0;
+        // SAFETY: `waitpid` writes only `status`, a live local, and `leader` is a child this
+        // process spawned and nothing has reaped yet.
+        let reaped = unsafe { libc::waitpid(leader, &mut status, 0) };
+        assert_eq!(
+            reaped, leader,
+            "the leader could not be reaped out from under tokio"
+        );
+
+        let said = runtime.block_on(sink.finish_within(Duration::from_secs(5)));
+        let why = said.expect_err("a write whose wait failed was reported as confirmed");
+        assert!(
+            why.contains("os error 10"),
+            "the refusal was not the failed wait (ECHILD) this test sets up: {why}"
         );
         escapee.gone(pid);
 

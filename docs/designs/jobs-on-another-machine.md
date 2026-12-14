@@ -1,6 +1,7 @@
 # Heavy jobs on another machine, and each machine's two switches
 
-SKEIN-1625 (plan 7.3 and 7.4). A design for the owner to agree. Nothing here is built. Written
+SKEIN-1625 (plan 7.3 and 7.4). A design the owner agreed. Build items 2 to 8 are built, each "As
+built" note says how; item 1, the spike on the two Macs, is not. Written
 against master `ffaf5008`, 2026-12-11. A claim marked **[U]** is unverified and has to be tested on
 the owner's machines before the item that rests on it is built.
 
@@ -168,7 +169,8 @@ options, `-- [user@]host`, and runs it with `-o BatchMode=yes` in front, shown i
 approves at, so it fails instead, and the refusal says to run the line once by hand. The warden keeps
 the tunnel only while it runs; after a restart it is asked, and the person approves, again. The page
 learns a tunnel is up by a TLS handshake at its near end, since `ssh -L` accepts there whether or
-not a machine port answers at the far end. Not built: forgetting a peer does not close its tunnel.
+not a machine port answers at the far end. Forgetting a peer closes its tunnel, after the notice
+that travels through it (`machine::tunnel::close`, the warden's `untunnel` doer).
 
 Each machine asks each peer for its status every 10 s (a chosen figure, not a measured one): fleet
 id, protocol version, architecture, cores, cores free, the two switches, and whether it is in
@@ -224,18 +226,19 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    queue rests on today (`src/jobs.rs:22`): a crossing enters a box's namespaces and not its
    cgroup. The wrapper files into mini-01's own queue, which grants cores, gives the job its own
    cgroup and measures it (`src/jobs/cgroup.rs:1`), exactly as for a local box. Nothing in the
-   scheduler (`src/jobs.rs:1080`) changes but one rule: visiting jobs rank after the machine's own
+   scheduler (`src/jobs.rs:1104`) changes but one rule: visiting jobs rank after the machine's own
    (question 3).
 6. **Report.** mini-01 streams the output to m3-max by byte offset, so a dropped link loses nothing.
    m3-max writes it beside the box's job view, which the box reads and cannot write
-   (`src/jobs.rs:155`), and the wrapper prints it and exits with the status. A job stopped from
+   (`src/jobs.rs:163`), and the wrapper prints it and exits with the status. A job stopped from
    either cockpit exits 137, as a local stop does (`src/plugin/bin/skein-job:94`).
 
 **The visiting box** is a box with no agent, no store, no tokens and no `~/shared`. Its repo is
 "visiting from m3-max: synapse", which gives it its own tools area and keeps it apart from
 mini-01's own repos: repos are the trust boundary (`docs/decisions/repos-are-the-trust-boundary.md`),
 and code from another machine is another repo's code. The box isolation is reused whole rather
-than a second one written for jobs. It shows under Heavy jobs, not in the rail, and is removed with
+than a second one written for jobs. It shows under Heavy jobs, not in the rail (the page leaves
+every `visiting-` box out of its box list, `personsBoxes`, SKEIN-1799), and is removed with
 its pairing.
 
 **Its network is every box's, and no wall is built (SKEIN-1797).** It keeps the sandbox's network
@@ -273,6 +276,66 @@ structure that stops no accident, and it would break every download not made thr
 proxy. If the owner wants it anyway, that is its narrowest shape. `docs/threat-model.md` carries
 the measurements as rows, with the commands that repeat them.
 
+**As built (SKEIN-1744, SKEIN-1798, SKEIN-1800).** Steps 5 and 6 and the wait line, in
+`src/remotejob.rs`:
+
+- The job in the visiting box keeps the sending job's id (`skein-job run --id <id>
+  --keep-output`), so its window is `job-<id>` and its queue entry there is the visiting box's
+  `<id>`. Its wrapper writes its own lines and the command's to `<id>.out` in the box's drop-box,
+  and `<id>.exit` after the last byte.
+- **Output by byte offset.** The sending machine asks `POST /machine/jobs/output` for what lies
+  past what it has; the answer is the head's length, a JSON head (offset, length, the output's
+  size, the status once ended) and the bytes. The status is read before the output, so a job read
+  as ended has all of it. The sending machine appends to `signals/remote/<id>.out` in the box's
+  state, which the box reads and cannot write, then writes `<id>.end`; the wrapper prints the far
+  wrapper's own lines on stderr as `skein-job: on mini-01: …` and the command's on stdout, and
+  exits with the status.
+- **A `sent` job is active** on the sending machine: it holds no cores, the owner can stop it, a
+  killed wrapper ends it `gone`, and it ends `done` with the status its wrapper writes. Heavy jobs
+  lists it as running "on mini-01", and the far machine lists its job as "from m3-max ·
+  synapse/amber-fox", from skein's own record of the visiting box. **Stop** on either row stops it:
+  here it is told there (`POST /machine/jobs/stop`, the far machine's own Stop), and so is Ctrl-C on
+  the wrapper; there it is that machine's Stop. Either way the far wrapper says it was stopped and
+  exits 137, and that comes back.
+- The failure table's rows are built as written, with two figures chosen and not measured: the
+  sending machine reads every half second, and the far machine sweeps about once a minute.
+  "Lost touch" is 60 s without an answer, then exit 75; "nobody reading" is 30 minutes since the
+  last read of its output, then the far machine stops it; output is kept 24 h past its end on
+  both sides. A disk too full is refused at the offer, before anything crosses, with "mini-01 has
+  1.0 MB free where its visiting box keeps files, and this job's files need 2.0 MB; running here"
+  (SKEIN-1798): the files it lacks, against the free room of the filesystem its checkout is on,
+  and a disk whose room cannot be read refuses too.
+- **The wait line.** After each 10 s look, every box whose repo's switch is on is written
+  `signals/machines.json`: the machines heard from within 30 s that take jobs, share this
+  architecture and protocol, and have cores free, which are the send's own checks. A waiting
+  job's line ends with the one with the most free cores, when it has what the job needs (its
+  `--min`, else its `--cores`).
+- **The repo's switch** is on the repo page under its settings (SKEIN-1800), saved through `POST
+  /api/repos/<id>/settings` as `jobs_may_leave`.
+
+**As built (SKEIN-1830).** The two gaps SKEIN-1744 left, both closed in `src/remotejob.rs`:
+
+- **A window whose wrapper never starts.** The far machine marks when it opens a job's window
+  (`private/machine/visiting-sent/<box>/<id>`, written before the window, and a send whose mark
+  cannot be written is refused, so the job runs here). An ask for the output that finds no
+  `<id>.out` and no status `START_WITHIN` (60 s, chosen, not measured) after that mark gives the
+  job up (`give_up`): it makes `<id>.given-up` in the drop-box and then looks for `<id>.out` again,
+  while the wrapper makes `<id>.out` first and refuses to run its command when `<id>.given-up` is
+  there. Whichever looks second sees the other's file, so a job read as given up is one whose
+  command never runs, however late its wrapper starts. The answer says `not_started`, and the
+  sending wrapper exits 75 with "the job did not start on mini-01; it was not run there". A Stop
+  from the sending machine of a job not yet started gives it up the same way, and ends 137 with
+  "stopped here before it started on mini-01; it was not run there". The wrapper with
+  `--keep-output` no longer runs a command whose output it cannot keep. The job does **not** fall
+  back to running here: this design does not say it should, and that is the owner's to decide.
+- **A Stop asked just before a restart.** The stop is already on disk twice over: the owner's
+  stop file until the tick applies it, then the queue's `stopped` (or `cancelled`, for Ctrl-C)
+  with the job's `sent` beside it. The resume path (`jobs::remote::to_send`) now hands such a job
+  to the follower as well as every `sent` one, and the follower reads the stop from the queue and
+  tells the far machine; the dispatcher starts none for a job whose `<id>.end` is written. The
+  queue keeps an ended job for an hour, so a sending machine down longer than that does not tell
+  the stop, and the far machine stops the job itself after 30 minutes unread.
+
 ## Which primitives it composes
 
 - **State.** Declared: the two switches, the repo's switch, the peer records. Requested: the box's
@@ -296,6 +359,7 @@ the measurements as rows, with the commands that repeat them.
 | The repo's switch is off | "jobs of synapse may not leave this machine (its page has the switch); running here" |
 | mini-01 not heard from for 30 s, before sending | "mini-01 has not answered since 14:02; running here" |
 | mini-01 is a different architecture | "mini-01 is x86_64 and this box is aarch64; running here" |
+| The job's window opens on mini-01 but its wrapper never starts | after 60 s, exits 75: "the job did not start on mini-01; it was not run there" |
 | mini-01 stops answering mid-job | waits 60 s, then exits 75 with the output so far: "lost touch with mini-01; the job may still be running there" |
 | m3-max goes away mid-job | mini-01 runs the job to its end and keeps the output for 24 h; after 30 min with nobody reading, it stops the job |
 | A disk on mini-01 too full to unpack | refused before the command starts; running here |

@@ -364,6 +364,19 @@ pub fn set_base_branch(id: &str, branch: &str) -> Result<Repo, String> {
     })
 }
 
+/// Turn **Heavy jobs may run on other machines** on or off for repo `id` (SKEIN-1800): what the
+/// repo page's switch writes, read by the next `skein-job run --on` (`remotejob::send`).
+pub fn set_jobs_may_leave(id: &str, on: bool) -> Result<Repo, String> {
+    update_repos(|repos| {
+        let repo = repos
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| no_such_repo(id))?;
+        repo.jobs_may_leave = on;
+        Ok(repo.clone())
+    })
+}
+
 /// What `git check-ref-format --branch` would refuse, for the cases a person can type: spaces,
 /// `..`, the characters git reserves, a leading `-` that `git` would read as an option.
 fn could_be_a_branch(branch: &str) -> bool {

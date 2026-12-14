@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { groupOf } from "../src/groups.mjs";
-import { RAIL_STOPPED, foldedNote, railDot, railMatches, railOrder, railTree } from "../src/rail.mjs";
+import { RAIL_STOPPED, foldedNote, personsBoxes, railDot, railMatches, railOrder, railTree } from "../src/rail.mjs";
 import { boxEngineState } from "../src/boxview.mjs";
 
 // The sketch's own fleet, cut down: the repos it draws open and the ones it draws folded.
@@ -136,4 +136,18 @@ test("an archived repo and its boxes leave the rail, and only its name is handed
   const f = tree({ archived: ["slate"], filter: "main" });
   assert.equal(line(f, "slate"), undefined, "a filter brought an archived repo's box back");
   assert.deepEqual(tree().archived, [], "nothing archived is nothing handed back");
+});
+
+// SKEIN-1799. What would make it fail: a visiting box left in the page's list (it would be drawn in
+// the rail with a box's actions, for a box with no agent), or a person's box whose name only
+// contains the word dropped with it.
+test("a visiting box is not one of the page's boxes", () => {
+  const listed = [
+    { name: "synapse-amber" },
+    { name: "visiting-f1ee7abc-synapse-amber" },
+    { name: "web-visiting-x" },
+    null,
+  ];
+  assert.deepEqual(personsBoxes(listed).map(b => b.name), ["synapse-amber", "web-visiting-x"]);
+  assert.deepEqual(personsBoxes(null), []);
 });

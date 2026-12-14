@@ -625,7 +625,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             axum::routing::delete(api_forget_peer),
         )
         .route("/api/machine/doorstep", get(api_machine_doorstep))
-        .route("/api/machine/pressure", get(api_machine_pressure))
         .route("/api/fleet/substrate", get(api_substrate))
         .route("/api/fleet/substrate/:id", post(api_substrate_decide))
         .route("/api/fleet/browsers", get(api_browsers))
@@ -1865,11 +1864,6 @@ mod cockpit_routes {
             ),
             (
                 "/api/machine/doorstep",
-                "GET",
-                "asked by `skein doctor` and by the host, not by a page",
-            ),
-            (
-                "/api/machine/pressure",
                 "GET",
                 "asked by `skein doctor` and by the host, not by a page",
             ),

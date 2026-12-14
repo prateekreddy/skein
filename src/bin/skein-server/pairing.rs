@@ -406,6 +406,13 @@ pub(super) fn start_machine_look(home: std::path::PathBuf) {
                     ),
                 }
             }
+            // What each box's waiting jobs may offer (SKEIN-1744): the machines just heard from.
+            let machines = skein::remotejob::offerable(&home, unix_now());
+            skein::remotejob::write_offers(
+                &skein::jobs::Places::live(),
+                &machines,
+                chrono::Utc::now(),
+            );
             std::thread::sleep(every);
         });
     if let Err(e) = started {
@@ -437,6 +444,15 @@ fn machine_routes(seen: skein::machine::pair::Fingerprints) -> Router {
             skein::remotejob::SEND_PATH,
             post(super::remotejob::machine_jobs_send)
                 .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        // Its output and status, read by offset, and its stop (SKEIN-1744).
+        .route(
+            skein::remotejob::OUTPUT_PATH,
+            post(super::remotejob::machine_jobs_output),
+        )
+        .route(
+            skein::remotejob::STOP_PATH,
+            post(super::remotejob::machine_jobs_stop),
         )
         // A repo moved here from a paired machine (SKEIN-1805): the room, then its bundle of
         // any size, written to disk as it arrives, then the answer that starts it.

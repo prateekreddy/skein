@@ -67,6 +67,29 @@ test("an automatic try waits at least 3s after the last one, whatever woke it", 
   assert.equal(termMayTry(5000, 8000), true);
 });
 
+// SKEIN-1821. The box's session could not be brought back and the attach that followed failed: it
+// was closed as `child-ended`, which offers nothing, so a reload was the only retry. Fails if
+// `not-restored` is missing from the words this page knows (it reads as `no-watch`: a button, no
+// tries), if `termNext` leaves it off the backoff, or if it borrows `retry`'s "Nothing in your box is
+// wrong", which is false when the cause is a missing checkout.
+test("a session that could not be restored is tried on the backoff, then offers the button, and does not blame skein", () => {
+  assert.equal(termAfterClose(4001, "not-restored the command exited 1"), "not-restored");
+  const waits = [0, 1, 2, 3, 4].map(n => termNext("not-restored", n));
+  assert.deepEqual(waits.map(w => w.retryIn), TERM_RETRY_MS);
+  for (const w of waits) assert.deepEqual({ cover: w.cover, offer: w.offer, waitFor: w.waitFor }, { cover: false, offer: false, waitFor: "" });
+  assert.deepEqual(termNext("not-restored", 5), { cover: false, retryIn: 0, waitFor: "", offer: true });
+  const now = 1_000_000;
+  assert.deepEqual(termSays("not-restored", termNext("not-restored", 0), 1, now + 3000, now), {
+    title: "skein could not start this box's session — trying again",
+    body: "Each try starts it again: next try in 3s (1 of 5). Fix what the terminal says and it opens.", offer: false });
+  assert.deepEqual(termSays("not-restored", termNext("not-restored", 5), 5, 0, now), {
+    title: "skein could not start this box's session",
+    body: "It tried 5 times over 4 minutes. Press Try again once what the terminal says is fixed.", offer: true });
+  // And a command that simply finished keeps what it had: nothing.
+  assert.equal(termAfterClose(4001, "child-ended the command exited 1"), "child-ended");
+  assert.equal(termSays("child-ended", termNext("child-ended", 0), 0, 0, now), null);
+});
+
 // SKEIN-1822. A page on an origin skein refuses: the server's 4003 (door.rs `CLOSE_ORIGIN_REFUSED`,
 // spelled here rather than read from the module) is its own answer, never a drop, and the pane does
 // not try again by itself, because what fixes it is a setting read when skein-server starts.

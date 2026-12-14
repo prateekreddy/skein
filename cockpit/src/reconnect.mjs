@@ -30,7 +30,7 @@ export const TERM_RETRY_FLOOR_MS = 3000;
 // restarted with another `SKEIN_ALLOWED_ORIGINS`, which nothing on the page can watch for.
 export const TERM_ORIGIN_REFUSED = 4003;
 
-const AFTER_WORDS = ["child-ended", "wait-pty", "wait-box", "retry", "no-watch"];
+const AFTER_WORDS = ["child-ended", "wait-pty", "wait-box", "retry", "not-restored", "no-watch"];
 
 // What a close means: "drop" for a connection that went away, else the server's word. A 4001 whose
 // word this page does not know is `no-watch`: the one case where it cannot claim to be watching.
@@ -46,14 +46,16 @@ export function termAfterClose(code, reason) {
 //
 // `cover`: the "not connected" card goes over the pane. Only for a drop; every 4001 left something
 //   in the terminal worth reading (a refusal, a finished command's last words).
-// `retryIn`: try again after this many ms; 0 for no timed try.
+// `retryIn`: try again after this many ms; 0 for no timed try. `not-restored` (SKEIN-1821: the box's
+//   session could not be brought back and the attach failed) is tried on `retry`'s backoff, because
+//   each try is what starts the session again.
 // `waitFor`: "wait-pty" or "wait-box", tried again when the fleet says the slot or the box is there.
 // `offer`: nothing will reopen it by itself, so the page offers Try again.
 export function termNext(after, tries) {
   const none = { cover: false, retryIn: 0, waitFor: "", offer: false };
   if (after === "child-ended") return none;
   if (after === "wait-pty" || after === "wait-box") return { ...none, waitFor: after };
-  if (after === "drop" || after === "retry") {
+  if (after === "drop" || after === "retry" || after === "not-restored") {
     const cover = after === "drop";
     if (tries >= TERM_RETRY_MS.length) return { ...none, cover, offer: true };
     return { ...none, cover, retryIn: TERM_RETRY_MS[tries] };
@@ -86,6 +88,16 @@ export function termSays(after, next, tries, retryAt, now, page) {
     }
     return { title: "skein could not open this terminal",
       body: `It tried ${of} times over 4 minutes. Press Try again once the cause above is fixed.`, offer: true };
+  }
+  // Not "nothing in your box is wrong": what stopped the session is often the person's to fix, and
+  // the terminal above says what it is.
+  if (after === "not-restored") {
+    if (next.retryIn) {
+      return { title: "skein could not start this box's session — trying again",
+        body: `Each try starts it again: next try in ${secs}s (${tries} of ${of}). Fix what the terminal says and it opens.`, offer: false };
+    }
+    return { title: "skein could not start this box's session",
+      body: `It tried ${of} times over 4 minutes. Press Try again once what the terminal says is fixed.`, offer: true };
   }
   if (next.offer) {
     return { title: "skein could not open this terminal",

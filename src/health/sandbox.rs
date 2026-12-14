@@ -673,6 +673,31 @@ mod tests {
         );
     }
 
+    /// **The App's missing key is a health row that clears itself once the key is there**
+    /// (SKEIN-1827). `app_credentials` says to set the App up again with its key; the health poll
+    /// asks `scope_status` on every tick, which reads the key's path afresh, so the Inbox row goes
+    /// on the next tick after the setup writes it, with nobody asking.
+    ///
+    /// What would make this fail: `scope_status` remembering an answer between polls, or not
+    /// reading the key (the first assertion reads satisfied, or the second still unsatisfied).
+    #[test]
+    fn the_apps_missing_key_clears_from_health_once_it_is_there() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        let key = home.join("app.pem");
+        let mut config = crate::config::load_config();
+        config.github_app_id = "12345".into();
+        config.github_app_key = key.to_string_lossy().into_owned();
+        crate::config::save_config(&config).unwrap();
+        let missing = git_scope_health();
+        std::fs::write(&key, "skein-test-key").unwrap();
+        let placed = git_scope_health();
+        assert_eq!(missing.level, Level::Unsatisfied, "{}", missing.detail);
+        assert_ne!(placed.level, Level::Unsatisfied, "{}", placed.detail);
+    }
+
     #[test]
     fn the_scope_line_names_the_write_token_and_where_it_goes() {
         let _lock = crate::testutil::env_lock();

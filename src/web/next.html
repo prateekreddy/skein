@@ -2987,7 +2987,7 @@ function createTerm(name, kind) {
     ? new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?shell=1`)
     : new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`);
   ws.binaryType = "arraybuffer";
-  const s = { name, kind, term, fit, ws, host, disco, dead: false, ended: false,
+  const s = { name, kind, term, fit, ws, host, disco, dead: false, ended: false, live: false,
     after: "", next: null, retryAt: 0 };
   (kind === "shell" ? shells : terms).set(name, s);
   ws.onopen = () => {
@@ -2997,8 +2997,8 @@ function createTerm(name, kind) {
   };
   ws.onmessage = e => {
     // PTY bytes arrive binary and a refusal's sentence as text, so the first binary frame is the
-    // terminal live again: the end of any run of tries.
-    if (typeof e.data !== "string") termTries.delete(termKey(name, kind));
+    // terminal live again: the end of any run of tries, counted when it closes (below).
+    if (typeof e.data !== "string") s.live = true;
     term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
   };
   // A close skein wrote (4001, or 4003 for a page on an origin it refuses) is not covered: what the
@@ -3013,6 +3013,10 @@ function createTerm(name, kind) {
     host.classList.add("dead");
     host.classList.toggle("ended", s.ended);
     const key = termKey(name, kind);
+    // Except an attach to a session that could not be restored (SKEIN-1821): it prints its own
+    // failure as PTY bytes before it exits, and counting that as live would restart the backoff on
+    // every try, so it would try every 3s for ever and never offer the button.
+    if (s.live && s.after !== "not-restored") termTries.delete(key);
     const tries = termTries.get(key) || 0;
     s.next = termNext(s.after, tries);
     if (s.next.retryIn) {
@@ -3686,18 +3690,30 @@ function renderBoxSettings(name, rows) {
 }
 
 // ---------- Wire up ----------
+// What Wire up was last drawn from, so the board's read redraws it only when that changed.
+let boxWireDrawn = "";
 function renderBoxWire() {
   const el = document.getElementById("bswire");
   if (!el) return;
   const name = boxSetFor;
   const w = trkBoxWire(boxSetCur, boxCanStop(boxNamed(name), groupOf));
   const busy = boxWiring.busy;
+  boxWireDrawn = JSON.stringify([name, w, busy, boxWiring.said, boxWiring.restart]);
   el.innerHTML = `<div class="bsv"><button type="button" class="btn" id="bswirego"${w.disabled || busy ? " disabled" : ""}>`
     + `${esc(busy === "wiring" ? "Wiring…" : w.label)}</button></div>`
     + `<div class="bshint dim" id="bswiresays">${esc(w.says)}</div>`
     + `<div class="bssaid${boxWiring.tone ? ` ${boxWiring.tone}` : ""}" id="bswiresaid" aria-live="polite">${esc(boxWiring.said)}</div>`
     + (boxWiring.restart ? `<div class="bsv"><button type="button" class="btn" id="bsrestartagent"${busy ? " disabled" : ""}>`
       + `${esc(busy === "restarting" ? "Restarting…" : "Restart its agent now")}</button><span class="dim">It stops what it is doing.</span></div>` : "");
+}
+// Every read of the box list (boot.js's `loadBoxes`): a box that was not running when the panel
+// was drawn says "start it first" with Wire up held back, and once the board reads it running the
+// button is offered without the panel being opened again (SKEIN-1827). Redrawn only when what it
+// would say changed, so a tick never takes the button from under a press.
+function boxWireOnBoard() {
+  if (!boxSetOpen || !document.getElementById("bswire")) return;
+  const w = trkBoxWire(boxSetCur, boxCanStop(boxNamed(boxSetFor), groupOf));
+  if (JSON.stringify([boxSetFor, w, boxWiring.busy, boxWiring.said, boxWiring.restart]) !== boxWireDrawn) renderBoxWire();
 }
 async function wireBox(name) {
   if (boxWiring.busy) return;
@@ -4396,6 +4412,9 @@ function renderRepo() {
     html += repoSettingRow("base_branch", "New boxes branch from",
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);
     html += repoSettingRow("kinds", "Shared caches for", repoKindsControl(), repoRestartLine());
+    // Off until the owner turns it on (`Repo::jobs_may_leave`, SKEIN-1800).
+    html += repoSettingRow("jobs_may_leave", "Heavy jobs may run on other machines",
+      `<button type="button" class="sw${rec.jobs_may_leave ? " on" : ""}" role="switch" aria-checked="${!!rec.jobs_may_leave}" id="rpleave" aria-label="Heavy jobs may run on other machines"><span></span></button>`);
     html += repoTrackerRows();
     // A move just finished here (started, or brought back) says so where its rows were.
     const moveSaid = repoMv.said ? `<div class="rpset" data-row="move"><div class="rpsaid${repoMv.said.tone ? ` ${repoMv.said.tone}` : ""}" data-said="move" aria-live="polite">${esc(repoMv.said.text)}</div></div>` : "";
@@ -4807,6 +4826,8 @@ async function saveRepoSetting(key, body) {
     // The record leaves out an identity it does not have and reading only when it is off, so the
     // merge above would keep the old ones.
     if (rec && rec.id === id && key === "local_identity") RP.rec = { ...RP.rec, identity: rec.identity || "", identity_reads_only: !!rec.identity_reads_only };
+    // And the switch when it is off.
+    if (rec && rec.id === id && key === "jobs_may_leave") RP.rec = { ...RP.rec, jobs_may_leave: !!rec.jobs_may_leave };
     if (key === "kinds") RP.kinds = await readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => RP.kinds);
     RP.restart[key] = repoStillOld(repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot }), key);
     // A change of connection retires the tokens its boxes held from the old one (SKEIN-1753), and
@@ -4840,6 +4861,7 @@ if (repoEl) {
     if (e.target.closest("#rpnew")) { newBoxFromRepo(RP.id); return; }
     if (e.target.closest("#rparchive")) { archiveRepoNow(!(RP.rec && RP.rec.archived)); return; }
     if (e.target.closest("#rpmvgo")) { repoMoveCode(); return; }
+    if (e.target.closest("#rpleave")) { saveRepoSetting("jobs_may_leave", { jobs_may_leave: !(RP.rec && RP.rec.jobs_may_leave) }); return; }
     if (e.target.closest("#rpbackcheck")) { repoBackPost("check", () => fetch(`/api/repos/${encodeURIComponent(RP.id)}/check-master`, { method: "POST" })); return; }
     const accept = e.target.closest("[data-accept]");
     if (accept) { repoBackPost(accept.dataset.accept, () => fetch(`/api/repos/${encodeURIComponent(RP.id)}/accept-history`, {
@@ -7811,8 +7833,10 @@ async function readJson(url) {
 let NX_KNOWN_BOXES = null;
 async function loadBoxes() {
   try {
-    const boxes = await readJson("/api/boxes");
-    if (!Array.isArray(boxes)) return;
+    const listed = await readJson("/api/boxes");
+    if (!Array.isArray(listed)) return;
+    // Without the visiting boxes, which run other machines' jobs and are Fleet's (SKEIN-1799).
+    const boxes = personsBoxes(listed);
     NX.boxes = boxes;
     NX.boxesAt = Date.now();
     // A tab for a box this page knew and this list leaves out goes, and the view is saved without
@@ -7823,6 +7847,7 @@ async function loadBoxes() {
     renderAll();
     frAfterBoxes();
     termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
+    boxWireOnBoard();           // Wire up held back for a box that was not running (box-settings.js)
   } catch { /* the last list stays up, which is truer than clearing it */ }
 }
 // As with the Inbox's lists (loadInboxLists): an answer older than one already drawn is dropped, so
