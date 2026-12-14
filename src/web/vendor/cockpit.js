@@ -4515,6 +4515,8 @@ const REPO_SETTING_WHEN = {
   // SKEIN-1753); a change of project revokes nothing.
   sync_connection: "From each box's next wiring. A box already wired has its old token revoked at once, and claims no work until it is wired up again. A box with a connection of its own keeps it.",
   plane_project: "From each box's next wiring: a box's tracker token is bound to the project when it is minted.",
+  // Read when a job is sent (`remotejob::send`, SKEIN-1800): the next `skein-job run --on`.
+  jobs_may_leave: "From the next job. The agent chooses per job, with skein-job run --on <machine>; off, such a job runs here and says why.",
 };
 
 // The repo's work tracking (SKEIN-1723): which connection its boxes claim work through, from
