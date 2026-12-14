@@ -445,6 +445,26 @@ await check("a setting the server refuses says why, and the rest stay as they we
   await page.locator("#boxsetbtn").click();
   if (await page.locator("#boxset").isVisible()) throw new Error("Settings did not close the panel");
 });
+// SKEIN-864: the route serves `exposure` (`api_box_settings`) so the panel can say what the mount
+// cover is; read as one sentence from the row's label, value and hint, for a box that matches a
+// repository and one that matches none.
+const coverSays = async exposure => {
+  settings = { ...settings, exposure };
+  await page.locator("#boxsetbtn").click();
+  const row = '#boxset .bsrow[data-row="exposure"]';
+  await until(async () => (await page.locator(row).count()) > 0);
+  const said = (await page.locator(row).count())
+    ? `${await text(`${row} .bsl`)}: ${await text(`${row} .bsv`)}. ${await text(`${row} .bshint`)}`
+    : `no mount cover row; the panel says ${await text("#boxset")}`;
+  await page.locator("#boxsetbtn").click();
+  return said;
+};
+await check("the settings say what the mount cover is, from the box's exposure", async () => {
+  const covered = await coverSays("covered");
+  if (covered !== "Mount cover: on. This box sees only its own repo's folders.") throw new Error(`covered: ${covered}`);
+  const uncovered = await coverSays("uncovered");
+  if (uncovered !== "Mount cover: off. This box matches no repo, so it sees every repo.") throw new Error(`uncovered: ${uncovered}`);
+});
 
 console.log("\nStop and Delete");
 // The loss and the destroy are faked here, the loss in each of its three shapes, because the real

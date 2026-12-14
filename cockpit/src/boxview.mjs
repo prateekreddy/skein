@@ -205,7 +205,19 @@ export const BOX_SETTING_WHEN = {
   identity: "From this box's next start.",
   disk: "Applies at once.",
   privileged: "From this box's next start.",
+  // `fleet::box_exposure` is derived for the box's NEXT start: a namespace is built as a box comes
+  // up, so a running box keeps the cover it was born with until it restarts (the board's `stale`
+  // key "exposure" says when those differ).
+  exposure: "From this box's next start.",
   agent: "From the agent's next start.",
+};
+
+// What the panel says of each `exposure` the settings route serves (`Exposure::spelled`,
+// src/fleet/start.rs): read as "<label>: <value>. <hint>".
+export const BOX_COVER_SAYS = {
+  covered: { value: "on", hint: "This box sees only its own repo's folders." },
+  workshop: { value: "off", hint: "This is the workshop box, and it sees every repo." },
+  uncovered: { value: "off", hint: "This box matches no repo, so it sees every repo." },
 };
 
 const boxGb = mb => (mb >= 1024 ? `${Math.round((mb / 1024) * 10) / 10} GB` : `${mb} MB`);
@@ -254,6 +266,11 @@ export function boxSettingRows(cur, connections = []) {
         + "hides the other boxes' files from it. Keep it to the one box you develop skein in."
       : "Off: the box sees only its own repo's files.",
   });
+  // The mount cover, read-only: it follows from the switch above and from whether the box's name
+  // matches a repository, so there is nothing here to set (SKEIN-846 served it, SKEIN-864 draws it).
+  // A server that does not send `exposure` gets no row rather than a guess.
+  const cover = Object.hasOwn(BOX_COVER_SAYS, c.exposure || "") ? BOX_COVER_SAYS[c.exposure] : null;
+  if (cover) rows.push({ key: "exposure", label: "Mount cover", when: BOX_SETTING_WHEN.exposure, kind: "fact", ...cover });
   rows.push({ key: "agent", label: "Agent", when: BOX_SETTING_WHEN.agent, kind: "fact", value: c.agent || "claude" });
   return rows;
 }
