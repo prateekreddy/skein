@@ -700,7 +700,21 @@ mod tests {
             "{}",
             rust.shown
         );
-        assert!(listed.bytes >= 600 * 1024, "{}", listed.bytes);
+        // The whole area, not only its versions: every version, used or not, and the cache beside
+        // them. Measured on the fixture's own files, since what a file of a given length occupies
+        // is the filesystem's to say: a tmpfs gives a directory no blocks and rounds a file to its
+        // page, so a fixed floor written for a disk reads short there (SKEIN-1815).
+        let versions: u64 = tool_versions_in(&area, NOW).iter().map(|v| v.bytes).sum();
+        let cache = std::fs::metadata(area.join("cache/cargo/registry/cache/x.crate"))
+            .unwrap()
+            .blocks()
+            * 512;
+        assert!(cache > 0);
+        assert!(
+            listed.bytes >= versions + cache,
+            "{} is under the versions' {versions} and the cache's {cache}",
+            listed.bytes
+        );
         assert_eq!(listed.bytes, tree_bytes(&area, None));
         assert_eq!(listed.unused_after_days, 30);
 
