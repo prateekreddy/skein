@@ -33,6 +33,7 @@ import {
 } from './attention'
 import { register as band, onStart as bandStart, onTurnComplete as bandTurnComplete } from './band'
 import { register as guide, onTurnComplete as guideTurnComplete } from './guide'
+import { onStop as housekeepingStop } from './housekeeping'
 import { register as identity, onStart as identityStart } from './identity'
 import { register as keeper, onStart as keeperStart } from './keeper'
 import {
@@ -60,8 +61,11 @@ export const register: Register = on => {
 
   on('classic.Stop', async ($, e, next) => {
     await quietly(attentionStop($, e))
+    const list = await housekeepingStop($, e).catch(() => null)
+    const stopped = await next(e)
 
-    return next(e)
+    // One block reason: a settings hook's beneath (the mailbox's stop-check) is said first.
+    return list === null ? stopped : { ...stopped, block: stopped.block ? `${stopped.block}\n\n${list}` : list }
   })
 
   on('session.start', async ($, e, next) => {
