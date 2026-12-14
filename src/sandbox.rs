@@ -2123,6 +2123,8 @@ mod tests {
         let fleet = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
+        // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
+        env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         crate::config::save_config(&crate::config::Config {
             fleet_sandbox: "skein-fleet".into(),
             ..Default::default()
@@ -2162,6 +2164,8 @@ mod tests {
         // And the fleet root, which the stop script names.
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
+        // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
+        env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         let reg = dir.join("sandboxes.json");
         let marker = dir.join("stopped");
         fs::write(
@@ -2398,6 +2402,8 @@ mod tests {
         let fleet = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
+        // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
+        env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         let reg = dir.join("sandboxes.json");
         let marker = dir.join("torn-down");
         fs::write(
@@ -2463,6 +2469,8 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
+        // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
+        env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         env.set("SKEIN_REGISTRY", home.join("sandboxes.json"));
         env.unset("SKEIN_SHARED");
         fs::write(home.join("sandboxes.json"), "{}").unwrap();
@@ -2534,6 +2542,8 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
+        // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
+        env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         env.set("SKEIN_REGISTRY", home.join("sandboxes.json"));
         env.unset("SKEIN_SHARED");
         fs::write(
@@ -2624,6 +2634,8 @@ mod tests {
         let fleet = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
+        // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
+        env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         let reg = dir.join("sandboxes.json");
         // a registry too broken to even self-heal: delist will fail, but the sandbox is already gone.
         fs::write(&reg, "{ not json at all").unwrap();
