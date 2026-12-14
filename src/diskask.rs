@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(done.state, "approved");
         assert_eq!(crate::fleet::box_disk_limit("web-main"), Some(20 * 1024));
         assert_eq!(for_box("web-main").unwrap().state, "approved");
-        let inbox = crate::mailbox::owner_inbox("web-main");
+        let inbox = crate::mailbox::owner_inbox(&crate::util::Name::new("web-main").unwrap());
         let said: Vec<String> = std::fs::read_dir(&inbox)
             .unwrap()
             .flatten()

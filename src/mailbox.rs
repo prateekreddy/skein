@@ -13,6 +13,7 @@
 use crate::registry::all_stores;
 use crate::registry::parse_registry;
 use crate::registry::Sandbox;
+use crate::util::Name;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -128,7 +129,10 @@ pub struct Message {
 ///
 /// That property is the whole mechanism. It is not a convention about a field, and it does not ask
 /// a box to be honest — a box cannot write here, so a message found here was put here by the host.
-pub fn owner_inbox(box_name: &str) -> PathBuf {
+///
+/// Takes a [`Name`] because the name becomes a path component (SKEIN-537): the check is at
+/// [`send_message`], where every caller's name enters, and this cannot be reached without it.
+pub fn owner_inbox(box_name: &Name) -> PathBuf {
     PathBuf::from(crate::fleet::box_state(box_name)).join("inbox")
 }
 
@@ -342,16 +346,20 @@ pub fn send_message(to: &str, kind: &str, body: &str) -> Result<(), String> {
     // skein. The owner's messages go to each box's own inbox under its state directory, which the
     // launcher binds read-only into the box: it can be read there and not written (§9.5 R10).
     //
-    // `to` becomes a path component in `owner_inbox`, so the allow-list is applied here, where
-    // every caller's name enters, rather than at each caller. A broadcast needs no check — those
-    // names come out of the registry, which is written by the launcher and validated there.
+    // `to` becomes a path component in `owner_inbox`, which takes a checked `Name`, so the
+    // allow-list is applied here, where every caller's name enters, rather than at each caller.
+    // The registry's names were validated by the launcher that wrote them, and go through the
+    // same constructor anyway, because a `Name` has no other.
     let targets: Vec<PathBuf> = match to {
         "broadcast" => crate::registry::all_sandboxes()
             .keys()
-            .map(|name| owner_inbox(name))
+            .filter_map(|name| Name::new(name))
+            .map(|name| owner_inbox(&name))
             .collect(),
-        one if !crate::util::valid_name(one) => return Err(format!("unusable box name {one:?}")),
-        one => vec![owner_inbox(one)],
+        one => match Name::new(one) {
+            Some(name) => vec![owner_inbox(&name)],
+            None => return Err(format!("unusable box name {one:?}")),
+        },
     };
     if targets.is_empty() {
         return Err("there is no box to deliver to".into());
@@ -453,6 +461,36 @@ mod tests {
     use crate::kit::ensure_store;
     use crate::repos::{save_repos, Repo};
 
+    /// **A name that would climb out of the state directory is refused where it enters**
+    /// (SKEIN-537). [`owner_inbox`] joins the name onto a path and takes a checked [`Name`], so
+    /// [`send_message`] is the one place a string can become one.
+    ///
+    /// **What would make this fail:** `send_message` building its target with the raw string
+    /// (`owner_inbox` taking `&str` again and the `Name::new` match dropped) — the message is
+    /// then written to `<state>/../escaped/inbox`, and the call answers `Ok`.
+    #[test]
+    fn a_name_that_climbs_out_of_the_state_directory_is_refused_before_any_inbox() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", &home);
+        pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        // Where the climbing name would have put its inbox had it been joined unchecked: beside
+        // the state directory rather than in it.
+        let escaped = std::path::Path::new(&crate::fleet::box_state("../escaped")).join("inbox");
+        let said = send_message("../escaped", "note", "out of bounds");
+        assert_eq!(
+            said,
+            Err("unusable box name \"../escaped\"".to_string()),
+            "a climbing name reached owner_inbox rather than being refused at send_message"
+        );
+        assert!(
+            !escaped.exists(),
+            "a message was written outside the state directory, at {}",
+            escaped.display()
+        );
+    }
+
     /// Where a message was found is what says who it is from — never what it says about itself.
     ///
     /// The shared store's `mailbox/` is writable from inside every box, so `{"from":"skein"}` there
@@ -486,7 +524,7 @@ mod tests {
 
         // What only the host can write.
         send_message("web-main", "note", "have a look").expect("delivered");
-        let owned = owner_inbox("web-main");
+        let owned = owner_inbox(&Name::new("web-main").unwrap());
         assert!(
             owned.exists() && std::fs::read_dir(&owned).unwrap().count() == 1,
             "the owner's message did not go to the box's own inbox, which is the only directory a \
