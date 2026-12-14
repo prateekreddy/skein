@@ -54,7 +54,9 @@ impl Refused {
             ),
             Refused::TooMany { per_minute } => format!(
                 "more than {per_minute} operations were proposed in a minute, which is more than a \
-                 person can confirm one at a time (architecture §8.5). Nothing was run."
+                 person can confirm one at a time (architecture §8.5). Nothing was run. Every \
+                 request counts, refused ones too: ask nothing for a minute, and the next one is \
+                 let through."
             ),
         }
     }

@@ -188,8 +188,14 @@ impl Warden {
         if !self.secret.matches(&request.secret) {
             return Response::fault(
                 401,
-                "this warden does not know who is asking — skein presents the secret from under \
-                 the mount cover, and nothing else can read it (architecture §9.5 R5)",
+                &format!(
+                    "this warden does not know who is asking — skein presents the secret from \
+                     under the mount cover, and nothing else can read it (architecture §9.5 R5). \
+                     This warden reads {}; skein reads `$SKEIN_HOME/warden/secret`, or \
+                     `$SKEIN_WARDEN_HOME/secret` where that is set. Where those are not one file, \
+                     start the warden again with skein's `$SKEIN_HOME`",
+                    self.secret.where_().display()
+                ),
             );
         }
         match (request.method.as_str(), request.path.as_str()) {
@@ -241,7 +247,10 @@ impl Warden {
             Err(why) => Response::json(
                 500,
                 serde_json::json!({
-                    "error": format!("the sandboxes could not be listed: {why}"),
+                    "error": format!(
+                        "the sandboxes could not be listed: {why}. {}",
+                        crate::sightings::ASK_BY_HAND
+                    ),
                     "capabilities": capability::linked(),
                 })
                 .to_string(),
@@ -276,7 +285,9 @@ impl Warden {
                 404,
                 &format!(
                     "this warden was built without `{}`. Nothing can turn it on: the doer is not in \
-                     the binary (architecture §8.3).",
+                     the binary (architecture §8.3). A skein-warden built with its default \
+                     features has it — `cargo build --release -p skein-warden` — and is the one to \
+                     start instead.",
                     which.name()
                 ),
             );
@@ -938,6 +949,17 @@ fn bridges_in(route: &str, fib_trie: &str) -> Vec<Ipv4Addr> {
     }
     found.sort();
     found
+}
+
+/// The startup line when [`bind`] fails (SKEIN-752). The usual cause is the port being taken, and
+/// a warden already on it is the one case where nothing needs doing; otherwise another port is the
+/// step, and this warden's start line then says what skein needs to find it.
+pub fn could_not_listen(port: u16, wanted: &str, why: &str) -> String {
+    format!(
+        "could not listen on port {port} at {wanted}: {why}. If another skein-warden already holds \
+         it, that one is serving and this one is not needed; otherwise start this one with \
+         SKEIN_WARDEN_PORT set to a free port, and its start line says what skein needs to find it"
+    )
 }
 
 /// Where the warden listens: loopback, and the host's own address on each Docker bridge. Never
@@ -3045,5 +3067,64 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
         );
 
         std::env::set_var("PATH", real);
+    }
+
+    /// **The warden's own refusals each say what to do next** (SKEIN-752), read whole: a caller it
+    /// does not recognise, a listing `sbx` would not give, too many requests, and a port it could
+    /// not take.
+    ///
+    /// What would make it fail: any step dropped or reworded; the 401 naming a secret other than
+    /// the one this warden reads; the listing's step missing from `/v1/fleet`'s error.
+    #[test]
+    fn the_wardens_refusals_each_say_what_to_do_next() {
+        let _env = crate::env_lock();
+        let dir = scratch("next-step");
+        let warden = warden(&dir);
+
+        let stranger = asked_with(&warden, "GET", "/v1/fleet", "", "not-the-secret");
+        assert_eq!(stranger.code, 401);
+        let said: serde_json::Value = serde_json::from_str(&stranger.body).unwrap();
+        assert_eq!(
+            said["error"],
+            format!(
+                "this warden does not know who is asking — skein presents the secret from under the \
+                 mount cover, and nothing else can read it (architecture §9.5 R5). This warden \
+                 reads {}; skein reads `$SKEIN_HOME/warden/secret`, or \
+                 `$SKEIN_WARDEN_HOME/secret` where that is set. Where those are not one file, start \
+                 the warden again with skein's `$SKEIN_HOME`",
+                warden.secret.where_().display()
+            )
+        );
+
+        std::env::set_var("SKEIN_WARDEN_LS_CMD", "echo wedged >&2; exit 3");
+        let unlisted = ask(&warden, "GET", "/v1/fleet", "");
+        std::env::remove_var("SKEIN_WARDEN_LS_CMD");
+        assert_eq!(unlisted.code, 500);
+        let said: serde_json::Value = serde_json::from_str(&unlisted.body).unwrap();
+        assert_eq!(
+            said["error"],
+            "the sandboxes could not be listed: it exited 3 — wedged. `sbx ls --json` on this host \
+             asks the same question by hand, and the warden asks again each time it is asked"
+        );
+    }
+
+    /// Continues `the_wardens_refusals_each_say_what_to_do_next` (SKEIN-752): too many requests,
+    /// and a port it could not take. Split so each test holds two assertions.
+    #[test]
+    fn too_many_requests_and_a_taken_port_each_say_what_to_do_next() {
+        assert_eq!(
+            crate::flooding::Refused::TooMany { per_minute: 12 }.why(),
+            "more than 12 operations were proposed in a minute, which is more than a person can \
+             confirm one at a time (architecture §8.5). Nothing was run. Every request counts, \
+             refused ones too: ask nothing for a minute, and the next one is let through."
+        );
+
+        assert_eq!(
+            could_not_listen(7879, "127.0.0.1", "Address already in use (os error 98)"),
+            "could not listen on port 7879 at 127.0.0.1: Address already in use (os error 98). If \
+             another skein-warden already holds it, that one is serving and this one is not \
+             needed; otherwise start this one with SKEIN_WARDEN_PORT set to a free port, and its \
+             start line says what skein needs to find it"
+        );
     }
 }

@@ -119,23 +119,29 @@ pub fn prompt(request: &Request, what: &str) -> String {
     )
 }
 
+/// The step under a failure to use the warden's own terminal (SKEIN-752). The console is opened
+/// once, at start, so a terminal that has gone stays gone for every later approval: the step is a
+/// warden started where a person can answer, as `main.rs` says at boot of a warden with none.
+const TERMINAL_GONE: &str = "This warden's terminal is not answering, so nothing can be approved \
+     through it: start skein-warden again from a terminal a person can answer at";
+
 impl Approver for Console {
     fn approve(&self, request: &Request, what: &str) -> Result<(), String> {
         let mut seat = self.seat.lock().unwrap_or_else(|e| e.into_inner());
         let seat = &mut *seat;
         seat.say
             .write_all(prompt(request, what).as_bytes())
-            .map_err(|e| format!("the approval could not be shown: {e}"))?;
+            .map_err(|e| format!("the approval could not be shown: {e}. {TERMINAL_GONE}"))?;
         seat.say
             .flush()
-            .map_err(|e| format!("the approval could not be shown: {e}"))?;
+            .map_err(|e| format!("the approval could not be shown: {e}. {TERMINAL_GONE}"))?;
 
         let mut answer = String::new();
         // A terminal that closed is a person who is no longer there, which refuses rather than
         // approves. Every way this can fail has to land on the same side.
-        seat.ask
-            .read_line(&mut answer)
-            .map_err(|e| format!("the answer could not be read, so nothing was approved: {e}"))?;
+        seat.ask.read_line(&mut answer).map_err(|e| {
+            format!("the answer could not be read, so nothing was approved: {e}. {TERMINAL_GONE}")
+        })?;
 
         // Compared against the id the doer will run under, so approving is the same act as reading.
         if answer.trim() != request.operation {
@@ -179,6 +185,49 @@ mod tests {
         fn text(&self) -> String {
             String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
         }
+    }
+
+    /// A terminal that will not take the prompt, or give an answer.
+    struct Gone;
+    impl Write for Gone {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("the terminal hung up"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::other("the terminal hung up"))
+        }
+    }
+    impl Read for Gone {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("the terminal hung up"))
+        }
+    }
+
+    /// **A terminal that has gone says to start the warden where somebody can answer** (SKEIN-752),
+    /// both when the prompt cannot be shown and when the answer cannot be read.
+    ///
+    /// What would make it fail: either arm losing `TERMINAL_GONE`, or the step reworded.
+    #[test]
+    fn a_terminal_that_has_gone_says_to_start_the_warden_where_somebody_can_answer() {
+        let step = "This warden's terminal is not answering, so nothing can be approved through \
+                    it: start skein-warden again from a terminal a person can answer at";
+        let unshown = Console::over(Box::new(std::io::empty()), Box::new(Gone))
+            .approve(&asked(), "create")
+            .expect_err("a prompt that cannot be shown approves nothing");
+        assert_eq!(
+            unshown,
+            format!("the approval could not be shown: the terminal hung up. {step}")
+        );
+        let unread = Console::over(Box::new(Gone), Box::new(Screen::default()))
+            .approve(&asked(), "create")
+            .expect_err("an answer that cannot be read approves nothing");
+        assert_eq!(
+            unread,
+            format!(
+                "the answer could not be read, so nothing was approved: the terminal hung up. \
+                 {step}"
+            )
+        );
     }
 
     fn console(typed: &str) -> (Console, Screen) {
