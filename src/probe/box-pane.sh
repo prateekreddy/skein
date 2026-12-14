@@ -20,7 +20,7 @@
 #
 # COST BUDGET — this runs forever beside a human's editor, so it is bounded on purpose:
 #   · one `tmux display-message` per tick: ~2-4ms of CPU, no pipes, no jq, no `date` (bash's
-#     $EPOCHSECONDS is a builtin);
+#     $EPOCHSECONDS is a builtin — on bash 5; an older bash pays one `date` per tick, see `clock`);
 #   · a `capture-pane` every tick only while the screen is live (age < 15s), else on change or
 #     the 10s heartbeat — a quiet box costs one tmux call every few seconds and nothing else;
 #   · a WRITE only when the screen's *shape* changes (a dialog appearing or clearing, the busy
@@ -91,8 +91,39 @@ esc() {
   printf '%s' "$s"
 }
 
+# The time, once per tick, into $now. $EPOCHSECONDS exists only from bash 5: on an older bash it is
+# simply unset, and under `set -u` the first observation died with "unbound variable" — the box
+# never reported its screen at all (without `set -u` it would have written `"ts":,`, which no reader
+# can parse). `date` is the fallback there, one fork a tick, paid only by a shell that has no
+# builtin clock.
+now=0
+clock() {
+  now=${EPOCHSECONDS:-}
+  [ -n "$now" ] || now=$(date +%s 2>/dev/null)
+  int now "$now" 0
+}
+
+# `int <var> <value> <default>`: set <var> to <value> if it is a JSON integer, else to <default>.
+# Every number write_obs prints goes through this, because a number is printed bare: an empty or
+# non-numeric one (tmux printing nothing for #{pane_dead}, say) makes the WHOLE observation
+# unparseable, and the reader can then only call the screen `corrupt`. A guarded field loses one
+# value; an unguarded one loses the observation. Writing with the default beats refusing to write,
+# too: a refused write leaves the last observation to go stale, and the heartbeat is what proves
+# the observer is alive.
+int() {
+  case $2 in
+    '' | - | *[!0-9-]* | ?*-* | 0?* | -0*) printf -v "$1" '%s' "$3" ;;
+    *) printf -v "$1" '%s' "$2" ;;
+  esac
+}
+
 write_obs() { # $1 = activity epoch, $2 = age, $3 = moving(0|1), $4 = dead(0|1), $5 = title, $6 = cmd, $7 = tail, $8 = title_age
-  local tmp lines line first=1
+  local tmp lines line first=1 activity age moving dead title_age
+  int activity "$1" 0
+  int age "$2" 0
+  int moving "$3" 0
+  case $4 in 0 | 1) dead=$4 ;; *) dead=0 ;; esac   # a u8 flag on the reader's side, not any integer
+  int title_age "${8:-}" -1
   tmp="$(mktemp "$dir/.pane.XXXXXX" 2>/dev/null)" || return 0
   {
     # `box` says WHOSE screen this is, inside the observation, so the filename is a claim the reader
@@ -106,7 +137,7 @@ write_obs() { # $1 = activity epoch, $2 = age, $3 = moving(0|1), $4 = dead(0|1),
     # drops unknown keys), so bumping would only make every current skein call every new observation
     # "newer" and go dark on the whole fleet at once — the failure PANE_CONTRACT exists to prevent.
     printf '{"contract":1,"box":"%s","ts":%s,"activity":%s,"age":%s,"moving":%s,"dead":%s,"session":"%s","title":"%s","title_age":%s,"cmd":"%s","tail":[' \
-      "$(esc "$vmid")" "$EPOCHSECONDS" "$1" "$2" "$3" "$4" "$(esc "$sess")" "$(esc "$5")" "${8:--1}" "$(esc "$6")"
+      "$(esc "$vmid")" "$now" "$activity" "$age" "$moving" "$dead" "$(esc "$sess")" "$(esc "$5")" "$title_age" "$(esc "$6")"
     while IFS= read -r line; do
       [ "$first" = 1 ] || printf ','
       first=0
@@ -144,6 +175,7 @@ shape() {                # sets $SIG; deliberately not echo + $(…), which fork
 prev_activity=""; prev_moving=-1; prev_tail=""; prev_sig=""; last_write=0
 title_at=0; first=1; prev_text=""; prev_text_w=""; title_text=""; lead=""
 while :; do
+  clock
   # One tmux round-trip carries everything cheap: when the pane last produced output (the spinner
   # redraw — that IS the "working" signal), whether the pane is dead, and the title, which carries a
   # spinner glyph in both runtimes, the running tool in Claude Code, and `[ ! ] Action Required` in
@@ -172,7 +204,7 @@ while :; do
   start=$((height - TAIL_LINES))
   [ "$start" -lt 0 ] && start=0
 
-  age=$((EPOCHSECONDS - activity))
+  age=$((now - activity))
   [ "$age" -lt 0 ] && age=0
   moving=0
   [ -n "$prev_activity" ] && [ "$activity" != "$prev_activity" ] && moving=1
@@ -187,11 +219,11 @@ while :; do
   lead=${title%%[[:alnum:]]*}
   title_text=${title#"$lead"}
   if [ "$first" = 1 ]; then first=0
-  elif [ "$title_text" != "$prev_text" ]; then title_at=$EPOCHSECONDS
+  elif [ "$title_text" != "$prev_text" ]; then title_at=$now
   fi
   prev_text=$title_text
   title_age=-1
-  [ "$title_at" != 0 ] && title_age=$((EPOCHSECONDS - title_at))
+  [ "$title_at" != 0 ] && title_age=$((now - title_at))
 
   # Look every tick while the screen is live: a turn starting, or a dialog appearing or being
   # answered, changes the tail without changing anything cheaper — and those are exactly the
@@ -201,17 +233,17 @@ while :; do
   [ "$age" -lt 15 ] && due=1
   [ "$moving" != "$prev_moving" ] && due=1
   [ "$title_text" != "$prev_text_w" ] && due=1
-  [ $((EPOCHSECONDS - last_write)) -ge "$HEARTBEAT" ] && due=1
+  [ $((now - last_write)) -ge "$HEARTBEAT" ] && due=1
   if [ "$due" = 1 ]; then
     tail_text="$(tm capture-pane -p -t "$sess" -S "$start" 2>/dev/null | tr '\t' ' ')"
     shape "$tail_text"; sig=$SIG
-    since=$((EPOCHSECONDS - last_write))
+    since=$((now - last_write))
     # The raw title still goes into the file — the animated glyph IS the host's spinner evidence —
     # but only a change in its text counts as a reason to write.
     if [ "$sig" != "$prev_sig" ] || [ "$title_text" != "$prev_text_w" ] || [ "$since" -ge "$HEARTBEAT" ] \
        || { [ "$tail_text" != "$prev_tail" ] && [ "$since" -ge "$MIN_WRITE" ]; }; then
       write_obs "$activity" "$age" "$moving" "$dead" "$title" "$cmd" "$tail_text" "$title_age"
-      last_write=$EPOCHSECONDS
+      last_write=$now
     fi
     prev_tail=$tail_text; prev_sig=$sig
   fi
