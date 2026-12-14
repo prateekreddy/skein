@@ -162,7 +162,7 @@ where things land:
 
 Box checkouts land at the same path they had, because a box's root is the fleet root and its key
 (`src/fleet/paths.rs:107`), and the fleet root is `/boxes` on every install **[U]**: it is read from
-the environment (`src/util.rs:66`), so the import checks the two agree and refuses if not. That is what keeps a box's git worktrees working; a restore into
+the environment (`src/util.rs:104`), so the import checks the two agree and refuses if not. That is what keeps a box's git worktrees working; a restore into
 another directory cannot promise it (`src/volume/receive.rs:445`).
 
 **Architecture.** When the target's architecture differs, build output and caches are left out at
