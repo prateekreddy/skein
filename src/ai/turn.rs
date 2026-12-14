@@ -72,32 +72,66 @@ mod tests {
     /// SHA-256, checked against `sha256sum` rather than against itself — an implementation can
     /// agree with its own expectations and disagree with the world, and this one decides which
     /// conversation a pull request gets.
+    ///
+    /// **It holds the env lock although it writes nothing to the environment** (SKEIN-425). It
+    /// READS one: `sha256sum` is found on `$PATH` at spawn time, and other tests in this process
+    /// set `$PATH` to a directory holding nothing but a stub while they hold the lock
+    /// (`github::tests::an_installed_curl_is_found_however_slow_it_is_to_answer` has three such
+    /// windows). Spawned inside one of them, `sha256sum` is not found and the test fails with no
+    /// change to anything it is about. Proven by holding the lock with `$PATH` emptied and running
+    /// this test from another thread: without the lock it failed `could not be spawned ... No such
+    /// file or directory`; with it, it waited and passed.
+    ///
+    /// Every way the child can go wrong says which subject was being hashed and what the child did,
+    /// so the next failure is diagnosed from its own output rather than from a re-run.
     #[test]
     fn the_hash_the_conversation_id_is_derived_from_agrees_with_sha256sum() {
         use std::io::Write;
+        use std::process::{Command, Stdio};
+        let _env = crate::testutil::env_lock();
         for subject in [
             "",
             "acme#41",
             "a much longer subject than one block of sixty-four bytes, \
                          so the padding and the second block are both exercised here",
         ] {
-            let mut child = std::process::Command::new("sha256sum")
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
+            let mut child = Command::new("sha256sum")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
                 .spawn()
-                .expect("sha256sum is on this machine");
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(subject.as_bytes())
-                .unwrap();
-            let out = child.wait_with_output().unwrap();
-            let want = String::from_utf8_lossy(&out.stdout)
-                .split_whitespace()
-                .next()
-                .unwrap()
-                .to_string();
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "hashing {subject:?}: sha256sum could not be spawned ({e}) with PATH={:?}",
+                        std::env::var_os("PATH")
+                    )
+                });
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(subject.as_bytes()).unwrap_or_else(|e| {
+                    panic!(
+                        "hashing {subject:?}: writing the subject to sha256sum's stdin failed: {e}"
+                    )
+                });
+            } else {
+                panic!("hashing {subject:?}: sha256sum was spawned with no stdin to write to");
+            }
+            let out = child.wait_with_output().unwrap_or_else(|e| {
+                panic!("hashing {subject:?}: waiting for sha256sum to finish failed: {e}")
+            });
+            let said = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success(),
+                "hashing {subject:?}: sha256sum exited {} and said {stderr:?}",
+                out.status
+            );
+            let Some(want) = said.split_whitespace().next() else {
+                panic!(
+                    "hashing {subject:?}: sha256sum exited {} and wrote nothing to stdout; \
+                     stderr was {stderr:?}",
+                    out.status
+                );
+            };
             assert_eq!(
                 super::sha256(subject.as_bytes())
                     .iter()

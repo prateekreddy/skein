@@ -574,51 +574,15 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
         "host-binding the record must not drag the credentials out with it"
     );
 
-    // ---- a resize that cannot save a box must not destroy the sandbox ----
-    // The entire safety property of resize_fleet is its ordering: everything comes out first, and a
-    // single failure leaves the sandbox standing with every box still in it. A partial snapshot is
-    // not a partial resize, it is lost work — and the box that loses it is precisely the one whose
-    // state could not be read. Asserted against what the warden was asked, not against the error
-    // message, because the failure being guarded is "it destroyed things anyway" — and the warden
-    // is the only thing that can destroy a sandbox (`fleet::resize_fleet` asks it for
-    // `Act::Destroy`). This one answers every request "ran", so a destroy that is asked for is a
-    // destroy that happened, and it writes the request line down before answering.
-    let asked_warden = root.join("warden-asked.log");
-    pins.set("SKEIN_WARDEN", recording_warden(asked_warden.clone()));
+    // ---- the fleet is named from here on ----
+    // A resize used to be driven here, against a box with no repo, to show the sandbox was not
+    // destroyed when a box could not be saved. Both callers of that resize refused before reaching
+    // it, so it ran nowhere but here, and it went with SKEIN-1811. The name it configured stays.
     save_config(&Config {
         fleet_sandbox: FLEET.into(),
         ..load_config()
     })
     .unwrap();
-    // This box belongs to no registered repo, so its work has nowhere to be saved.
-    //
-    // `drop_docker` so the refusal under test is the one this asserts: the machine running this need
-    // have no Docker to ask, and skein reads silence from Docker as a reason to stop — correctly, but that would make
-    // this test pass for the wrong reason and stop covering the ordering it exists for.
-    let err = resize_fleet("8g", "4", "", true).expect_err("resize must refuse");
-    // **Which refusal answered, and the other one this recognises** (SKEIN-433). `resize_fleet`
-    // refuses in phase 1 for more than one real reason and the FIRST of them is space:
-    // `room_to_copy_out` runs before the per-box census, because discovering the host is full
-    // after the sandbox is gone would be the worst possible moment for it. So on a machine with
-    // too little room the answer here is a correct refusal about the disk and not the ordering
-    // this covers — and `err.contains("no registered repo")` reported that correct refusal as a
-    // malformed one, sending the reader to the wording when the truth was 352 MiB free.
-    // `common::pinned_refusal` carries the argument; this call only has to name the other answer.
-    common::pinned_refusal(
-        &err,
-        &["no registered repo", "untouched"],
-        &[(
-            "copying the boxes out needs about",
-            "this machine has too little free space to copy the boxes out, so the resize refused \
-             on space before it reached the per-box census this covers",
-        )],
-        "the resize ordering assertions",
-    );
-    let asked = fs::read_to_string(&asked_warden).unwrap_or_default();
-    assert!(
-        !asked.contains("/v1/destroy"),
-        "the sandbox was destroyed despite a box whose work could not be saved:\n{asked}"
-    );
     // The fleet's name is left set from here on. This used to blank it — harmless while an address
     // for another sandbox merely grew an `sbx exec` prefix — and blanking it now names a DIFFERENT
     // sandbox: `load_config` repairs an empty name to the default (SKEIN-484), and `Place` refuses
@@ -672,37 +636,4 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
             ])
             .status();
     }
-}
-
-/// A warden on loopback that agrees to everything and writes each request line to `log` first.
-///
-/// Returned as the `$SKEIN_WARDEN` value that reaches it. It agrees so that a request it is sent is
-/// an act that happened: an assertion that nothing was destroyed has to be one a destroy could have
-/// broken.
-fn recording_warden(log: PathBuf) -> String {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the warden");
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let mut raw = [0u8; 8192];
-            let read = stream.read(&mut raw).unwrap_or(0);
-            let request = String::from_utf8_lossy(&raw[..read]).to_string();
-            let first = request.lines().next().unwrap_or_default().to_string();
-            let _ = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log)
-                .map(|mut f| writeln!(f, "{first}"));
-            let body = r#"{"state":"ran","ok":true,"said":"done"}"#;
-            let _ = stream.write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            );
-        }
-    });
-    format!("127.0.0.1:{port}")
 }

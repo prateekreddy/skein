@@ -21,8 +21,14 @@ use super::*;
 /// `docs/parity.md` §7 records what a person stops being told.
 pub(super) fn sbx_health(fleet: &Option<Vec<crate::sbx::SbxBox>>, degraded: bool) -> HealthCheck {
     match (fleet, degraded) {
+        // A listing is only ever asked through `$SKEIN_LS_CMD` (`crate::sbx::fleet_boxes`), so
+        // that command is the one to run by hand; the next read of the fleet asks again, and a
+        // success clears the failure count this arm is on (SKEIN-752).
         (Some(boxes), true) => HealthCheck::unknown(format!(
-            "`sbx ls` did not answer just now; showing the last successful snapshot ({} boxes)",
+            "`sbx ls` did not answer just now; showing the last successful snapshot ({} boxes). \
+             The listing is whatever `$SKEIN_LS_CMD` runs, so running that by hand shows why; \
+             skein asks again the next time anything reads the fleet, and this clears the moment \
+             it answers",
             boxes.len()
         )),
         (Some(boxes), false) => {
@@ -588,6 +594,15 @@ mod tests {
         let stale = sbx_health(&Some(Vec::new()), true);
         assert_eq!(stale.level, Level::Unknown, "{}", stale.detail);
         assert!(!stale.is_fault(), "{}", stale.detail);
+        // And it says what to run and that it clears itself (SKEIN-752). What would make it
+        // fail: the step dropped, or naming a command other than the one the listing runs.
+        assert_eq!(
+            stale.detail,
+            "`sbx ls` did not answer just now; showing the last successful snapshot (0 boxes). \
+             The listing is whatever `$SKEIN_LS_CMD` runs, so running that by hand shows why; \
+             skein asks again the next time anything reads the fleet, and this clears the moment \
+             it answers"
+        );
     }
 
     /// **The scope line names a repo's write token by its one name and its one home** (SKEIN-1319).

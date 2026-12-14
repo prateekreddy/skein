@@ -102,8 +102,7 @@ pub fn create_line(sandbox: &str) -> Result<String, String> {
 ///
 /// **Create and destroy both kill skein** — create because the sandbox does not exist yet, destroy
 /// because it will not afterwards — so `docs/architecture.md` §7.5 puts fleet lifecycle outside the
-/// fleet permanently. A resize IS a destroy and a create ([`resize_fleet`]), which is what made this
-/// urgent: in-fleet the destroy *succeeds*, takes the machine this process is on with it, and the
+/// fleet permanently. A resize IS a destroy and a create, which is what made this urgent: in-fleet the destroy *succeeds*, takes the machine this process is on with it, and the
 /// last thing the browser renders is `resize failed:` — a failure message at the moment the
 /// irreversible half worked (SKEIN-467).
 ///
@@ -162,10 +161,11 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> Option<String> {
 /// **The old refusal's only mention of boxes was "nothing left to bring the boxes back"**, which
 /// reads as availability — as though the boxes were somewhere else and skein had merely lost its
 /// grip on them (SKEIN-445). It is data loss. Every box's checkout is VM-local, which is the thing
-/// that makes builds fast and the entire reason [`resize_fleet`] exists, so the destroy line takes
-/// every box's uncommitted and unpushed work with the sandbox. [`resize_fleet`]'s own doc is the
-/// standard this is written to: "Nothing is destroyed until every box is safely on the host. A
-/// partial copy is not a partial resize, it is lost work."
+/// that makes builds fast and the reason the resize copied every box out first, so the destroy line
+/// takes every box's uncommitted and unpushed work with the sandbox. That resize's own doc is the
+/// standard this is written to, though it went with SKEIN-1811 having never been reachable
+/// in-fleet: "Nothing is destroyed until every box is safely on the host. A partial copy is not a
+/// partial resize, it is lost work."
 ///
 /// **The count is the number that makes it real**, so it is counted rather than gestured at, and it
 /// comes from [`census_placed_boxes`] — the same census a resize refuses on. Three answers, and the
@@ -236,7 +236,8 @@ fn destroy_costs(sandbox: &str) -> String {
 ///
 /// What is true is the second half: **the size is fixed for the life of the sandbox.** sbx has no
 /// resize verb at all (`sbx --help`) — so changing a disk
-/// means a new sandbox, exactly as changing memory does. [`resize_fleet`] is that path for both.
+/// means a new sandbox, exactly as changing memory does. Both are a destroy and a create at the
+/// host, which [`fleet_lifecycle_refusal`] prints.
 ///
 /// One shared disk is the fleet's real ceiling. Memory stopped summing when boxes started sharing a
 /// sandbox; disk started summing for exactly the same reason.
