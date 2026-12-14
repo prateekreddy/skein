@@ -26,9 +26,11 @@ mod common;
 use common::{env_lock, env_pins, Scratch};
 use std::path::{Path, PathBuf};
 
-/// The two functions that answer "what does the fleet sandbox mount". Longest first, because
-/// `fleet_serve_mounts` must not be read as `fleet_mounts` with a prefix.
-const MOUNT_SETS: [&str; 2] = ["fleet_serve_mounts", "fleet_mounts"];
+/// The functions that answer "what does the fleet sandbox mount": two sets, and the narrower one
+/// under a second name, `fleet_mounts_telling`, which hands the sentence about a store it refused
+/// to a caller's sink rather than to stderr (SKEIN-1837). A hit needs a `(` straight after the
+/// name and no identifier character before it, so none of the three is read inside another.
+const MOUNT_SETS: [&str; 3] = ["fleet_serve_mounts", "fleet_mounts_telling", "fleet_mounts"];
 
 /// Everything that takes a mount set on its way to `sbx create`.
 ///
@@ -328,10 +330,11 @@ fn skein_doctor_checks_the_mount_set_the_fleet_was_created_from() {
 /// local variable, in a function nothing here lists, would pass everything above.
 ///
 /// So every production naming of a mount set is accounted for. Two functions legitimately read the
-/// narrower one and the reasons are opposite, which is why this is a list of exceptions with
-/// reasons rather than a rule:
+/// narrower one, besides `fleet_mounts` itself reading it under its other name, and the reasons
+/// are opposite, which is why this is a list of exceptions with reasons rather than a rule:
 ///
-///   * `fleet_serve_mounts` composes itself out of `fleet_mounts`;
+///   * `fleet_serve_mounts` composes itself out of `fleet_mounts`, and `fleet_mounts` is
+///     `fleet_mounts_telling` printing on stderr (SKEIN-1837);
 ///   * `mount_manifest` tells a box's launcher what to uncover, and a box must **not** see the
 ///     volume root — `volume_exposure` exists to keep every credential skein holds out of it.
 ///
@@ -341,6 +344,10 @@ fn skein_doctor_checks_the_mount_set_the_fleet_was_created_from() {
 fn the_only_production_readers_of_a_mount_set_are_the_ones_that_must_read_that_one() {
     let narrower = [
         ("fleet_serve_mounts", "it is defined as the wider set"),
+        (
+            "fleet_mounts",
+            "the same set, telling stderr what it refused",
+        ),
         ("mount_manifest", "a box must not be handed the volume root"),
     ];
     let mut readers: Vec<(String, usize, String, &'static str)> = Vec::new();
@@ -360,11 +367,11 @@ fn the_only_production_readers_of_a_mount_set_are_the_ones_that_must_read_that_o
             readers.push((shown.clone(), line_of(&text, at), owner, name));
         }
     }
-    // Four since the cockpit's create route was deleted (SKEIN-1826), and the scan names each with
-    // its enclosing function: `create_line`, `cmd_doctor`, and the two exceptions above.
+    // Five since `fleet_mounts` became a wrapper (SKEIN-1837), and the scan names each with its
+    // enclosing function: `create_line`, `cmd_doctor`, and the three exceptions above.
     assert!(
-        readers.len() >= 4,
-        "only {} production readers of a mount set found, where there were four — the scan has \
+        readers.len() >= 5,
+        "only {} production readers of a mount set found, where there were five — the scan has \
          stopped seeing them, and a scan that sees nothing agrees with everything: {readers:?}",
         readers.len()
     );
@@ -376,7 +383,7 @@ fn the_only_production_readers_of_a_mount_set_are_the_ones_that_must_read_that_o
         assert!(
             why.is_some(),
             "{file}:{line} — `{owner}` reads `{name}()`, the mount set WITHOUT the volume root, \
-             and it is not one of the two functions that must: {narrower:?}. If it is creating a \
+             and it is not one of the functions that must: {narrower:?}. If it is creating a \
              fleet it wants `fleet_serve_mounts()`; if it is deciding what a box may see it wants \
              this one, and belongs in that list with its reason"
         );

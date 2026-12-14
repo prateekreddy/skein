@@ -121,29 +121,29 @@ async fn terminal_session(
             .await;
             return;
         }
-        // What the launcher said on the way up comes back rather than being printed: printed, it
+        // What the relaunch says on the way up comes back rather than being printed: printed, it
         // went to this server's own stderr, which nobody reads, so a box relaunched here as the
-        // developer box or UNCOVERED said so to no one (SKEIN-862). Written into this socket, as
-        // `skein attach` writes it to its own stderr, ahead of anything the attach prints.
+        // developer box or UNCOVERED said so to no one (SKEIN-862), and neither did "had no live
+        // session, so it was restarted" or the provisioning line (SKEIN-1837). Written into this
+        // socket, as `skein attach` writes it to its own stderr, ahead of anything the attach
+        // prints — and as each is said rather than all at the end, because "provisioning … up to 5
+        // minutes" is only worth reading before those minutes.
         let boxed = name.clone();
-        if let Ok((said, ensured)) = tokio::task::spawn_blocking(move || {
-            let mut said = Vec::new();
-            let ensured = skein::fleet::ensure_box_session_telling(&boxed, &mut |notice| {
-                said.push(notice.to_string())
-            });
-            (said, ensured)
-        })
-        .await
-        {
-            for notice in said {
-                let _ = socket.send(Message::Text(launcher_notice(&notice))).await;
-            }
-            if let Err(e) = ensured {
-                restored = false;
-                let _ = socket
-                    .send(Message::Text(session_not_restored(&name, &e)))
-                    .await;
-            }
+        let (says, mut said) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let ensuring = tokio::task::spawn_blocking(move || {
+            skein::fleet::ensure_box_session_telling(&boxed, &mut |notice| {
+                let _ = says.send(notice.to_string());
+            })
+        });
+        // Ends when the relaunch does: the sender is dropped with the closure that holds it.
+        while let Some(notice) = said.recv().await {
+            let _ = socket.send(Message::Text(launcher_notice(&notice))).await;
+        }
+        if let Ok(Err(e)) = ensuring.await {
+            restored = false;
+            let _ = socket
+                .send(Message::Text(session_not_restored(&name, &e)))
+                .await;
         }
     }
     let dir = skein::sbx::lookup_dir(&name).unwrap_or_default();
@@ -299,8 +299,9 @@ fn watching_for_box(name: &str) -> String {
     )
 }
 
-/// One of the launcher's notices, as a line of this terminal (SKEIN-862): the words
-/// `say_what_the_launcher_said` gives `skein attach`'s stderr, with the `\r\n` a terminal needs.
+/// One thing the relaunch said — a launcher notice (SKEIN-862) or one of `ensure_box_session`'s own
+/// sentences (SKEIN-1837) — as a line of this terminal: the words `skein attach` prints on its
+/// stderr, with the `\r\n` a terminal needs.
 fn launcher_notice(notice: &str) -> String {
     format!("skein: {notice}\r\n")
 }
