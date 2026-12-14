@@ -1606,6 +1606,16 @@ mod tests {
     /// A GitHub that serves exactly one canned answer per connection, for the failure modes a
     /// well-behaved stub cannot produce: an answer measured in megabytes, and an answer that
     /// arrives but never finishes.
+    ///
+    /// **No readiness handshake, here or in the four listeners below it, measured rather than
+    /// assumed** (SKEIN-1026). Each binds before it spawns, so a connection queues in the backlog
+    /// whether or not the thread has run; the only exposure is the client's budget running out
+    /// before the thread is scheduled, and the tightest budget any of them meets is the 2s of
+    /// `an_answer_still_arriving_when_time_runs_out_says_so`. On 2026-12-14, on 11 CPUs at load
+    /// ~60, spawn-to-first-byte of this shape peaked at 0.66s over 5,000 tries, and that 2s test,
+    /// with the 5s, 10s and dying-connection tests beside it, passed 30 runs of 30 at load ~55.
+    /// A handshake (`health::testkit::wait_until_accepting`) would not remove the exposure anyway:
+    /// after it, the thread still has to be woken from `accept()` inside the same budget.
     fn one_shot_github(status: u16, body: Vec<u8>, dribble: bool) -> String {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
