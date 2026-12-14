@@ -45,7 +45,7 @@ pub(super) async fn terminal(
     headers: axum::http::HeaderMap,
 ) -> Response {
     if !origin_ok(&headers) {
-        return (StatusCode::FORBIDDEN, "cross-origin terminal blocked").into_response();
+        return refuse_origin(ws, &headers);
     }
     if !skein::util::valid_name(&name) {
         return (
@@ -347,7 +347,7 @@ fn skeins_own_fault(what: &str, error: &str, likely: &str, after: &str) -> Strin
 /// hold its PTY permit for ever, and generous, because the browser this is for is a slow one.
 const CLOSE_ACK_WAIT: Duration = Duration::from_secs(5);
 
-async fn hang_up(socket: &mut WebSocket) {
+pub(super) async fn hang_up(socket: &mut WebSocket) {
     let _ = tokio::time::timeout(CLOSE_ACK_WAIT, async {
         while let Some(Ok(msg)) = socket.recv().await {
             if matches!(msg, Message::Close(_)) {
@@ -655,7 +655,7 @@ pub(super) async fn login_terminal(
     headers: axum::http::HeaderMap,
 ) -> Response {
     if !origin_ok(&headers) {
-        return (StatusCode::FORBIDDEN, "cross-origin terminal blocked").into_response();
+        return refuse_origin(ws, &headers);
     }
     if !skein::runtime::valid_runtime(&runtime) {
         return (

@@ -66,3 +66,27 @@ test("an automatic try waits at least 3s after the last one, whatever woke it", 
   assert.equal(termMayTry(5000, 7999), false);
   assert.equal(termMayTry(5000, 8000), true);
 });
+
+// SKEIN-1822. A page on an origin skein refuses: the server's 4003 (door.rs `CLOSE_ORIGIN_REFUSED`,
+// spelled here rather than read from the module) is its own answer, never a drop, and the pane does
+// not try again by itself, because what fixes it is a setting read when skein-server starts.
+// Fails if `termAfterClose` lets 4003 fall through to "drop" (five reconnects and "once skein is
+// reachable"), or if the words lose the setting, the host to put in it, or the button.
+import { termOriginSays } from "../src/reconnect.mjs";
+test("a page on an origin skein refuses says so, names the setting and the host, and only offers", () => {
+  assert.equal(termAfterClose(4003, "origin"), "origin");
+  assert.equal(termAfterClose(4003, ""), "origin");
+  const next = termNext("origin", 0);
+  assert.deepEqual(next, { cover: false, retryIn: 0, waitFor: "", offer: true });
+  const page = { origin: "https://proxy.example.net:8443", hostname: "proxy.example.net" };
+  const said = termSays("origin", next, 0, 0, 0, page);
+  assert.equal(said.title, "skein does not serve this page's address");
+  assert.match(said.body, /open at https:\/\/proxy\.example\.net:8443,/);
+  assert.match(said.body, /add proxy\.example\.net to SKEIN_ALLOWED_ORIGINS where skein-server is started/);
+  assert.match(said.body, /restart skein-server, and press Try again\.$/);
+  assert.doesNotMatch(said.body, /reachable/);
+  assert.equal(said.offer, true);
+  assert.deepEqual(termSays("origin", next, 0, 0, 0, page), termOriginSays(page));
+  // An IPv6 literal is listed without its brackets, as `origin_host` compares it.
+  assert.match(termOriginSays({ origin: "http://[fd00::1]:7878", hostname: "[fd00::1]" }).body, /add fd00::1 to /);
+});

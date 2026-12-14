@@ -249,7 +249,7 @@ pub(super) async fn act_stream(
     headers: axum::http::HeaderMap,
 ) -> Response {
     if !origin_ok(&headers) {
-        return (StatusCode::FORBIDDEN, "cross-origin stream blocked").into_response();
+        return refuse_origin(ws, &headers);
     }
     let Some((so_far, rest)) = skein::act::watch(&id) else {
         return (StatusCode::NOT_FOUND, "no such act").into_response();
