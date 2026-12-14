@@ -1270,19 +1270,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"no box in {sandbox} has a checkout, so there is nothing to save and nothing to do: no \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/resize.rs:311"]
+["src/fleet/resize.rs:321"]
 line = "eprintln!(\"{}\", SPACE_UNMEASURED);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/resize.rs:318"]
+["src/fleet/resize.rs:328"]
 line = "\"copying the boxes out needs about {needed} MiB and the host has {free} MiB free — \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/resize.rs:392"]
+["src/fleet/resize.rs:402"]
 line = "\"{root} holds {} checkout{} that {} has no placement record for, so nothing could \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/resize.rs:411"]
+["src/fleet/resize.rs:421"]
 line = "Err(e) => return Err(crate::place::unlistable(&root, &e)),"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1937,7 +1937,7 @@ cited_by = ["docs/architecture.md"]
 line = "LaunchEvent::Exited(0) => format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/store/sandbox-bootstrap.sh:165"]
+["src/store/sandbox-bootstrap.sh:170"]
 line = "if [ -n \"$wanted\" ] && [ \"$wanted\" != \"$(cat \"$marker\" 2>/dev/null || true)\" ] \\"
 cited_by = ["docs/decisions/harness-as-a-plugin.md"]
 
