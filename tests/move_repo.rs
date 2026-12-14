@@ -605,6 +605,42 @@ fn a_cut_file_registers_nothing_and_the_whole_file_finishes_it() {
     assert!(String::from_utf8_lossy(&again.stderr).contains("already imported"));
 }
 
+/// **An import refused for a unit that fails its hash leaves this machine able to take the repo
+/// from a new pack** (SKEIN-1833).
+///
+/// The damaged copy is another pack of the same repo (another `created`), so its receipt is not
+/// the good file's, and the box's checkout comes last: the units before it are in place when it is
+/// refused. What fails it: the refusal returning before the import takes back its receipt and the
+/// units it placed, so the next import is refused as part of an earlier one.
+#[test]
+fn an_import_refused_for_a_bad_unit_leaves_room_for_the_next() {
+    let Some(fx) = fixture("badunit") else { return };
+    fx.send();
+    fx.become_the_other_machine();
+    let raw = fs::read(fx.bundle()).unwrap();
+    let mut damaged = with_manifest(&raw, |m| m["created"] = "another pack".into());
+    let at = damaged
+        .windows(b"lane work".len())
+        .position(|w| w == b"lane work")
+        .unwrap();
+    damaged[at] ^= 0x20;
+    let file = fx.base.join("out/damaged.bundle");
+    fs::write(&file, damaged).unwrap();
+
+    let out = fx.receive_from(&file);
+    assert!(
+        !out.status.success() && said(&out).contains("refused:"),
+        "the damaged unit was imported: {}",
+        said(&out)
+    );
+    let out = fx.receive_from(&fx.bundle());
+    assert!(
+        out.status.success(),
+        "the good pack was refused after a bad one: {}",
+        said(&out)
+    );
+}
+
 fn said(out: &Output) -> String {
     format!(
         "{}{}",

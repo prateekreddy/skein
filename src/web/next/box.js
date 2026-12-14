@@ -212,8 +212,9 @@ function createTerm(name, kind) {
     if (typeof e.data !== "string") s.live = true;
     term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
   };
-  // A close skein wrote (4001) is not covered: what the terminal last said is the explanation. Any
-  // other close is the connection gone, and the card says it is being reconnected.
+  // A close skein wrote (4001, or 4003 for a page on an origin it refuses) is not covered: what the
+  // terminal last said is the explanation. Any other close is the connection gone, and the card says
+  // it is being reconnected.
   ws.onclose = e => {
     // A terminal the page let go of on purpose (a tab closed, a whole-box restart) is not recovered.
     if ((kind === "shell" ? shells : terms).get(name) !== s) return;
@@ -320,7 +321,7 @@ function termsWaiting(what) {
 // What a closed terminal says: on its card for a drop, in the box's header for the rest.
 function termSaid(s) {
   if (!s || !s.dead || !s.next) return null;
-  return termSays(s.after, s.next, termTries.get(termKey(s.name, s.kind)) || 0, s.retryAt, Date.now());
+  return termSays(s.after, s.next, termTries.get(termKey(s.name, s.kind)) || 0, s.retryAt, Date.now(), location);
 }
 function drawTermState(s) {
   const said = termSaid(s);

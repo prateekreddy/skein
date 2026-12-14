@@ -10,7 +10,7 @@
 // the oldest over nine (SKEIN-647). The three names in it are the three that were current when it
 // was written; the browser tier has since grown `skein-ui-`, `skein-attach-`, `skein-review-ui`,
 // `skein-hatches-ui`, `skein-connections-ui-`, `skein-actfail-ui-` and `ui-updatepane-`, and the
-// Rust tier names better than thirty prefixes at its `Scratch::boxes`/`Scratch::temp` call sites.
+// Rust tier names better than thirty prefixes at its `Scratch::boxes`/`temp`/`exec` call sites.
 // A hand-written alternation names the fixtures of the day and goes stale the first time one is
 // added — silently, because a pattern that has never matched anything is indistinguishable from a
 // pattern that matches nothing. So [`fixturePrefixes`] READS the names out of the files that
@@ -590,7 +590,7 @@ function socketsUnder(dir, depth) {
  * what that message is for. */
 const SOURCES = [
   { dir: "tests", ext: ".rs", tier: "rust", lang: "rust", read: rustPrefixes, binaries: true,
-    shape: '`Scratch::boxes("…")` / `Scratch::temp("…")`' },
+    shape: '`Scratch::boxes("…")` / `Scratch::temp("…")` / `Scratch::exec("…")`' },
   { dir: "src", ext: ".rs", tier: "library", lang: "rust", read: libraryPrefixes,
     shape: '`fn tempdir()` building `env::temp_dir().join(format!("…"))`' },
   { dir: "tests/ui", ext: ".mjs", tier: "node", lang: "js", read: nodePrefixes, suites: true,
@@ -638,7 +638,7 @@ export function suiteParts(dir, names, ext) {
  * The literal is cut at the first `{`, so an interpolated tail contributes the fixed head — which
  * is what the directory name starts with and therefore all the check needs. */
 function rustPrefixes(text) {
-  return [...text.matchAll(/Scratch::(?:boxes|temp)\(\s*(?:&format!\(\s*)?"([^"]+)"/g)]
+  return [...text.matchAll(/Scratch::(?:boxes|temp|exec)\(\s*(?:&format!\(\s*)?"([^"]+)"/g)]
     .map(m => m[1].split("{")[0])
     .filter(Boolean);
 }

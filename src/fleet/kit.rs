@@ -148,15 +148,24 @@ mod tests {
     #[test]
     fn the_two_writers_of_the_fleet_kit_agree() {
         let _g = crate::testutil::env_lock();
-        // The fleet root the shipped installer writes, which is the default and not this process's:
-        // `bootstrap.sh`'s heredoc carries `/boxes` literally (it is `<<'KITEOF'`, so nothing in it
-        // expands), and `fleet_kit_spec` substitutes `fleet_root()` for the same marker. A fixture
-        // root would make the two sides differ for a reason that is not drift, which is the only
-        // thing this compares. So it is SET to the default rather than left unset — `util::fleet_root`
-        // refuses an unpinned test now (SKEIN-690), and the value, not the fleet, is the subject:
-        // nothing here opens a path.
-        std::env::set_var("SKEIN_FLEET_ROOT", "/boxes");
-        let from_skein = fleet_kit_spec();
+        // The fleet root the shipped installer writes is the default: `bootstrap.sh`'s heredoc
+        // carries `/boxes` literally (it is `<<'KITEOF'`, so nothing in it expands), and
+        // `fleet_kit_spec` substitutes `fleet_root()` for the same marker. This used to pin the
+        // environment AT `/boxes` so the two sides would match, with a comment that nothing here
+        // opens a path; a test may not pin the live fleet root any more (SKEIN-676). So skein's side
+        // is rendered at a fixture root and the fixture is put back to the default afterwards. The
+        // fixture is a unique temp path, so the swap can only touch what `fleet_kit_spec` put there.
+        let fixture = crate::testutil::tempdir();
+        let root = fixture.to_str().unwrap();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", root);
+        let rendered = fleet_kit_spec();
+        drop(env);
+        assert!(
+            rendered.contains(root),
+            "fleet_kit_spec no longer writes the fleet root at all, so the swap below is vacuous"
+        );
+        let from_skein = rendered.replace(root, crate::util::DEFAULT_FLEET_ROOT);
 
         let bootstrap = include_str!("../../bootstrap.sh");
         let from_bootstrap = bootstrap
@@ -178,7 +187,6 @@ mod tests {
             from_skein.contains("commands:") && from_skein.contains("start-door.sh"),
             "the fleet kit names no startup command, so a restart runs nothing: {from_skein}"
         );
-        std::env::remove_var("SKEIN_FLEET_ROOT");
     }
 
     /// **The kit's startup command actually opens the door, and is silent when there is nothing to

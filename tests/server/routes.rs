@@ -537,6 +537,62 @@ fn the_repo_list_names_the_repository_the_host_will_mint_for() {
     );
 }
 
+/// **A box's settings say what its mount cover is** (SKEIN-864): `exposure` is what the box
+/// settings pane draws its Mount cover row from, so the route serving it is pinned here, against a
+/// real `repos.json`, for a box whose name matches a repository and one whose name matches none.
+///
+/// What makes this fail: dropping `"exposure"` from `api_box_settings`, or serving it from anything
+/// but `fleet::box_exposure`.
+#[test]
+fn a_boxs_settings_say_whether_it_is_covered() {
+    let dir = doorway_stopped(Scratch::temp("skein-cover-it"));
+    std::fs::create_dir_all(dir.join("private")).unwrap();
+    std::fs::write(dir.join("private/api-token"), API_TOKEN).unwrap();
+    let store = dir.join("repos/alpha/store/.claude");
+    std::fs::write(
+        dir.join("repos.json"),
+        serde_json::json!([{
+            "id": "alpha",
+            "source": "https://github.com/acme/alpha.git",
+            "store": store.to_string_lossy(),
+        }])
+        .to_string(),
+    )
+    .unwrap();
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", dir.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&dir))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env_remove("SKEIN_SHARED")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+
+    let exposure = |name: &str| -> String {
+        let (_, body) = http_get(&addr, &format!("/api/boxes/{name}/settings"));
+        let v: serde_json::Value =
+            serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("null"))
+                .unwrap_or_default();
+        v["exposure"]
+            .as_str()
+            .unwrap_or("(no exposure field)")
+            .to_string()
+    };
+    assert_eq!(
+        exposure("alpha-main"),
+        "covered",
+        "a box whose name matches a repository is covered"
+    );
+    assert_eq!(
+        exposure("adrift-main"),
+        "uncovered",
+        "a box whose name matches no repository is uncovered"
+    );
+}
+
 /// **Forgetting a write token answers once the boxes' copies are taken back, and says what could
 /// not be** (SKEIN-1278).
 ///

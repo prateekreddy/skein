@@ -1172,7 +1172,8 @@ impl Install {
         }
         // The one line this whole fixture exists to keep true, checked rather than trusted.
         assert!(
-            root.starts_with("/var/tmp/") && !fleet_root.starts_with("/boxes"),
+            root.starts_with("/var/tmp/")
+                && !fleet_root.starts_with(skein::util::DEFAULT_FLEET_ROOT),
             "the upgrade fixture is not under its scratch root: {}",
             root.display()
         );
