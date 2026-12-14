@@ -434,8 +434,9 @@ mod tests {
         std::fs::write(
             &shim,
             format!(
-                "#!/bin/sh\nskein_box='{name}'\nskein_docker='{}'\n{block}\n",
-                real.display()
+                "#!/bin/sh\nskein_box='{name}'\nskein_docker='{}'\nskein_fleet='{}'\n{block}\n",
+                real.display(),
+                dir.join("fleet").display(),
             ),
         )
         .unwrap();
@@ -543,17 +544,475 @@ mod tests {
     fn the_docker_shim_is_out_of_the_way_of_everything_else() {
         assert_eq!(docker_shim_argv("api-x", &["ps", "-a"]), vec!["ps", "-a"]);
         assert_eq!(
-            docker_shim_argv("api-x", &["compose", "up", "-d"]),
-            vec!["compose", "up", "-d"],
-            "compose composes its own create calls; stamping its argv would stamp nothing and \
-             claim otherwise"
+            docker_shim_argv("api-x", &["compose", "logs", "-f"]),
+            vec!["compose", "logs", "-f"]
         );
-        // A caller who named a cgroup parent meant it. Overruling them would be skein deciding
-        // placement on the one flag whose whole purpose is placement.
+        assert_eq!(
+            docker_shim_argv("api-x", &["container", "ls", "-a"]),
+            vec!["container", "ls", "-a"]
+        );
+    }
+
+    /// A caller who named a cgroup parent meant it, and keeps it: overruling them would be skein
+    /// deciding placement on the one flag whose whole purpose is placement. The label still goes
+    /// on, because it says whose the container is, which the placement does not change. It used to
+    /// be dropped with the cgroup, so such a container was nobody's.
+    ///
+    /// Fails if the shim goes back to passing the whole call through when it sees the flag.
+    #[test]
+    fn a_container_placed_by_its_caller_is_still_labelled() {
         assert_eq!(
             docker_shim_argv("api-x", &["run", "--cgroup-parent", "/mine", "img"]),
-            vec!["run", "--cgroup-parent", "/mine", "img"]
+            vec![
+                "run",
+                "--label",
+                "skein.box=api-x",
+                "--cgroup-parent",
+                "/mine",
+                "img"
+            ]
         );
+    }
+
+    /// A fake docker daemon and CLI in one, for the shim to stand in front of. What the daemon holds
+    /// is `state/containers`, one line per container: `name|label|working_dir|project`. Every call
+    /// that reaches it is a line of `state/log`, so a refusal is told from a pass by what is NOT
+    /// there.
+    ///
+    /// Its `compose up` labels a container only from the files it was handed, which is the one
+    /// thing about compose the labelling depends on: a label the shim put anywhere else would not
+    /// reach the container here, as it would not with the real compose. (That real compose merges
+    /// the extra file's labels into a service's own, keeps its override file and its project name,
+    /// was checked by hand with `docker compose config`, which reads files and asks no daemon.)
+    const FAKE_DOCKER: &str = r##"#!/bin/sh
+# A fake docker daemon and CLI, in one: `$state/containers` is what the daemon holds, one line per
+# container, `name|label|working_dir|project`, and `$state/log` is every call that reached it.
+state=${FAKE_DOCKER_STATE:?}
+printf '%s\n' "$*" >>"$state/log"
+while :; do
+  case "$1" in -H | --host | -c | --context) shift 2 ;; -*) shift ;; *) break ;; esac
+done
+drop() { grep -v "$1" "$state/containers" >"$state/kept"; cat "$state/kept" >"$state/containers"; }
+case "$1" in
+  container) shift ;;
+esac
+case "$1" in
+  inspect)
+    shift
+    rc=0
+    skip=0
+    for n in "$@"; do
+      if [ "$skip" = 1 ]; then skip=0; continue; fi
+      case "$n" in --format | -f) skip=1; continue ;; -*) continue ;; esac
+      line=$(grep "^$n|" "$state/containers") || { rc=1; continue; }
+      printf '/%s\n' "$line" | cut -d'|' -f1-3
+    done
+    exit "$rc"
+    ;;
+  rm | stop | kill)
+    verb=$1
+    shift
+    for n in "$@"; do case "$n" in -*) ;; *) [ "$verb" = rm ] && drop "^$n|" ;; esac; done
+    exit 0
+    ;;
+  compose)
+    shift
+    files=''
+    proj=''
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -f | --file) files="$files${files:+:}$2"; shift 2 ;;
+        -p | --project-name) proj=$2; shift 2 ;;
+        --profile | --project-directory | --env-file) shift 2 ;;
+        -*) shift ;;
+        *) break ;;
+      esac
+    done
+    sub=$1
+    shift
+    [ -n "$files" ] || files=${COMPOSE_FILE-}
+    # compose's own search, cut down to the one name the tests use.
+    d=$PWD
+    while [ -z "$files" ] && [ "$d" != / ]; do
+      [ -f "$d/compose.yaml" ] && files=$d/compose.yaml
+      d=$(dirname "$d")
+    done
+    first=${files%%:*}
+    [ -n "$proj" ] || proj=$(basename "$(dirname "${first:-$PWD/x}")")
+    case "$sub" in
+      config)
+        old_ifs=$IFS; IFS=:
+        for f in $files; do [ -f "$f" ] || exit 1; done
+        IFS=$old_ifs
+        [ -n "$first" ] || exit 1
+        [ "${1-}" = -q ] && exit 0
+        cat "$first"
+        ;;
+      ps) grep "|$proj\$" "$state/containers" | cut -d'|' -f1 ;;
+      up | create | run)
+        label=$(printf '%s' "$files" | tr ':' '\n' | xargs -r grep -h 'skein.box:' 2>/dev/null |
+          sed 's/.*skein.box: *"\(.*\)"/\1/' | head -1)
+        for svc in $(awk '/^  [^ ]/ { sub(/:$/, ""); print $1 }' "$first"); do
+          printf '%s|%s|%s|%s\n' "$proj-$svc-1" "$label" "$(cd "$(dirname "$first")" && pwd)" "$proj" \
+            >>"$state/containers"
+        done
+        ;;
+      down | rm) drop "|$proj\$" ;;
+    esac
+    ;;
+esac
+exit 0
+"##;
+
+    /// Two boxes on one daemon, each with its own docker shim, as the launcher writes it.
+    struct TwoBoxes {
+        dir: crate::testutil::TempDir,
+    }
+
+    impl TwoBoxes {
+        const A: &'static str = "web-a";
+        const B: &'static str = "api-b";
+
+        fn new() -> TwoBoxes {
+            let dir = crate::testutil::tempdir();
+            let mode = |p: &std::path::Path| {
+                std::fs::set_permissions(
+                    p,
+                    <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+                )
+                .unwrap()
+            };
+            std::fs::create_dir_all(dir.join("state")).unwrap();
+            std::fs::write(dir.join("state/containers"), "").unwrap();
+            std::fs::write(dir.join("state/log"), "").unwrap();
+            std::fs::write(dir.join("docker.real"), FAKE_DOCKER).unwrap();
+            mode(&dir.join("docker.real"));
+            let block = BOX_SESSION_SH
+                .split_once("cat <<'DOCKERSHIM'\n")
+                .and_then(|(_, rest)| rest.split_once("\nDOCKERSHIM"))
+                .map(|(body, _)| body.to_string())
+                .expect("the docker shim block is still in box-session.sh");
+            for name in [Self::A, Self::B] {
+                std::fs::create_dir_all(dir.join(format!("fleet/{name}/tree"))).unwrap();
+                std::fs::create_dir_all(dir.join(format!("home-{name}"))).unwrap();
+                let shim = dir.join(format!("shim-{name}"));
+                std::fs::write(
+                    &shim,
+                    format!(
+                        "#!/bin/sh\nskein_box='{name}'\nskein_docker='{}'\nskein_fleet='{}'\n{block}\n",
+                        dir.join("docker.real").display(),
+                        dir.join("fleet").display(),
+                    ),
+                )
+                .unwrap();
+                mode(&shim);
+            }
+            TwoBoxes { dir }
+        }
+
+        fn write(&self, path: &str, body: &str) {
+            let path = self.dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+
+        /// A container the daemon already holds, as a line of `state/containers`.
+        fn holds(&self, line: &str) {
+            let path = self.dir.join("state/containers");
+            let mut all = std::fs::read_to_string(&path).unwrap();
+            all.push_str(line);
+            all.push('\n');
+            std::fs::write(path, all).unwrap();
+        }
+
+        /// `docker <args>` in box `name`, from `cwd` (under the scratch directory), with `env` set.
+        fn docker(
+            &self,
+            name: &str,
+            cwd: &str,
+            env: &[(&str, &str)],
+            args: &[&str],
+        ) -> std::process::Output {
+            let mut command = std::process::Command::new("sh");
+            command
+                .arg(self.dir.join(format!("shim-{name}")))
+                .args(args)
+                .current_dir(self.dir.join(cwd))
+                .env("HOME", self.dir.join(format!("home-{name}")))
+                .env("FAKE_DOCKER_STATE", self.dir.join("state"))
+                .env_remove("XDG_CACHE_HOME")
+                .env_remove("COMPOSE_FILE")
+                .env_remove("COMPOSE_PATH_SEPARATOR")
+                .env_remove("SKEIN_DOCKER_ANY_BOX")
+                .stdin(std::process::Stdio::null());
+            for (k, v) in env {
+                command.env(k, v);
+            }
+            command.output().expect("run the docker shim")
+        }
+
+        /// The containers the daemon holds, as `name -> label`.
+        fn labels(&self) -> std::collections::BTreeMap<String, String> {
+            std::fs::read_to_string(self.dir.join("state/containers"))
+                .unwrap()
+                .lines()
+                .filter_map(|l| {
+                    let mut f = l.split('|');
+                    Some((f.next()?.to_string(), f.next()?.to_string()))
+                })
+                .collect()
+        }
+
+        /// The calls that reached the daemon since the last time this was asked, and clears them.
+        fn reached(&self) -> Vec<String> {
+            let path = self.dir.join("state/log");
+            let log = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, "").unwrap();
+            log.lines().map(str::to_string).collect()
+        }
+
+        /// Two compose stacks, one per box, started the two ways compose is ordinarily started: box A
+        /// from a subdirectory of its project with no file named, so compose's own search finds it;
+        /// box B with `-f` and `-p`.
+        fn with_two_stacks() -> TwoBoxes {
+            let fleet = TwoBoxes::new();
+            fleet.write(
+                "fleet/web-a/tree/deploy/compose.yaml",
+                "services:\n  db:\n    image: postgres\n  web:\n    image: nginx\n    cgroup_parent: /mine\n",
+            );
+            fleet.write("fleet/web-a/tree/deploy/sub/.keep", "");
+            fleet.write(
+                "fleet/api-b/tree/stack.yml",
+                "services:\n  cache:\n    image: redis\n",
+            );
+            for (name, cwd, args) in [
+                (
+                    Self::A,
+                    "fleet/web-a/tree/deploy/sub",
+                    &["compose", "up", "-d"][..],
+                ),
+                (
+                    Self::B,
+                    "fleet/api-b/tree",
+                    &["compose", "-f", "stack.yml", "-p", "stackb", "up", "-d"][..],
+                ),
+            ] {
+                let up = fleet.docker(name, cwd, &[], args);
+                assert!(
+                    up.status.success() && up.stderr.is_empty(),
+                    "{name}'s `docker {}` did not run cleanly: {}",
+                    args.join(" "),
+                    String::from_utf8_lossy(&up.stderr)
+                );
+            }
+            fleet.reached();
+            fleet
+        }
+    }
+
+    /// **A compose stack carries the label of the box that started it** (SKEIN-1520 (a)). On
+    /// 2026-11-22 none of the 16 containers on the fleet's daemon had one, and every one of them
+    /// was compose's: compose makes its containers through the API, never through `docker run`, so
+    /// the shim's stamp never reached them.
+    ///
+    /// Fails if the shim stops adding its file for compose (every label below comes back empty), if
+    /// it names the file in a way that turns compose's own search off without naming what the search
+    /// found (box A's `up` then has no project), or if it writes another box's name.
+    #[test]
+    fn two_boxes_compose_stacks_each_carry_their_own_box() {
+        let fleet = TwoBoxes::with_two_stacks();
+        let labels = fleet.labels();
+        let expect: std::collections::BTreeMap<String, String> = [
+            ("deploy-db-1", "web-a"),
+            ("deploy-web-1", "web-a"),
+            ("stackb-cache-1", "api-b"),
+        ]
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+        assert_eq!(
+            labels, expect,
+            "a compose container is not labelled for its box"
+        );
+
+        // The box's cgroup too, except where the service named its own.
+        let extra = std::fs::read_dir(fleet.dir.join("home-web-a/.cache/skein/compose"))
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect::<String>();
+        assert_eq!(
+            extra,
+            "services:\n  db:\n    labels:\n      skein.box: \"web-a\"\n    cgroup_parent: /skein/containers/web-a\n  \
+             web:\n    labels:\n      skein.box: \"web-a\"\n",
+            "the compose file the shim adds"
+        );
+    }
+
+    /// **One box's Docker commands stay off another box's containers** (SKEIN-1520 (b)). Every box
+    /// shares the daemon, so a box tidying up after itself could take another box's database down.
+    ///
+    /// Each refusal is asserted by what did NOT reach the daemon and what it still holds, and each
+    /// has a control that passes, so a shim that refused everything fails as surely as one that
+    /// refused nothing. Fails if the ownership check is dropped from `rm`/`stop`, from compose's
+    /// `down`, or if a compose container with no label stops being attributed by the directory
+    /// compose recorded.
+    #[test]
+    fn a_box_cannot_stop_or_remove_another_boxs_containers() {
+        let fleet = TwoBoxes::with_two_stacks();
+        let destructive = |reached: &[String]| {
+            reached
+                .iter()
+                .filter(|l| {
+                    !l.split(' ')
+                        .any(|w| matches!(w, "inspect" | "ps" | "config"))
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+
+        // B takes down A's compose project, by its name.
+        let down = fleet.docker(TwoBoxes::B, ".", &[], &["compose", "-p", "deploy", "down"]);
+        let said = String::from_utf8_lossy(&down.stderr).to_string();
+        assert!(!down.status.success(), "B was let take down A's stack");
+        assert!(
+            said.contains("deploy-db-1 (box web-a)") && said.contains("deploy-web-1 (box web-a)"),
+            "the refusal does not say whose they are: {said}"
+        );
+        assert!(
+            said.contains("SKEIN_DOCKER_ANY_BOX=1 docker compose -p deploy down"),
+            "the refusal does not give the command to run once the person agrees: {said}"
+        );
+        assert_eq!(destructive(&fleet.reached()), Vec::<String>::new());
+
+        // B removes and stops A's containers by name, mixed in with its own.
+        for args in [
+            &["rm", "-f", "stackb-cache-1", "deploy-db-1"][..],
+            &["stop", "-t", "5", "deploy-web-1"][..],
+            &["container", "kill", "deploy-db-1"][..],
+        ] {
+            let out = fleet.docker(TwoBoxes::B, ".", &[], args);
+            assert!(
+                !out.status.success(),
+                "B was let run `docker {}`",
+                args.join(" ")
+            );
+            assert_eq!(destructive(&fleet.reached()), Vec::<String>::new());
+        }
+        assert_eq!(
+            fleet.labels().len(),
+            3,
+            "a container went: {:?}",
+            fleet.labels()
+        );
+
+        // The controls: each box on its own, and the person's agreement.
+        let own = fleet.docker(TwoBoxes::A, ".", &[], &["stop", "-t", "5", "deploy-db-1"]);
+        assert!(
+            own.status.success(),
+            "{}",
+            String::from_utf8_lossy(&own.stderr)
+        );
+        assert_eq!(destructive(&fleet.reached()), vec!["stop -t 5 deploy-db-1"]);
+        let own = fleet.docker(TwoBoxes::B, ".", &[], &["compose", "-p", "stackb", "down"]);
+        assert!(
+            own.status.success(),
+            "{}",
+            String::from_utf8_lossy(&own.stderr)
+        );
+        assert_eq!(
+            destructive(&fleet.reached()),
+            vec!["compose -p stackb down"]
+        );
+        let agreed = fleet.docker(
+            TwoBoxes::B,
+            ".",
+            &[("SKEIN_DOCKER_ANY_BOX", "1")],
+            &["rm", "-f", "deploy-web-1"],
+        );
+        assert!(agreed.status.success());
+        assert_eq!(destructive(&fleet.reached()), vec!["rm -f deploy-web-1"]);
+
+        // A stack started before compose was labelled: whose it is comes from where compose was
+        // run. One inside box A, one outside every box.
+        let a_dir = fleet.dir.join("fleet/web-a/tree/old");
+        fleet.holds(&format!("old-db-1||{}|old", a_dir.display()));
+        fleet.holds("stray-1||/srv/elsewhere|stray");
+        let out = fleet.docker(TwoBoxes::B, ".", &[], &["rm", "-f", "old-db-1", "stray-1"]);
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(!out.status.success());
+        assert!(
+            said.contains("old-db-1 (box web-a)")
+                && said.contains("stray-1 (no box: skein cannot tell whose it is)"),
+            "{said}"
+        );
+        fleet.reached();
+        let own = fleet.docker(TwoBoxes::A, ".", &[], &["rm", "-f", "old-db-1"]);
+        assert!(
+            own.status.success(),
+            "{}",
+            String::from_utf8_lossy(&own.stderr)
+        );
+        assert_eq!(destructive(&fleet.reached()), vec!["rm -f old-db-1"]);
+    }
+
+    /// **A prune reaches every box, so it asks first** (SKEIN-1520 (c)). Refused unless the caller
+    /// filtered it to this box's label or the person agreed, and the refusal offers the filtered
+    /// one.
+    ///
+    /// Fails if any prune passes unfiltered (the refused ones then reach the daemon), or if the
+    /// filtered one is refused too.
+    #[test]
+    fn a_prune_reaches_every_box_so_it_asks_first() {
+        let fleet = TwoBoxes::with_two_stacks();
+        for args in [
+            &["system", "prune", "-af"][..],
+            &["container", "prune", "-f"][..],
+            &["volume", "prune", "-a"][..],
+            &["--context", "default", "image", "prune"][..],
+            &["container", "prune", "--filter", "label=skein.box=web-a"][..],
+        ] {
+            let out = fleet.docker(TwoBoxes::B, ".", &[], args);
+            let said = String::from_utf8_lossy(&out.stderr).to_string();
+            assert!(!out.status.success(), "`docker {}` ran", args.join(" "));
+            assert!(
+                said.contains("docker container prune --filter label=skein.box=api-b"),
+                "the refusal does not offer the prune of this box's own: {said}"
+            );
+            assert_eq!(
+                fleet.reached(),
+                Vec::<String>::new(),
+                "`docker {}`",
+                args.join(" ")
+            );
+        }
+        for (env, args) in [
+            (
+                &[][..],
+                &[
+                    "container",
+                    "prune",
+                    "--filter",
+                    "label=skein.box=api-b",
+                    "-f",
+                ][..],
+            ),
+            (
+                &[][..],
+                &["container", "prune", "--filter=label=skein.box=api-b"][..],
+            ),
+            (
+                &[("SKEIN_DOCKER_ANY_BOX", "1")][..],
+                &["system", "prune", "-af"][..],
+            ),
+        ] {
+            let out = fleet.docker(TwoBoxes::B, ".", env, args);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(fleet.reached(), vec![args.join(" ")]);
+        }
     }
 
     /// The stop's two halves, and what each is for.
