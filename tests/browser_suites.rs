@@ -228,6 +228,11 @@ const BROWSER_SUITES: [&str; 32] = [
     // created or sized; the box's Agent terminal attaches and its home is the fixture's (SKEIN-627,
     // SKEIN-1310). The walk's own steps are next-firstrun's.
     "onboarding",
+    // /next open at an address skein refuses its sockets to, made a second origin for the same
+    // server by chromium's resolver: the refusal read as the page's origin and not a dropped
+    // connection, the setting and this page's host named, no tries of its own, Try again offered,
+    // and nothing run on the refused socket (SKEIN-1822).
+    "origin",
     "panecover",
     // Popups at /next with a box terminal behind them: a paste or a copy in a dialog's field or the
     // rail filter stays in that field, the terminal's own paste and OSC 52 copy still work, each
