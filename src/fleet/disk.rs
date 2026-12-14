@@ -456,12 +456,17 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 ///   [`crate::asks::box_requests_dir`] and [`crate::jobs::box_requests_dir`] rather than spelled
 ///   again here, so there is one path per queue and not two.
 ///
-/// **[`box_state`] is deliberately absent**, and that is a decision rather than an omission: it
-/// holds the box's conversation, and `sandbox::forget_box_files`' own doc says that must outlive
-/// the box.
+/// * the box's **`git-tokens/`** inside [`box_state`] (SKEIN-1242): the credentials the host
+///   minted for it, one per repository. Nothing reads them once the box is gone, and on the owner's
+///   fleet seven departed boxes still held theirs — live tokens for repositories no box served.
+///
+/// **The rest of [`box_state`] is deliberately absent**, and that is a decision rather than an
+/// omission: it holds the box's conversation, and `sandbox::forget_box_files`' own doc says that
+/// must outlive the box. Only `git-tokens/` is taken from it.
 fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
     vec![
         box_declared(name),
+        std::path::Path::new(&box_state(name)).join(crate::secret::FOR_A_BOX),
         std::path::PathBuf::from(crate::substrate::box_requests_dir(name)),
         std::path::PathBuf::from(crate::gitgate::box_requests_dir(name)),
         std::path::PathBuf::from(crate::asks::box_requests_dir(name)),
@@ -1610,6 +1615,43 @@ mod tests {
         assert!(
             live_box_names().unwrap().contains("web-other"),
             "a box with a tree stopped reading as live"
+        );
+    }
+
+    /// **A departed box's `git-tokens/` goes with it, and its conversation stays** (SKEIN-1242).
+    ///
+    /// The tokens are planted and asserted present first, since an absence that was never a
+    /// presence proves nothing; the transcript beside them is the half that must survive.
+    ///
+    /// **What would make this fail**: `git-tokens/` missing from [`box_side_state`] — *"a departed
+    /// box's git tokens outlived it"*. Or the whole of [`box_state`] in that list — *"the departed
+    /// box's conversation went with its tokens"*.
+    #[test]
+    fn a_departed_boxs_git_tokens_are_removed_and_its_conversation_kept() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-other"], &[]);
+        let state =
+            std::path::PathBuf::from(box_state(&crate::util::Name::new("web-main").unwrap()));
+        let tokens = state.join(crate::secret::FOR_A_BOX);
+        std::fs::create_dir_all(tokens.join("read")).unwrap();
+        std::fs::write(tokens.join("o%2Fweb"), "skein-test-token").unwrap();
+        std::fs::create_dir_all(state.join("projects")).unwrap();
+        std::fs::write(state.join("projects").join("talk.jsonl"), "{}").unwrap();
+        assert!(
+            tokens.join("o%2Fweb").exists(),
+            "the fixture token was never planted"
+        );
+
+        let gone = forget_departed_box("web-main").expect("a box that is gone is answerable");
+        assert!(
+            !tokens.exists(),
+            "a departed box's git tokens outlived it: {gone:?}"
+        );
+        assert!(
+            state.join("projects").join("talk.jsonl").exists(),
+            "the departed box's conversation went with its tokens"
         );
     }
 
