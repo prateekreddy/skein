@@ -606,7 +606,7 @@ struct Docker {
 }
 
 fn docker(args: &[&str]) -> Result<String, String> {
-    let mut command = Command::new("docker");
+    let mut command = Command::new(crate::fleet::docker_program());
     command.args(args).stdin(Stdio::null());
     let out = crate::util::bounded_output(&mut command, "docker", DOCKER_TIMEOUT)?;
     if !out.status.success() {

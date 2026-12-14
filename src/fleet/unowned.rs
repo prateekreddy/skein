@@ -528,12 +528,13 @@ pub fn unowned_report() -> Option<UnownedRow> {
     LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// The real `docker`, bounded, because a wedged daemon is one of the things this reports on and
-/// must not hang the pass. A non-zero exit that still printed something is kept: `inspect` exits
-/// 1 when one container of many has just gone, and prints the rest.
+/// The real `docker` ([`docker_program`], which refuses a test that has not named a fake), bounded,
+/// because a wedged daemon is one of the things this reports on and must not hang the pass. A
+/// non-zero exit that still printed something is kept: `inspect` exits 1 when one container of many
+/// has just gone, and prints the rest.
 fn real_docker(args: &[&str]) -> Result<String, String> {
     let out = crate::util::output_with_timeout_why(
-        std::process::Command::new("docker").args(args),
+        std::process::Command::new(docker_program()).args(args),
         Duration::from_secs(60),
     )?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();

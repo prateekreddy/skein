@@ -327,6 +327,9 @@ mod tests {
         let fleet = dir.join("fleet");
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &fleet);
+        // The plan asks docker which volumes stay behind, and a docker that is not there is the
+        // answer this test reads; the machine's own daemon is not this test's (SKEIN-1408).
+        env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         fs::create_dir_all(&fleet).unwrap();
         fs::create_dir_all(&home).unwrap();
         let store = home.join("repos/acme/store/data");

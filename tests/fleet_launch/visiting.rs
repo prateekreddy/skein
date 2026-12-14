@@ -61,6 +61,8 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
     pins.set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
         .set("SKEIN_RUNTIME_PACKAGES", "")
+        // The destroy at the end runs the box's docker teardown (SKEIN-1408).
+        .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
         // What the sandbox hands every other box, each of which a visiting box must not inherit.
         .set("ANTHROPIC_API_KEY", "skein-test-proxy-placeholder")
         .set("MCP_GATEWAY_URL", "http://127.0.0.1:1/skein-test-gateway")

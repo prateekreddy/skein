@@ -37,10 +37,11 @@ pub fn box_container_cgroup(name: &str) -> String {
 /// keeps it from being silent.
 pub fn box_containers_kill(name: &str) -> String {
     format!(
-        "if command -v docker >/dev/null 2>&1; then \
-           docker ps -aq --filter {filter} 2>/dev/null | xargs -r docker rm -f >/dev/null 2>&1 || true; \
+        "if command -v {docker} >/dev/null 2>&1; then \
+           {docker} ps -aq --filter {filter} 2>/dev/null | xargs -r {docker} rm -f >/dev/null 2>&1 || true; \
          fi; \
          sudo sh -c 'echo 1 > \"$1\"' _ {kill} 2>/dev/null || true",
+        docker = sh_quote(&docker_program()),
         filter = sh_quote(&format!("label={CONTAINER_LABEL}={name}")),
         kill = sh_quote(&format!("{}/cgroup.kill", box_container_cgroup(name))),
     )
@@ -55,16 +56,53 @@ pub fn box_containers_kill(name: &str) -> String {
 /// the shape of the bug this whole item is about, one layer up.
 pub fn unattributed_containers() -> String {
     format!(
-        "if command -v docker >/dev/null 2>&1; then \
-           orphans=\"$(docker ps --filter label={label} --format '{{{{.Names}}}}' 2>/dev/null)\"; \
-           all=\"$(docker ps --format '{{{{.Names}}}}' 2>/dev/null)\"; \
+        "if command -v {docker} >/dev/null 2>&1; then \
+           orphans=\"$({docker} ps --filter label={label} --format '{{{{.Names}}}}' 2>/dev/null)\"; \
+           all=\"$({docker} ps --format '{{{{.Names}}}}' 2>/dev/null)\"; \
            for c in $all; do \
              case \" $orphans \" in *\" $c \"*) continue ;; esac; \
              echo \"skein: container $c belongs to no box skein can name, so stopping a box does not stop it\" >&2; \
            done; \
          fi",
+        docker = sh_quote(&docker_program()),
         label = CONTAINER_LABEL,
     )
+}
+
+/// The docker CLI skein runs: plain `docker` from `$PATH` — and **in a test process, the fixture
+/// `$SKEIN_TEST_DOCKER` names, or a refusal** (SKEIN-1408), the rule [`crate::util::fleet_root`]
+/// and [`crate::github::api_base`] hold for the fleet and for GitHub.
+///
+/// The live daemon is not under `$SKEIN_FLEET_ROOT`: `docker` finds it through `/run/docker.sock`,
+/// `$DOCKER_HOST` or a context, so pinning the fleet root does nothing to keep a test off it. And a
+/// test reached it. `sandbox`'s stop test runs [`unattributed_containers`] for real, and a full
+/// `cargo test` printed "container … belongs to no box" for every container this machine was
+/// running. The same scripts' [`box_containers_kill`] sends `docker rm -f` to whatever carries the
+/// test box's label. `volume`'s move plan and [`watch_unowned`] ask the daemon directly.
+///
+/// So every docker call in skein goes through here. A test names a fake, a recording one or a
+/// path where nothing is, and one that names nothing is refused before anything runs.
+///
+/// **Outside a test the variable is not read at all.** It is a test seam. Honouring it in production
+/// would hand whoever sets the server's environment a way to change what the stop script runs.
+pub fn docker_program() -> String {
+    if !crate::util::in_test() {
+        return "docker".into();
+    }
+    match std::env::var("SKEIN_TEST_DOCKER")
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
+        Some(fixture) => fixture,
+        None => panic!(
+            "$SKEIN_TEST_DOCKER is unset in a test process (${marker}). Refusing to run the real \
+             `docker`: it talks to whatever daemon this machine has, which on a machine running \
+             skein is the owner's, and the stop script sends that daemon `docker rm -f` \
+             (SKEIN-1408). Pin $SKEIN_TEST_DOCKER to a fake docker this test made, or to a path \
+             where nothing is (`/dev/null/docker`) if docker is not what is being asserted.",
+            marker = crate::util::TEST_MARKER,
+        ),
+    }
 }
 
 /// Where dockerd is told to put the containers it runs: **inside** the workload cgroup, beside the
@@ -521,9 +559,12 @@ mod tests {
     /// The stop's two halves, and what each is for.
     #[test]
     fn stopping_a_box_removes_its_containers_and_can_still_reach_them_without_the_daemon() {
+        let _g = env_lock();
+        let mut pins = env_pins();
+        pins.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         let script = box_containers_kill("web-feat-x");
         assert!(
-            script.contains("docker rm -f"),
+            script.contains("'/dev/null/docker' rm -f"),
             "killing a container's processes leaves the daemon believing it runs: {script}"
         );
         assert!(
@@ -542,5 +583,42 @@ mod tests {
                 .starts_with(&format!("/sys/fs/cgroup{CONTAINER_CGROUP}/")),
             "the box's containers left the parent the fleet's ceiling is on"
         );
+    }
+
+    /// **A test that has not named a docker is refused, and one that has gets that docker**
+    /// (SKEIN-1408). The scripts and both direct callers take their program from here, so this is
+    /// the one place a test can be kept off the machine's real daemon.
+    ///
+    /// What would make it fail: the guard answering `docker` when the variable is unset (the
+    /// sabotage that was run: `refused` comes back `Ok("docker")`), or the scripts going back to a
+    /// bare `docker`, which the second half catches in each of them.
+    #[test]
+    fn a_test_that_has_not_named_a_docker_is_refused_the_real_one() {
+        let _g = env_lock();
+        let mut pins = env_pins();
+        pins.set("SKEIN_TEST_DOCKER", "");
+        let refused = std::panic::catch_unwind(docker_program);
+        let said = refused
+            .as_ref()
+            .err()
+            .and_then(|e| e.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        assert!(
+            refused.is_err() && said.contains("$SKEIN_TEST_DOCKER is unset"),
+            "an unpinned test was handed a docker rather than refused: {refused:?}"
+        );
+
+        pins.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        assert_eq!(docker_program(), "/dev/null/docker");
+        for (what, script) in [
+            ("the stop's removal", box_containers_kill("web-feat-x")),
+            ("the stop's orphan report", unattributed_containers()),
+        ] {
+            let bare = script.replace("'/dev/null/docker'", "").contains("docker ");
+            assert!(
+                !bare,
+                "{what} runs a `docker` other than the one the test named:\n{script}"
+            );
+        }
     }
 }

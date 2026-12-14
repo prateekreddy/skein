@@ -623,6 +623,12 @@ mod linux {
                     "PATH".to_string(),
                     format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap()),
                 ),
+                // The rig's docker, named: `fleet::docker_program` refuses a test that has not,
+                // rather than run whatever `docker` is on this machine (SKEIN-1408).
+                (
+                    "SKEIN_TEST_DOCKER".to_string(),
+                    self.bin.join("docker").display().to_string(),
+                ),
                 (
                     "HOME".to_string(),
                     self.base.join("user-home").display().to_string(),

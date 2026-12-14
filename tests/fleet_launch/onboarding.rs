@@ -113,7 +113,9 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
         .set("SKEIN_RUNTIME_PACKAGES", "")
         .set("HOME", &sandbox_home)
-        .set("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"));
+        .set("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"))
+        // The stop and destroy below run the box's docker teardown (SKEIN-1408).
+        .set("SKEIN_TEST_DOCKER", common::NO_DOCKER);
 
     let store = root.join("store");
     fs::create_dir_all(&store).unwrap();

@@ -341,6 +341,12 @@ export async function startServer({ door, env = {}, token = "", cwd = REPO, trie
   // GitHub remote at boot (`ci::watch_pass`, SKEIN-1554), and `github::api_base` refuses an unpinned
   // test process by panicking on that thread. Before the spread: a suite with a stub names it.
   childEnv.SKEIN_GITHUB_API = "http://127.0.0.1:1";
+  // And docker where nothing is (SKEIN-1408): a stop or destroy the page asks for runs the box's
+  // docker teardown, `docker rm -f` included, and the server's unowned-container pass asks docker at
+  // boot. `fleet::docker_program` refuses a test process that names no docker, and the machine's
+  // own daemon is never this suite's. `/dev/null` is not a directory, so nothing can be there.
+  // Before the spread: a suite with a fake docker of its own names it.
+  childEnv.SKEIN_TEST_DOCKER = "/dev/null/docker";
   // **`$SKEIN_LISTEN_INHERITED_ONLY` goes, and it is the pin the block above says to write when a
   // name is given a real meaning again** (SKEIN-962). It now has one: `apiauth` reads it to decide
   // where `$SKEIN_NO_API_AUTH` is refused, so a server carrying it and the switch serves nothing

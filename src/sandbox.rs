@@ -1576,9 +1576,37 @@ mod tests {
     /// shed by forking — which is what `tmux kill-server` could not say.
     ///
     /// `sudo` is shimmed to run its argument, the same way the launcher's ceiling test does.
+    /// A docker that writes each call it is given to `<dir>/docker.log` and answers `ps --format`
+    /// with one unlabelled container, for the scripts to run instead of this machine's daemon
+    /// (SKEIN-1408). Pinned as `$SKEIN_TEST_DOCKER`, which `fleet::docker_program` refuses a test
+    /// without.
+    fn recording_docker(dir: &std::path::Path, pins: &mut crate::testutil::EnvPins) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let docker = dir.join("docker");
+        fs::write(
+            &docker,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> {log}\n\
+                 case \"$*\" in \"ps --format\"*) echo stray-db ;; esac\n",
+                log = sh_quote(&dir.join("docker.log").to_string_lossy()),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+        pins.set("SKEIN_TEST_DOCKER", &docker);
+        docker
+    }
+
+    /// **What failed SKEIN-1408 is the last assertion**: the stop's docker calls reach the fixture,
+    /// so the orphan report names the fixture's `stray-db` rather than this machine's containers.
+    /// Broken by a bare `docker` in `unattributed_containers` (the sabotage that was run: the log
+    /// has no `ps --format` line, and the real containers are listed on stderr again).
     #[test]
     fn stopping_a_box_reaches_the_processes_that_left_its_tmux_tree() {
+        let _g = env_lock();
+        let mut pins = crate::testutil::env_pins();
         let dir = tempdir();
+        recording_docker(&dir, &mut pins);
         let cg = dir.join("cgroup/skein/thing-x");
         fs::create_dir_all(&cg).unwrap();
         fs::write(cg.join("cgroup.kill"), "").unwrap();
@@ -1614,6 +1642,19 @@ mod tests {
             "a box without a cgroup must stop rather than report an error"
         );
         assert!(!bare_sock.exists());
+
+        let asked = fs::read_to_string(dir.join("docker.log")).unwrap_or_default();
+        for call in [
+            "ps -aq --filter label=skein.box=thing-x",
+            "ps --filter label=skein.box --format {{.Names}}",
+            "ps --format {{.Names}}",
+        ] {
+            assert!(
+                asked.lines().any(|l| l == call),
+                "the stop did not ask the test's docker `{call}`, so it asked another one — the \
+                 machine's own daemon, if it has one. The test's docker was asked:\n{asked}"
+            );
+        }
     }
 
     /// Destroying does the same and then some, and a cgroup that will not go away is not a failure.
@@ -1626,6 +1667,8 @@ mod tests {
     fn destroying_a_box_ends_it_and_survives_a_cgroup_that_will_not_go() {
         let _g = env_lock();
         let dir = tempdir();
+        let mut pins = crate::testutil::env_pins();
+        recording_docker(&dir, &mut pins);
         env::set_var("SKEIN_FLEET_ROOT", dir.join("boxes"));
         let cg = dir.join("cgroup/skein/thing-x");
         fs::create_dir_all(&cg).unwrap();
@@ -1664,6 +1707,8 @@ mod tests {
     fn destroying_a_box_removes_its_leaf_and_job_cgroups() {
         let _g = env_lock();
         let dir = tempdir();
+        let mut pins = crate::testutil::env_pins();
+        recording_docker(&dir, &mut pins);
         env::set_var("SKEIN_FLEET_ROOT", dir.join("boxes"));
         let cg = dir.join("cgroup/skein/thing-x");
         for child in ["box", "job-j-1"] {
