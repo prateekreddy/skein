@@ -99,6 +99,7 @@ fn main() {
             None => Err("usage: skein delete-copy <repo-id> [--confirm <repo-id>]".into()),
         },
         "doctor" => cmd_doctor(),
+        "usage" => cmd_usage(rest),
         "announce" => cmd_announce(),
         "migrate" => {
             match rest.first().map(String::as_str) {
@@ -230,6 +231,9 @@ skein cockpit-stop    stop the cockpit; its port stays held and every box keeps 
 skein shared import <box> [--include <name> ...] [--apply]\n  \
                        inspect/import durable files from a box's private home\n  \
 skein doctor          check registry, tools, and the shared sandbox if one is on\n  \
+skein usage --rereads [--dir <claude-projects>] [--json]\n  \
+                      what not re-reading unchanged files would have saved, replayed from\n  \
+                      transcripts on disk (calls no model; prints counts, never text)\n  \
 skein announce        tell the fleet if its disk has just crossed the line (nothing is\n  \
                       deleted; silent while the figure has not moved across it)\n  \
 skein migrate <dir>   copy this installation onto another volume (nothing is deleted)\n  \
@@ -830,6 +834,106 @@ fn pad_colored(s: &str, visible: usize, w: usize) -> String {
 
 /// Preflight: is the registry resolvable and are the external tools skein drives present?
 /// Always returns Ok — it's a report, not a gate. Failures print, they don't abort.
+/// `skein usage --rereads [--dir <claude-projects>] [--json]` — the offline counterfactual for
+/// T5, "do not re-read what has not changed" (SKEIN-1072): what skipping repeat reads would have
+/// saved across the fleet's transcripts, and how many of those skips would have served a stale
+/// file. It calls no model. `--dir` replays one transcript directory instead of every box's.
+fn cmd_usage(opts: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: skein usage --rereads [--dir <claude-projects>] [--json]";
+    if !opts.iter().any(|a| a == "--rereads") {
+        return Err(USAGE.into());
+    }
+    let dir = flag(opts, "--dir");
+    for (i, a) in opts.iter().enumerate() {
+        let value_of_dir = i > 0 && opts[i - 1] == "--dir";
+        if !value_of_dir && !matches!(a.as_str(), "--rereads" | "--dir" | "--json") {
+            return Err(format!("unknown argument {a:?}; {USAGE}"));
+        }
+    }
+    let report = match &dir {
+        Some(d) => {
+            let path = std::path::PathBuf::from(d);
+            if !path.is_dir() {
+                return Err(format!("{d} is not a directory; {USAGE}"));
+            }
+            skein::usage::counterfactual::replay(&[path])
+        }
+        None => skein::usage::counterfactual::replay_fleet(),
+    };
+    if opts.iter().any(|a| a == "--json") {
+        let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        println!("{json}");
+        return Ok(());
+    }
+    let money = |c: f64| format!("${c:.2}");
+    let pct = |part: u64, whole: u64| {
+        if whole == 0 {
+            "-".to_string()
+        } else {
+            format!("{:.1}%", part as f64 * 100.0 / whole as f64)
+        }
+    };
+    println!(
+        "{BOLD}offline counterfactual{RESET} {DIM}(no model was called){RESET}\n  \
+         {} transcripts, {} requests after the (message id, request id) dedupe",
+        report.transcripts, report.requests
+    );
+    match report.tokens_per_char {
+        Some(k) => println!(
+            "  {k:.3} tokens per character, {DIM}APPROXIMATE: measured from {} gaps between \
+             consecutive requests{RESET}",
+            report.ratio_gaps
+        ),
+        None => println!(
+            "  {DIM}no gap between requests held only tool results, so no token figure \
+             below can be measured and each reads 0{RESET}"
+        ),
+    }
+    println!(
+        "  every tool result: {} results, ~{} tokens, ~{}",
+        report.tool_results.results,
+        report.tool_results.tokens,
+        money(report.tool_results.cost)
+    );
+    for t in &report.techniques {
+        println!("\n{BOLD}{}{RESET}  {}", t.id, t.name);
+        let row = |label: &str, m: &skein::usage::counterfactual::Measure| {
+            println!(
+                "  {label:<10} {:>8} results  ~{:>12} tokens  ~{:>10}  {:>6} of baseline tokens",
+                m.results,
+                m.tokens,
+                money(m.cost),
+                pct(m.tokens, t.baseline.tokens)
+            );
+        };
+        row("baseline", &t.baseline);
+        row("saving", &t.saving);
+        row("UNSAFE", &t.unsafe_repeats);
+        let after: Vec<String> = t
+            .unsafe_after
+            .iter()
+            .map(|(k, n)| format!("{k} {n}"))
+            .collect();
+        println!(
+            "  {DIM}unsafe, by what came between: {}{RESET}",
+            after.join(", ")
+        );
+    }
+    println!(
+        "\n{DIM}tokens are approximate; dollars are priced at the rates of {}, a result carried \
+         as one cache write and then a cache read per later request until a compaction{RESET}",
+        report.prices_as_of
+    );
+    if report.unpriced_tokens > 0 {
+        println!(
+            "{DIM}~{} tool-result tokens ran on a model the price table does not know and are \
+             not in any dollar figure{RESET}",
+            report.unpriced_tokens
+        );
+    }
+    Ok(())
+}
+
 fn cmd_doctor() -> Result<(), String> {
     const OK: &str = "\x1b[32m✓\x1b[0m";
     const BAD: &str = "\x1b[31m✗\x1b[0m";
