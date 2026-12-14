@@ -77,7 +77,8 @@ impl Approver for Unattended {
     fn approve(&self, request: &Request, what: &str) -> Result<(), String> {
         Err(format!(
             "{what} for {} was not run: this warden has no approval surface, and a privileged host \
-             command needs a human at the host to confirm it (architecture §8.1). Operation {}.",
+             command needs a human at the host to confirm it (architecture §8.1). Operation {}. \
+             Start skein-warden again from a terminal a person can answer at.",
             request.sandbox, request.operation
         ))
     }
@@ -170,8 +171,9 @@ pub fn undone(
                 .map_err(|why| {
                     format!(
                         "the sandboxes on this host could not be listed, so whether {} is there \
-                         is not known: {why}",
-                        request.sandbox
+                         is not known: {why}. {}",
+                        request.sandbox,
+                        crate::sightings::ASK_BY_HAND
                     )
                 })?
                 .sandboxes
@@ -757,7 +759,12 @@ fn run(argv: &[String], env: &[(String, String)]) -> Result<String, String> {
         .args(argv)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .output()
-        .map_err(|e| format!("could not run `sbx`: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "could not run `sbx`: {e}. The warden runs the `sbx` on its own PATH, so start it \
+                 again from a shell where `sbx` runs"
+            )
+        })?;
     match out.status.success() {
         true => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
         false => Err(format!(
@@ -1104,6 +1111,17 @@ mod tests {
                 "a refusal has to say which operation it is about: {why}"
             );
         }
+        // And it says what to do (SKEIN-752). What would make it fail: the step dropped.
+        // The head is the rendered command, which is `described`'s and asserted where it lives.
+        assert!(
+            refused.ends_with(
+                " for skein-fleet was not run: this warden has no approval surface, and a \
+                 privileged host command needs a human at the host to confirm it (architecture \
+                 §8.1). Operation op-1. Start skein-warden again from a terminal a person can \
+                 answer at."
+            ),
+            "{refused}"
+        );
     }
 
     /// The approval text is built from the arguments the warden will itself run.
