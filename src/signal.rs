@@ -48,13 +48,11 @@ use std::time::Duration;
 /// is what keeps `act` out of the module that owns them.
 ///
 /// The list is exhaustive on purpose: an act that settles the one somebody happened to think of is
-/// the bug this exists to end, and a fifth gate added without a name here cannot be declared.
+/// the bug this exists to end, and a fourth gate added without a name here cannot be declared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Remembered {
     /// Which boxes have a live session.
     BoxLiveness,
-    /// What sandboxes exist on this machine.
-    SandboxListing,
     /// How much of the shared disk each box is using.
     BoxDisk,
     /// The sandbox's own memory, CPU and disk totals.
