@@ -333,6 +333,35 @@ cited_by = ["docs/recovery-survey.md"]
 line = "(StatusCode::NOT_FOUND, skein::repos::no_such_repo(id)).into_response()"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/bin/skein-server/repomove.rs:843"]
+line = "/// removed however it ends: a move whose stream did not finish is sent again from a new pack."
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/bin/skein-server/repomove.rs:906"]
+line = "\"Copying stopped: {why}\\nNothing was started on {to}, and it kept nothing of \\"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/bin/skein-server/repomove.rs:915"]
+line = "let answer = match skein::repos::confirm_arrival(&id, &landed.code) {"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/bin/skein-server/repomove.rs:1013"]
+line = "\"{} ran out of room or could not write: {e}\","
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/bin/skein-server/repomove.rs:1024"]
+line = "let _ = std::fs::remove_file(&partial);"
+window = "if let Err(why) = wrote {\u000blet _ = std::fs::remove_file(&partial);\u000breturn machine_refused(StatusCode::BAD_REQUEST, why);"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/bin/skein-server/repomove.rs:1047"]
+line = "code: skein::repos::arrival_code(&bundle),"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/bin/skein-server/repomove.rs:1062"]
+line = "pub(super) async fn machine_repo_start("
+cited_by = ["docs/designs/move-a-repo.md"]
+
 ["src/bin/skein-server/repos.rs:349"]
 line = "\"no folder was uploaded for {name}: choose the folder again\""
 cited_by = ["docs/recovery-survey.md"]
@@ -1864,6 +1893,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"{id} was not moved from here, so it runs here already and there is no copy of it to \\"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/repos/moved.rs:223"]
+line = "pub fn bring_back(id: &str, typed: Option<&str>) -> Result<Repo, String> {"
+cited_by = ["docs/designs/move-a-repo.md"]
+
 ["src/repos/record.rs:116"]
 line = "pub archived: bool,"
 cited_by = ["docs/designs/move-a-repo.md"]
@@ -2171,6 +2204,10 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/volume/repo.rs:752"]
 line = "\"the free space at {} could not be read. Nothing was imported. \\"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/volume/repo.rs:780"]
+line = "Err(Stop::Bad(why)) => {"
+cited_by = ["docs/designs/move-a-repo.md"]
 
 ["src/volume/repo.rs:783"]
 line = "place; the refused unit was discarded. {id} is not registered here. Pack it \\"
