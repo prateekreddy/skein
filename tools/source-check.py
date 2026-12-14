@@ -34,6 +34,22 @@ checker that stopped at skein would be silent about the reaches that matter most
   python3 tools/source-check.py --update  merge the code's counts into the allow-list
   python3 tools/source-check.py --update --prune   …and apply the removals it otherwise refuses
   python3 tools/source-check.py --show    print where each Source is spelled, and what it records
+  python3 tools/source-check.py --tests   print where each Source is spelled in TEST code; not gated
+
+**The test half is counted on request and never gated** (SKEIN-910). The cut above throws it away,
+and until `--tests` nothing reported it either, so a test spawning `tmux` or `curl` was invisible
+to every tool here. It is reported rather than checked for three reasons. The law is about what
+ships: `docs/architecture.md` §2.3 governs how skein reaches a box, and a test that starts its own
+`tmux -S` on a temp socket or talks to a fixture server on 127.0.0.1 reaches nothing of anybody's.
+The spelling cannot tell a reach from a mention in test code, which is the reason the cut exists at
+all: a fixture that writes `nsenter` into an expected string counts exactly as a spawn does, so a
+gated test count would mostly be counting assertions. And what makes a test reach dangerous is not
+which Source it spells but where it points — the live fleet — and that is closed where a test
+resolves `$SKEIN_HOME` and `$SKEIN_FLEET_ROOT` (a test that has not pinned them panics;
+`docs/decisions/tests-never-reach-a-live-fleet.md`), which a count of spellings could not do. So
+`--tests` is for reading: to find a test's reaches when you are asking that question, counted the
+way the gate counts the shipped half. The integration tests under `tests/` are not read: they
+belong to no unit of either crate.
 """
 
 import os, re, sys, collections, tomllib
@@ -143,6 +159,16 @@ def shipped_in(paths):
     return rustcut.uncommented(rustcut.split_unit(paths, CRATE_DIRS)[0])
 
 
+def tests_in(paths):
+    """The TEST half of a whole unit: `#[cfg(test)]` items and whole-file test modules, uncommented.
+
+    The other half of the same `split_unit` call `shipped_in` makes, so the two can never disagree
+    about where the line between them is. Read only by `--tests`; see the module doc for why it is
+    reported and not gated (SKEIN-910).
+    """
+    return rustcut.uncommented(rustcut.split_unit(paths, CRATE_DIRS)[1])
+
+
 # How a Source is spelled in the shell scripts a unit embeds with `include_str!`. A script that
 # ships inside a unit's binary and runs in a box or a sandbox reaches as surely as a spawn in the
 # unit's Rust does, and the Rust patterns never see it: `box-session.sh`'s git shim probes GitHub
@@ -214,6 +240,21 @@ def read_reaches():
         for script in embedded_shell(paths).values():
             for source, hits in shell_reaches_in(script).items():
                 found[source][unit] += hits
+    return found
+
+
+def read_test_reaches():
+    """{source: Counter(unit -> hits)} over the test half of every unit — `--tests` only.
+
+    `source` is skipped for the reason `read_reaches` gives. Embedded shell is not read: an
+    `include_str!` in test code is a fixture script, and its reaches are the fixture's.
+    """
+    found = {name: collections.Counter() for name in SPELLINGS}
+    for unit, paths in units():
+        if unit == "source":
+            continue
+        for source, hits in reaches_in(tests_in(paths)).items():
+            found[source][unit] += hits
     return found
 
 
@@ -479,6 +520,23 @@ def self_check():
             "fixtures is how `sbx fleet(18)` was reported for a file with three reaches "
             "(SKEIN-478)." % (reaches_in(body),)
         )
+    # `--tests` counts the other half of the same fixture (SKEIN-910): the test module spells
+    # `nsenter` once and `curl` once, and the `TEST_CEILING` const spells nothing. Read through
+    # `tests_in`, the function `--tests` calls, from a file, because that is what it takes.
+    # Falsify by reading `[0]` in `tests_in` — it then counts the shipped half, `http` and
+    # `socket` — or by giving `read_test_reaches` anything but `tests_in`.
+    import inspect, tempfile
+    with tempfile.TemporaryDirectory(prefix="source-check-self-") as tmp:
+        fixture = os.path.join(tmp, "fixture.rs")
+        with open(fixture, "w", encoding="utf-8") as f:
+            f.write(SELF_CHECK)
+        tested = reaches_in(tests_in([fixture]))
+    if tested != {"enter": 1, "http": 1} or "tests_in(paths)" not in inspect.getsource(read_test_reaches):
+        raise SystemExit(
+            "source-check: its own `--tests` count is broken — the fixture's test half spells "
+            "`enter` once and `http` once, and this gate counted %r, or `read_test_reaches` no "
+            "longer reads `tests_in` (SKEIN-910)." % (tested,)
+        )
     if len(body.split("\n")) != len(SELF_CHECK.split("\n")):
         raise SystemExit(
             "source-check: its own cut is broken — the cut moved line numbers, so nothing this "
@@ -702,6 +760,18 @@ def main():
     spec = load_spec()
     if "--show" in sys.argv:
         show(found, spec)
+        return 0
+    if "--tests" in sys.argv:
+        tested = read_test_reaches()
+        for source, hits in tested.items():
+            cells = [f"{unit}({n})" for unit, n in sorted(hits.items())]
+            print(f"{source:8} " + (", ".join(cells) or "nowhere"))
+        total = sum(sum(h.values()) for h in tested.values())
+        print(
+            f"\n{total} reach(es) spelled in test code across "
+            f"{len({u for h in tested.values() for u in h})} units. Reported, not gated: see the "
+            f"module doc of tools/source-check.py (SKEIN-910)."
+        )
         return 0
     if "--update" in sys.argv:
         return update(found, prune="--prune" in sys.argv)

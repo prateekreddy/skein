@@ -1444,6 +1444,51 @@ def rekey(ledger, cites, moves):
     return fresh, collisions
 
 
+def unrepaired(findings, moves, after):
+    """The findings in `after` that a `--relocate --write` run is answerable for. SKEIN-982.
+
+    Matched by CITATION — document, document line, cited file and cited line — and never by the
+    document line alone. A row that cites two lines, one relocatable and one `ambiguous`, used to
+    be read as a failed repair: the ambiguous neighbour stood on a "line this run touched", and the
+    run said "the repair did not take" about a citation it had moved correctly.
+
+    Every finding the run started with on a rewritten line, other than the moves themselves, is
+    EXPECTED to still be there afterwards, and is subtracted once per occurrence; whatever is left
+    is the run's. That one subtraction covers each way a repair can go wrong:
+
+      · a rewrite that did not land leaves the citation at its old address, still a finding, and
+        nothing expected it;
+      · a rewrite that landed with no ledger entry behind it is a new finding at the new address;
+      · a neighbour the rewrite garbled is a finding that was not there before;
+      · and a moved citation landing on the address of a stuck neighbour (SKEIN-1653's shape, one
+        line moving onto its sibling's old number) is still caught, because the neighbour is
+        subtracted ONCE and the second finding at that address is left over.
+
+    The verdict is not part of the match. The run before the write asked the provenance rule and
+    the read-back does not, so a neighbour's verdict may be worded differently on each side
+    without anything having changed about it.
+    """
+    moved = {id(c) for c, _ in moves}
+    lines = {(c.doc, c.doc_line) for c, _ in moves}
+
+    def at(c):
+        return (c.doc, c.doc_line, c.target, c.line)
+
+    expected = {}
+    for c, _, _ in findings:
+        if (c.doc, c.doc_line) in lines and id(c) not in moved:
+            expected[at(c)] = expected.get(at(c), 0) + 1
+    left = []
+    for c, v, d in after:
+        if (c.doc, c.doc_line) not in lines:
+            continue
+        if expected.get(at(c), 0):
+            expected[at(c)] -= 1
+            continue
+        left.append((c, v, d))
+    return left
+
+
 def record(cites, ledger, tree, gone=None):
     """Add an anchor for every citation that has not got one. Returns (added, refused, pruned).
 
@@ -2491,6 +2536,53 @@ def self_check():
             f" with that document as `cited_by` — pruned {pruned}, ledger {gone_ledger}"
         )
 
+    # 32. ONE ROW, ONE CITATION RELOCATABLE AND ONE `ambiguous` (SKEIN-982). Two lines went in
+    #     above both: `:2` moves to `:4`, and `:8`'s anchor is now at `:10` and `:14`, so it is a
+    #     person's. `--relocate --write` moves the first, and the read-back still finds the second
+    #     on the same document line — which the old match, by `(doc, doc_line)`, called a repair
+    #     that did not take. Falsify by matching on the document line alone in `unrepaired`: the
+    #     first assertion goes red. The second keeps the fix from being "report nothing": the same
+    #     row with the rewrite NOT applied must still be the run's failure.
+    both_file = SELF_TARGET + SELF_TWICE
+    both_ledger = {
+        "src/fake.rs:2": {"line": norm(SELF_TARGET[1])},
+        "src/fake.rs:8": {"line": norm(SELF_TWICE[1])},
+    }
+    pair_row = "| mixed | `src/fake.rs:2`, `src/fake.rs:8` | both |"
+    pair = [
+        Cite("docs/one.md", 1, "src/fake.rs:2", "src/fake.rs", 2, row=pair_row),
+        Cite("docs/one.md", 1, "src/fake.rs:8", "src/fake.rs", 8, row=pair_row),
+    ]
+    both_tree = FakeTree(["// added"] * 2 + both_file)
+    before = check(pair, dict(both_ledger), both_tree)
+    moves, _ = relocate(before)
+    if sorted((c.key, v) for c, v, _ in before) != [("src/fake.rs:2", "moved"), ("src/fake.rs:8", "ambiguous")] or [
+        d for _, d in moves
+    ] != ["src/fake.rs:4"]:
+        bad.append(f"the SKEIN-982 fixture is not one moved and one ambiguous citation: {before}")
+    else:
+        fresh, _ = rekey(dict(both_ledger), pair, moves)
+
+        def read_back(row):
+            return [
+                Cite("docs/one.md", 1, f"{t[1]}:{t[2]}", t[1], t[2], row=row)
+                for t in prose.citations(row, True)
+            ]
+
+        written = rewrite_doc([pair_row], planned(moves)["docs/one.md"])[0]
+        after = check(read_back(written), dict(fresh), both_tree)
+        if unrepaired(before, moves, after):
+            bad.append(
+                "a relocated citation was reported as a repair that did not take, because an"
+                f" `ambiguous` one shares its document line — {unrepaired(before, moves, after)}"
+            )
+        after = check(read_back(pair_row), dict(fresh), both_tree)
+        if [c.key for c, _, _ in unrepaired(before, moves, after)] != ["src/fake.rs:2"]:
+            bad.append(
+                "a relocation whose rewrite never reached the document was not reported as a"
+                f" repair that did not take — got {unrepaired(before, moves, after)}"
+            )
+
     return bad
 
 
@@ -2724,8 +2816,7 @@ def main(argv):
         # (SKEIN-647, 794, 804) — so the numbers here cost a second scan, on purpose.
         after_cites, _ = scan(prose.citation_sources(), index, everything)
         after = check(after_cites, read_ledger(), Tree(), {}, history)
-        sites = {(c.doc, c.doc_line) for c, _ in moves}
-        unrepaired = [(c, v, d) for c, v, d in after if (c.doc, c.doc_line) in sites]
+        failed = unrepaired(findings, moves, after)
 
         print(
             f"\n{len(moves)} citation(s) rewritten; {LEDGER_REL} rekeyed to match"
@@ -2738,15 +2829,18 @@ def main(argv):
         for cite, verdict, detail in after:
             print(f"  {verdict:10s} {cite}  {detail}")
         say_withheld()
-        if unrepaired:
+        if failed:
             sys.stdout.flush()
             print(
-                f"\n{len(unrepaired)} of the finding(s) above stands at a citation THIS RUN JUST"
-                " REWROTE, so the repair did not take: the documents and the ledger do not agree"
-                " about a line this run touched. Do not commit the tree until they do"
-                " (SKEIN-821).",
+                f"\n{len(failed)} of the finding(s) above stands at a citation THIS RUN JUST"
+                " REWROTE, or is new on a line it rewrote, so the repair did not take: the documents"
+                " and the ledger do not agree about a citation this run touched. Do not commit the"
+                " tree until they do (SKEIN-821). A finding that was already on a rewritten line"
+                " before the run is not counted here (SKEIN-982):",
                 file=sys.stderr,
             )
+            for cite, verdict, detail in failed:
+                print(f"  {verdict:10s} {cite}  {detail}", file=sys.stderr)
             return 1
         return 0
 
