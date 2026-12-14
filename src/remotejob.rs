@@ -69,7 +69,8 @@ pub const STOP_PATH: &str = "/machine/jobs/stop";
 /// wrapper's existing status for a job that ended without its command's status here
 /// (`src/plugin/bin/skein-job`, which spells it the same).
 pub const NOT_FOLLOWED: i32 = 75;
-/// The status of a job the owner stopped, as the wrapper exits with it (`STOPPED_STATUS`).
+/// The status of a job the owner stopped, as the wrapper exits with it (`src/plugin/bin/skein-job`,
+/// which spells it the same).
 pub const STOPPED: i32 = 137;
 /// How long the far machine may not answer before a followed job is given up here: the design's
 /// 60 s.
@@ -1048,8 +1049,8 @@ pub fn write_offers(places: &Places, machines: &[Offer], at: chrono::DateTime<ch
         };
         let signals = b.path().join("signals");
         let path = signals.join("machines.json");
+        // The names are the box states skein made; `repo_for_box` only compares them.
         let leaves = !machines.is_empty()
-            && crate::util::valid_name(&name)
             && crate::repos::repo_for_box(&name).is_some_and(|r| r.jobs_may_leave);
         if leaves && signals.is_dir() {
             let _ = crate::jobs::write_json(&path, &said);
