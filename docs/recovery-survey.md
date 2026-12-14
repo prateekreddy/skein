@@ -633,7 +633,7 @@ grep -rn "sandbox.is_empty()\|sandbox\.trim()\.is_empty()\|fleet\.is_empty()" sr
 
 **At `dbe2318f` (2026-09-10) five of the eight that remained were code, and none of them was
 dead.** They were the repair in `src/config.rs`, `skein doctor`'s line, `update::settle`, a filter
-over *recorded placements* in what was then `src/place.rs` — where an empty sandbox is a recorded
+over *recorded placements* in the `place` module, then one file — where an empty sandbox is a recorded
 value rather than an impossible configuration — and the fleet-create route's refusal; the other
 three were comments. Two of the five have gone since: the placement filter with SKEIN-1735
 (`9f302e29`, 2026-12-11), and the route with SKEIN-1826.
