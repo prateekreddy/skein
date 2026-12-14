@@ -1352,7 +1352,15 @@ mod tests {
             trace = trace.display(),
             listed = root.join("listed").display(),
         );
+        // The shell's whole PATH, written here rather than inherited (SKEIN-437). `box_shell`
+        // starts `bash` by name — for the writer below and for every run — and a command with no
+        // `PATH` of its own looks its program up in the process's PATH at the instant it spawns,
+        // the one another test may be holding narrowed. Given one, both the lookup of `bash` and
+        // every program the shell runs read only this: the fake `claude` first, then where `cat`,
+        // `chmod`, `jq`, `sort` and `grep` live.
+        let path = format!("{}:/usr/local/bin:/usr/bin:/bin", bin.display());
         let mut writer = box_shell(root)
+            .env("PATH", &path)
             .arg("-c")
             .arg(r#"cat > "$1" && chmod 755 "$1""#)
             .arg("sh")
@@ -1378,12 +1386,12 @@ mod tests {
         let run = || {
             let _ = std::fs::remove_file(&trace);
             let out = box_shell(root)
+                .env("PATH", &path)
                 .arg("-c")
                 .arg(format!(
-                    "set -uo pipefail\nexport HOME={home}\nexport PATH={bin}:$PATH\nstore={store}\n\
+                    "set -uo pipefail\nexport HOME={home}\nstore={store}\n\
                      {block}\nwait\n",
                     home = home.display(),
-                    bin = bin.display(),
                     store = store.display(),
                 ))
                 .output()
