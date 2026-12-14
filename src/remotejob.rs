@@ -1307,7 +1307,10 @@ mod tests {
         // Past a day: old output goes on both sides, and a running job's stays.
         sweep(&home, &places, now + KEEP_OUTPUT + Duration::from_secs(1));
         assert!(!drop.join("j-old.out").exists() && !drop.join("j-old.exit").exists());
-        assert!(drop.join("j-run.out").exists(), "a running job's output went");
+        assert!(
+            drop.join("j-run.out").exists(),
+            "a running job's output went"
+        );
         assert!(!back.join("j-9.out").exists());
     }
 
@@ -1456,12 +1459,20 @@ mod tests {
         let (status, said) = offer(&home, &peer, &ask(2 << 20)).unwrap_err();
         assert_eq!(status, 507);
         assert!(
-            said.ends_with("has 1.0 MB free where its visiting box keeps files, and this job's \
-                            files need 2.0 MB"),
+            said.ends_with(
+                "has 1.0 MB free where its visiting box keeps files, and this job's \
+                            files need 2.0 MB"
+            ),
             "{said}"
         );
-        assert_eq!(offer(&home, &peer, &ask(4096)).unwrap().lacking, ["big.bin"]);
-        assert!(no_room("mini-01", &home, 1 << 20).is_some(), "exactly full is not room");
+        assert_eq!(
+            offer(&home, &peer, &ask(4096)).unwrap().lacking,
+            ["big.bin"]
+        );
+        assert!(
+            no_room("mini-01", &home, 1 << 20).is_some(),
+            "exactly full is not room"
+        );
     }
 
     /// **A machine whose "Takes jobs from other machines" is off refuses an offer with the
