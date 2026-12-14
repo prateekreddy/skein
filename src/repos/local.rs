@@ -162,6 +162,18 @@ pub fn box_master_copy(box_name: &str) -> String {
 /// removed from skein is added back with its history. The other two starts refuse over it, since
 /// they would have to replace it.
 pub fn add_machine_only_repo(id: &str, start: LocalStart) -> Result<MachineOnlyAdded, String> {
+    add_machine_only_repo_with(id, start, &[])
+}
+
+/// [`add_machine_only_repo`], with `git_env` added to the environment of the clone a
+/// [`LocalStart::Copy`] makes. Production passes nothing. A test passes the git config it owns
+/// there, on the one `git` it means, rather than setting it for the whole process, where every
+/// other test's `git` would read it too (SKEIN-1865).
+fn add_machine_only_repo_with(
+    id: &str,
+    start: LocalStart,
+    git_env: &[(&str, &Path)],
+) -> Result<MachineOnlyAdded, String> {
     // Before the master copy is made, and again under the lock, as `add_repo_with_token` does.
     if let Some(why) = crate::config::holds_refusal() {
         return Err(why);
@@ -199,7 +211,7 @@ pub fn add_machine_only_repo(id: &str, start: LocalStart) -> Result<MachineOnlyA
         .parent()
         .ok_or_else(|| format!("{} has no parent to lock", master.display()))?
         .join(".master.lock");
-    let kept = crate::util::with_lock(&guard, || make_master_copy(&id, &master, start))?;
+    let kept = crate::util::with_lock(&guard, || make_master_copy(&id, &master, start, git_env))?;
     let repo = Repo {
         id: id.clone(),
         store: store.to_string_lossy().into_owned(),
@@ -281,7 +293,12 @@ fn held_by_another(repos: &[Repo], id: &str) -> Option<String> {
 ///
 /// What is already on disk is judged by its files and by the MIRROR's config, never by running
 /// git in a master copy: a master copy on disk is one boxes have been able to write.
-fn make_master_copy(id: &str, master: &Path, start: LocalStart) -> Result<Option<String>, String> {
+fn make_master_copy(
+    id: &str,
+    master: &Path,
+    start: LocalStart,
+    git_env: &[(&str, &Path)],
+) -> Result<Option<String>, String> {
     let mirror = mirror_path(id);
     let at = master.to_string_lossy();
     // A mirror at this id that does not mirror this master copy is a removed repo's, with a
@@ -346,7 +363,7 @@ fn make_master_copy(id: &str, master: &Path, start: LocalStart) -> Result<Option
     let made = match start {
         LocalStart::Empty => start_empty(id, &making),
         LocalStart::Folder(folder) => start_from_folder(id, &making, folder),
-        LocalStart::Copy(from) => start_as_copy(id, &making, from),
+        LocalStart::Copy(from) => start_as_copy(id, &making, from, git_env),
     }
     .and_then(|()| {
         // Packed once, before anything clones from it, as a mirror is (SKEIN-406). Best effort.
@@ -538,7 +555,7 @@ fn start_from_folder(id: &str, at: &Path, folder: &Path) -> Result<(), String> {
 /// it a master copy is what is taken away afterwards: its `origin`, so nothing fetches from or
 /// pushes to the remote again, and every ref that is not a branch or a tag, which on GitHub is
 /// each pull request's head (`refs/pull/*`) and is no part of a repo nobody opens one against.
-fn start_as_copy(id: &str, at: &Path, from: &str) -> Result<(), String> {
+fn start_as_copy(id: &str, at: &Path, from: &str, git_env: &[(&str, &Path)]) -> Result<(), String> {
     let from = from.trim();
     // Only for the credential, which is chosen by the remote: never stored.
     let asked = Repo {
@@ -548,6 +565,7 @@ fn start_as_copy(id: &str, at: &Path, from: &str) -> Result<(), String> {
     };
     let mut command = Command::new("git");
     let auth = fleet_git_at_add(&mut command, &asked, None);
+    command.envs(git_env.iter().copied());
     command.args(["clone", "--mirror", "--", from]).arg(at);
     let out = bounded_output(&mut command, "git clone --mirror", Duration::from_secs(300))?;
     if !out.status.success() {
@@ -969,7 +987,7 @@ mod tests {
     #[test]
     fn a_one_time_copy_keeps_branches_and_tags_and_no_way_back_to_the_remote() {
         let _g = env_lock();
-        let (home, mut env) = home();
+        let (home, _env) = home();
         let upstream = home.join("upstream");
         origin_repo(&upstream);
         git(&upstream, &["branch", "feature"]);
@@ -984,8 +1002,12 @@ mod tests {
             ),
         )
         .unwrap();
-        env.set("GIT_CONFIG_GLOBAL", &config)
-            .set("GIT_CONFIG_NOSYSTEM", "1");
+        // Handed to the clone, never set for the process, where every other test's `git` would
+        // read this `insteadOf` too (SKEIN-1865).
+        let git_env: &[(&str, &Path)] = &[
+            ("GIT_CONFIG_GLOBAL", &config),
+            ("GIT_CONFIG_SYSTEM", Path::new("/dev/null")),
+        ];
 
         let why = add_machine_only_repo("copy", LocalStart::Copy(&upstream.to_string_lossy()))
             .expect_err("a path was copied from");
@@ -998,9 +1020,10 @@ mod tests {
             "{why}"
         );
 
-        let repo = add_machine_only_repo(
+        let repo = add_machine_only_repo_with(
             "copy",
             LocalStart::Copy("https://git.example.test/upstream"),
+            git_env,
         )
         .unwrap()
         .repo;

@@ -2093,7 +2093,10 @@ mod tests {
             "[user]\n\tname = Host\n\temail = host@example.com\n",
         )
         .unwrap();
-        env.set("GIT_CONFIG_GLOBAL", &gitconfig);
+        // Handed to the one `git` that reads it, never set for the process: there, every other
+        // test's `git` read it while this one ran, and `env_lock` holds off only the tests that
+        // take it (SKEIN-1865).
+        let git_env: &[(&str, &std::path::Path)] = &[("GIT_CONFIG_GLOBAL", &gitconfig)];
 
         let read = |box_name: &str, which: &str| {
             let dir = box_tokens_dir(&crate::util::Name::new(box_name).unwrap()).join("read");
@@ -2168,12 +2171,18 @@ mod tests {
 
         // The committer: the identity's, under the box's own choice, over this host's git config.
         assert_eq!(
-            crate::fleet::box_identity(&crate::util::Name::new("a-one-main").unwrap()),
+            crate::fleet::box_identity_with(
+                &crate::util::Name::new("a-one-main").unwrap(),
+                git_env
+            ),
             ("Pat Personal".into(), "pat@personal.example".into()),
             "a box of Personal does not commit as Personal"
         );
         assert_eq!(
-            crate::fleet::box_identity(&crate::util::Name::new("w-two-main").unwrap()),
+            crate::fleet::box_identity_with(
+                &crate::util::Name::new("w-two-main").unwrap(),
+                git_env
+            ),
             ("Host".into(), "host@example.com".into()),
             "an identity with no committer of its own is this host's git config"
         );
@@ -2183,7 +2192,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            crate::fleet::box_identity(&crate::util::Name::new("a-one-main").unwrap()),
+            crate::fleet::box_identity_with(
+                &crate::util::Name::new("a-one-main").unwrap(),
+                git_env
+            ),
             ("Client A".into(), "a@client.example".into()),
             "the identity outranked the box's own choice"
         );

@@ -62,6 +62,19 @@ pub fn add_repo_with_token(
     id: Option<&str>,
     token: AddToken,
 ) -> Result<Repo, String> {
+    add_repo_with_token_with(source, id, token, &[])
+}
+
+/// [`add_repo_with_token`], with `git_env` added to the environment of the `git` that reaches the
+/// remote: the clone, or the reach of a token over a mirror already on disk. Production passes
+/// nothing. A test passes the git config it owns there, on the one `git` it means, rather than
+/// setting it for the whole process, where every other test's `git` would read it too (SKEIN-1865).
+fn add_repo_with_token_with(
+    source: &str,
+    id: Option<&str>,
+    token: AddToken,
+    git_env: &[(&str, &Path)],
+) -> Result<Repo, String> {
     // Before anything is fetched or written, and again under the lock below, so a switch turned
     // off while the clone ran still refuses the record (`unless_holding` takes the same lock).
     if let Some(why) = crate::config::holds_refusal() {
@@ -220,10 +233,10 @@ pub fn add_repo_with_token(
     let offered = given.as_ref().map(|(t, named)| (t, named.as_str()));
     if let Some(offered) = offered {
         if mirror_is_made(&mirror_path(&repo.id)) {
-            reach_at_add(&repo, offered)?;
+            reach_at_add(&repo, offered, git_env)?;
         }
     }
-    let mirror = ensure_mirror_at_add(&repo, offered, true)?;
+    let mirror = ensure_mirror_at_add(&repo, offered, true, git_env)?;
     drop(given);
     // A mirror kept from before (a repo removed and added again keeps its files) still fetches from
     // whatever it was pointed at, and for a repo registered by an SSH address that is an address
@@ -872,7 +885,11 @@ mod tests {
     /// rewrites that URL to this host, so git — and therefore skein's own helper — sees the real
     /// shape of the request, and nothing leaves the machine. System config is switched off so a
     /// helper configured on the machine running the tests cannot answer in skein's place.
-    fn private_github(home: &Path, env: &mut crate::testutil::EnvPins) -> &'static str {
+    ///
+    /// Both reach git through [`PrivateGitHub::add`], on the `git` that reaches the remote, and
+    /// never through the process's environment: set there, every other test's `git` read this
+    /// config, `insteadOf` and all, for as long as this one held it (SKEIN-1865).
+    fn private_github(home: &Path, env: &mut crate::testutil::EnvPins) -> PrivateGitHub {
         use std::io::{Read as _, Write as _};
         let work = home.join("upstream-work");
         origin_repo(&work);
@@ -941,9 +958,7 @@ mod tests {
         // (`gitgate::reach_beyond`). Nothing listens here, so that asks nobody, and the test that
         // wants GitHub to answer points this at its own stub.
         env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
-        env.set("GIT_CONFIG_GLOBAL", &config)
-            .set("GIT_CONFIG_NOSYSTEM", "1")
-            .set("NO_PROXY", "127.0.0.1")
+        env.set("NO_PROXY", "127.0.0.1")
             .set("no_proxy", "127.0.0.1");
         for proxy in [
             "http_proxy",
@@ -955,7 +970,28 @@ mod tests {
         ] {
             env.unset(proxy);
         }
-        "https://github.com/acme/private.git"
+        PrivateGitHub { config }
+    }
+
+    /// The repository [`private_github`] serves, and the git config that reaches it.
+    struct PrivateGitHub {
+        config: PathBuf,
+    }
+
+    impl PrivateGitHub {
+        /// `add_repo_with_token` of `https://github.com/acme/private.git`, with this stub's config
+        /// handed to the `git` that reaches it, and no system config.
+        fn add(&self, id: Option<&str>, token: AddToken) -> Result<Repo, String> {
+            add_repo_with_token_with(
+                "https://github.com/acme/private.git",
+                id,
+                token,
+                &[
+                    ("GIT_CONFIG_GLOBAL", &self.config),
+                    ("GIT_CONFIG_SYSTEM", Path::new("/dev/null")),
+                ],
+            )
+        }
     }
 
     /// Every file under `github-pats/`, which is where a token would be if one had been saved.
@@ -988,10 +1024,11 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
         no_host_credential(&home, &mut env);
-        let source = private_github(&home, &mut env);
+        let github = private_github(&home, &mut env);
 
         // No token: refused, and told what to do on the screen they are on.
-        let why = add_repo_with_token(source, Some("private"), AddToken::None)
+        let why = github
+            .add(Some("private"), AddToken::None)
             .expect_err("a private repository was cloned with no token");
         assert!(
             why.contains(
@@ -1004,7 +1041,8 @@ mod tests {
 
         // A token the repository does not let in: refused, and nothing of it kept anywhere.
         let wrong = "skein-test-token-for-some-other-repo";
-        let why = add_repo_with_token(source, Some("private"), AddToken::Paste(wrong))
+        let why = github
+            .add(Some("private"), AddToken::Paste(wrong))
             .expect_err("a token the repository refuses was accepted");
         assert!(
             why.contains("turned down the token you pasted") && why.contains("nothing was saved"),
@@ -1022,7 +1060,8 @@ mod tests {
 
         // The retry, over what the two failures left behind (`repos/private/` with its store and
         // the mirror lock): the add works, with the token the person pasted.
-        let repo = add_repo_with_token(source, Some("private"), AddToken::Paste(LET_IN))
+        let repo = github
+            .add(Some("private"), AddToken::Paste(LET_IN))
             .unwrap_or_else(|why| panic!("the pasted token was not the one the clone used: {why}"));
         assert_eq!(repo.id, "private");
         assert!(mirror_is_made(&mirror_path("private")));
@@ -1061,9 +1100,11 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
         no_host_credential(&home, &mut env);
-        let source = private_github(&home, &mut env);
+        let github = private_github(&home, &mut env);
 
-        add_repo_with_token(source, Some("private"), AddToken::Paste(LET_IN)).unwrap();
+        github
+            .add(Some("private"), AddToken::Paste(LET_IN))
+            .unwrap();
         remove_repo("private").unwrap();
         crate::gitgate::remove_write_credential("acme-private").unwrap();
         assert!(
@@ -1072,7 +1113,8 @@ mod tests {
         );
 
         let wrong = "skein-test-token-for-some-other-repo";
-        let why = add_repo_with_token(source, Some("private"), AddToken::Paste(wrong))
+        let why = github
+            .add(Some("private"), AddToken::Paste(wrong))
             .expect_err("a token saved without reaching the remote");
         assert!(why.contains("turned down the token you pasted"), "{why}");
         assert!(
@@ -1155,14 +1197,15 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
         no_host_credential(&home, &mut env);
-        let source = private_github(&home, &mut env);
+        let github = private_github(&home, &mut env);
         let first = crate::gitgate::store_repo_token("acme/first", LET_IN).unwrap();
 
         env.set(
             "SKEIN_GITHUB_API",
             github_answering(r#"{"permissions":{"push":false}}"#),
         );
-        let why = add_repo_with_token(source, Some("private"), AddToken::Credential(&first))
+        let why = github
+            .add(Some("private"), AddToken::Credential(&first))
             .expect_err("shared although GitHub said it cannot push");
         assert!(
             why.contains("the token acme/first uses cannot push to acme/private"),
@@ -1182,7 +1225,8 @@ mod tests {
             "SKEIN_GITHUB_API",
             github_answering(r#"{"permissions":{"push":true}}"#),
         );
-        add_repo_with_token(source, Some("private"), AddToken::Credential(&first))
+        github
+            .add(Some("private"), AddToken::Credential(&first))
             .unwrap_or_else(|why| panic!("the shared token did not add the repo: {why}"));
         let (c, token) = crate::gitgate::credential_for("acme/private")
             .expect("the repo was added and does not have the shared token");
@@ -1234,7 +1278,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
         no_host_credential(&home, &mut env);
-        let source = private_github(&home, &mut env);
+        let github = private_github(&home, &mut env);
         let identities = |which: &[(&str, &str)]| {
             fs::create_dir_all(home.join("private/github-pats")).unwrap();
             let file = crate::gitgate::Identities {
@@ -1269,7 +1313,8 @@ mod tests {
         };
 
         identities(&[("work", "Work")]);
-        let repo = add_repo_with_token(source, Some("private"), AddToken::None)
+        let repo = github
+            .add(Some("private"), AddToken::None)
             .unwrap_or_else(|why| panic!("the add failed: {why}"));
         assert_eq!(repo.identity.as_deref(), Some("work"), "{repo:?}");
         assert_eq!(load_repos()[0].identity.as_deref(), Some("work"));
@@ -1277,7 +1322,8 @@ mod tests {
         // Forgotten, and added again when two identities reach it.
         save_repos(&[]).unwrap();
         identities(&[("work", "Work"), ("home", "Home")]);
-        let repo = add_repo_with_token(source, Some("private"), AddToken::None)
+        let repo = github
+            .add(Some("private"), AddToken::None)
             .unwrap_or_else(|why| panic!("the add failed: {why}"));
         assert_eq!(repo.identity, None, "one of two was chosen: {repo:?}");
         assert_eq!(repo.identity_candidates, ["work", "home"]);

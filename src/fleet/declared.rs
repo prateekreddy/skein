@@ -197,7 +197,10 @@ pub fn box_identity(name: &Name) -> (String, String) {
 /// nothing. A test passes the repository and the configs it owns here, on the one `git` it means,
 /// rather than with `set_var`: a process-wide `GIT_DIR` is read by every `git` any other test runs
 /// meanwhile, and `env_lock` only holds off the tests that take it (SKEIN-1857).
-fn box_identity_with(name: &Name, git_env: &[(&str, &std::path::Path)]) -> (String, String) {
+pub(crate) fn box_identity_with(
+    name: &Name,
+    git_env: &[(&str, &std::path::Path)],
+) -> (String, String) {
     // The host's own git identity. This used to ask an adopted repo's checkout first, for the
     // per-repo identity somebody may have set in its `.git/config` — there is no checkout to ask
     // now, and a URL repo never had one worth asking.
