@@ -102,18 +102,21 @@ def residue_matcher():
 
 
 def fleet_matcher():
-    """A pattern for the fleet root's default and any path under it, the default read out of the
-    string literal `util::fleet_root` returns when `$SKEIN_FLEET_ROOT` is unset."""
+    """A pattern for the fleet root's default and any path under it, the default read out of
+    `util::DEFAULT_FLEET_ROOT` — the constant `util::fleet_root` returns when `$SKEIN_FLEET_ROOT`
+    is unset, checked to still be the one it returns (SKEIN-676 moved the literal into it)."""
     try:
         with open(os.path.join(ROOT, UTIL), encoding="utf-8") as fh:
             source = fh.read()
     except OSError as exc:
         raise Refused(f"could not read {UTIL} for the fleet root's default: {exc}")
     body = re.search(r"^pub fn fleet_root\(\) -> String \{\n(.*?)^\}", source, re.M | re.S)
-    found = re.findall(r'^\s*"(/[^"]+)"\.to_string\(\)\s*$', body.group(1), re.M) if body else []
-    if len(found) != 1:
-        raise Refused(f"{UTIL}'s `fleet_root` no longer ends in one `\"/...\".to_string()` default "
-                      f"(found {len(found)}), so the fleet rule would match nothing")
+    returns = re.findall(r'^\s*DEFAULT_FLEET_ROOT\.to_string\(\)\s*$', body.group(1), re.M) if body else []
+    found = re.findall(r'^pub const DEFAULT_FLEET_ROOT: &str = "(/[^"]+)";$', source, re.M)
+    if len(returns) != 1 or len(found) != 1:
+        raise Refused(f"{UTIL}'s `fleet_root` no longer ends in one `DEFAULT_FLEET_ROOT.to_string()` "
+                      f"(found {len(returns)}), or `DEFAULT_FLEET_ROOT` is no longer one "
+                      f"`\"/...\"` constant (found {len(found)}), so the fleet rule would match nothing")
     return re.compile(r"(?<![\w./-])" + re.escape(found[0])
                       + r"(?![\w-])(?!\.\w)(?:/[^\s`'\")\]]*)?")
 

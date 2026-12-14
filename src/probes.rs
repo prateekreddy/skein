@@ -1968,31 +1968,27 @@ mod tests {
         // **What the two sides have to agree on is the path, and both halves of it are read here
         // rather than restated.** box-self.sh, which every shipped script asks, spells the launcher
         // `"${SKEIN_FLEET_ROOT:-/boxes}/.skein/box-session.sh"`, so the root's default is the
-        // shell's own literal and the suffix is `box_session_path`'s.
+        // shell's own literal, compared with `util::DEFAULT_FLEET_ROOT`, and the suffix is
+        // `box_session_path`'s, read under this test's fixture root.
         //
-        // It used to compare `box_session_path()` against the literal with nothing pinned, which
-        // made it an assertion about `fleet_root()`'s DEFAULT — the reading that a test process
-        // must no longer make, because unpinned it is the owner's live fleet (SKEIN-690). Pinning
-        // at the shell's default gives up that one claim and keeps the part that drifts: the
-        // suffix, and that a probe's spelling still matches the host's.
-        const ROOT_IN_THE_PROBES: &str = "/boxes";
+        // It once pinned `$SKEIN_FLEET_ROOT` at `/boxes` for the second half, trusting that nothing
+        // read the root while it was set. A test may not pin the live fleet root (SKEIN-676), and
+        // the fixture root shows the suffix just as well.
         assert!(
             BOX_SELF_SH.contains(&format!(
-                "\"${{SKEIN_FLEET_ROOT:-{ROOT_IN_THE_PROBES}}}/.skein/box-session.sh\""
+                "\"${{SKEIN_FLEET_ROOT:-{}}}/.skein/box-session.sh\"",
+                crate::util::DEFAULT_FLEET_ROOT
             )),
             "the probes no longer look for the launcher where this test says they do, so what it \
              compares the host against is a path nothing uses"
         );
-        std::env::set_var("SKEIN_FLEET_ROOT", ROOT_IN_THE_PROBES);
+        std::env::set_var("SKEIN_FLEET_ROOT", &fleet_root);
         assert_eq!(
             crate::fleet::box_session_path(),
-            format!("{ROOT_IN_THE_PROBES}/.skein/box-session.sh"),
+            format!("{}/.skein/box-session.sh", fleet_root.display()),
             "the probes decide which world they are in by looking for the launcher at this path; \
              if the host puts it somewhere else, every hook in a fleet box takes the legacy arm"
         );
-        // And for the rest of this test, the fixture — nothing below reads the root in this
-        // process, and a `/boxes` left behind is a live fleet the next holder of the lock inherits.
-        std::env::set_var("SKEIN_FLEET_ROOT", &fleet_root);
         let vm_root = home.join("no-fleet-here");
         fs::create_dir_all(&vm_root).unwrap();
 

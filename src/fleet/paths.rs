@@ -222,15 +222,26 @@ mod tests {
     /// path. Two spellings of it is a cover that misses, so the string is asserted here rather than
     /// only read: a rename on either side has to fail somewhere, and the alternative is a
     /// credential in the open with every test still green.
+    ///
+    /// The literal is the DEFAULT's, asserted through [`fleet_private_dir_in`] with
+    /// [`crate::util::DEFAULT_FLEET_ROOT`] in hand; the environment is pinned at a fixture, because a
+    /// test may not pin the live fleet root (SKEIN-676).
     #[test]
     fn every_secret_skein_keeps_in_the_sandbox_is_under_one_covered_directory() {
         let _g = crate::testutil::env_lock();
-        std::env::set_var("SKEIN_FLEET_ROOT", "/boxes");
+        let fixture = crate::testutil::tempdir();
+        let root = fixture.to_str().unwrap();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", root);
         let private = fleet_private_dir();
         let stale = stale_sandbox_secrets();
-        std::env::remove_var("SKEIN_FLEET_ROOT");
+        drop(env);
 
-        assert_eq!(private, "/boxes/.skein/private");
+        assert_eq!(
+            fleet_private_dir_in(crate::util::DEFAULT_FLEET_ROOT),
+            "/boxes/.skein/private"
+        );
+        assert_eq!(private, fleet_private_dir_in(root));
         // The paths the upgrade has to REMOVE, and none of them may be one it writes: a stale-path
         // helper that returned a current location would delete what it had just installed. The
         // agent's token was the other entry and went with the agent (SKEIN-521); the review
@@ -238,7 +249,7 @@ mod tests {
         // fleet still has a readable copy to take away.
         assert_eq!(
             stale,
-            vec!["/boxes/.skein/review-github.token".to_string()],
+            vec![format!("{root}/.skein/review-github.token")],
             "the readable copies an upgraded fleet still holds are not the ones being removed"
         );
         assert!(
@@ -258,32 +269,55 @@ mod tests {
     /// run in three, on a machine with enough cores to overlap them. A reader has to take the lock
     /// too: a lock only one side holds is not one.
     ///
-    /// **And it pins the root at the shipped default rather than leaving it unset**, which is what
-    /// it used to do. `util::fleet_root` now refuses an unpinned test (SKEIN-690), and a fixture
-    /// root cannot stand in here: every fixture directory this suite can make is under `/tmp`, and
-    /// `/tmp` is the first thing the assertions below forbid. What is under test is the SHIPPED
-    /// layout, so `/boxes` is the value the question is about — not a live fleet reached for by
-    /// accident. Nothing here opens a path.
+    /// **And it splits the question in two, because a test may not pin the live fleet root**
+    /// (SKEIN-676). It once pinned `$SKEIN_FLEET_ROOT` at `/boxes` and trusted a comment that
+    /// nothing here opens a path; `util::fleet_root` now refuses that. Every path below is the root
+    /// plus a suffix, so the shipped layout avoids the binds when (1) each path is its root plus
+    /// that suffix, asserted under a fixture root, and (2) the shipped root itself is under neither
+    /// `/tmp` nor a `/home`, asserted on [`crate::util::DEFAULT_FLEET_ROOT`] without the
+    /// environment. A path that stopped deriving from the root fails (1); a default moved under
+    /// `/tmp` fails (2).
     #[test]
     fn a_boxs_paths_avoid_everything_its_namespace_binds_over() {
         let _g = crate::testutil::env_lock();
-        std::env::set_var("SKEIN_FLEET_ROOT", "/boxes");
+        let fixture = crate::testutil::tempdir();
+        let root = fixture.to_str().unwrap();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", root);
         for path in [
             box_root("web-main"),
             box_sock("web-main"),
             box_pidfile("web-main"),
             box_session_path(),
         ] {
-            assert!(path.starts_with("/boxes/"), "{path} escaped the layout");
             assert!(
-                !path.starts_with("/tmp/"),
-                "{path} is under the private /tmp"
+                path.starts_with(&format!("{root}/")),
+                "{path} escaped the layout"
             );
-            assert!(!path.contains("/home/"), "{path} is under a private HOME");
+            assert!(
+                !path[root.len()..].contains("/home/"),
+                "{path} is under a private HOME"
+            );
         }
-        assert_eq!(box_sock("web-main"), "/boxes/web-main/session.sock");
-        assert_eq!(box_pidfile("web-main"), "/boxes/web-main/anchor.pid");
-        std::env::remove_var("SKEIN_FLEET_ROOT");
+        assert_eq!(
+            box_sock("web-main"),
+            format!("{root}/web-main/session.sock")
+        );
+        assert_eq!(
+            box_pidfile("web-main"),
+            format!("{root}/web-main/anchor.pid")
+        );
+        drop(env);
+
+        let shipped = crate::util::DEFAULT_FLEET_ROOT;
+        assert!(
+            !format!("{shipped}/").starts_with("/tmp/"),
+            "{shipped} is under the private /tmp"
+        );
+        assert!(
+            !shipped.contains("/home/"),
+            "{shipped} is under a private HOME"
+        );
     }
 
     /// **A box clones the branch it needs, not every branch the repo has** — and can still get the

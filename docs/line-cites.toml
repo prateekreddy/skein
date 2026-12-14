@@ -1433,7 +1433,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:2520"]
+["src/fleet/start.rs:2524"]
 line = "/// Both inversions have happened. `PROVISION_BUDGET` was 300s against a script allowing 600, and"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -2057,15 +2057,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn in_test() -> bool {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/util.rs:66"]
+["src/util.rs:52"]
+line = "pub const DEFAULT_FLEET_ROOT: &str = \"/boxes\";"
+cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
+
+["src/util.rs:104"]
 line = "pub fn fleet_root() -> String {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md", "docs/designs/move-a-repo.md"]
 
-["src/util.rs:1409"]
+["src/util.rs:1455"]
 line = "pub(crate) fn invalidate(&self) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/util.rs:1603"]
+["src/util.rs:1649"]
 line = "\"invalid box name {name:?}: a box name is at most 128 letters, digits, `.`, `_` and `-`, \\"
 cited_by = ["docs/recovery-survey.md"]
 
