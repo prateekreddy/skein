@@ -31,6 +31,42 @@ pub(super) fn box_runner(program: &str) -> Command {
     cmd
 }
 
+/// The box-script locks in the machine's `/tmp` written since `since` that this run's own temp
+/// directory `own_tmp` holds no twin of, by file name (SKEIN-1812).
+///
+/// The names are the two `${TMPDIR:-/tmp}` locks skein's box scripts take: box-pane.sh's
+/// `skein-pane.<box>.lock` and box-launch.sh's `skein-launch.<box>.lock`. `/tmp` literally, not
+/// `temp_dir()`, because that literal is the scripts' fallback.
+///
+/// **Three things it must not be fooled by, and the rule each one is answered by:**
+/// * a lock left before this run — `web-main` and the rest are on this machine from runs that
+///   predate the fix — is older than `since`;
+/// * this box's own observer, the real one running beside the suite, holds a lock under the box's
+///   name, which is never a fixture's and is not rewritten by this run;
+/// * another run of this suite, on code without the pin, writing `/tmp/skein-pane.web-main.lock` in
+///   the same second: a run that pinned its own has the twin in `own_tmp`, so a fresh lock in `/tmp`
+///   with a twin here is that other run's, and one without is this run's.
+pub(super) fn box_locks_left_in_tmp(since: std::time::SystemTime, own_tmp: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir("/tmp") else {
+        return Vec::new();
+    };
+    let mut left: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let lock = (name.starts_with("skein-pane.") || name.starts_with("skein-launch."))
+                && name.ends_with(".lock");
+            let fresh = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t >= since);
+            (lock && fresh && !own_tmp.join(&name).exists()).then(|| format!("/tmp/{name}"))
+        })
+        .collect();
+    left.sort();
+    left
+}
+
 /// The launcher's isolation block, lifted out of the script it lives in.
 ///
 /// Read from `box-session.sh` rather than copied, so a change to the launcher is a change to what
@@ -479,6 +515,18 @@ impl Fleet {
             let m = skein::util::sh_quote(m.to_string_lossy().as_ref());
             format!("{acc} --bind {m} {m}")
         });
+        // **The box's temp directory is this fixture's** (SKEIN-1812). A real box has `/tmp` bound
+        // to its own `$root/tmp` (`--bind-fd "${tmp_at##*/}" /tmp`, after the block lifted here),
+        // and the scripts it runs take their locks there: box-pane.sh's `skein-pane.<box>.lock`,
+        // box-launch.sh's `skein-launch.<box>.lock`, each under `${TMPDIR:-/tmp}`. That bind is not
+        // reproduced, because this fixture lives under the machine's `/tmp` and would vanish behind
+        // it; so `$TMPDIR` is pointed here instead, and a probe that names its own still wins. Left
+        // unset, every box script run through here took `/tmp/skein-pane.web-main.lock`, shared by
+        // every run of this suite on the machine, and a second observer of `web-main` anywhere on
+        // it exited silently (the SKEIN-363 shape). [`Fleet::box_tmp`] says why it is checked.
+        let box_tmp = self.box_tmp();
+        fs::create_dir_all(&box_tmp).unwrap();
+        let started = std::time::SystemTime::now();
         let runner = format!(
             "set -uo pipefail\n\
              binds=({record})\n\
@@ -486,11 +534,12 @@ impl Fleet {
              root={root}\n\
              state={state}\n\
              export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED={priv} \
-             SKEIN_FLEET_MOUNTS={mounts} SKEIN_BOX_STORE={store}\n\
+             SKEIN_FLEET_MOUNTS={mounts} SKEIN_BOX_STORE={store} TMPDIR={tmp}\n\
              {block}\n\
              tree=\"$root/tree\"\n\
              {store_record}\n\
              exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} -- /bin/sh -c {probe} skein-probe {args}\n",
+            tmp = skein::util::sh_quote(box_tmp.to_string_lossy().as_ref()),
             record = record_bind,
             root = skein::util::sh_quote(self.fleet_root.join("web-main").to_string_lossy().as_ref()),
             state = skein::util::sh_quote(self.state_parent.join("web-main").to_string_lossy().as_ref()),
@@ -511,7 +560,21 @@ impl Fleet {
             "the namespace could not be built: {}\n--- script ---\n{runner}",
             String::from_utf8_lossy(&out.stderr)
         );
+        let left = box_locks_left_in_tmp(started, &box_tmp);
+        assert!(
+            left.is_empty(),
+            "a box script run through this fixture took its lock in the machine's /tmp rather \
+             than the box's own temp directory {}, where every concurrent run of this suite \
+             shares it (SKEIN-1812): {left:?}",
+            box_tmp.display()
+        );
         out.stdout
+    }
+
+    /// The directory a box run by [`Fleet::in_box_mounting`] has as `$TMPDIR`: the stand-in for the
+    /// `$root/tmp` a real box has bound over `/tmp`.
+    pub(super) fn box_tmp(&self) -> PathBuf {
+        self.dir.join("box-tmp")
     }
 
     /// What a box of `web-main` can actually reach, once bwrap has applied the launcher's binds.
