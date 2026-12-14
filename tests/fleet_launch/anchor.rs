@@ -6,9 +6,17 @@ use skein::fleet::stamp_anchor;
 
 /// End a box this file started, and wait for its anchor to be gone.
 fn end_box(name: &str, anchor: Option<u32>) {
-    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+    let limits = fs::read_to_string(format!(
+        "{}/limits.state",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ))
+    .unwrap_or_default();
     let _ = Command::new("tmux")
-        .args(["-S", &box_sock(name), "kill-server"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "kill-server",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
@@ -30,7 +38,13 @@ fn end_box(name: &str, anchor: Option<u32>) {
 /// The pid of the tmux server behind a box's socket, asked from outside the box.
 fn server_pid(name: &str) -> Option<u32> {
     let out = Command::new("tmux")
-        .args(["-S", &box_sock(name), "display", "-p", "#{pid}"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "display",
+            "-p",
+            "#{pid}",
+        ])
         .output()
         .ok()?;
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
@@ -105,14 +119,18 @@ fn a_box_cannot_choose_the_pid_skein_records_as_its_address() {
 
     let launched = fleet
         .exec(
-            &session_script(victim, "skein-agent", "exec sleep 300"),
+            &session_script(
+                &skein::util::Name::new(victim).unwrap(),
+                "skein-agent",
+                "exec sleep 300",
+            ),
             Duration::from_secs(60),
         )
         .expect("start the victim box");
     let theirs = anchor_from_launch(&launched).expect("the victim's launcher reports its anchor");
 
     // ---- a profile that prints the victim's pid first and last ----
-    let hostile_root = PathBuf::from(box_root(hostile));
+    let hostile_root = PathBuf::from(box_root(&skein::util::Name::new(hostile).unwrap()));
     let profile = hostile_root.join("home/.bash_profile");
     fs::create_dir_all(profile.parent().unwrap()).unwrap();
     fs::write(
@@ -126,7 +144,11 @@ fn a_box_cannot_choose_the_pid_skein_records_as_its_address() {
     .unwrap();
     let launched = fleet
         .exec(
-            &session_script(hostile, "skein-agent", "sleep 300"),
+            &session_script(
+                &skein::util::Name::new(hostile).unwrap(),
+                "skein-agent",
+                "sleep 300",
+            ),
             Duration::from_secs(60),
         )
         .expect("start the hostile box");
@@ -136,16 +158,24 @@ fn a_box_cannot_choose_the_pid_skein_records_as_its_address() {
 
     // What `stamp_anchor` makes of each pid the channel could have carried, while both boxes are
     // up. Collected first and asserted after the boxes are ended.
-    let on_own = own.map(|pid| stamp_anchor(FLEET, hostile, pid));
-    let on_theirs = stamp_anchor(FLEET, hostile, theirs);
-    let on_skein = stamp_anchor(FLEET, hostile, std::process::id());
+    let on_own = own.map(|pid| stamp_anchor(FLEET, &skein::util::Name::new(hostile).unwrap(), pid));
+    let on_theirs = stamp_anchor(FLEET, &skein::util::Name::new(hostile).unwrap(), theirs);
+    let on_skein = stamp_anchor(
+        FLEET,
+        &skein::util::Name::new(hostile).unwrap(),
+        std::process::id(),
+    );
     // A link at the name skein compares against, leading to the victim's `tmp`. The box's own
     // `tmp` is bound by descriptor, so the box is undisturbed, and it is put back afterwards.
     let tmp = hostile_root.join("tmp");
     let aside = hostile_root.join("tmp.aside");
     fs::rename(&tmp, &aside).unwrap();
-    std::os::unix::fs::symlink(format!("{}/tmp", box_root(victim)), &tmp).unwrap();
-    let on_theirs_by_link = stamp_anchor(FLEET, hostile, theirs);
+    std::os::unix::fs::symlink(
+        format!("{}/tmp", box_root(&skein::util::Name::new(victim).unwrap())),
+        &tmp,
+    )
+    .unwrap();
+    let on_theirs_by_link = stamp_anchor(FLEET, &skein::util::Name::new(hostile).unwrap(), theirs);
     fs::remove_file(&tmp).unwrap();
     fs::rename(&aside, &tmp).unwrap();
     end_box(hostile, own);
@@ -157,7 +187,11 @@ fn a_box_cannot_choose_the_pid_skein_records_as_its_address() {
     )
     .unwrap();
     let relaunched = fleet.exec(
-        &session_script(hostile, "skein-agent", "sleep 300"),
+        &session_script(
+            &skein::util::Name::new(hostile).unwrap(),
+            "skein-agent",
+            "sleep 300",
+        ),
         Duration::from_secs(60),
     );
     let ran_again = wait_for(&hostile_root.join("tmp/profile-two.ran"));

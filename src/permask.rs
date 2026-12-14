@@ -202,11 +202,12 @@ fn id_is_nameable(id: &str) -> bool {
 /// Where the owner's answer to one ask goes: under the box's state directory, read-only inside the
 /// box, one file per ask. The plugin reads it at `$SKEIN_STATE/permission/<id>.json`.
 pub fn answer_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
-    (crate::util::valid_name(box_name) && id_is_nameable(id)).then(|| {
-        std::path::PathBuf::from(crate::fleet::box_state(box_name))
+    let name = crate::util::Name::new(box_name).filter(|_| id_is_nameable(id))?;
+    Some(
+        std::path::PathBuf::from(crate::fleet::box_state(&name))
             .join(SUBDIR)
-            .join(format!("{id}.json"))
-    })
+            .join(format!("{id}.json")),
+    )
 }
 
 fn requests_root() -> std::path::PathBuf {

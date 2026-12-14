@@ -102,21 +102,22 @@ pub fn box_link_browsers_path() -> String {
     format!("{}/.skein/skein-link-browsers.sh", fleet_root())
 }
 
-/// One box's root inside the fleet sandbox. Callers must have validated `name`; every path skein
-/// derives for a box hangs off this, so a name containing `..` would escape the layout entirely.
-pub fn box_root(name: &str) -> String {
+/// One box's root inside the fleet sandbox. Every path skein derives for a box hangs off this, so a
+/// name containing `..` would escape the layout entirely — which is why it takes a [`Name`], minted
+/// where the name entered, rather than a string a caller was trusted to have checked (SKEIN-1841).
+pub fn box_root(name: &Name) -> String {
     format!("{}/{name}", fleet_root())
 }
 
 /// The box's tmux socket — the same path inside the namespace and out, which is what lets skein
 /// list, attach to and kill a box without entering it first.
-pub fn box_sock(name: &str) -> String {
+pub fn box_sock(name: &Name) -> String {
     format!("{}/session.sock", box_root(name))
 }
 
 /// The file `box-session.sh` writes the box's anchor pid to. Read from outside, so it must sit in
 /// the box root rather than in the box's private `/tmp`.
-pub fn box_pidfile(name: &str) -> String {
+pub fn box_pidfile(name: &Name) -> String {
     format!("{}/anchor.pid", box_root(name))
 }
 
@@ -177,13 +178,13 @@ mod tests {
         // unpinned test rather than answering `/boxes`, which on any machine running skein is the
         // live fleet (SKEIN-690).
         std::env::set_var("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
-        let archive = box_archive("web-main", "resize-x");
+        let archive = box_archive(&crate::util::Name::new("web-main").unwrap(), "resize-x");
 
         // On the host, under the box's own state directory — mounted into the sandbox precisely so
         // it survives one. A copy written anywhere under the fleet root would die with the very
         // thing it exists to outlive.
         assert!(
-            archive.starts_with(&box_state("web-main")),
+            archive.starts_with(&box_state(&crate::util::Name::new("web-main").unwrap())),
             "the copy belongs beside the box's other durable host state: {archive}"
         );
         assert!(
@@ -192,11 +193,14 @@ mod tests {
             fleet_root()
         );
 
-        let script = archive_script("web-main", &archive);
+        let script = archive_script(&crate::util::Name::new("web-main").unwrap(), &archive);
         // The whole box, `/tmp` and all: `tar -C <root> … .` rather than naming `tree` and `home`,
         // so a resize is invisible to whatever the agent had half-finished in scratch space.
         assert!(
-            script.contains(&format!("tar -C {} ", sh_quote(&box_root("web-main")))),
+            script.contains(&format!(
+                "tar -C {} ",
+                sh_quote(&box_root(&crate::util::Name::new("web-main").unwrap()))
+            )),
             "the archive is taken from the box root, whole: {script}"
         );
         // The one exclusion that matters. `anchor.pid` names a process in the VM about to be
@@ -285,9 +289,9 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", root);
         for path in [
-            box_root("web-main"),
-            box_sock("web-main"),
-            box_pidfile("web-main"),
+            box_root(&crate::util::Name::new("web-main").unwrap()),
+            box_sock(&crate::util::Name::new("web-main").unwrap()),
+            box_pidfile(&crate::util::Name::new("web-main").unwrap()),
             box_session_path(),
         ] {
             assert!(
@@ -300,11 +304,11 @@ mod tests {
             );
         }
         assert_eq!(
-            box_sock("web-main"),
+            box_sock(&crate::util::Name::new("web-main").unwrap()),
             format!("{root}/web-main/session.sock")
         );
         assert_eq!(
-            box_pidfile("web-main"),
+            box_pidfile(&crate::util::Name::new("web-main").unwrap()),
             format!("{root}/web-main/anchor.pid")
         );
         drop(env);
@@ -371,7 +375,7 @@ mod tests {
         }
 
         let script = clone_script(
-            "clone-probe",
+            &crate::util::Name::new("clone-probe").unwrap(),
             &remote.to_string_lossy(),
             "main",
             "feat/x",
@@ -384,7 +388,10 @@ mod tests {
             String::from_utf8_lossy(&cloned.stderr)
         );
 
-        let tree = format!("{}/tree", box_root("clone-probe"));
+        let tree = format!(
+            "{}/tree",
+            box_root(&crate::util::Name::new("clone-probe").unwrap())
+        );
         let tracking = |what: &str| {
             String::from_utf8_lossy(
                 &run(&format!(

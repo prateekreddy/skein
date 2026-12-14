@@ -1737,6 +1737,12 @@ impl Name {
         valid_name(name).then(|| Name(name.to_string()))
     }
 
+    /// [`Name::new`], refused in [`box_name_refusal`]'s words: what a guard that answered a bad box
+    /// name with that sentence becomes when it turns into the place the name is minted (SKEIN-1841).
+    pub fn checked(name: &str) -> Result<Name, String> {
+        Name::new(name).ok_or_else(|| box_name_refusal(name))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

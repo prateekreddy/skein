@@ -1906,7 +1906,8 @@ mod tests {
         }])
         .unwrap();
         let problems = refresh_tokens(name);
-        let path = std::path::PathBuf::from(token_file(name, slug));
+        let path =
+            std::path::PathBuf::from(token_file(&crate::util::Name::new(name).unwrap(), slug));
         assert!(
             path.exists(),
             "the fixture never placed a token ({problems:?})"

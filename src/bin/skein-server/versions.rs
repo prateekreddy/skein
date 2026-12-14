@@ -150,6 +150,7 @@ impl skein::fleet::versions::Boxes for Live {
         // The whole box, through `skein restart`'s own path (SKEIN-1326), so it starts on what a
         // start binds now; then its agent reopened on its conversation with nothing sent to it
         // (SKEIN-1071's reopen), so it is waiting where it was.
+        let name = &skein::util::Name::checked(name)?;
         skein::sandbox::restart_box(name, None)?;
         skein::sandbox::reopen_agent_session(name)
     }

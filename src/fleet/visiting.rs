@@ -18,10 +18,13 @@ use super::*;
 /// Bring the visiting box `v` up, or leave it as it is when its session is already alive: it is
 /// kept between jobs so its build output stays warm.
 pub fn start_visiting_box(v: &crate::repos::visiting::Visiting) -> Result<(), String> {
-    let name = v.box_name.as_str();
-    if !valid_name(name) || crate::repos::visiting::for_box(name).as_ref() != Some(v) {
-        return Err(format!("{name} is not a visiting box skein made"));
-    }
+    let raw = v.box_name.as_str();
+    let Some(name) =
+        Name::new(raw).filter(|n| crate::repos::visiting::for_box(n).as_ref() == Some(v))
+    else {
+        return Err(format!("{raw} is not a visiting box skein made"));
+    };
+    let name = &name;
     crate::fence::ensure_owner(&skein_home(), false)?;
     refuse_a_repurpose(name, crate::place::Purpose::Visiting)?;
     let sandbox = fleet_sandbox();

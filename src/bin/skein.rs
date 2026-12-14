@@ -128,7 +128,7 @@ fn main() {
         "fleet-owner" => cmd_fleet_owner(rest),
         "shared" => cmd_shared(rest),
         "start" => match rest.first() {
-            Some(name) => cmd_start(name, &rest[1..]),
+            Some(name) => box_named(name).and_then(|name| cmd_start(&name, &rest[1..])),
             None => Err(
                 "usage: skein start <box> [--branch <branch>] [--agent <runtime>] [--attach] \
                  [--uncovered]"
@@ -136,11 +136,11 @@ fn main() {
             ),
         },
         "stop" => match rest.first() {
-            Some(name) => cmd_stop(name),
+            Some(name) => box_named(name).and_then(|name| cmd_stop(&name)),
             None => Err("usage: skein stop <box>   (the box's work stays on disk)".into()),
         },
         "restart" => match rest.first() {
-            Some(name) => cmd_restart(name, &rest[1..]),
+            Some(name) => box_named(name).and_then(|name| cmd_restart(&name, &rest[1..])),
             None => Err(
                 "usage: skein restart <box> [--branch <branch>] [--agent <runtime>] [--attach] \
                  [--uncovered]"
@@ -177,7 +177,7 @@ fn main() {
             }
         }
         "attach" => match rest.first() {
-            Some(name) => cmd_attach(name, &rest[1..]),
+            Some(name) => box_named(name).and_then(|name| cmd_attach(&name, &rest[1..])),
             None => Err("usage: skein attach <box> [--agent <runtime>] [--uncovered]".to_string()),
         },
         "cockpit-stop" => cmd_cockpit_stop(&skein::place::fleet_sandbox()),
@@ -475,7 +475,7 @@ fn cmd_remove(id: &str, confirm: Option<&str>) -> Result<(), String> {
         skein::repos::Confirm::Flag,
         |name| {
             eprintln!("{DIM}skein:{RESET} deleting {name}…");
-            skein::sandbox::destroy_box(name)
+            skein::sandbox::destroy_box(&skein::util::Name::checked(name)?)
         },
     )
     .map_err(|refused| refused.why().to_string())?;
@@ -515,7 +515,7 @@ fn cmd_archive(id: &str) -> Result<(), String> {
         .collect();
     let archived = skein::repos::archive_repo(id, &boxes, &running, |name| {
         eprintln!("{DIM}skein:{RESET} stopping {name}…");
-        skein::sandbox::stop_box(name)
+        skein::sandbox::stop_box(&skein::util::Name::checked(name)?)
     })?;
     let stopped = match archived.stopped.len() {
         0 => String::new(),
@@ -675,7 +675,7 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
     };
     let archived = skein::repos::archive_for_move(id, to, &boxes, &running, |name| {
         eprintln!("{DIM}skein:{RESET} stopping {name}…");
-        skein::sandbox::stop_box(name)
+        skein::sandbox::stop_box(&skein::util::Name::checked(name)?)
     })?;
     for warning in &archived.warnings {
         eprintln!("{DIM}skein:{RESET} {warning}");
@@ -1811,7 +1811,7 @@ fn cmd_fleet_owner(rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_stop(name: &str) -> Result<(), String> {
+fn cmd_stop(name: &skein::util::Name) -> Result<(), String> {
     eprintln!("{DIM}skein:{RESET} stopping {name}…");
     skein::sandbox::stop_box(name)?;
     eprintln!(
@@ -1833,7 +1833,7 @@ fn cmd_stop(name: &str) -> Result<(), String> {
 /// too for a box that started under an older launcher (SKEIN-1326) — one path, so the button and
 /// this command cannot come to mean different things. This adds only what a terminal has: the
 /// flags, and the attach afterwards.
-fn cmd_restart(name: &str, opts: &[String]) -> Result<(), String> {
+fn cmd_restart(name: &skein::util::Name, opts: &[String]) -> Result<(), String> {
     settle_start(name, start_the_box(name, opts, Bring::Restart))
 }
 
@@ -1843,7 +1843,7 @@ fn cmd_restart(name: &str, opts: &[String]) -> Result<(), String> {
 /// of round-trips into the sandbox, each consuming the previous one's side effects: the anchor pid
 /// does not exist until the session runs, and provisioning has to go through the placement that pid
 /// produces. `skein attach` then behaves exactly as it always has.
-fn cmd_start(name: &str, opts: &[String]) -> Result<(), String> {
+fn cmd_start(name: &skein::util::Name, opts: &[String]) -> Result<(), String> {
     settle_start(name, start_the_box(name, opts, Bring::Start))
 }
 
@@ -1874,7 +1874,7 @@ enum StartFailed {
 /// listed; recording the attach's error as the start's would have the reconnect present a working
 /// box as "its last start failed", which `fleet::start`'s own contract calls worse than no reason
 /// at all. It still fails the command, saying the box is up and how to attach again.
-fn settle_start(name: &str, out: Result<(), StartFailed>) -> Result<(), String> {
+fn settle_start(name: &skein::util::Name, out: Result<(), StartFailed>) -> Result<(), String> {
     match out {
         Ok(()) => Ok(()),
         Err(StartFailed::Start(why)) => {
@@ -1888,7 +1888,11 @@ fn settle_start(name: &str, out: Result<(), StartFailed>) -> Result<(), String> 
     }
 }
 
-fn start_the_box(name: &str, opts: &[String], bring: Bring) -> Result<(), StartFailed> {
+fn start_the_box(
+    name: &skein::util::Name,
+    opts: &[String],
+    bring: Bring,
+) -> Result<(), StartFailed> {
     let agent = bring_up(name, opts, bring).map_err(StartFailed::Start)?;
     // `--attach` exists so the cockpit's create-a-box terminal can hand off into the agent without
     // the caller having to name the box's placement — which does not exist until the box is up.
@@ -1901,7 +1905,7 @@ fn start_the_box(name: &str, opts: &[String], bring: Bring) -> Result<(), StartF
 }
 
 /// Everything `skein start` does before the attach: the box brought up, and the runtime it runs.
-fn bring_up(name: &str, opts: &[String], bring: Bring) -> Result<String, String> {
+fn bring_up(name: &skein::util::Name, opts: &[String], bring: Bring) -> Result<String, String> {
     let (repo, branch) = skein::sandbox::start_target(name, flag(opts, "--branch").as_deref())?;
     let agent = flag(opts, "--agent").unwrap_or_else(|| skein::repos::agent_for_box(name));
     if !skein::runtime::valid_runtime(&agent) {
@@ -2125,7 +2129,7 @@ fn cmd_login(runtime: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_attach(name: &str, opts: &[String]) -> Result<(), String> {
+fn cmd_attach(name: &skein::util::Name, opts: &[String]) -> Result<(), String> {
     // Reconnect to the box's existing agent session (same command the web cockpit uses).
     let agent = flag(opts, "--agent").unwrap_or_else(|| skein::repos::agent_for_box(name));
     if !skein::runtime::valid_runtime(&agent) {
@@ -2154,6 +2158,12 @@ fn attach_failed(name: &str, why: &str) -> String {
         "{why}. `skein attach {name}` attaches again, and `skein ls` shows whether {name} is still \
          running"
     )
+}
+
+/// The box a verb names, refused in `box_name_refusal`'s words unless `valid_name` takes it: where
+/// a name typed on the command line becomes one the box's paths and socket accept (SKEIN-1841).
+fn box_named(name: &str) -> Result<skein::util::Name, String> {
+    skein::util::Name::checked(name)
 }
 
 #[cfg(test)]
@@ -2260,7 +2270,7 @@ mod tests {
         let record = home.join("starts").join("web-main.err");
 
         let said = super::settle_start(
-            "web-main",
+            &skein::util::Name::new("web-main").unwrap(),
             Err(super::StartFailed::Attach(
                 "env exited non-zero (exit status: 1)".into(),
             )),
@@ -2277,7 +2287,7 @@ mod tests {
         );
 
         let said = super::settle_start(
-            "web-main",
+            &skein::util::Name::new("web-main").unwrap(),
             Err(super::StartFailed::Start(
                 "no branch for box web-main".into(),
             )),

@@ -1079,8 +1079,12 @@ mod tests {
         ])
         .unwrap();
         // And a box's own state, which IS shared with it.
-        std::fs::create_dir_all(box_state("web-main")).unwrap();
-        std::fs::write(box_state("web-main") + "/conversation.jsonl", "{}").unwrap();
+        std::fs::create_dir_all(box_state(&crate::util::Name::new("web-main").unwrap())).unwrap();
+        std::fs::write(
+            box_state(&crate::util::Name::new("web-main").unwrap()) + "/conversation.jsonl",
+            "{}",
+        )
+        .unwrap();
 
         let mounts = fleet_mounts();
         let shared = [fleet_workspace(), box_state_root()];

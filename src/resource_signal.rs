@@ -40,6 +40,7 @@
 //! not an agent reads this; the file is how the agent is told first (owner's answers 1 and 3).
 
 use crate::health::{gib, gib_up};
+use crate::util::Name;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1061,7 +1062,7 @@ fn freed_note(prev: Option<&Signals>, r: &Reading, out: &Signals) -> Option<Note
 /// (SKEIN-1814). Only what plain files tell is read here; what the box's own git and `gh` say
 /// comes from the last answers `fleet::tidy::watch_facts` got on its own timer, so this tick never
 /// waits on a box. What was listed is recorded for that timer's next look.
-fn with_facts(name: &str, items: Vec<crate::fleet::Cleanable>) -> Vec<CleanItem> {
+fn with_facts(name: &Name, items: Vec<crate::fleet::Cleanable>) -> Vec<CleanItem> {
     use crate::fleet::tidy;
     let box_dir = PathBuf::from(crate::fleet::box_root(name));
     let moved = crate::repos::repo_for_box(name)
@@ -2117,7 +2118,7 @@ pub fn write_box_with(
 /// listed in it, and `procs` is the process table, read by the first box of the tick that has
 /// something listed and shared by the rest. `None` when the box has no directory in the fleet.
 pub(crate) fn clean_list(
-    name: &str,
+    name: &Name,
     prev: Option<&CleanList>,
     liveness: &std::collections::HashMap<String, bool>,
     at: DateTime<Utc>,
@@ -2270,11 +2271,15 @@ fn mark_live(list: &mut CleanList, name: &str, procs: &mut Option<crate::fleet::
 pub fn write_every_box() -> Result<usize, String> {
     let root = crate::fleet::box_state_root();
     let entries = std::fs::read_dir(&root).map_err(|e| format!("{root}: {e}"))?;
-    let boxes: Vec<(String, PathBuf, Option<Signals>)> = entries
+    let boxes: Vec<(Name, PathBuf, Option<Signals>)> = entries
         .flatten()
         .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            (!name.starts_with('.') && entry.path().is_dir())
+            // A directory here becomes a box only by passing the name check (SKEIN-1841), which
+            // also refuses the dot-directories beside the boxes.
+            let name = Name::new(&entry.file_name().into_string().ok()?)?;
+            entry
+                .path()
+                .is_dir()
                 .then(|| (name, entry.path(), read(&entry.path())))
         })
         .collect();
@@ -2296,7 +2301,7 @@ pub fn write_every_box() -> Result<usize, String> {
     for (name, path, prev) in boxes {
         let reading = Reading {
             at,
-            disk_mb: usage.get(&name).copied(),
+            disk_mb: usage.get(name.as_str()).copied(),
             disk_limit_mb: crate::fleet::box_disk_limit(&name),
             fleet: match measured {
                 true => fleet_share(&name, demand.clone()),
@@ -4803,7 +4808,7 @@ mod tests {
         };
         let mut memo = BTreeMap::new();
         let first = clean_list(
-            "web-main",
+            &crate::util::Name::new("web-main").unwrap(),
             None,
             &live(&[("web-main", true), ("web-two", true)]),
             at(0),
@@ -4822,7 +4827,7 @@ mod tests {
 
         let mut memo = BTreeMap::new();
         let second = clean_list(
-            "web-main",
+            &crate::util::Name::new("web-main").unwrap(),
             Some(&first),
             &live(&[("web-main", true), ("web-two", false)]),
             at(1),
@@ -4844,7 +4849,7 @@ mod tests {
             (3, live(&[("web-main", true)])),
         ] {
             let later = clean_list(
-                "web-main",
+                &crate::util::Name::new("web-main").unwrap(),
                 Some(&second),
                 &liveness,
                 at(n),
@@ -4866,7 +4871,7 @@ mod tests {
             );
         }
         let relisted = clean_list(
-            "web-main",
+            &crate::util::Name::new("web-main").unwrap(),
             Some(&second),
             &live(&[("web-two", false)]),
             at(6),
@@ -4913,7 +4918,7 @@ mod tests {
         let liveness: std::collections::HashMap<String, bool> =
             [("web-main".to_string(), true)].into();
         let mut list = clean_list(
-            "web-main",
+            &crate::util::Name::new("web-main").unwrap(),
             None,
             &liveness,
             at(0),
@@ -5011,7 +5016,9 @@ mod tests {
     }
 
     fn spend_of(name: &str) -> crate::usage::BoxSpend {
-        let state = PathBuf::from(crate::fleet::box_state(name));
+        let state = PathBuf::from(crate::fleet::box_state(
+            &crate::util::Name::new(name).unwrap(),
+        ));
         let body = std::fs::read_to_string(usage_path(&state)).expect("a box's spend was written");
         serde_json::from_str(&body).unwrap()
     }
@@ -5983,7 +5990,7 @@ mod tests {
         let _pins = repo_fleet(dir.as_ref());
         let list = |prev: Option<&CleanList>, minute: i64| {
             clean_list(
-                "web-main",
+                &crate::util::Name::new("web-main").unwrap(),
                 prev,
                 &std::collections::HashMap::new(),
                 at(minute),
@@ -6046,7 +6053,7 @@ mod tests {
             .unwrap();
         let list = |prev: Option<&CleanList>, minute: i64| {
             clean_list(
-                "web-main",
+                &crate::util::Name::new("web-main").unwrap(),
                 prev,
                 &std::collections::HashMap::new(),
                 at(minute),

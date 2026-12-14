@@ -274,7 +274,7 @@ pub fn anchor_from_launch(out: &str) -> Result<u32, String> {
 ///
 /// The check and the stamp are one script, and the start time is read by both: a pid that named
 /// one process when it was checked and another when it was stamped is refused.
-pub fn stamp_anchor(sandbox: &str, name: &str, ns_pid: u32) -> Result<(String, u64), String> {
+pub fn stamp_anchor(sandbox: &str, name: &Name, ns_pid: u32) -> Result<(String, u64), String> {
     let script = format!(
         "{}\n{}",
         crate::place::anchor_belongs_probe(ns_pid, &format!("{}/tmp", box_root(name))),

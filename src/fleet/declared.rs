@@ -83,7 +83,7 @@ pub fn allow_uncovered(name: &str, on: bool) -> Result<(), String> {
 /// It is still the wrong home for anything skein *decides*, which is what [`box_declared`] exists
 /// for, and the read-only bind is what makes putting one back here impossible rather than merely
 /// discouraged (SKEIN-7). Reported state here; declared state there (§2.1).
-pub fn box_state(name: &str) -> String {
+pub fn box_state(name: &Name) -> String {
     format!("{}/{name}", box_state_root())
 }
 
@@ -119,9 +119,7 @@ static SAID_ABANDONED: std::sync::Mutex<Option<std::collections::BTreeSet<String
 /// before this existed, so a value found there proves nothing about who chose it. The cost of
 /// ignoring is that someone re-ticks a setting; the cost of trusting is the workshop box.
 pub fn declared_read(name: &str, flag: &str) -> Option<String> {
-    if !crate::util::valid_name(name) {
-        return None;
-    }
+    let name = &Name::new(name)?;
     let fresh = std::fs::read_to_string(box_declared(name).join(flag)).ok();
     if fresh.is_none() {
         let stale = std::path::Path::new(&box_state(name)).join(flag);
@@ -350,7 +348,9 @@ mod tests {
             Some(("A Dev".into(), "dev@example.com".into()))
         );
 
-        let box_writable = std::path::Path::new(&box_state("web-main")).to_path_buf();
+        let box_writable =
+            std::path::Path::new(&box_state(&crate::util::Name::new("web-main").unwrap()))
+                .to_path_buf();
         for flag in ["privileged", "disk", "identity"] {
             assert!(
                 !box_writable.join(flag).exists(),
@@ -410,7 +410,8 @@ mod tests {
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
 
-        let stale = std::path::PathBuf::from(box_state("web-main"));
+        let stale =
+            std::path::PathBuf::from(box_state(&crate::util::Name::new("web-main").unwrap()));
         std::fs::create_dir_all(&stale).unwrap();
         std::fs::write(stale.join("privileged"), "1").unwrap();
 
@@ -528,7 +529,8 @@ mod tests {
             ])
         }));
 
-        ensure_box_session("wedged-box").expect("the wedge heals rather than erroring");
+        ensure_box_session(&crate::util::Name::new("wedged-box").unwrap())
+            .expect("the wedge heals rather than erroring");
         let argv = std::fs::read_to_string(&log).unwrap_or_default();
         // `cgroup.kill` and not `kill-server`: the stop no longer runs a tmux client on a socket
         // under the box's own root (ISO-6), so the cgroup write IS the stop.
@@ -551,7 +553,8 @@ mod tests {
 
         // The healthy neighbour is believed: no session ended, nothing relaunched.
         std::fs::write(&log, "").unwrap();
-        ensure_box_session("sound-box").expect("a sound box is a no-op");
+        ensure_box_session(&crate::util::Name::new("sound-box").unwrap())
+            .expect("a sound box is a no-op");
         let argv = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(
             !argv.contains("kill-server") && !argv.contains("SKEIN_FLEET_LIMITS"),
@@ -560,7 +563,8 @@ mod tests {
 
         // Unprovable is not orphaned: ending a session on "cannot tell" could end a working box.
         std::fs::write(&log, "").unwrap();
-        ensure_box_session("elder-box").expect("an unprovable record is left to the guard");
+        ensure_box_session(&crate::util::Name::new("elder-box").unwrap())
+            .expect("an unprovable record is left to the guard");
         let argv = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(
             !argv.contains("kill-server"),

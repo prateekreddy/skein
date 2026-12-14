@@ -87,7 +87,8 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     // can be told from a stamp the box's own `sync-install.sh` writes under the same name.
     let sandbox_state = sandbox_home.join(".local/state/skein");
     fs::create_dir_all(&sandbox_state).unwrap();
-    let own_slug = format!("{}/tree", box_root(name)).replace('/', "-");
+    let own_slug =
+        format!("{}/tree", box_root(&skein::util::Name::new(name).unwrap())).replace('/', "-");
     let seeded_stamps = [
         format!("sync-{own_slug}.done"),
         "sync-skein-test-other-tree.done".to_string(),
@@ -164,7 +165,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     );
 
     start_box(
-        name,
+        &skein::util::Name::new(name).unwrap(),
         &repo,
         "feat/smoke",
         "exec sleep 300",
@@ -222,7 +223,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     // the checkout alone proves nothing: `clone_script` checks the branch out itself, so that stays
     // green with no spec at all — while the box's own restart falls back to the clone's default and
     // the board reports the wrong branch.
-    let tree = format!("{}/tree", box_root(name));
+    let tree = format!("{}/tree", box_root(&skein::util::Name::new(name).unwrap()));
     assert_eq!(
         sh(&format!("git -C {tree} rev-parse --abbrev-ref HEAD")),
         "feat/smoke",
@@ -326,7 +327,10 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     // A re-login inside the box, made just before the session dies. It is newer than the sandbox's
     // copy and it STAYS HERE: the file a box writes is not evidence about itself, and a box that
     // could improve the fleet's copy could also poison it. See the launcher's direction rule.
-    let box_cred = PathBuf::from(format!("{}/home/.claude/.credentials.json", box_root(name)));
+    let box_cred = PathBuf::from(format!(
+        "{}/home/.claude/.credentials.json",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ));
     let seeded = fs::read_to_string(&box_cred).unwrap_or_default();
     assert!(
         seeded.contains("SEEDED"),
@@ -350,7 +354,10 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
              nothing"
         );
     }
-    let box_home = PathBuf::from(format!("{}/home", box_root(name)));
+    let box_home = PathBuf::from(format!(
+        "{}/home",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ));
     let mut walked = files_under(&box_home.join(".claude"));
     walked.push(box_home.join(".claude.json"));
     let copied: Vec<String> = walked
@@ -456,7 +463,10 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     // is for. A kill that failed has to fail here, where the message names the kill.
     place
         .exec(
-            &format!("tmux -S {} kill-server", box_sock(name)),
+            &format!(
+                "tmux -S {} kill-server",
+                box_sock(&skein::util::Name::new(name).unwrap())
+            ),
             Duration::from_secs(30),
         )
         .expect("the kill must reach the box's tmux server");
@@ -486,7 +496,8 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         None,
         "the relaunch half below would be about nothing"
     );
-    ensure_box_session(name).expect("restart the session from the tree");
+    ensure_box_session(&skein::util::Name::new(name).unwrap())
+        .expect("restart the session from the tree");
     assert_eq!(
         fleet_liveness().get(name).copied(),
         Some(true),
@@ -512,7 +523,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     );
     let ready = PathBuf::from(format!(
         "{}/tmp/skein-startup.ready.{second_start}",
-        box_root(name)
+        box_root(&skein::util::Name::new(name).unwrap())
     ));
     assert!(
         ready.exists(),
@@ -546,13 +557,17 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     .expect("allow the telemetry plugin for the fleet");
     place
         .exec(
-            &format!("tmux -S {} kill-server", box_sock(name)),
+            &format!(
+                "tmux -S {} kill-server",
+                box_sock(&skein::util::Name::new(name).unwrap())
+            ),
             Duration::from_secs(30),
         )
         .expect("the kill must reach the box's tmux server");
     anchor_gone(after);
     forget_fleet_liveness();
-    ensure_box_session(name).expect("restart the session with the telemetry plugin allowed");
+    ensure_box_session(&skein::util::Name::new(name).unwrap())
+        .expect("restart the session with the telemetry plugin allowed");
     assert_eq!(
         telemetry_plugin_in(name),
         None,
@@ -612,9 +627,11 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         },
     )
     .expect("record the box as started under an older launcher");
-    let profile = Path::new(&box_root(name)).join("home/.bash_profile");
+    let profile =
+        Path::new(&box_root(&skein::util::Name::new(name).unwrap())).join("home/.bash_profile");
     fs::write(&profile, "printf 'SKEIN_LAUNCHER forged-by-the-box\\n'\n").unwrap();
-    skein::sandbox::restart_box(name, None).expect("restart the whole box");
+    skein::sandbox::restart_box(&skein::util::Name::new(name).unwrap(), None)
+        .expect("restart the whole box");
     anchor_gone(before.ns_pid);
     let after = shared_record(name).expect("the restarted box is placed");
     assert_ne!(
@@ -642,7 +659,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     // chance for the refresh running behind an earlier one to land, which would hide exactly the
     // staleness under test. One act, one read.
     let anchor = shared_record(name).expect("the box is placed").ns_pid;
-    stop_box(name).expect("stop the box");
+    stop_box(&skein::util::Name::new(name).unwrap()).expect("stop the box");
     // Through `anchor_gone` rather than a loop of its own: this site had the rule and the site
     // sixty lines above did not, which is the whole of why that one raced. Two spellings of one
     // wait is two places for it to stop agreeing.
@@ -655,7 +672,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
 
     // The same rule with a worse failure: the box is not stopped but gone, and a gate serving its
     // last good answer leaves a destroyed box on the board for anyone to click.
-    destroy_box(name).expect("destroy the box");
+    destroy_box(&skein::util::Name::new(name).unwrap()).expect("destroy the box");
     // **The post-condition of a destroy, asked before the gate is.** `destroy_script` ends
     // `rm -rf <root>/<name>; …; exit 0`, so a removal that failed — a straggler mount from the
     // box's namespace is the way it can — is swallowed, and the box's directory is one of the two
@@ -664,10 +681,10 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     // neither the directory nor the removal. Asked with no wait: the removal is inside a script
     // this call already waited for, so a directory still here is a defect and not a delay.
     assert!(
-        !Path::new(&box_root(name)).exists(),
+        !Path::new(&box_root(&skein::util::Name::new(name).unwrap())).exists(),
         "the destroy left {} behind, so the box still reads as live to `live_box_names` and to \
          the sweep — the `rm -rf` in `destroy_script` failed and its `exit 0` swallowed it",
-        box_root(name)
+        box_root(&skein::util::Name::new(name).unwrap())
     );
     assert_eq!(
         fleet_liveness().get(name).copied(),
@@ -867,16 +884,22 @@ fn await_ls(want: Option<Liveness>) {
 /// The start a box is on, as its launcher wrote it: `<root>/tmp/skein-start-id`, the id the kit
 /// suffixes its markers with. Empty when there is none.
 fn start_id_of(name: &str) -> String {
-    fs::read_to_string(format!("{}/tmp/skein-start-id", box_root(name)))
-        .unwrap_or_default()
-        .trim()
-        .to_string()
+    fs::read_to_string(format!(
+        "{}/tmp/skein-start-id",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ))
+    .unwrap_or_default()
+    .trim()
+    .to_string()
 }
 
 /// The box's own user settings, `<root>/home/.claude/settings.json`: the file every Claude session
 /// in the box reads, and where the launcher writes the telemetry-plugin default (SKEIN-1225).
 fn box_user_settings(name: &str) -> PathBuf {
-    PathBuf::from(format!("{}/home/.claude/settings.json", box_root(name)))
+    PathBuf::from(format!(
+        "{}/home/.claude/settings.json",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ))
 }
 
 /// Every regular file under `dir`, found without following a symlink: a link out of a box's home

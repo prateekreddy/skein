@@ -48,7 +48,8 @@ fn a_box_can_neither_write_nor_run_the_sandboxs_shell_environment_file() {
         .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         .set("SANDBOX_NAME", "skein-test-allowed");
     // Only now that the fleet root is pinned does `box_root` name a path under the fixture.
-    let planted = PathBuf::from(box_root(name)).join("sandbox-persistent.sh");
+    let planted = PathBuf::from(box_root(&skein::util::Name::new(name).unwrap()))
+        .join("sandbox-persistent.sh");
     fs::create_dir_all(planted.parent().unwrap()).unwrap();
     let line = "export SKEIN_TEST_PLANTED=ran\n";
     fs::write(&planted, line).unwrap();
@@ -107,14 +108,21 @@ fn a_box_can_neither_write_nor_run_the_sandboxs_shell_environment_file() {
         .exec(
             &format!(
                 "export BASH_ENV={file} ENV={file}; {}",
-                session_script(name, "skein-agent", &agent)
+                session_script(
+                    &skein::util::Name::new(name).unwrap(),
+                    "skein-agent",
+                    &agent
+                )
             ),
             Duration::from_secs(60),
         )
         .expect("start the box");
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
 
-    let report_path = PathBuf::from(format!("{}/tmp/shellenv.report", box_root(name)));
+    let report_path = PathBuf::from(format!(
+        "{}/tmp/shellenv.report",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ));
     let deadline = Instant::now() + Duration::from_secs(30);
     while !report_path.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
@@ -124,7 +132,12 @@ fn a_box_can_neither_write_nor_run_the_sandboxs_shell_environment_file() {
     // from. Not the pane's own: the pane is a login shell, and on a sandbox whose
     // `/etc/profile.d` exports `BASH_ENV` it has the name again, now naming the covered file.
     let server_env: Vec<String> = Command::new("tmux")
-        .args(["-S", &box_sock(name), "show-environment", "-g"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "show-environment",
+            "-g",
+        ])
         .output()
         .map(|o| {
             String::from_utf8_lossy(&o.stdout)
@@ -133,10 +146,18 @@ fn a_box_can_neither_write_nor_run_the_sandboxs_shell_environment_file() {
                 .collect()
         })
         .unwrap_or_default();
-    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+    let limits = fs::read_to_string(format!(
+        "{}/limits.state",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ))
+    .unwrap_or_default();
     // Ended before asserting, so a failure leaves no box running; `Scratch` would stop it too.
     let _ = Command::new("tmux")
-        .args(["-S", &box_sock(name), "kill-server"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "kill-server",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();

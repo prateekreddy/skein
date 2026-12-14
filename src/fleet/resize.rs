@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub(super) fn box_archive(name: &str, run: &str) -> String {
+pub(super) fn box_archive(name: &Name, run: &str) -> String {
     format!("{}/{run}.tar", box_state(name))
 }
 
@@ -26,7 +26,7 @@ pub(super) fn box_archive(name: &str, run: &str) -> String {
 /// happen to a tmux socket whose server is about to die. `anchor.pid` does need one: it names a
 /// process in a VM that will not exist, and restoring it would leave a box claiming an anchor that
 /// was never there.
-fn archive_box(fleet: &Place, name: &str, run: &str) -> Result<String, String> {
+fn archive_box(fleet: &Place, name: &Name, run: &str) -> Result<String, String> {
     let archive = box_archive(name, run);
     let mb = fleet
         .exec(&archive_script(name, &archive), Duration::from_secs(1800))
@@ -56,7 +56,7 @@ fn archive_box(fleet: &Place, name: &str, run: &str) -> Result<String, String> {
 ///
 /// The archive is handed back to the invoking user afterwards, so the rest of the run — `du` here,
 /// and the host reading it later — does not need root to touch what root has just written.
-pub(super) fn archive_script(name: &str, archive: &str) -> String {
+pub(super) fn archive_script(name: &Name, archive: &str) -> String {
     format!(
         // **`rm -f` before the create, and it is not tidiness** (§9.5 R8). The archive lands in the
         // box's own state directory — it has to, because that is the one place mounted into the
@@ -101,7 +101,7 @@ pub(super) fn archive_script(name: &str, archive: &str) -> String {
 /// `set -e` is what makes that safe: the `rm` is only reached if the extraction returned zero, so a
 /// resize that fails partway keeps the only copy of the box it could not restore. That copy is then
 /// deliberately left behind — the caller says where it is, because at that point it is the box.
-pub fn restore_box(fleet: &Place, name: &str, archive: &str) -> Result<(), String> {
+pub fn restore_box(fleet: &Place, name: &Name, archive: &str) -> Result<(), String> {
     fleet
         .exec(&restore_script(name, archive), Duration::from_secs(1800))
         .map(|_| ())
@@ -110,7 +110,7 @@ pub fn restore_box(fleet: &Place, name: &str, archive: &str) -> Result<(), Strin
 
 /// The shell [`restore_box`] runs. Its own function for the same reason [`archive_script`] is: the
 /// ordering here — extract, *then* delete, under `set -e` — is the whole safety property.
-fn restore_script(name: &str, archive: &str) -> String {
+fn restore_script(name: &Name, archive: &str) -> String {
     format!(
         // Root on the way back too, and for the matching reason: the archive holds modes and owners
         // the invoking user cannot recreate, and an unprivileged extract would either fail on them
@@ -194,16 +194,17 @@ pub fn save_boxes(only: &[String]) -> Result<Vec<SavedBox>, String> {
         })?,
         false => only.to_vec(),
     };
+    let mut checked = Vec::with_capacity(wanted.len());
     for name in &wanted {
-        // Every path skein derives for a box hangs off [`box_root`], so this is the guard that
-        // keeps a name out of the shell the copy runs — `archive_script` quotes as well, and
-        // neither is meant to be load-bearing alone.
-        if !valid_name(name) {
+        // Every path skein derives for a box hangs off [`box_root`], so this is where a name
+        // becomes one it will take, and what keeps a name out of the shell the copy runs —
+        // `archive_script` quotes as well, and neither is meant to be load-bearing alone.
+        let Some(name) = Name::new(name) else {
             return Err(format!(
                 "{} Nothing was copied out.",
                 crate::util::box_name_refusal(name)
             ));
-        }
+        };
         // Checked against the disk rather than against `places`, and before anything is written.
         // **A checkout, not merely a directory**, which is [`census_placed_boxes`]'s own test for
         // what a box is: `tar` refuses a root that is not there, so a plain typo would be reported
@@ -211,10 +212,12 @@ pub fn save_boxes(only: &[String]) -> Result<Vec<SavedBox>, String> {
         // that exists and holds nothing, and that one comes back as a successful save of an empty
         // file. A save reported about work that is not in it is the one failure the report cannot
         // show you.
-        if !std::path::Path::new(&box_root(name)).join("tree").is_dir() {
-            return Err(no_checkout_to_save(name, &sandbox, &box_root(name)));
+        if !std::path::Path::new(&box_root(&name)).join("tree").is_dir() {
+            return Err(no_checkout_to_save(&name, &sandbox, &box_root(&name)));
         }
+        checked.push(name);
     }
+    let wanted = checked;
     if wanted.is_empty() {
         return Err(nothing_to_save(&sandbox));
     }
@@ -228,13 +231,13 @@ pub fn save_boxes(only: &[String]) -> Result<Vec<SavedBox>, String> {
         .iter()
         .map(|name| match archive_box(&fleet, name, &run) {
             Ok(archive) => SavedBox {
-                name: name.clone(),
+                name: name.to_string(),
                 restore: restore_script(name, &archive),
                 archive,
                 error: String::new(),
             },
             Err(why) => SavedBox {
-                name: name.clone(),
+                name: name.to_string(),
                 archive: String::new(),
                 restore: String::new(),
                 error: why,
@@ -446,8 +449,8 @@ mod tests {
         // unpinned test rather than answering `/boxes`, which on any machine running skein is the
         // live fleet (SKEIN-690).
         std::env::set_var("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
-        let archive = box_archive("web-main", "resize-x");
-        let script = archive_script("web-main", &archive);
+        let archive = box_archive(&crate::util::Name::new("web-main").unwrap(), "resize-x");
+        let script = archive_script(&crate::util::Name::new("web-main").unwrap(), &archive);
         let unlink = format!("sudo rm -f {}", sh_quote(&archive));
         assert!(
             script.contains(&unlink),
@@ -545,8 +548,8 @@ mod tests {
         // unpinned test rather than answering `/boxes`, which on any machine running skein is the
         // live fleet (SKEIN-690).
         std::env::set_var("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
-        let archive = box_archive("web-main", "resize-x");
-        let script = restore_script("web-main", &archive);
+        let archive = box_archive(&crate::util::Name::new("web-main").unwrap(), "resize-x");
+        let script = restore_script(&crate::util::Name::new("web-main").unwrap(), &archive);
 
         let (Some(extract), Some(delete)) = (script.find("tar -C"), script.find("rm -f")) else {
             panic!("a restore must both extract and delete: {script}");
@@ -586,9 +589,9 @@ mod tests {
         // unpinned test rather than answering `/boxes`, which on any machine running skein is the
         // live fleet (SKEIN-690).
         std::env::set_var("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
-        let archive = box_archive("web-main", "resize-x");
-        let out = archive_script("web-main", &archive);
-        let back = restore_script("web-main", &archive);
+        let archive = box_archive(&crate::util::Name::new("web-main").unwrap(), "resize-x");
+        let out = archive_script(&crate::util::Name::new("web-main").unwrap(), &archive);
+        let back = restore_script(&crate::util::Name::new("web-main").unwrap(), &archive);
 
         assert!(
             out.contains("sudo tar -C"),

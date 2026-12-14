@@ -245,7 +245,10 @@ pub fn send(places: &Places, home: &Path, job: &ToSend) -> Outcome {
     let Ok(list) = list else {
         return here("this box sent no list of its files".into());
     };
-    let tree = PathBuf::from(format!("{}/tree", crate::fleet::box_root(&job.box_name)));
+    let Some(name) = crate::util::Name::new(&job.box_name) else {
+        return here(crate::util::box_name_refusal(&job.box_name));
+    };
+    let tree = PathBuf::from(format!("{}/tree", crate::fleet::box_root(&name)));
     let listed = match jobfiles::listed(&tree, &list) {
         Ok(l) => l,
         Err(e) => return here(format!("this box's checkout could not be read ({e})")),
@@ -389,8 +392,12 @@ fn last_files(home: &Path, box_name: &str) -> PathBuf {
 }
 
 /// The visiting box's checkout, as skein reaches it.
-fn tree_of(v: &crate::repos::visiting::Visiting) -> PathBuf {
-    PathBuf::from(format!("{}/tree", crate::fleet::box_root(&v.box_name)))
+fn tree_of(v: &crate::repos::visiting::Visiting) -> Result<PathBuf, (u16, String)> {
+    let name = crate::util::Name::checked(&v.box_name).map_err(|e| (400, e))?;
+    Ok(PathBuf::from(format!(
+        "{}/tree",
+        crate::fleet::box_root(&name)
+    )))
 }
 
 /// Answer the paired machine `peer` which of its files the visiting box of its box lacks, with
@@ -412,7 +419,7 @@ pub fn offer(
         &ask.from_box,
     )
     .map_err(|e| (400, e))?;
-    let tree = tree_of(&v);
+    let tree = tree_of(&v)?;
     let lacking = match jobfiles::lacking(&tree, &ask.files) {
         Ok(l) => l,
         // No checkout yet: the box has never run a job. Everything is lacked.
@@ -493,7 +500,7 @@ pub fn receive(
     .map_err(|e| (400, e))?;
     crate::fleet::start_visiting_box(&v)
         .map_err(|e| (503, format!("its visiting box would not start: {e}")))?;
-    let tree = tree_of(&v);
+    let tree = tree_of(&v)?;
     let stage = home
         .join("private")
         .join("machine")
@@ -550,7 +557,8 @@ pub fn receive(
 pub fn forget_visiting(home: &Path, fleet_id: &str) -> Vec<String> {
     let mut kept = Vec::new();
     for v in crate::repos::visiting::of_fleet(home, fleet_id) {
-        match crate::sandbox::destroy_box(&v.box_name) {
+        match crate::util::Name::checked(&v.box_name).and_then(|n| crate::sandbox::destroy_box(&n))
+        {
             Ok(_) => {
                 let _ = std::fs::remove_file(last_files(home, &v.box_name));
                 if let Err(e) = crate::repos::visiting::forget(home, &v.box_name) {

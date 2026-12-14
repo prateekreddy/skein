@@ -35,13 +35,13 @@ pub(super) async fn api_create_box(
     Path(name): Path<String>,
     Json(body): Json<CreateBox>,
 ) -> Response {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return (
             StatusCode::BAD_REQUEST,
             skein::util::box_name_refusal(&name),
         )
             .into_response();
-    }
+    };
     // **A box is not a branch** (rebuild 0.3, SKEIN-1584). `name` is the box's key, `<repo>-<short
     // name>`; `repo` says which repo it is made in, so a key the prefix rule would hand to another
     // repo is still made where the person asked; `branch` is optional and empty means the repo's
@@ -119,7 +119,7 @@ pub(super) async fn api_create_box(
     .unwrap_or_default();
     match skein::act::begin(&id, &command) {
         Ok(look) => {
-            keep_a_launch_that_never_ran(id.clone(), boxed);
+            keep_a_launch_that_never_ran(id.clone(), boxed.to_string());
             (StatusCode::ACCEPTED, Json(look)).into_response()
         }
         // 409, because the thing that stops a second create is that one is already running — which
@@ -307,13 +307,13 @@ pub(super) async fn api_transcript(
     Path(name): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return (
             StatusCode::BAD_REQUEST,
             skein::util::box_name_refusal(&name),
         )
             .into_response();
-    }
+    };
     if let Some(before) = q.get("before").filter(|b| !b.is_empty()) {
         let Ok(before) = chrono::DateTime::parse_from_rfc3339(before) else {
             return (StatusCode::BAD_REQUEST, "before is an RFC 3339 time").into_response();
@@ -366,13 +366,13 @@ pub(super) async fn api_transcript_search(
     Path(name): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return (
             StatusCode::BAD_REQUEST,
             skein::util::box_name_refusal(&name),
         )
             .into_response();
-    }
+    };
     let query = q.get("q").cloned().unwrap_or_default();
     let Some(who) = skein::transcript::Who::parse(q.get("who").map_or("", |w| w.as_str())) else {
         return (StatusCode::BAD_REQUEST, "who is user, assistant or both").into_response();
@@ -398,13 +398,13 @@ pub(super) async fn api_transcript_search(
 /// (`sandbox::destroy_loss`). `{"known": false, "why"}` when it cannot be read, so the page says
 /// that rather than guessing in either direction; `from` says which of the two answered.
 pub(super) async fn api_unpushed(Path(name): Path<String>) -> Response {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return (
             StatusCode::BAD_REQUEST,
             skein::util::box_name_refusal(&name),
         )
             .into_response();
-    }
+    };
     let got = tokio::task::spawn_blocking(move || skein::sandbox::destroy_loss(&name)).await;
     Json(match got {
         Ok(skein::sandbox::Loss::Known { unpushed: u, from }) => serde_json::json!({
@@ -430,13 +430,13 @@ pub(super) async fn api_unpushed(Path(name): Path<String>) -> Response {
 /// can say both. A box with nothing to save, or one that could not be read, is a 409 in words.
 /// Nothing here touches a removal: Delete and Remove neither wait on this nor ask for it.
 pub(super) async fn api_bundle(Path(name): Path<String>) -> Response {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return (
             StatusCode::BAD_REQUEST,
             skein::util::box_name_refusal(&name),
         )
             .into_response();
-    }
+    };
     let file = format!(
         "{name}-{}.bundle",
         chrono::Utc::now().format("%Y-%m-%d-%H%M")
@@ -491,13 +491,13 @@ pub(super) async fn api_files(
     Path(name): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return (
             StatusCode::BAD_REQUEST,
             skein::util::box_name_refusal(&name),
         )
             .into_response();
-    }
+    };
     let rel = q.get("path").cloned().unwrap_or_default();
     let scope = skein::files::Scope::from_query(q.get("scope").map(String::as_str));
     let res =
@@ -518,13 +518,13 @@ pub(super) async fn api_file(
     Path(name): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return (
             StatusCode::BAD_REQUEST,
             skein::util::box_name_refusal(&name),
         )
             .into_response();
-    }
+    };
     let rel = q.get("path").cloned().unwrap_or_default();
     let ext = rel.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     let scope = skein::files::Scope::from_query(q.get("scope").map(String::as_str));
@@ -594,11 +594,11 @@ pub(super) async fn api_restart_agent(
     Path(name): Path<String>,
     body: Option<Json<RestartAgentReq>>,
 ) -> Json<serde_json::Value> {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return Json(
             serde_json::json!({ "ok": false, "error": skein::util::box_name_refusal(&name) }),
         );
-    }
+    };
     let runtime = body
         .map(|Json(value)| value.runtime)
         .filter(|value| !value.trim().is_empty());
@@ -655,9 +655,9 @@ impl Drop for Restarting {
 /// Refused before anything is stopped for a box skein did not place: there is no launcher record
 /// to bring up to date, and nothing of skein's to start again.
 pub(super) async fn api_restart_box(Path(name): Path<String>) -> Json<serde_json::Value> {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return Json(restart_answer(Err(skein::util::box_name_refusal(&name))));
-    }
+    };
     let Some(held) = Restarting::take(&name) else {
         return Json(restart_answer(Err(format!(
             "{name} is already being restarted — wait for that to finish"
@@ -688,11 +688,11 @@ fn restart_answer(result: Result<(), String>) -> serde_json::Value {
 /// Stop a box: halt the sandbox (frees compute; resume later via attach). Non-destructive — the box
 /// stays listed and goes stale until resumed. Returns {ok} or {ok:false, error}.
 pub(super) async fn api_stop(Path(name): Path<String>) -> Json<serde_json::Value> {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return Json(
             serde_json::json!({ "ok": false, "error": skein::util::box_name_refusal(&name) }),
         );
-    }
+    };
     let r = tokio::task::spawn_blocking(move || skein::sandbox::stop_box(&name)).await;
     Json(match r {
         Ok(Ok(())) => serde_json::json!({ "ok": true }),
@@ -706,12 +706,12 @@ pub(super) async fn api_stop(Path(name): Path<String>) -> Json<serde_json::Value
 /// `{"name": "<box>"}` (SKEIN-1596): a press that did not ask for it is refused before anything is
 /// touched. Returns {ok} or {ok:false, error}.
 pub(super) async fn api_destroy(Path(name): Path<String>, body: axum::body::Bytes) -> Response {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return Json(
             serde_json::json!({ "ok": false, "error": skein::util::box_name_refusal(&name) }),
         )
         .into_response();
-    }
+    };
     let typed = serde_json::from_slice::<serde_json::Value>(&body)
         .ok()
         .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string));
@@ -736,13 +736,13 @@ pub(super) async fn api_destroy(Path(name): Path<String>, body: axum::body::Byte
 /// A box's standing rules (SKEIN-1614): every rule with who set it, its state and its history,
 /// and the box's asks to change the owner's — `box_rules::BoxRules`.
 pub(super) async fn api_box_rules(Path(name): Path<String>) -> Response {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return (
             StatusCode::BAD_REQUEST,
             skein::util::box_name_refusal(&name),
         )
             .into_response();
-    }
+    };
     match tokio::task::spawn_blocking(move || skein::box_rules::read_box_rules(&name)).await {
         Ok(Ok(rules)) => Json(rules).into_response(),
         Ok(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
@@ -756,13 +756,13 @@ pub(super) async fn api_change_box_rules(
     Path(name): Path<String>,
     Json(change): Json<skein::box_rules::Change>,
 ) -> Response {
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return (
             StatusCode::BAD_REQUEST,
             skein::util::box_name_refusal(&name),
         )
             .into_response();
-    }
+    };
     let done =
         tokio::task::spawn_blocking(move || skein::box_rules::change_box_rules(&name, &change))
             .await;
@@ -926,6 +926,197 @@ mod tests {
         assert!(
             Restarting::take("thing-busy").is_some(),
             "the hold outlived the restart that took it, so this box can never be restarted again"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **A box name is checked where the request enters, and a bad one touches nothing**
+    /// (SKEIN-1841). Every `:name` route in this file mints its [`skein::util::Name`] first, and
+    /// the paths, sockets and scripts behind it take only that type, so `../x` has to be answered
+    /// here — in [`skein::util::box_name_refusal`]'s words, in each route's own shape — and no
+    /// file under the fleet's home may appear, vanish or change.
+    ///
+    /// What would make this fail: `valid_name` loosened to let `..` or `/` through (the routes then
+    /// go on to their work and answer something else, and `../x` reaches `box_state` and
+    /// `box_root`), or a route that reached its work before minting. A route that skipped the mint
+    /// does not compile: nothing outside `util` can build a `Name` around a raw string.
+    #[test]
+    fn a_climbing_box_name_is_refused_at_every_route_and_nothing_is_touched() {
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("1841");
+        let mut env = super::super::env_pins();
+        env.set("SKEIN_HOME", home.join("home"))
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_LS_CMD", "printf '[]'")
+            // Where nothing listens, so a route that got past its mint could not report anywhere.
+            .set("SKEIN_WARDEN", "127.0.0.1:1");
+        // A box beside the climb's target, so the fixture has state that a stray write could land
+        // beside, and so the snapshot below is of something rather than of nothing.
+        for dir in [
+            "home/boxes/web-main",
+            "home/declared/web-main",
+            "fleet/web-main/tree",
+        ] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        std::fs::write(home.join("home/boxes/web-main/rules.jsonl"), "").unwrap();
+        fn snapshot(root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+            let mut out = Vec::new();
+            let mut stack = vec![root.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                    let path = entry.path();
+                    let rel = path.strip_prefix(root).unwrap().display().to_string();
+                    match entry.file_type().unwrap().is_dir() {
+                        true => {
+                            out.push((format!("{rel}/"), Vec::new()));
+                            stack.push(path);
+                        }
+                        false => out.push((rel, std::fs::read(&path).unwrap_or_default())),
+                    }
+                }
+            }
+            out.sort();
+            out
+        }
+        let before = snapshot(&home);
+
+        let bad = "../x";
+        let refusal = skein::util::box_name_refusal(bad);
+        fn name() -> Path<String> {
+            Path("../x".to_string())
+        }
+        fn query() -> Query<HashMap<String, String>> {
+            Query(HashMap::new())
+        }
+        let read = |r: Response| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let status = r.status();
+                    let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+                        .await
+                        .unwrap();
+                    (status, String::from_utf8_lossy(&bytes).into_owned())
+                })
+        };
+        let block = |f: std::pin::Pin<Box<dyn std::future::Future<Output = Response>>>| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(f)
+        };
+        type Route =
+            Box<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Response>>>>;
+        let json_refusal = serde_json::json!({ "ok": false, "error": refusal }).to_string();
+        let words = (StatusCode::BAD_REQUEST, refusal.as_str());
+        let page = (StatusCode::OK, json_refusal.as_str());
+        // Each route, with what it answers a bad name: a 400 in words, or the `{ok:false}` its page
+        // reads. Called one at a time and the harmless reads first, so a mint that has stopped
+        // refusing fails on one of them before a route that would go on to stop or make something.
+        let routes: Vec<(&str, Route, (StatusCode, &str))> = vec![
+            (
+                "rules",
+                Box::new(move || Box::pin(api_box_rules(name()))),
+                words,
+            ),
+            (
+                "transcript",
+                Box::new(move || Box::pin(api_transcript(name(), query()))),
+                words,
+            ),
+            (
+                "transcript search",
+                Box::new(move || Box::pin(api_transcript_search(name(), query()))),
+                words,
+            ),
+            (
+                "files",
+                Box::new(move || Box::pin(api_files(name(), query()))),
+                words,
+            ),
+            (
+                "file",
+                Box::new(move || Box::pin(api_file(name(), query()))),
+                words,
+            ),
+            (
+                "unpushed",
+                Box::new(move || Box::pin(api_unpushed(name()))),
+                words,
+            ),
+            (
+                "bundle",
+                Box::new(move || Box::pin(api_bundle(name()))),
+                words,
+            ),
+            (
+                "change rules",
+                Box::new(move || {
+                    let change = serde_json::json!({ "action": "add", "text": "a rule" });
+                    Box::pin(api_change_box_rules(
+                        name(),
+                        Json(serde_json::from_value(change).unwrap()),
+                    ))
+                }),
+                words,
+            ),
+            (
+                "restart agent",
+                Box::new(move || {
+                    Box::pin(async move { api_restart_agent(name(), None).await.into_response() })
+                }),
+                page,
+            ),
+            (
+                "restart box",
+                Box::new(move || {
+                    Box::pin(async move { api_restart_box(name()).await.into_response() })
+                }),
+                page,
+            ),
+            (
+                "stop",
+                Box::new(move || Box::pin(async move { api_stop(name()).await.into_response() })),
+                page,
+            ),
+            (
+                "destroy",
+                Box::new(move || {
+                    Box::pin(api_destroy(
+                        name(),
+                        axum::body::Bytes::from_static(br#"{"name":"../x"}"#),
+                    ))
+                }),
+                page,
+            ),
+            (
+                "create",
+                Box::new(move || {
+                    let body = serde_json::from_value(serde_json::json!({})).unwrap();
+                    Box::pin(api_create_box(name(), Json(body)))
+                }),
+                words,
+            ),
+        ];
+        assert_eq!(
+            routes.len(),
+            13,
+            "every `:name` route in this file is driven"
+        );
+        for (route, call, (status, said)) in routes {
+            let (got, body) = read(block(call()));
+            assert_eq!(
+                (got, body.as_str()),
+                (status, said),
+                "the {route} route did not refuse {bad:?} at the door"
+            );
+        }
+        assert_eq!(
+            snapshot(&home),
+            before,
+            "a refused name still changed something under the fleet's home"
         );
         let _ = std::fs::remove_dir_all(&home);
     }

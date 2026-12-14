@@ -26,7 +26,7 @@ fn pane_text(name: &str) -> String {
     let out = Command::new("tmux")
         .args([
             "-S",
-            &box_sock(name),
+            &box_sock(&skein::util::Name::new(name).unwrap()),
             "capture-pane",
             "-p",
             "-J",
@@ -149,12 +149,12 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     // parent, and bwrap refuses a bind whose source does not exist — so a fixture that skipped this
     // would fail at the namespace rather than at the thing under test.
     for name in [covered, adrift] {
-        fs::create_dir_all(box_state(name)).unwrap();
+        fs::create_dir_all(box_state(&skein::util::Name::new(name).unwrap())).unwrap();
     }
 
     // ---- 1. refused, before anything is built ----
     let refusal = start_box(
-        adrift,
+        &skein::util::Name::new(adrift).unwrap(),
         &repo,
         "feat/cover",
         "exec sleep 300",
@@ -173,13 +173,17 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
         );
     }
     assert!(
-        !Path::new(&format!("{}/tree", box_root(adrift))).exists(),
+        !Path::new(&format!(
+            "{}/tree",
+            box_root(&skein::util::Name::new(adrift).unwrap())
+        ))
+        .exists(),
         "the refusal came after the clone, so a box nobody may start now has a checkout"
     );
 
     // ---- 2. and a covered box, from the same call, is not ----
     start_box(
-        covered,
+        &skein::util::Name::new(covered).unwrap(),
         &repo,
         "feat/cover",
         "exec sleep 300",
@@ -191,7 +195,7 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     // `skein start <box> --uncovered` writes exactly this, in `src/bin/skein.rs`.
     skein::fleet::allow_uncovered(adrift, true).expect("record the permission");
     start_box(
-        adrift,
+        &skein::util::Name::new(adrift).unwrap(),
         &repo,
         "feat/cover",
         "exec sleep 300",
@@ -229,7 +233,10 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     let anchor = shared_record(adrift).unwrap().ns_pid;
     own_sandbox(FLEET)
         .exec(
-            &format!("tmux -S {} kill-server", box_sock(adrift)),
+            &format!(
+                "tmux -S {} kill-server",
+                box_sock(&skein::util::Name::new(adrift).unwrap())
+            ),
             Duration::from_secs(30),
         )
         .expect("end the session so the attach has to start one");
@@ -272,7 +279,10 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     let anchor = shared_record(adrift).unwrap().ns_pid;
     own_sandbox(FLEET)
         .exec(
-            &format!("tmux -S {} kill-server", box_sock(adrift)),
+            &format!(
+                "tmux -S {} kill-server",
+                box_sock(&skein::util::Name::new(adrift).unwrap())
+            ),
             Duration::from_secs(30),
         )
         .expect("end the session so opening the terminal has to start one");
@@ -304,11 +314,11 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     // ---- 6. and nothing this started is left running ----
     for name in [covered, adrift] {
         let anchor = shared_record(name).map(|r| r.ns_pid);
-        stop_box(name).expect("stop the box");
+        stop_box(&skein::util::Name::new(name).unwrap()).expect("stop the box");
         if let Some(anchor) = anchor {
             anchor_gone(anchor);
         }
-        destroy_box(name).expect("destroy the box");
+        destroy_box(&skein::util::Name::new(name).unwrap()).expect("destroy the box");
     }
 }
 

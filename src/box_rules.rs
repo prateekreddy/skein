@@ -29,7 +29,7 @@
 
 use crate::place::located;
 use crate::sbx::{box_liveness, Liveness};
-use crate::util::valid_name;
+use crate::util::{valid_name, Name};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -365,7 +365,7 @@ pub fn legacy_records(text: &str) -> Vec<Record> {
 }
 
 /// The owner's record of one box, which the box reads as `$SKEIN_STATE/rules.jsonl`.
-pub fn owner_record(name: &str) -> PathBuf {
+pub fn owner_record(name: &Name) -> PathBuf {
     PathBuf::from(crate::fleet::box_state(name)).join("rules.jsonl")
 }
 
@@ -414,20 +414,21 @@ fn repo_of(name: &str) -> Option<String> {
 }
 
 /// Every box skein keeps state for that belongs to `repo`.
-fn boxes_of(repo: &str) -> Vec<String> {
+fn boxes_of(repo: &str) -> Vec<Name> {
     let Ok(dirs) = std::fs::read_dir(crate::fleet::box_state_root()) else {
         return Vec::new();
     };
     dirs.flatten()
         .filter(|d| d.path().is_dir())
         .filter_map(|d| d.file_name().into_string().ok())
-        .filter(|n| valid_name(n) && repo_of(n).as_deref() == Some(repo))
+        .filter_map(|n| Name::new(&n))
+        .filter(|n| repo_of(n).as_deref() == Some(repo))
         .collect()
 }
 
 /// Copy into one box's owner record every repo-wide record it does not yet have. Lines are copied
 /// whole, so one already there is recognised as itself.
-pub fn catch_up(name: &str) -> Result<(), String> {
+pub fn catch_up(name: &Name) -> Result<(), String> {
     let Some(repo) = repo_of(name) else {
         return Ok(());
     };
@@ -512,7 +513,7 @@ pub(crate) fn view(
     }
 }
 
-fn read_owner(name: &str) -> Vec<Record> {
+fn read_owner(name: &Name) -> Vec<Record> {
     parse_log(&std::fs::read_to_string(owner_record(name)).unwrap_or_default())
 }
 
@@ -529,10 +530,7 @@ fn read_own(name: &str) -> Result<(Vec<Record>, String, bool), String> {
     parse_own(&raw)
 }
 
-fn known_box(name: &str) -> Result<(), String> {
-    if !valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
-    }
+fn known_box(name: &Name) -> Result<(), String> {
     if !Path::new(&crate::fleet::box_state(name)).is_dir() {
         return Err(format!("skein keeps no box called {name}"));
     }
@@ -540,7 +538,7 @@ fn known_box(name: &str) -> Result<(), String> {
 }
 
 /// Read one box's standing rules: the owner's record on the host, the box's own from inside it.
-pub fn read_box_rules(name: &str) -> Result<BoxRules, String> {
+pub fn read_box_rules(name: &Name) -> Result<BoxRules, String> {
     known_box(name)?;
     let _ = catch_up(name);
     let owner = read_owner(name);
@@ -738,6 +736,7 @@ fn filed_asks() -> BTreeMap<String, Vec<Filed>> {
 pub fn fleet_rule_asks() -> Vec<RuleAsk> {
     filed_asks()
         .into_iter()
+        .filter_map(|(name, filed)| Some((Name::new(&name)?, filed)))
         .filter(|(name, _)| known_box(name).is_ok())
         .flat_map(|(name, filed)| {
             let _ = catch_up(&name);
@@ -902,7 +901,7 @@ pub(crate) fn plan(
 /// A change to a rule the box set needs the box's own record, so it needs the box running; a
 /// change to one the owner set does not. A repo-wide record goes to the repo's record and to every
 /// box of the repo.
-pub fn change_box_rules(name: &str, c: &Change) -> Result<BoxRules, String> {
+pub fn change_box_rules(name: &Name, c: &Change) -> Result<BoxRules, String> {
     known_box(name)?;
     let _ = catch_up(name);
     let own = read_own(name);
@@ -930,7 +929,7 @@ pub fn change_box_rules(name: &str, c: &Change) -> Result<BoxRules, String> {
                     append(&repo_record(repo), std::slice::from_ref(&line))?;
                     let mut boxes = boxes_of(repo);
                     if !boxes.iter().any(|b| b == name) {
-                        boxes.push(name.to_string());
+                        boxes.push(name.clone());
                     }
                     for b in boxes {
                         append(&owner_record(&b), std::slice::from_ref(&line))?;
@@ -1366,10 +1365,16 @@ mod tests {
             store: home.join("store").to_string_lossy().into_owned(),
             ..Default::default()
         }]);
-        std::fs::create_dir_all(crate::fleet::box_state("web-main")).unwrap();
-        std::fs::create_dir_all(crate::fleet::box_state("web-two")).unwrap();
+        std::fs::create_dir_all(crate::fleet::box_state(
+            &crate::util::Name::new("web-main").unwrap(),
+        ))
+        .unwrap();
+        std::fs::create_dir_all(crate::fleet::box_state(
+            &crate::util::Name::new("web-two").unwrap(),
+        ))
+        .unwrap();
         change_box_rules(
-            "web-main",
+            &crate::util::Name::new("web-main").unwrap(),
             &Change {
                 action: "add".into(),
                 text: "run clippy before pushing".into(),
@@ -1378,9 +1383,13 @@ mod tests {
             },
         )
         .unwrap();
-        let rule = read_box_rules("web-main").unwrap().entries[0].id.clone();
+        let rule = read_box_rules(&crate::util::Name::new("web-main").unwrap())
+            .unwrap()
+            .entries[0]
+            .id
+            .clone();
         // A repo-wide rule set before web-two had a record: only catching it up gives it one.
-        std::fs::remove_file(owner_record("web-two")).unwrap();
+        std::fs::remove_file(owner_record(&crate::util::Name::new("web-two").unwrap())).unwrap();
         let file = |b: &str, id: &str| {
             let dir = fleet.join(".skein/asks/requests").join(b).join(ASK_SUBDIR);
             std::fs::create_dir_all(&dir).unwrap();
@@ -1407,14 +1416,14 @@ mod tests {
             id: "p-1".into(),
             ..Default::default()
         };
-        let after = change_box_rules("web-two", &accept).unwrap();
+        let after = change_box_rules(&crate::util::Name::new("web-two").unwrap(), &accept).unwrap();
         assert!(!after.box_read);
         assert!(after.rules.is_empty(), "{:?}", after.rules);
         let answered = fleet_rule_asks();
         assert_eq!(answered[0].proposal.state, "accepted");
         assert!(!answered[0].decided.is_empty());
         assert!(
-            change_box_rules("web-two", &accept).is_err(),
+            change_box_rules(&crate::util::Name::new("web-two").unwrap(), &accept).is_err(),
             "answered twice"
         );
     }
@@ -1432,7 +1441,8 @@ mod tests {
             ..Default::default()
         }]);
         for b in ["web-main", "web-two", "other-main"] {
-            std::fs::create_dir_all(crate::fleet::box_state(b)).unwrap();
+            std::fs::create_dir_all(crate::fleet::box_state(&crate::util::Name::new(b).unwrap()))
+                .unwrap();
         }
         let add = |scope: &str, text: &str| Change {
             action: "add".into(),
@@ -1440,39 +1450,69 @@ mod tests {
             scope: scope.into(),
             ..Default::default()
         };
-        let got = change_box_rules("web-main", &add("box", "only here")).unwrap();
+        let got = change_box_rules(
+            &crate::util::Name::new("web-main").unwrap(),
+            &add("box", "only here"),
+        )
+        .unwrap();
         assert!(!got.box_read);
         assert!(got.note.contains("not running"), "{}", got.note);
         assert_eq!(got.rules, vec!["only here"]);
-        change_box_rules("web-main", &add("repo", "every web box")).unwrap();
+        change_box_rules(
+            &crate::util::Name::new("web-main").unwrap(),
+            &add("repo", "every web box"),
+        )
+        .unwrap();
         // In the file the box reads before anything on the host reads it again.
         assert!(
-            std::fs::read_to_string(owner_record("web-two"))
+            std::fs::read_to_string(owner_record(&crate::util::Name::new("web-two").unwrap()))
                 .unwrap_or_default()
                 .contains("every web box"),
             "the repo-wide rule did not reach another box of the repo"
         );
-        let two = read_box_rules("web-two").unwrap();
+        let two = read_box_rules(&crate::util::Name::new("web-two").unwrap()).unwrap();
         assert_eq!(two.rules, vec!["every web box"]);
         assert_eq!(two.entries[0].scope, "repo");
-        assert!(read_box_rules("other-main").unwrap().rules.is_empty());
-        std::fs::create_dir_all(crate::fleet::box_state("web-late")).unwrap();
-        assert!(!owner_record("web-late").exists());
+        assert!(
+            read_box_rules(&crate::util::Name::new("other-main").unwrap())
+                .unwrap()
+                .rules
+                .is_empty()
+        );
+        std::fs::create_dir_all(crate::fleet::box_state(
+            &crate::util::Name::new("web-late").unwrap(),
+        ))
+        .unwrap();
+        assert!(!owner_record(&crate::util::Name::new("web-late").unwrap()).exists());
         assert_eq!(
-            read_box_rules("web-late").unwrap().rules,
+            read_box_rules(&crate::util::Name::new("web-late").unwrap())
+                .unwrap()
+                .rules,
             vec!["every web box"]
         );
         // Caught up once, not on every read.
-        read_box_rules("web-late").unwrap();
-        assert_eq!(read_lines(&owner_record("web-late")).len(), 1);
+        read_box_rules(&crate::util::Name::new("web-late").unwrap()).unwrap();
+        assert_eq!(
+            read_lines(&owner_record(&crate::util::Name::new("web-late").unwrap())).len(),
+            1
+        );
         let id = two.entries[0].id.clone();
         let retract = Change {
             action: "retract".into(),
             id,
             ..Default::default()
         };
-        change_box_rules("web-two", &retract).unwrap();
-        assert!(read_box_rules("web-main").unwrap().rules == vec!["only here"]);
-        assert!(change_box_rules("no-such", &add("box", "x")).is_err());
+        change_box_rules(&crate::util::Name::new("web-two").unwrap(), &retract).unwrap();
+        assert!(
+            read_box_rules(&crate::util::Name::new("web-main").unwrap())
+                .unwrap()
+                .rules
+                == vec!["only here"]
+        );
+        assert!(change_box_rules(
+            &crate::util::Name::new("no-such").unwrap(),
+            &add("box", "x")
+        )
+        .is_err());
     }
 }

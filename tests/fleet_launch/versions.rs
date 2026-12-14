@@ -224,7 +224,7 @@ fn start(
     let mut script = format!(
         "SKEIN_NPM_PREFIX={} {}",
         prefix.display(),
-        session_script(name, "skein-agent", agent)
+        session_script(&skein::util::Name::new(name).unwrap(), "skein-agent", agent)
     );
     if workshop {
         script = with_launch_env(&script, "SKEIN_BOX_PRIVILEGED", "1");
@@ -233,7 +233,10 @@ fn start(
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start {name}: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
-    let path = PathBuf::from(format!("{}/tmp/{report}.report", box_root(name)));
+    let path = PathBuf::from(format!(
+        "{}/tmp/{report}.report",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ));
     let deadline = Instant::now() + Duration::from_secs(60);
     while !path.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
@@ -245,9 +248,17 @@ fn start(
 
 /// End box `name`: its tmux server, then its cgroup if the launcher made one.
 fn end(name: &str, anchor: u32) {
-    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+    let limits = fs::read_to_string(format!(
+        "{}/limits.state",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ))
+    .unwrap_or_default();
     let _ = Command::new("tmux")
-        .args(["-S", &box_sock(name), "kill-server"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "kill-server",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
@@ -279,8 +290,8 @@ fn record_start(name: &str, launched: &str, anchor: u32) {
         &PlaceRecord {
             sandbox: FLEET.into(),
             ns_pid: anchor,
-            tree: format!("{}/tree", box_root(name)),
-            sock: box_sock(name),
+            tree: format!("{}/tree", box_root(&skein::util::Name::new(name).unwrap())),
+            sock: box_sock(&skein::util::Name::new(name).unwrap()),
             launcher: skein::fleet::launcher_from_launch(launched),
             versions: versions::versions_from_launch(launched),
             ..Default::default()
@@ -846,7 +857,8 @@ fn a_repos_rust_toolchain_file_selects_its_toolchain() {
     publish_toolchain(&root, &default);
     publish_toolchain(&root, &pinned);
     versions::rollout("rust", &default).expect("roll out the default toolchain");
-    let pinned_tree = PathBuf::from(box_root("rustpin-main")).join("tree");
+    let pinned_tree =
+        PathBuf::from(box_root(&skein::util::Name::new("rustpin-main").unwrap())).join("tree");
     fs::create_dir_all(&pinned_tree).unwrap();
     fs::write(
         pinned_tree.join("rust-toolchain.toml"),
@@ -955,7 +967,7 @@ fn a_repos_pinned_toolchain_is_bound_without_a_fleet_default_and_a_missing_one_i
         "this test is about a fleet with nothing rolled out"
     );
     for (name, channel) in [("rustwasm-main", "1.98.1"), ("rustlack-main", "1.97.3")] {
-        let tree = PathBuf::from(box_root(name)).join("tree");
+        let tree = PathBuf::from(box_root(&skein::util::Name::new(name).unwrap())).join("tree");
         fs::create_dir_all(tree.join("src/deep")).unwrap();
         fs::write(
             tree.join("rust-toolchain.toml"),
@@ -1112,7 +1124,7 @@ fn start_in_repo(
         &format!(
             "SKEIN_NPM_PREFIX={} {}",
             prefix.display(),
-            session_script(name, "skein-agent", agent)
+            session_script(&skein::util::Name::new(name).unwrap(), "skein-agent", agent)
         ),
         "SKEIN_BOX_STORE",
         &skein::util::sh_quote(store.to_string_lossy().as_ref()),
@@ -1121,7 +1133,10 @@ fn start_in_repo(
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start {name}: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
-    let path = PathBuf::from(format!("{}/tmp/{report}.report", box_root(name)));
+    let path = PathBuf::from(format!(
+        "{}/tmp/{report}.report",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ));
     let deadline = Instant::now() + Duration::from_secs(60);
     while !path.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
@@ -1302,7 +1317,8 @@ fn two_concurrent_auto_installs_are_serialised_by_the_shim() {
     bootstrap_toolchain(&root, FAKE_RUSTUP.as_bytes());
     let store = root.join("skein/repos/rustlock/store/data");
     ensure_store(&store).expect("a managed store");
-    let tree = PathBuf::from(box_root("rustlock-main")).join("tree");
+    let tree =
+        PathBuf::from(box_root(&skein::util::Name::new("rustlock-main").unwrap())).join("tree");
     fs::create_dir_all(&tree).unwrap();
     fs::write(
         tree.join("rust-toolchain.toml"),
