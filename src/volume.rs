@@ -328,7 +328,7 @@ pub fn used_kb(dir: &Path) -> Option<u64> {
 }
 
 /// The deepest ancestor of `path` that exists — the filesystem that will hold it.
-fn nearest_existing(path: &Path) -> PathBuf {
+pub(crate) fn nearest_existing(path: &Path) -> PathBuf {
     let mut walk = path.to_path_buf();
     loop {
         if walk.exists() {
@@ -796,7 +796,7 @@ fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {
 }
 
 /// Kilobytes as something a person reads.
-fn human(kb: u64) -> String {
+pub(crate) fn human(kb: u64) -> String {
     match kb {
         k if k >= 1024 * 1024 => format!("{:.1} GB", k as f64 / (1024.0 * 1024.0)),
         k if k >= 1024 => format!("{:.1} MB", k as f64 / 1024.0),

@@ -6,8 +6,8 @@
 //! The queue holds the job as `sending` (`jobs::remote`) and [`dispatcher`] sends it:
 //!
 //! 1. **Check.** [`send`] runs the job here instead, saying why, when the repo's switch is off, the
-//!    machine is not paired, it does not answer, it does not take jobs, or its architecture
-//!    differs. "Its status is older than 30 s" is checked by asking: the offer below is answered
+//!    machine is not paired, it does not answer, it does not take jobs, its architecture
+//!    differs, or the files it lacks would not fit on its disk ([`no_room`], SKEIN-1798). "Its status is older than 30 s" is checked by asking: the offer below is answered
 //!    with the machine's status, read that moment, so the status a send acts on is never older
 //!    than the call that carried it. When the machine port's 10 s look keeps a status per peer
 //!    (build item 4), a status already older than 30 s can refuse here before anything is asked.
@@ -401,11 +401,42 @@ pub fn offer(
         // No checkout yet: the box has never run a job. Everything is lacked.
         Err(_) => ask.files.iter().map(|e| e.path.clone()).collect(),
     };
+    let wanted: BTreeSet<&String> = lacking.iter().collect();
+    let need: u64 = ask
+        .files
+        .iter()
+        .filter(|e| wanted.contains(&e.path))
+        .map(|e| e.size)
+        .sum();
+    if let Some(why) = no_room(&status.machine, &tree, need) {
+        return Err((507, why));
+    }
     Ok(OfferAnswer {
         machine: status.machine,
         arch: status.arch.to_string(),
         takes_jobs: true,
         lacking,
+    })
+}
+
+/// Why `need` bytes of a job's files will not fit where the visiting box's checkout `tree` is, or
+/// `None` when they fit (SKEIN-1798, the design's "A disk on mini-01 too full to unpack": refused
+/// before the command starts, so the job runs here). Asked of the filesystem that will hold the
+/// checkout, its deepest part that exists. A disk whose room cannot be read refuses too: a check
+/// that passes when it could not be made is not one (`volume::available_kb`).
+pub fn no_room(machine: &str, tree: &Path, need: u64) -> Option<String> {
+    let Some(free_kb) = crate::volume::available_kb(&crate::volume::nearest_existing(tree)) else {
+        return Some(format!(
+            "{machine} could not tell how much room its disk has for this job's files"
+        ));
+    };
+    let need_kb = need.div_ceil(1024);
+    (need_kb >= free_kb).then(|| {
+        format!(
+            "{machine} has {} free where its visiting box keeps files, and this job's files need {}",
+            crate::volume::human(free_kb),
+            crate::volume::human(need_kb)
+        )
     })
 }
 
@@ -1390,6 +1421,47 @@ mod tests {
             refuses("mini-01", &answer(false, "aarch64"), "aarch64").as_deref(),
             Some("mini-01 does not take jobs from other machines now")
         );
+    }
+
+    /// **A machine refuses an offer whose missing files would not fit on the disk its visiting box
+    /// keeps them on, saying how much is free and how much they need, so the job runs at home; a
+    /// job whose files fit is offered as before** (SKEIN-1798). The disk is pinned to 1 MiB free
+    /// (`SKEIN_TEST_DISK`). What would make it fail: the check left out (the 2 MiB job is taken and
+    /// its unpack fills the disk), the files the machine already has counted too, or `>=` read as
+    /// room to spare.
+    #[test]
+    fn an_offer_whose_files_will_not_fit_on_the_disk_there_is_refused() {
+        let (_g, mut env, home) = pinned();
+        env.set(crate::util::TEST_DISK, "100 99 1");
+        std::fs::write(home.join("config.json"), r#"{"takes_jobs":true}"#).unwrap();
+        let peer = crate::machine::pair::Peer {
+            fleet_id: "f1ee7abc-1".into(),
+            name: "m3-max".into(),
+            address: None,
+            paired_at: 0,
+            fingerprint: None,
+            ssh: None,
+        };
+        let ask = |size: u64| OfferAsk {
+            from_box: "synapse-amber".into(),
+            from_repo: "synapse".into(),
+            files: vec![Entry {
+                path: "big.bin".into(),
+                size,
+                mtime: 1,
+                mode: 0o644,
+                link: None,
+            }],
+        };
+        let (status, said) = offer(&home, &peer, &ask(2 << 20)).unwrap_err();
+        assert_eq!(status, 507);
+        assert!(
+            said.ends_with("has 1.0 MB free where its visiting box keeps files, and this job's \
+                            files need 2.0 MB"),
+            "{said}"
+        );
+        assert_eq!(offer(&home, &peer, &ask(4096)).unwrap().lacking, ["big.bin"]);
+        assert!(no_room("mini-01", &home, 1 << 20).is_some(), "exactly full is not room");
     }
 
     /// **A machine whose "Takes jobs from other machines" is off refuses an offer with the
