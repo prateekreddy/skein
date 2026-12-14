@@ -28,8 +28,8 @@
 //! it, and then has to invent a performer. [`Doer`] names who may act; it does not carry a closure, because
 //! the performing lives in `crate::warden_client::perform` where the approval and audit are.
 //!
-//! **No lease.** That is about an in-flight attempt, and `crate::attempt` already holds the
-//! machinery for the one operation that has one (`ensure_fleet`'s create).
+//! **No lease.** That is about an in-flight attempt, and no operation has one: the fleet create
+//! did, and its lease module went with it (SKEIN-1826).
 //!
 //! **No registry and no reconciler.** An operation is built where it is asked about. A list of every
 //! operation is what a reconciler would want, and there is no reconciler; a list nothing iterates is

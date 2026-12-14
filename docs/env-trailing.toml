@@ -55,9 +55,6 @@ vars = ["SKEIN_HOME"]
 [leaks."src/fleet/create::a_repos_store_is_reachable_at_the_same_path_inside_the_fleet_sandbox"]
 vars = ["SKEIN_HOME"]
 
-[leaks."src/fleet/create::making_a_fleet_with_no_warden_says_what_to_type_and_what_declining_costs"]
-vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_WARDEN"]
-
 [leaks."src/fleet/create::the_create_line_names_the_volume_and_every_repo_outside_it"]
 vars = ["SKEIN_FLEET_ROOT"]
 
@@ -69,9 +66,6 @@ vars = ["SKEIN_HOME"]
 
 [leaks."src/fleet/create::the_lifecycle_refusal_prices_the_destroy_in_boxes_and_keeps_the_line"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
-
-[leaks."src/fleet/create::two_requests_at_once_create_the_fleet_once"]
-vars = ["SKEIN_HOME"]
 
 [leaks."src/fleet/declared::a_box_is_told_who_it_commits_as_before_it_needs_to_know"]
 vars = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_DIR", "SKEIN_HOME"]

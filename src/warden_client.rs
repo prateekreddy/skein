@@ -32,10 +32,8 @@
 //!
 //! # What it is not
 //!
-//! Not a second lease. `attempt.rs` already stops two skeins from proposing the same create at the
-//! same moment, and the warden's own doorway (§8.5) stops two proposals reaching one person. Those
-//! answer different questions and neither is this: this only carries a request and reports what came
-//! back.
+//! Not a lease. The warden's own doorway (§8.5) stops two proposals reaching one person, which is
+//! a different question from this one: this only carries a request and reports what came back.
 
 use crate::util::{sh_quote, Gate};
 use serde::Deserialize;
@@ -113,9 +111,9 @@ static SIGHTING_WHY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(No
 ///
 /// The sighting is remembered for [`SIGHTING_FRESH`], and a create makes it wrong the instant it
 /// succeeds — the answer to "does this fleet exist" now comes from here in-fleet, where `sbx ls`
-/// cannot answer at all (SKEIN-576). Without this, `fleet::create_fleet_operation` goes on
-/// reporting `unsatisfied` against a sandbox the warden has just made, and a person reading
-/// "the warden sees no sandboxes" after a successful create asks for a second one.
+/// cannot answer at all (SKEIN-576). Without this, a reader of the sighting goes on reporting a
+/// sandbox the warden has just made as absent, and a person reading "the warden sees no
+/// sandboxes" after a successful create asks for a second one.
 ///
 /// The same rule and the same reason as [`crate::sbx::forget_fleet_boxes`]: **an act settles the
 /// answers it disturbed**, and the act is the only thing that knows it happened.

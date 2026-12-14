@@ -294,9 +294,9 @@ then has to invent a performer — which is `sbx`, the fallback `docs/delivery.m
 day something was wrong". `Doer` names who may act rather than carrying a closure; the performing
 stays in `warden_client::perform`, where the approval and the audit are.
 
-The lease, `requires` and a registry remain deliberately absent: `crate::attempt` already holds the
-lease machinery for the one operation that needs one (`ensure_fleet`'s create), and a list nothing
-iterates is a second place to keep in step.
+The lease, `requires` and a registry remain deliberately absent. No operation has a lease today:
+the last that did, the fleet create, was deleted with its route and `crate::attempt`, the lease it
+held, went with it (SKEIN-1826). A list nothing iterates is a second place to keep in step.
 
 ### 2.5 Act — a non-idempotent interaction
 
@@ -615,9 +615,10 @@ asks the warden over `http` — §2.3 already lists that Source as reaching "Git
 and the warden performs on the host with its own approval. Reading this paragraph as "in-fleet skein
 must refuse" put the create inside `ensure_fleet`, where it was a *side effect of starting a box*
 and, in-fleet, unreachable: `ensure_fleet` asks about the fleet the process is inside, a question
-that answers itself. Creating a fleet is an explicit act a person initiates from the cockpit
-(`fleet::request_fleet_create`), and with no warden reachable it refuses and prints the line rather
-than falling back to `sbx` — `docs/delivery.md` step 3 says why that fallback must not exist.
+that answers itself. Creating a fleet is an explicit act a person takes on the host, with the line
+`skein doctor` prints (`fleet::create_line`); the cockpit route that asked the warden for one had
+no caller and was deleted (SKEIN-1826). Nothing in skein falls back to `sbx` — `docs/delivery.md`
+step 3 says why that fallback must not exist.
 
 Package approval is different and must not be confused with it: it needs sandbox root, not host
 privilege, so the warden is not involved — but the *authority* question is real, and §8.4 answers it.

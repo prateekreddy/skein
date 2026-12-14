@@ -253,13 +253,15 @@ function fixtureTmuxDir(base) {
  * own business and the credential below is this file's.
  *
  * **The GitHub credential is pinned to [`FIXTURE_GH_TOKEN`], and it cost a red master to learn**
- * (SKEIN-621). `prq::credentials::look_for_a_credential` reads `$GH_TOKEN`, then
- * `$GITHUB_TOKEN`, then the stored PATs, then `gh auth token`; with none of them `host_token()`
- * returns an error and `prq::refresh::queue_within` fails before it asks GitHub anything. Every
- * skein box exports a `GH_TOKEN` — so on a box the queue suites ran on the *developer's* credential
- * and passed, and the first time CI ran them, on a runner with no token, `actfail`, `connections`
- * and `review` all failed with an empty queue: 16 of 25, 4 of 8 and 62 of 82 checks. Removing
- * `$GH_TOKEN` and `$GITHUB_TOKEN` on an otherwise untouched box reproduces all three exactly.
+ * (SKEIN-621). The server's GitHub calls find a credential in `$GH_TOKEN`, then `$GITHUB_TOKEN`
+ * (`gitgate::environment_token`), then the stored tokens, then `gh auth token` — the order is
+ * `host_credential` in `src/gitgate/host.rs`, and `credential_for_repo` for a call about one
+ * repository. Every skein box exports a `GH_TOKEN`, so on a box a suite runs on the *developer's*
+ * credential and passes. The PR-queue suites did exactly that, and the first time CI ran them, on
+ * a runner with no token, `actfail`, `connections` and `review` all failed with an empty queue:
+ * 16 of 25, 4 of 8 and 62 of 82 checks. Removing `$GH_TOKEN` and `$GITHUB_TOKEN` on an otherwise
+ * untouched box reproduced all three exactly. Those suites went with the queue (SKEIN-1735); the
+ * lesson is about any suite whose server asks GitHub.
  *
  * A suite pins `SKEIN_GITHUB_API` at a stub and then has to pin the credential that stub is asked
  * with, or it has pinned half the question — the same sentence as the paragraph above. Pinning it
@@ -268,7 +270,7 @@ function fixtureTmuxDir(base) {
  *
  * A suite that wants the no-credential case says `GH_TOKEN: ""` in its own `env` — empty is "no
  * token" to the reader above, which skips a blank value rather than treating it as one. **That is
- * the first of four sources and not the whole chain**: `look_for_a_credential` falls through to the
+ * the first of four sources and not the whole chain**: `host_credential` falls through to the
  * stored read token, then any write PAT, then `gh auth token` from `$PATH`. A fresh `$SKEIN_HOME`
  * empties the two stored ones; `gh` needs a stub on the suite's `$PATH`, or on a machine where
  * somebody has run `gh auth login` the server is quietly handed that credential and the suite

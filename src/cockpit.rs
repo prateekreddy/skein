@@ -290,11 +290,6 @@ mod tests {
     /// page that grows the markup again fails here even with no server field to open it on, and a
     /// server that starts sending `exists` again fails here even with no dialog to read it.
     ///
-    /// **`/api/fleet/create` is deliberately NOT in this list.** Creating a *differently-named*
-    /// sandbox is still coherent — the warden is on the host with the capability — and the owner's
-    /// decision on SKEIN-627 declined that reading without refuting it. What went is the sizing
-    /// surface, not the route.
-    ///
     /// These are substring matches over the page, so the page's own **prose** must not spell them
     /// either. That is not an accident to work around: the first draft of this test failed on a
     /// comment explaining the deleted gate, and a comment that spells out a live-looking branch is
