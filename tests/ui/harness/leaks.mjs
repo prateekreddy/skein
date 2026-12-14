@@ -349,7 +349,7 @@ function ancestry() {
 /** Stop everything running under `scopes`. Returns the pids it stopped.
  *
  * SIGTERM, then SIGKILL for whatever is still there — and then one more look, because the shape
- * being cleaned up restarts itself: `fleet::supervised` writes `while [ -f <script> ]; do … done`,
+ * being cleaned up restarts itself: door.sh's `skein_door_pane` writes `while [ -f <script> ]; do … done`,
  * so between the two signals the loop can have spawned a fresh doorway. Two rounds settle it; a
  * third would only be reached if something outside these scopes were respawning into them, which
  * nothing does.
@@ -399,7 +399,7 @@ function pause(ms) {
  *
  * **The fixture directory is not touched.** A suite keeps its fixture on failure deliberately — it
  * is the only evidence a failure leaves (SKEIN-590) — and that is exactly why the processes have to
- * go: `fleet::supervised`'s loop stops when its script is gone, so a fixture kept for inspection is
+ * go: door.sh's `skein_door_pane` loop stops when its script is gone, so a fixture kept for inspection is
  * a doorway loop restarting a python every two seconds until the machine reboots. Four tmux
  * servers between two and nine hours old were measured that way (SKEIN-645). Same division as
  * `Scratch` in `tests/common/mod.rs`: quiesce always, remove conditionally.
@@ -460,7 +460,7 @@ export function quiesce() {
  * and the pids it ended. The directory is not touched — the caller decides that.
  *
  * [`quiesceOnExit`] stops a run's processes on every way out of it that runs a handler, and a
- * SIGKILLed node runs none: a suite killed by its timeout leaves `fleet::supervised`'s
+ * SIGKILLed node runs none: a suite killed by its timeout leaves door.sh's `skein_door_pane`
  * `while [ -f <fixture>/…/server-doorway.py ]` loop restarting a python with nothing left to stop
  * it. `freshFixture` in `lift.mjs` is the next thing that looks at that fixture, so it calls this
  * for each fixture whose maker is gone. It is `tests/common/mod.rs::end_abandoned` for this tier,
@@ -1498,7 +1498,7 @@ export function withoutSharedRoots(p, roots) {
  * word in somebody's command line. The trailing boundary is wider than [`fixtureRegex`]'s three
  * terminators, and deliberately: this is an identity being read rather than a match being made, so
  * a path that ends at a quote (`while [ -f '/tmp/<fixture>/…' ]`, which is what
- * `fleet::supervised` really writes) must give the same name as one that ends at a space. A wider
+ * door.sh's `skein_door_pane` really writes) must give the same name as one that ends at a space. A wider
  * boundary here can only find MORE of the cohort, and more cohort is the direction that turns a
  * red into an in-flight, never the other way. */
 export function fixtureNameRegex(prefixes) {
@@ -1539,7 +1539,7 @@ export function fixtureCensus(all, prefixes, repo = REPO, shared = sharedFixture
  *
  * **The descendants are the whole difficulty, and skipping them is the rule.** The `bash` and the
  * `python` name the fixture and have live parents, but they are what is LEFT when the suite dies —
- * `fleet::supervised` restarts that python every two seconds for as long as the fixture directory
+ * door.sh's `skein_door_pane` restarts that python every two seconds for as long as the fixture directory
  * survives, which is four tmux servers between two and nine hours old (SKEIN-645). Counting them as
  * evidence would make every stranded tmux permanently "in flight", which is that item exactly, and
  * quietly. So evidence must be a process with a live parent that is NOT descended from any
