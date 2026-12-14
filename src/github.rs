@@ -1054,6 +1054,35 @@ pub fn connection_died(why: &str) -> bool {
     why.contains("the connection to GitHub died")
 }
 
+/// **Did GitHub fail to answer, rather than answer no?** (SKEIN-1496)
+///
+/// True for the sentences this module writes when nothing was decided about the request: the
+/// connection died ([`connection_died`]), skein's own deadline ran out, GitHub is rate limiting
+/// skein or skein is holding off for that ([`refusal`]), or GitHub answered with a 5xx. Asking
+/// again later, with nothing changed on skein's side, may well get a different answer.
+///
+/// False for everything else: a 4xx GitHub sent on purpose (401, 404, 422), an empty or
+/// unreadable answer, curl missing, and any sentence another module wrote. A caller deciding
+/// whether to keep something on this must read false as "do not keep it", because false is also
+/// the answer for a sentence nobody taught this.
+///
+/// Read from the sentences beside it, as [`connection_died`] is, so the wording and its meaning
+/// stay in one module.
+pub fn unreachable_for_now(why: &str) -> bool {
+    let server_error = ["GitHub said 5", "GitHub answered 5"].iter().any(|head| {
+        why.match_indices(head).any(|(at, _)| {
+            let status = &why[at + head.len() - 1..];
+            status.len() >= 3 && status.as_bytes()[..3].iter().all(u8::is_ascii_digit)
+        })
+    });
+    connection_died(why)
+        || why.contains("GitHub did not answer within")
+        || why.contains("GitHub was still answering after")
+        || why.contains("GitHub is rate limiting skein")
+        || why.contains("GitHub asked skein to slow down")
+        || server_error
+}
+
 /// Ask an **idempotent** call again, once, when the connection died rather than GitHub answering.
 ///
 /// A second failure of the same kind is a real condition the caller must see, and one retry costs
@@ -1577,6 +1606,16 @@ mod tests {
     /// A GitHub that serves exactly one canned answer per connection, for the failure modes a
     /// well-behaved stub cannot produce: an answer measured in megabytes, and an answer that
     /// arrives but never finishes.
+    ///
+    /// **No readiness handshake, here or in the four listeners below it, measured rather than
+    /// assumed** (SKEIN-1026). Each binds before it spawns, so a connection queues in the backlog
+    /// whether or not the thread has run; the only exposure is the client's budget running out
+    /// before the thread is scheduled, and the tightest budget any of them meets is the 2s of
+    /// `an_answer_still_arriving_when_time_runs_out_says_so`. On 2026-12-14, on 11 CPUs at load
+    /// ~60, spawn-to-first-byte of this shape peaked at 0.66s over 5,000 tries, and that 2s test,
+    /// with the 5s, 10s and dying-connection tests beside it, passed 30 runs of 30 at load ~55.
+    /// A handshake (`health::testkit::wait_until_accepting`) would not remove the exposure anyway:
+    /// after it, the thread still has to be woken from `accept()` inside the same budget.
     fn one_shot_github(status: u16, body: Vec<u8>, dribble: bool) -> String {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1687,6 +1726,39 @@ mod tests {
         assert!(!connection_died(
             "curl is not installed, and skein reads GitHub with it"
         ));
+    }
+
+    /// **"GitHub did not answer" and "GitHub answered no" are told apart from the sentences this
+    /// module writes** (SKEIN-1496), because what a box may keep through a failure rests on it.
+    ///
+    /// What fails it: a 4xx read as an outage (a forgotten credential's 401 or 404 would keep a
+    /// token), or any of the outage sentences read as an answer.
+    #[test]
+    fn an_outage_is_told_apart_from_an_answer() {
+        for outage in [
+            transport_failure(Some(7), "curl: (7) Failed to connect"),
+            "GitHub did not answer within 30s".to_string(),
+            "GitHub was still answering after 30s — 700KB had arrived".to_string(),
+            rate_limit_sentence("API rate limit exceeded"),
+            json((503, r#"{"message":"Service Unavailable"}"#.into())).unwrap_err(),
+            complaint(502, "<html>502 Bad Gateway</html>"),
+            format!(
+                "the App is not installed on a/b: {}",
+                transport_failure(Some(92), "")
+            ),
+        ] {
+            assert!(unreachable_for_now(&outage), "read as an answer: {outage}");
+        }
+        for answer in [
+            json((401, r#"{"message":"Bad credentials"}"#.into())).unwrap_err(),
+            json((404, r#"{"message":"Not Found"}"#.into())).unwrap_err(),
+            json((422, r#"{"message":"Unprocessable"}"#.into())).unwrap_err(),
+            complaint(200, ""),
+            "curl is not installed, and skein reads GitHub with it".to_string(),
+            "GitHub said 5 things".to_string(),
+        ] {
+            assert!(!unreachable_for_now(&answer), "read as an outage: {answer}");
+        }
     }
 
     /// The regression that reported every big diff as "GitHub did not answer within 30s". curl's

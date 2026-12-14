@@ -970,7 +970,10 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // revoke takes effect even if GitHub is unreachable this tick.
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
-            if entry.file_name() == "read" || entry.file_name() == "why" {
+            if ["read", "why", "app"]
+                .iter()
+                .any(|d| entry.file_name() == *d)
+            {
                 continue; // each pruned against its own list
             }
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -984,13 +987,16 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     }
 
     // A reason left for a repository this box no longer wants goes with it, so a revoked grant does
-    // not leave git explaining why a token it should not want is missing.
+    // not leave git explaining why a token it should not want is missing. The same for the record
+    // that a token came from the App ([`app_minted`]).
     let why_dir = dir.join("why");
-    if let Ok(entries) = std::fs::read_dir(&why_dir) {
-        for entry in entries.flatten() {
-            let slug = entry.file_name().to_string_lossy().replace("%2F", "/");
-            if !want.iter().any(|w| same_repo(w, &slug)) {
-                let _ = std::fs::remove_file(entry.path());
+    for kept_beside in [&why_dir, &dir.join("app")] {
+        if let Ok(entries) = std::fs::read_dir(kept_beside) {
+            for entry in entries.flatten() {
+                let slug = entry.file_name().to_string_lossy().replace("%2F", "/");
+                if !want.iter().any(|w| same_repo(w, &slug)) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
             }
         }
     }
@@ -1037,10 +1043,13 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         // By the identity that may serve this box for it: a granted repository stays within the
         // box's own identity (SKEIN-1638), so a grant made before that rule, or one whose
         // repositories have changed identity since, is not served by another identity's token.
-        let minted = grant_identity(box_name, slug)
-            .and_then(|whose| mint_token_as(slug, &whose).map(|(token, _)| token));
+        let minted = grant_identity(box_name, slug).and_then(|whose| mint_token_as(slug, &whose));
+        let from_app = app_minted(&dir, slug);
+        // A token kept through GitHub being out of reach (SKEIN-1496) is a token the box still
+        // has, so it is not told why it has none.
+        let kept = matches!(&minted, Err(e) if keeps_through(e, &from_app));
         let why = match &minted {
-            Err(e) if !same_repo(slug, &own_slug) => {
+            Err(e) if !kept && !same_repo(slug, &own_slug) => {
                 Some(token_blocker(box_name, slug).unwrap_or(e.clone()))
             }
             _ => None,
@@ -1051,11 +1060,40 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
             ));
         }
         match minted {
-            Ok(token) => match write(&path, &token) {
-                Err(e) => problems.push(format!("{slug}: {e}")),
-                Ok(()) if !had => granted.push(slug.clone()),
-                Ok(()) => {}
-            },
+            // The record of where the token came from moves with it, ordered so that a failure
+            // between the two steps leaves no record rather than a wrong one: an App token is
+            // written before its record, and a stored token only once the App's record is gone. A
+            // missing record withdraws on the next failed mint, as before SKEIN-1496; a stale one
+            // beside a stored token would keep that token through an outage after Forget.
+            Ok((token, how)) => {
+                let record = match how {
+                    Minted::App => None,
+                    Minted::Token { .. } => match std::fs::remove_file(&from_app) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(format!(
+                            "{slug}: {}: {e}; the stored token was not placed beside it",
+                            from_app.display()
+                        )),
+                        _ => None,
+                    },
+                };
+                if let Some(e) = record {
+                    problems.push(e);
+                    continue;
+                }
+                match write(&path, &token) {
+                    Err(e) => problems.push(format!("{slug}: {e}")),
+                    Ok(()) => {
+                        if !had {
+                            granted.push(slug.clone());
+                        }
+                        if how == Minted::App {
+                            if let Err(e) = write_app_record(&from_app) {
+                                problems.push(format!("{slug}: {e}"));
+                            }
+                        }
+                    }
+                }
+            }
             // The old token goes when a new one cannot be had, and this is the whole of revocation
             // for a stored PAT. Forgetting a credential leaves the repo still *wanted* — it is the
             // box's own — so the prune above does not touch it, and leaving the file because the
@@ -1066,8 +1104,17 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
             // Failing closed is the right direction here: the cost is a box that cannot push until
             // its credential is fixed, and it can ask. The cost the other way is a live credential
             // its owner believes is gone.
+            //
+            // **Except an App token while GitHub cannot be reached** (SKEIN-1496): a network blip
+            // or a rate limit used to take a working token away until the next tick. See
+            // [`keeps_through`] for why that one is safe to keep and nothing else is.
+            Err(e) if kept => problems.push(format!(
+                "{slug}: {e} — GitHub could not be reached rather than refusing, so the box keeps \
+                 the App token it holds, which GitHub expires within the hour on its own"
+            )),
             Err(e) => {
                 problems.push(format!("{slug}: {e}"));
+                let _ = std::fs::remove_file(&from_app);
                 match std::fs::remove_file(&path) {
                     Ok(()) => {
                         withdrawn.push(slug.clone());
@@ -1135,6 +1182,34 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     }
     report(box_name, &granted, &withdrawn);
     problems
+}
+
+/// **Whether a failed mint leaves the token a box already holds in place** (SKEIN-1496): only
+/// when GitHub failed to answer ([`crate::github::unreachable_for_now`]) AND the token placed was
+/// minted by the GitHub App, by the record `from_app` ([`app_minted`]).
+///
+/// Both halves are needed. The first alone would keep a forgotten stored token: on an identity that
+/// owns the App, a repository the App is not installed on is served the stored token, and once that
+/// is forgotten the mint fails with the App's error, which is transient if GitHub happened to be
+/// unreachable on that tick — so Forget would leave the token in every box. A stored token does not
+/// expire on its own, so the file going is its whole revocation, and it must go whatever the error.
+/// An installation token is the one kind GitHub itself expires within the hour, so keeping it
+/// through an outage can extend nothing past that hour.
+fn keeps_through(why: &str, from_app: &std::path::Path) -> bool {
+    crate::github::unreachable_for_now(why) && from_app.is_file()
+}
+
+/// Where refresh records that the token it placed for `slug` was minted by the App: an empty file
+/// under `app/` in the token directory, beside `why/`. Read by the host only. The box can see it
+/// and cannot write it (its token directory is bound read-only), and it holds no token bytes.
+fn app_minted(dir: &std::path::Path, slug: &str) -> std::path::PathBuf {
+    dir.join("app").join(slug.replace('/', "%2F"))
+}
+
+fn write_app_record(path: &std::path::Path) -> Result<(), String> {
+    let parent = path.parent().unwrap_or(path);
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    crate::util::write_atomic(path, parent, b"")
 }
 
 /// What changed about what a box can push to, into the log skein does not own (§9.5 R6).
@@ -2329,6 +2404,103 @@ mod tests {
         assert!(
             why.contains("numeric"),
             "the id must be refused by name, not left to produce a puzzling 401: {why}"
+        );
+    }
+
+    /// **GitHub out of reach keeps a box's App token, and never a stored token its owner forgot**
+    /// (SKEIN-1496).
+    ///
+    /// Personal owns the App, installed on `a/one` only, and ticks a stored token for `b/two`, so
+    /// `a-one-main` holds an App token and `b-two-main` the stored one. Then nothing listens where
+    /// GitHub was. What fails it: withdrawing on any failed mint, as refresh did (the App token is
+    /// gone after a blip); and keeping on a transient failure without asking where the token came
+    /// from (forgetting the stored token while GitHub is out of reach leaves it in `b-two-main`,
+    /// because the App's failure there is the same connection failure); and leaving the App's
+    /// record when a stored token replaces its token (the stored token survives Forget).
+    #[test]
+    fn an_unreachable_github_keeps_the_app_token_and_forget_still_withdraws_a_stored_one() {
+        let (_lock, home, mut env) = fresh_home();
+        let _warden = crate::testutil::no_warden();
+        fake_app(&home, &mut env);
+        identities_and_repos(
+            &[("me", "Personal", &[("me-tok", &["b/two"])], true)],
+            &[("a/one", "me"), ("b/two", "me")],
+        );
+        let placed = |box_name: &str, slug: &str| {
+            std::path::PathBuf::from(token_file(&crate::util::Name::new(box_name).unwrap(), slug))
+        };
+        let held = |path: &std::path::Path| {
+            crate::secret::read(path)
+                .ok()
+                .flatten()
+                .map(|t| t.expose().to_string())
+        };
+        let (app, pat) = (placed("a-one-main", "a/one"), placed("b-two-main", "b/two"));
+        let first = [refresh_tokens("a-one-main"), refresh_tokens("b-two-main")];
+        assert_eq!(
+            held(&app).as_deref(),
+            Some("skein-test-app[checks,actions]"),
+            "{first:?}"
+        );
+        assert_eq!(
+            held(&pat).as_deref(),
+            Some("skein-test-pat-me-tok"),
+            "{first:?}"
+        );
+
+        // Nothing listens here, so every call fails as a connection that died.
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        let problems = refresh_tokens("a-one-main");
+        assert_eq!(
+            held(&app).as_deref(),
+            Some("skein-test-app[checks,actions]"),
+            "GitHub being out of reach took a working App token from the box: {problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("could not be reached") && p.contains("keeps the App token")),
+            "keeping the token has to be said, with why: {problems:?}"
+        );
+
+        remove_write_credential("me-tok").unwrap();
+        let problems = refresh_tokens("b-two-main");
+        assert!(
+            problems
+                .iter()
+                .any(|p| crate::github::unreachable_for_now(p)),
+            "the mint did not fail as an outage, so this does not test Forget during one: \
+             {problems:?}"
+        );
+        assert!(
+            !pat.exists(),
+            "a forgotten stored token stayed in the box because GitHub was out of reach: \
+             {problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("withdrawn")),
+            "{problems:?}"
+        );
+
+        // The record moves with the token. Still out of reach, a/one is now ticked a stored token
+        // too, so the App's failure falls back to it and the box holds a stored token where the
+        // App's was. Forgetting that one must take it, so the App's record went when it was placed.
+        identities_and_repos(
+            &[("me", "Personal", &[("one-tok", &["a/one"])], true)],
+            &[("a/one", "me"), ("b/two", "me")],
+        );
+        let problems = refresh_tokens("a-one-main");
+        assert_eq!(
+            held(&app).as_deref(),
+            Some("skein-test-pat-one-tok"),
+            "{problems:?}"
+        );
+        remove_write_credential("one-tok").unwrap();
+        let problems = refresh_tokens("a-one-main");
+        assert!(
+            !app.exists(),
+            "a stored token placed where an App token was is kept through an outage after Forget, \
+             because the App's record stayed beside it: {problems:?}"
         );
     }
 
