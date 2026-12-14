@@ -405,7 +405,8 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 
 /// The box's own *live* runtime files, so a destroyed box leaves nothing stale behind: its
 /// turn-state probe output, its pane observation, what its agent's shell said of the agent's
-/// process, its agents list, its launch spec, its hook heartbeat and its boot report.
+/// process, its agents list, its launch spec, its hook heartbeat, its boot report and its
+/// narrative signal.
 ///
 /// The last two are live for the same reason the rest are, and a later box of the same name is
 /// who reads them (SKEIN-761). `hook-log/<name>.jsonl` is read only for whether it exists
@@ -413,6 +414,13 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 /// before one had fired. `skein/boot/<name>.json`, which the kit writes at each start, is read
 /// as this box's start (`signals::probe_is_stale`, the store health check), and a destroyed box's
 /// said how a box that no longer exists was provisioned.
+///
+/// `sessions/<name>.json`, the last thing the agent said (`box-session.sh`), for the same reason
+/// (SKEIN-1856). `signals::session_signal` reads it as the row's headline and `classify_message`
+/// as why the box paused, and its `box` field names only the box *name*, so a later box of the same
+/// name passes `signal_is_ours` and shows the dead box's last words as its own until its agent
+/// first stops or asks. A restart keeps it (`fleet::start`'s `forget_turn_state`): that is the same box, and
+/// the file is overwritten each turn, so it is no record of a run once the box is gone.
 ///
 /// Best-effort — a missing file is fine, and this is called for a box that may already be gone.
 ///
@@ -431,6 +439,7 @@ fn forget_box_files(store: &Path, name: &str) {
             .join("skein")
             .join("boot")
             .join(format!("{name}.json")),
+        store.join("sessions").join(format!("{name}.json")),
         store.join("status").join(format!("{name}.json")),
         store.join("status").join(format!("{name}.pane.json")),
         store.join("status").join(format!("{name}.mod.json")),
@@ -1849,6 +1858,7 @@ mod tests {
         .unwrap();
         fs::create_dir_all(store.join("hook-log")).unwrap();
         fs::create_dir_all(store.join("skein").join("boot")).unwrap();
+        fs::create_dir_all(store.join("sessions")).unwrap();
         let files = |name: &str| {
             [
                 // SKEIN-761: the heartbeat and the boot report are live too.
@@ -1857,6 +1867,8 @@ mod tests {
                     .join("skein")
                     .join("boot")
                     .join(format!("{name}.json")),
+                // SKEIN-1856: a later box of the same name reads it as its own last words.
+                store.join("sessions").join(format!("{name}.json")),
                 store.join("status").join(format!("{name}.json")),
                 store.join("status").join(format!("{name}.pane.json")),
                 store.join("status").join(format!("{name}.mod.json")),
