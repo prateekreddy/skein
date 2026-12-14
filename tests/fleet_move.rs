@@ -1156,6 +1156,10 @@ class Health(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
     def log_message(self, *args):
         pass
+# A build that will not start (SKEIN-1557): any revision named `broken…` exits before it serves.
+if BUILD.startswith("broken"):
+    print("stand-in " + BUILD + " refusing to start", flush=True)
+    raise SystemExit(1)
 if os.environ.get("LISTEN_FDS") == "1":
     server = http.server.HTTPServer(("", 0), Health, bind_and_activate=False)
     server.socket.close()
@@ -1449,6 +1453,25 @@ impl Install {
         }
         found
     }
+
+    /// Where a link in `.skein` points, as written — `releases/<build>-<when>`.
+    fn link(&self, name: &str) -> String {
+        fs::read_link(self.fleet_root.join(".skein").join(name))
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// The status line and body of `GET /` on the cockpit's port, asked with no token.
+    fn page(&self) -> Option<String> {
+        use std::io::{Read, Write};
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
+        let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+        write!(s, "GET / HTTP/1.0\r\n\r\n").ok()?;
+        let mut reply = String::new();
+        s.read_to_string(&mut reply).ok()?;
+        Some(reply)
+    }
 }
 
 /// The skip every test below shares: a real doorway needs tmux and python3.
@@ -1506,6 +1529,139 @@ fn bootstrap_on_a_fresh_fleet_starts_one_supervisor_serving_what_it_built() {
         said.contains("answers as aaaa111"),
         "the install did not say which build answered, which is the line that tells an upgraded \
          fleet from one still serving the old build:\n{said}"
+    );
+}
+
+/// **An update to a build that will not start leaves the cockpit on the build before it, and the
+/// install says so** (SKEIN-1557, TARGET.md outcome 1b). The second build exits at start; the
+/// doorway swaps `current` and `previous` and starts the first build again, and the install's
+/// closing check reports that rather than treating the doorway as a stale process of its own.
+///
+/// What would make it fail: the doorway restarting the broken build for ever (the old loop) — the
+/// cockpit then answers nothing; bootstrap renaming over one directory again, with no `previous` to
+/// go back to — same; or the closing check not reading `release-state`, in which case it stops the
+/// doorway that did the fallback (the pid assertion) and says nothing about it (the wording).
+#[test]
+fn an_update_whose_build_will_not_start_leaves_the_cockpit_on_the_build_before_it() {
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(ok, "the first install did not succeed:\n{said}");
+    assert!(
+        fleet.link("current").starts_with("releases/aaaa111-"),
+        "the first install did not put its build in a release of its own: current -> {:?}\n{said}",
+        fleet.link("current")
+    );
+    let door = fleet.door_pid().expect("the first install opened a door");
+
+    let (ok, said) = fleet.bootstrap("broken2", 30);
+    assert!(
+        !ok,
+        "an update whose build exits at start was reported as a success:\n{said}"
+    );
+    assert!(
+        fleet.wait_answering("aaaa111"),
+        "the cockpit is not back on the build before the broken one; it answers as {:?}:\n{said}",
+        fleet.answering()
+    );
+    assert!(
+        said.contains(
+            "the new build, broken2, did not start: it exited with status 1 before answering."
+        ) && said.contains(
+            "The cockpit went back to the build before it, aaaa111, which is answering now."
+        ),
+        "the install did not say the cockpit went back to the build before:\n{said}"
+    );
+    assert!(
+        fleet.link("current").starts_with("releases/aaaa111-")
+            && fleet.link("previous").starts_with("releases/broken2-"),
+        "the doorway did not swap the links: current -> {:?}, previous -> {:?}",
+        fleet.link("current"),
+        fleet.link("previous")
+    );
+    assert_eq!(
+        fleet.door_pid(),
+        Some(door),
+        "the doorway that went back to the old build was replaced, so the closing check treated \
+         the fallback as a stale process and stopped it:\n{said}"
+    );
+}
+
+/// **When neither build answers, the doorway serves one page with both errors and the command
+/// that tries again** (SKEIN-1557). The build before is made unable to start too, as a build would
+/// be that refuses what the new one did to the volume.
+///
+/// What would make it fail: the doorway going back to restarting a server that never answers, so
+/// the port accepts and says nothing (no page); a page naming only one of the two builds; or the
+/// links left pointing at the old build, so the retry it names would not try the new one first.
+#[test]
+fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
+    use std::os::unix::fs::PermissionsExt;
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(ok, "the first install did not succeed:\n{said}");
+    // The first build, made unable to start, renamed into place as an install would.
+    let first = fs::canonicalize(fleet.fleet_root.join(".skein/current")).unwrap();
+    let staged = first.join("skein-server.tmp");
+    fs::write(
+        &staged,
+        "#!/bin/sh\necho 'stand-in aaaa111 refusing to start' >&2\nexit 3\n",
+    )
+    .unwrap();
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(&staged, first.join("skein-server")).unwrap();
+
+    let (ok, said) = fleet.bootstrap("broken2", 30);
+    assert!(
+        !ok,
+        "an update with nothing answering was reported as a success:\n{said}"
+    );
+    assert!(
+        said.contains(
+            "The build before it, aaaa111, did not start either: it exited with status 3 before \
+             answering."
+        ),
+        "the install did not say the build before failed too:\n{said}"
+    );
+    let mut page = String::new();
+    for _ in 0..50 {
+        page = fleet.page().unwrap_or_default();
+        if page.starts_with("HTTP/1.1 503") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        page.starts_with("HTTP/1.1 503"),
+        "the door did not answer with the page saying nothing is running:\n{page}\n{said}"
+    );
+    for want in [
+        "neither the new build nor the one before it answered",
+        "<b>broken2</b>: it exited with status 1 before answering.",
+        "<b>aaaa111</b>: it exited with status 3 before answering.",
+        "start-door.sh",
+    ] {
+        assert!(
+            page.contains(want),
+            "the page does not say {want:?}:\n{page}"
+        );
+    }
+    assert!(
+        fleet.link("current").starts_with("releases/broken2-"),
+        "the links were left on the old build, so the retry would not try the new one first: \
+         current -> {:?}",
+        fleet.link("current")
     );
 }
 

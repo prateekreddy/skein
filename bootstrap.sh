@@ -809,19 +809,91 @@ say "building skein and skein-server — minutes on a cold build, and that cost 
 # no sandbox's PATH, and every box start died on `sh: skein: command not found`.
 cargo build --release --locked --manifest-path "$src/Cargo.toml" --bin skein-server --bin skein
 
-# Written beside and renamed into place, never over: `cat >` onto an ELF a process is executing
-# fails ETXTBSY, and the doorway's two-second retry can otherwise exec a half-written binary. A
-# rename is atomic — what it can exec is the old file or the new one, never a fragment.
+# ---- the release: each build in a directory of its own, and the one before it kept -------------
 #
+# TARGET.md outcome 1b (SKEIN-1557). An install used to rename the new binaries over the old ones,
+# so an update that built something that would not start left nothing to go back to. Now each
+# build is installed whole into `releases/<revision>-<when>/`, and two links say which is which:
+# `current` is the build the doorway starts, `previous` the one it starts instead when `current`
+# never answers (src/server-doorway.py, "The fallback"). `skein-server` and `skein` at the top of
+# `.skein` are links through `current`, so every caller that names them (`fleet::server_path`,
+# `fleet::skein_cli_path`, start-door.sh, the supervisor) is unchanged, and `skein` is still the
+# server's sibling once the link is resolved, which is what `sandbox::skein_exe` relies on.
+#
+# Every step is a rename of something complete, for the reason the old loop gave: what the doorway
+# can exec is the old build or the new one, never a fragment. The release directory is filled
+# under a dot-name and renamed into place; each link is made beside its final name and renamed
+# over it.
+releases="$skein_dir/releases"
+mkdir -p "$releases"
+revision=$(git -C "$src" rev-parse --short HEAD)
+release="$revision-$(date -u +%Y%m%d%H%M%S)"
+[ -e "$releases/$release" ] && release="$release-$$"
+staging="$releases/.$release.new"
+rm -rf "$staging"
+mkdir -p "$staging"
 # The CLI first, so there is never a moment with a new server beside an older `skein` than the one
 # it was built with.
 for built in skein skein-server; do
-  cp "$src/target/release/$built" "$skein_dir/$built.new"
-  chmod 755 "$skein_dir/$built.new"
-  mv "$skein_dir/$built.new" "$skein_dir/$built"
+  cp "$src/target/release/$built" "$staging/$built"
+  chmod 755 "$staging/$built"
 done
+# What the build will say it is on /api/health — `build.rs`'s `git describe --always --dirty`, the
+# same string the closing check below waits for — so the doorway can name it to a person.
+git -C "$src" describe --always --dirty > "$staging/build" 2>/dev/null || printf '%s\n' "$revision" > "$staging/build"
+mv -T "$staging" "$releases/$release"
 
-revision=$(git -C "$src" rev-parse --short HEAD)
+# `ln -s` beside the name, then a rename over it: the link is replaced in one step, never removed
+# and remade.
+relink() {
+  ln -sfn "$1" "$2.new"
+  mv -T "$2.new" "$2"
+}
+
+# An install from before releases: the binaries are plain files at the top of `.skein`. They are
+# kept as a release of their own, so the first update from them already has something to fall back
+# to. Hard-linked rather than moved, so the path the running doorway starts never stops existing;
+# the rename of the link over it below is what retires the plain file. Marked as having answered,
+# because it is the build that was serving.
+if [ -f "$server" ] && [ ! -L "$server" ] && [ ! -L "$skein_dir/current" ]; then
+  before="before-$(date -u +%Y%m%d%H%M%S)"
+  mkdir -p "$releases/.$before.new"
+  for built in skein skein-server; do
+    if [ -f "$skein_dir/$built" ] && [ ! -L "$skein_dir/$built" ]; then
+      ln "$skein_dir/$built" "$releases/.$before.new/$built" 2>/dev/null \
+        || cp -p "$skein_dir/$built" "$releases/.$before.new/$built"
+    fi
+  done
+  printf '%s\n' "the build installed before releases were kept" > "$releases/.$before.new/build"
+  : > "$releases/.$before.new/answered"
+  mv -T "$releases/.$before.new" "$releases/$before"
+  relink "releases/$before" "$skein_dir/current"
+fi
+
+# The swap: what was current becomes previous, and the new build becomes current.
+was=$(readlink "$skein_dir/current" 2>/dev/null || true)
+if [ -n "$was" ] && [ -d "$skein_dir/$was" ]; then
+  relink "$was" "$skein_dir/previous"
+fi
+relink "releases/$release" "$skein_dir/current"
+for built in skein skein-server; do
+  relink "current/$built" "$skein_dir/$built"
+done
+# What the doorway last said about a swap belongs to the swap before this one.
+rm -f "$skein_dir/release-state"
+
+# Two releases are kept, the two the links name. A third would be a build nothing can start any
+# more, and the disk is the fleet's. A running process keeps the file it was started from however
+# it is unlinked, so no server or box is cut off by this.
+keep_current=$(readlink "$skein_dir/current" 2>/dev/null || true)
+keep_previous=$(readlink "$skein_dir/previous" 2>/dev/null || true)
+for old in "$releases"/* "$releases"/.*.new; do
+  [ -d "$old" ] || continue
+  case "releases/${old##*/}" in
+    "$keep_current" | "$keep_previous") continue ;;
+  esac
+  rm -rf "$old"
+done
 
 if [ "$stop_after" = "build" ]; then
   printf '%s\n' "$revision"
@@ -1385,7 +1457,20 @@ port_holders() {
 # A reload is a re-exec and a server start, so the answer is seconds away rather than immediate.
 # `$SKEIN_BOOTSTRAP_ANSWER_WAIT` is a seam for the tests of the failure below, which would
 # otherwise each spend the whole wait finding out what they already know.
-answer_wait="${SKEIN_BOOTSTRAP_ANSWER_WAIT:-60}"
+#
+# Longer than twice the doorway's own wait for a new build (`ANSWER_SECONDS` in
+# src/server-doorway.py), because when the new build never answers the doorway waits that long,
+# then starts the previous build and waits again — and this check giving up first would read the
+# doorway as a stale process of this install and stop it in the middle of the fallback.
+answer_wait="${SKEIN_BOOTSTRAP_ANSWER_WAIT:-120}"
+
+# What the doorway wrote about this build in `release-state`, one field: empty when it has written
+# nothing about it. A state naming an earlier release is not this run's.
+release_said() {
+  [ "$(sed -n 's/^failed=//p' "$skein_dir/release-state" 2>/dev/null)" = "$release" ] || return 0
+  sed -n "s/^$1=//p" "$skein_dir/release-state" 2>/dev/null
+}
+
 await_expected() {
   waited=0
   answering=''
@@ -1394,6 +1479,8 @@ await_expected() {
     if [ -n "$expected" ] && [ "$answering" = "$expected" ]; then
       return 0
     fi
+    # The doorway has already decided this build does not answer: waiting longer changes nothing.
+    [ -n "$(release_said state)" ] && return 1
     [ "$waited" -ge "$answer_wait" ] && return 1
     sleep 1
     waited=$((waited + 1))
@@ -1470,7 +1557,34 @@ port_free() {
     /proc/net/tcp /proc/net/tcp6 2>/dev/null
 }
 
-if ! await_expected; then
+# ---- a new build that did not start, which the doorway has already answered for ----------------
+#
+# Not a stale process to stop: the doorway gave the new build its chance, and either went back to
+# the build before it or is serving the page that says neither answered (src/server-doorway.py,
+# "The fallback"). Stopping the doorway here would undo that, so this only says what happened.
+awaited=0
+await_expected || awaited=1
+if [ "$awaited" = 1 ] && [ -n "$(release_said state)" ]; then
+  say "the new build, $(release_said failed_build), did not start: $(release_said failed_why)."
+  if [ "$(release_said state)" = rolled-back ]; then
+    say "The cockpit went back to the build before it, $(release_said serving_build), which is answering now."
+  else
+    if [ -n "$(release_said previous_build)" ]; then
+      say "The build before it, $(release_said previous_build), did not start either: $(release_said previous_why)."
+    else
+      say "There is no build before it to go back to."
+    fi
+    say "Nothing is serving the cockpit. Its port shows a page that says so. When you have dealt with"
+    say "the cause, this tries both builds again, newest first:"
+    say ""
+    say "    $skein_dir/start-door.sh"
+    say ""
+  fi
+  say "What the new build printed is in $skein_home/server.log."
+  exit 1
+fi
+
+if [ "$awaited" = 1 ]; then
   holders=$(port_holders)
   mine=''
   strangers=''
