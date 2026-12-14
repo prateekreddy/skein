@@ -257,8 +257,8 @@ holds one more that CI deliberately does not run. Both numbers below are checked
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 48
-tools/gates.sh --list | wc -l                        # → 23
+grep -c '^      - run:' .github/workflows/ci.yml     # → 49
+tools/gates.sh --list | wc -l                        # → 24
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -271,6 +271,7 @@ tools/gates.sh --list | wc -l                        # → 23
 | `module-check` | the module graph of architecture §14 | `docs/modules.toml` |
 | `source-check` | the Source law of §2.3 | `docs/sources.toml` |
 | `env-lock-check` | no `set_var` outside `env_lock()` | `docs/env-lock.toml` |
+| `shell-path-check` | a test that writes the process's `PATH` — `set_var`, `EnvPins::set` or anything that passes through to them — leaves a shell on it: it prepends to the existing `PATH` or names `/bin` or `/usr/bin`, and a value it cannot read is refused rather than passed (SKEIN-437) | `WRITERS` in `tools/shell-path-check.py`, for the helpers that write a name they were handed |
 | `fleet-pin-check` | a test that pins `$SKEIN_HOME` or `$SKEIN_FLEET_ROOT` says something about the other | `docs/fleet-pins.toml` |
 | `box-script-check` | a test runs a script from `src/store/` or `src/probe/` only through `box_shell`, which keeps it off the live store, the owner's inbox and their seen-file | a `box-script-check: not a box script` comment, with its reason |
 | `prose-check` | every backticked symbol in prose exists, and every `file:line` citation can be followed | `docs/prose-symbols.toml`, `docs/prose-debt.toml` |

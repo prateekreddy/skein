@@ -1341,7 +1341,15 @@ fn complaint(status: u16, body: &str) -> String {
 /// A curl that is installed but broken reads as present here. The calls that use it report their
 /// own failure in curl's own words, which is a truer sentence than "not installed".
 pub fn have_curl() -> bool {
-    crate::util::program_on_path("curl")
+    std::env::var_os("PATH").is_some_and(|path| curl_in(&path))
+}
+
+/// [`have_curl`] against the PATH it is handed. The lookup is here, and not in `have_curl`, so its
+/// test can ask about a PATH holding nothing but a stub without making that the PATH of every
+/// other test in the process: a spawn is a read of the process's PATH, and the env lock does not
+/// serialise reads (SKEIN-428, SKEIN-437).
+fn curl_in(path: &std::ffi::OsStr) -> bool {
+    crate::util::program_in(path, "curl")
 }
 
 #[cfg(test)]
@@ -2498,7 +2506,6 @@ mod tests {
     #[test]
     fn an_installed_curl_is_found_however_slow_it_is_to_answer() {
         use std::os::unix::fs::PermissionsExt;
-        let _env = crate::testutil::env_lock();
         let slow = crate::testutil::tempdir();
         let stub = slow.join("curl");
         // `/bin/sleep` by path: the PATH below holds nothing but this stub, and a bare `sleep` would
@@ -2515,20 +2522,20 @@ mod tests {
         .unwrap();
         let empty = crate::testutil::tempdir();
 
-        let mut pins = crate::testutil::env_pins();
-        pins.set("PATH", &*slow);
+        // Each PATH is handed to the lookup, not set on the process. Setting it on the process —
+        // as this test did until SKEIN-437 — left no shell on the PATH of every other test while
+        // it stood, which is the failure SKEIN-428 measured at 21 tests across 7 modules, and
+        // `tools/shell-path-check.py` now refuses it.
         assert!(
-            have_curl(),
+            curl_in(slow.as_os_str()),
             "curl is on PATH and executable, and was reported missing because it was slow"
         );
-        pins.set("PATH", &*unrunnable);
         assert!(
-            !have_curl(),
+            !curl_in(unrunnable.as_os_str()),
             "a file called curl that cannot be executed was reported as an installed curl"
         );
-        pins.set("PATH", &*empty);
         assert!(
-            !have_curl(),
+            !curl_in(empty.as_os_str()),
             "no curl on PATH, and it was reported as installed"
         );
     }

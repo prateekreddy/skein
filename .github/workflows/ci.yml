@@ -136,6 +136,11 @@ jobs:
       # finds a `set_var`/`remove_var` in a scope that does not hold `env_lock()`, resolving test
       # helpers transitively, with the deliberate exceptions declared in `docs/env-lock.toml`.
       - run: tools/gates.sh run env-lock-check
+      # The half the env lock cannot be: a test that writes the whole process's PATH keeps a shell on
+      # it. The lock serialises writers, and every spawn is a READ of that PATH, so one test holding
+      # `PATH=""` under the lock left no test in the process able to start `sh` — 21 of them red
+      # across 7 modules, with this gate's neighbour green throughout (SKEIN-428, SKEIN-437).
+      - run: tools/gates.sh run shell-path-check
       - run: tools/gates.sh run fleet-pin-check
       # A test that runs a script skein ships into a box does it through `box_shell`, so the script
       # cannot find the live store through the checkout's git directory, nor the owner's inbox and
