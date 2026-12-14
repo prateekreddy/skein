@@ -163,7 +163,9 @@ outputs and `--check` is a gate.
   looking called. By the exports each page names, these are old-page only: `announce`, `away`,
   `decisions`, `dismiss`, `filter`, `fleetsize`, `held`, `jobs`, `saved`, `sizes`, `waiting`;
   `density` and `tone` are `/v2` only. Each goes with its tests in `cockpit/test/` [U, per
-  export].
+  export]. Four of them were taken up by /next afterwards and are live, so they stay:
+  `fleetsize`, `held` and `sizes` in `src/web/next/fleetset.js`, `sizes` and `waiting` in
+  `src/web/next/update.js` (SKEIN-1826 counted the callers).
 - `tests/queue_field_readers.rs` required every PR-queue field to be read by `index.html` or the
   bundle. It was deleted with the queue's server half (step 18, SKEIN-1735), whose payload it
   censused.
