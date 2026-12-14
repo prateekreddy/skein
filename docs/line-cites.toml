@@ -60,6 +60,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "export function termNext(after, tries) {"
 cited_by = ["docs/recovery-survey.md"]
 
+["cockpit/src/reconnect.mjs:103"]
+line = "return { title: \"skein does not serve this page's address\","
+cited_by = ["docs/recovery-survey.md"]
+
 ["docs/architecture.md:625"]
 line = "## 8. The host warden"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
@@ -218,6 +222,14 @@ cited_by = ["docs/threat-model.md"]
 
 ["src/bin/skein-server/door.rs:195"]
 line = "pub(super) fn origin_ok(headers: &axum::http::HeaderMap) -> bool {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/door.rs:248"]
+line = "pub(super) fn refuse_origin(ws: WebSocketUpgrade, headers: &axum::http::HeaderMap) -> Response {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/door.rs:268"]
+line = "fn origin_refusal(origin: &str) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/events.rs:25"]
