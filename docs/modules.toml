@@ -889,7 +889,9 @@ depends_on = ["config", "health", "mailbox", "util"]
 # scan lock (SKEIN-1257).
 # `repos` for `repo_for_box`, one call: each day's cost cell carries the box's repo so a period
 # can be summed by repo (SKEIN-1622). `repo_of_box` is the one place that asks.
-depends_on = ["boxfile", "config", "fleet", "repos"]
+# `util` for `Name`: `box_state` takes a checked box name (SKEIN-1841), and a directory under the
+# state root becomes one here, where the scan reads it.
+depends_on = ["boxfile", "config", "fleet", "repos", "util"]
 
 [current.jobs]
 # The heavy-work queue (SKEIN-1388, cores since SKEIN-1420). `config` for the per-job cap on cores
@@ -911,4 +913,6 @@ depends_on = ["boxfile", "config", "fleet", "repos", "util"]
 # the box's own request file (`boxfile`) and this machine's switches (`config`). In `jobs`, those
 # edges pulled `machine` and `volume` into the big cycle; here nothing in the cycle depends on it.
 # `sandbox` to destroy a machine's visiting boxes when its pairing is forgotten (SKEIN-1742).
-depends_on = ["boxfile", "config", "fleet", "jobs", "machine", "repos", "runtime", "sandbox", "volume"]
+# `util` for `Name`: the box's checkout path and its destroy take a checked box name (SKEIN-1841),
+# minted here from the job's and the visiting record's box, refused in `box_name_refusal`'s words.
+depends_on = ["boxfile", "config", "fleet", "jobs", "machine", "repos", "runtime", "sandbox", "util", "volume"]
