@@ -52,6 +52,20 @@ pub struct HealthCheck {
     /// wrong. **Never empty for an unsatisfied one**, which the tests enforce rather than trust.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub fix: String,
+    /// **What leaving the fault costs** — the third part every command skein proposes carries
+    /// (SKEIN-452, SKEIN-1839), beside the command (`fix`) and why it is wanted (`detail`).
+    ///
+    /// What concretely stops working or gets worse, for whom, and for how long, if the person does
+    /// not run the fix: "every box started from now has no agent", never "the fault stays". A
+    /// person who cannot see the cost of "no" has not been given a choice, and a fault whose cost
+    /// is unsaid reads as equally urgent as every other one on the list.
+    ///
+    /// Empty exactly when `fix` is: a satisfied or unknown check proposes nothing, so there is
+    /// nothing to decline. **Never empty for an unsatisfied one** — [`HealthCheck::unsatisfied`]
+    /// and [`HealthCheck::fails_also`] take it as an argument, and `tests/fix_lines.rs` reads every
+    /// call for it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub if_declined: String,
     /// Would running the fix destroy something? §2.4's `destructive` class.
     ///
     /// A destructive recipe is **printed and never run**. Nothing auto-drives one however
@@ -83,19 +97,26 @@ impl HealthCheck {
             level: Level::Satisfied,
             detail: detail.into(),
             fix: String::new(),
+            if_declined: String::new(),
             destructive: false,
             problem: String::new(),
             boxes: Vec::new(),
         }
     }
 
-    /// A fault, and what would clear it. Both, always — the second argument exists so that a fault
-    /// with no way out cannot be written without noticing.
-    pub fn unsatisfied(detail: impl Into<String>, fix: impl Into<String>) -> HealthCheck {
+    /// A fault, what would clear it, and what leaving it costs. All three, always — the second and
+    /// third arguments exist so that a fault with no way out, or a way out with no reason to take
+    /// it, cannot be written without noticing.
+    pub fn unsatisfied(
+        detail: impl Into<String>,
+        fix: impl Into<String>,
+        if_declined: impl Into<String>,
+    ) -> HealthCheck {
         HealthCheck {
             level: Level::Unsatisfied,
             detail: detail.into(),
             fix: fix.into(),
+            if_declined: if_declined.into(),
             destructive: false,
             problem: String::new(),
             boxes: Vec::new(),
@@ -108,6 +129,7 @@ impl HealthCheck {
             level: Level::Unknown,
             detail: detail.into(),
             fix: String::new(),
+            if_declined: String::new(),
             destructive: false,
             problem: String::new(),
             boxes: Vec::new(),
@@ -117,8 +139,15 @@ impl HealthCheck {
     /// Make this a fault for one more reason: `clause` is added to `detail` after `joined_by`, and
     /// to [`HealthCheck::problem`], which then holds only what is failing. A check that was
     /// already a fault brings its whole `detail` into `problem` first, since all of it was the
-    /// problem. The fix is the caller's: a reason added here usually needs its own.
-    pub fn fails_also(&mut self, joined_by: &str, clause: &str) {
+    /// problem. A reason added here brings its own way out, and what leaving it costs, which
+    /// replace whatever the check carried: a check carries one recipe.
+    pub fn fails_also(
+        &mut self,
+        joined_by: &str,
+        clause: &str,
+        fix: impl Into<String>,
+        if_declined: impl Into<String>,
+    ) {
         if self.problem.is_empty() && self.is_fault() {
             self.problem = self.detail.clone();
         }
@@ -129,6 +158,8 @@ impl HealthCheck {
             self.problem.push_str(joined_by);
         }
         self.problem.push_str(clause);
+        self.fix = fix.into();
+        self.if_declined = if_declined.into();
     }
 
     /// Mark the fix as one that destroys something, so nothing drives it.
@@ -181,7 +212,12 @@ mod tests {
     #[test]
     fn a_check_failing_on_top_of_what_holds_keeps_the_failing_part_apart() {
         let mut probes = HealthCheck::satisfied("installed for 3 managed repos");
-        probes.fails_also("; ", "no signals from running boxes: a, b");
+        probes.fails_also(
+            "; ",
+            "no signals from running boxes: a, b",
+            "`skein restart a`",
+            "a and b go on looking idle to the cockpit whatever they are doing",
+        );
         assert!(probes.is_fault());
         assert_eq!(
             probes.detail,
@@ -189,13 +225,23 @@ mod tests {
         );
         assert_eq!(probes.problem, "no signals from running boxes: a, b");
 
-        let mut broken = HealthCheck::unsatisfied("a's probe file is missing", "restart it");
-        broken.fails_also("; ", "no signals from running boxes: b");
+        let mut broken =
+            HealthCheck::unsatisfied("a's probe file is missing", "restart it", "a stays dark");
+        broken.fails_also(
+            "; ",
+            "no signals from running boxes: b",
+            "`skein restart b`",
+            "b goes on looking idle to the cockpit whatever it is doing",
+        );
         assert_eq!(
             broken.problem,
             "a's probe file is missing; no signals from running boxes: b"
         );
         assert_eq!(broken.problem, broken.detail);
+        // The reason added brings its own way out and its own cost, rather than leaving the first
+        // reason's under a diagnosis that now leads with another.
+        assert_eq!(broken.fix, "`skein restart b`");
+        assert!(broken.if_declined.starts_with("b goes on"));
     }
 
     /// The three states, and what each one is allowed to cause.
@@ -207,7 +253,7 @@ mod tests {
     /// silently, and the thing that was actually wrong is never reported.
     #[test]
     fn only_a_fault_is_a_fault() {
-        assert!(HealthCheck::unsatisfied("x", "do y").is_fault());
+        assert!(HealthCheck::unsatisfied("x", "do y", "z stops").is_fault());
         assert!(!HealthCheck::satisfied("x").is_fault());
         assert!(
             !HealthCheck::unknown("x").is_fault(),
@@ -218,12 +264,19 @@ mod tests {
         // diagnostic sends somebody to change a working setting.
         assert!(HealthCheck::satisfied("x").fix.is_empty());
         assert!(HealthCheck::unknown("x").fix.is_empty());
-        assert_eq!(HealthCheck::unsatisfied("x", "do y").fix, "do y");
+        // Nor anything to decline: what leaving a fault costs is said only where a fault is.
+        assert!(HealthCheck::satisfied("x").if_declined.is_empty());
+        assert!(HealthCheck::unknown("x").if_declined.is_empty());
+        assert_eq!(
+            HealthCheck::unsatisfied("x", "do y", "z stops").if_declined,
+            "z stops"
+        );
+        assert_eq!(HealthCheck::unsatisfied("x", "do y", "z stops").fix, "do y");
         // Destructive is off unless said, and saying it does not change the level: a destructive
         // fix is still the fix, it just may not be driven.
-        let destructive = HealthCheck::unsatisfied("x", "do y").destroys();
+        let destructive = HealthCheck::unsatisfied("x", "do y", "z stops").destroys();
         assert!(destructive.destructive && destructive.is_fault());
-        assert!(!HealthCheck::unsatisfied("x", "do y").destructive);
+        assert!(!HealthCheck::unsatisfied("x", "do y", "z stops").destructive);
     }
 
     /// The three states reach the cockpit under the names it renders.
@@ -241,6 +294,7 @@ mod tests {
                 level,
                 detail: String::new(),
                 fix: String::new(),
+                if_declined: String::new(),
                 destructive: false,
                 problem: String::new(),
                 boxes: Vec::new(),

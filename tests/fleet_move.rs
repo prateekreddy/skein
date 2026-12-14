@@ -664,9 +664,13 @@ fn a_reload_upgrades_the_server_without_ever_closing_the_door() {
 /// **The driver changed and the property did not** (SKEIN-576). It used to be `ensure_fleet_server`
 /// — a skein outside the sandbox carrying a new binary in — and it is now the binary arriving on
 /// disk and `reload_server` being asked to swap it, which is what `bootstrap.sh` does from inside.
-/// The transcript is the assertion rather than the outcome: `-USR1` to the doorway that is already
-/// there, and no `new-session`, because a second doorway can only mean the first gave up its
-/// socket.
+/// The transcript is the assertion rather than the outcome: `skein_door_reload` of the doorway that
+/// is already there, and no `skein_door_start` or `new-session`, because a second doorway can only
+/// mean the first gave up its socket. Read with src/door.sh's definitions taken out, since every
+/// script carries them.
+///
+/// **What would make it fail:** `reload_server` starting a supervisor (its script calling
+/// `skein_door_start`) — the second assertion; or not reloading — the first.
 #[test]
 fn an_upgrade_reloads_the_running_doorway_rather_than_restarting_it() {
     let _env = env_lock();
@@ -695,15 +699,26 @@ fn an_upgrade_reloads_the_running_doorway_rather_than_restarting_it() {
         "there was no doorway to reload, so an upgrade would have to start one from nothing"
     );
     let log = fs::read_to_string(root.join("fleet-scope.log")).unwrap();
+    // Every script that reaches the doorway carries src/door.sh's definitions in front of the one
+    // call it makes, and those define the start and the reload alike — so the transcript is read
+    // with them taken out, or it names `new-session` and `-USR1` whatever was called
+    // (SKEIN-1202, which added `skein_door_start` to that file and turned this red).
+    const DOOR_SH: &str = include_str!("../src/door.sh");
     let serve = &log[before..];
     assert!(
-        serve.contains("-USR1"),
-        "the upgrade did not reload the running doorway:\n{serve}"
+        serve.contains(DOOR_SH),
+        "the reload no longer carries src/door.sh whole, so what is left below is not what it \
+         called:\n{serve}"
+    );
+    let called = serve.replace(DOOR_SH, "");
+    assert!(
+        called.contains("skein_door_reload "),
+        "the upgrade did not reload the running doorway:\n{called}"
     );
     assert!(
-        !serve.contains("new-session"),
+        !called.contains("new-session") && !called.contains("skein_door_start"),
         "the upgrade started a second doorway, which can only mean the first one gave up its \
-         socket:\n{serve}"
+         socket:\n{called}"
     );
     assert_eq!(
         door_pid(),

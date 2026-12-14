@@ -439,13 +439,23 @@ jobs:
   # Its own job, rather than last in `check` as it was, because the partial clone this leaves behind
   # would make any gate after it that touches history pay a lazy fetch per object: in `check`,
   # `line-cite-check` reads `git blame` when history is there. Here nothing follows it.
+  #
+  # **It fetches `$GITHUB_SHA`'s ancestry and no other ref, because the gate reads nothing else and
+  # the other refs broke master's run.** The predicate is reachability from `HEAD`
+  # (tools/citation-check.py), and `HEAD` is `$GITHUB_SHA`. A bare `origin` fetched every branch,
+  # and on master that included the next `ci/<sha>`, which descends from this commit and is pushed
+  # about ten seconds after master. Whenever it landed before this fetch, git 2.56.1 aborted with
+  # `BUG: builtin/pack-objects.c: should_include_obj should only be called on existing objects` …
+  # `could not finish pack-objects to repack local links` (master runs 49265207895 and
+  # 49277044376). The three master runs that fetched before that push passed (SKEIN-1838). A ci/
+  # run never had a descendant pushed under it, which is why a commit green on ci/ went red here.
   citation:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - run: |
           if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-            git fetch --unshallow --filter=tree:0 --no-recurse-submodules origin
+            git fetch --unshallow --filter=tree:0 --no-recurse-submodules origin "$GITHUB_SHA"
           fi
       - run: tools/gates.sh run citation-check
 

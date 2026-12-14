@@ -602,6 +602,7 @@ mod tests {
             "the boxes' disk is 90% full (52.9G of 58.6G)",
             "the largest boxes are proj-s6 (14.0G), example-work (10.4G) — `skein stop <box>` \
              keeps its checkout, branch and conversation",
+            "builds die part way in every box",
         )
     }
     fn under() -> HealthCheck {
@@ -1092,6 +1093,7 @@ mod tests {
         let prune = HealthCheck::unsatisfied(
             "the image store is 91% full",
             "`sbx exec fleet docker system prune -af` frees it",
+            "image builds fail",
         )
         .destroys();
         let loud = compose(&prune, &asked(3_140));

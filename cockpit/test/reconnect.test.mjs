@@ -94,7 +94,8 @@ test("a session that could not be restored is tried on the backoff, then offers 
 // spelled here rather than read from the module) is its own answer, never a drop, and the pane does
 // not try again by itself, because what fixes it is a setting read when skein-server starts.
 // Fails if `termAfterClose` lets 4003 fall through to "drop" (five reconnects and "once skein is
-// reachable"), or if the words lose the setting, the host to put in it, or the button.
+// reachable"), or if the words lose the setting, the host to put in it, what declining costs, or
+// the button.
 import { termOriginSays } from "../src/reconnect.mjs";
 test("a page on an origin skein refuses says so, names the setting and the host, and only offers", () => {
   assert.equal(termAfterClose(4003, "origin"), "origin");
@@ -106,7 +107,9 @@ test("a page on an origin skein refuses says so, names the setting and the host,
   assert.equal(said.title, "skein does not serve this page's address");
   assert.match(said.body, /open at https:\/\/proxy\.local:8443,/);
   assert.match(said.body, /add proxy\.local to SKEIN_ALLOWED_ORIGINS where skein-server is started/);
-  assert.match(said.body, /restart skein-server, and press Try again\.$/);
+  assert.match(said.body, /restart skein-server, and press Try again\./);
+  // What declining costs, last (SKEIN-1839): no terminal here, and the boxes untouched.
+  assert.match(said.body, /Until you do one or the other, no terminal opens on this page; the boxes themselves go on working\.$/);
   assert.doesNotMatch(said.body, /reachable/);
   assert.equal(said.offer, true);
   assert.deepEqual(termSays("origin", next, 0, 0, 0, page), termOriginSays(page));

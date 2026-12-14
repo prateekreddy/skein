@@ -94,7 +94,7 @@ export function loginRestartAlso(name, health) {
 // health, not by the answer: `ok` only once the check no longer names the box.
 export function loginRestarted(name, plan, answer, health) {
   if (!answer || !answer.ok) {
-    return { ok: false, text: `${plan.failed}: ${String((answer && answer.error) || "no reason given").trim().replace(/[.\s]+$/, "")}. Restart it again, or run \`skein restart ${name}\` in a shell.` };
+    return { ok: false, text: `${plan.failed}: ${String((answer && answer.error) || "no reason given").trim().replace(/[.\s]+$/, "")}. Restart it again, or run \`skein restart ${name}\` in a shell. Until one works, ${name} waits at Claude Code's sign-in screen and does no work.` };
   }
   if (!signInBoxes(health).includes(name)) {
     return { ok: true, text: `${plan.done} It started with the fleet's login, and Claude Code no longer waits at its sign-in screen.` };
@@ -134,10 +134,14 @@ export function loginClosed(runtime, said, live) {
   return {
     ok: false,
     text: told
-      ? `${close(told.charAt(0).toUpperCase() + told.slice(1))} ${runtime} is still not signed in; log in again, or run \`skein login\` in a shell.`
-      : `The sign-in closed and ${runtime} is still not signed in. Log in again, and type /login once it starts; or run \`skein login\` in a shell.`,
+      ? `${close(told.charAt(0).toUpperCase() + told.slice(1))} ${runtime} is still not signed in; log in again, or run \`skein login\` in a shell. ${loginUntil(runtime)}`
+      : `The sign-in closed and ${runtime} is still not signed in. Log in again, and type /login once it starts; or run \`skein login\` in a shell. ${loginUntil(runtime)}`,
   };
 }
+
+// What not logging in again costs, said after the command (SKEIN-1839): the fleet's login is what
+// every box is handed when it starts.
+const loginUntil = runtime => `Until one works, every box that starts or restarts has no working ${runtime} login.`;
 
 // Whether `/api/health` says a runtime's fleet login works: listed as signed in, and not dead.
 export function loginLive(health, runtime) {

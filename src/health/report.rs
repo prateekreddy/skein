@@ -463,6 +463,9 @@ fn memory_fault(divided: &str, killed: u64, restarts: u64, boxes: &str) -> Healt
         format!("{divided}.{count}{named}"),
         "give the fleet more memory (Settings → Fleet), or stop a box you are not using — \
          `skein ls` shows what is holding it",
+        "the kernel goes on killing processes whenever the boxes together reach the ceiling — \
+         usually the biggest build or test run, part way through, in whichever box it is — until \
+         the boxes use less or the fleet has more",
     )
 }
 
@@ -502,6 +505,9 @@ pub fn registry_health() -> HealthCheck {
             error.to_string(),
             "it is named by $SKEIN_REGISTRY or $SKEIN_SHARED — unset whichever is set, or point \
              it at a readable file",
+            "only what reads that legacy registry gets nothing from it; repos added with `skein \
+             add` keep working. The banner stays red over it until the variable is unset or the \
+             file can be read",
         ),
     }
 }
@@ -566,6 +572,9 @@ pub fn health_report() -> HealthReport {
              badness rather than by blame",
             "skein save, then skein resize 26g   (prints the host commands that rebuild the sandbox; it \
              changes nothing itself. Settings → Fleet → Memory, at the next create, does the same)",
+            "nothing stops one box's build from taking all of the VM's memory, and when it does \
+             the kernel kills whatever it scores worst — another box's agent, or the Docker daemon \
+             every box shares. That stays possible for as long as this sandbox is the fleet",
         )
         .destroys(),
     };
@@ -577,7 +586,11 @@ pub fn health_report() -> HealthReport {
         (true, _) => HealthCheck::satisfied("available"),
         (false, true) => HealthCheck::unsatisfied(
             format!("`{name}` is not on PATH, and skein needs it"),
-            format!("install {name}, or start the server from a shell whose PATH has it"),
+            install_cure(name),
+            format!(
+                "everything skein does here with {name} fails — for git, reading a box's branch \
+                 and diff on this side — until {name} is installed where the server's PATH finds it"
+            ),
         ),
         // Optional means optional: absent is a correct state, so it is not a fault and there is
         // nothing to fix.
@@ -600,6 +613,8 @@ pub fn health_report() -> HealthReport {
             "curl is not installed, and skein reads GitHub with it — pull requests, diffs, merges, \
              and minting App tokens",
             "install curl",
+            "skein cannot read pull requests or CI, and cannot mint a GitHub App token, so a box \
+             that pushes with an App cannot push — until curl is installed",
         ),
         // Reachable is not the same as working: a credential GitHub refuses overrules the
         // reachability line, naming the repositories left with nothing that works (SKEIN-1277).
@@ -723,6 +738,9 @@ pub fn health_report() -> HealthReport {
             probe_errors.join("; "),
             "restart the server, which recreates every repo's store and reinstalls the probes into \
              it; a box that is missing tmux or jq needs `skein restart <box>` after that",
+            "the boxes these name report nothing to the cockpit: their questions, permission \
+             prompts and finished turns never reach the Inbox, and each looks idle whatever it is \
+             doing, until the server is restarted",
         ),
     };
     let mailbox = match mailbox_errors.is_empty() {
@@ -733,6 +751,8 @@ pub fn health_report() -> HealthReport {
             mailbox_errors.join("; "),
             "a missing mailbox directory is created by restarting the server; a box missing jq \
              needs `skein restart <box>`, which reprovisions it",
+            "mail to and from these boxes is not delivered: a box that sends is refused, and one \
+             waiting for a reply waits for good, until the directory exists or jq is installed",
         ),
     };
     let BoxFaults {
@@ -881,16 +901,13 @@ fn box_faults(
         // that can take the sandbox down, since the ceiling is what "keeps one box's runaway build
         // from killing every other box" (`box-session.sh`). Reading "3.0 GiB across all boxes" with
         // no mention that one of them is outside that number is the reassuring half of the truth.
-        memory.fails_also(
-            ". ",
-            &format!(
-                "{} running outside that ceiling entirely: {}",
-                match uncapped_boxes.len() {
-                    1 => "One box is".to_string(),
-                    n => format!("{n} boxes are"),
-                },
-                uncapped_boxes.join(", ")
-            ),
+        let clause = format!(
+            "{} running outside that ceiling entirely: {}",
+            match uncapped_boxes.len() {
+                1 => "One box is".to_string(),
+                n => format!("{n} boxes are"),
+            },
+            uncapped_boxes.join(", ")
         );
         // The two causes need different people. `no-limit-computed` is skein's own plan producing
         // nothing for this box; the other two are the sandbox refusing to delegate cgroups, which no
@@ -901,52 +918,83 @@ fn box_faults(
         let skeins_own = uncapped
             .iter()
             .any(|(_, state)| state.contains("no-limit-computed"));
-        memory.fix = match skeins_own {
-            true => format!(
-                "`skein restart {}` — it started before this fleet had a memory plan, and a \
-                 restart puts it under the current one",
-                uncapped_boxes
-                    .first()
-                    .map(String::as_str)
-                    .unwrap_or("<box>")
+        let first = uncapped_boxes
+            .first()
+            .map(String::as_str)
+            .unwrap_or("<box>");
+        let (fix, if_declined) = match skeins_own {
+            true => (
+                format!(
+                    "`skein restart {first}` — it started before this fleet had a memory plan, \
+                     and a restart puts it under the current one"
+                ),
+                format!(
+                    "{first} can use all the memory the boxes share: one runaway build in it gets \
+                     processes in every other box killed. That lasts until it is restarted"
+                ),
             ),
-            false => "this sandbox does not delegate cgroups, so skein cannot bound a box in it — \
-                      the ceilings on the fleet as a whole still hold, but one box's build \
-                      can reach all of them"
-                .to_string(),
+            false => (
+                "this sandbox does not delegate cgroups, so skein cannot bound a box in it — \
+                 the ceilings on the fleet as a whole still hold, but one box's build can reach \
+                 all of them"
+                    .to_string(),
+                "any box can use all the memory the boxes share, so one runaway build gets \
+                 processes in every other box killed — for as long as this sandbox is the fleet"
+                    .to_string(),
+            ),
         };
+        memory.fails_also(". ", &clause, fix, if_declined);
     }
     if !dark_boxes.is_empty() {
+        // The check may already have carried a fix for a missing probe file; this reason has its
+        // own, and a fault must never be left with an empty one.
+        let first = dark_boxes.first().map(String::as_str).unwrap_or("<box>");
         probes.fails_also(
             "; ",
             &format!("no signals from running boxes: {}", dark_boxes.join(", ")),
-        );
-        // The check may already have carried a fix for a missing probe file; this reason has its
-        // own, and a fault must never be left with an empty one.
-        probes.fix = format!(
-            "`skein restart {}` — a box whose probes have never reported was started before they \
-             were installed",
-            dark_boxes.first().map(String::as_str).unwrap_or("<box>")
+            format!(
+                "`skein restart {first}` — a box whose probes have never reported was started \
+                 before they were installed"
+            ),
+            format!(
+                "{first} reports nothing to the cockpit: its questions, permission prompts and \
+                 finished turns never reach the Inbox, and it looks idle whatever it is doing, \
+                 until it is restarted"
+            ),
         );
     }
     if !misfiled_boxes.is_empty() {
+        // Only when nothing else has already claimed the fix line: a dark box's restart is the
+        // more urgent of the two, and a check may carry exactly one recipe.
+        let first = misfiled_boxes
+            .first()
+            .map(String::as_str)
+            .unwrap_or("<box>");
+        let (fix, if_declined) = match dark_boxes.is_empty() {
+            false => (probes.fix.clone(), probes.if_declined.clone()),
+            true => (
+                format!(
+                    "remove the misfiled signal — `ls ~/.skein/repos/*/store/data/{{status,\
+                     sessions,tasks}}/{first}.json` and delete the one whose `box` field names a \
+                     different box — then reattach the box, since the attach is what exports \
+                     SKEIN_BOX to its probes"
+                ),
+                format!(
+                    "every signal {first} sends goes on being refused: it looks idle in the \
+                     cockpit and its questions never reach the Inbox, until the file is removed \
+                     and the box reattached"
+                ),
+            ),
+        };
         probes.fails_also(
             "; ",
             &format!(
                 "hook signals filed under the wrong box's name, so they are refused: {}",
                 misfiled_boxes.join(", ")
             ),
+            fix,
+            if_declined,
         );
-        // Only when nothing else has already claimed the fix line: a dark box's restart is the
-        // more urgent of the two, and a check may carry exactly one recipe.
-        if probes.fix.is_empty() || dark_boxes.is_empty() {
-            probes.fix = format!(
-                "remove the misfiled signal — `ls ~/.skein/repos/*/store/data/{{status,sessions,\
-                 tasks}}/{}.json` and delete the one whose `box` field names a different box — then \
-                 reattach the box, since the attach is what exports SKEIN_BOX to its probes",
-                misfiled_boxes.first().map(String::as_str).unwrap_or("<box>")
-            );
-        }
     }
     BoxFaults {
         dark_boxes,
@@ -955,6 +1003,18 @@ fn box_faults(
         uncapped_boxes,
     }
 }
+
+/// The cure for a required program the server cannot find: install it where the server looks,
+/// with the directories it looks in named.
+///
+/// It said "or start the server from a shell whose PATH has it", and in the fleet that is no cure:
+/// door.sh's `skein_door_start` starts the server on a fixed PATH (SKEIN-840), so no shell's PATH
+/// reaches it. Named rather than described, because the reader's own shell will disagree with it.
+fn install_cure(name: &str) -> String {
+    let path = std::env::var("PATH").unwrap_or_else(|_| "unset".into());
+    format!("install {name} in a directory on the server's PATH: {path}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1297,11 +1357,25 @@ mod tests {
                     "`{name}` is a fault with no way out: {}",
                     check.detail
                 );
+                // SKEIN-1839: and what leaving it costs, which is neither the way out nor the
+                // diagnosis said again.
+                assert!(
+                    check.if_declined.trim().len() > 40
+                        && check.if_declined != check.fix
+                        && check.if_declined != check.detail,
+                    "`{name}` is a fault that does not say what leaving it costs: {:?}",
+                    check.if_declined
+                );
             } else {
                 assert!(
                     check.fix.is_empty(),
                     "`{name}` is not a fault and offers a fix anyway: {}",
                     check.fix
+                );
+                assert!(
+                    check.if_declined.is_empty(),
+                    "`{name}` is not a fault and says what leaving it costs anyway: {}",
+                    check.if_declined
                 );
             }
         }
@@ -1631,7 +1705,11 @@ mod tests {
         // And the stronger half, which is the disposition itself: even the one warden state that
         // IS a fault — something answering on its port that is not a warden — is for the
         // diagnostics pane, not for the banner.
-        report.warden = HealthCheck::unsatisfied("something else is on that port", "check it");
+        report.warden = HealthCheck::unsatisfied(
+            "something else is on that port",
+            "check it",
+            "host commands are shown rather than done",
+        );
         assert_eq!(
             report.first_counted_fault(),
             None,
@@ -1643,7 +1721,11 @@ mod tests {
             "the page is told the warden may headline the banner"
         );
         // Non-vacuity: the same report does go red for a counted check.
-        report.disk = HealthCheck::unsatisfied("the disk is full", "clear it");
+        report.disk = HealthCheck::unsatisfied(
+            "the disk is full",
+            "clear it",
+            "builds die part way in every box",
+        );
         assert_eq!(report.first_counted_fault(), Some("disk"));
     }
 
@@ -1711,7 +1793,11 @@ mod tests {
             "the fixture starts with every check satisfied, so nothing can be a fault in it yet"
         );
 
-        report.warden = HealthCheck::unsatisfied("no warden answers", "start one");
+        report.warden = HealthCheck::unsatisfied(
+            "no warden answers",
+            "start one",
+            "host commands are shown rather than done",
+        );
         assert_eq!(
             report.first_counted_fault(),
             None,
@@ -1723,6 +1809,7 @@ mod tests {
         report.gh = HealthCheck::unsatisfied(
             "GitHub could not be reached at all",
             "allow egress to github.com",
+            "no box can push",
         );
         assert_eq!(
             report.first_counted_fault(),

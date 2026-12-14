@@ -105,10 +105,13 @@ const until = async (page, f, ms = 8000) => {
   return !!(await f());
 };
 const said = page => page.$eval("#updrestartsaid", e => e.firstChild.textContent.trim()).catch(() => "");
-const buttonShown = async page => {
-  const box = await page.locator("#updrestart").first().boundingBox({ timeout: 500 }).catch(() => null);
-  return !!box && box.width > 0 && box.height > 0;
-};
+// Found and measured in ONE page task: `drawUpdate` replaces the pane's whole innerHTML, and
+// `locator.boundingBox` finds and then measures in two protocol calls, so a redraw between them read
+// a pane that was on screen as hidden (SKEIN-751's defect; master's CI, SKEIN-1838).
+const buttonShown = page => page.evaluate(() => {
+  const r = document.querySelector("#updrestart")?.getBoundingClientRect();
+  return !!r && r.width > 0 && r.height > 0;
+});
 const health = port => fetch(`http://127.0.0.1:${port}/api/health`, {
   headers: { Authorization: `Bearer ${API_TOKEN}` }, signal: AbortSignal.timeout(10000),
 }).then(r => r.json()).then(h => h.build).catch(() => "");

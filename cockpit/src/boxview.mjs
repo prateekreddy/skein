@@ -209,6 +209,8 @@ export const BOX_SETTING_WHEN = {
   // up, so a running box keeps the cover it was born with until it restarts (the board's `stale`
   // key "exposure" says when those differ).
   exposure: "From this box's next start.",
+  // `fleet::refuse_if_uncovered` reads it as a box is started, so it is a start that it changes.
+  uncovered: "From this box's next start.",
   agent: "From the agent's next start.",
 };
 
@@ -273,6 +275,24 @@ export function boxSettingRows(cur, connections = []) {
   // A server that does not send `exposure` gets no row rather than a guess.
   const cover = Object.hasOwn(BOX_COVER_SAYS, c.exposure || "") ? BOX_COVER_SAYS[c.exposure] : null;
   if (cover) rows.push({ key: "exposure", label: "Mount cover", when: BOX_SETTING_WHEN.exposure, kind: "fact", ...cover });
+  // Under it, the one thing about the cover a person can set (SKEIN-863): whether skein may start
+  // this box with none, which it otherwise refuses (`fleet::refuse_if_uncovered`, whose refusal
+  // names this row by its label). Only where it means something: a box that matches no repo, or
+  // one already allowed, so the permission can be taken back. The repository is the fix and is
+  // named first; this is the way round it.
+  if (c.exposure === "uncovered" || c.uncovered_allowed) {
+    rows.push({
+      key: "uncovered", label: "Start uncovered", when: BOX_SETTING_WHEN.uncovered, kind: "switch",
+      value: !!c.uncovered_allowed,
+      hint: c.exposure !== "uncovered"
+        ? "On, but it no longer matters: this box matches a repo now, so it starts with its cover."
+        : c.uncovered_allowed
+          ? "On: skein starts this box with no mount cover, so it reads and writes every repo's files. "
+            + "Adding the repo it is for gives it its cover, and then this no longer matters."
+          : "Off: skein will not start this box. The fix is its repo: add the repo it is for, or name "
+            + "the box after one. On starts it anyway, reading and writing every repo's files.",
+    });
+  }
   rows.push({ key: "agent", label: "Agent", when: BOX_SETTING_WHEN.agent, kind: "fact", value: c.agent || "claude" });
   return rows;
 }
@@ -294,6 +314,7 @@ export function boxSettingWrite(key, value) {
     return { path: "disk", body: { limit: v || null } };
   }
   if (key === "privileged") return { path: "privileged", body: { on: !!value } };
+  if (key === "uncovered") return { path: "uncovered", body: { on: !!value } };
   return null;
 }
 
