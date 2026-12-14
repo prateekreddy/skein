@@ -2657,6 +2657,7 @@ function drawFleetSet() {
       html += `<div class="bsrow" data-row="host"><div class="bsk"><span class="bsl">Making it again is a job for the host</span>`
         + `<span class="bswhen">Its size is fixed when it is made, and skein runs inside it, so this page cannot remake it.</span></div>`
         + (host.line ? `<div class="bshint mono" id="fshostline">${esc(host.line)}</div>` : "")
+        + (host.size ? `<div class="bshint" id="fshostsize">${esc(host.size)}</div>` : "")
         + (host.why ? `<div class="bshint dim" id="fsplanwhy">${esc(host.why)}</div>` : "")
         + `</div>`;
     }
