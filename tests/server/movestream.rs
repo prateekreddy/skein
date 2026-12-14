@@ -70,7 +70,11 @@ fn mover(
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env_remove("SKEIN_SHARED")
         .env_remove("SKEIN_MACHINE_ADDR")
-        .env_remove("SKEIN_TEST_DISK")
+        // A disk with room, unless a test pins its own below: both homes are temp directories on
+        // the real disk, so unpinned the target measured the machine running the suite, and with
+        // that disk nearly full a move this file expects to land was refused as "does not fit"
+        // (SKEIN-1447: both moves failed with `$TMPDIR` on a tmpfs 90% full).
+        .env(common::roomy_disk().0, common::roomy_disk().1)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     for (k, v) in env {
