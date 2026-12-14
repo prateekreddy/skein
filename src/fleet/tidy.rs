@@ -43,6 +43,7 @@
 //! what plain files tell it, and records what it listed ([`want`]); [`watch_facts`] asks the
 //! running boxes on its own timer, and the tick reads the last answers ([`found`]).
 
+use crate::util::Name;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -146,7 +147,7 @@ pub struct InBox<'a> {
 }
 
 /// [`InBox`] for box `name` through its place, the way `prune_tool_caches` reaches a box.
-pub fn in_box_runner(name: &str) -> impl Fn(&str) -> Option<String> + '_ {
+pub fn in_box_runner(name: &Name) -> impl Fn(&str) -> Option<String> + '_ {
     move |script: &str| {
         let wrapped = format!("bash -c {}", crate::util::sh_quote(script));
         crate::place::located(name)
@@ -720,7 +721,11 @@ pub fn ask_wanted(liveness: &HashMap<String, bool>) {
                 .remove(&name);
             continue;
         }
-        let runner = in_box_runner(&name);
+        // The tick's names are the liveness map's keys; one that is not a box's has nothing to ask.
+        let Some(checked) = Name::new(&name) else {
+            continue;
+        };
+        let runner = in_box_runner(&checked);
         let inbox = InBox {
             run: &runner,
             home: "\"$HOME\"".into(),

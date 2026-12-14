@@ -12,7 +12,7 @@ use super::*;
 /// **Off unless the file says exactly `1`.** Anything else — absent, empty, half-written, corrupted
 /// — is off, because the two failure directions are nothing like each other: guessing "privileged"
 /// hands one box every other box's credentials, and guessing "ordinary" costs a restart.
-pub fn box_is_privileged(name: &str) -> bool {
+pub fn box_is_privileged(name: &Name) -> bool {
     declared_read(name, "privileged").unwrap_or_default().trim() == "1"
 }
 
@@ -22,10 +22,7 @@ pub fn box_is_privileged(name: &str) -> bool {
 /// Deliberately not exclusive — skein does not clear the flag on other boxes when one is set. Two
 /// privileged boxes is a thing someone may want and the cockpit shows plainly; silently un-privileging
 /// a box someone is working in, because they ticked a box elsewhere, is not.
-pub fn set_box_privileged(name: &str, on: bool) -> Result<(), String> {
-    if !crate::util::valid_name(name) {
-        return Err(format!("unusable box name {name:?}"));
-    }
+pub fn set_box_privileged(name: &Name, on: bool) -> Result<(), String> {
     match on {
         false => declared_clear(name, "privileged"),
         true => declared_write(name, "privileged", b"1"),
@@ -47,7 +44,7 @@ pub fn set_box_privileged(name: &str, on: bool) -> Result<(), String> {
 ///
 /// Harmless once stale. It is only ever read for a box that is *already* uncovered, so a box that
 /// later matches a repository is covered whatever this says, and nothing has to clear it.
-pub fn uncovered_is_allowed(name: &str) -> bool {
+pub fn uncovered_is_allowed(name: &Name) -> bool {
     declared_read(name, "uncovered").unwrap_or_default().trim() == "1"
 }
 
@@ -58,10 +55,7 @@ pub fn uncovered_is_allowed(name: &str) -> bool {
 /// acts [`refuse_if_uncovered`] names. It persists on purpose: the refusal is met once, and every later restart, attach and
 /// heal of that box would otherwise meet it again with no way to answer from where the person is
 /// standing — `ensure_box_session` runs inside the server, where nobody is typing flags.
-pub fn allow_uncovered(name: &str, on: bool) -> Result<(), String> {
-    if !crate::util::valid_name(name) {
-        return Err(format!("unusable box name {name:?}"));
-    }
+pub fn allow_uncovered(name: &Name, on: bool) -> Result<(), String> {
     match on {
         false => declared_clear(name, "uncovered"),
         true => declared_write(name, "uncovered", b"1"),
@@ -103,8 +97,8 @@ pub fn box_state(name: &Name) -> String {
 ///
 /// None of those was a bug in how the file was read. Each was a decision stored where the party it
 /// constrains could write it, so the fix is where it lives rather than how it is parsed.
-pub fn box_declared(name: &str) -> std::path::PathBuf {
-    skein_home().join("declared").join(name)
+pub fn box_declared(name: &Name) -> std::path::PathBuf {
+    skein_home().join("declared").join(name.as_str())
 }
 
 /// Boxes whose abandoned pre-split files have already been mentioned, so a per-tick reader does not
@@ -118,8 +112,7 @@ static SAID_ABANDONED: std::sync::Mutex<Option<std::collections::BTreeSet<String
 /// would carry the vulnerability across: any box could have written any of those files at any point
 /// before this existed, so a value found there proves nothing about who chose it. The cost of
 /// ignoring is that someone re-ticks a setting; the cost of trusting is the workshop box.
-pub fn declared_read(name: &str, flag: &str) -> Option<String> {
-    let name = &Name::new(name)?;
+pub fn declared_read(name: &Name, flag: &str) -> Option<String> {
     let fresh = std::fs::read_to_string(box_declared(name).join(flag)).ok();
     if fresh.is_none() {
         let stale = std::path::Path::new(&box_state(name)).join(flag);
@@ -139,19 +132,13 @@ pub fn declared_read(name: &str, flag: &str) -> Option<String> {
     fresh
 }
 
-pub(crate) fn declared_write(name: &str, flag: &str, body: &[u8]) -> Result<(), String> {
-    if !crate::util::valid_name(name) {
-        return Err(format!("unusable box name {name:?}"));
-    }
+pub(crate) fn declared_write(name: &Name, flag: &str, body: &[u8]) -> Result<(), String> {
     let dir = box_declared(name);
     std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     write_atomic(&dir.join(flag), &dir, body)
 }
 
-pub(crate) fn declared_clear(name: &str, flag: &str) -> Result<(), String> {
-    if !crate::util::valid_name(name) {
-        return Err(format!("unusable box name {name:?}"));
-    }
+pub(crate) fn declared_clear(name: &Name, flag: &str) -> Result<(), String> {
     match std::fs::remove_file(box_declared(name).join(flag)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -161,7 +148,7 @@ pub(crate) fn declared_clear(name: &str, flag: &str) -> Result<(), String> {
 
 /// This box's disk allowance in MiB: its own if it has one, else the fleet-wide default, `None` for
 /// unlimited. Read at every check, so changing it takes effect on the next refresh — no restart.
-pub fn box_disk_limit(name: &str) -> Option<u64> {
+pub fn box_disk_limit(name: &Name) -> Option<u64> {
     let own = declared_read(name, "disk").map(|s| s.trim().to_string());
     match own {
         // An empty override is a decision — this box is allowed to use the whole disk.
@@ -172,7 +159,7 @@ pub fn box_disk_limit(name: &str) -> Option<u64> {
 }
 
 /// Give one box a different allowance, or hand it back to the default. Takes effect immediately.
-pub fn set_box_disk_limit(name: &str, limit: Option<&str>) -> Result<(), String> {
+pub fn set_box_disk_limit(name: &Name, limit: Option<&str>) -> Result<(), String> {
     let Some(limit) = limit else {
         return declared_clear(name, "disk");
     };
@@ -202,7 +189,7 @@ pub fn set_box_disk_limit(name: &str, limit: Option<&str>) -> Result<(), String>
 ///
 /// "This host's git config" means its **global** one, and the scope is load-bearing rather than
 /// incidental — see `from_host` below (SKEIN-541).
-pub fn box_identity(name: &str) -> (String, String) {
+pub fn box_identity(name: &Name) -> (String, String) {
     // The host's own git identity. This used to ask an adopted repo's checkout first, for the
     // per-repo identity somebody may have set in its `.git/config` — there is no checkout to ask
     // now, and a URL repo never had one worth asking.
@@ -250,7 +237,7 @@ pub fn box_identity(name: &str) -> (String, String) {
 }
 
 /// A box's own committer, recorded at creation. `name\nemail`, beside its other durable state.
-pub fn box_identity_override(name: &str) -> Option<(String, String)> {
+pub fn box_identity_override(name: &Name) -> Option<(String, String)> {
     let raw = declared_read(name, "identity")?;
     let mut lines = raw.lines();
     Some((
@@ -260,7 +247,7 @@ pub fn box_identity_override(name: &str) -> Option<(String, String)> {
 }
 
 /// Record (or clear) that committer. `None` returns the box to the configured default.
-pub fn set_box_identity(name: &str, who: Option<(&str, &str)>) -> Result<(), String> {
+pub fn set_box_identity(name: &Name, who: Option<(&str, &str)>) -> Result<(), String> {
     let Some((who_name, email)) = who else {
         return declared_clear(name, "identity");
     };
@@ -320,7 +307,7 @@ mod tests {
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
 
-        let declared = box_declared("web-main");
+        let declared = box_declared(&crate::util::Name::new("web-main").unwrap());
         assert!(
             !declared.starts_with(box_state_root()),
             "declared state is back inside the directory boxes write: {}",
@@ -338,13 +325,22 @@ mod tests {
         }
 
         // Each of the three round-trips through the new home, and none of them writes the old one.
-        set_box_privileged("web-main", true).unwrap();
-        set_box_disk_limit("web-main", Some("4g")).unwrap();
-        set_box_identity("web-main", Some(("A Dev", "dev@example.com"))).unwrap();
-        assert!(box_is_privileged("web-main"));
-        assert_eq!(box_disk_limit("web-main"), Some(4096));
+        set_box_privileged(&crate::util::Name::new("web-main").unwrap(), true).unwrap();
+        set_box_disk_limit(&crate::util::Name::new("web-main").unwrap(), Some("4g")).unwrap();
+        set_box_identity(
+            &crate::util::Name::new("web-main").unwrap(),
+            Some(("A Dev", "dev@example.com")),
+        )
+        .unwrap();
+        assert!(box_is_privileged(
+            &crate::util::Name::new("web-main").unwrap()
+        ));
         assert_eq!(
-            box_identity_override("web-main"),
+            box_disk_limit(&crate::util::Name::new("web-main").unwrap()),
+            Some(4096)
+        );
+        assert_eq!(
+            box_identity_override(&crate::util::Name::new("web-main").unwrap()),
             Some(("A Dev".into(), "dev@example.com".into()))
         );
 
@@ -379,7 +375,7 @@ mod tests {
             "the box settings pane has no row labelled \"Start uncovered\""
         );
 
-        let refusal = refuse_if_uncovered("adrift-main")
+        let refusal = refuse_if_uncovered(&crate::util::Name::new("adrift-main").unwrap())
             .expect_err("a box that matches no repository was not refused");
         assert!(
             refusal.contains(r#""Start uncovered""#),
@@ -395,8 +391,11 @@ mod tests {
             "the escape is offered before the repository: {refusal}"
         );
 
-        allow_uncovered("adrift-main", true).unwrap();
-        assert_eq!(refuse_if_uncovered("adrift-main"), Ok(()));
+        allow_uncovered(&crate::util::Name::new("adrift-main").unwrap(), true).unwrap();
+        assert_eq!(
+            refuse_if_uncovered(&crate::util::Name::new("adrift-main").unwrap()),
+            Ok(())
+        );
     }
 
     /// A value left at the old path is ignored, not migrated.
@@ -416,7 +415,7 @@ mod tests {
         std::fs::write(stale.join("privileged"), "1").unwrap();
 
         assert!(
-            !box_is_privileged("web-main"),
+            !box_is_privileged(&crate::util::Name::new("web-main").unwrap()),
             "a box that promoted itself before the split stays promoted"
         );
     }
@@ -474,7 +473,7 @@ mod tests {
             // fixture at all — so every one of them is uncovered, and `ensure_box_session` refuses
             // an uncovered box unless it has been allowed (SKEIN-846). Said here because it is a
             // property of the fixture: what this test is about is the anchor stamp, not the cover.
-            crate::fleet::allow_uncovered(name, true).unwrap();
+            crate::fleet::allow_uncovered(&Name::new(name).unwrap(), true).unwrap();
             held
         };
         // The wedge: stamped by the previous boot, while every probe below answers from "boot-b".
@@ -644,7 +643,7 @@ mod tests {
 
         save_config(&Config::default()).unwrap();
         assert_eq!(
-            box_identity("web-main"),
+            box_identity(&crate::util::Name::new("web-main").unwrap()),
             ("Host Default".into(), "host@example.com".into()),
             "with nothing configured, this host's global git config already knows — asking the \
              user would be a question skein can answer itself. `Repo Level` here means the answer \
@@ -652,20 +651,27 @@ mod tests {
              started in (SKEIN-541)"
         );
 
-        set_box_identity("web-main", Some(("Client A", "a@client.example"))).unwrap();
+        set_box_identity(
+            &crate::util::Name::new("web-main").unwrap(),
+            Some(("Client A", "a@client.example")),
+        )
+        .unwrap();
         assert_eq!(
-            box_identity("web-main"),
+            box_identity(&crate::util::Name::new("web-main").unwrap()),
             ("Client A".into(), "a@client.example".into()),
             "a box created on someone else's behalf commits as them"
         );
         assert_eq!(
-            box_identity("web-other").0,
+            box_identity(&crate::util::Name::new("web-other").unwrap()).0,
             "Host Default",
             "and only that box — its siblings keep the default"
         );
 
-        set_box_identity("web-main", None).unwrap();
-        assert_eq!(box_identity("web-main").0, "Host Default");
+        set_box_identity(&crate::util::Name::new("web-main").unwrap(), None).unwrap();
+        assert_eq!(
+            box_identity(&crate::util::Name::new("web-main").unwrap()).0,
+            "Host Default"
+        );
 
         // --global, because the checkout is re-cloned by every rebuild, resize and migration; and
         // over whatever the box already has, because its HOME survives restarts and an edit must
@@ -695,7 +701,7 @@ mod tests {
         std::env::set_var("GIT_CONFIG_SYSTEM", &systemwide);
         save_config(&Config::default()).unwrap();
         assert_eq!(
-            box_identity("web-main").0,
+            box_identity(&crate::util::Name::new("web-main").unwrap()).0,
             "System Wide",
             "a host whose identity lives in /etc/gitconfig has one, and a box that came up without \
              it finds out at `git commit`"
@@ -768,31 +774,53 @@ mod tests {
 
         save_config(&Config::default()).unwrap();
         assert_eq!(
-            box_disk_limit("web-main"),
+            box_disk_limit(&crate::util::Name::new("web-main").unwrap()),
             Some(10 * 1024),
             "10g by default — a fleet where every box may take the whole disk has no default at all"
         );
 
-        set_box_disk_limit("web-main", Some("40g")).unwrap();
-        assert_eq!(box_disk_limit("web-main"), Some(40 * 1024));
+        set_box_disk_limit(&crate::util::Name::new("web-main").unwrap(), Some("40g")).unwrap();
         assert_eq!(
-            box_disk_limit("web-other"),
+            box_disk_limit(&crate::util::Name::new("web-main").unwrap()),
+            Some(40 * 1024)
+        );
+        assert_eq!(
+            box_disk_limit(&crate::util::Name::new("web-other").unwrap()),
             Some(10 * 1024),
             "one box's allowance is not a decision about the rest"
         );
 
         // `none` is a decision — this box may use the whole disk — and distinct from having no
         // opinion, which is what a cleared field means and inherits the default again.
-        set_box_disk_limit("web-main", Some("none")).unwrap();
-        assert_eq!(box_disk_limit("web-main"), None);
-        set_box_disk_limit("web-main", Some("unlimited")).unwrap();
-        assert_eq!(box_disk_limit("web-main"), None);
-        set_box_disk_limit("web-main", None).unwrap();
-        assert_eq!(box_disk_limit("web-main"), Some(10 * 1024));
+        set_box_disk_limit(&crate::util::Name::new("web-main").unwrap(), Some("none")).unwrap();
+        assert_eq!(
+            box_disk_limit(&crate::util::Name::new("web-main").unwrap()),
+            None
+        );
+        set_box_disk_limit(
+            &crate::util::Name::new("web-main").unwrap(),
+            Some("unlimited"),
+        )
+        .unwrap();
+        assert_eq!(
+            box_disk_limit(&crate::util::Name::new("web-main").unwrap()),
+            None
+        );
+        set_box_disk_limit(&crate::util::Name::new("web-main").unwrap(), None).unwrap();
+        assert_eq!(
+            box_disk_limit(&crate::util::Name::new("web-main").unwrap()),
+            Some(10 * 1024)
+        );
 
         // A size that parses to nothing would read as "limited" and behave as "unlimited".
-        assert!(set_box_disk_limit("web-main", Some("plenty")).is_err());
-        assert_eq!(box_disk_limit("web-main"), Some(10 * 1024));
+        assert!(
+            set_box_disk_limit(&crate::util::Name::new("web-main").unwrap(), Some("plenty"))
+                .is_err()
+        );
+        assert_eq!(
+            box_disk_limit(&crate::util::Name::new("web-main").unwrap()),
+            Some(10 * 1024)
+        );
 
         save_config(&Config {
             box_disk_max: String::new(),
@@ -800,7 +828,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            box_disk_limit("web-main"),
+            box_disk_limit(&crate::util::Name::new("web-main").unwrap()),
             None,
             "blank default ⇒ unlimited"
         );

@@ -45,7 +45,8 @@ pub fn disk_health() -> HealthCheck {
     // sandbox answered: neither comes from it (SKEIN-1286, `health::volume`).
     let over = super::volume::over_allowance(
         &crate::fleet::fleet_disk_usage(),
-        crate::fleet::box_disk_limit,
+        // The walk's names are directory names, so each is minted as it is asked about.
+        |name| crate::util::Name::new(name).and_then(|name| crate::fleet::box_disk_limit(&name)),
     );
     super::volume::with_volume_and_allowances(
         fleet_disk_health(),

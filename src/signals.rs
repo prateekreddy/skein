@@ -10,7 +10,6 @@
 
 use crate::digest::read_journal;
 use crate::registry::store_for_box;
-use crate::util::valid_name;
 use crate::util::*;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -84,10 +83,7 @@ pub struct SessionSignal {
 /// the headline the row shows, so a misfiled one reads as this box having said something it never
 /// said, and there is nothing in the sentence itself that could give that away.
 pub fn session_signal(name: &str) -> Option<SessionSignal> {
-    if !valid_name(name) {
-        return None;
-    }
-    let path = store_for_box(name)?
+    let path = store_for_box(&Name::new(name)?)?
         .join("sessions")
         .join(format!("{name}.json"));
     let txt = read_signal(&path).ok()?;
@@ -102,10 +98,8 @@ pub fn session_signal(name: &str) -> Option<SessionSignal> {
 /// the live signal (`box-task.sh` writes the in-progress TodoWrite item to `<store>/tasks/<name>.json`)
 /// and falls back to the `next …` clause of the box's most recent journal line. No model call.
 pub fn current_task(name: &str) -> Option<String> {
-    if !valid_name(name) {
-        return None;
-    }
-    if let Some(p) = store_for_box(name).map(|d| d.join("tasks").join(format!("{name}.json"))) {
+    let checked = Name::new(name)?;
+    if let Some(p) = store_for_box(&checked).map(|d| d.join("tasks").join(format!("{name}.json"))) {
         if let Ok(txt) = read_signal(&p) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
                 // Another box's task is not this box's live signal, so fall through to the journal
@@ -313,7 +307,7 @@ impl AgentLaunch {
 /// Read [`AgentLaunch`] for `name`. `None` for no record, one this build cannot read, and one
 /// that is not this box's.
 pub(crate) fn agent_launch(name: &str) -> Option<AgentLaunch> {
-    let store = valid_name(name).then(|| store_for_box(name)).flatten()?;
+    let store = store_for_box(&Name::new(name)?)?;
     let path = store.join("status").join(format!("{name}.agent.json"));
     let v: serde_json::Value = serde_json::from_str(&read_signal(&path).ok()?).ok()?;
     // Named, and named this box: the script always writes the name box-self.sh gave it.
@@ -667,7 +661,7 @@ pub enum EngineRead {
 /// Read [`EngineSignal`] for `name`, freshness applied. A future `seen` is accepted, as a pane
 /// observation's is: clock skew between the box and the host must not blind the signal.
 pub(crate) fn engine_signal(name: &str) -> EngineRead {
-    let Some(store) = valid_name(name).then(|| store_for_box(name)).flatten() else {
+    let Some(store) = Name::new(name).and_then(|name| store_for_box(&name)) else {
         return EngineRead::Absent;
     };
     let path = store.join("status").join(format!("{name}.mod.json"));
@@ -795,10 +789,7 @@ pub(crate) fn status_edge(name: &str) -> Option<(String, i64)> {
 /// believes or not, and what [`launch_decides`] reads to tell whether anything was written after
 /// an agent's exit. `ts` is 0 when the probe wrote none.
 fn edge_as_written(name: &str) -> Option<(String, i64)> {
-    if !valid_name(name) {
-        return None;
-    }
-    let p = store_for_box(name)?
+    let p = store_for_box(&Name::new(name)?)?
         .join("status")
         .join(format!("{name}.json"));
     let v: serde_json::Value = serde_json::from_str(&read_signal(&p).ok()?).ok()?;
@@ -865,7 +856,7 @@ pub fn hook_health(name: &str, running: bool) -> &'static str {
     if !running {
         return "";
     }
-    let Some(store) = store_for_box(name) else {
+    let Some(store) = Name::new(name).and_then(|name| store_for_box(&name)) else {
         return "never";
     };
     if hook_signal_misfiled(&store, name) {
@@ -982,10 +973,7 @@ pub(crate) const TITLE_FRESH_SECS: i64 = 90;
 /// The last observation as written, freshness *not* applied. For callers that must tell "no observer
 /// at all" apart from "an observer that stopped" — see [`screen_health`].
 pub fn read_pane_raw(name: &str) -> Option<PaneObs> {
-    if !valid_name(name) {
-        return None;
-    }
-    let p = store_for_box(name)?
+    let p = store_for_box(&Name::new(name)?)?
         .join("status")
         .join(format!("{name}.pane.json"));
     serde_json::from_str(&read_signal(&p).ok()?).ok()
@@ -1531,10 +1519,7 @@ pub(crate) fn fuse_status(
 /// `error` ("API error: rate limit") or the SessionEnd `reason` ("session ended: logout").
 /// Empty/absent for the common states. Surfaced as the box's headline so the row says *why*.
 pub fn current_status_detail(name: &str) -> Option<String> {
-    if !valid_name(name) {
-        return None;
-    }
-    let p = store_for_box(name)?
+    let p = store_for_box(&Name::new(name)?)?
         .join("status")
         .join(format!("{name}.json"));
     let v: serde_json::Value = serde_json::from_str(&read_signal(&p).ok()?).ok()?;

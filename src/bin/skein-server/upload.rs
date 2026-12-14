@@ -29,6 +29,12 @@ pub(super) async fn api_upload(
     body: axum::body::Body,
 ) -> Json<serde_json::Value> {
     let mut clock = UploadClock::start();
+    // Minted where it enters, so the write's argv cannot be built for a name that is not a box's
+    // (SKEIN-1844). Refused in the shape every other answer here has.
+    let Some(name) = skein::util::Name::new(&name) else {
+        let error = skein::util::box_name_refusal(&name);
+        return serde_json::json!({ "ok": false, "error": error, "ms": clock.ms() }).into();
+    };
     match stream_upload(&name, &headers, body, &mut clock).await {
         Ok(path) => serde_json::json!({ "ok": true, "path": path, "ms": clock.ms() }).into(),
         // The timings ride the failure too: a refusal after eight minutes and one after eight
@@ -463,7 +469,7 @@ impl Drop for Writing {
 }
 
 async fn stream_upload(
-    name: &str,
+    name: &skein::util::Name,
     headers: &axum::http::HeaderMap,
     body: axum::body::Body,
     clock: &mut UploadClock,
@@ -550,13 +556,13 @@ async fn stream_upload(
 
 /// Best-effort removal of a half-written attachment, so a failed upload leaves nothing for the agent
 /// to mistake for the real file. Bounded: a wedged box must not hold the response open.
-async fn discard_partial(name: &str, path: &str) {
+async fn discard_partial(name: &skein::util::Name, path: &str) {
     let inner = format!("rm -f {}", skein::util::sh_quote(path));
     // Through the placement, like the write it is undoing — `sbx exec <box>` names no sandbox in the
     // fleet, so the cleanup would fail exactly when the upload it is cleaning up did. And through
     // the agent when there is one, for the same reason: the moment a half-written file most needs
     // removing is the moment a fresh `sbx exec` is least likely to come back.
-    let name = name.to_string();
+    let name = name.clone();
     let _ = tokio::task::spawn_blocking(move || {
         skein::place::place_of(&name).map(|place| place.exec(&inner, Duration::from_secs(10)))
     })

@@ -262,7 +262,7 @@ impl Exposure {
 /// way to guarantee that and is the wrong one here — `mount_manifest` narrates, deliberately, and
 /// this is read every time somebody opens a settings panel. So the agreement is asserted instead,
 /// in both directions, by `what_a_panel_is_told_about_a_cover_is_what_the_launcher_will_do`.
-pub fn box_exposure(name: &str) -> Exposure {
+pub fn box_exposure(name: &Name) -> Exposure {
     if box_is_privileged(name) {
         return Exposure::Workshop;
     }
@@ -292,7 +292,7 @@ pub fn box_exposure(name: &str) -> Exposure {
 /// real fix, so it is named first and skein simply carries on the moment the name resolves — no
 /// flag to un-set, because [`uncovered_is_allowed`] is only ever read for a box that is still
 /// uncovered.
-pub fn refuse_if_uncovered(name: &str) -> Result<(), String> {
+pub fn refuse_if_uncovered(name: &Name) -> Result<(), String> {
     if box_exposure(name) != Exposure::Uncovered || uncovered_is_allowed(name) {
         return Ok(());
     }
@@ -2409,7 +2409,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            box_exposure("web-main"),
+            box_exposure(&crate::util::Name::new("web-main").unwrap()),
             Exposure::Covered,
             "a box whose name matches a registered repo reads as uncovered, so the cockpit would \
              warn about every ordinary box and the warning would stop meaning anything"
@@ -2420,7 +2420,7 @@ mod tests {
         );
 
         assert_eq!(
-            box_exposure("adrift-main"),
+            box_exposure(&crate::util::Name::new("adrift-main").unwrap()),
             Exposure::Uncovered,
             "a box matching no repository reads as covered — which is the state SKEIN-836 found, \
              where nothing anywhere distinguished it from a covered box"
@@ -2432,14 +2432,17 @@ mod tests {
 
         // And the switch wins over both, because that state was chosen. Written through
         // `set_box_privileged`, so this also proves the two read the same declared file.
-        set_box_privileged("adrift-main", true).unwrap();
+        set_box_privileged(&crate::util::Name::new("adrift-main").unwrap(), true).unwrap();
         assert_eq!(
-            box_exposure("adrift-main"),
+            box_exposure(&crate::util::Name::new("adrift-main").unwrap()),
             Exposure::Workshop,
             "the workshop box is reported as an accident, which is the one distinction the two \
              banners exist to keep"
         );
-        assert_eq!(box_exposure("adrift-main").spelled(), "workshop");
+        assert_eq!(
+            box_exposure(&crate::util::Name::new("adrift-main").unwrap()).spelled(),
+            "workshop"
+        );
     }
 
     /// Every `timeout <n>` and `-lt <n>` in the provisioning script, summed.

@@ -1283,8 +1283,8 @@ pub fn serve_repo_toolchains(sandbox: &str) -> Vec<String> {
             )]
         }
     };
-    for name in placed.names().filter_map(Name::new) {
-        if let Some(t) = repo_toolchain(&Path::new(&box_root(&name)).join("tree")) {
+    for name in placed.names() {
+        if let Some(t) = repo_toolchain(&Path::new(&box_root(name)).join("tree")) {
             wants.insert(t);
         }
     }
@@ -1467,17 +1467,19 @@ pub fn view(fleet: &impl Boxes) -> Vec<ComponentView> {
         .unwrap_or_default();
     for (name, record) in placed {
         for entry in record.versions.clone().unwrap_or_default().into_values() {
-            users.entry(entry).or_default().push(name.clone());
+            users.entry(entry).or_default().push(name.to_string());
         }
-        let checked = Name::new(&name).filter(|_| running_record(&name).is_some());
-        if let Some(checked) = checked {
-            for p in pending_for(&record, &checked) {
+        if running_record(&name).is_some() {
+            for p in pending_for(&record, &name) {
                 let c = if p.component == RUST_REPO {
                     RUST
                 } else {
                     &p.component
                 };
-                behind.entry(c.to_string()).or_default().push(name.clone());
+                behind
+                    .entry(c.to_string())
+                    .or_default()
+                    .push(name.to_string());
             }
         }
     }

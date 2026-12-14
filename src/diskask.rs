@@ -21,6 +21,7 @@
 //! back, and [`decide`] refuses when the box's file no longer says that: a box can rewrite its own
 //! ask between the render and the press.
 
+use crate::util::Name;
 use serde::{Deserialize, Serialize};
 
 /// The ask's name in the box's package drop-box.
@@ -131,10 +132,7 @@ pub fn headline(ask: &Ask, now_mb: u64, using_mb: Option<u64>) -> String {
 
 /// The box's ask as its file says it, stamped with the box, or `None`. Read through
 /// `boxfile::read_in`, so a link, a FIFO or an oversized file in its place is never read.
-fn filed(box_name: &str) -> Option<Ask> {
-    if !crate::util::valid_name(box_name) {
-        return None;
-    }
+fn filed(box_name: &Name) -> Option<Ask> {
     let dir = crate::substrate::box_requests_dir(box_name);
     let text = crate::boxfile::read_in(
         std::path::Path::new(&dir),
@@ -150,14 +148,16 @@ fn filed(box_name: &str) -> Option<Ask> {
 
 /// The host's answer, or none. An unreadable record reads as none: the ask shows again, and
 /// pressing a button is [`decide`], which refuses.
-fn decision(box_name: &str) -> Option<Decision> {
+fn decision(box_name: &Name) -> Option<Decision> {
     let raw = crate::fleet::declared_read(box_name, DECISION_FLAG)?;
     serde_json::from_str(&raw).ok()
 }
 
 /// The host's answer over the box's file, for the one id it names. Pure but for the record's read.
 fn decided_over(mut ask: Ask) -> Ask {
-    match decision(&ask.box_name).filter(|d| d.id == ask.id) {
+    // `filed` stamped this name after minting it, so the mint here does not refuse anything it let in.
+    let decided = Name::new(&ask.box_name).and_then(|name| decision(&name));
+    match decided.filter(|d| d.id == ask.id) {
         Some(d) => {
             ask.state = d.state;
             ask.decided = d.decided;
@@ -171,8 +171,11 @@ fn decided_over(mut ask: Ask) -> Ask {
 }
 
 /// This box's ask, with the host's answer over it, or `None` when it has none that can be shown.
+///
+/// The name is minted here because this is where it enters: [`list`] reads it off a directory a box
+/// can write into, and a name that is not one has no ask.
 pub fn for_box(box_name: &str) -> Option<Ask> {
-    filed(box_name)
+    filed(&Name::new(box_name)?)
         .filter(|a| a.problem().is_none())
         .map(decided_over)
 }
@@ -212,7 +215,9 @@ pub fn with_figures(asks: Vec<Ask>) -> Vec<(Ask, Option<u64>, Option<u64>)> {
     let usage = crate::fleet::fleet_disk_usage();
     asks.into_iter()
         .map(|a| {
-            let now = crate::fleet::box_disk_limit(&a.box_name);
+            // Each ask came through `for_box`, which minted its name; one that did not would have no
+            // allowance to read.
+            let now = Name::new(&a.box_name).and_then(|name| crate::fleet::box_disk_limit(&name));
             let using = usage.get(&a.box_name).copied();
             (a, now, using)
         })
@@ -232,8 +237,9 @@ pub fn open_above(ask: &Ask, now_mb: Option<u64>) -> bool {
 /// allowance that did not change; then the record, then the inbox line, so a lost line leaves the
 /// box reading its ask as waiting, the direction that is not a lie.
 pub fn decide(rendered: &Ask, approve: bool) -> Result<Ask, String> {
-    let current = filed(&rendered.box_name)
-        .ok_or_else(|| format!("{} has no disk ask now", rendered.box_name))?;
+    let name = Name::checked(&rendered.box_name)?;
+    let current =
+        filed(&name).ok_or_else(|| format!("{} has no disk ask now", rendered.box_name))?;
     if let Some(why) = current.problem() {
         return Err(format!("refusing to act on this ask: {why}"));
     }
@@ -243,14 +249,14 @@ pub fn decide(rendered: &Ask, approve: bool) -> Result<Ask, String> {
             rendered.box_name
         ));
     }
-    if let Some(d) = decision(&current.box_name).filter(|d| d.id == current.id) {
+    if let Some(d) = decision(&name).filter(|d| d.id == current.id) {
         return Err(format!(
             "this ask is already {}; an ask is decided once",
             d.state
         ));
     }
     let state = if approve {
-        let now = crate::fleet::box_disk_limit(&current.box_name);
+        let now = crate::fleet::box_disk_limit(&name);
         if !now.is_some_and(|now| current.mb > now) {
             return Err(format!(
                 "{} would not raise {}'s allowance, so there is nothing to approve",
@@ -258,7 +264,7 @@ pub fn decide(rendered: &Ask, approve: bool) -> Result<Ask, String> {
                 current.box_name
             ));
         }
-        crate::fleet::set_box_disk_limit(&current.box_name, Some(&format!("{}m", current.mb)))?;
+        crate::fleet::set_box_disk_limit(&name, Some(&format!("{}m", current.mb)))?;
         "approved"
     } else {
         "denied"
@@ -270,7 +276,7 @@ pub fn decide(rendered: &Ask, approve: bool) -> Result<Ask, String> {
         decided: chrono::Utc::now().to_rfc3339(),
     };
     let body = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
-    crate::fleet::declared_write(&current.box_name, DECISION_FLAG, &body)?;
+    crate::fleet::declared_write(&name, DECISION_FLAG, &body)?;
     if let Err(e) = crate::mailbox::send_answer(&current.box_name, "disk", &current.id, state) {
         eprintln!(
             "skein: the answer to disk ask {} did not reach {}'s inbox: {e}",
@@ -322,11 +328,17 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
         plant("web-main", asked("d-0000aaaa", "20g"));
-        assert_eq!(crate::fleet::box_disk_limit("web-main"), Some(10 * 1024));
+        assert_eq!(
+            crate::fleet::box_disk_limit(&crate::util::Name::new("web-main").unwrap()),
+            Some(10 * 1024)
+        );
 
         let done = decide(&rendered("web-main", "d-0000aaaa", 20 * 1024), true).expect("approved");
         assert_eq!(done.state, "approved");
-        assert_eq!(crate::fleet::box_disk_limit("web-main"), Some(20 * 1024));
+        assert_eq!(
+            crate::fleet::box_disk_limit(&crate::util::Name::new("web-main").unwrap()),
+            Some(20 * 1024)
+        );
         assert_eq!(for_box("web-main").unwrap().state, "approved");
         let inbox = crate::mailbox::owner_inbox(&crate::util::Name::new("web-main").unwrap());
         let said: Vec<String> = std::fs::read_dir(&inbox)
@@ -357,7 +369,10 @@ mod tests {
         plant("web-main", asked("d-0000bbbb", "20g"));
         let done = decide(&rendered("web-main", "d-0000bbbb", 20 * 1024), false).expect("denied");
         assert_eq!(done.state, "denied");
-        assert_eq!(crate::fleet::box_disk_limit("web-main"), Some(10 * 1024));
+        assert_eq!(
+            crate::fleet::box_disk_limit(&crate::util::Name::new("web-main").unwrap()),
+            Some(10 * 1024)
+        );
         assert_eq!(for_box("web-main").unwrap().state, "denied");
     }
 
@@ -390,7 +405,10 @@ mod tests {
             decide(&rendered("web-main", "d-0000dddd", 15 * 1024), true).is_err(),
             "approved a size the page did not draw"
         );
-        assert_eq!(crate::fleet::box_disk_limit("web-main"), Some(10 * 1024));
+        assert_eq!(
+            crate::fleet::box_disk_limit(&crate::util::Name::new("web-main").unwrap()),
+            Some(10 * 1024)
+        );
     }
 
     /// **A size that is not a size is never shown, and an ask for no more than the box has is not
@@ -445,7 +463,7 @@ mod tests {
                 ("waiting", ""),
                 "a box's own {claimed:?} was believed"
             );
-            let now = crate::fleet::box_disk_limit("web-main");
+            let now = crate::fleet::box_disk_limit(&crate::util::Name::new("web-main").unwrap());
             // The inbox's own filter (`queue::disk_decisions`).
             assert!(
                 open_above(&ask, now),

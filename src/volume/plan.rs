@@ -757,7 +757,7 @@ fn survey(sandbox: &str) -> Result<(Vec<Entry>, u64), String> {
     let checkouts: HashSet<String> = checkouts_on_disk()?.into_iter().collect();
     let mut records = BTreeMap::new();
     for (name, record) in place_records()? {
-        records.insert(name, record);
+        records.insert(name.to_string(), record);
     }
     let listing = match fs::read_dir(&root) {
         Ok(listing) => Some(listing),

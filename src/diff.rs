@@ -7,7 +7,6 @@
 use crate::place::located;
 use crate::registry::store_for_box;
 use crate::sbx::{box_liveness, Liveness};
-use crate::util::valid_name;
 use crate::util::*;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -31,7 +30,7 @@ pub struct DiffStat {
 /// `filter.<x>.clean` that `.gitattributes` names on anything that refreshes the index. No `-c`
 /// override covers the filters, whose names the box chooses. Inside the box the same config runs
 /// with the box's own reach, which it already had (SKEIN-1252).
-fn in_box_lines(name: &str, script: &str) -> Option<Vec<String>> {
+fn in_box_lines(name: &Name, script: &str) -> Option<Vec<String>> {
     if box_liveness(name) != Some(Liveness::Running) {
         return None;
     }
@@ -206,10 +205,7 @@ pub(crate) fn parse_unpushed(lines: &[String]) -> Option<Unpushed> {
 /// [`Unpushed`] for a box, asked of the box itself; `None` when it is not running or git there
 /// could not answer. Never read from a file the box wrote earlier: a stale "nothing to lose" in
 /// front of a destroy is worse than "could not ask".
-pub fn box_unpushed(name: &str) -> Option<Unpushed> {
-    if !valid_name(name) {
-        return None;
-    }
+pub fn box_unpushed(name: &Name) -> Option<Unpushed> {
     parse_unpushed(&in_box_lines(name, UNPUSHED_SCRIPT)?)
 }
 
@@ -221,7 +217,7 @@ pub fn box_unpushed(name: &str) -> Option<Unpushed> {
 /// box already wrote it to `<store>/diffs/<name>.json`; this runs on every fleet tick and must
 /// never fork anything.
 pub(crate) fn read_diffstat_file(name: &str) -> Option<DiffStat> {
-    let path = store_for_box(name)?
+    let path = store_for_box(&Name::new(name)?)?
         .join("diffs")
         .join(format!("{name}.json"));
     // Through `boxfile`, because this runs on every board poll and the box writes this directory:

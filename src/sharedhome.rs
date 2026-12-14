@@ -14,7 +14,7 @@ use crate::kit::ensure_store;
 use crate::place::located;
 use crate::repos::repo_for_box;
 use crate::util::sh_quote;
-use crate::util::valid_name;
+use crate::util::Name;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -36,10 +36,7 @@ const SHARED_HOME_INVENTORY: &str = r####"set -o pipefail; command -v jq >/dev/n
 
 /// Inspect a source box's private `$HOME` without copying anything. Hidden state, workspaces,
 /// repositories, dependencies/build outputs, symlinks, and special files are explicitly ineligible.
-pub fn shared_home_inventory(name: &str) -> Result<Vec<SharedHomeCandidate>, String> {
-    if !valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
-    }
+pub fn shared_home_inventory(name: &Name) -> Result<Vec<SharedHomeCandidate>, String> {
     let repo = repo_for_box(name).ok_or_else(|| format!("no registered repo for box {name}"))?;
     ensure_store(Path::new(&repo.store))?;
     let raw = located(name)?.exec(SHARED_HOME_INVENTORY, Duration::from_secs(120))?;
@@ -131,7 +128,7 @@ fi
 /// Copy explicitly selected, inventory-approved top-level entries from one box's private home into
 /// the repo's canonical shared home. Existing destinations never get merged or overwritten. Nested
 /// hidden state, credentials, dependencies, and build outputs remain excluded during the copy.
-pub fn import_shared_home(name: &str, selected: &[String]) -> Result<String, String> {
+pub fn import_shared_home(name: &Name, selected: &[String]) -> Result<String, String> {
     if selected.is_empty() {
         return Err("choose at least one inventory entry to import".into());
     }
@@ -279,7 +276,8 @@ mod tests {
         )
         .unwrap();
 
-        let inventory = shared_home_inventory("demo-old-claude").unwrap();
+        let inventory =
+            shared_home_inventory(&crate::util::Name::new("demo-old-claude").unwrap()).unwrap();
         let candidate = |name: &str| inventory.iter().find(|item| item.name == name).unwrap();
         assert!(candidate("CASE_PREP.md").eligible);
         assert!(candidate("samples").eligible);
@@ -289,7 +287,7 @@ mod tests {
         assert!(!store.join("shared-home/CASE_PREP.md").exists());
 
         let result = import_shared_home(
-            "demo-old-claude",
+            &crate::util::Name::new("demo-old-claude").unwrap(),
             &["CASE_PREP.md".into(), "samples".into()],
         )
         .unwrap();

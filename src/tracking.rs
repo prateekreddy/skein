@@ -375,7 +375,9 @@ pub fn connection_for_repo(repo: &Repo) -> Option<SyncConnection> {
 /// tracked repo was tracked whether or not that made sense for the work, and the only way to say
 /// otherwise was to change the setting for every box of that repo at once.
 pub fn connection_for_box(name: &str) -> Option<SyncConnection> {
-    if let Some(chosen) = box_tracking(name) {
+    // Asked about every box on the board's tick, by names read from directories, so the name is
+    // minted here: one that is not a box's has made no choice of its own.
+    if let Some(chosen) = Name::new(name).and_then(|name| box_tracking(&name)) {
         // An empty override is not a missing one: it is "this box does not claim work".
         let chosen = chosen.trim().to_string();
         return (!chosen.is_empty())
@@ -640,10 +642,10 @@ pub fn retire_tokens_for_repo_change(repo: &str, after: &str) -> Result<TokensRe
         .map(|entries| {
             entries
                 .flatten()
-                .filter_map(|e| e.file_name().to_str().map(str::to_string))
-                .filter(|name| valid_name(name) && box_tracking(name).is_none())
+                .filter_map(|e| e.file_name().to_str().and_then(Name::new))
+                .filter(|name| box_tracking(name).is_none())
                 .filter(|name| repo_for_box(name).is_some_and(|r| r.id == repo))
-                .filter_map(|name| box_minted_at(&name).map(|m| (name, m)))
+                .filter_map(|name| box_minted_at(&name).map(|m| (name.to_string(), m)))
                 .filter(|(_, minted)| minted != after)
                 .collect()
         })
@@ -686,22 +688,26 @@ pub fn retire_tokens_for_repo_change(repo: &str, after: &str) -> Result<TokensRe
 /// Where a box's own tracking choice is recorded — beside its other durable host-side state, so it
 /// survives the box being rebuilt, resized or migrated.
 ///
-/// `None` for a name that cannot be a path component, so neither the reader nor the writer below
-/// can be handed one. The check is here as well as at `POST /api/boxes/:name/tracking` — that
-/// route now opens with the line nineteen of its `:name` siblings already had, and did not, which
-/// is how `..%2F..%2Fx` reached `~/.skein/boxes/<name>/tracking`. A guard written once per route is
-/// a guard somebody omits; this one is where the path is built, so there is nothing to omit.
+/// It takes a [`Name`], so neither the reader nor the writer below can be handed a string that
+/// is not a path component. `POST /api/boxes/:name/tracking` once lacked the guard nineteen of its
+/// `:name` siblings had, which is how `..%2F..%2Fx` reached `~/.skein/boxes/<name>/tracking`; a
+/// guard written once per route is a guard somebody omits, so this took its own `valid_name`
+/// check. That check is now the type's, made where the name enters (SKEIN-1844): a caller cannot
+/// omit it, because it cannot build the argument without it.
 ///
 /// It cannot be an "is this a real box" check instead: the choice is recorded *before* the box is
 /// launched, so at write time there is nothing to look up.
-fn box_tracking_path(name: &str) -> Option<PathBuf> {
-    valid_name(name).then(|| skein_home().join("boxes").join(name).join("tracking"))
+fn box_tracking_path(name: &Name) -> PathBuf {
+    skein_home()
+        .join("boxes")
+        .join(name.as_str())
+        .join("tracking")
 }
 
 /// The box's own choice: `Some(id)` to claim through that connection, `Some("")` to claim through
 /// none, `None` when it never made one and inherits the repo's.
-pub fn box_tracking(name: &str) -> Option<String> {
-    fs::read_to_string(box_tracking_path(name)?)
+pub fn box_tracking(name: &Name) -> Option<String> {
+    fs::read_to_string(box_tracking_path(name))
         .ok()
         .map(|s| s.trim().to_string())
 }
@@ -765,8 +771,8 @@ pub fn check_box_tracking_choice(choice: &str) -> Result<(), String> {
 /// (the owner's decision of 2026-10-26, save and warn). The token is queued
 /// ([`queue_revocation`]) and [`retry_pending_revocations`] tries it again until that tracker
 /// answers. Only a failure to queue it refuses the change, since then nothing would try again.
-pub fn set_box_tracking(name: &str, choice: Option<&str>) -> Result<Option<String>, String> {
-    let path = box_tracking_path(name).ok_or_else(|| format!("unusable box name {name:?}"))?;
+pub fn set_box_tracking(name: &Name, choice: Option<&str>) -> Result<Option<String>, String> {
+    let path = box_tracking_path(name);
     if let Some(choice) = choice {
         check_box_tracking_choice(choice)?;
     }
@@ -1011,7 +1017,7 @@ pub(crate) fn gateway_said(body: &str) -> String {
 /// is visible in `ps` on the host, and a token pasted into a shell history is a token that outlives
 /// the box. Inside the box it lands in the box-private `~/.config/sync/env` at 0600, deliberately
 /// not in the shared `.claude` store, which is mounted live into every other box for the repo.
-pub fn sync_provision_box(name: &str) -> Result<String, String> {
+pub fn sync_provision_box(name: &Name) -> Result<String, String> {
     // Readiness is per BOX, not global: a repo on its own connection is ready even when the one
     // every other repo uses is not, which is exactly the "this product tracks somewhere else" case.
     let conn = connection_for_box(name).ok_or(
@@ -1039,7 +1045,10 @@ pub fn sync_provision_box(name: &str) -> Result<String, String> {
     // would retire the new one (SKEIN-1333). At this gateway, not only by this connection: two
     // connections can name one gateway, and a revocation queued for the other would land on the
     // token minted now just the same.
-    for (_, queued) in pending_revocations().into_iter().filter(|(b, _)| b == name) {
+    for (_, queued) in pending_revocations()
+        .into_iter()
+        .filter(|(b, _)| b == name.as_str())
+    {
         let Some(old) = load_connections().into_iter().find(|c| c.id == queued) else {
             continue;
         };
@@ -1409,7 +1418,7 @@ mod tests {
             "no choice of its own means the repo's"
         );
 
-        set_box_tracking("web-main", Some("solo")).unwrap();
+        set_box_tracking(&crate::util::Name::new("web-main").unwrap(), Some("solo")).unwrap();
         assert_eq!(
             connection_for_box("web-main").map(|c| c.id),
             Some("solo".to_string()),
@@ -1424,34 +1433,44 @@ mod tests {
         // A value that is no connection id is refused by the library as well as the route, and
         // leaves the choice that was there (SKEIN-538).
         assert!(
-            set_box_tracking("web-main", Some("../Solo")).is_err(),
+            set_box_tracking(
+                &crate::util::Name::new("web-main").unwrap(),
+                Some("../Solo")
+            )
+            .is_err(),
             "the library recorded a choice that is no connection id"
         );
-        assert_eq!(box_tracking("web-main").as_deref(), Some("solo"));
+        assert_eq!(
+            box_tracking(&crate::util::Name::new("web-main").unwrap()).as_deref(),
+            Some("solo")
+        );
 
         // A well-formed id that names no configured connection is a typo too, and the refusal
         // lists the ones that exist so the person can see which they meant (SKEIN-1134).
-        let why = set_box_tracking("web-main", Some("solo2"))
+        let why = set_box_tracking(&crate::util::Name::new("web-main").unwrap(), Some("solo2"))
             .expect_err("the library recorded a choice that names no configured connection");
         assert!(
             why.contains("\"solo2\"") && why.contains("(team, solo)"),
             "the refusal does not name the value and the connections that exist: {why}"
         );
-        assert_eq!(box_tracking("web-main").as_deref(), Some("solo"));
+        assert_eq!(
+            box_tracking(&crate::util::Name::new("web-main").unwrap()).as_deref(),
+            Some("solo")
+        );
 
         // Empty is a decision, not an absence: this box claims nowhere.
-        set_box_tracking("web-main", Some("")).unwrap();
+        set_box_tracking(&crate::util::Name::new("web-main").unwrap(), Some("")).unwrap();
         assert!(connection_for_box("web-main").is_none());
         assert_eq!(sync_gateway_for_box("web-main"), "");
 
         // Clearing hands the box back to its repo, rather than leaving it permanently untracked.
-        set_box_tracking("web-main", None).unwrap();
+        set_box_tracking(&crate::util::Name::new("web-main").unwrap(), None).unwrap();
         assert_eq!(
             connection_for_box("web-main").map(|c| c.id),
             Some("team".to_string())
         );
         // Idempotent: clearing a box that never chose is not an error.
-        set_box_tracking("web-main", None).unwrap();
+        set_box_tracking(&crate::util::Name::new("web-main").unwrap(), None).unwrap();
     }
 
     #[test]
@@ -1942,15 +1961,15 @@ mod tests {
         env.set("SKEIN_LS_CMD", "false");
         // Nothing configured: the error has to name which half is missing, because "not configured"
         // sends someone to re-check the field they already filled in.
-        let e = sync_provision_box("web-main").unwrap_err();
+        let e = sync_provision_box(&crate::util::Name::new("web-main").unwrap()).unwrap_err();
         assert!(e.contains("connection"), "{e}");
         upsert_connection(Some("shared"), "shared", "https://plane.example.com", None).unwrap();
-        let e = sync_provision_box("web-main").unwrap_err();
+        let e = sync_provision_box(&crate::util::Name::new("web-main").unwrap()).unwrap_err();
         assert!(e.contains("Plane token"), "{e}");
         // Configured, but the box is not running — refuse before minting a credential for a box
         // that cannot receive it.
         set_connection_token("shared", "skein-test-plane-x").unwrap();
-        let e = sync_provision_box("web-main").unwrap_err();
+        let e = sync_provision_box(&crate::util::Name::new("web-main").unwrap()).unwrap_err();
         // In full (SKEIN-752): it said "web-main is not running" and stopped.
         assert_eq!(
             e,
@@ -3129,10 +3148,10 @@ exit 0
                 Some("skein-test-other-plane"),
             )
             .unwrap();
-            set_box_tracking("worker", Some("old")).unwrap();
+            set_box_tracking(&crate::util::Name::new("worker").unwrap(), Some("old")).unwrap();
             record_minted("worker", "old").unwrap();
 
-            set_box_tracking("worker", Some(choice)).unwrap();
+            set_box_tracking(&crate::util::Name::new("worker").unwrap(), Some(choice)).unwrap();
             let request = seen.join().unwrap();
             assert!(
                 request.starts_with("DELETE /v1/agent-tokens/worker ")
@@ -3145,7 +3164,10 @@ exit 0
                 None,
                 "a revoked token is still recorded"
             );
-            assert_eq!(box_tracking("worker").as_deref(), Some(choice));
+            assert_eq!(
+                box_tracking(&crate::util::Name::new("worker").unwrap()).as_deref(),
+                Some(choice)
+            );
         }
     }
 
@@ -3173,10 +3195,10 @@ exit 0
             .unwrap()
         };
         old_at(nobody_listening());
-        set_box_tracking("worker", Some("old")).unwrap();
+        set_box_tracking(&crate::util::Name::new("worker").unwrap(), Some("old")).unwrap();
         record_minted("worker", "old").unwrap();
 
-        let warning = set_box_tracking("worker", Some(""))
+        let warning = set_box_tracking(&crate::util::Name::new("worker").unwrap(), Some(""))
             .unwrap()
             .expect("the change went through without a word about the token");
         assert!(
@@ -3184,7 +3206,10 @@ exit 0
                 && warning.contains("revoke the agent worker there by hand"),
             "{warning}"
         );
-        assert_eq!(box_tracking("worker").as_deref(), Some(""));
+        assert_eq!(
+            box_tracking(&crate::util::Name::new("worker").unwrap()).as_deref(),
+            Some("")
+        );
         assert_eq!(box_minted_at("worker"), None);
         let queued = vec![("worker".to_string(), "old".to_string())];
         assert_eq!(pending_revocations(), queued);
@@ -3423,12 +3448,16 @@ exit 0
 
         // The present half, first and in the same test: an absence that was never a presence
         // proves nothing, so every refusal below is measured against a write that does happen.
-        set_box_tracking("web-main", Some("solo")).expect("an ordinary name records a choice");
+        set_box_tracking(&crate::util::Name::new("web-main").unwrap(), Some("solo"))
+            .expect("an ordinary name records a choice");
         assert!(
             dir.join("boxes/web-main/tracking").exists(),
             "the ordinary write left no file, which would make every refusal below vacuous"
         );
-        assert_eq!(box_tracking("web-main").as_deref(), Some("solo"));
+        assert_eq!(
+            box_tracking(&crate::util::Name::new("web-main").unwrap()).as_deref(),
+            Some("solo")
+        );
 
         // One level above `$SKEIN_HOME`, which is where `../../` from `<home>/boxes/<name>` lands.
         // Named with the pid because test binaries share a parent directory and run concurrently.
@@ -3442,18 +3471,13 @@ exit 0
         // Named inputs rather than a generic "some bad name": a path that climbs, the bare
         // climb, a separator, nothing at all, a NUL, an absolute path, and the single dot that
         // `Path::join` resolves to the parent itself.
+        //
+        // The reader, the writer and the path all take a `Name` (SKEIN-1844), so what is asserted
+        // is that none of these mints one: a name that does not mint cannot be handed to them.
         for climbing in [climb.as_str(), "..", "a/b", "", "x\0y", "/etc/passwd", "."] {
             assert!(
-                box_tracking_path(climbing).is_none(),
-                "{climbing:?} was built into a tracking path"
-            );
-            assert!(
-                set_box_tracking(climbing, Some("solo")).is_err(),
-                "{climbing:?} was accepted as a box name and recorded a choice"
-            );
-            assert!(
-                box_tracking(climbing).is_none(),
-                "{climbing:?} was read back as some box's choice"
+                Name::new(climbing).is_none(),
+                "{climbing:?} minted as a box name, so it could be built into a tracking path"
             );
         }
         assert!(
@@ -3533,7 +3557,8 @@ exit 0
 
         // The installer's run through the crossing does nothing, so the registration does not
         // confirm: Err, with the token in place, which is the same path for what is asserted here.
-        let said = sync_provision_box("web-worker").unwrap_or_else(|e| e);
+        let said = sync_provision_box(&crate::util::Name::new("web-worker").unwrap())
+            .unwrap_or_else(|e| e);
         let (asked_a, asked_b) = (at_a.join().unwrap(), at_b.join().unwrap());
         assert!(
             asked_a.starts_with("DELETE /v1/agent-tokens/web-worker ")
@@ -3593,7 +3618,8 @@ exit 0
         let _running = running_box("web-worker", &fleet, "b");
         record_minted("web-worker", "a").unwrap();
 
-        let said = sync_provision_box("web-worker").unwrap_or_else(|e| e);
+        let said = sync_provision_box(&crate::util::Name::new("web-worker").unwrap())
+            .unwrap_or_else(|e| e);
         assert!(
             at_b.join().unwrap().starts_with("POST /v1/agent-tokens "),
             "not wired at B: {said}"
@@ -3616,7 +3642,8 @@ exit 0
         upsert_connection(Some("a"), "A", &one, Some("skein-test-a-plane")).unwrap();
         upsert_connection(Some("b"), "B", &one, Some("skein-test-b-plane")).unwrap();
         record_minted("web-worker", "a").unwrap();
-        let refused = sync_provision_box("web-worker").unwrap_err();
+        let refused =
+            sync_provision_box(&crate::util::Name::new("web-worker").unwrap()).unwrap_err();
         let asked = seen.join().unwrap();
         assert!(
             asked.starts_with("DELETE /v1/agent-tokens/web-worker "),
@@ -3642,7 +3669,8 @@ exit 0
         let one = format!("http://127.0.0.1:{port}");
         upsert_connection(Some("a"), "A", &one, Some("skein-test-a-plane")).unwrap();
         upsert_connection(Some("b"), "B", &one, Some("skein-test-b-plane")).unwrap();
-        let refused = sync_provision_box("web-worker").unwrap_err();
+        let refused =
+            sync_provision_box(&crate::util::Name::new("web-worker").unwrap()).unwrap_err();
         let asked = seen.join().unwrap();
         assert!(
             asked.starts_with("DELETE /v1/agent-tokens/web-worker "),
@@ -3691,7 +3719,7 @@ exit 0
         }])
         .unwrap();
         record_minted("web-one", "a").unwrap();
-        set_box_tracking("web-two", Some("a")).unwrap();
+        set_box_tracking(&crate::util::Name::new("web-two").unwrap(), Some("a")).unwrap();
         record_minted("web-two", "a").unwrap();
 
         let (repo, retired) = set_repo_settings("web", None, Some("b")).unwrap();

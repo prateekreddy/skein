@@ -220,7 +220,8 @@ fn a_planted_nsenter_is_not_what_a_crossing_runs() {
     )
     .unwrap();
 
-    let place = skein::place::place_of("thing-cross").expect("the placement record just written");
+    let place = skein::place::place_of(&skein::util::Name::new("thing-cross").unwrap())
+        .expect("the placement record just written");
     let argv = place.exec_argv("id -u >/dev/null");
 
     // The plant at the HEAD of the spawner's PATH, which is the case that matters: a person's
@@ -927,7 +928,8 @@ fn a_box_session_and_a_crossing_into_it_agree_on_the_boxs_path() {
         .to_string(),
     )
     .unwrap();
-    let place = skein::place::place_of("thing-agree").expect("the placement record just written");
+    let place = skein::place::place_of(&skein::util::Name::new("thing-agree").unwrap())
+        .expect("the placement record just written");
     let argv = place.exec_argv("true");
     match was_home {
         Some(v) => std::env::set_var("SKEIN_HOME", v),

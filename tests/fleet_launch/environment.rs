@@ -311,16 +311,18 @@ fn a_crossing_into_a_box_carries_only_its_allow_list() {
     .expect("place the box");
 
     // The canary's value is spelled in two pieces so this command line cannot be what matches it.
-    let crossed = place_of(name).expect("placed").exec(
-        "printf 'canary %s\\n' \"$(env | grep -c 'skein-test-cana''ry')\"; \
+    let crossed = place_of(&skein::util::Name::new(name).unwrap())
+        .expect("placed")
+        .exec(
+            "printf 'canary %s\\n' \"$(env | grep -c 'skein-test-cana''ry')\"; \
          printf 'allowed %s\\n' \"${SANDBOX_NAME-}\"; \
          printf 'term %s\\n' \"${TERM-}\"; \
          printf 'inbox %s\\n' \"${SKEIN_IN_BOX-}\"; \
          printf 'mnt %s\\n' \"$(readlink /proc/self/ns/mnt)\"; \
          if type skein_leak >/dev/null 2>&1; then echo 'fn defined'; else echo 'fn absent'; fi; \
          env | cut -d= -f1 | sed 's/^/name /'",
-        Duration::from_secs(30),
-    );
+            Duration::from_secs(30),
+        );
     let anchor_mnt = fs::read_link(format!("/proc/{anchor}/ns/mnt"))
         .map(|p| p.display().to_string())
         .unwrap_or_default();
@@ -568,7 +570,7 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
             },
         )
         .expect("place the box");
-        let crossed = place_of(name)
+        let crossed = place_of(&skein::util::Name::new(name).unwrap())
             .expect("placed")
             .exec(report, Duration::from_secs(30));
         let session_path = PathBuf::from(format!(
@@ -800,7 +802,7 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
     fs::write(&placed, "skein-test-box-token-new").unwrap();
     fs::write(box_tmp.join("go"), "").unwrap();
     let after = wait_for("after");
-    let place = place_of(name).expect("placed");
+    let place = place_of(&skein::util::Name::new(name).unwrap()).expect("placed");
     let crossed = place.exec(report, Duration::from_secs(30));
     let chosen = place.exec(
         "t=$(GH_TOKEN=skein-test-chosen gh auth token 2>/dev/null); printf 'gh %s\\n' \"${t:-none}\"",
@@ -993,7 +995,7 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let session = fs::read_to_string(&session_path).unwrap_or_default();
-    let crossed = place_of(name)
+    let crossed = place_of(&skein::util::Name::new(name).unwrap())
         .expect("placed")
         .exec(report, Duration::from_secs(30));
 
@@ -1148,7 +1150,7 @@ fn session_and_crossing_report_state_and_scratch(
         std::thread::sleep(Duration::from_millis(50));
     }
     let session = fs::read_to_string(&session_path).unwrap_or_default();
-    let crossed = place_of(name)
+    let crossed = place_of(&skein::util::Name::new(name).unwrap())
         .expect("placed")
         .exec(report, Duration::from_secs(30));
 
@@ -2109,18 +2111,20 @@ fn cross_into_a_box_of_a_managed_store(tag: &str, linked: bool) -> CacheCrossing
     )
     .unwrap();
     fs::write(krate.join("src/main.rs"), "fn main() {}\n").unwrap();
-    let crossed = place_of(&name).expect("placed").exec(
-        &format!(
-            "{report}\
+    let crossed = place_of(&skein::util::Name::new(&name).unwrap())
+        .expect("placed")
+        .exec(
+            &format!(
+                "{report}\
              RUSTC={rustc} {cargo} generate-lockfile --offline --manifest-path /tmp/k/Cargo.toml \
                > /tmp/k/cargo.log 2>&1; printf 'cargo %s\\n' \"$?\"; \
              if command -v npm >/dev/null 2>&1; then npm cache verify > /tmp/k/npm.log 2>&1; \
                printf 'npm %s\\n' \"$?\"; else echo 'npm absent'; fi",
-            rustc = skein::util::sh_quote(real_rustc.to_string_lossy().as_ref()),
-            cargo = skein::util::sh_quote(real_cargo.to_string_lossy().as_ref()),
-        ),
-        Duration::from_secs(120),
-    );
+                rustc = skein::util::sh_quote(real_rustc.to_string_lossy().as_ref()),
+                cargo = skein::util::sh_quote(real_cargo.to_string_lossy().as_ref()),
+            ),
+            Duration::from_secs(120),
+        );
     let session_path = PathBuf::from(format!(
         "{}/tmp/session.report",
         box_root(&skein::util::Name::new(&name).unwrap())
@@ -2422,13 +2426,15 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
         },
     )
     .expect("place the box");
-    let crossed = place_of(name).expect("placed").exec(
-        &format!(
-            "{report}\
+    let crossed = place_of(&skein::util::Name::new(name).unwrap())
+        .expect("placed")
+        .exec(
+            &format!(
+                "{report}\
              v=$(cargo --version 2>&1); printf 'cargo %s\\n' \"$?\"; printf 'says %s\\n' \"$v\""
-        ),
-        Duration::from_secs(60),
-    );
+            ),
+            Duration::from_secs(60),
+        );
     let session_path = PathBuf::from(format!(
         "{}/tmp/session.report",
         box_root(&skein::util::Name::new(name).unwrap())
@@ -2669,7 +2675,7 @@ fn no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives() {
             }
             fs::read_to_string(&path).unwrap_or_default()
         };
-        let place = place_of(name).expect("placed");
+        let place = place_of(&skein::util::Name::new(name).unwrap()).expect("placed");
         let tmux = place.tmux();
         let pane = wait_for("pane");
         let windowed = place.exec(

@@ -111,7 +111,10 @@ pub fn fleet_liveness() -> std::collections::HashMap<String, bool> {
                 .map(|placed| placed.boxes)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|(name, record)| (name, record.ns_pid, record.generation, record.ns_start))
+                .map(|(name, record)| {
+                    let name = name.to_string();
+                    (name, record.ns_pid, record.generation, record.ns_start)
+                })
                 .collect();
             // In-fleet `/proc` and the boxes' sockets are local, so the sweep is a read and a
             // connect rather than an exec (SKEIN-60). Still one pass for the whole fleet: the

@@ -498,7 +498,8 @@ pub fn prune_tool_caches(last: &mut HashMap<String, std::time::Instant>) {
             crate::util::sh_quote(PRUNE_SCRIPT),
             if uv { "uv" } else { "-" }
         );
-        let ran = crate::place::located(&name)
+        let ran = crate::util::Name::checked(&name)
+            .and_then(|name| crate::place::located(&name))
             .and_then(|p| p.exec(&script, std::time::Duration::from_secs(600)));
         if let Err(e) = ran {
             eprintln!("skein: pruning {name}'s tool caches: {e}");

@@ -149,7 +149,9 @@ pub fn box_loads() -> Vec<BoxLoad> {
     let usage = fleet_disk_usage();
     for load in &mut loads {
         load.disk_mb = usage.get(&load.name).copied().unwrap_or(0);
-        load.disk_limit_mb = usage.get(&load.name).and(box_disk_limit(&load.name));
+        // A sampled name is a directory name, and one that is not a box's has no allowance.
+        let limit = Name::new(&load.name).and_then(|name| box_disk_limit(&name));
+        load.disk_limit_mb = usage.get(&load.name).and(limit);
     }
     loads
 }
