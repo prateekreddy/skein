@@ -508,9 +508,9 @@ pub fn forget_departed_box(name: &str) -> Result<Vec<String>, String> {
 /// [`substrate_strays`] as a line to put in front of a person, or `None` when there is nothing to
 /// say.
 ///
-/// The command is spelled out and **not run**. Every path in it is shell-quoted, for the reason the
-/// `pkill` pattern above is: the fleet root comes from `$SKEIN_FLEET_ROOT`, an operator sets it, and
-/// this string is meant to be pasted into a shell.
+/// The command is spelled out and **not run**. Every path in it is shell-quoted: the fleet root
+/// comes from `$SKEIN_FLEET_ROOT`, an operator sets it, and this string is meant to be pasted into a
+/// shell.
 pub fn stray_advice(strays: &[Stray]) -> Option<String> {
     if strays.is_empty() {
         return None;
@@ -1055,9 +1055,8 @@ pub fn stale_build_advice(builds: &[StaleBuild], older_than_days: u32) -> Option
 /// be walked, and a `du` that printed nothing at all still parses to an empty map.
 ///
 /// The root is quoted and the glob is not, which is the whole of the shape (FLEET-7). `fleet_root`
-/// reads `$SKEIN_FLEET_ROOT`, and this file already treats that as untrusted where it builds a
-/// `pkill` pattern — "a `+`, `[`, `(`, `*`, `?` or `|` in it left the pattern matching something
-/// OTHER". Raw here, it was one interpolation of the same value in a file that quotes every other.
+/// reads `$SKEIN_FLEET_ROOT`, which an operator sets, so this file treats it as untrusted. Raw
+/// here, it was one interpolation of that value in a file that quotes every other.
 /// **Test-only now** (SKEIN-576): `local_disk_usage` is what production walks, and this shell
 /// form is the oracle it is checked against — the same `du -sxm <root>/*/` question, asked the
 /// way a host used to ask it, so a walk that drifts from `du` fails rather than redefining the
@@ -2251,10 +2250,9 @@ mod tests {
 
     /// **The fleet root is quoted and the glob is not** (FLEET-7).
     ///
-    /// `fleet_root()` reads `$SKEIN_FLEET_ROOT`, which this file already treats as untrusted where
-    /// it builds a `pkill` pattern — "a `+`, `[`, `(`, `*`, `?` or `|` in it left the pattern
-    /// matching something OTHER" — and then interpolated raw here, the one such site in a file that
-    /// quotes everything else. A `[` in the path is enough: bash reads it as a character class, the
+    /// `fleet_root()` reads `$SKEIN_FLEET_ROOT`, which an operator sets and this file treats as
+    /// untrusted, and it was interpolated raw here, the one such site in a file that quotes
+    /// everything else. A `[` in the path is enough: bash reads it as a character class, the
     /// pattern matches nothing, the word is passed through unexpanded, `du` fails on a path that
     /// does not exist and `2>/dev/null` makes the whole thing look like a fleet using no disk.
     ///

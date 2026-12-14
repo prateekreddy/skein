@@ -343,7 +343,7 @@ fn wait_for_door(port: u16) -> bool {
 ///
 /// `unstage` used to be the last line of each test, which is precisely where cleanup does not
 /// happen: a failing test panics before it and leaves a doorway holding a socket against a fixture
-/// nobody will ever delete. `fleet::supervised` does not reach these and cannot — the doorway is
+/// nobody will ever delete. door.sh's `skein_door_pane` does not reach these and cannot — the doorway is
 /// *healthy*, so its loop never comes back round to notice its fleet is gone. Two sabotage runs
 /// while writing the test above left six such processes alive, which is how this was noticed.
 ///
@@ -625,9 +625,9 @@ fn a_reload_upgrades_the_server_without_ever_closing_the_door() {
     );
 
     // A *second* reload, because the first one re-execs and could rewrite the command line skein
-    // finds this process by. `pkill -f` matches an anchored `^python[0-9.]* <doorway>`, so a
-    // re-exec spelled with the interpreter's full path would leave a doorway nothing can signal —
-    // and the symptom would be a re-serve that silently starts a second one.
+    // finds this process by. src/door.sh takes a pid as the doorway only when one of its arguments
+    // is the doorway's path, so a re-exec that dropped it would leave a doorway nothing can signal
+    // — and the symptom would be a re-serve that silently starts a second one.
     write_server(&observer("third", &ran));
     assert!(
         reload_server(FLEET),
@@ -1172,7 +1172,8 @@ impl Install {
         }
         // The one line this whole fixture exists to keep true, checked rather than trusted.
         assert!(
-            root.starts_with("/var/tmp/") && !fleet_root.starts_with("/boxes"),
+            root.starts_with("/var/tmp/")
+                && !fleet_root.starts_with(skein::util::DEFAULT_FLEET_ROOT),
             "the upgrade fixture is not under its scratch root: {}",
             root.display()
         );

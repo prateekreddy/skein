@@ -186,12 +186,23 @@ mod tests {
         use std::{env, fs};
         let _g = env_lock();
         let home = tempdir();
+        let fleet = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_FLEET_ROOT", "/boxes");
+        // A fixture root, not `/boxes`: this test writes, and a test may not pin the live fleet
+        // root (SKEIN-676). The default's slug is asserted below without the environment.
+        env::set_var("SKEIN_FLEET_ROOT", &fleet);
         assert_eq!(
             transcript_slug("/Users/you/.skein/repos/sync/work"),
             "-Users-you--skein-repos-sync-work",
             "the slug rule is read off a real box, not invented"
+        );
+        assert_eq!(
+            transcript_slug(&format!(
+                "{}/sample-master/tree",
+                crate::util::DEFAULT_FLEET_ROOT
+            )),
+            "-boxes-sample-master-tree",
+            "a box on the shipped fleet root keys its conversation by this slug"
         );
 
         let projects = std::path::PathBuf::from(box_state("sample-master")).join("claude-projects");
@@ -203,7 +214,10 @@ mod tests {
         fs::create_dir_all(projects.join("-tmp")).unwrap();
 
         assert_eq!(realign_transcript("sample-master").unwrap(), 2);
-        let now = projects.join("-boxes-sample-master-tree");
+        let now = projects.join(transcript_slug(&format!(
+            "{}/tree",
+            box_root("sample-master")
+        )));
         assert!(now.join("a.jsonl").exists() && now.join("b.jsonl").exists());
         assert!(
             old.join("a.jsonl").exists(),
@@ -230,8 +244,9 @@ mod tests {
         use std::{env, fs};
         let _g = env_lock();
         let home = tempdir();
+        let fleet = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_FLEET_ROOT", "/boxes");
+        env::set_var("SKEIN_FLEET_ROOT", &fleet);
 
         let projects = std::path::PathBuf::from(box_state("lattice-main")).join("claude-projects");
         let real = projects.join("-Users-you-work-lattice");
@@ -246,7 +261,10 @@ mod tests {
         }
 
         assert_eq!(realign_transcript("lattice-main").unwrap(), 2);
-        let now = projects.join("-boxes-lattice-main-tree");
+        let now = projects.join(transcript_slug(&format!(
+            "{}/tree",
+            box_root("lattice-main")
+        )));
         assert!(
             now.join("long.jsonl").exists(),
             "the 80KB conversation, not the 3KB spread over six files"

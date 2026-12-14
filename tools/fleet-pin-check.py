@@ -79,11 +79,14 @@ LIMITS, stated because a gate's blind spots are the part nobody finds out by run
     builds one `Command` across a `let`, a method chain and a `match` arm. The runtime guard is what
     covers that case — `tests/server/fleet.rs::a_server_heals_the_fleet_root_it_was_given_and_refuses_when_given_none` is the
     proof it does — and pooling is the same granularity `tools/env-lock-check.py` uses.
-  · **A pin's VALUE is not checked.** `.env("SKEIN_FLEET_ROOT", "/boxes")` satisfies both this gate
-    and the runtime guard while pointing at the live fleet. That is a real and separate hazard, and
-    it is SKEIN-789's, not this one's: eight unit tests do it today and one of them (SKEIN-644) is
-    argued to be the one pin that cannot be hermetic. A half-built value rule with eight exemptions
-    would be worse than the item that is open about it.
+  · **A pin's VALUE is checked by the runtime guard, and here only when it is written literally.**
+    `util::fleet_root` refuses a test that pins `$SKEIN_FLEET_ROOT` at the default (SKEIN-676,
+    SKEIN-789; docs/decisions/tests-never-reach-a-live-fleet.md), which covers every skein process.
+    It cannot see a shell or Python child handed `.env("SKEIN_FLEET_ROOT", "/boxes")`, so the
+    VALUE CLAUSE below refuses that spelling — the literal default, or `DEFAULT_FLEET_ROOT` — in
+    every test region of `src/` and `tests/` alike, with no exemption list. A value built by
+    `format!` or carried in a variable is not something a text gate can read; for a skein child
+    the runtime guard still catches it, for a script child nothing does.
 
 `docs/fleet-pins.toml` is the exemption list, in the shape `docs/env-lock.toml` and
 `docs/sources.toml` use: a reviewed allow-list where every entry carries a reason, so the next
@@ -132,8 +135,9 @@ LIB_DIRS = [os.path.join(ROOT, "src"), os.path.join(ROOT, "warden", "src")]
 #
 # The `src/` scopes are still COUNTED and the count is printed on every run, so the debt is a number
 # a reader sees rather than a silence — an exclusion nobody can see is indistinguishable from a gate
-# that has stopped reading. SKEIN-789 and SKEIN-676 own that debt, and they own it with a rule about
-# a pin's VALUE, which fits those scopes better than this rule about a pin's absence.
+# that has stopped reading. SKEIN-789 and SKEIN-676 settled their half with a rule about a pin's
+# VALUE: `util::fleet_root` refuses the default in a test, and the value clause below refuses its
+# literal spelling in `src/` and `tests/` alike.
 TEST_DIRS = [os.path.join(ROOT, "tests")]
 
 # Read, counted, reported — not judged. See the comment on TEST_DIRS.
@@ -352,6 +356,49 @@ def paren_end(text, start):
                 return i
         i += 1
     return n
+
+
+# ---------------------------------------------------------------------------------------------
+# The value clause: no test pins $SKEIN_FLEET_ROOT at the live default.
+# ---------------------------------------------------------------------------------------------
+
+# Where the default is DECLARED, so the literal this clause refuses is read from the code rather than
+# restated here. If the declaration moves or is renamed, the clause refuses to run.
+DEFAULT_DECL = re.compile(r'\bpub\s+const\s+DEFAULT_FLEET_ROOT\s*:\s*&str\s*=\s*"(?P<root>[^"]+)"\s*;')
+DEFAULT_HOME = os.path.join(ROOT, "src", "util.rs")
+
+
+def default_fleet_root():
+    m = DEFAULT_DECL.search(open(DEFAULT_HOME, encoding="utf-8").read())
+    if m is None:
+        raise rustcut.Blind(
+            f"no `pub const DEFAULT_FLEET_ROOT: &str = \"…\";` in "
+            f"{os.path.relpath(DEFAULT_HOME, ROOT)}, so the value clause does not know what the live "
+            f"fleet root is spelled as and would refuse nothing"
+        )
+    return m.group("root")
+
+
+def value_pattern(default):
+    """A pin of `$SKEIN_FLEET_ROOT` whose value is the default, written as a literal (any number of
+    leading or trailing slashes) or as the constant by any path."""
+    body = re.escape(default.strip("/"))
+    return re.compile(
+        r"\b(?:set_var|set|env)\s*\(\s*\"SKEIN_FLEET_ROOT\"\s*,\s*&?\s*"
+        r"(?:\"/+" + body + r"/*\"|(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*DEFAULT_FLEET_ROOT)\s*\)"
+    )
+
+
+def live_pins():
+    """[(unit, line, text)] — every test-region pin of the live default, in src/ and tests/ alike."""
+    pat = value_pattern(default_fleet_root())
+    out = []
+    for path, whole_file in test_files():
+        text = rustcut.blanked(open(path, encoding="utf-8").read())
+        for lo, hi in test_regions(text, whole_file):
+            for m in pat.finditer(text, lo, hi):
+                out.append((unit_name(path), text.count("\n", 0, m.start()) + 1, m.group(0)))
+    return out
 
 
 # ---------------------------------------------------------------------------------------------
@@ -648,8 +695,8 @@ def main(argv):
         f"({len([s for s in scopes if s['judged']])} pinning scopes); "
         f"{len(unjudged)} scopes in "
         f"{', '.join(os.path.relpath(d, ROOT) for d in UNJUDGED_DIRS)} are silent about a coupled "
-        f"variable and are read but NOT judged — SKEIN-789 and SKEIN-676 own that debt (see the "
-        f"comment on TEST_DIRS)"
+        f"variable and are read but NOT judged — in-process, so `util::fleet_root`'s guard covers "
+        f"them, value included (see the comment on TEST_DIRS)"
     )
 
     spec = load_spec()
@@ -689,6 +736,25 @@ def main(argv):
         if len(unattributed) > 40:
             print(f"      ({len(unattributed)} in all; 40 shown)", file=sys.stderr)
         return 2
+
+    # The value clause, before the exemption list: it has none.
+    live = live_pins()
+    if live:
+        print(
+            f"\nfleet-pin-check: {len(live)} test pin(s) of $SKEIN_FLEET_ROOT at the live default "
+            f"({default_fleet_root()}):",
+            file=sys.stderr,
+        )
+        for unit, line, said in live:
+            print(f"    {unit}.rs:{line}  {said}", file=sys.stderr)
+        print(
+            "\n    On a machine running skein that is the owner's LIVE fleet. `util::fleet_root`\n"
+            "    refuses it in a skein process; a script child has nothing to refuse it with. Pin a\n"
+            "    temp directory, and compare against `util::DEFAULT_FLEET_ROOT` where the default's\n"
+            "    literal is what is under test (docs/decisions/tests-never-reach-a-live-fleet.md).",
+            file=sys.stderr,
+        )
+        bad = 1
 
     undeclared = []
     for s in findings:
@@ -732,8 +798,8 @@ def main(argv):
         )
         bad = 1
 
-    live = {key(s) for s in findings}
-    stale = sorted(set(spec) - live)
+    declared_live = {key(s) for s in findings}
+    stale = sorted(set(spec) - declared_live)
     if stale:
         print(
             f"\nfleet-pin-check: {len(stale)} exemption(s) in {os.path.relpath(SPEC, ROOT)} that no "

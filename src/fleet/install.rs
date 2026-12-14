@@ -375,7 +375,11 @@ mod tests {
     #[test]
     fn nothing_the_sandbox_builds_skein_with_is_writable_by_a_box() {
         let _env = env_lock();
-        std::env::set_var("SKEIN_FLEET_ROOT", "/boxes");
+        // A fixture root, not `/boxes`, which a test may not pin (SKEIN-676). The assertions below
+        // are relative to `fleet_root()` and `$HOME`, so the fixture asks the same question.
+        let fixture = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", &fixture);
 
         let shared = shared_into_every_box();
         assert!(
@@ -417,7 +421,6 @@ mod tests {
              it — the server binary, its source and the toolchain that built it — is writable by \
              every box"
         );
-        std::env::remove_var("SKEIN_FLEET_ROOT");
     }
 
     /// A size declaration, and the machine it is a declaration *about*, for the bootstrap tests
@@ -1837,7 +1840,11 @@ mod tests {
     #[test]
     fn a_bootstrap_run_by_hand_puts_everything_where_skein_looks_for_it() {
         let _env = env_lock();
-        let root = "/boxes";
+        // A fixture root, not `/boxes`: a test may not pin the live fleet root (SKEIN-676), and this
+        // one hands the root to a shell as well. Both sides derive from whatever root they are
+        // given, so any root shows whether they agree.
+        let fixture = crate::testutil::tempdir();
+        let root = fixture.to_str().unwrap();
         std::env::set_var("SKEIN_FLEET_ROOT", root);
         let mine = [
             skein_source_path(),

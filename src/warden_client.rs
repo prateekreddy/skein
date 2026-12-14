@@ -979,8 +979,10 @@ impl Act {
                     .join(" ")
             ),
             // Every `ssh` whose forward is this one: the person's, run from the tunnel's prompt,
-            // and the warden's, `-o BatchMode=yes` in front, alike. The space after the far port
-            // keeps :7879 from matching :78790.
+            // and the warden's, `-o BatchMode=yes` in front, alike. A pattern because the person's
+            // `ssh` has no pid skein could know. Anchored at the command's first word, so a shell,
+            // an editor or a `grep` whose command line merely mentions the forward is not ended
+            // with it (SKEIN-1202). The space after the far port keeps :7879 from matching :78790.
             Act::Untunnel {
                 local_port,
                 machine_port,
@@ -988,7 +990,7 @@ impl Act {
             } => format!(
                 "pkill -f {}",
                 sh_quote(&format!(
-                    "ssh .*-L 127.0.0.1:{local_port}:127.0.0.1:{machine_port} "
+                    "^([^ ]*/)?ssh .*-L 127\\.0\\.0\\.1:{local_port}:127\\.0\\.0\\.1:{machine_port} "
                 ))
             ),
         }
@@ -1072,8 +1074,8 @@ impl Act {
             ),
             Act::Destroy { sandbox } => format!(
                 "{sandbox} stays exactly as it is, at the size it already has, with every box and \
-                 its checkout still in it, so nothing is lost by saying no — only the resize does \
-                 not happen."
+                 its checkout still in it, so nothing is lost by saying no — only the resize or \
+                 rebuild that asked for it does not happen."
             ),
             Act::Publish {
                 host_port,

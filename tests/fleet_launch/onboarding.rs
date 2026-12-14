@@ -83,8 +83,11 @@ fn pane_once_it_speaks(name: &str, want: &str) -> String {
 ///     the state this item found, reproduced.
 ///   * *surface 2, the command that started it* — deleting the `printf 'SKEIN_NOTICE %s\n'` from
 ///     `box-session.sh` (leaving the `echo … >&2` that was there for months), or deleting the
-///     `say_what_the_launcher_said` call from `fleet::ensure_box_session`. The real `skein attach`
+///     `eprintln!` that `fleet::ensure_box_session` hands its notices to. The real `skein attach`
 ///     run below then prints nothing about the cover, which is what it did before this.
+///   * *surface 3, the cockpit terminal that relaunched it* (SKEIN-862) — dropping the loop that
+///     sends `launcher_notice` into the socket in `skein-server`'s `terminal_session`. The relaunch
+///     still happens and still succeeds, and the banner goes nowhere.
 ///
 /// None of those are assertions about a string being present in a file. `cockpit.rs`'s
 /// `the_workshop_switch_says_what_it_grants` is the one that checks the *wording*, and it says so.
@@ -248,6 +251,28 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
         !told.contains("so skein has not started it"),
         "the permission did not outlive the command that gave it, so every attach of this box \
          meets a refusal it cannot answer from inside the server: {told}"
+    );
+
+    // ---- 5b. surface 3: the cockpit terminal that had to relaunch it (SKEIN-862) ----
+    // The same relaunch, reached the way the cockpit reaches it: a real `skein-server`, and its
+    // box-terminal WebSocket. There the relaunch runs inside the server, whose stderr nobody reads,
+    // so the notice has to arrive in the socket or nowhere. `$SKEIN_ATTACH_CMD` stands the attach
+    // in with `true`, so the pane's own copy of the banner (surface 1) cannot reach this socket and
+    // be mistaken for skein's.
+    let anchor = shared_record(adrift).unwrap().ns_pid;
+    own_sandbox(FLEET)
+        .exec(
+            &format!("tmux -S {} kill-server", box_sock(adrift)),
+            Duration::from_secs(30),
+        )
+        .expect("end the session so opening the terminal has to start one");
+    anchor_gone(anchor);
+    let terminal = box_terminal_says(&root.join("skein"), adrift);
+    assert!(
+        terminal.contains(&format!("skein: {adrift} came up UNCOVERED")),
+        "opening a cockpit terminal relaunched an uncovered box and the terminal said nothing \
+         about it — the launcher's notice went to skein-server's own stderr, which nobody reads. \
+         Everything the terminal was sent: {terminal:?}"
     );
 
     // ---- 6. and nothing this started is left running ----
@@ -525,4 +550,142 @@ fn a_box_that_has_a_login_is_never_asked_to_onboard() {
          {seen_without} non-logins, which is not the split these cases were written to have — \
          either a fixture has stopped being what it says it is, or the judgement moved"
     );
+}
+
+// Declared rather than added to the manifest, as `tests/server_start_order.rs` does and for its
+// reason: three async-signal-safe calls of the libc every Rust binary already links.
+extern "C" {
+    fn dup(oldfd: std::os::fd::RawFd) -> std::os::fd::RawFd;
+    fn dup2(oldfd: std::os::fd::RawFd, newfd: std::os::fd::RawFd) -> std::os::fd::RawFd;
+    fn close(fd: std::os::fd::RawFd) -> i32;
+}
+
+/// The server, killed with the test however it ends.
+struct Kid(std::process::Child);
+impl Drop for Kid {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Everything a real `skein-server`'s terminal for box `name` sends as text, from the upgrade until
+/// the server closes the socket — which it does once the attach (`true`, below) has exited.
+///
+/// The server takes its socket the doorway's way, handed on descriptor `FIRST`, so it never races
+/// another process for a port (SKEIN-526). It inherits this process's pinned environment, which is
+/// the fixture's `$SKEIN_HOME` and `$SKEIN_FLEET_ROOT`.
+fn box_terminal_says(home: &Path, name: &str) -> String {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let token_at = skein::apiauth::token_path_in(home);
+    if !token_at.is_file() {
+        fs::create_dir_all(token_at.parent().unwrap()).unwrap();
+        fs::write(&token_at, "t".repeat(64)).unwrap();
+    }
+    let token = fs::read_to_string(&token_at).unwrap().trim().to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
+    let addr = listener.local_addr().unwrap().to_string();
+    let fd = listener.as_raw_fd();
+    let mut server = common::skein_server();
+    // SAFETY: between fork and exec, in a child with one thread; only `dup`, `dup2` and `close`,
+    // and `close` only on the copy made here. `fd` is open for the whole of `spawn`.
+    unsafe {
+        server.pre_exec(move || {
+            let copy = dup(fd);
+            if copy < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if copy != skein::doorway::FIRST {
+                if dup2(copy, skein::doorway::FIRST) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                close(copy);
+            }
+            Ok(())
+        });
+    }
+    let mut kid = Kid(server
+        .env("LISTEN_FDS", "1")
+        .env_remove("LISTEN_PID")
+        .env(skein::doorway::INHERITED_ONLY, "1")
+        .env_remove(skein::apiauth::IN_BOX)
+        .env("SKEIN_REGISTRY", "")
+        .env_remove("SKEIN_SHARED")
+        .env("SKEIN_ATTACH_CMD", "true")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start skein-server"));
+    drop(listener);
+    // Up when it answers a request, and failing at once if it exits instead.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = kid.0.try_wait().unwrap() {
+            panic!("skein-server exited ({status}) without serving the socket it was handed");
+        }
+        let answered = std::net::TcpStream::connect(&addr).ok().and_then(|mut s| {
+            s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+            s.write_all(b"GET /api/health HTTP/1.0\r\n\r\n").ok()?;
+            let mut byte = [0u8; 1];
+            (s.read(&mut byte).ok()? == 1).then_some(())
+        });
+        if answered.is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "skein-server did not answer on {addr} within 30s"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let mut ws = std::net::TcpStream::connect(&addr).expect("connect to skein-server");
+    // Past the relaunch's own 120s budget, so only a server that never closes runs into it.
+    ws.set_read_timeout(Some(Duration::from_secs(180))).unwrap();
+    ws.write_all(
+        format!(
+            "GET /api/boxes/{name}/terminal HTTP/1.1\r\nHost: {addr}\r\n\
+             Authorization: Bearer {token}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        ws.read_exact(&mut byte).expect("the upgrade's response");
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head).to_string();
+    assert!(head.starts_with("HTTP/1.1 101"), "no upgrade: {head}");
+    // Server frames are unmasked (RFC 6455 §5.1). Read until a close frame or the socket ends.
+    let mut said = String::new();
+    loop {
+        let mut b = [0u8; 2];
+        if ws.read_exact(&mut b).is_err() {
+            break;
+        }
+        let opcode = b[0] & 0x0f;
+        let mut len = u64::from(b[1] & 0x7f);
+        if len == 126 {
+            let mut l = [0u8; 2];
+            ws.read_exact(&mut l).unwrap();
+            len = u64::from(u16::from_be_bytes(l));
+        } else if len == 127 {
+            let mut l = [0u8; 8];
+            ws.read_exact(&mut l).unwrap();
+            len = u64::from_be_bytes(l);
+        }
+        let mut payload = vec![0u8; len as usize];
+        ws.read_exact(&mut payload).unwrap();
+        match opcode {
+            1 => said.push_str(&String::from_utf8_lossy(&payload)),
+            8 => break,
+            _ => {}
+        }
+    }
+    said
 }

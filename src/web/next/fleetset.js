@@ -268,21 +268,6 @@ function fsTunnelPromptHtml(p, key) {
     + (p.ifDeclined ? `<div class="bshint dim">If you don't: ${esc(p.ifDeclined)}</div>` : "");
 }
 
-// What became of the tunnel to a machine just forgotten, from the forget answer's `tunnel`
-// (`{ ended, said }` or `{ ended: false, prompt }`, SKEIN-1794): a sentence, and the line for the
-// person when the ssh is still running and nobody ended it. Null for a machine not reached
-// through SSH.
-function fleetForgetTunnel(answer) {
-  const t = answer && answer.tunnel;
-  if (!t || typeof t !== "object") return null;
-  const said = typeof t.said === "string" ? t.said.trim().replace(/\.$/, "") : "";
-  const prompt = fleetTunnelPrompt(t.prompt);
-  if (prompt) return { said: "Its ssh is still running on this Mac. To end it, run this in a terminal here:", prompt, tone: "bad" };
-  if (t.ended === true) return { said: "Its tunnel is closed: the warden ended the ssh.", prompt: null, tone: "ok" };
-  if (t.ended === false) return { said: said ? `Its tunnel stays open: ${said}.` : "Its tunnel stays open.", prompt: null, tone: "ok" };
-  return { said: `Whether its tunnel was closed is not known${said ? `: ${said}` : ""}.`, prompt: null, tone: "bad" };
-}
-
 // What became of a forgotten machine's tunnel, and the line to end its ssh when nobody did.
 function fsForgetTunnelHtml() {
   const T = FS.forget.tunnel;
@@ -314,7 +299,8 @@ function fsTunnelsHtml() {
 function fsJoinTunnelInner() {
   const J = FT.join;
   if (!J) return "";
-  return `<div class="bssaid bad">The other machine is reached through SSH, and the tunnel to it is not open. Run this in a terminal on this Mac:</div>`
+  const lead = fleetJoinTunnelSaid();
+  return `<div class="bssaid ${lead.tone}">${esc(lead.said)}</div>`
     + fsTunnelPromptHtml(J.prompt, "join")
     + (J.prompt.wardenSaid ? `<div class="bshint dim">The warden was asked first: ${esc(J.prompt.wardenSaid)}</div>` : "")
     + `<div class="bshint" id="fsjoinwait" aria-live="polite">${esc(J.said)}</div>`;

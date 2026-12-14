@@ -603,7 +603,19 @@ const BOX_SETTING_WHEN = {
   identity: "From this box's next start.",
   disk: "Applies at once.",
   privileged: "From this box's next start.",
+  // `fleet::box_exposure` is derived for the box's NEXT start: a namespace is built as a box comes
+  // up, so a running box keeps the cover it was born with until it restarts (the board's `stale`
+  // key "exposure" says when those differ).
+  exposure: "From this box's next start.",
   agent: "From the agent's next start.",
+};
+
+// What the panel says of each `exposure` the settings route serves (`Exposure::spelled`,
+// src/fleet/start.rs): read as "<label>: <value>. <hint>".
+const BOX_COVER_SAYS = {
+  covered: { value: "on", hint: "This box sees only its own repo's folders." },
+  workshop: { value: "off", hint: "This is the skein developer box, and it sees every repo." },
+  uncovered: { value: "off", hint: "This box matches no repo, so it sees every repo." },
 };
 
 const boxGb = mb => (mb >= 1024 ? `${Math.round((mb / 1024) * 10) / 10} GB` : `${mb} MB`);
@@ -650,8 +662,15 @@ function boxSettingRows(cur, connections = []) {
       ? "For developing and debugging skein itself: it reads every other box's credentials and conversations, "
         + "acts at fleet scope, holds the fleet agent token, and the mount cover is off for it, so nothing "
         + "hides the other boxes' files from it. Keep it to the one box you develop skein in."
-      : "Off: the box sees only its own repo's files.",
+      // What the switch itself controls, and no more: whether the box gets the mount cover is the
+      // Mount cover row's to say, and an unmatched box is uncovered with this switch off.
+      : "Off: this box is not the skein developer box.",
   });
+  // The mount cover, read-only: it follows from the switch above and from whether the box's name
+  // matches a repository, so there is nothing here to set (SKEIN-846 served it, SKEIN-864 draws it).
+  // A server that does not send `exposure` gets no row rather than a guess.
+  const cover = Object.hasOwn(BOX_COVER_SAYS, c.exposure || "") ? BOX_COVER_SAYS[c.exposure] : null;
+  if (cover) rows.push({ key: "exposure", label: "Mount cover", when: BOX_SETTING_WHEN.exposure, kind: "fact", ...cover });
   rows.push({ key: "agent", label: "Agent", when: BOX_SETTING_WHEN.agent, kind: "fact", value: c.agent || "claude" });
   return rows;
 }
@@ -1749,6 +1768,28 @@ function fleetJoinTunnel(status, text) {
   } catch { return null; }
 }
 
+// What the join says above the tunnel's line, when the other machine is reached through SSH and
+// its tunnel is not open: `{ said, tone }`. An offer, not a fault (SKEIN-452), so not in red.
+function fleetJoinTunnelSaid() {
+  return { said: "The other machine is reached through SSH, and the tunnel to it is not open. Run this in a terminal on this Mac:", tone: "" };
+}
+
+// What became of the tunnel to a machine just forgotten, from the forget answer's `tunnel`
+// (`{ ended, said }` or `{ ended: false, prompt }`, SKEIN-1794): a sentence, and the line for the
+// person when the ssh is still running and nobody ended it. Null for a machine not reached
+// through SSH. The line is offered, not demanded: an ssh left running carries nothing to a machine
+// that is forgotten (`Act::Untunnel`'s cost of no), so it is not said as a fault (SKEIN-452).
+function fleetForgetTunnel(answer) {
+  const t = answer && answer.tunnel;
+  if (!t || typeof t !== "object") return null;
+  const said = typeof t.said === "string" ? t.said.trim().replace(/\.$/, "") : "";
+  const prompt = fleetTunnelPrompt(t.prompt);
+  if (prompt) return { said: "Its ssh is still running on this Mac. To end it, run this in a terminal here:", prompt, tone: "" };
+  if (t.ended === true) return { said: "Its tunnel is closed: the warden ended the ssh.", prompt: null, tone: "ok" };
+  if (t.ended === false) return { said: said ? `Its tunnel stays open: ${said}.` : "Its tunnel stays open.", prompt: null, tone: "ok" };
+  return { said: `Whether its tunnel was closed is not known${said ? `: ${said}` : ""}.`, prompt: null, tone: "bad" };
+}
+
 // What the page says while it waits for a tunnel it asked the person to open, from
 // `POST /api/machine/tunnel/up` (`{ up, said }`): `done` once it answers.
 function fleetTunnelWaiting(res) {
@@ -1767,7 +1808,9 @@ function fleetTunnelRow(row) {
   if (r.up === true) return { text: `${name}: the SSH tunnel${through} is up.`, tone: "ok", prompt: null };
   return {
     text: `${name}: the SSH tunnel${through} is not up, so this machine cannot reach ${name}. Open it with the warden, or run the line below in a terminal on this Mac.`,
-    tone: "bad",
+    // Not a fault (SKEIN-452): a tunnel nobody opened is what declining the line leaves, and the
+    // line's own "If you don't" says nothing else changes. Said plainly, in the page's dim voice.
+    tone: "",
     prompt: fleetTunnelPrompt(r.tunnel),
   };
 }
@@ -1782,7 +1825,8 @@ function fleetTunnelOpened(status, text) {
   if (status === 200 && v && v.tunnel) {
     const prompt = fleetTunnelPrompt(v.tunnel);
     const warden = prompt && prompt.wardenSaid ? ` The warden said: ${prompt.wardenSaid}` : "";
-    return { said: `The warden did not open it, so it is yours to run.${warden}`, tone: "bad", prompt };
+    // The warden declining, or not being there, hands the line over; it is not a failure.
+    return { said: `The warden did not open it, so it is yours to run.${warden}`, tone: "", prompt };
   }
   const why = v && typeof v.error === "string" && v.error ? v.error : (raw || `the server answered ${status}`);
   return { said: `Not opened: ${why}`, tone: "bad", prompt: null };
@@ -4757,6 +4801,8 @@ const UPD_WORDS = {
   didNotTake: (h, want, secs) => h
     ? `The restart did not take: after ${secs} seconds this page is still served by ${h.build} (pid ${h.server}), not ${want}. ${h.doorway ? `The doorway (pid ${h.doorway}) holds port ${h.port}.` : `No skein doorway holds port ${h.port}.`} What the doorway says is here:`
     : `The restart did not take: nothing has answered this page for ${secs} seconds. The doorway should be starting ${want}; what it says is here:`,
+  // What leaving the `kill` line unrun leaves (SKEIN-452): the third part of a proposed command.
+  noDoorwayDeclined: h => `If you don't: this server (pid ${h && h.server}) goes on serving this page on the build it runs now, and the installed build waits until this server next stops. Nothing breaks.`,
   restartFailed: why => `Could not restart: ${why}`,
   copy: "Copy",
   copied: "Copied",
@@ -4826,12 +4872,16 @@ function updStalledMinutes(quiet) {
   return Math.max(5, Math.floor((Number(quiet) || 0) / 60));
 }
 
-// What a refused restart says: `{ tone, text, cmd }`, `cmd` a command to copy when there is one.
+// What a refused restart says: `{ tone, text, cmd, declined }`, `cmd` a command to copy when there
+// is one and `declined` what leaving it unrun leaves, "" when there is no command.
 function updRestartRefused(r) {
   r = r || {};
-  if (r.why === "no-doorway") return { tone: "warn", text: UPD_WORDS.noDoorway(r.holder), cmd: r.holder ? `kill ${r.holder.server}` : "" };
-  if (r.why === "nothing-newer") return { tone: "", text: UPD_WORDS.nothingNewer, cmd: "" };
-  return { tone: "warn", text: UPD_WORDS.restartFailed(r.error || r.why || "no reason given"), cmd: "" };
+  if (r.why === "no-doorway") {
+    const cmd = r.holder ? `kill ${r.holder.server}` : "";
+    return { tone: "warn", text: UPD_WORDS.noDoorway(r.holder), cmd, declined: cmd ? UPD_WORDS.noDoorwayDeclined(r.holder) : "" };
+  }
+  if (r.why === "nothing-newer") return { tone: "", text: UPD_WORDS.nothingNewer, cmd: "", declined: "" };
+  return { tone: "warn", text: UPD_WORDS.restartFailed(r.error || r.why || "no reason given"), cmd: "", declined: "" };
 }
 
 // One version's state, in words.

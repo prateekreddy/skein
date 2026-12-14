@@ -40,8 +40,34 @@ pub fn in_test() -> bool {
     cfg!(test) || env::var_os(TEST_MARKER).is_some_and(|v| !v.is_empty())
 }
 
-/// The fleet root: `$SKEIN_FLEET_ROOT`, or `/boxes` — and **a test that has not pinned it is
-/// refused rather than answered**, exactly as [`crate::config::skein_home`] refuses an unpinned
+/// Where a fleet lives when `$SKEIN_FLEET_ROOT` does not say: the shipped default, and on any
+/// machine running skein the owner's LIVE fleet.
+///
+/// A constant, so a test that asserts the default's literal — the `.skein/private` that
+/// box-session.sh's `--tmpfs` covers, the `-boxes-…` transcript slug, the root bootstrap.sh's kit
+/// heredoc carries — compares against this without putting it in the environment. **Putting it in
+/// the environment is refused in a test** ([`fleet_root`] below): that is the one rule for every
+/// such site (SKEIN-676, SKEIN-789), and `docs/decisions/tests-never-reach-a-live-fleet.md` says
+/// why it is a refusal rather than a comment.
+pub const DEFAULT_FLEET_ROOT: &str = "/boxes";
+
+/// Does `root` name the same directory as `default`?
+///
+/// By path components, so `/boxes/`, `//boxes` and `/boxes/.` are all the default; and by the
+/// resolved path when both exist, so a symlink to the live fleet is the live fleet. `default` is a
+/// parameter only so the symlink arm can be proved against a fixture on a machine with no `/boxes`.
+fn names_the_fleet_root(root: &str, default: &Path) -> bool {
+    if Path::new(root).components().eq(default.components()) {
+        return true;
+    }
+    match (fs::canonicalize(root), fs::canonicalize(default)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// The fleet root: `$SKEIN_FLEET_ROOT`, or [`DEFAULT_FLEET_ROOT`] — and **a test that has not
+/// pinned it, or has pinned it AT the default, is refused rather than answered**, exactly as [`crate::config::skein_home`] refuses an unpinned
 /// `$SKEIN_HOME` (SKEIN-626).
 ///
 /// One definition, because there were two — this one and a byte-identical copy in `place`, which
@@ -63,8 +89,28 @@ pub fn in_test() -> bool {
 /// The refusal names both variables for the same reason `skein_home`'s does — a test that resolves
 /// a fleet path usually needs the home as well, and being told about one variable at a time costs
 /// two runs.
+///
+/// **Pinning the default is refused too** (SKEIN-676, SKEIN-789). Eleven unit tests, when this was
+/// written, set `$SKEIN_FLEET_ROOT` to `/boxes` so they could assert the strings production builds
+/// on a real fleet. None of them opened a path, and the only thing that kept it so was a comment saying
+/// "nothing here opens a path" — so the ninth, copied from them, could stat or write the live fleet
+/// and nothing would object. The rule chosen was the one that makes that impossible rather than
+/// commented on: every fleet path skein opens is derived from this function, so refusing the
+/// default HERE refuses it before any path-opening call can be reached, in this process and in any
+/// `skein` or `skein-server` it spawns (they inherit `$SKEIN_TEST`). A marker that path-opening
+/// calls checked was the alternative, and it is only as good as the list of calls that check it —
+/// the defect would again be an absence. A test that wants the default's literal compares against
+/// [`DEFAULT_FLEET_ROOT`]; everything else points at a fixture.
 pub fn fleet_root() -> String {
     if let Some(root) = env::var("SKEIN_FLEET_ROOT").ok().filter(|v| !v.is_empty()) {
+        assert!(
+            !(in_test() && names_the_fleet_root(&root, Path::new(DEFAULT_FLEET_ROOT))),
+            "$SKEIN_FLEET_ROOT is pinned at {root} in a test process (${TEST_MARKER}), which is \
+             the shipped default and, on any machine running skein, the owner's LIVE fleet. A test \
+             that resolves fleet paths there is one call away from reading or writing real boxes \
+             (SKEIN-676, SKEIN-789). Pin it at this test's own temp directory, and compare against \
+             `util::DEFAULT_FLEET_ROOT` where the default's literal is what is under test."
+        );
         return root;
     }
     assert!(
@@ -76,7 +122,7 @@ pub fn fleet_root() -> String {
          own temp directory — and $SKEIN_HOME with it, since anything resolving a fleet path \
          almost certainly resolves a home too."
     );
-    "/boxes".to_string()
+    DEFAULT_FLEET_ROOT.to_string()
 }
 
 pub fn with_lock<T>(lock_path: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -1755,6 +1801,45 @@ pub(crate) mod probe {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::testutil::{env_lock, env_pins, sb, secs_ago, tempdir};
+
+    /// **A test cannot pin the live fleet root and be answered** (SKEIN-676, SKEIN-789). Fails if
+    /// `fleet_root` stops checking a pinned value against the default — the shape eleven tests
+    /// relied on a comment to keep safe — or checks it only by exact string, so `/boxes/` slips by.
+    #[test]
+    fn a_test_that_pins_the_default_fleet_root_is_refused() {
+        let _g = env_lock();
+        let fixture = tempdir();
+        let mut env = env_pins();
+        for spelling in [DEFAULT_FLEET_ROOT, "/boxes/", "//boxes", "/boxes/."] {
+            env.set("SKEIN_FLEET_ROOT", spelling);
+            let answer = std::panic::catch_unwind(fleet_root);
+            assert!(
+                answer.is_err(),
+                "a test pinned $SKEIN_FLEET_ROOT at {spelling:?} and was answered {answer:?}"
+            );
+        }
+        // Non-vacuity: the refusal is about the default, not about pinning.
+        env.set("SKEIN_FLEET_ROOT", &fixture);
+        assert_eq!(fleet_root(), fixture.to_str().unwrap());
+    }
+
+    /// A symlink to the live fleet is the live fleet. Proved against a fixture standing in for the
+    /// default, so it holds on a machine with no `/boxes`. Fails if the resolved-path arm goes.
+    #[test]
+    fn a_link_to_the_default_fleet_root_names_it() {
+        let scratch = tempdir();
+        let default = scratch.join("boxes");
+        let other = scratch.join("elsewhere");
+        fs::create_dir_all(&default).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let link = scratch.join("alias");
+        std::os::unix::fs::symlink(&default, &link).unwrap();
+        assert!(names_the_fleet_root(link.to_str().unwrap(), &default));
+        assert!(!names_the_fleet_root(other.to_str().unwrap(), &default));
+    }
+
     /// What would make it fail: `read_settled_with` answering the first miss, so a file that
     /// appears between the two looks (a rename finishing) reads as absent.
     #[test]
@@ -1772,9 +1857,6 @@ mod tests {
         assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
         let _ = fs::remove_dir(&dir);
     }
-
-    use super::*;
-    use crate::testutil::{env_lock, env_pins, sb, secs_ago, tempdir};
 
     /// A command that could not run says **which** way it could not run.
     ///
