@@ -1283,8 +1283,20 @@ CITATION = re.compile(
 
 # Directories that are not this repository's own text. `upstream/` is a submodule and `target/`
 # is build output; a citation must not be allowed to resolve into either, and neither may add a
-# second candidate that turns a good citation ambiguous.
-NOT_OURS = (".git", "node_modules", "target", ".target", "upstream", "__pycache__")
+# second candidate that turns a good citation ambiguous. The list is `docs/not-ours.txt`, which
+# `skein usage --rereads` embeds for technique T6, so the two can never disagree (SKEIN-1081).
+def not_ours():
+    """The directory names in `docs/not-ours.txt`, one per line, `#` lines skipped."""
+    with open(os.path.join(ROOT, "docs", "not-ours.txt"), encoding="utf-8") as f:
+        names = tuple(
+            line.strip() for line in f if line.strip() and not line.lstrip().startswith("#")
+        )
+    if not names:
+        sys.exit("prose-check: docs/not-ours.txt names no directory, so nothing is left out")
+    return names
+
+
+NOT_OURS = not_ours()
 
 # Where citations are read from. Wider than `prose_sources()`, for the reason argued above.
 CITATION_DIRS = ["docs", "src", "tests", "tools", "cockpit", "warden"]
