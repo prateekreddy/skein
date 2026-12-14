@@ -125,7 +125,8 @@ def world_from_tree():
               "which file the bootstrap is (`const BOOTSTRAP_SH = include_str!(…)`)", INSTALL_RS)
     path = os.path.relpath(os.path.normpath(os.path.join(os.path.dirname(INSTALL_RS), rel)))
     boot = read(path)
-    slug = one(r'^url="\$\{SKEIN_SOURCE_URL:-https://github\.com/([^/"]+/[^/"]+?)(?:\.git)?\}"',
+    slug = one(r'^url="\$\{SKEIN_SOURCE_URL:-' + re.escape("https://github.com/")
+               + r'([^/"]+/[^/"]+?)(?:\.git)?\}"',
                boot, "the repository it clones by default (`url=\"${SKEIN_SOURCE_URL:-…}\"`)", path)
     kit_boot = one(r'^fleet_kit="\$skein_home/([^"/]+)"', boot,
                    "where it writes the fleet kit (`fleet_kit=\"$skein_home/…\"`)", path)
