@@ -94,7 +94,12 @@ async function openAt(host) {
   page.on("response", r => { if (r.status() >= 500) noise.push(`[${r.status()}] ${r.url()}`); });
   page.on("websocket", w => { if (w.url().includes(`/${BOX}/terminal`)) sockets[host]++; });
   await page.goto(`http://${host}:${port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => typeof openBox === "function" && typeof terms !== "undefined");
+  try {
+    await page.waitForFunction(() => typeof openBox === "function" && typeof terms !== "undefined", null, { timeout: 15000 });
+  } catch (e) {
+    const body = await page.evaluate(() => document.body?.innerText?.slice(0, 300) || "").catch(() => "");
+    throw new Error(`the page at ${host} never became the cockpit: at ${page.url()}, reading ${JSON.stringify(body)}; ${noise.join(" | ")}`);
+  }
   return page;
 }
 
