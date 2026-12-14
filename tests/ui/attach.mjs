@@ -136,6 +136,12 @@ exit 0
   // and will not confirm, and skein kills the process it spawned — a wrapper shell would die and
   // leave the sleeper behind, which is a different and worse thing to be testing. Everything else
   // runs for real (SKEIN-269).
+  //
+  // **And it does take the bytes**: the real shell runs the write first, so the file is at the drop
+  // path, whole, before the stand-in stops answering (SKEIN-319). That is the box this case is
+  // about — everything arrived and nothing was confirmed — and the only one in which a partial
+  // left behind could be seen. Matched on the write (`cat > `) and not on the name alone, because
+  // the cleanup skein runs afterwards names the same file and has to run for real too.
   const boxbin = path.join(root, "boxbin");
   fs.mkdirSync(boxbin);
   const stallDir = fleetPathDirs()[0];
@@ -167,7 +173,7 @@ exit 0
   writeExecutable(stub, `#!/bin/sh
 export SKEIN_TEST_FIXTURE='${root}'
 printf '%s\n' "$*" >> ${stalls}
-case "$*" in *skein-stall*) exec sleep 60 ;; esac
+case "$*" in *"cat > "*skein-stall*) /usr/bin/bash "$@"; exec sleep 60 ;; esac
 exec /usr/bin/bash "$@"
 `);
 
@@ -459,6 +465,17 @@ try {
   //     `sbx exec -i` when this was written; there has been no `sbx` hop since SKEIN-576.)
   const w5 = pageWorld(base, SID, new Map());
   const began = Date.now();
+  // Where the stalled write put its file, read from the crossing the stub recorded rather than
+  // rebuilt from the page's batch id: it is the path `drop_dest` chose, quoted as skein quoted it.
+  const stalledPath = () => {
+    const log = fs.existsSync(fx.stalls) ? fs.readFileSync(fx.stalls, "utf8") : "";
+    return (log.match(/cat > '?(\/tmp\/skein-drop-[^'\s]+\/skein-stall\.png)/) || [])[1] || "";
+  };
+  const stalledFile = () => {
+    const at = stalledPath();
+    return { named: !!at, exists: !!at && fs.existsSync(at), size: at && fs.existsSync(at) ? fs.statSync(at).size : 0 };
+  };
+  const partial = { during: null, after: null };
   // Watched WHILE the upload is outstanding, because that is the only window the stand-in exists
   // in: skein kills the process it spawned the moment the stall budget runs out, so by the checks
   // below there is nothing left to ask. Asked through `sighting`, which answers which SURFACE the
@@ -478,6 +495,9 @@ try {
         if (p.args !== "sleep 60") continue;
         const where = sighting(p, fx.root);
         if (where) {
+          // The stand-in only exists once the write has run, so this is the moment the partial is
+          // there to be seen: the presence check 13's absence is measured against.
+          partial.during = stalledFile();
           return { argv: p.args, where,
             stated: stated ? sighting(p, stated) : "the stub exports no variable at all" };
         }
@@ -496,6 +516,8 @@ try {
   const stalledFor = Date.now() - began;
   const standIn = await standInSeen;
   const refusal = w5.said.find(m => m.startsWith("attach failed:")) || "";
+  partial.after = stalledFile();
+  if (stalledPath()) dropped.add(stalledPath().split("/").slice(0, 3).join("/"));
 
   // 10. The fixture's own integrity, asserted instead of assumed — and the check whose absence let
   //     SKEIN-859 read as a product defect. The two checks below are about a box that will NOT
@@ -549,6 +571,18 @@ try {
       namesTheBox: w5.said.some(m => m.includes(`no answer from ${BOX} yet`)),
       talksTheReaderDown: w5.said.some(m => m.includes("attaching it again will not make this one faster")) },
     { saidStillGoing: true, namesTheBox: true, talksTheReaderDown: true },
+  );
+
+  // 13. And what it leaves in the box (SKEIN-319). Every byte reached the drop path and the box
+  //     never confirmed, so the reader was told the attach failed — and the file at that path must
+  //     go, as it does when the body itself fails, or an agent can be pointed at it and open a file
+  //     nobody vouched for. `during` is the presence, seen while the box was still not answering;
+  //     `after` is the refusal's. Take the `discard_partial` out of `stream_upload`'s `finish` arm
+  //     and `after` reads `{ named: true, exists: true, size: 1024 }`.
+  t.check(
+    "a write the box never confirms leaves nothing at the drop path once it is refused",
+    partial,
+    { during: { named: true, exists: true, size: 1024 }, after: { named: true, exists: false, size: 0 } },
   );
 
   term.ws.close();

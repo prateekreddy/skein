@@ -418,7 +418,14 @@ async fn stream_upload(
     }
     let said = sink.finish().await;
     clock.verdict = clock.lap();
-    said?;
+    // Every byte went in and the box never said the file is written — a write that would not exit,
+    // or one that failed (a full disk). What is at `path` is then whatever got there, and it is
+    // removed exactly as the body loop's failure removes it (SKEIN-319). No `abandon` first:
+    // `finish` has consumed the sink, and its deadline has already ended the write's group.
+    if let Err(e) = said {
+        discard_partial(name, &path).await;
+        return Err(e);
+    }
     Ok(path)
 }
 
