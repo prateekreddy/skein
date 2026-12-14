@@ -1603,8 +1603,9 @@ fn missing_in_the_sandbox(tool: &str, why: &str) -> String {
         other => other,
     };
     format!(
-        "missing in the sandbox — {why}. `sudo apt-get install -y {package}` in the fleet sandbox \
-         puts it there; `skein doctor` asks again each time it runs"
+        "missing in the sandbox — {why}. Installing the `{package}` \
+         package in the fleet sandbox puts it there (`apt-get install -y {package}`, as root); \
+         `skein doctor` asks again each time it runs"
     )
 }
 
@@ -2232,12 +2233,12 @@ mod tests {
     fn a_tool_missing_in_the_sandbox_names_its_package() {
         assert_eq!(
             super::missing_in_the_sandbox("bwrap", "without it a box shares another box's /tmp"),
-            "missing in the sandbox — without it a box shares another box's /tmp. `sudo apt-get \
-             install -y bubblewrap` in the fleet sandbox puts it there; `skein doctor` asks again \
-             each time it runs"
+            "missing in the sandbox — without it a box shares another box's /tmp. Installing the \
+             `bubblewrap` package in the fleet sandbox puts it there (`apt-get install -y \
+             bubblewrap`, as root); `skein doctor` asks again each time it runs"
         );
         assert!(
-            super::missing_in_the_sandbox("tmux", "x").contains("`sudo apt-get install -y tmux`"),
+            super::missing_in_the_sandbox("tmux", "x").contains("(`apt-get install -y tmux`, as"),
             "{}",
             super::missing_in_the_sandbox("tmux", "x")
         );

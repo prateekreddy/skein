@@ -606,7 +606,13 @@ mod tests {
         );
         assert!(!one.fix.contains("prune"), "{}", one.fix);
 
-        // Asked and not answered is not a fault — the third state exists for exactly this.
+        // Asked and not answered is not a fault — the third state exists for exactly this. Pinned,
+        // because a reading with no total names `df -Pm` on the fleet root (SKEIN-752), and an
+        // unpinned `fleet_root` in a test refuses rather than answer `/boxes`.
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", home.join("no-fleet-here"));
         let blind = disk_verdict(
             &crate::fleet::FleetResources::default(),
             "fleet",

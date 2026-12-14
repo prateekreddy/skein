@@ -579,51 +579,55 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\" — the directory is there, but nothing in this namespace is mounted at it. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1606"]
-line = "\"missing in the sandbox — {why}. `sudo apt-get install -y {package}` in the fleet sandbox \\"
+["src/bin/skein.rs:1607"]
+line = "package in the fleet sandbox puts it there (`apt-get install -y {package}`, as root); \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1793"]
+["src/bin/skein.rs:1794"]
 line = "return Err(skein::runtime::runtime_refusal(&agent));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1830"]
+["src/bin/skein.rs:1831"]
 line = "let Some((program, args)) = argv.split_first() else {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1838"]
+["src/bin/skein.rs:1839"]
 line = "\"{program} exited non-zero ({s}) — what it printed is above this line\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1841"]
+["src/bin/skein.rs:1842"]
 line = "\"sbx\" => \"sbx not found on PATH — attaching from the host needs the sbx CLI\".into(),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1845"]
+["src/bin/skein.rs:1846"]
 line = "\"running {program}: {e} — it did not start, so nothing reached the box\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1940"]
+["src/bin/skein.rs:1941"]
 line = "\"{} of {total} box{} could not be copied out ({}) — that work is still only inside \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1977"]
+["src/bin/skein.rs:1978"]
 line = "let asked = [(\"memory\", memory), (\"cpus\", cpus), (\"disk\", disk)]"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1979"]
+["src/bin/skein.rs:1980"]
 line = ".filter(|(_, v)| !v.trim().is_empty())"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1984"]
+["src/bin/skein.rs:1985"]
 line = "\"\\n\\nThe size you asked for ({asked}) is not in that create line — it renders the size \\"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:2008"]
+line = "if !skein::runtime::valid_runtime(runtime) {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein.rs:2009"]
 line = "return Err(skein::runtime::runtime_refusal(runtime));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:2028"]
+["src/bin/skein.rs:2029"]
 line = "return Err(skein::runtime::runtime_refusal(&agent));"
 window = "if !skein::runtime::valid_runtime(&agent) {\u000breturn Err(skein::runtime::runtime_refusal(&agent));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
