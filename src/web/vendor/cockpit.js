@@ -1243,8 +1243,15 @@ function fleetJobs(view) {
     id: j.id,
     cmd: j.short || String(j.command || "").split(" ").slice(0, 2).join(" ") || j.id,
     command: j.command || "",
-    where: [j.box, j.repo].filter(Boolean).join(" · "),
+    // Another machine's job, run here in its visiting box (SKEIN-1744): whose it is, as skein
+    // recorded it, rather than the visiting box's own name.
+    where: j.from || [j.box, j.repo].filter(Boolean).join(" · "),
   });
+  // A job running on another machine (`sent`, SKEIN-1744) is running, there: it holds no cores
+  // here, and Stop tells that machine.
+  const sent = jobs.filter(j => j.state === "sent").map(j => ({
+    ...line(j), line: [`on ${j.on || "another machine"}`, fleetSpan(j.secs)].join(" · "), first: "", ago: "",
+  }));
   const running = jobs.filter(j => j.state === "granted").map(j => {
     const parts = [];
     const granted = j.granted_cores || j.cores;
@@ -1255,7 +1262,8 @@ function fleetJobs(view) {
     if (flNum(j.expect_secs) && j.expect_secs > j.secs) parts.push(`usually ends in about ${fleetSpan(j.expect_secs - j.secs)}`);
     return { ...line(j), line: parts.join(" · "), first: "", ago: "" };
   });
-  const waiting = jobs.filter(j => j.state !== "granted").map(j => {
+  running.push(...sent);
+  const waiting = jobs.filter(j => j.state !== "granted" && j.state !== "sent").map(j => {
     const parts = [];
     if (j.reason) parts.push(j.reason);
     else parts.push(j.min && j.min < j.cores ? `needs ${j.min}–${j.cores} cores` : `needs ${flCores(j.cores)}`);
@@ -4249,6 +4257,20 @@ function newBoxRepos(repos, archived, here) {
 // The line that stopped boxes fold into, as the key a person's click is remembered under. Not a
 // legal repo id (repo ids are slugs), so it cannot collide with one.
 const RAIL_STOPPED = " stopped";
+
+// Every visiting box's name starts with this (`repos::VISITING_PREFIX`): a box skein made to run
+// another machine's heavy job (SKEIN-1742). No repo a person adds may take the prefix (SKEIN-1796),
+// and every box of a person's repo is named after its repo, so the name is skein's alone to give.
+const VISITING_PREFIX = "visiting-";
+
+// The boxes the page shows, from `/api/boxes` (SKEIN-1799): a visiting box is not one. It has no
+// agent, so nothing a box row offers (open, attach, ask, restart) means anything for it, and its
+// job is already on Fleet's Heavy jobs, as "from m3-max · synapse/amber-fox" (SKEIN-1744). An entry
+// with no name is nothing the page could draw, and goes too.
+function personsBoxes(boxes) {
+  return (Array.isArray(boxes) ? boxes : [])
+    .filter(b => b && typeof b.name === "string" && !b.name.startsWith(VISITING_PREFIX));
+}
 
 // The engine's states the groups do not know (SKEIN-1629), each with the dot it means: a start under
 // way is work, a failed start needs you, and a box whose engine went quiet is up but unread, which

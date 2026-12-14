@@ -12,8 +12,10 @@ async function readJson(url) {
 let NX_KNOWN_BOXES = null;
 async function loadBoxes() {
   try {
-    const boxes = await readJson("/api/boxes");
-    if (!Array.isArray(boxes)) return;
+    const listed = await readJson("/api/boxes");
+    if (!Array.isArray(listed)) return;
+    // Without the visiting boxes, which run other machines' jobs and are Fleet's (SKEIN-1799).
+    const boxes = personsBoxes(listed);
     NX.boxes = boxes;
     NX.boxesAt = Date.now();
     // A tab for a box this page knew and this list leaves out goes, and the view is saved without
