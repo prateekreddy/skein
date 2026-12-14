@@ -1476,6 +1476,69 @@ mod tests {
         );
     }
 
+    /// **The memory bridge links the directory Claude Code reads, for a path with a dot in it**
+    /// (SKEIN-1346). Claude Code names a project's directory by mapping every character that is not
+    /// an ASCII letter or digit to `-`; the bridge mapped only `/`, so for a checkout under a box
+    /// named `api.v2` it linked `-…-api.v2` while Claude Code read `-…-api-v2`, and that box's
+    /// memory never reached the store. The fixture path carries a dot, the box-name case, and an
+    /// underscore, which the old mapping also kept.
+    ///
+    /// What would make it fail: the slug mapping `/` alone again (no link where Claude Code looks).
+    #[test]
+    fn the_memory_bridge_links_where_claude_code_looks_for_a_dotted_path() {
+        let block: String = BOOTSTRAP_SH
+            .lines()
+            .skip_while(|l| !l.starts_with("# --- memory bridge"))
+            .take_while(|l| !l.starts_with("# --- memory index coverage"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            block.contains("home_proj="),
+            "the bootstrap has no memory bridge to run"
+        );
+        let dir = tempdir();
+        let root = dir.as_ref() as &std::path::Path;
+        let home = root.join("home");
+        let store = root.join("store");
+        let cwd = root.join("boxes").join("api.v2").join("my_tree");
+        for d in [&home, &store, &cwd] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let out = box_shell(root)
+            .arg("-c")
+            .arg(format!(
+                "set -uo pipefail\ncwd=\"$1\"\nstore=\"$2\"\nvmid=test\n{block}\n"
+            ))
+            .arg("bridge")
+            .arg(&cwd)
+            .arg(&store)
+            .env("HOME", &home)
+            .output()
+            .expect("bash to run the bootstrap's memory bridge");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // Claude Code's own rule, written out here rather than borrowed from the script under test.
+        let slug: String = cwd
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        assert!(
+            slug.contains("-api-v2-my-tree"),
+            "the fixture path lost the characters this test is about: {slug}"
+        );
+        let link = home.join(".claude/projects").join(&slug).join("memory");
+        assert_eq!(
+            std::fs::read_link(&link).ok(),
+            Some(store.join("memory")),
+            "no memory link at {}, where Claude Code reads this project's memory",
+            link.display()
+        );
+    }
+
     /// **A memory file `MEMORY.md` does not link is named at boot, and the boot goes on.**
     ///
     /// Recall goes through `MEMORY.md`, so a memory the index does not link is never read: the

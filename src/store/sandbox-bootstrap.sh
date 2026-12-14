@@ -87,9 +87,14 @@ if [ -n "$vmid" ]; then
 fi
 
 # --- memory bridge: per-$HOME memory dir → the shared store's memory/ (live, cross-box) ----------
-# Claude's memory tool writes to ~/.claude/projects/<slug>/memory (slug = cwd with '/'→'-'). Point
-# that at the store's memory/ (a RW mount) so memory is the project's, shared across its boxes.
-slug="$(printf '%s' "$cwd" | sed 's#/#-#g')"
+# Claude's memory tool writes to ~/.claude/projects/<slug>/memory. Point that at the store's memory/
+# (a RW mount) so memory is the project's, shared across its boxes.
+#
+# The slug is Claude Code's: EVERY character that is not an ASCII letter or digit becomes '-', not
+# only '/' (SKEIN-1346), so `/home/agent/.cache` is `-home-agent--cache`. Mapping '/' alone put the
+# link in a directory Claude Code never reads for any path with a dot in it, and a box name may hold
+# one (`util::valid_name`). `LC_ALL=C` so the class means ASCII whatever the box's locale.
+slug="$(printf '%s' "$cwd" | LC_ALL=C sed 's#[^A-Za-z0-9]#-#g')"
 home_proj="$HOME/.claude/projects/$slug"
 mem_link="$home_proj/memory"
 canonical_mem="$store/memory"
