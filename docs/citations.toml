@@ -42,6 +42,11 @@ commit = "0fdfb532babf5f468a5f1356143e687b398edb99"
 subject = "cut(server): /api/machine/pressure, which nothing asks for (SKEIN-1823)"
 date = "2026-12-14T08:33:22Z"
 
+[citations."10d6160e"]
+commit = "10d6160e026b8f61ef1984de8b88baecea7cdb87"
+subject = "docs(survey): three rows cite the line they talk about, and a green line-cite-check says what it proves"
+date = "2026-09-23T20:09:39Z"
+
 [citations."11e295a"]
 commit = "11e295a9381480aae1df9d0782c35e75e2003bad"
 subject = "feat(fleet): create and destroy are asked of the warden, from host skein"
@@ -71,6 +76,11 @@ date = "2026-08-20T15:07:16Z"
 commit = "2f15f38106113d046d3779185b620da4865cb914"
 subject = "fix(isolation): the tree its user works in is not in the sandbox at all"
 date = "2026-08-21T04:44:16Z"
+
+[citations."37cf40a3"]
+commit = "37cf40a3c447d724e17434aa002aff10f9ebdcae"
+subject = "test(platform_gates): the mailbox's send-time refusal test is declared Linux-only with its reason (SKEIN-1682)"
+date = "2026-12-12T01:40:42Z"
 
 [citations."3a462f2"]
 commit = "3a462f2818932834688db81dd36d9c31950b788c"
@@ -210,6 +220,11 @@ subject = "docs: point the rest of the bare src/fleet.rs mentions at src/fleet/ 
 date = "2026-09-23T09:26:44Z"
 
 [citations."dbe2318"]
+commit = "dbe2318f9f3bdba92b2e1e97f949a50fbd4257c6"
+subject = "refactor: delete four more guards on a fleet name that cannot be blank, and stop a fifth living in a fixture"
+date = "2026-09-10T16:38:54Z"
+
+[citations."dbe2318f"]
 commit = "dbe2318f9f3bdba92b2e1e97f949a50fbd4257c6"
 subject = "refactor: delete four more guards on a fleet name that cannot be blank, and stop a fifth living in a fixture"
 date = "2026-09-10T16:38:54Z"
