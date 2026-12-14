@@ -17,10 +17,10 @@
 #
 # ## Why the toolchain is not the sandbox's own
 #
-# `box-session.sh` binds `~/.cargo` and `~/.rustup` read-write into EVERY box (architecture §9.2:
-# no shared writable path may contain anything another box executes). Building the server with
-# those would put the process that holds the fleet's credentials downstream of a compiler any box
-# can overwrite — worse than the host build this replaces, where the sandbox's most privileged
+# `box-session.sh` once bound `~/.cargo` and `~/.rustup` read-write into EVERY box (`share_paths`,
+# gone since SKEIN-1350; architecture §9.2: no shared writable path may contain anything another box
+# executes). Building the server with those put the process that holds the fleet's credentials
+# downstream of a compiler any box could overwrite — worse than the host build this replaces, where the sandbox's most privileged
 # process was the one thing the sandbox did not build. So CARGO_HOME and RUSTUP_HOME are pointed at
 # a private toolchain under the fleet root's `.skein`, which the launcher binds read-ONLY into
 # boxes. Doing nothing is the unsafe option here, which is why it is spelled out.
