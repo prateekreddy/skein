@@ -646,6 +646,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             axum::routing::delete(api_git_grant_revoke),
         )
         .route("/api/boxes/:name/privileged", post(api_set_box_privileged))
+        // Starting one box with no mount cover, allowed or not (SKEIN-863).
+        .route("/api/boxes/:name/uncovered", post(api_set_box_uncovered))
         .route("/api/fleet/git-probe", post(api_git_probe))
         .route("/api/fleet/git-credentials", post(api_git_credential))
         .route("/api/fleet/identities", post(api_identity_create))

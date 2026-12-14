@@ -295,6 +295,7 @@ pub fn refuse_if_uncovered(name: &str) -> Result<(), String> {
          To start it uncovered anyway, having read that, add --uncovered to the command you just \
          ran:\n\
          \x20 skein start {name} --uncovered   \u{2014} or skein attach {name} --uncovered\n\
+         or, in the cockpit, turn on \"Start uncovered\" under Mount cover in {name}'s settings.\n\
          skein remembers that for {name}, so its restarts, attaches and heals do not ask again."
     ))
 }

@@ -542,6 +542,23 @@ pub(super) async fn api_set_box_privileged(
     }
 }
 
+/// Let one box start with no mount cover, or take that permission away (SKEIN-863). Next start.
+///
+/// The cockpit's half of `skein start <box> --uncovered`: the same `declared/<box>/uncovered` flag
+/// through the same [`skein::fleet::allow_uncovered`], so the refusal in `fleet::refuse_if_uncovered`
+/// can name a switch as well as a command. The body is privileged's, and so is the guard: the
+/// router's `gate` layer, which a box fails because the fleet's token is out of its reach. A box
+/// granting itself this would hand itself every other repository's files.
+pub(super) async fn api_set_box_uncovered(
+    Path(name): Path<String>,
+    Json(r): Json<PrivilegedReq>,
+) -> Response {
+    match skein::fleet::allow_uncovered(&name, r.on) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

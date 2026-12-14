@@ -53,8 +53,9 @@ pub fn uncovered_is_allowed(name: &str) -> bool {
 
 /// Let `name` start with no mount cover, or take that permission away.
 ///
-/// Written by `skein start <box> --uncovered`, which is the deliberate act [`refuse_if_uncovered`]
-/// names. It persists on purpose: the refusal is met once, and every later restart, attach and
+/// Written by `skein start <box> --uncovered`, or by the "Start uncovered" switch on the box's
+/// settings in the cockpit (`POST /api/boxes/<name>/uncovered`, SKEIN-863) — the two deliberate
+/// acts [`refuse_if_uncovered`] names. It persists on purpose: the refusal is met once, and every later restart, attach and
 /// heal of that box would otherwise meet it again with no way to answer from where the person is
 /// standing — `ensure_box_session` runs inside the server, where nobody is typing flags.
 pub fn allow_uncovered(name: &str, on: bool) -> Result<(), String> {
@@ -356,6 +357,45 @@ mod tests {
                 "{flag} was written where the box can rewrite it"
             );
         }
+    }
+
+    /// **The refusal names the cockpit's switch, by the label the cockpit draws** (SKEIN-863).
+    ///
+    /// A refusal that names a control the page does not have strands the person reading it, so the
+    /// two strings are checked against each other rather than each against itself. The command
+    /// stays in the refusal beside it, and the repository stays first: the switch is the escape.
+    ///
+    /// What makes this fail: the sentence naming "Start uncovered" dropped from
+    /// `refuse_if_uncovered`, or the row in `boxSettingRows` renamed without it.
+    #[test]
+    fn the_refusal_names_the_switch_the_settings_pane_draws() {
+        let _g = env_lock();
+        let home = tempdir();
+        std::env::set_var("SKEIN_HOME", &home);
+        let page = include_str!("../../cockpit/src/boxview.mjs");
+        assert!(
+            page.contains(r#"label: "Start uncovered""#),
+            "the box settings pane has no row labelled \"Start uncovered\""
+        );
+
+        let refusal = refuse_if_uncovered("adrift-main")
+            .expect_err("a box that matches no repository was not refused");
+        assert!(
+            refusal.contains(r#""Start uncovered""#),
+            "the refusal does not name the cockpit's switch: {refusal}"
+        );
+        let (repo, flag, switch) = (
+            refusal.find("`skein add").unwrap(),
+            refusal.find("--uncovered").unwrap(),
+            refusal.find("Start uncovered").unwrap(),
+        );
+        assert!(
+            repo < flag && repo < switch,
+            "the escape is offered before the repository: {refusal}"
+        );
+
+        allow_uncovered("adrift-main", true).unwrap();
+        assert_eq!(refuse_if_uncovered("adrift-main"), Ok(()));
     }
 
     /// A value left at the old path is ignored, not migrated.

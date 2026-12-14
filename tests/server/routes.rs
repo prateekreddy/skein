@@ -593,6 +593,101 @@ fn a_boxs_settings_say_whether_it_is_covered() {
     );
 }
 
+/// **The Start uncovered switch grants and revokes through its route, and a box cannot reach it**
+/// (SKEIN-863).
+///
+/// Granted and revoked against a real server, read back two ways: the file the refusal reads
+/// (`declared/<box>/uncovered`) and the settings field the pane draws the switch from. Then the
+/// same request with no token, which is what a box can send: the fleet's token is out of its
+/// reach. It must be refused exactly as the privileged route refuses it, the same status and the
+/// same words, with nothing written.
+///
+/// What makes this fail: the route missing from the router (404 rather than 204), the handler
+/// writing `on: true` whatever it is sent (the revoke leaves the file), `uncovered_allowed` left
+/// out of `api_box_settings`, or the route moved somewhere the `gate` layer does not cover (the
+/// bare request then writes the flag).
+#[test]
+fn the_uncovered_switch_grants_and_revokes_and_a_box_cannot_reach_it() {
+    let dir = token_home("uncovered-863");
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", dir.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&dir))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env_remove("SKEIN_SHARED")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let flag = dir.join("declared/adrift-main/uncovered");
+    let json = "Content-Type: application/json\r\n";
+    let allowed = || -> serde_json::Value {
+        let (_, body) = http_get(&addr, "/api/boxes/adrift-main/settings");
+        let v: serde_json::Value =
+            serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("null"))
+                .unwrap_or_default();
+        v["uncovered_allowed"].clone()
+    };
+    assert_eq!(
+        allowed(),
+        serde_json::json!(false),
+        "allowed before anyone said so"
+    );
+
+    let (st, body) = http_post(
+        &addr,
+        "/api/boxes/adrift-main/uncovered",
+        json,
+        br#"{"on":true}"#,
+    );
+    assert_eq!(st, 204, "the grant was not accepted: {body}");
+    assert_eq!(
+        std::fs::read_to_string(&flag).ok().as_deref(),
+        Some("1"),
+        "the grant did not write the flag the refusal reads"
+    );
+    assert_eq!(
+        allowed(),
+        serde_json::json!(true),
+        "the settings do not say it is allowed"
+    );
+
+    let (st, body) = http_post(
+        &addr,
+        "/api/boxes/adrift-main/uncovered",
+        json,
+        br#"{"on":false}"#,
+    );
+    assert_eq!(st, 204, "the revoke was not accepted: {body}");
+    assert!(!flag.exists(), "the revoke left the flag on disk");
+    assert_eq!(
+        allowed(),
+        serde_json::json!(false),
+        "the settings still say it is allowed"
+    );
+
+    // From a box: no token. The privileged route's answer is the yardstick.
+    let bare = |route: &str| {
+        let raw = format!(
+            "POST {route} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n{json}\
+             Content-Length: 11\r\n\r\n{{\"on\":true}}"
+        );
+        let (st, full) = send(&addr, &format!("POST {route} (no token)"), raw.as_bytes());
+        (st, full.split("\r\n\r\n").nth(1).unwrap_or("").to_string())
+    };
+    let privileged = bare("/api/boxes/adrift-main/privileged");
+    let uncovered = bare("/api/boxes/adrift-main/uncovered");
+    assert_eq!(
+        privileged.0, 401,
+        "the yardstick is not a refusal: {privileged:?}"
+    );
+    assert_eq!(
+        uncovered, privileged,
+        "a box is not refused the uncovered switch as it is the privileged one"
+    );
+    assert!(!flag.exists(), "a request without the token wrote the flag");
+}
+
 /// **Forgetting a write token answers once the boxes' copies are taken back, and says what could
 /// not be** (SKEIN-1278).
 ///

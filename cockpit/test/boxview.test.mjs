@@ -173,6 +173,28 @@ test("the privileged switch is called the skein developer box", () => {
   for (const r of [on, off]) assert.doesNotMatch(`${r.label} ${r.hint}`, /workshop/i);
 });
 
+// SKEIN-863: the switch that lets a box start uncovered is under Mount cover, and only where it
+// means something: a box that matches no repo, or one already allowed (so it can be taken back).
+test("Start uncovered is offered only for an uncovered box, or one already allowed", () => {
+  const keys = cur => boxSettingRows(cur, []).map(r => r.key);
+  const covered = keys({ repo: "alpha", exposure: "covered" });
+  assert.ok(!covered.includes("uncovered"), "a covered box is offered the switch");
+  assert.ok(!keys({ exposure: "workshop" }).includes("uncovered"), "the developer box is offered the switch");
+  const adrift = keys({ exposure: "uncovered" });
+  assert.equal(adrift[adrift.indexOf("exposure") + 1], "uncovered", `the switch is not right under Mount cover: ${adrift}`);
+  const stale = boxSettingRows({ repo: "alpha", exposure: "covered", uncovered_allowed: true }, []).find(r => r.key === "uncovered");
+  assert.ok(stale && stale.value === true, "an allowed box that is covered now cannot have the permission taken back");
+  const off = boxSettingRows({ exposure: "uncovered" }, []).find(r => r.key === "uncovered");
+  assert.equal(off.label, "Start uncovered");
+  assert.equal(off.kind, "switch");
+  assert.equal(off.value, false);
+  // The repo is the fix and is said first; the switch is the way round it.
+  assert.ok(off.hint.indexOf("repo it is for") < off.hint.indexOf("On starts it anyway"), off.hint);
+  for (const r of [off, stale]) assert.doesNotMatch(`${r.label} ${r.hint}`, /workshop/i);
+  assert.deepEqual(boxSettingWrite("uncovered", true), { path: "uncovered", body: { on: true } });
+  assert.deepEqual(boxSettingWrite("uncovered", false), { path: "uncovered", body: { on: false } });
+});
+
 test("an inherited choice names what inheriting means, and tracking tells none from inherit", () => {
   const conns = [{ id: "c1", label: "Plane", ready: true }, { id: "c2", label: "Other", ready: false }];
   const inherit = boxSettingRows({ repo_connection: "Plane", has_tracking_override: false }, conns);
