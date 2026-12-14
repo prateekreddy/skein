@@ -577,7 +577,7 @@ pub fn health_report() -> HealthReport {
         (true, _) => HealthCheck::satisfied("available"),
         (false, true) => HealthCheck::unsatisfied(
             format!("`{name}` is not on PATH, and skein needs it"),
-            format!("install {name}, or start the server from a shell whose PATH has it"),
+            install_cure(name),
         ),
         // Optional means optional: absent is a correct state, so it is not a fault and there is
         // nothing to fix.
@@ -955,6 +955,18 @@ fn box_faults(
         uncapped_boxes,
     }
 }
+
+/// The cure for a required program the server cannot find: install it where the server looks,
+/// with the directories it looks in named.
+///
+/// It said "or start the server from a shell whose PATH has it", and in the fleet that is no cure:
+/// door.sh's `skein_door_start` starts the server on a fixed PATH (SKEIN-840), so no shell's PATH
+/// reaches it. Named rather than described, because the reader's own shell will disagree with it.
+fn install_cure(name: &str) -> String {
+    let path = std::env::var("PATH").unwrap_or_else(|_| "unset".into());
+    format!("install {name} in a directory on the server's PATH: {path}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
