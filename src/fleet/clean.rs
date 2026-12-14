@@ -83,7 +83,7 @@ const INSTALLED_TOOLS: &str = "opt";
 /// Reading only; a running box is measured like any other.
 pub fn box_cleanables(name: &str) -> Result<Vec<Cleanable>, String> {
     if !crate::util::valid_name(name) {
-        return Err(format!("{name:?} is not a box name"));
+        return Err(crate::util::box_name_refusal(name));
     }
     let box_dir = std::path::Path::new(&fleet_root()).join(name);
     let Ok(meta) = std::fs::symlink_metadata(&box_dir) else {
@@ -1245,6 +1245,20 @@ mod tests {
     use super::*;
     use crate::testutil::*;
     use std::path::{Path, PathBuf};
+
+    /// **A name that cannot be a box's is refused with what a box name is** (SKEIN-1823, under
+    /// SKEIN-752), in the one wording `util::box_name_refusal` gives every such refusal, rather
+    /// than only that it is not one.
+    ///
+    /// What would make it fail: the refusal going back to `"{name:?} is not a box name"`, or
+    /// losing the grammar or the `skein ls` step.
+    #[test]
+    fn a_name_that_cannot_be_a_box_is_told_what_a_box_name_is() {
+        let why = box_cleanables("../web-main").expect_err("`..` is never a box name");
+        assert_eq!(why, crate::util::box_name_refusal("../web-main"));
+        assert!(why.contains("a box name is at most 128 letters"), "{why}");
+        assert!(why.contains("`skein ls` lists the boxes"), "{why}");
+    }
 
     // --------------------------------------------------------------------------------------------
     // An item is live while one of its own box's processes uses it (SKEIN-1461).
