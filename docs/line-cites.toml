@@ -64,16 +64,12 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return { ...none, choices: [{ label: \"Open its terminal\", note: \"Only its terminal can take this answer\", open: item.box }] };"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/reconnect.mjs:52"]
+["cockpit/src/reconnect.mjs:54"]
 line = "export function termNext(after, tries) {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["cockpit/src/reconnect.mjs:115"]
 line = "return { title: \"skein does not serve this page's address\","
-cited_by = ["docs/recovery-survey.md"]
-
-["cockpit/src/reconnect.mjs:47"]
-line = "export function termNext(after, tries) {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["docs/architecture.md:625"]
