@@ -494,24 +494,40 @@ fn run_bounded(
             end_group(&mut child);
             return Err(format!("{} started without a stdin pipe", program_of(cmd)));
         };
-        std::thread::spawn(move || {
+        let fed = start_thread(move || {
             let _ = in_pipe.write_all(&bytes);
             let _ = in_pipe.flush();
             // Dropped here rather than at the end of the closure only for emphasis: the child is
             // waiting for EOF, and EOF is this handle closing.
             drop(in_pipe);
         });
+        if let Err(e) = fed {
+            end_group(&mut child);
+            return Err(no_thread(cmd, &e));
+        }
     }
-    let out_h = std::thread::spawn(move || {
+    let out_h = match start_thread(move || {
         let mut v = Vec::new();
         let _ = out_pipe.read_to_end(&mut v);
         v
-    });
-    let err_h = std::thread::spawn(move || {
+    }) {
+        Ok(h) => h,
+        Err(e) => {
+            end_group(&mut child);
+            return Err(no_thread(cmd, &e));
+        }
+    };
+    let err_h = match start_thread(move || {
         let mut v = Vec::new();
         let _ = err_pipe.read_to_end(&mut v);
         v
-    });
+    }) {
+        Ok(h) => h,
+        Err(e) => {
+            end_group(&mut child);
+            return Err(no_thread(cmd, &e));
+        }
+    };
     let start = std::time::Instant::now();
     let mut interrupted_at: Option<std::time::Instant> = None;
     let status = loop {
@@ -816,6 +832,39 @@ fn budget(timeout: Duration) -> String {
         0 => format!("{}ms", timeout.as_millis()),
         secs => format!("{secs}s"),
     }
+}
+
+/// Start `work` on a thread of its own, or say why the OS would not give it one.
+///
+/// **`std::thread::spawn` panics when the OS refuses a thread** (SKEIN-1823), and a machine whose
+/// boxes have used up its processes refuses one. Every [`run_bounded`] call starts two or three,
+/// so on a full machine a panic in the server's blocking task was the answer to the login share,
+/// a box's crossing, anything that runs a command: a tokio `JoinError`, which says nothing of what
+/// happened. `Builder::spawn` hands the refusal back as an error instead, and the caller says it.
+fn start_thread<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<T>> {
+    #[cfg(test)]
+    if REFUSE_THREADS.with(std::cell::Cell::get) {
+        return Err(std::io::Error::from_raw_os_error(libc::EAGAIN));
+    }
+    std::thread::Builder::new().spawn(work)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For a test: [`start_thread`] on this thread refuses, as an OS out of threads does.
+    static REFUSE_THREADS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// What [`run_bounded`] says when the command started but a thread to drain it would not.
+fn no_thread(cmd: &Command, e: &std::io::Error) -> String {
+    format!(
+        "{} was started, but this machine would not give skein a thread to read it ({e}), so it \
+         was stopped. The machine is out of processes or threads; ask again once fewer are \
+         running",
+        program_of(cmd)
+    )
 }
 
 /// How the command names itself in a failure message.
@@ -1754,6 +1803,41 @@ mod tests {
         assert!(
             !why.contains("PATH"),
             "a slow command was reported as a missing one: {why}"
+        );
+    }
+
+    /// **A machine that will not give skein a thread is an error, not a panic** (SKEIN-1823), and
+    /// the command already started is stopped rather than left to run unread.
+    ///
+    /// `std::thread::spawn` panics on that refusal, and inside the server's blocking task the panic
+    /// reached the person as a bare tokio `JoinError` — the post-login share's only way to fail
+    /// that `share_outcome` does not word. The refusal is staged through [`REFUSE_THREADS`],
+    /// because exhausting a real machine's threads takes the test runner down with it.
+    ///
+    /// What would make this fail: `start_thread(..)` answered with `.expect(..)` (the call panics
+    /// and the test with it), the sentence losing its cause or its next step, or the `end_group`
+    /// dropped from the refusal arm — then the script outlives the call and writes `done`.
+    #[test]
+    fn no_thread_to_read_a_command_is_said_and_the_command_is_stopped() {
+        let dir = tempdir();
+        let done = dir.join("done");
+        let mut sh = Command::new("sh");
+        sh.arg("-c")
+            .arg(format!("sleep 1; touch {}", done.display()));
+        REFUSE_THREADS.with(|r| r.set(true));
+        let why = output_with_timeout_why(&mut sh, Duration::from_secs(30));
+        REFUSE_THREADS.with(|r| r.set(false));
+        let why = why.expect_err("no thread to read it with, so no output to return");
+        assert!(why.contains("`sh` was started"), "{why}");
+        assert!(
+            why.contains(&std::io::Error::from_raw_os_error(libc::EAGAIN).to_string()),
+            "the OS's own reason is missing: {why}"
+        );
+        assert!(why.contains("ask again once fewer are running"), "{why}");
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(
+            !done.exists(),
+            "the command ran on after skein gave up reading it"
         );
     }
 

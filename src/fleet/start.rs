@@ -1162,9 +1162,10 @@ fn start_box_inner(
     // Before the session, for the reason the token is: the keeper reads `$SKEIN_STATE/rules.jsonl`
     // when its first session starts, and a box made after a repo-wide rule was set has none of the
     // repo's rules there until something copies them in (SKEIN-1645). Not fatal: a box missing a
-    // rule is still worth starting, and the cockpit's next read of its rules catches it up again.
+    // rule is still worth starting, and a read of its rules catches it up again — but only a read
+    // somebody makes, the box's Rules tab, so the sentence names it.
     if let Err(why) = crate::box_rules::catch_up(name) {
-        eprintln!("skein: {name} starts without its repo's standing rules — {why}");
+        eprintln!("{}", rules_not_caught_up(name, &why));
     }
 
     starting.reached(name, StartStep::Launch);
@@ -1384,6 +1385,18 @@ fn launcher_not_refreshed(sandbox: &str, name: &str, e: &str) -> String {
         "skein: could not refresh the launcher in {sandbox} ({e}); {name} starts with whichever \
          copy is already there. `skein restart {name}` refreshes it first, and stops saying why if \
          it still cannot."
+    )
+}
+
+/// What a start says when it could not copy its repo's standing rules into the box (SKEIN-1823,
+/// under SKEIN-752). The copy is [`crate::box_rules::catch_up`], and two things make it again: a
+/// read of the box's rules, which the cockpit makes when its Rules tab is opened, and the next
+/// start. Nothing makes it on a tick, so the sentence names both.
+fn rules_not_caught_up(name: &str, why: &str) -> String {
+    format!(
+        "skein: {name} starts without its repo's standing rules ({why}). Opening its Rules tab in \
+         the cockpit copies them in, and so does `skein restart {name}`; until then its agent \
+         works without them."
     )
 }
 
@@ -1711,6 +1724,20 @@ mod tests {
              set it: HOME comes from the sandbox's image. `printf %s \"$HOME\"` in the fleet \
              sandbox shows what it answers; once that is an absolute path, do again what this \
              refused."
+        );
+    }
+
+    /// **A start that could not copy the repo's rules names the two things that copy them**
+    /// (SKEIN-1823): the box's Rules tab, whose read is `box_rules::catch_up`, and a restart.
+    ///
+    /// What would make it fail: the sentence going back to the bare cause, or losing either step.
+    #[test]
+    fn a_start_without_the_repos_rules_says_what_copies_them_in() {
+        assert_eq!(
+            rules_not_caught_up("web-main", "mkdir /x: denied"),
+            "skein: web-main starts without its repo's standing rules (mkdir /x: denied). Opening \
+             its Rules tab in the cockpit copies them in, and so does `skein restart web-main`; \
+             until then its agent works without them."
         );
     }
 

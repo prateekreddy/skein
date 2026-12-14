@@ -1,5 +1,5 @@
 //! The fleet sandbox: its substrate requests, load, resources and plan, the machine's sandboxes,
-//! doorstep and pressure, and create, resize, save and the per-box ceilings.
+//! doorstep, and create, resize, save and the per-box ceilings.
 
 use super::*;
 
@@ -234,26 +234,6 @@ pub(super) async fn api_machine_doorstep() -> Json<serde_json::Value> {
             "turned_away": machine.turned_away(),
         },
     }))
-}
-
-/// How hard the fleet is being squeezed — `signal::Signal::MachinePressure`.
-///
-/// The counters are files under `/sys/fs/cgroup` and `/proc` in the sandbox this process runs in,
-/// so this is a handful of reads and no subprocess. Asked when somebody wants it, never on a tick.
-/// It used to be an HTTP call to the in-sandbox agent, which could fail to answer; it cannot now
-/// (SKEIN-521), so the 503 arm that meant "no agent" is gone with it.
-///
-/// A rate rather than a total, because everything the kernel keeps here is monotonic since boot: a
-/// raw `98305` says the same enormous thing for ever and never says whether it is happening now.
-pub(super) async fn api_machine_pressure() -> Response {
-    match tokio::task::spawn_blocking(skein::fleet::pressure).await {
-        Ok(p) => Json(p).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
-    }
 }
 
 /// What the fleet's VM is using right now: memory, disk, and the cores in use (SKEIN-1588).

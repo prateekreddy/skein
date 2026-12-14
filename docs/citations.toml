@@ -37,6 +37,11 @@ commit = "0ad554ed98b505df572002207bc3825a7a5a5667"
 subject = "fix(declared): a box cannot decide what skein decides about it"
 date = "2026-08-20T15:50:51Z"
 
+[citations."0fdfb532"]
+commit = "0fdfb532babf5f468a5f1356143e687b398edb99"
+subject = "cut(server): /api/machine/pressure, which nothing asks for (SKEIN-1823)"
+date = "2026-12-14T08:33:22Z"
+
 [citations."11e295a"]
 commit = "11e295a9381480aae1df9d0782c35e75e2003bad"
 subject = "feat(fleet): create and destroy are asked of the warden, from host skein"
