@@ -502,10 +502,10 @@ export async function startServer({ door, env = {}, token = "", cwd = REPO, trie
 // request with the host's own credential, which the server minted into `home` as it started and
 // the page never holds. A suite uses it to do what the page now only shows, so what follows still
 // has the state it had when the page sent the request itself.
-export async function asHost(base, home, method, path, body) {
+export async function asHost(base, home, method, route, body) {
   const token = fs.readFileSync(path.join(home, "private", "host-token"), "utf8").trim();
   const headers = { Authorization: `Bearer ${token}` };
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const r = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const r = await fetch(base + route, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: r.status, text: await r.text() };
 }
