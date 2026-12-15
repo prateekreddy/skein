@@ -326,8 +326,10 @@ Every answer is in the level. Two rules choose the rest (SKEIN-1914, SKEIN-1918)
 | `disk` | `approved`, `denied`, `refused` | the same three | `received`, `withdrawn`, `superseded` |
 | `rule` | `approved`, `denied`, `refused` | none | `received` |
 | `permission` | none | none | every state, and only the plugin reads it |
-| `package` | every state | `installed`, `not-installed`, `denied` | none |
+| `package` | `granted`, `installed`, `not-installed`, `denied`, `refused` | `installed`, `not-installed`, `denied`, `refused` | `received`, `withdrawn`, `superseded` |
 | `write` | `granted`, `denied`, `refused`, the owner's `revoked` | `granted`, `denied`, `refused` | `received`, `withdrawn`, `superseded`, a `revoked` the box's withdrawal made |
+| `restart` | `granted`, `refused` | none | `received`, `withdrawn`, `superseded` |
+| `measure` | `granted`, `refused` | none | `received` |
 | `withdraw`, `envelope` | `refused` | `refused` | none |
 
 Why each kind is where it is:
@@ -395,7 +397,30 @@ Why each kind is where it is:
   left with no outcome is installed by skein-server's pass over the records
   (`substrate::install_granted`, SKEIN-1894), so `installed` or `not-installed` always follows; a
   wake for `granted` would wake the agent twice for one ask, the first time to nothing it can use.
-  A package answer has no `received`, `withdrawn` or `superseded`, so every one is still mail.
+  Slice 7 added `received`, `withdrawn`, `superseded` and `refused` to the `package` queue
+  (`mailbox::STATES`, `substrate::judge`), and the two rules above place them as for a disk ask
+  (SKEIN-1925). The first three tell the agent only what it did, so `owner_for_me`'s general state
+  clause leaves them to the level, with no clause of the package queue's own. `refused` is mail
+  that wakes (`toldRefusal`'s `package` arm): skein refuses one whose body it cannot read, whose
+  `why` is more than one line, which names an unknown source or something that is not a package
+  name (`Request::problem`), or whose `supersedes` names no package request of the box's, and draws
+  no card for it, so the agent waiting for the package would otherwise wait on an answer the owner
+  never sees. A refused withdrawal of a package request is told in the `withdraw` queue, which wakes.
+* **A restart or measure ask's answers are mail and wake nothing** (slice 7, SKEIN-1925). Neither
+  is the owner's to answer: skein carries each out, and `skein_resources` returns at once,
+  saying the restart comes once the turn ends and that `disk.measured_at` says when the disk was
+  measured. `received`, and a restart's `withdrawn` and `superseded`, tell the agent only what it
+  did, so they are left to the level by the general rule, as for every kind; a measure ask cannot
+  be withdrawn, and the tool files none while one waits, so it never makes either. `granted` is mail: it tells the agent what skein did,
+  which it cannot know until told, a restart reopening its conversation with nothing sent to it.
+  `refused` is mail, being skein's refusal. Neither wakes, because nothing waits on either. A
+  restart ask is only a hurry: the restart rule moves a box behind on a version once it has sat
+  idle for the grace whether or not it asked (`versions::restart_onto_rollouts`), so a refused ask
+  costs the grace and nothing more, and a wake would start a turn in the very idle box that the
+  rule waits to restart. A measure ask is only a hurry too: the resource tick measures every box's
+  disk within five minutes regardless. A restart that stopped background work wakes the agent by
+  its own note (`RESTARTED_KIND`), not by this answer. `toldRefusal` has no arm for either queue,
+  and `wake.test.ts` holds that none of their answers wakes.
 * **A write request's answer wakes the agent** (SKEIN-1918). The git shim files one when a push is
   refused, and `skein_request_write` says the answer arrives in the inbox, so the agent may be
   waiting to push. `granted` is written only after the grant is recorded, and only for a repository
