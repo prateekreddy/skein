@@ -127,8 +127,10 @@ pub(super) struct Outside {
     pub name: &'static str,
     pub keeps: &'static str,
     pub why: &'static str,
-    /// Text that occurs once in `serve`, where the loop is started: how the test below finds it.
+    /// Text that occurs once in `serve`, where the loop is started: how the test below finds it,
+    /// and read by nothing else.
     #[serde(skip)]
+    #[cfg_attr(not(test), allow(dead_code))]
     site: &'static str,
 }
 
