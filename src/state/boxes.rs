@@ -64,6 +64,17 @@ pub fn git_tokens(home: &Path, name: &str) -> PathBuf {
     crate::state::access::tokens_dir(&of_box(home, name))
 }
 
+/// Whether the launcher put the box's session behind the signal wall at its last start, as it left
+/// it: `boxes/<name>/signals.state`.
+pub fn signals_state(home: &Path, name: &str) -> PathBuf {
+    of_box(home, name).join("signals.state")
+}
+
+/// The box's memory ceiling, as the launcher left it at its last start: `boxes/<name>/limits.state`.
+pub fn limits_state(home: &Path, name: &str) -> PathBuf {
+    of_box(home, name).join("limits.state")
+}
+
 /// The box's resource signal, which its plugin's hooks read: `boxes/<name>/signals/resources.json`.
 pub fn resource_signal(home: &Path, name: &str) -> PathBuf {
     signal_in(&of_box(home, name))
@@ -106,6 +117,14 @@ mod tests {
         );
         assert_eq!(at(repo_id(home, "web-main")), Path::new("repo-id"));
         assert_eq!(at(git_tokens(home, "web-main")), Path::new("git-tokens"));
+        assert_eq!(
+            at(signals_state(home, "web-main")),
+            Path::new("signals.state")
+        );
+        assert_eq!(
+            at(limits_state(home, "web-main")),
+            Path::new("limits.state")
+        );
         assert_eq!(
             at(resource_signal(home, "web-main")),
             Path::new("signals/resources.json")
