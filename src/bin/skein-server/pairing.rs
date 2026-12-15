@@ -130,7 +130,8 @@ pub(super) async fn api_tunnel_up(Json(req): Json<TunnelUpReq>) -> Response {
                 {
                     route.local_port = port;
                 }
-                Ok(skein::machine::tunnel::up(&home, &route, None))
+                let held = skein::machine::tunnel::held(&route);
+                Ok((skein::machine::tunnel::up(&home, &route, None), held))
             }
             skein::machine::pair::Way::Direct(_) => {
                 Err("that is an address, not an SSH destination; it needs no tunnel".to_string())
@@ -139,8 +140,14 @@ pub(super) async fn api_tunnel_up(Json(req): Json<TunnelUpReq>) -> Response {
     })
     .await;
     match looked {
-        Ok(Ok(Ok(()))) => Json(serde_json::json!({ "up": true })).into_response(),
-        Ok(Ok(Err(why))) => Json(serde_json::json!({ "up": false, "said": why })).into_response(),
+        // `held`: whether anything still holds the near end, which is how the page sees a
+        // forgotten machine's `ssh` end (SKEIN-1515); `up` is whether the machine answers through it.
+        Ok(Ok((Ok(()), held))) => {
+            Json(serde_json::json!({ "up": true, "held": held })).into_response()
+        }
+        Ok(Ok((Err(why), held))) => {
+            Json(serde_json::json!({ "up": false, "held": held, "said": why })).into_response()
+        }
         Ok(Err(why)) => refused(StatusCode::BAD_REQUEST, why),
         Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }

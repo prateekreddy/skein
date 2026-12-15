@@ -437,11 +437,12 @@ export function fleetForgetTunnel(answer) {
 }
 
 // What the page says while it waits for a forgotten machine's ssh to end, from
-// `POST /api/machine/tunnel/up` (`{ up, said }`): `done`, with the sentence that replaces the
-// line, once nothing answers through it. Anything but `up: false` keeps the line on screen.
+// `POST /api/machine/tunnel/up` (`{ up, held, said }`): `done`, with the sentence that replaces the
+// line, once nothing holds the tunnel's near end. `up: false` is not enough: an ssh still running
+// can fail to reach the machine and still hold the port. Anything but `held: false` keeps the line.
 export function fleetForgetTunnelWatched(res) {
   const r = res || {};
-  if (r.up === false) return { done: true, said: "Its ssh has ended: nothing answers through the tunnel any more.", tone: "ok" };
+  if (r.held === false) return { done: true, said: "Its ssh has ended: nothing holds the tunnel's port on this Mac any more.", tone: "ok" };
   return { done: false };
 }
 

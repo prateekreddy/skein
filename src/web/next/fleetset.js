@@ -279,7 +279,7 @@ function fsForgetTunnelHtml() {
 }
 
 // After the line to end a forgotten machine's ssh is shown, the page looks through the tunnel every
-// two seconds and replaces the line once nothing answers (SKEIN-1515), the way a join waits for a
+// two seconds and replaces the line once nothing holds its port (SKEIN-1515), the way a join waits for a
 // tunnel to come up. Only while Fleet is on screen and the line is still the one shown.
 let fsForgetTimer = 0;
 function fsForgetWatch() {

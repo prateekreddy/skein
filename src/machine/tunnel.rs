@@ -285,6 +285,23 @@ pub fn up(home: &Path, route: &Route, pin: Option<String>) -> Result<(), String>
     pair::answers_at(home, &route.reach(), pin)
 }
 
+/// Does anything still hold the tunnel's near end? A connection accepted there, and nothing sent.
+///
+/// This, not [`up`], is how an ending is seen (SKEIN-1515). [`up`] asks whether the *paired
+/// machine* answers through it, which an `ssh` still running can fail: its far end down, or
+/// forwarding to something with another certificate. That `ssh` is not ended, and saying so would
+/// leave it running with nobody told.
+pub fn held(route: &Route) -> bool {
+    use std::net::ToSocketAddrs;
+    let at = route.reach();
+    (at.host.as_str(), at.port)
+        .to_socket_addrs()
+        .map(|mut addrs| {
+            addrs.any(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_secs(2)).is_ok())
+        })
+        .unwrap_or(false)
+}
+
 /// Look for the tunnel for up to `within`, as it comes up after the warden opened it.
 pub fn wait_up(home: &Path, route: &Route, pin: Option<String>, within: Duration) -> bool {
     let deadline = Instant::now() + within;
@@ -331,11 +348,11 @@ pub fn open(home: &Path, route: &Route, peer: &str, pin: Option<String>) -> Open
 /// What came of ending the tunnel to a machine just forgotten (SKEIN-1794).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Closed {
-    /// The warden ended the `ssh` it kept, and nothing answers at the near end any more.
+    /// The warden ended the `ssh` it kept, and nothing holds the near end any more.
     Ended(String),
     /// Another machine still paired here rides the same road, so the tunnel is left as it is.
     Shared(String),
-    /// Something still answers through it: the line for the person, and where to look to see it
+    /// Something still holds its near end: the line for the person, and where to look to see it
     /// end (the route's near end, which [`up`] asks).
     Prompt(Prompt, Route),
 }
@@ -345,21 +362,21 @@ pub enum Closed {
 /// other machine was told it is forgotten, since the notice travels through this tunnel
 /// ([`super::pair::forget`]).
 ///
-/// **Ended is seen, never taken on anybody's word.** Whatever the warden said, skein looks through
-/// the tunnel ([`up`]): nothing answering is ended, whoever ended it, and something answering is
-/// the line for the person, whose ending the page then watches for the same way.
-pub fn close(home: &Path, route: &Route, peer: &str, pin: Option<String>) -> Closed {
+/// **Ended is seen, never taken on anybody's word.** Whatever the warden said, skein looks at the
+/// tunnel's near end ([`held`]): nothing holding it is ended, whoever ended it, and something
+/// holding it is the line for the person, whose ending the page then watches for the same way.
+pub fn close(home: &Path, route: &Route, peer: &str) -> Closed {
     close_through(
         &crate::warden_client::Warden::configured(),
         home,
         route,
         peer,
-        &|| up(home, route, pin.clone()).is_ok(),
+        &|| held(route),
     )
 }
 
-/// [`close`], against a named warden, with `answers` the look through the tunnel: `true` when
-/// something still answers at its near end.
+/// [`close`], against a named warden, with `answers` the look at the tunnel: `true` when
+/// something still holds its near end.
 pub fn close_through(
     warden: &crate::warden_client::Warden,
     home: &Path,
@@ -390,13 +407,13 @@ pub fn close_through(
     match (answers(), said) {
         (false, Some(said)) => Closed::Ended(said),
         (false, None) => Closed::Ended(format!(
-            "nothing answers through the tunnel to {peer} at 127.0.0.1:{} any more",
+            "nothing holds 127.0.0.1:{} for the tunnel to {peer} any more",
             route.local_port
         )),
         (true, Some(said)) => Closed::Prompt(
             Prompt {
                 warden_said: Some(format!(
-                    "{said}, and {peer} still answers at 127.0.0.1:{}, so another ssh holds the \
+                    "{said}, and something still holds 127.0.0.1:{}, so another ssh holds the \
                      tunnel",
                     route.local_port
                 )),
@@ -603,7 +620,7 @@ mod tests {
     /// it ended is seen by looking through it** (SKEIN-1515). What would make it fail:
     /// [`close_through`] not looking at the peers left (the shared tunnel is put to the warden), a
     /// refusal from the warden not turned into the person's line, the line given for a tunnel
-    /// nothing answers through any more, or the answer carrying no near end for the page to watch.
+    /// nothing holds any more, or the answer carrying no near end for the page to watch.
     #[test]
     fn a_tunnel_another_machine_rides_is_left_and_a_lone_one_is_asked_to_end() {
         let _g = env_lock();
@@ -633,11 +650,11 @@ mod tests {
             }
             other => panic!("a lone tunnel with no warden was not put to the person: {other:?}"),
         }
-        // The person ran the line, or the `ssh` ended on its own: nothing answers, so it is ended,
+        // The person ran the line, or the `ssh` ended on its own: nothing holds the port, so it is ended,
         // and nobody is handed a line for a tunnel that is gone.
         match close_through(&nowhere, &home, &r, "mini-01", &|| false) {
-            Closed::Ended(said) => assert!(said.contains("nothing answers"), "{said}"),
-            other => panic!("a tunnel nothing answers through was put to the person: {other:?}"),
+            Closed::Ended(said) => assert!(said.contains("nothing holds"), "{said}"),
+            other => panic!("a tunnel nothing holds was put to the person: {other:?}"),
         }
 
         let rider = pair::Peer {
