@@ -338,6 +338,9 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
     // The port claim (SKEIN-1872): `skein-port 4173` prints the port this box should serve on, so
     // two boxes in the fleet's one network namespace never share one test server.
     ("bin/skein-port", include_str!("plugin/bin/skein-port")),
+    // The shared-file claim (SKEIN-1873): `skein-claim ~/shared/notes.md` says this box is editing
+    // it, or names the box that is, so two boxes do not overwrite each other's work there.
+    ("bin/skein-claim", include_str!("plugin/bin/skein-claim")),
     // The hooks module (SKEIN-1359): the file `hooks/hooks.json` names under `modules`, and one
     // file per feature it imports. Every file under `src/plugin/hooks/` is listed here, which
     // `every_hooks_module_file_ships` holds; the tests, the `$.state` contract and the tsconfig

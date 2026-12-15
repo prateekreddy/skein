@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+# skein-claim: say this box is editing a file other boxes can also write, and hear who else is (SKEIN-1873).
+#
+#   skein-claim <path>             claims <path> for this box, or names the box that holds it (exit 1)
+#   skein-claim --release <path>   gives this box's claim on <path> up
+#
+# **Why it is needed.** `~/shared` is one directory for every box of the repo and the last write
+# wins, so two boxes editing one file each lose the other's work without a word. The claim is
+# advisory: it stops nothing, it lets a box that asks first find out.
+#
+# **A claim is a file in this box's own jobs drop-box**, `<fleet root>/.skein/jobs/requests/<box>/
+# claims/<key>`, the shape `skein-port` uses for ports (SKEIN-1872). The launcher binds that directory
+# read-write into this box alone and every other box sees it read-only, so the holder named is the
+# directory the claim is in, which no box can write in another's name. `~/shared` itself would not
+# do: every box can write there, so a claim file beside the target could be written, removed or
+# renamed by any box under any name. skein-server reads only `<id>.json` files in a drop-box
+# (`jobs::read_requests`), so a `claims/` directory beside them is not a job.
+#
+# The key is a hash of the path with every link resolved, so `~/shared/notes.md` and the same file
+# by its host path are one claim; the file holds that path, to say which file a claim is on.
+#
+# **A claim holds for an hour from when it was last made.** Claiming again renews it, so a box still
+# editing says so again; a box that went away without releasing stops holding the file an hour
+# later. The hour errs long on purpose: a claim kept too long costs another box a wait, one dropped
+# too soon is the silent overwrite this exists to stop.
+#
+# The check and the write happen under an flock on the shared `requests/` directory, which every box
+# can open read-only. That directory is on the VM's own disk, not on the virtiofs share, so the
+# lock is one kernel's and every box of the fleet sees it; the claim never depends on whether a
+# lock taken on `~/shared` reaches another box.
+#
+# With no drop-box (outside a box, or a box whose launcher made none), it still names any box that
+# holds the path, and says on stderr that it kept no claim.
+import fcntl
+import hashlib
+import json
+import os
+import sys
+import time
+
+HOLD_SECONDS = 3600
+
+
+def say(line):
+    print(f"skein-claim: {line}", file=sys.stderr)
+
+
+def ago(seconds):
+    return f"{int(seconds // 60)}m ago" if seconds >= 60 else f"{int(seconds)}s ago"
+
+
+def key(path):
+    return hashlib.sha256(path.encode()).hexdigest()[:32]
+
+
+def holders(requests, name, now):
+    """[(box, age in seconds)] of every live claim on the key `name`, through the read-only root."""
+    out = []
+    try:
+        boxes = os.listdir(requests)
+    except OSError:
+        return out
+    for box in boxes:
+        try:
+            age = now - os.lstat(os.path.join(requests, box, "claims", name)).st_mtime
+        except OSError:
+            continue
+        if age < HOLD_SECONDS:
+            out.append((box, age))
+    return out
+
+
+def main(argv):
+    release = bool(argv) and argv[0] == "--release"
+    if release:
+        argv = argv[1:]
+    if len(argv) != 1 or not argv[0] or argv[0].startswith("-"):
+        say("usage: skein-claim <path>  |  skein-claim --release <path>")
+        return 2
+    path = os.path.realpath(argv[0])
+    name = key(path)
+    me = os.environ.get("SKEIN_BOX", "")
+    requests = os.path.join(os.environ.get("SKEIN_FLEET_ROOT") or "/boxes", ".skein", "jobs", "requests")
+    mine = os.path.join(requests, me, "claims") if me else ""
+    if mine and os.path.isdir(os.path.dirname(mine)):
+        try:
+            os.makedirs(mine, exist_ok=True)
+        except OSError:
+            mine = ""
+    else:
+        mine = ""
+
+    if release:
+        if mine:
+            try:
+                os.unlink(os.path.join(mine, name))
+            except FileNotFoundError:
+                pass
+        print(f"released {path}")
+        return 0
+
+    lock = None
+    try:
+        lock = os.open(requests, os.O_RDONLY | os.O_DIRECTORY)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except OSError:
+        pass
+
+    now = time.time()
+    others = [(b, a) for b, a in holders(requests, name, now) if b != me]
+    if others:
+        box, age = min(others, key=lambda h: h[1])
+        say(
+            f"{path} is held by box {box} (claimed {ago(age)}): another box is editing it, so ask "
+            "that box, or wait for it to release, before you write."
+        )
+        return 1
+
+    if not mine:
+        say(f"this box has no jobs drop-box, so no claim on {path} is kept: other boxes will not see one.")
+        return 0
+    with open(os.path.join(mine, name), "w") as f:
+        json.dump({"path": path, "box": me, "pid": os.getppid()}, f)
+    # This box's own claims that have run out go, so the drop-box does not grow.
+    for other in os.listdir(mine):
+        p = os.path.join(mine, other)
+        try:
+            if other != name and now - os.lstat(p).st_mtime >= HOLD_SECONDS:
+                os.unlink(p)
+        except OSError:
+            pass
+    print(f"claimed {path} for an hour; claim it again to keep it, and release it when you are done")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
