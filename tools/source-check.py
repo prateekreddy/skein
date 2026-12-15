@@ -120,6 +120,60 @@ SPELLINGS = {
 }
 
 
+# **Every GitHub write is spelled in one unit, `github`** (SKEIN-1524, checkpoint 6.7). The `http`
+# count above says a unit reaches out; it cannot say a reach WRITES to GitHub, and a curl added to a
+# unit that already has one moves a number that `--update` then accepts. So a write is its own law,
+# with no allow-list: outside `github` (its Rust and the scripts it embeds) these never appear in
+# shipped code.
+#
+# - `send_json`, the private transport of `github`'s writes. The compiler refuses a call to it from
+#   elsewhere; this refuses a copy of it, or a re-widening of its visibility used from elsewhere.
+# - `gh` run with a verb that changes GitHub, in shell or as Rust arguments. `gh auth token` and
+#   `gh pr list` read, and are not refused.
+# - `gh api` with a write method or a field (a field makes gh POST), as a line or as Rust
+#   arguments, and curl sending a write or a body on a line that names GitHub.
+#
+# A box's own `gh pr create` is not skein's write: the agent runs it as the person, and skein's
+# code never spells it. If a shipped script ever does, it is refused here, and that is the point.
+GH_WRITE_VERB = (
+    r"(?:pr|issue|release|repo|label|gist)",
+    r"(?:create|merge|comment|review|edit|close|reopen|delete|ready|upload|archive|rename)",
+)
+WRITE_METHOD = r"""(?:-X\s*["']?|--request[ =]|--method[ =])(?:POST|PUT|PATCH|DELETE)"""
+GITHUB_WRITES = [
+    r"\bsend_json\b",
+    rf"\bgh\s+{GH_WRITE_VERB[0]}\s+{GH_WRITE_VERB[1]}\b",
+    rf'"{GH_WRITE_VERB[0]}"\s*,\s*"{GH_WRITE_VERB[1]}"',
+    rf"\bgh\s+api\b[^\n]*?\s(?:{WRITE_METHOD}|(?:-f|-F|--field|--raw-field|--input)\s)",
+    r'"api"\s*,[^\n]*?"(?:-X|--method|--request|-f|-F|--field|--raw-field|--input)"',
+    rf"""\bcurl\s[^\n]*github\.com[^\n]*(?:{WRITE_METHOD}|--data|\s-d\s)""",
+    rf"""\bcurl\s[^\n]*(?:{WRITE_METHOD}|--data|\s-d\s)[^\n]*github\.com""",
+]
+GITHUB_UNIT = "github"
+
+
+def github_writes_in(text):
+    """Each GitHub write spelled in one already-cut text, as the matched words, in order."""
+    found = []
+    for pattern in GITHUB_WRITES:
+        found += [(m.start(), m.group(0)) for m in re.finditer(pattern, text)]
+    return [said for _, said in sorted(found)]
+
+
+def read_github_writes():
+    """[(unit, file, words)] for every GitHub write spelled outside `github`, shipped code only."""
+    found = []
+    for unit, paths in units():
+        if unit == GITHUB_UNIT:
+            continue
+        for said in github_writes_in(shipped_in(paths)):
+            found.append((unit, "its Rust", said))
+        for script, text in embedded_shell(paths).items():
+            for said in github_writes_in(text):
+                found.append((unit, os.path.relpath(script, ROOT), said))
+    return found
+
+
 def units():
     """Every unit as (name, [paths]), from the one cutter — `src/<name>.rs` AND `src/<name>/**`.
 
@@ -582,6 +636,7 @@ def self_check():
             "gate reports can be located."
         )
     self_check_curl()
+    self_check_github_writes()
     self_check_shell()
     self_check_whole_file_tests()
     self_check_counts()
@@ -650,6 +705,42 @@ SELF_CHECK_SHELL = {
         {"socket": 1},
     ),
 }
+
+
+def self_check_github_writes():
+    """Each spelling of a GitHub write is seen, and the reads beside it are not.
+
+    What makes it fail: drop a pattern from `GITHUB_WRITES` and its line below goes unseen; loosen
+    the `gh` verbs to any word and `gh pr list` or `gh auth token` is refused; stop skipping
+    `GITHUB_UNIT` in `read_github_writes` and the tree itself fails, since `github` spells
+    `send_json`.
+    """
+    writes = [
+        'crate::github::send_json("POST", "/x", &t, &b)',
+        'run(&["gh", "pr", "create", "--fill"])',
+        "gh issue comment 7 --body hi",
+        'Command::new("gh").args(["api", "-X", "PATCH"])',
+        "gh api repos/a/b/pulls -X POST",
+        "gh api repos/a/b/issues/7/comments -f body=hi",
+        "curl -sS -X POST https://api.github.com/repos/a/b/issues",
+        'curl -sS -d "$body" "https://api.github.com/repos/a/b/pulls"',
+        "curl https://api.github.com/repos/a/b/git/refs/heads/x --request DELETE",
+    ]
+    reads = [
+        'Command::new("gh").args(["auth", "token"])',
+        "timeout 8 gh pr list --head \"$B\" --state all",
+        "gh api user",
+        'Command::new("gh").args(["api", "user"])',
+        "curl --noproxy '*' -m 5 https://api.github.com/rate_limit",
+        "github::create_repository(org, name, private, &token)",
+    ]
+    missed = [w for w in writes if not github_writes_in(w)]
+    seen = [r for r in reads if github_writes_in(r)]
+    if missed or seen:
+        raise SystemExit(
+            "source-check: its own GitHub-write patterns are broken — unseen writes %r, reads "
+            "taken for writes %r (SKEIN-1524)." % (missed, seen)
+        )
 
 
 def self_check_shell():
@@ -875,6 +966,12 @@ def main():
         "source-check: docs/sources.toml is missing, so the law is unenforced\n"
         "              rule: run `python3 tools/source-check.py --update` and review it"
     ]
+    for unit, where, said in read_github_writes():
+        problems.append(
+            f"source-check: `{unit}` writes to GitHub in {where}: {said!r}\n"
+            f"              rule: every GitHub write is a function in src/github.rs (SKEIN-1524) "
+            f"— add one there and call it"
+        )
     for p in problems:
         print(p + "\n")
     if problems:

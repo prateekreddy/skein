@@ -21,7 +21,8 @@
 //! wrapper of its own, and a second client is not a second style — it is a second set of answers to
 //! every question this module spent commits getting right. That one never asked for an HTTP status,
 //! spent its request body on argv, and knew nothing of the hold. It is gone; `gitgate` calls
-//! [`get_json`] and [`send_json`] with its JWT like everything else.
+//! [`get_json`] for its reads and [`installation_token`] for its mints, with its JWT like everything
+//! else.
 //!
 //! **What it deliberately does not do:** retry or paginate on its own. A queue that retried behind
 //! your back would turn one slow answer into four, and the callers here want a partial answer they
@@ -981,8 +982,49 @@ pub(crate) fn get_json_within(
     })?)
 }
 
-/// `POST`/`PUT` with a JSON body.
-pub(crate) fn send_json(
+// ---- Writes: every call skein makes that changes something on GitHub -----------------------------
+//
+// **This section is the whole list** (SKEIN-1524, checkpoint 6.7: "all writes to GitHub go through
+// one file"). [`send_json`] is private, so a write elsewhere in the crate does not compile, and
+// `tools/source-check.py` refuses a write spelled any other way (`gh pr create`, `gh api -X POST`,
+// a curl to GitHub that sends a body) outside this file. A new write is a function here, beside
+// these, with its method and path written once. A box's own `gh` and `git push` are not on it:
+// those run as the person, with the token skein placed, and never through this code.
+
+/// **Make a repository**: `POST /user/repos` for `token`'s own account when `org` is `None`, else
+/// `POST /orgs/{org}/repos`. `auto_init`, so it has a first commit and a branch to clone.
+pub(crate) fn create_repository(
+    org: Option<&str>,
+    name: &str,
+    private: bool,
+    token: &crate::secret::Secret,
+) -> Result<serde_json::Value, String> {
+    let path = match org {
+        None => "/user/repos".to_string(),
+        Some(org) => format!("/orgs/{}/repos", path_segment(org)),
+    };
+    let body = serde_json::json!({ "name": name, "private": private, "auto_init": true });
+    send_json("POST", &path, token, &body)
+}
+
+/// **Mint an App installation token**: `POST /app/installations/{installation}/access_tokens`,
+/// signed with the App's `jwt`. `request` is GitHub's body, the permissions and repositories the
+/// token is narrowed to; the caller decides those (`gitgate::mint`), this file sends them.
+pub(crate) fn installation_token(
+    installation: i64,
+    jwt: &crate::secret::Secret,
+    request: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    send_json(
+        "POST",
+        &format!("/app/installations/{installation}/access_tokens"),
+        jwt,
+        request,
+    )
+}
+
+/// `POST`/`PUT` with a JSON body. Private: the writes above are its only callers outside tests.
+fn send_json(
     method: &str,
     path: &str,
     token: &crate::secret::Secret,
