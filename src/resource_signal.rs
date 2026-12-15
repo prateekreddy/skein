@@ -305,6 +305,10 @@ pub struct Signals {
     /// often a session is given it is the plugin's (`hooks/housekeeping.ts`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub housekeeping: String,
+    /// The host's last sleep, while it stands (SKEIN-1874): `jobs::pulse::slept`, the same for every
+    /// box. The plugin tells each session once per `crossing_id`, never one begun after it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slept: Option<crate::jobs::pulse::Slept>,
 }
 
 /// One note for the box's agent. A band like an [`Ask`]: a crossing mints its `crossing_id`, and
@@ -1224,6 +1228,7 @@ pub fn next(prev: Option<&Signals>, r: &Reading) -> Signals {
         disk_ask: None,
         notes: Vec::new(),
         housekeeping: String::new(),
+        slept: None,
     };
 
     let prev_ask = |kind: &str| prev.and_then(|p| p.asks.iter().find(|a| a.kind == kind));
@@ -2099,9 +2104,23 @@ pub fn write_box_with(
     updates: Vec<Update>,
     disk_ask: Option<DiskAskView>,
 ) -> Result<Signals, String> {
+    write_box_slept(state, r, updates, disk_ask, &[])
+}
+
+/// [`write_box_with`] with the pauses skein-server's [`crate::jobs::pulse::PULSE`] has seen, from
+/// which the file's `slept` is worked out (SKEIN-1874).
+pub fn write_box_slept(
+    state: &Path,
+    r: &Reading,
+    updates: Vec<Update>,
+    disk_ask: Option<DiskAskView>,
+    pauses: &[crate::jobs::pulse::Happened],
+) -> Result<Signals, String> {
     let prev = read(state);
     let mut signals = with_disk_ask(next(prev.as_ref(), r), disk_ask);
     signals.updates = updates;
+    signals.slept =
+        crate::jobs::pulse::slept(prev.as_ref().and_then(|p| p.slept.as_ref()), pauses, r.at);
     let path = signal_path(state);
     let dir = path
         .parent()
@@ -2299,6 +2318,9 @@ pub fn write_every_box() -> Result<usize, String> {
     let mut looked = BTreeMap::new();
     let mut procs = None;
     let at = Utc::now();
+    let pauses = crate::jobs::pulse::PULSE
+        .seen(crate::jobs::pulse::Clocks::now())
+        .recent;
     let mut written = 0;
     let mut failed = Vec::new();
     // Each box with the signals just written for it, for its repo's view after the loop.
@@ -2341,7 +2363,7 @@ pub fn write_every_box() -> Result<usize, String> {
             })
             .collect();
         let disk_ask = crate::diskask::for_box(&name).map(DiskAskView::from);
-        let wrote = write_box_with(&path, &reading, updates, disk_ask);
+        let wrote = write_box_slept(&path, &reading, updates, disk_ask, &pauses);
         match &wrote {
             Ok(_) => written += 1,
             Err(e) => failed.push(format!("{name}: {e}")),
@@ -4694,6 +4716,163 @@ mod tests {
             "a standing crossing, said {} times: {standing:?}",
             standing.len()
         );
+    }
+
+    /// **A host sleep is told once to each session that lived through it, and nothing is told
+    /// without one** (SKEIN-1874). Boxes did not know the host had slept, and an agent misread
+    /// the gap in its timers, CI waits and leases.
+    ///
+    /// The gap is simulated where skein sees it, on a [`crate::jobs::pulse::Pulse`]: looks every
+    /// 2 s, then one whose wall clock is 40 minutes on while the monotonic clock moved 2 s, which
+    /// is how a guest whose clock stops reads a host asleep. Every tick writes the file with the
+    /// pauses the pulse still holds, as `write_every_box` does each minute for an hour, and three
+    /// sessions are driven through `ROUNDS` ticks each: one at work (a monitor pass and a prompt a
+    /// tick), one whose turn was over across the sleep (the monitor alone, then a prompt), and one
+    /// begun after the sleep ended.
+    ///
+    /// What would make it fail:
+    /// * *a gap told with no sleep* — `SLEPT_AFTER` dropped to nothing: the one-minute pause
+    ///   before the sleep, the kind a busy host gives, is told as a sleep.
+    /// * *one sleep told every tick* — `slept` minting its id from the tick rather than keeping
+    ///   the run's: every write is a new sleep to the hooks.
+    /// * *a new session told of a sleep before it* — the hooks not reading `<session>.born`.
+    /// * *an idle session told* — the monitor not reading the Stop hook's mark.
+    ///
+    /// Watched, each restored from a scratchpad copy and md5-checked: all four failed.
+    #[test]
+    fn a_host_sleep_is_told_once_to_each_session_that_lived_through_it() {
+        use crate::jobs::pulse::{Clocks, Pulse, PAUSED_AFTER, STALLED_AFTER};
+        const ROUNDS: usize = 40;
+        let h = hooked();
+        let pulse = Pulse::new(Duration::from_secs(2), PAUSED_AFTER, STALLED_AFTER);
+        let (mono, wall) = (
+            std::time::Instant::now(),
+            Utc::now() - chrono::Duration::minutes(90),
+        );
+        let at = |m: f64, w: f64| Clocks {
+            mono: mono + Duration::from_secs_f64(m),
+            wall: wall + chrono::Duration::milliseconds((w * 1000.0) as i64),
+        };
+        let look = |m: f64, w: f64| {
+            pulse.began(at(m, w));
+            pulse.ended(at(m + 0.01, w + 0.01));
+        };
+        let write = |m: f64, w: f64| {
+            let pauses = pulse.seen(at(m, w)).recent;
+            let r = Reading {
+                at: Utc::now(),
+                disk_mb: Some(9626),
+                disk_limit_mb: None,
+                fleet: FleetDisk::NotAsked { over_by: 0 },
+                cgroup: Some(calm()),
+                clean: None,
+            };
+            write_box_slept(&h.state, &r, Vec::new(), None, &pauses).unwrap()
+        };
+        let pass = |session: &str| {
+            let keep = h.home.join(format!("monitor-{session}.json"));
+            let out = std::process::Command::new("python3")
+                .arg(&h.script)
+                .args([
+                    "monitor",
+                    "--passes",
+                    "1",
+                    "--state",
+                    keep.to_str().unwrap(),
+                ])
+                .env("SKEIN_STATE", &h.state)
+                .env("HOME", &h.home)
+                .env_remove("XDG_STATE_HOME")
+                .env("CLAUDE_CODE_SESSION_ID", session)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let prompt = |session: &str| h.context("prompt", session).into_iter().collect::<Vec<_>>();
+
+        // Ordinary looks, and one a minute late: a busy host, not a sleep.
+        look(0.0, 0.0);
+        look(2.0, 2.0);
+        look(4.0, 64.0);
+        let calm_file = write(5.0, 65.0);
+        assert!(
+            calm_file
+                .slept
+                .as_ref()
+                .is_none_or(|s| s.crossing_id.is_empty()),
+            "a minute's pause made a sleep: {:?}",
+            calm_file.slept
+        );
+        for s in ["s1", "s2"] {
+            assert_eq!(pass(s), Vec::<String>::new(), "the first look spoke");
+        }
+        let mut quiet = Vec::new();
+        for _ in 0..ROUNDS {
+            write(5.0, 65.0);
+            quiet.extend(pass("s1"));
+            quiet.extend(prompt("s1"));
+            quiet.extend(prompt("s2"));
+        }
+        assert_eq!(
+            quiet,
+            Vec::<String>::new(),
+            "no sleep, and something was said"
+        );
+
+        // Ten minutes of ordinary looks, so the late one is apart from the sleep
+        // (`SLEEP_JOINS_WITHIN`).
+        let mut t = 6.0;
+        while t < 606.0 {
+            look(t, t + 60.0);
+            t += 2.0;
+        }
+        // s2's turn is over; the host sleeps 40 minutes; skein's next look is on time by the
+        // sandbox's clock.
+        assert_eq!(h.run(&["stop"], r#"{"session_id":"s2"}"#, None), "");
+        look(t, t + 60.0 + 2400.0);
+        // s3 begins after the sleep ended.
+        h.run(
+            &["session-start"],
+            r#"{"session_id":"s3","source":"startup"}"#,
+            None,
+        );
+        let (mut s1, mut s2, mut s3) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..ROUNDS {
+            write(t + 1.0, t + 61.0 + 2400.0);
+            s1.extend(pass("s1"));
+            s1.extend(prompt("s1"));
+            s2.extend(pass("s2"));
+            s3.extend(prompt("s3"));
+        }
+        assert_eq!(
+            s1.len(),
+            1,
+            "the session at work, told {} times: {s1:?}",
+            s1.len()
+        );
+        assert!(s1[0].contains("not running for about 40 minutes"), "{s1:?}");
+        assert_eq!(
+            s2,
+            Vec::<String>::new(),
+            "a session whose turn was over was told"
+        );
+        assert_eq!(
+            s3,
+            Vec::<String>::new(),
+            "a session begun after the sleep was told"
+        );
+
+        // s2 is back at work: told once, at its prompt, and not again by anything.
+        for _ in 0..ROUNDS {
+            write(t + 1.0, t + 61.0 + 2400.0);
+            s2.extend(prompt("s2"));
+            s2.extend(pass("s2"));
+        }
+        assert_eq!(s2, s1, "the idle session was not told exactly once at work");
     }
 
     /// **A box far over its share is held, at most once an hour, however often its figure crosses

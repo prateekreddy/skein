@@ -691,6 +691,8 @@ depends_on = [
 # `jobs` for the queue, its waiting order and a job's command in two words: each box's view of its
 # own repo's boxes (`repo_view`, SKEIN-1390) shows their jobs and places in the queue as the box's
 # own `jobs.json` does. `jobs` reads this module's file as plain JSON, so the edge closes no cycle.
+# `jobs` for `pulse`: the pauses the queue's two-second look has seen, from which each box's file
+# carries the host's last sleep for its agent (SKEIN-1874). `fleet` already depends on `jobs`.
 depends_on = ["announce", "diskask", "fleet", "health", "jobs", "repos", "usage", "util"]
 
 [current.runtime]
