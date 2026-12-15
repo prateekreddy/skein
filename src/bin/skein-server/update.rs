@@ -1,6 +1,6 @@
-//! Updating skein: the update check, start, log and cancel, the restart onto a new build, and who
-//! holds the cockpit's port. The agent CLIs are not here: they roll out on their own
-//! (`fleet::versions`, served by `versions.rs`).
+//! Updating skein: the update check, start, log and cancel, the restart onto a new build, the roll
+//! back to the build before it, and who holds the cockpit's port. The agent CLIs are not here:
+//! they roll out on their own (`fleet::versions`, served by `versions.rs`).
 
 use super::*;
 
@@ -119,6 +119,38 @@ pub(super) async fn api_restart() -> Json<serde_json::Value> {
         }
         Err(e) => serde_json::json!({ "ok": false, "why": "failed", "error": e.to_string() }),
     })
+}
+
+/// Roll back to the build before this one, or forward again after a roll back (SKEIN-1877): the
+/// links change places and the doorway is reloaded, answered before it lands — see
+/// `update::roll_back`. `to` is the release the pane offered, so a stale page cannot roll twice.
+/// What the page does next is poll `/api/health` until another build answers.
+pub(super) async fn api_rollback(Json(body): Json<RollTo>) -> Json<serde_json::Value> {
+    let sandbox = skein::place::fleet_sandbox();
+    let out =
+        tokio::task::spawn_blocking(move || skein::update::roll_back(&sandbox, &body.to)).await;
+    Json(match out {
+        Ok(Ok(rolled)) => serde_json::json!({
+            "ok": true,
+            "rolled": if rolled == skein::fleet::Rolled::Back { "back" } else { "forward" },
+        }),
+        Ok(Err(skein::update::NotRolled::NothingToRollTo)) => {
+            serde_json::json!({ "ok": false, "why": "nothing-to-roll-to" })
+        }
+        Ok(Err(skein::update::NotRolled::Moved)) => {
+            serde_json::json!({ "ok": false, "why": "moved" })
+        }
+        Ok(Err(skein::update::NotRolled::NoDoorway(holder))) => {
+            serde_json::json!({ "ok": false, "why": "no-doorway", "holder": holder })
+        }
+        Err(e) => serde_json::json!({ "ok": false, "why": "failed", "error": e.to_string() }),
+    })
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct RollTo {
+    #[serde(default)]
+    to: String,
 }
 
 /// Who holds the cockpit's port, asked by whichever server answers — `GET /api/update/restart`,

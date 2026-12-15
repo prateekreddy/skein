@@ -98,6 +98,10 @@ pub struct Available {
     /// written nothing since the last install (SKEIN-1869). With `state` `rolled-back`, the build
     /// answering this is the one before the update, and the pane says so until an install succeeds.
     pub release: Option<crate::fleet::ReleaseState>,
+    /// The build a Roll back would start: the release `previous` names, or `None` when there is
+    /// none (SKEIN-1877). After a roll back it is the newer build, which the pane offers to roll
+    /// forward to.
+    pub previous: Option<crate::fleet::Release>,
 }
 
 /// One reading of the remote: what GitHub said, and whether the stored token was refused on the
@@ -140,6 +144,7 @@ pub fn available(token: Option<crate::secret::Secret>) -> Available {
         tracking: crate::fleet::skein_source_ref(),
         url: crate::fleet::skein_source_url(),
         release: crate::fleet::recorded_release_state(),
+        previous: crate::fleet::previous_release(),
     }
 }
 
@@ -274,6 +279,42 @@ pub fn restart(sandbox: &str) -> Result<PortHolder, NotRestarted> {
         crate::fleet::reload_server(&sandbox);
     });
     Ok(holder)
+}
+
+/// Why a roll back or forward was not made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotRolled {
+    /// There is no build before this one to go to.
+    NothingToRollTo,
+    /// The build the page offered is no longer the one `previous` names.
+    Moved,
+    /// This server is not the doorway's child, so a reload would not replace it: [`restart`]'s
+    /// refusal, for its reason. Checked before the links are touched.
+    NoDoorway(PortHolder),
+}
+
+/// The Update pane's Roll back, and Roll forward after it (SKEIN-1877): the links change places
+/// ([`crate::fleet::roll_releases`]) and the doorway is reloaded, which starts the build `current`
+/// now names behind the same socket.
+///
+/// The reload is [`restart`]'s, sent the same way and for the same reason: after a beat, on a
+/// thread of its own, because the process it ends is this one. The doorway check comes first, so a
+/// server no reload would replace never moves the links under the doorway that is serving.
+pub fn roll_back(sandbox: &str, to: &str) -> Result<crate::fleet::Rolled, NotRolled> {
+    let holder = port_holder(sandbox);
+    if !holder.behind_doorway {
+        return Err(NotRolled::NoDoorway(holder));
+    }
+    let rolled = crate::fleet::roll_releases(to).map_err(|e| match e {
+        crate::fleet::RollRefused::NothingToRollTo => NotRolled::NothingToRollTo,
+        crate::fleet::RollRefused::Moved => NotRolled::Moved,
+    })?;
+    let sandbox = sandbox.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        crate::fleet::reload_server(&sandbox);
+    });
+    Ok(rolled)
 }
 
 /// [`Available::restartable`] without asking GitHub anything.

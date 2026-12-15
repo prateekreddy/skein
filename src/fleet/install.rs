@@ -38,12 +38,15 @@ pub fn release_state_path() -> String {
     format!("{}/.skein/release-state", fleet_root())
 }
 
-/// What the doorway last said about a new build that never answered, as `/api/update` hands it to
-/// the Update pane. Each field is the line of the same name in `release-state`, empty when the
-/// file has no such line; `at` is when the doorway wrote it, in seconds since the epoch.
+/// What the doorway last said about a new build that never answered, or what a person's Roll back
+/// did ([`roll_releases`]), as `/api/update` hands it to the Update pane. Each field is the line of
+/// the same name in `release-state`, empty when the file has no such line; `at` is when it was
+/// written, in seconds since the epoch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ReleaseState {
-    /// `rolled-back` when the build before it is serving, `stopped` when neither answered.
+    /// `rolled-back` when the build before it is serving, `stopped` when neither answered, and
+    /// [`ROLLED_BACK_BY_PERSON`] when a person rolled back: then `serving` is the build they went
+    /// back to and `previous` the newer one they left, which a second roll brings forward again.
     pub state: String,
     /// The release that never answered, and the build it says it is.
     pub failed: String,
@@ -63,8 +66,8 @@ pub struct ReleaseState {
 /// `release-state` as written, or `None` when there is none: no new build has failed to answer
 /// since the last install, which removes it.
 ///
-/// Read through the file's own mtime for `at`, since the doorway replaces the file in one rename
-/// when it writes it and nothing else touches it.
+/// Read through the file's own mtime for `at`, since each writer, the doorway and
+/// [`roll_releases`], replaces the file in one rename and nothing else touches it.
 pub fn recorded_release_state() -> Option<ReleaseState> {
     let path = release_state_path();
     let text = std::fs::read_to_string(&path).ok()?;
@@ -93,6 +96,136 @@ pub fn recorded_release_state() -> Option<ReleaseState> {
         previous_why: field("previous_why"),
         at,
     })
+}
+
+/// `release-state`'s `state` when a person rolled back from the cockpit (SKEIN-1877), distinct
+/// from the doorway's `rolled-back`, which it writes when a new build never answered.
+pub const ROLLED_BACK_BY_PERSON: &str = "rolled-back-by-person";
+
+/// A release one of the two links names: its directory's name and the build it says it is.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Release {
+    /// The directory's name under [`releases_dir`]: a revision, or `before-releases`.
+    pub name: String,
+    /// What its `build` file says, which is what the build answers on `/api/health`; the name when
+    /// it has none.
+    pub build: String,
+}
+
+/// The release `link` names, or `None` when it names none with a server in it.
+fn linked_release(link: &str) -> Option<Release> {
+    let target = std::fs::read_link(link).ok()?;
+    let dir = std::path::Path::new(link).parent()?.join(&target);
+    if !dir.join("skein-server").is_file() {
+        return None;
+    }
+    let name = dir.file_name()?.to_string_lossy().into_owned();
+    let build = std::fs::read_to_string(dir.join("build"))
+        .map(|b| b.trim().to_string())
+        .unwrap_or_default();
+    Some(Release {
+        build: if build.is_empty() {
+            name.clone()
+        } else {
+            build
+        },
+        name,
+    })
+}
+
+/// The release [`previous_release_link`] names, which a Roll back would start, or `None` when
+/// there is none to go to.
+pub fn previous_release() -> Option<Release> {
+    linked_release(&previous_release_link())
+}
+
+/// Which way a person's roll went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rolled {
+    /// To the build before: `release-state` now says [`ROLLED_BACK_BY_PERSON`].
+    Back,
+    /// To the newer build again, after a roll back or a fall-back: `release-state` is removed,
+    /// as a successful install removes it.
+    Forward,
+}
+
+/// Why [`roll_releases`] changed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RollRefused {
+    /// No `previous` link, or it names no release with a server in it.
+    NothingToRollTo,
+    /// `previous` is not the release the person was offered: another roll, an install or a
+    /// fall-back has moved the links since the page read them.
+    Moved,
+}
+
+/// A person's Roll back, or Roll forward (SKEIN-1877): `current` and `previous` change places, and
+/// `release-state` says what was done. Nothing is started here; the caller reloads the doorway,
+/// which starts whatever `current` names.
+///
+/// `to` is the release the person was shown, so a page read before the links moved cannot swap
+/// them a second time.
+///
+/// **Back or forward is read off `release-state`, not off the builds.** After a person's roll back,
+/// and after the doorway's own fall-back, `previous` is the newer build, so a roll then is forward
+/// and the file is removed; otherwise it is back, and the file records which build is serving and
+/// which one was left.
+///
+/// Each link is replaced by a rename of a link made beside it, as `bootstrap.sh`'s `relink` and
+/// the doorway's `swap` do it, so a reader never finds a link missing.
+pub fn roll_releases(to: &str) -> Result<Rolled, RollRefused> {
+    let back = previous_release().ok_or(RollRefused::NothingToRollTo)?;
+    if back.name != to {
+        return Err(RollRefused::Moved);
+    }
+    let current_link = current_release_link();
+    let previous_link = previous_release_link();
+    let (Ok(current), Ok(previous)) = (
+        std::fs::read_link(&current_link),
+        std::fs::read_link(&previous_link),
+    ) else {
+        return Err(RollRefused::NothingToRollTo);
+    };
+    let left = linked_release(&current_link);
+    let forward = recorded_release_state()
+        .is_some_and(|s| s.state == ROLLED_BACK_BY_PERSON || s.state == "rolled-back");
+    let relink = |link: &str, target: &std::path::Path| -> Result<(), RollRefused> {
+        let staged = format!("{link}.new");
+        let _ = std::fs::remove_file(&staged);
+        std::os::unix::fs::symlink(target, &staged)
+            .and_then(|_| std::fs::rename(&staged, link))
+            .map_err(|_| RollRefused::NothingToRollTo)
+    };
+    relink(&previous_link, &current)?;
+    relink(&current_link, &previous)?;
+    let path = release_state_path();
+    if forward {
+        let _ = std::fs::remove_file(&path);
+        return Ok(Rolled::Forward);
+    }
+    let left = left.unwrap_or_else(|| Release {
+        name: String::new(),
+        build: String::new(),
+    });
+    let line = |v: &str| v.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = format!(
+        "state={ROLLED_BACK_BY_PERSON}\nserving={}\nserving_build={}\nprevious={}\n\
+         previous_build={}\n",
+        line(&back.name),
+        line(&back.build),
+        line(&left.name),
+        line(&left.build),
+    );
+    let staged = format!("{path}.new");
+    if std::fs::write(&staged, text)
+        .and_then(|_| std::fs::rename(&staged, &path))
+        .is_err()
+    {
+        // The links have moved and the doorway will start the build the person chose; only the
+        // pane's line about it is lost, so this is not a refusal.
+        eprintln!("skein: rolled back, but could not write {path}");
+    }
+    Ok(Rolled::Back)
 }
 
 /// Where `bootstrap.sh` records the memory and CPUs somebody stated at install.

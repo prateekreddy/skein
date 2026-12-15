@@ -1470,3 +1470,70 @@ fn the_repo_switch_for_jobs_on_other_machines_is_saved_both_ways() {
     post(br#"{"jobs_may_leave":false}"#);
     assert!(!saved(), "the switch did not turn off");
 }
+
+/// **Roll back is a route the real server serves, and it moves nothing unless a doorway would
+/// reload it** (SKEIN-1877). This server was started by the test, not by a doorway, so a reload
+/// would replace nothing that is answering: `update::roll_back` refuses as a restart does, before
+/// it touches the links. `/api/update` still offers the build before, as `previous`.
+///
+/// The roll itself, with a doorway serving each build in turn, is `tests/fleet_move.rs`'s
+/// `rolling_back_and_forward_serves_each_build_in_turn`; it cannot be made through this server,
+/// which no doorway started.
+///
+/// **What makes it fail**: the route not registered (a 404 or 405, not the refusal); the doorway
+/// check in `update::roll_back` moved after `fleet::roll_releases`, or dropped (the links swap
+/// under a doorway that is serving); `available()` not reading `previous` (the null).
+#[test]
+fn the_roll_back_route_refuses_a_server_no_doorway_started_and_moves_nothing() {
+    let home = token_home("rollback");
+    let skein = fleet_root_in(&home).join(".skein");
+    for release in ["aaaa111", "bbbb222"] {
+        let dir = skein.join("releases").join(release);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("skein-server"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.join("build"), format!("{release}\n")).unwrap();
+    }
+    std::os::unix::fs::symlink("releases/bbbb222", skein.join("current")).unwrap();
+    std::os::unix::fs::symlink("releases/aaaa111", skein.join("previous")).unwrap();
+    let (child, addr) = serving_alone(&home);
+    let _kid = Kid(child);
+
+    let (status, body) = http_get(&addr, "/api/update");
+    assert_eq!(status, 200, "GET /api/update: {body}");
+    let update: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        update["skein"]["previous"],
+        serde_json::json!({ "name": "aaaa111", "build": "aaaa111" }),
+        "/api/update does not offer the build before: {body}"
+    );
+
+    let (status, body) = http_post(
+        &addr,
+        "/api/update/rollback",
+        "Content-Type: application/json\r\n",
+        br#"{"to":"aaaa111"}"#,
+    );
+    assert_eq!(
+        status, 200,
+        "POST /api/update/rollback is not served: {body}"
+    );
+    let said: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (said["ok"].clone(), said["why"].clone()),
+        (serde_json::json!(false), serde_json::json!("no-doorway")),
+        "a server no doorway started rolled back: {body}"
+    );
+    let link = |name: &str| std::fs::read_link(skein.join(name)).unwrap();
+    assert_eq!(
+        (link("current"), link("previous")),
+        (
+            PathBuf::from("releases/bbbb222"),
+            PathBuf::from("releases/aaaa111")
+        ),
+        "the refused roll moved the links anyway"
+    );
+    assert!(
+        !skein.join("release-state").exists(),
+        "the refused roll wrote release-state"
+    );
+}
