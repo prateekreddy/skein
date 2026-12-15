@@ -424,7 +424,9 @@ def top_disk_all(n):
         out["repo_ci_output"] = {
             "bytes": sum(r["bytes"] for r in ci),
             "what": "the repo's CI build output, which the owner declared: it counts toward the "
-            "repo, not toward this box's disk",
+            "repo, not toward this box's disk. Once the repo's CI output passes its cap, the cap "
+            "is shared among the boxes holding it by how much each holds, and what this box holds "
+            "beyond its part counts against its disk and is listed as its build output.",
             "counted_against_this_box": False,
             "items": [{k: r[k] for k in ("path", "in_box", "bytes", "safe_now", "why_not")} for r in ci],
         }
