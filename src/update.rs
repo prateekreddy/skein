@@ -94,6 +94,10 @@ pub struct Available {
     /// same question asked without it (SKEIN-1172). True whatever that second answer was: the
     /// token needs replacing even when the check itself came out fine.
     pub token_refused: bool,
+    /// What the doorway wrote when the last update's build never answered, or `None` when it has
+    /// written nothing since the last install (SKEIN-1869). With `state` `rolled-back`, the build
+    /// answering this is the one before the update, and the pane says so until an install succeeds.
+    pub release: Option<crate::fleet::ReleaseState>,
 }
 
 /// One reading of the remote: what GitHub said, and whether the stored token was refused on the
@@ -135,6 +139,7 @@ pub fn available(token: Option<crate::secret::Secret>) -> Available {
         why,
         tracking: crate::fleet::skein_source_ref(),
         url: crate::fleet::skein_source_url(),
+        release: crate::fleet::recorded_release_state(),
     }
 }
 
@@ -1588,6 +1593,75 @@ mod tests {
         assert_eq!(
             line, "/repos/acme/skein%3Fx%3D1/commits/release%232",
             "the source URL and ref did not reach GitHub as encoded segments: {line}"
+        );
+    }
+
+    /// **`/api/update` carries what the doorway wrote in `release-state`** (SKEIN-1869): the
+    /// handler hands `available()` to the pane as its `skein` key, so this reads the fixture
+    /// through `available()` and its JSON, the way the pane gets it. And no file, no `release`: the
+    /// pane's lasting line is drawn from this field alone.
+    ///
+    /// The remote is primed as freshly read, so `available()` asks GitHub nothing.
+    ///
+    /// **What would make this fail:** `available()` setting `release: None`, or the reader keying
+    /// a field wrongly (`failed=` also matching `failed_build=`), fails the equality; a reader that
+    /// answers a default for a missing file fails the null assertion.
+    #[test]
+    fn the_update_answer_carries_the_release_state_the_doorway_wrote() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let fleet = home.join("fleet");
+        std::fs::create_dir_all(fleet.join(".skein")).unwrap();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        let was = REMOTE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        *REMOTE.lock().unwrap_or_else(|e| e.into_inner()) = Some((
+            Instant::now(),
+            Asked {
+                answer: Ok("abc".into()),
+                token_refused: false,
+            },
+        ));
+
+        let none = serde_json::to_value(available(None)).unwrap();
+        std::fs::write(
+            fleet.join(".skein/release-state"),
+            "state=rolled-back\nfailed=b2c3d4e\nfailed_build=b2c3d4e-dirty\n\
+             failed_why=it exited with status 1 before answering\n\
+             serving=a1b2c3d\nserving_build=a1b2c3d\n",
+        )
+        .unwrap();
+        let fell = serde_json::to_value(available(None)).unwrap();
+        *REMOTE.lock().unwrap_or_else(|e| e.into_inner()) = was;
+
+        assert_eq!(
+            none["release"],
+            serde_json::Value::Null,
+            "with no release-state the answer still carries one, and the pane would say the \
+             cockpit fell back when it did not"
+        );
+        let release = &fell["release"];
+        assert!(
+            release["at"].as_u64().unwrap_or_default() > 0,
+            "the answer does not say when the doorway wrote it: {release}"
+        );
+        let mut without_at = release.clone();
+        without_at.as_object_mut().unwrap().remove("at");
+        assert_eq!(
+            without_at,
+            serde_json::json!({
+                "state": "rolled-back",
+                "failed": "b2c3d4e",
+                "failed_build": "b2c3d4e-dirty",
+                "failed_why": "it exited with status 1 before answering",
+                "serving": "a1b2c3d",
+                "serving_build": "a1b2c3d",
+                "previous": "",
+                "previous_build": "",
+                "previous_why": "",
+            }),
+            "/api/update does not carry release-state as the doorway wrote it"
         );
     }
 

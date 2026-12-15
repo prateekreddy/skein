@@ -861,7 +861,9 @@ relink() {
 # kept as a release of their own, so the first update from them already has something to fall back
 # to. Hard-linked rather than moved, so the path the running doorway starts never stops existing;
 # the rename of the link over it below is what retires the plain file. Marked as having answered,
-# because it is the build that was serving.
+# because it is the build that was serving. It has no revision to name it by, so its `build` says
+# what it is, and a sentence that would put a revision in a slot ("the build before it, <rev>,")
+# says it in a sentence of its own when the release is this one (SKEIN-1869).
 if [ -f "$server" ] && [ ! -L "$server" ] && [ ! -L "$skein_dir/current" ]; then
   before="before-releases"
   mkdir -p "$releases/.$before.new"
@@ -871,7 +873,7 @@ if [ -f "$server" ] && [ ! -L "$server" ] && [ ! -L "$skein_dir/current" ]; then
         || cp -p "$skein_dir/$built" "$releases/.$before.new/$built"
     fi
   done
-  printf '%s\n' "the build installed before releases were kept" > "$releases/.$before.new/build"
+  printf '%s\n' "the build installed before this update" > "$releases/.$before.new/build"
   : > "$releases/.$before.new/answered"
   mv -T "$releases/.$before.new" "$releases/$before"
   relink "releases/$before" "$skein_dir/current"
@@ -1574,9 +1576,15 @@ await_expected || awaited=1
 if [ "$awaited" = 1 ] && [ -n "$(release_said state)" ]; then
   say "the new build, $(release_said failed_build), did not start: $(release_said failed_why)."
   if [ "$(release_said state)" = rolled-back ]; then
-    say "The cockpit went back to the build before it, $(release_said serving_build), which is answering now."
+    if [ "$(release_said serving)" = before-releases ]; then
+      say "The cockpit went back to the build that was installed before it, which is answering now."
+    else
+      say "The cockpit went back to the build before it, $(release_said serving_build), which is answering now."
+    fi
   else
-    if [ -n "$(release_said previous_build)" ]; then
+    if [ "$(release_said previous)" = before-releases ]; then
+      say "The build that was installed before it did not start either: $(release_said previous_why)."
+    elif [ -n "$(release_said previous_build)" ]; then
       say "The build before it, $(release_said previous_build), did not start either: $(release_said previous_why)."
     else
       say "There is no build before it to go back to."
