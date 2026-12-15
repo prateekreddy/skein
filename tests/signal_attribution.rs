@@ -64,7 +64,7 @@ fn the_board_will_not_show_one_boxs_hook_signals_as_another_boxs_row() {
     // rather than as a state that happens to match.
     let rows: Vec<String> = [OWNER, OTHER, LEGACY, SILENT]
         .iter()
-        .map(|n| format!(r#""{n}":{{"branch":"main","dir":"/nowhere","lastSeen":"1"}}"#))
+        .map(|n| format!(r#""{n}":{{"branch":"main","lastSeen":"1"}}"#))
         .collect();
     fs::write(&reg, format!("{{{}}}", rows.join(","))).unwrap();
     common::register_store(&root, &["sigattrib"]);

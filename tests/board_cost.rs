@@ -101,7 +101,7 @@ fn registry(path: &Path, branch_known: bool) {
         fs::write(
             skein::reports::report(&name, skein::reports::REGISTRY),
             format!(
-                r#"{{"branch":"{b}","dir":"/nowhere/{i}","lastSeen":"{now}"}}"#,
+                r#"{{"branch":"{b}","lastSeen":"{now}"}}"#,
                 b = if branch_known { "feat/x" } else { "" }
             ),
         )

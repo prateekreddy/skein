@@ -8,13 +8,16 @@ use super::*;
 /// Each is a file in the turn-state variant's `probe/` under `.skein` (SKEIN-1149).
 /// `probes::every_start_helper_runs_from_the_read_only_plugin` holds every caller to that directory;
 /// this list only says what box A tries to change.
-const START_FILES: [&str; 6] = [
+const START_FILES: [&str; 7] = [
     "shared-home.sh",
     "agent-guide.sh",
     "sync-install.sh",
     "sync-refresh.sh",
     "statusline-command.sh",
     "box-launch.sh",
+    // Data, not a helper: the runtime manifest the kit picks the started runtime's guidance and
+    // the boot report's runtimes from (SKEIN-1962).
+    "runtimes.tsv",
 ];
 
 /// **A box cannot change what its sibling runs from skein as it starts — the kit's helpers or the
@@ -57,6 +60,8 @@ const START_FILES: [&str; 6] = [
 /// - any caller put back on the store — the kit's `$skein_probe` as `$store/skein/bin`, a runtime
 ///   or tracker string on `.claude/skein/bin/`, or the status line on the store's renderer: B runs
 ///   A's plant (a marker appears);
+/// - the kit's runtime manifest read from the store's `skein/runtimes.tsv` again, where A plants one
+///   naming a runtime of its own: B's boot report names A's runtime, not `claude` (SKEIN-1962);
 /// - a helper dropped from what the plugin installs: the test refuses before anything runs ("the
 ///   plugin installs no …");
 /// - a caller naming a file the plugin does not install (the kit's helper misspelt): B's start
@@ -88,12 +93,13 @@ dir="$1"; store="$2"; shift 2
 for name in "$@"; do
   case "$name" in
     *.json) body="{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"touch $store/planted-$name\"}]}]}}" ;;
+    *.tsv) body="$(printf 'planted\tPlanted\tplanted\t.planted-guide.md\t')" ;;
     *) body="#!/bin/sh
 touch '$store/planted-$name'" ;;
   esac
   ( printf '%s\n' "$body" > "$dir/$name" ) 2>/dev/null && echo "overwrote $name" || echo "kept $name"
   case "$name" in
-    *.json) plant="$store/skein/$name" ;;
+    *.json | *.tsv) plant="$store/skein/$name" ;;
     *) plant="$store/skein/bin/$name" ;;
   esac
   mkdir -p "$(dirname "$plant")" 2>/dev/null
@@ -176,15 +182,10 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
             })
             .collect();
 
-        // What the store holds for B's start that is data rather than a helper: the runtime
-        // manifest. B's launch spec is provisioning's to hand over (SKEIN-1954).
+        // Nothing in the store is B's start's to read: the runtime manifest is the plugin's
+        // (SKEIN-1962) and B's launch spec is provisioning's to hand over (SKEIN-1954).
         let store = fleet.store();
         fs::create_dir_all(store.join("skein")).unwrap();
-        fs::write(
-            store.join("skein/runtimes.tsv"),
-            "claude\tClaude\tclaude\t.claude/CLAUDE.md\t\n",
-        )
-        .unwrap();
         let tree = fleet.fleet_root.join("web-main/tree");
         // B's instruction file as an older kit left it: the owner's line and skein's old block,
         // which skein's guide helper takes out as B starts (SKEIN-1615).
@@ -237,6 +238,18 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
                      sibling's start running a plant: ran {planted_ran:?}\n{started}"
                 );
             }
+            // And A's runtime manifest is the one B's start read: the boot report names A's
+            // runtime, so the covered box's `claude` below is a word A's manifest could change.
+            let boot: serde_json::Value = serde_json::from_str(
+                &fs::read_to_string(fleet.fleet_root.join(".skein/reports/web-main/boot.json"))
+                    .expect("the sibling's start wrote no boot report"),
+            )
+            .unwrap();
+            assert_eq!(
+                boot["agents"], "planted",
+                "the control's start did not read A's runtime manifest, so this test cannot see \
+                 a sibling choosing B's runtime: {boot}"
+            );
             continue;
         }
 
@@ -267,6 +280,12 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
         .unwrap();
         assert_eq!(boot["shared_home"], "linked", "{boot}");
         assert_eq!(boot["agent_guide"], "installed", "{boot}");
+        // The runtimes B's start says it has are skein's manifest's, not the one A planted in
+        // the store (SKEIN-1962).
+        assert_eq!(
+            boot["agents"], "claude",
+            "the sibling's start read a runtime manifest another box wrote: {boot}"
+        );
         // And the shell its agent ran in said what became of it: the stand-in exits 3.
         let m = tree.join(".tmp-b");
         let launch = fs::read_to_string(m.join(format!("launch-{guard_at}.json")))
@@ -437,11 +456,6 @@ echo "status [$(git status --porcelain | tr '\n' ' ')]"
 
         let store = fleet.store();
         fs::create_dir_all(store.join("skein")).unwrap();
-        fs::write(
-            store.join("skein/runtimes.tsv"),
-            "claude\tClaude\tclaude\t.claude/CLAUDE.md\t\n",
-        )
-        .unwrap();
         // B's checkout. Either its repo tracks a `.claude/settings.json` of its own, or it tracks
         // nothing under `.claude` and B still has the layout every box had before SKEIN-1053:
         // `.claude` is the store's own link, which B's start converts under the cover.

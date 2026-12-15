@@ -1798,8 +1798,8 @@ mod tests {
         let reg = dir.join("sandboxes.json");
         fs::write(
             &reg,
-            r#"{"thing-x":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":"done"},
-               "thing-y":{"branch":"y","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
+            r#"{"thing-x":{"branch":"x","lastSeen":"2026-01-01T00:00:00Z","status":"done"},
+               "thing-y":{"branch":"y","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
         register_store(&dir, &["thing"]);
@@ -1864,7 +1864,7 @@ mod tests {
         let reg = store.join("sandboxes.json");
         fs::write(
             &reg,
-            r#"{"demo-task":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
+            r#"{"demo-task":{"branch":"x","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
         let files = |name: &str| {
@@ -2249,7 +2249,7 @@ mod tests {
         let marker = dir.join("stopped");
         fs::write(
             &reg,
-            r#"{"thing-x":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
+            r#"{"thing-x":{"branch":"x","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
         register_store(&dir, &["thing"]);
@@ -2488,8 +2488,8 @@ mod tests {
         let marker = dir.join("torn-down");
         fs::write(
             &reg,
-            r#"{"thing-x":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""},
-               "thing-y":{"branch":"y","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
+            r#"{"thing-x":{"branch":"x","lastSeen":"2026-01-01T00:00:00Z","status":""},
+               "thing-y":{"branch":"y","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
         register_store(&dir, &["thing"]);
@@ -2626,7 +2626,7 @@ mod tests {
         register_store(&home, &["web"]);
         fs::write(
             home.join("sandboxes.json"),
-            r#"{"web-main":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
+            r#"{"web-main":{"branch":"x","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
 

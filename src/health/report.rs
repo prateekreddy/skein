@@ -610,7 +610,6 @@ pub fn health_report() -> HealthReport {
             continue;
         }
         for relative in [
-            "skein/runtimes.tsv",
             "skein/bin/box-status.sh",
             "skein/bin/mailbox.sh",
             "skein/bin/shared-home.sh",
@@ -1773,7 +1772,7 @@ mod tests {
             ),
             (
                 "probes",
-                probes_line(1, &one("web missing skein/runtimes.tsv")),
+                probes_line(1, &one("web missing skein/bin/mailbox.sh")),
             ),
             (
                 "mailbox",

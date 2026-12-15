@@ -574,7 +574,7 @@ mod tests {
         register_store(&dir, &["fifo"]);
         fs::write(
             dir.join("sandboxes.json"),
-            r#"{"fifo-box":{"branch":"b","dir":"/nope","lastSeen":"","status":""}}"#,
+            r#"{"fifo-box":{"branch":"b","lastSeen":"","status":""}}"#,
         )
         .unwrap();
         fs::create_dir_all(crate::reports::box_reports_dir("fifo-box")).unwrap();

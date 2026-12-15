@@ -847,7 +847,7 @@ mod tests {
         fs::write(
             home.join("sandboxes.json"),
             format!(
-                r#"{{"demo-task":{{"branch":"b","dir":"/boxes/demo-task/tree","lastSeen":"{}"}}}}"#,
+                r#"{{"demo-task":{{"branch":"b","lastSeen":"{}"}}}}"#,
                 secs_ago(20)
             ),
         )

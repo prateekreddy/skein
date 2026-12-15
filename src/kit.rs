@@ -446,6 +446,14 @@ mod tests {
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         let store = home.join("repos").join("x").join("store").join("data");
+        // A store an older skein provisioned holds the runtime manifest any box of the repo could
+        // rewrite; provisioning takes it out (SKEIN-1962).
+        fs::create_dir_all(store.join("skein")).unwrap();
+        fs::write(
+            store.join("skein/runtimes.tsv"),
+            "claude\tClaude\tclaude\t.claude/CLAUDE.md\t\n",
+        )
+        .unwrap();
         ensure_store(&store).unwrap();
         // the full structure: skein runtime + the user-filled content homes.
         for d in [
@@ -489,7 +497,8 @@ mod tests {
         assert!(store.join("settings.json").is_file());
         // The hook revision is the plugin's, where no box can rewrite it (SKEIN-1954).
         assert!(!store.join("skein/probe-revision").exists());
-        assert!(store.join("skein/runtimes.tsv").is_file());
+        // So is the runtime manifest, and an older store's copy is gone (SKEIN-1962).
+        assert!(!store.join("skein/runtimes.tsv").exists());
         // layout is documented for the user to (optionally) fill
         assert!(store.join("README.md").is_file());
         // settings carry a default statusLine and no skein hooks: those load from skein's plugin
