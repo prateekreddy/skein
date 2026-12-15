@@ -49,7 +49,7 @@ cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
 line = "if (state === \"failed\") {"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/boxview.mjs:96"]
+["cockpit/src/boxview.mjs:98"]
 line = "export const BOX_BLOCKED = {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -77,15 +77,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return { title: \"skein does not serve this page's address\","
 cited_by = ["docs/recovery-survey.md"]
 
-["docs/architecture.md:632"]
+["docs/architecture.md:612"]
 line = "## 8. The host warden"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["docs/architecture.md:702"]
+["docs/architecture.md:682"]
 line = "### 8.3 Capabilities are compiled"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["docs/architecture.md:1841"]
+["docs/architecture.md:1821"]
 line = "everything above it.** `fleet::install_docker_config` points the sandbox's dockerd at the workload"
 cited_by = ["docs/threat-model.md"]
 
@@ -93,7 +93,7 @@ cited_by = ["docs/threat-model.md"]
 line = "| publish a port | `sbx ports --publish`; withdraw it with `sbx ports --unpublish` (`sbx ports --help`). An earlier revision of this row said **no unpublish exists**, quoting a nine-verb list recalled from memory — it is false, and the port-burning dance it justified in `ensure_fleet_agent_port` was built on it |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/inventory.md:261"]
+["docs/inventory.md:250"]
 line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
@@ -714,84 +714,80 @@ cited_by = ["docs/recovery-survey.md"]
 line = "//! One projection, rendered by both surfaces: the CLI table and the cockpit board are the same"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:44"]
+["src/board.rs:43"]
 line = "// module note. `fleet` is never empty: `load_config` repairs a blank name, which is what makes"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:66"]
+["src/board.rs:65"]
 line = "names.extend(placed.boxes.into_iter().map(|(name, _)| name.to_string()));"
 distant = "`sbx` is the program the row names, not a symbol of this file; the line is where the board takes its names from the placements instead (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:90"]
+["src/board.rs:89"]
 line = "names.extend(unreadable.keys().cloned());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:405"]
-line = "screen_health: screen.to_string(),"
+["src/board.rs:356"]
+line = "foreign: record.is_none() && unreadable.is_none(),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:457"]
+["src/board.rs:396"]
 line = "views.sort_by(|a, b| {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:475"]
+["src/board.rs:414"]
 line = "fn outcome_line(state: &str, reason: Option<&str>) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:533"]
+["src/board.rs:472"]
 line = "pub state: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:560"]
+["src/board.rs:499"]
 line = "pub headline: Option<String>,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:566"]
+["src/board.rs:505"]
 line = "pub pause: Pause,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:569"]
-line = "/// each wants a different move from you, so the row names it instead of saying \"decision\"."
+["src/board.rs:507"]
+line = "/// when nothing blocks, or when the engine is not the source — each wants a different move from"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:571"]
+["src/board.rs:510"]
 line = "pub blocked_kind: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:576"]
+["src/board.rs:515"]
 line = "/// installed probe contract. See [`crate::signals::hook_health`] for what each one asks of a"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:583"]
+["src/board.rs:522"]
 line = "pub hook_health: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:588"]
+["src/board.rs:525"]
 line = "pub status_from: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:614"]
-line = "pub screen_health: String,"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/board.rs:626"]
+["src/board.rs:558"]
 line = "pub foreign: bool,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:644"]
+["src/board.rs:576"]
 line = "pub cover: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:662"]
+["src/board.rs:594"]
 line = "/// Three ways to be uncapped and they are not one problem. *no-limit-computed* is skein's own"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:667"]
+["src/board.rs:599"]
 line = "pub ceiling: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:676"]
+["src/board.rs:608"]
 line = "pub scoped: Option<bool>,"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1618,10 +1614,6 @@ line = "false => HealthCheck::unsatisfied("
 window = "}\u000bfalse => HealthCheck::unsatisfied(\u000bmailbox_errors.join(\"; \"),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:764"]
-line = "// Deliberately NOT reported here: a box on hook-only turn state (see `screen_health`) is not"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/health/report.rs:835"]
 line = "report.ok = report.first_counted_fault().is_none() && report.stale_boxes.is_empty();"
 cited_by = ["docs/recovery-survey.md"]
@@ -1716,11 +1708,11 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "\"{}{}{}{}{}exec env \\\"${{skein_odd[@]}}\\\" SKEIN_IN_BOX=1 {} -- \\"
 cited_by = ["docs/threat-model.md"]
 
-["src/place/argv.rs:514"]
+["src/place/argv.rs:515"]
 line = "\"export HOME={} SKEIN_BOX={} SANDBOX_VM_ID={} PATH={} && cd {} && {script}\","
 cited_by = ["docs/threat-model.md"]
 
-["src/place/argv.rs:587"]
+["src/place/argv.rs:588"]
 line = "pub fn interactive_argv(&self, script: &str) -> Vec<String> {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1950,7 +1942,7 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1200 deleted the line with `$SKEIN_STOP_CMD`, the test seam that ran a shell for a box skein had not placed: Stop on such a name now refuses with `absent_box_reason` and runs nothing, so no exit code is left to report. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:731"]
+["src/sandbox.rs:732"]
 line = "// carries on from — said to the person, since it is disk they may want back."
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1958,15 +1950,15 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1200 deleted the line with `$SKEIN_DESTROY_CMD`, the test seam that ran a shell for a box skein had not placed: Destroy on such a name now refuses with `absent_box_reason` and runs nothing, so no exit code is left to report. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:893"]
+["src/sandbox.rs:894"]
 line = "return Err(\"the first task has a NUL character in it. No box was made. Take it out and make the box \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1103"]
+["src/sandbox.rs:1101"]
 line = "\"box {name:?} is not running: start it with `skein start {name}`, then try again\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1348"]
+["src/sandbox.rs:1346"]
 line = "pub fn shell_argv(name: &Name) -> Vec<String> {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1974,7 +1966,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "env[\"SKEIN_LISTEN_INHERITED_ONLY\"] = \"1\""
 cited_by = ["docs/architecture.md"]
 
-["src/signals.rs:411"]
+["src/signals.rs:359"]
 line = "LaunchEvent::Exited(0) => format!("
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2069,11 +2061,11 @@ cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md", "docs/designs/mo
 line = "pub fn cgroup_root() -> String {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/util.rs:1620"]
+["src/util.rs:1619"]
 line = "pub(crate) fn invalidate(&self) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/util.rs:1823"]
+["src/util.rs:1822"]
 line = "\"invalid box name {name:?}: a box name is at most 128 letters, digits, `.`, `_` and `-`, \\"
 cited_by = ["docs/recovery-survey.md"]
 

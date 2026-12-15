@@ -392,8 +392,8 @@ the six items in §2 get answered, with a fallback available while answering the
 assumed, because "the API is a stable seam" is true of transport and false of semantics:
 
 - **some semantics are client-side, not all.** The server already computes `tier` (a six-level
-  who-needs-me ranking), `pause`, `headline`, `task`, `blocked_kind`, `hook_health`, `screen_health`,
-  `scoped` and `diff`. What lives in the page is `GROUPS`, `NEEDS_YOU`, `labelOf`, the away deltas and
+  who-needs-me ranking), `pause`, `headline`, `task`, `blocked_kind`, `hook_health`, `scoped` and
+  `diff` (and computed the screen's health until SKEIN-1523 stopped reading the screen). What lives in the page is `GROUPS`, `NEEDS_YOU`, `labelOf`, the away deltas and
   provenance *rendering*. The conclusion holds; the earlier evidence for it did not. A `/v2`
   cockpit re-derives them and drifts from `/` unless they move server-side — which the architecture
   requires anyway for transitions, and which means new endpoints, i.e. not purely "against the
@@ -739,6 +739,7 @@ check is a claim about some build, and twice they have been pinned on the wrong 
    warden each read their own environment: point one at a volume with `SKEIN_HOME` and not the
    other, and every request is refused for a mismatched secret, which reads as a broken warden
    rather than as a disagreement — skein then prompts for each privileged command instead.
-6. **Turn state is attributed to its box.** A running box's `<store>/status/<box>.pane.json` carries
-   `"box":"<that box>"`. An observation without one is accepted on purpose, so a box on an older
-   probe does not go dark, but it is not checked either.
+6. **Turn state is attributed to its box.** A running box's `<store>/status/<box>.mod.json` carries
+   `"box":"<that box>"`, and one naming another box or none is read as no signal. Its hook edge,
+   `<store>/status/<box>.json`, carries the same; one without it is accepted on purpose, so a box on
+   an older probe does not go dark, but it is not checked either.

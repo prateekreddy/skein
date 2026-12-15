@@ -67,11 +67,10 @@ reaches = { place = 3 }
 # `has-session` that puts the door back after a stop. `box-session.sh`
 # (`fleet/kit.rs`) has three: the `ls` that refuses to start a box twice, and the box session's
 # `new-session` and `display` through `$tmux_bin`. `place` embeds the same `box-session.sh`
-# (`place/crossing.rs`), so its count is those three over its one. `probes`' two are
-# `box-pane.sh`'s one wrapper: `tmux -S "$SKEIN_TMUX_SOCK"` for a shared box and plain `tmux`
-# when the sandbox is the box, the same split as `Place::tmux`.
+# (`place/crossing.rs`), so its count is those three over its one. `probes` had two, the screen
+# observer's (`box-pane.sh`), which went with it in SKEIN-1523.
 [socket]
-reaches = { fleet = 22, place = 4, probes = 2, sandbox = 1 }
+reaches = { fleet = 22, place = 4, sandbox = 1 }
 
 [file]
 # Empty on purpose, and the emptiness is the claim: every module reads files, so `fs::read` is not

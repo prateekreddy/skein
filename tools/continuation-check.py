@@ -333,7 +333,8 @@ QUIET_LINES = {
 NEAR_MISSES = {
     fixture_line("let _run ="): (
         "MIN_RUN", 2,
-        "src/signals.rs:1576, a captured subagent row: 4 spaces, 55 characters of lead, 14 words",
+        "a captured subagent row from the screen-grammar tests SKEIN-1523 removed: 4 spaces, 55 "
+        "characters of lead, 14 words",
     ),
     fixture_line("let _lead ="): (
         "MIN_LEAD_CHARS", 10,

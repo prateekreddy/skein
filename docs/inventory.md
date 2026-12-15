@@ -177,28 +177,17 @@ Both halves are readable in the code now, and neither is a line number:
 
 ---
 
-## 5. The fusion function contradicts the architecture's own law
+## 5. The fusion function contradicted the architecture's own law, and is gone
 
-`fuse_status` in `src/signals.rs` (`grep -n 'fn fuse_status' src/signals.rs`). Four rules, and
-three display an edge with no level signal behind it:
-
-| rule | condition | result |
-|---|---|---|
-| 1 | no level observation at all | the edge alone |
-| 3 | edge is **more than a second** newer than the sample (`> level_ts + 1`, a deliberate tie-break) **and** is an outcome | the edge overrides the level |
-| 4 | `Screen::Unknown` | the edge alone |
-| 5 | screen is `Dead` **and** the edge is `done` | `done` — the edge wins *without* being newer, because a human-set outcome is not something a screen can contradict |
-
-The architecture says "no displayed state may rest on an edge alone". The code is **right** and the
-law is too absolute — rule 1 with nothing shown would be worse, and rule 3 is simply the fresher
-observation winning.
-
-What makes the code honest is the shipped provenance display: `hooks only`, `screen lost`,
-`screen unread`. So the law should be:
+`fuse_status` combined a screen observation with the hook edge in four rules, three of which
+displayed an edge with no level signal behind it, and that is what turned the architecture's "no
+displayed state may rest on an edge alone" into the form `docs/architecture.md` §2.2 states now:
 
 > **No displayed state may rest on an edge alone *without saying so*.**
 
-Which is the form `docs/architecture.md` §2.2 now states, and the first draft's absolute version forbade.
+SKEIN-1523 removed the fusion with the screen it fused: turn state is the launch record, then the
+engine, then the plugin's hook edge as written (`turn_state`, `src/signals.rs`), and a row on the
+edge says so (`status_from` `edge`, `engine_health` `absent`). §9.1 lists what was lost.
 
 ---
 
@@ -319,45 +308,41 @@ status line runs, comes from the same read-only directory (`box_probe_dir`). The
 keeps copies under `skein/bin/` for an agent that runs one by hand; nothing skein starts runs them,
 and `store_settings` is the retire half described in §8 above.
 
-## 9. The level signal is six values
+## 9. Turn state has one writer
 
-`Screen` (`grep -n 'enum Screen' src/signals.rs`): `Busy`, `Waiting`, `Blocked(kind)`,
-`Error(detail)`, `Dead`, `Unknown`.
-`Blocked` carries four kinds (permission · question · trust · auth-or-quota).
+**skein's plugin writes a box's turn state, and the host reads nothing else** (SKEIN-1523).
+`turn_state` (`src/signals.rs`) reads, in order, and the first with a word decides:
 
-Provenance is a **five**-valued freshness, not four as the architecture says:
-`"" | none | stale | unreadable | unsupported`. `none` — no observer was ever started, so reattach —
-is not `stale`, which is observations having stopped. Collapsing them repeats the error the section
-warns about.
+1. the launch record the shell that ran the agent writes, `<store>/status/<box>.agent.json`
+   (`agent_launch`, `launch_decides`; below);
+2. the engine signal the plugin's mod writes from inside the session,
+   `<store>/status/<box>.mod.json` (`engine_signal`, `engine_decides`), whose `Blocked` kinds are
+   `permission` and `question`;
+3. the hook edge the plugin's command hooks write, `<store>/status/<box>.json` (`status_edge`), as
+   written: a busy claim past 45 minutes is dropped, and nothing else corrects it.
 
-### 9.1 How the screen is read, and what a real box taught it
+`StatusFrom` (`launcher`, `engine`, `edge`) is on the row as `status_from`. The unattended idle test
+(`fleet::idle`, through `board::engine_state` and `board::engine_exact`) reads the engine alone, and a
+box it does not have a word for is not known to be idle.
 
-The level signal exists because edge coverage is incomplete: no runtime fires anything when a
-person answers a permission prompt, dismisses a dialog with `Esc`, interrupts a turn, or when the
-agent dies, so a state set by an edge and cleared by nothing was shown for ever — a permission
-answered at 13:27 still read `decision` at 13:47. The fusion rules that combine the two halves are
-architecture §2.2, "Fusion, defined"; this is the level half, from the code.
+### 9.1 What the screen said that the plugin does not, since SKEIN-1523
 
-**The screen is read only for a box its engine says nothing about** (SKEIN-1583). `turn_state`
-(`src/signals.rs`) asks the engine first (`engine_decides`: the file skein's mod writes from inside
-the session, `<store>/status/<box>.mod.json`), and when the engine has a word, or has gone quiet
-after having one, it returns without opening `<store>/status/<box>.pane.json`: there is no
-observation, no classification and no `screen_health` for that box. The task line of a box at work
-is then the first line of the prompt that started the turn, from the same file (`engine_task`).
-Everything below describes what is left, and it is left because the engine does not cover it:
+Until SKEIN-1523 an observer beside every agent (`box-pane.sh`) wrote the bottom of the agent's
+screen to `<store>/status/<box>.pane.json`, and the host classified it with a grammar
+(`signals::classify_pane`) and fused the verdict with the hook edge. The engine already decided every
+box it had a word for (SKEIN-1583); what the screen still decided, and what became of each:
 
-| What the screen still decides | Why the engine cannot | What has to exist first |
-| --- | --- | --- |
-| Every state of a Claude session with no mod (the account's `tengu_plugin_hooks_modules` off, an older CLI) | nothing in the session writes the engine file | a decision on what such a box shows, and a way to see that it is such a box before its first turn |
-| The folder-trust dialog and the login screen (`Blocked::Trust`, `Blocked::Auth`), on the row | they come before the mod's `session.start` | nothing more: SKEIN-1628 reports both as the `agent_trust` and `agent_login` health checks from the kit's boot record (`health::prompts`), so the row's screen reading is no longer the only place they are said |
-| The quota screen (`usage limit reached`, also `Blocked::Auth`) | it comes before the mod reports, and no file in the box says it | a quota signal from the engine or the account |
-| An agent that exited to a shell in a session made before the launch record below (`Screen::Dead`) | no session, so no mod, and no guard ran to say so | every agent session remade since SKEIN-1678 |
-| A runtime other than Claude: a gone window only, since `classify_pane` has no other grammar | no mod | nothing: Claude is the only runtime since SKEIN-1511 |
-| A state from a newer mod than this build, and a hook edge of `done` | left to `fuse_status` by `engine_decides` | nothing: the edge alone would answer both |
-| The task line of a session on a mod from before the prompt line (the terminal title, read in `load_views`) | that mod does not write `prompt` | every running session restarted onto the current mod |
-
-The observer itself still starts beside every agent (`pane_observer_start`), because whether a
-session will load the mod is not known when its tmux session is made.
+| What the screen alone said | What says it now |
+| --- | --- |
+| A permission prompt showing (`Blocked::Permission`) | the engine's `permission` (`attention.ts`, on the `permission_prompt` notification). Nothing for a session with no mod: its edge reads `blocked`, with no kind, until the next hook |
+| A question or plan approval showing (`Blocked::Question`) | the engine's `question`. The same for a session with no mod |
+| The folder-trust dialog (`Blocked::Trust`) | the `agent_trust` health check, from the kit's boot record (SKEIN-1628). Lost from the row: it comes before any mod and any hook (measured below), so no plugin signal can say it. The cockpit's line for a `trust` row went with it |
+| The sign-in screen (`Blocked::Auth`) | the `agent_login` health check (SKEIN-1628). Lost from the row, for the same reason; the cockpit's line for an `auth` row went too |
+| The quota screen (`usage limit reached`, also `Blocked::Auth`) | the engine: `error` with the row's headline saying when the limit resets (`engine_limit_line`, SKEIN-1703), and the hook edge's `error` with the StopFailure detail. A quota shown before the mod's `session.start` is lost; none was measured (below, the limit reached the mod in every case) |
+| An agent exited to a shell (`Screen::Dead`) | the launch record, for every session made since SKEIN-1678. Lost for an older session, which reads its last hook edge until it is restarted |
+| A box at work, waiting, or in error, for a session with no mod (the account's `tengu_plugin_hooks_modules` off, an older CLI) | the hook edge as written. Lost: the correction the screen gave an edge no hook clears — a dialog dismissed with `Esc`, a turn interrupted — so such a row can hold `blocked` or `working` until the next hook (a busy one past 45 minutes is dropped) |
+| The task line of a session on a mod from before the prompt line (the terminal title) | nothing: such a session shows no task line until it is restarted onto the current mod (`engine_task`) |
+| A runtime other than Claude (a gone window only) | the hook edge and the launch record. Codex is on hold; no Codex-only screen reading was left, since SKEIN-1511 removed its grammar |
 
 **What a mod can see and answer, measured on Claude Code 2.1.332** (SKEIN-1585, SKEIN-1701,
 2026-12-11). Each line below was seen, not read: an interactive session in a private tmux, a
@@ -400,8 +385,8 @@ real login or key; the probe and its logs are in the shared notes,
   before it, and `src/probe/box-launch.sh started` could record both variables in the launch
   record for the trust check to read; skein passes no `--ignore-persisted-trust` itself.
 
-**An agent process that is gone is said by the shell that ran it, and then neither the engine nor
-the screen is asked** (SKEIN-1678). The shell skein gives an agent session
+**An agent process that is gone is said by the shell that ran it, and then the engine is not
+asked** (SKEIN-1678). The shell skein gives an agent session
 (`guarded_agent_command`, `src/runtime.rs`) runs `src/probe/box-launch.sh` before the agent's
 command and again when it returns, and that writes `<store>/status/<box>.agent.json`: the box, the
 runtime, `started` or `exited`, and the exit status. A session closed under the agent (`tmux
@@ -436,44 +421,6 @@ find the box, and an end the process outlived (a resume, which like a `/clear` i
 `session.start`). Which of them the live box met was not established: the file now carries `heart`
 (when its heartbeat was started, by which event, and why), which nothing reads, so the next stale
 file says. A session with no event for 90s and no timer is still stale until its next event.
-
-**The observer records; the host classifies.** `src/probe/box-pane.sh` runs in the box, `nice`d
-and single-instance, and writes activity age, title and the visible tail to
-`<store>/status/<box>.pane.json`, only when the screen's shape changes or on a 10s heartbeat. It
-deliberately does not classify: the grammar changes with every release of every runtime, and in
-Rust (`classify_pane`, `src/signals.rs`) it is unit-tested against captured screens and ships with
-the binary instead of needing a probe rollout into every store. The rejected alternative was the
-host polling each box through `sbx exec` on every tick. Measured in a box across a live turn: 0.11%
-of one core.
-
-**Only the bottom of the visible pane counts, never scrollback.** `capture-pane -S -24` does not
-mean "the last 24 lines": its coordinates start at the top of the *visible* pane, so a negative
-start reaches into history, and after `/compact` pushed a finished turn's status line up there an
-idle box read `working` indefinitely. The observer asks for `#{pane_height}` in the same call and
-starts at `height - 24`. Within that tail a status line only counts directly above the composer,
-or, with no composer on screen, in the bottom ten non-empty lines, because anything higher is the
-agent *displaying* one — a log, a capture, a test fixture.
-
-**`busy` is the status line's shape, not a marker on it.** Both runtimes were first read by `esc to
-interrupt` and a spinner glyph in the terminal title, and neither held on a real box: the string
-was absent through minutes of continuous work, and the title's glyph was sampled holding one frame
-for thirty seconds while the box worked. `is_working_status_line` matches a spinner glyph, a verb
-ending in an ellipsis, then a parenthesised elapsed time, which is the only part that does not
-change between samples; the glyph guard is a denylist of things a status line never is, because an
-allowlist of glyphs rejected a plain `*` frame until live sampling caught it. The title glyph still
-counts only while the title's text is fresh (`title_is_spinning` over `title_is_fresh`, 90s,
-SKEIN-321). And `busy` outranks `Error` in both runtimes: an error still in the tail from the last
-turn is history while the next turn is visibly running.
-
-**When only half the signal is running, the row says so** (`screen_health`, computed in
-`load_views`). A missing level signal is otherwise invisible: turn state falls back to hook edges
-and the board looks normal. `none` (no observer; reattach), `corrupt` (an observation is there and
-does not parse; the file and what wrote it are the fault, SKEIN-330), `stale` (observations stopped; reattach),
-`unreadable` (a fresh sample the grammar does not recognise; a skein bug to report) and
-`unsupported` (a runtime with no grammar; hooks only by design) are distinct because they ask for
-different moves. It is deliberately not in `skein doctor`: a box on hook-only turn state is not
-unhealthy, and an alarm that fires for every box until the fleet is reattached teaches people to
-ignore alarms.
 
 ## 10. What is actually in the state root
 
