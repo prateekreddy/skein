@@ -27,6 +27,7 @@ mod cliclient;
 mod door;
 mod fixture;
 mod fleet;
+mod limits;
 mod memories;
 mod movestream;
 mod pair;
