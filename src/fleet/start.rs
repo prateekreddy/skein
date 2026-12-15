@@ -980,6 +980,123 @@ pub fn forget_failed_start(name: &str) -> Result<bool, String> {
     Ok(had)
 }
 
+/// When destroying a box began to clear its start records (SKEIN-760, 2501857e). A record older
+/// than this, for a name that is not a box, cannot be told from what a destroy left behind.
+const DESTROY_FORGETS_STARTS_SINCE: &str = "2026-12-14T17:59:44Z";
+
+/// **Carry away the start records the fixes came too late for** (SKEIN-1919): skein-server runs
+/// this once as it starts, beside `sweep_departed_tokens`. Three kinds, each by a rule the record
+/// itself answers:
+///
+/// * **a name that is no box name at all** (`--help.err`): written by a skein from before
+///   `valid_name` refused a leading `-` (b2e19aa8), when `skein start --help` started a box called
+///   `--help`. No row can show it and no destroy can reach it, so nothing else ever would.
+/// * **a reason older than the box's last success** ([`answered_since`]): a box placed and
+///   running, whose failure a relaunch never forgot (SKEIN-1916). Already not believed; this
+///   removes the file.
+/// * **a name that is not a box, with a record from before [`DESTROY_FORGETS_STARTS_SINCE`]**.
+///   Until then a destroy left a box's start records, so a failed start of a box that was later
+///   destroyed reads, on the board and in its terminal, as a create that failed. Nothing on disk
+///   tells the two apart: what a destroy leaves of a box is also what a failed create leaves of
+///   one. The date does: from it on, a destroy forgets the records, so a record that is newer
+///   belongs to a create that failed and that nobody has dismissed, and it stays.
+///
+/// Which names are boxes is `live_box_names`' answer, `forget_departed_box`'s own; when it cannot
+/// be read, or reads as no boxes at all, the third kind is left for the next start rather than
+/// judged on a register that is missing. A start running now keeps its records whatever they are.
+///
+/// One line per name, for the server's log.
+pub fn sweep_stale_start_records() -> Vec<String> {
+    let dir = skein_home().join("starts");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut files: std::collections::BTreeMap<String, Vec<std::path::PathBuf>> = Default::default();
+    for entry in entries.flatten() {
+        let Ok(file) = entry.file_name().into_string() else {
+            continue;
+        };
+        let stem = [".err", ".step", ".starting"]
+            .iter()
+            .find_map(|suffix| file.strip_suffix(suffix));
+        if let Some(stem) = stem {
+            files
+                .entry(stem.to_string())
+                .or_default()
+                .push(entry.path());
+        }
+    }
+    let cut = chrono::DateTime::parse_from_rfc3339(DESTROY_FORGETS_STARTS_SINCE)
+        .map(std::time::SystemTime::from)
+        .ok();
+    let live = super::disk::live_box_names()
+        .ok()
+        .filter(|names| !names.is_empty());
+    let mut said = Vec::new();
+    let mut gone = |name: &str, paths: &[std::path::PathBuf], why: &str| {
+        let mut failed = Vec::new();
+        for path in paths {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => failed.push(format!("{}: {e}", path.display())),
+            }
+        }
+        said.push(match failed.is_empty() {
+            true => format!("removed the start records of {name:?}: {why}"),
+            false => format!(
+                "the start records of {name:?} could not all be removed ({}); they are tried \
+                 again at the next start",
+                failed.join("; ")
+            ),
+        });
+    };
+    for (name, paths) in &files {
+        if !valid_name(name) {
+            gone(name, paths, "it is not a box name");
+            continue;
+        }
+        if start_in_progress(name) {
+            continue;
+        }
+        let answered: Vec<_> = paths
+            .iter()
+            .filter(|p| answered_since(name, p))
+            .cloned()
+            .collect();
+        if !answered.is_empty() {
+            // The step goes with the reason it belongs to, whatever its own time.
+            let mut answered = answered;
+            if answered
+                .iter()
+                .any(|p| Some(p) == start_failure_path(name).as_ref())
+            {
+                answered.extend(failed_step_path(name));
+            }
+            gone(
+                name,
+                &answered,
+                "a later start or relaunch brought the box up",
+            );
+            continue;
+        }
+        let Some(live) = &live else { continue };
+        let older = |p: &std::path::PathBuf| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .is_ok_and(|at| cut.is_some_and(|cut| at < cut))
+        };
+        if !live.contains(name) && paths.iter().all(older) {
+            gone(
+                name,
+                paths,
+                "it is not a box, and the record is from before a destroy cleared them",
+            );
+        }
+    }
+    said
+}
+
 /// Where the last failed start's reason is kept, per box.
 ///
 /// Under `$SKEIN_HOME` rather than in the fleet, because a start that failed may never have reached
@@ -1656,21 +1773,38 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
     // sandbox now reads as absent. It is a sentence a person could see, and they no longer see it:
     // a sandbox they made themselves reads as "does not exist", and reaching it is
     // `sbx exec -it <name> bash -l` on the host, typed rather than offered.
+    //
+    // **No `sbx create` warning any more** (SKEIN-1919). It answered sbx's own advice, which a person
+    // saw when this terminal ran `sbx exec` on a name sbx did not know. Nothing reaches sbx on this
+    // path now: this refusal comes first, and in the fleet there is no hop to the host's `sbx` at
+    // all (SKEIN-576). A warning about a suggestion nobody was shown was a fourth line to read past.
     Some(format!(
-        "box {name} does not exist: skein has no placement for it{}.\r\n\
+        "box {name} does not exist: skein has no placement for it.\r\n\
          {}\r\n\
-         Run `skein start {name}` on the host to try again.\r\n\
-         Do not run `sbx create` — sbx suggests it, and it would build the per-VM box skein no longer \
-         supports, reserving a whole VM's memory whether or not the box is working.\r\n",
-        // Not "and sbx has no sandbox by that name": skein never asked sbx — it cannot, from
-        // in here — and a refusal that cites evidence it does not have is the kind of confident
-        // wrong sentence this whole function exists to replace.
-        "",
-        match last_start_failure(name) {
-            Some(why) => format!("Its last start failed: {why}"),
-            None => "There is no record of a start having been attempted.".to_string(),
-        }
+         Run `skein start {name}` on the host to try again.\r\n",
+        absent_start_line(name)
     ))
+}
+
+/// What [`absent_box_reason`] says about the last start of a box with no placement.
+///
+/// **Never a failure from a start that placed the box** (SKEIN-1919). A start that stopped at
+/// [`StartStep::Provision`] or later had written the box's placement first, and that failure's
+/// reason says so: "{name} IS running — its session and namespace came up". With no placement now,
+/// the box was removed after that start, and quoting its reason under "does not exist" told a person
+/// both that the box is absent and that it is running, in one block. The step is the evidence, not
+/// the words: it is what the start recorded about how far it got.
+fn absent_start_line(name: &str) -> String {
+    match last_start_failure(name) {
+        Some(_) if last_failed_step(name).is_some_and(|step| step >= StartStep::Provision) => {
+            format!(
+                "Its last start brought it up and failed after, and {name} has been removed since: \
+                 that start's failure no longer describes it."
+            )
+        }
+        Some(why) => format!("Its last start failed: {why}"),
+        None => "There is no record of a start having been attempted.".to_string(),
+    }
 }
 
 /// Make sure a placed box has a live session, restarting it from its own tree if not.
@@ -2118,8 +2252,6 @@ mod tests {
         let why = absent_box_reason("PROJ-S6").expect("an absent box to be named as absent");
         assert!(why.contains("does not exist"), "{why}");
         assert!(why.contains("skein start PROJ-S6"), "no way forward: {why}");
-        // sbx's own advice here is `sbx create`, which would build the per-VM box skein dropped.
-        assert!(why.contains("Do not run `sbx create`"), "{why}");
         // And it does not claim to have asked something it cannot ask. The refusal used to be able
         // to cite `sbx ls`; a sentence offering evidence skein never gathered is the kind of
         // confident wrong answer this function exists to replace.
@@ -3785,5 +3917,132 @@ mod tests {
         assert!(conversation_not_found("web-main", "e").contains(
             "`skein restart web-main` looks again once what is in brackets is put right"
         ));
+    }
+
+    /// **The absent-box refusal never says both "does not exist" and "IS running"** (SKEIN-1919).
+    /// Seen on the live fleet, in one block of a terminal: a box destroyed before destroys cleared
+    /// start records kept the reason its provisioning failed with, which says the box came up, and
+    /// the refusal quoted it under "skein has no placement for it".
+    ///
+    /// What would make it fail: quoting every recorded reason whatever step it stopped at (the
+    /// first half); judging by anything but the step, so a failure before the placement loses its
+    /// reason (the second half); the `sbx create` warning back (the last line).
+    #[test]
+    fn an_absent_box_is_never_also_said_to_be_running() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        // What `start_box` keeps when provisioning fails: the reason, then the step.
+        let why = "fleet agent: command exited -15\n       gone-box IS running — its session and \
+                   namespace came up — but it has no hooks or kit";
+        remember_start_failure("gone-box", why);
+        remember_failed_step("gone-box", StartStep::Provision);
+        let said = absent_box_reason("gone-box").expect("an absent box is refused");
+        assert!(
+            said.contains("does not exist") && !said.contains("IS running"),
+            "the refusal says the box is absent and running at once:\n{said}"
+        );
+        assert!(said.contains("has been removed since"), "{said}");
+
+        // A create that failed before it placed the box keeps its reason: that is the answer.
+        remember_start_failure("new-box", "clone: fatal: Remote branch feat/x not found");
+        remember_failed_step("new-box", StartStep::Clone);
+        let said = absent_box_reason("new-box").expect("an absent box is refused");
+        assert!(
+            said.contains("Its last start failed: clone: fatal: Remote branch feat/x not found"),
+            "{said}"
+        );
+        assert!(!said.contains("sbx create"), "{said}");
+        drop(pins);
+    }
+
+    /// **Start records the fixes came too late for are carried away, and a create that failed
+    /// since is not** (SKEIN-1919). What the owner's `starts/` held: `--help.err`, from before a
+    /// box name could not begin with `-`; reasons for boxes destroyed before a destroy cleared
+    /// them; and a reason on a placed, running box that a relaunch never forgot (SKEIN-1916).
+    ///
+    /// What would make it fail, row by row: not removing names that are no box name (`--help`);
+    /// not judging a record by the cut (the old departed one stays, or the fresh create goes);
+    /// counting a placed box as departed (the newer failure of `live-failed` goes); not removing a
+    /// reason older than the box's placement (`live-answered` stays).
+    #[test]
+    fn records_from_before_the_fixes_are_swept_and_a_fresh_failed_create_is_kept() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        std::fs::write(
+            home.join("config.json"),
+            serde_json::json!({ "fleet_sandbox": "skein-fleet" }).to_string(),
+        )
+        .unwrap();
+        let starts = home.join("starts");
+        std::fs::create_dir_all(&starts).unwrap();
+        let age = |file: &str, at: std::time::SystemTime| {
+            std::fs::File::options()
+                .write(true)
+                .open(starts.join(file))
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        let cut: std::time::SystemTime =
+            chrono::DateTime::parse_from_rfc3339(DESTROY_FORGETS_STARTS_SINCE)
+                .unwrap()
+                .into();
+        let day = std::time::Duration::from_secs(86_400);
+
+        std::fs::write(
+            starts.join("--help.err"),
+            "no registered repo for box --help",
+        )
+        .unwrap();
+        remember_start_failure("departed", "fleet agent: command exited -15");
+        remember_failed_step("departed", StartStep::Provision);
+        age("departed.err", cut - 100 * day);
+        age("departed.step", cut - 100 * day);
+        remember_start_failure(
+            "fresh-create",
+            "clone: fatal: Remote branch feat/x not found",
+        );
+        for name in ["live-answered", "live-failed"] {
+            record_place(
+                name,
+                &crate::place::PlaceRecord {
+                    sandbox: "skein-fleet".into(),
+                    ns_pid: 1,
+                    generation: "test-boot".into(),
+                    ns_start: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let placed = crate::place::place_recorded_at("live-answered").unwrap();
+        remember_start_failure("live-answered", "env exited non-zero");
+        age("live-answered.err", placed - 50 * day);
+        remember_start_failure("live-failed", "env exited non-zero");
+        age("live-failed.err", placed + day);
+
+        let said = sweep_stale_start_records();
+        let mut left: Vec<String> = std::fs::read_dir(&starts)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["fresh-create.err", "live-failed.err"],
+            "the sweep said:\n{}",
+            said.join("\n")
+        );
+        assert_eq!(said.len(), 3, "one line per name swept: {said:?}");
+        // Once: a second run finds nothing to say.
+        assert_eq!(sweep_stale_start_records(), Vec::<String>::new());
+        drop(pins);
     }
 }
