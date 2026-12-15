@@ -1539,3 +1539,58 @@ fn the_roll_back_route_refuses_a_server_no_doorway_started_and_moves_nothing() {
         "the refused roll wrote release-state"
     );
 }
+
+/// **There is one way to change which Claude Code a box runs, and the in-place one is gone from
+/// both doors** (SKEIN-1655, SKEIN-1382). `POST /api/update-agents` npm-installed the agent CLI into
+/// the prefix every box runs from; it answers as a route that never existed did, while the same
+/// server answers `/api/fleet/versions`, the rollout's view. `skein update-agents` is refused with a
+/// sentence that says where the rollout is shown, rather than "unknown command".
+///
+/// **What makes it fail**: the route registered again (anything but the never-a-route answer); the
+/// command's arm dropped (the generic "unknown command") or its sentence no longer naming
+/// Settings → Update.
+#[test]
+fn the_in_place_agent_update_is_gone_and_the_command_points_at_settings_update() {
+    let home = token_home("update-agents");
+    let (child, addr) = serving_alone(&home);
+    let _kid = Kid(child);
+    let (st, gone) = http_post(
+        &addr,
+        "/api/update-agents",
+        "Content-Type: application/json\r\n",
+        b"{}",
+    );
+    let (never_st, _) = http_post(
+        &addr,
+        "/api/never-a-route-skein-1382",
+        "Content-Type: application/json\r\n",
+        b"{}",
+    );
+    assert_eq!(
+        st, never_st,
+        "POST /api/update-agents is answered as a route again: {gone}"
+    );
+    let (st, body) = http_get(&addr, "/api/fleet/versions");
+    assert_eq!(
+        st, 200,
+        "the server beside it does not answer the rollout's view: {body}"
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_skein"))
+        .arg("update-agents")
+        .env("SKEIN_HOME", home.as_ref() as &Path)
+        .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run skein update-agents");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "skein update-agents succeeded: {said}"
+    );
+    assert!(
+        said.contains("skein update-agents is gone")
+            && said.contains("Settings → Update in the cockpit"),
+        "skein update-agents does not say where the CLI a box runs is changed now: {said}"
+    );
+}
