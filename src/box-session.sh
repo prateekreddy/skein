@@ -644,10 +644,14 @@ request_package() {
        '{id:$id, box:$box, kind:$kind, packages:$ARGS.positional, why:$why, asked:$asked}' \
        --args "${packages[@]}" 2>&1 >"$tmp")" || rc=$?
   else
-    # The envelope of §2.2: the box's clock in `at`, trusted for nothing.
+    # The envelope of §2.2: the box's clock in `at`, trusted for nothing, and the agent session
+    # that asked when this runs under one, so an answer that comes once another session runs here
+    # is told as late (SKEIN-1566, `transcript::answered_late`).
     said="$(jq -n --arg id "$id" --arg manager "$kind" --arg why "$why" --arg at "$asked" \
+       --arg session "${CLAUDE_CODE_SESSION_ID-}" \
        '{schema:1, id:$id, kind:"package", at:$at,
-         body:{manager:$manager, packages:$ARGS.positional, why:$why}}' \
+         body:{manager:$manager, packages:$ARGS.positional, why:$why}}
+        + (if ($session | test("^[A-Za-z0-9_-]{1,128}$")) then {session:$session} else {} end)' \
        --args "${packages[@]}" 2>&1 >"$tmp")" || rc=$?
   fi
   if [ "$rc" -ne 0 ]; then
@@ -855,9 +859,11 @@ request_write() {
        --arg asked "$asked" \
        '{id:$id, box:$box, repo:$repo, reason:$reason, asked:$asked}' 2>&1 >"$tmp")" || rc=$?
   else
-    # The envelope of §2.2: the box's clock in `at`, trusted for nothing.
+    # The envelope of §2.2, with the session that asked, as `request_package` writes it.
     said="$(jq -n --arg id "$id" --arg repo "$repo" --arg reason "$reason" --arg at "$asked" \
-       '{schema:1, id:$id, kind:"write", at:$at, body:{repo:$repo, reason:$reason}}' \
+       --arg session "${CLAUDE_CODE_SESSION_ID-}" \
+       '{schema:1, id:$id, kind:"write", at:$at, body:{repo:$repo, reason:$reason}}
+        + (if ($session | test("^[A-Za-z0-9_-]{1,128}$")) then {session:$session} else {} end)' \
        2>&1 >"$tmp")" || rc=$?
   fi
   if [ "$rc" -ne 0 ]; then

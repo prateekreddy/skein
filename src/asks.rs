@@ -66,10 +66,14 @@ pub struct Ask {
     pub answer: String,
     #[serde(default)]
     pub decided: String,
-    /// The answer reached a box that had started another turn since it asked
-    /// (`transcript::moved_on_since`), and its line said so. The host's, for `state`'s reason.
+    /// The answer reached the box after the turn or the session that asked had ended
+    /// (`transcript::answered_late`), and its line said so. The host's, for `state`'s reason.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
+    /// The agent session that asked, from the envelope (`outbox::Envelope::session`): the box's
+    /// word, which only this box's own answer turns on. Empty for one that named none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
     /// For `withdrawn` and `superseded`: the box's envelope that ended it, its withdrawal or the
     /// question that replaced it (SKEIN-1517). The host's, from `outbox::ended`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -336,6 +340,7 @@ pub fn question_of(
         recommended: body.recommended,
         item: body.item,
         asked: env.at.clone(),
+        session: env.session.clone().unwrap_or_default(),
         ..Default::default()
     };
     if let Some(why) = ask.problem() {
@@ -868,11 +873,13 @@ fn decision(box_name: &str, id: &str) -> Option<Ask> {
 /// The record is written first and the inbox line second, so a lost line leaves the box reading
 /// its question as waiting — the direction that is not a lie.
 ///
-/// The line quotes the question the page drew, and says when the box has moved on since it asked
-/// (SKEIN-1634): when it asked is read from the box's own file, and whether it has started another
-/// turn since from its record ([`crate::transcript::moved_on_since`]). Only the words change:
-/// a late answer is delivered and recorded as any other, and one whose lateness cannot be read is
-/// told as on time. A dismissal asks nothing of the box, so it is never late.
+/// The line quotes the question the page drew, and says when it comes late (SKEIN-1634,
+/// SKEIN-1566): when the turn or the session that asked has ended since
+/// ([`crate::transcript::answered_late`]). When it asked, and from which session, are read from
+/// skein's copy of the box's envelope: the box's word, and only ever the box's own lateness turns
+/// on it. Only the words change: a late answer is delivered and recorded as any other, and one
+/// whose lateness cannot be read is told as on time. A dismissal asks nothing of the box, so it is
+/// never late.
 pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
     if let Some(why) = rendered.problem() {
         return Err(format!("refusing to act on this question: {why}"));
@@ -966,12 +973,11 @@ fn decide_locked(
     .into();
     done.answer = label.clone().unwrap_or_default();
     done.decided = chrono::Utc::now().to_rfc3339();
-    done.asked = asked_in_file(&rendered.box_name, &rendered.id).unwrap_or_default();
+    let filed = question(&rendered.box_name, &rendered.id);
+    done.asked = filed.as_ref().map(|a| a.asked.clone()).unwrap_or_default();
+    done.session = filed.map(|a| a.session).unwrap_or_default();
     done.late = label.is_some()
-        && chrono::DateTime::parse_from_rfc3339(&done.asked).is_ok_and(|at| {
-            crate::transcript::moved_on_since(&rendered.box_name, at.with_timezone(&chrono::Utc))
-                == Some(true)
-        });
+        && crate::transcript::answered_late(&rendered.box_name, &done.asked, &done.session);
     let dir = path.parent().ok_or("no answers directory")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     let body = serde_json::to_vec_pretty(&done).map_err(|e| e.to_string())?;
@@ -1020,12 +1026,6 @@ pub fn first_answer(box_name: &str, id: &str) -> Option<String> {
     ))
 }
 
-/// When the box says it asked question `id`: the `at` of the envelope skein copied. The box's word,
-/// and only ever the box's own lateness turns on it.
-fn asked_in_file(box_name: &str, id: &str) -> Option<String> {
-    question(box_name, id).map(|a| a.asked)
-}
-
 /// Every question in the fleet, for the cockpit. An unreachable sandbox reads as none, as the
 /// other two queues do.
 pub fn fleet_asks() -> Vec<Ask> {
@@ -1070,6 +1070,7 @@ mod tests {
             body: serde_json::json!({"question": "keep the table?"}),
             supersedes: None,
             withdraws: None,
+            session: None,
         };
         assert_eq!(
             Judge::default().judge("web-main", &poem),
@@ -1440,7 +1441,7 @@ mod tests {
         assert_eq!(
             bodies,
             [
-                "question q-00000001 \"keep the table?\", answered late, after you had moved on: \"Keep it\"",
+                "question q-00000001 \"keep the table?\", answered late, after the turn or session that asked it had ended: \"Keep it\"",
                 "question q-00000002 \"keep the table?\", answered \"Drop it\"",
                 "question q-00000003 \"keep the table?\" was dismissed without an answer",
             ]

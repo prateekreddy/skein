@@ -322,7 +322,7 @@ fn session_of(path: &std::path::Path) -> String {
 }
 
 /// A session id as a request may name one: a file stem, which a path separator or a dot is not.
-fn valid_session(id: &str) -> bool {
+pub(crate) fn valid_session(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -642,6 +642,38 @@ pub fn moved_on_since(name: &str, since: chrono::DateTime<chrono::Utc>) -> Optio
         }
         bytes = (bytes * 2).min(TRANSCRIPT_MAX_BYTES);
     }
+}
+
+/// **Whether the agent session `session` of box `name` has ended** (SKEIN-1566): the box's engine
+/// signal (`signals::engine_signal`) names another session, or has stopped beating, so the session
+/// that asked is not the one running. A box restarted runs a new session, and so does one whose
+/// conversation was cleared or resumed under another id.
+///
+/// `None` when it cannot be said: no session named, or no engine signal that names one (a runtime
+/// other than Claude, or a mod that predates the field).
+pub fn session_ended(name: &str, session: &str) -> Option<bool> {
+    if session.is_empty() {
+        return None;
+    }
+    match crate::signals::engine_signal(name) {
+        crate::signals::EngineRead::Fresh(sig) if !sig.session.is_empty() => {
+            Some(sig.session != session)
+        }
+        crate::signals::EngineRead::Stale(sig) if !sig.session.is_empty() => Some(true),
+        _ => None,
+    }
+}
+
+/// **Whether an answer to what box `name` asked at `asked` (RFC 3339), from agent session
+/// `session`, comes late** (SKEIN-1566, TARGET 2d): the session that asked has ended
+/// ([`session_ended`]), or the box has started another turn since it asked ([`moved_on_since`]).
+/// What a box's answer is marked late on, for every kind the owner answers (`asks::answer`,
+/// `substrate::decide`, `gitgate::decide`, `diskask::decide`). Either one unreadable counts as not
+/// late: only the words of an answer turn on it, and a late answer is delivered as any other.
+pub fn answered_late(name: &str, asked: &str, session: &str) -> bool {
+    session_ended(name, session) == Some(true)
+        || chrono::DateTime::parse_from_rfc3339(asked)
+            .is_ok_and(|at| moved_on_since(name, at.with_timezone(&chrono::Utc)) == Some(true))
 }
 
 /// A main-thread `user` line's time and the turn it is in ([`moved_on_since`]), or `None` for any

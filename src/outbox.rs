@@ -104,6 +104,11 @@ pub struct Envelope {
     pub supersedes: Option<String>,
     /// On a `withdraw` alone: the request of this box's it takes back.
     pub withdraws: Option<String>,
+    /// The agent session that filed it, `CLAUDE_CODE_SESSION_ID` as the box's tools read it
+    /// (SKEIN-1566). The box's word, and only ever the box's own answer turns on it: an answer
+    /// that comes once another session is running in the box is told as late
+    /// (`transcript::answered_late`). `None` from a writer that names none.
+    pub session: Option<String>,
 }
 
 impl Envelope {
@@ -160,6 +165,13 @@ pub fn read_envelope(stem: &str, text: &str) -> Result<Envelope, String> {
     };
     let supersedes = named("supersedes")?;
     let withdraws = named("withdraws")?;
+    let session = match o.get("session") {
+        None => None,
+        Some(v) => match v.as_str().filter(|s| crate::transcript::valid_session(s)) {
+            Some(s) => Some(s.to_string()),
+            None => return Err("its session is not a session id".into()),
+        },
+    };
     match (kind == "withdraw", &supersedes, &withdraws) {
         (true, Some(_), _) => return Err("a withdraw supersedes nothing".into()),
         (true, _, None) => {
@@ -175,6 +187,7 @@ pub fn read_envelope(stem: &str, text: &str) -> Result<Envelope, String> {
         body: o.get("body").cloned().unwrap_or_default(),
         supersedes,
         withdraws,
+        session,
     })
 }
 

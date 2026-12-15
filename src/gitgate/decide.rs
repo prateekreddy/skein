@@ -172,6 +172,7 @@ pub fn request_of(
         reason: body.reason,
         asked: env.at.clone(),
         state: "pending".into(),
+        session: env.session.clone().unwrap_or_default(),
         ..Default::default()
     };
     match r.problem() {
@@ -529,7 +530,7 @@ fn decision_or_why(box_name: &str, id: &str) -> Result<Option<Request>, String> 
 /// it: the direction a person can see and fix, rather than a request silently counted as answered.
 /// Pressing that button is [`decide`], which asks [`decision_or_why`] and refuses, so the unreadable
 /// file costs a confusing row and never a second answer (SKEIN-1034).
-fn decision(box_name: &str, id: &str) -> Option<Request> {
+pub(crate) fn decision(box_name: &str, id: &str) -> Option<Request> {
     decision_or_why(box_name, id).ok().flatten()
 }
 
@@ -582,13 +583,7 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
                 // A grant the box gave back names its withdrawal, as `revoke_as` first wrote it.
                 let by =
                     (state == "revoked" && !r.revoked_by.is_empty()).then(|| r.revoked_by.clone());
-                Some((
-                    crate::mailbox::Answers {
-                        by,
-                        ..crate::mailbox::answers_to(KIND, &r.id, state)
-                    },
-                    crate::mailbox::stamp_of(when),
-                ))
+                Some((told(&r, state, by), crate::mailbox::stamp_of(when)))
             })
             .collect();
     let name = box_name.as_str();
@@ -612,6 +607,26 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
         });
     }
     out
+}
+
+/// What a write request asked for, as its answers quote it (SKEIN-1566): write access to its
+/// repository, so an answer read by a session that never saw the ask still says what it answers.
+pub fn asked_for(r: &Request) -> String {
+    crate::mailbox::one_line_cut(&format!("write access to {}", r.repo))
+}
+
+/// The answer the box is told of the owner's decision on write request `r` in `state`, from its
+/// record alone: what it asked for, quoted, and, for the decision itself, whether it came late. A
+/// revocation is never late: it ends a grant, whenever it comes. [`decide`], the revocation
+/// (`grants::revoke`) and [`recorded_answers`] all make it here, so the pass that keeps an inbox
+/// finds the answer they sent and never tells it twice.
+pub fn told(r: &Request, state: &str, by: Option<String>) -> crate::mailbox::Answers {
+    crate::mailbox::Answers {
+        by,
+        question: Some(asked_for(r)),
+        late: r.late && state != "revoked",
+        ..crate::mailbox::answers_to(KIND, &r.id, state)
+    }
 }
 
 /// [`write_decision`] for the first record of a decision, which never replaces one: `Ok(false)`
@@ -744,6 +759,8 @@ fn decide_locked(
     let mut done = current.clone();
     done.state = state.into();
     done.decided = chrono::Utc::now().to_rfc3339();
+    done.late =
+        crate::transcript::answered_late(&current.box_name, &current.asked, &current.session);
     // The answer, where [`list`] reads it and no box can write it (SKEIN-940). A denial had no
     // record anywhere else. The record and its answer under the box's inbox lock
     // (`mailbox::with_inbox_lock`).
@@ -768,14 +785,9 @@ fn decide_locked(
         // The answer the box can believe (SKEIN-1142): one answer in its own read-only inbox,
         // after the record above and never instead of it. Best-effort, because the decision is
         // made and recorded either way; a lost one is put back from the record by `crate::inbox`.
-        if let Err(e) = crate::mailbox::send_answer(
-            &current.box_name,
-            KIND,
-            &current.id,
-            state,
-            None,
-            &done.decided,
-        ) {
+        if let Err(e) =
+            crate::mailbox::send_fields(&current.box_name, &told(&done, state, None), &done.decided)
+        {
             eprintln!(
                 "skein: the answer to write request {} did not reach {}'s inbox: {e}",
                 current.id, current.box_name
@@ -1442,6 +1454,7 @@ mod tests {
             revoked_by: String::new(),
             access: None,
             refusal: None,
+            ..Default::default()
         })
     }
 

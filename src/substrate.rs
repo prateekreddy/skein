@@ -96,6 +96,15 @@ pub struct Request {
     /// packages while this request waits, which one press answers too. Never part of a record.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<String>,
+    /// The agent session that asked, from the envelope (`outbox::Envelope::session`). The box's
+    /// word, which only this box's own answer turns on. Empty for one that named none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    /// The owner's decision came after the turn or the session that asked had ended
+    /// (`transcript::answered_late`, SKEIN-1566), and every answer told from this record says so.
+    /// The host's, set by [`decide`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
 }
 
 fn yes() -> bool {
@@ -298,6 +307,7 @@ pub fn request_of(
         asked: env.at.clone(),
         state: "pending".into(),
         remember: true,
+        session: env.session.clone().unwrap_or_default(),
         ..Default::default()
     };
     match r.problem() {
@@ -803,6 +813,8 @@ fn decide_once(
     decided.decided = chrono::Utc::now().to_rfc3339();
     decided.log = why.unwrap_or_default().to_string();
     decided.also = Vec::new();
+    decided.late =
+        crate::transcript::answered_late(&rendered.box_name, &rendered.asked, &rendered.session);
     // The record and its answer under the box's inbox lock, so a pass over the inbox never writes
     // an answer read from the record before this one (`mailbox::with_inbox_lock`).
     crate::mailbox::with_inbox_lock(&rendered.box_name, || {
@@ -821,12 +833,17 @@ fn decide_once(
         // read-only inbox, best-effort: a lost one is put back from the record by `crate::inbox`.
         // The install that follows an approval sends its own answer, `installed` or
         // `not installed: <why>` ([`install_outcome`]).
-        if let Err(e) = crate::mailbox::send_answer(
+        if let Err(e) = crate::mailbox::send_fields(
             &rendered.box_name,
-            KIND,
-            &rendered.id,
-            if approve { "granted" } else { "denied" },
-            if approve { None } else { why },
+            &told(
+                &decided,
+                if approve { "granted" } else { "denied" },
+                if approve {
+                    None
+                } else {
+                    why.map(str::to_string)
+                },
+            ),
             &decided.decided,
         ) {
             eprintln!(
@@ -837,6 +854,26 @@ fn decide_once(
         Ok(())
     })?;
     Ok(decided)
+}
+
+/// What a package request asked for, as its answers quote it (SKEIN-1566): its manager and its
+/// packages, `apt libnss3 jq`, so an answer read by a session that never saw the ask still says
+/// what it answers.
+pub fn asked_for(r: &Request) -> String {
+    crate::mailbox::one_line_cut(&format!("{} {}", r.kind, r.packages.join(" ")))
+}
+
+/// The answer the box is told of the owner's decision on `r` in `state`, from its record alone:
+/// what it asked for, quoted, and whether the decision came late. [`decide`], [`install`] and
+/// [`recorded_answers`] all make it here, so the pass that keeps an inbox finds the answer a
+/// decision sent and never tells it twice.
+fn told(r: &Request, state: &str, why: Option<String>) -> crate::mailbox::Answers {
+    crate::mailbox::Answers {
+        why,
+        question: Some(asked_for(r)),
+        late: r.late,
+        ..crate::mailbox::answers_to(KIND, &r.id, state)
+    }
 }
 
 /// The refusal of an answer that came second: what the first said, and when.
@@ -927,14 +964,9 @@ pub(crate) fn install_outcome_recorded(
     // The answer the box can believe, after the record and for `decide`'s reason: the owner's
     // words.
     let (answer, why) = install_outcome(&done.state, &done.log);
-    if let Err(e) = crate::mailbox::send_answer(
-        &done.box_name,
-        "package",
-        &done.id,
-        answer,
-        why.as_deref(),
-        &done.decided,
-    ) {
+    if let Err(e) =
+        crate::mailbox::send_fields(&done.box_name, &told(done, answer, why), &done.decided)
+    {
         eprintln!(
             "skein: the answer to package request {} did not reach {}'s inbox: {e}",
             done.id, done.box_name
@@ -967,11 +999,7 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
                         .rfind(|l| !l.is_empty())
                         .map(str::to_string)
                 });
-                let fields = crate::mailbox::Answers {
-                    why,
-                    ..crate::mailbox::answers_to(KIND, &r.id, state)
-                };
-                Some((fields, crate::mailbox::stamp_of(&r.decided)))
+                Some((told(&r, state, why), crate::mailbox::stamp_of(&r.decided)))
             })
             .collect();
     let name = box_name.as_str();

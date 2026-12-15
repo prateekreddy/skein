@@ -189,9 +189,13 @@ pub(crate) fn revoke_as(box_name: &str, repo: &str, by: Option<&str>) -> Result<
                         eprintln!("skein: write request {id} was not recorded as revoked: {e}");
                         String::new()
                     });
-                let answer = crate::mailbox::Answers {
-                    by: by.map(str::to_string),
-                    ..crate::mailbox::answers_to("write", &id, "revoked")
+                // Told from the record, as `decide::recorded_answers` tells it again.
+                let answer = match super::decide::decision(box_name, &id) {
+                    Some(r) => super::decide::told(&r, "revoked", by.map(str::to_string)),
+                    None => crate::mailbox::Answers {
+                        by: by.map(str::to_string),
+                        ..crate::mailbox::answers_to("write", &id, "revoked")
+                    },
                 };
                 if let Err(e) = crate::mailbox::write_answer(
                     box_name,
@@ -247,6 +251,7 @@ mod tests {
             refusal: None,
             revoked: String::new(),
             revoked_by: String::new(),
+            ..Default::default()
         };
         record(&asked("web-main", "acme/web"), Some(4)).unwrap();
         record(&asked("api-main", "acme/api"), None).unwrap();

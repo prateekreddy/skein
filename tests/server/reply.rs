@@ -347,3 +347,123 @@ fn two_answers_to_one_question_sent_at_once_one_counts_and_the_other_hears_the_f
         .count();
     assert_eq!(sent_to_box, 1, "the box was sent {sent_to_box} answers");
 }
+
+/// **An answer always carries what it answers, and one that comes after the session that asked
+/// has ended is marked late** (SKEIN-1566, TARGET 2d).
+///
+/// The box files two questions, a package request and a write request in its outbox, each naming
+/// the agent session that filed it, as `skein_ask_person` and the shims write them. The box is then
+/// restarted: its engine signal beats under a new session. A question and the package request were
+/// filed by the session before the restart, the other question and the write request by the one
+/// running now. Each is answered through the reply path, and the box's inbox is read as the box
+/// reads it, by its fields: every answer quotes what was asked, so the restarted session is never
+/// handed a bare "Keep it", and the two asked by the ended session say they came late. No
+/// conversation record is on the host, so the late mark here is the session's alone.
+///
+/// **What would make it fail**: the envelope's `session` not read (`outbox::read_envelope`) or not
+/// carried onto the request; `transcript::session_ended` not asked, or not comparing the session
+/// that asked with the one beating; `late` set for the live session; a package or write decision
+/// sent without `question` (`substrate::told`, `gitgate::told`); `answer_body` dropping the quote
+/// or the late mark.
+#[test]
+fn an_answer_quotes_what_it_answers_and_is_late_once_the_session_that_asked_has_ended() {
+    let home = fresh_home("reply-carries");
+    let outbox = fleet_root_in(&home).join(".skein/outbox/web-main");
+    std::fs::create_dir_all(&outbox).unwrap();
+    let now = chrono::Utc::now().to_rfc3339();
+    let file = |id: &str, kind: &str, session: &str, body: serde_json::Value| {
+        std::fs::write(
+            outbox.join(format!("{id}.json")),
+            serde_json::json!({"schema": 1, "id": id, "kind": kind, "at": now,
+                "session": session, "body": body})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let question = serde_json::json!({"question": "keep the table?", "options": ["Keep it"]});
+    file("q-0c000001", "question", "s-before", question.clone());
+    file("q-0c000002", "question", "s-after", question);
+    file(
+        "p-0c000001",
+        "package",
+        "s-before",
+        serde_json::json!({"manager": "apt", "packages": ["jq"], "why": "the tests need it"}),
+    );
+    file(
+        "w-0c000001",
+        "write",
+        "s-after",
+        serde_json::json!({"repo": "acme/docs", "reason": "publish"}),
+    );
+    // The box as restarted: its engine beats under the new session.
+    let store = home.join("store");
+    std::fs::create_dir_all(store.join("status")).unwrap();
+    let beat = || {
+        std::fs::write(
+            store.join("status/web-main.mod.json"),
+            serde_json::json!({"box": "web-main", "from": "mod", "shape": "attention-1",
+                "state": "waiting", "at": chrono::Utc::now().to_rfc3339(),
+                "seen": chrono::Utc::now().to_rfc3339(), "session": "s-after"})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    beat();
+    let (_kid, addr) = serve(&home, Some(&store.join("sandboxes.json")));
+
+    let answers: [(&str, &str, &[u8]); 4] = [
+        (
+            "question",
+            "q-0c000001",
+            br#"{"box":"web-main","question":"keep the table?","options":["Keep it"],"answer":"Keep it"}"#,
+        ),
+        (
+            "question",
+            "q-0c000002",
+            br#"{"box":"web-main","question":"keep the table?","options":["Keep it"],"answer":"Keep it"}"#,
+        ),
+        (
+            "package",
+            "p-0c000001",
+            br#"{"approve":false,"remember":false,"kind":"apt","packages":["jq"]}"#,
+        ),
+        (
+            "git-write",
+            "w-0c000001",
+            br#"{"approve":false,"hours":24,"repo":"acme/docs"}"#,
+        ),
+    ];
+    for (source, id, body) in answers {
+        beat();
+        let (code, raw) = answer_by_ref(&addr, source, id, body);
+        assert_eq!(code, 200, "{id}: {raw}");
+    }
+
+    let mut bodies: Vec<String> = std::fs::read_dir(home.join("boxes/web-main/inbox"))
+        .unwrap()
+        .flatten()
+        .map(|e| {
+            let m: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
+            let fields: skein::mailbox::Answers = serde_json::from_value(m["answers"].clone())
+                .unwrap_or_else(|e| panic!("an answer with no fields ({e}): {m}"));
+            let body = m["body"].as_str().unwrap_or_default().to_string();
+            assert_eq!(
+                skein::mailbox::answer_body(&fields),
+                body,
+                "the fields say something else: {m}"
+            );
+            body
+        })
+        .collect();
+    bodies.sort();
+    assert_eq!(
+        bodies,
+        [
+            r#"package request p-0c000001 "apt jq", answered late, after the turn or session that asked it had ended: denied"#,
+            r#"question q-0c000001 "keep the table?", answered late, after the turn or session that asked it had ended: "Keep it""#,
+            r#"question q-0c000002 "keep the table?", answered "Keep it""#,
+            r#"write request w-0c000001 "write access to acme/docs", denied"#,
+        ]
+    );
+}
