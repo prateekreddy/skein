@@ -2536,7 +2536,7 @@ mod tests {
         );
         std::env::set_var("SKEIN_HOME", &home);
         std::env::set_var("SKEIN_FLEET_ROOT", &home);
-        let record = home.join("starts").join("web-main.err");
+        let record = skein::state::starts::failure(&home, "web-main");
 
         let said = super::settle_start(
             &skein::util::Name::new("web-main").unwrap(),

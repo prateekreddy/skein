@@ -367,7 +367,7 @@ fn room_to_copy_out(fleet: &Place, boxes: &[Name]) -> Result<(), String> {
 /// wrong in: clearing it is one `ls` and a decision by a person, and the alternative is a count
 /// that leaves out a `tree` full of unpushed work.
 pub(super) fn census_placed_boxes(sandbox: &str) -> Result<Vec<(Name, PlaceRecord)>, String> {
-    let dir = skein_home().join("places");
+    let dir = crate::state::places::dir(&skein_home());
     let placed = placed_boxes(sandbox)?;
     if !placed.unreadable.is_empty() {
         return Err(format!(
@@ -667,9 +667,7 @@ mod tests {
         );
 
         // The crash artifact: present, zero-length, unparseable.
-        let record = (home.as_ref() as &std::path::Path)
-            .join("places")
-            .join("api-worker.json");
+        let record = crate::state::places::dir(home.as_ref()).join("api-worker.json");
         std::fs::write(&record, b"").unwrap();
         let why = census_placed_boxes("skein-fleet")
             .expect_err("a truncated placement record was read as one box fewer");
@@ -712,7 +710,7 @@ mod tests {
         std::env::set_var("SKEIN_FLEET_ROOT", root.as_ref() as &std::path::Path);
 
         placed("web-main");
-        let places = (home.as_ref() as &std::path::Path).join("places");
+        let places = crate::state::places::dir(home.as_ref());
         std::fs::set_permissions(&places, std::fs::Permissions::from_mode(0o000)).unwrap();
         let refused = census_placed_boxes("skein-fleet");
         // Restored before the assertion, so a failure does not leave the tempdir guard unable to
@@ -742,7 +740,7 @@ mod tests {
         // (SKEIN-576), and unpinned the root is `/boxes` — the machine's live fleet (SKEIN-530).
         let root = tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", root.as_ref() as &std::path::Path);
-        assert!(!(home.as_ref() as &std::path::Path).join("places").exists());
+        assert!(!crate::state::places::dir(home.as_ref()).exists());
         assert!(census_placed_boxes("skein-fleet").unwrap().is_empty());
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");

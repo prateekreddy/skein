@@ -463,7 +463,7 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
              in {places} — so every directory under {dir} would read as belonging to nobody. \
              Refusing rather than reporting that as an answer",
             root = fleet_root(),
-            places = skein_home().join("places").display(),
+            places = crate::state::places::dir(&skein_home()).display(),
         ));
     }
     use std::os::unix::fs::MetadataExt;
@@ -576,7 +576,7 @@ pub fn forget_departed_box(name: &str) -> Result<Vec<String>, String> {
              {places} — so what skein has decided about it is left alone. A name that can still \
              come back has to keep its answers; one that cannot must not.",
             root = fleet_root(),
-            places = skein_home().join("places").display(),
+            places = crate::state::places::dir(&skein_home()).display(),
         ));
     }
     let mut gone = Vec::new();
@@ -781,7 +781,7 @@ pub fn orphaned_builds() -> Result<Vec<OrphanedBuild>, String> {
             "skein can see no boxes at all — neither a directory in {root} nor a placement record \
              in {places} — so it cannot say whose build output anything is. Refusing rather than \
              reporting that nothing is stranded",
-            places = skein_home().join("places").display(),
+            places = crate::state::places::dir(&skein_home()).display(),
         ));
     }
     use std::os::unix::fs::MetadataExt;
@@ -952,7 +952,7 @@ pub fn stale_builds(older_than_days: u32) -> Result<Vec<StaleBuild>, String> {
             "skein can see no boxes at all — neither a directory in {root} nor a placement record \
              in {places} — so it cannot say whose build output anything is. Refusing rather than \
              reporting that nothing is stale",
-            places = skein_home().join("places").display(),
+            places = crate::state::places::dir(&skein_home()).display(),
         ));
     }
     if older_than_days == 0 {
@@ -1942,7 +1942,7 @@ mod tests {
         set_box_privileged(&name, true).unwrap();
 
         // A start of the name is running: this process, written now.
-        let starts = skein_home().join("starts");
+        let starts = crate::state::starts::dir(&skein_home());
         std::fs::create_dir_all(&starts).unwrap();
         let record = starts.join("web-main.starting");
         std::fs::write(
@@ -2359,7 +2359,11 @@ mod tests {
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
         remember_start_failure("web-main", "the clone timed out");
-        std::fs::write(skein_home().join("starts").join("web-main.step"), "clone").unwrap();
+        std::fs::write(
+            crate::state::starts::step(&skein_home(), "web-main"),
+            "clone",
+        )
+        .unwrap();
         assert_eq!(
             start_failure_now("web-main").as_deref(),
             Some("the clone timed out"),

@@ -436,7 +436,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
         crate::repos::save_repos(&[repo("web", &home)]).unwrap();
-        std::fs::write(home.join("places"), b"not a directory").unwrap();
+        std::fs::write(crate::state::places::dir(&home), b"not a directory").unwrap();
 
         match admit_new_box("web-swift-otter", Some("web")) {
             Err(Refused::Bad(why)) => assert!(
