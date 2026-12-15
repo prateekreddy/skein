@@ -13,7 +13,11 @@
 //   its rows: every box in the fleet is a row, and a quiet one owes nothing (`ibHeadline`,
 //   SKEIN-1961); the palette's Inbox says the same (`palCommands`, SKEIN-1943);
 // - a `stale` asks the route it names and nothing else; a route the page does not show, nothing;
-// - the heartbeat asks for nothing; `behind` asks everything the stream would have said;
+// - a `gauges` redraws the rail's gauges from what it carries, with no fetch and no timer: the
+//   machine's figures and the Claude limits were asked every ten and thirty seconds until then
+//   (`takeGauges`, `gaugesFrom`);
+// - the heartbeat asks for nothing; `behind` asks everything the stream would have said, the
+//   gauges' routes among it (`loadMachine`);
 // - a `changed` with no board to apply it to asks for the board;
 // - `pty-freed` reopens a terminal refused for the cap (box.js's `termsWaiting`);
 // - the Fleet page's paired machines are asked on `stale /api/machine/peers`, and the add dialog's
@@ -36,6 +40,9 @@
 //
 // - the `changed` listener put back to `loadBoxes`: "a change is drawn from what it carries".
 // - the `queue` listener calling `loadQueue()`: "the Inbox is drawn from the event".
+// - the `gauges` listener left out of `follow`, or `takeGauges` keeping the old figures: "the
+//   gauges are drawn from the event"; `loadMachine` left out of `behind`: "ticks missed: everything
+//   the stream carries or names is asked again".
 // - `ibHeadline` counting `NX.queue` (or `takeQueue` not keeping the standing): "the headline is
 //   calm when the standing is, over a quiet box's row".
 // - `palCommands` counting `NX.queue` again: "the palette's Inbox says the standing, not the rows".
@@ -46,7 +53,7 @@
 //
 //   node tests/ui/stream.mjs
 import { grab, harness, nextPage } from "./lift.mjs";
-import { boardAfter, staleAsks, streamRetryIn } from "../../cockpit/src/stream.mjs";
+import { boardAfter, gaugesFrom, staleAsks, streamRetryIn } from "../../cockpit/src/stream.mjs";
 import { inboxHeadline } from "../../cockpit/src/inbox.mjs";
 
 const t = harness();
@@ -71,10 +78,10 @@ function page() {
   el.live.classList = { add: c => { if (c === "on") el.live.on = true; }, remove: c => { if (c === "on") el.live.on = false; } };
   const timers = [];
   const clock = { now: 1_000_000 };
-  const asked = { fetches: [], boxes: 0, queue: 0, jobs: 0, update: 0, peers: 0, drawn: 0, waiting: [], acts: [] };
+  const asked = { fetches: [], boxes: 0, queue: 0, jobs: 0, update: 0, peers: 0, machine: 0, drawn: 0, gauges: 0, waiting: [], acts: [] };
   // The add dialog's act, as `GET /api/acts/<id>` answers it: running until a test ends it.
   const act = { state: "running" };
-  const NX = { boxes: [], boxesAt: 0, queue: [], standing: null, queueAt: 0, tabs: [] };
+  const NX = { boxes: [], boxesAt: 0, queue: [], standing: null, queueAt: 0, tabs: [], res: null, limits: null };
   const body = `
     let NX_KNOWN_BOXES = null;
     let NX_LISTED = null;
@@ -88,6 +95,7 @@ function page() {
     ${grab("nxStaleWait", nextPage)}
     ${grab("nxEveryWait", nextPage)}
     ${grab("arActEnded", nextPage)}
+    ${grab("takeGauges", nextPage)}
     ${grab("follow", nextPage)}
     ${grab("ibHeadline", nextPage)}
     follow();
@@ -104,7 +112,12 @@ function page() {
     Date: { now: () => clock.now },
     NX,
     boardAfter,
+    gaugesFrom,
     streamRetryIn,
+    renderGauges: () => { asked.gauges++; },
+    renderRail: () => {},
+    renderFleet: () => {},
+    loadMachine: () => { asked.machine++; },
     loadBoxes: () => { asked.boxes++; },
     loadQueue: () => { asked.queue++; },
     loadJobs: () => { asked.jobs++; },
@@ -176,6 +189,13 @@ t.check("the palette's Inbox says the standing, not the rows",
     palInbox({ boxes: [], repos: [], queue: [asking, turnEnded, working], standing: { standing: "needs-you", rows: 1 } })],
   ["nothing waiting", "1 needs you"]);
 
+const resources = { cpus: 8, cpu_busy: 2.5, mem_total: 16384, mem_used: 4096 };
+const limits = { read_at: 7, from_box: "a", five_hour: { used_percentage: 42, resets_at: 9 }, seven_day: null };
+p.last().fire("gauges", { event: "gauges", resources, limits });
+t.check("the gauges are drawn from the event", [p.NX.res, p.NX.limits, p.asked.gauges], [resources, limits, 1]);
+p.last().fire("gauges", { event: "gauges", resources: null, limits });
+t.check("and a sandbox that stopped answering is drawn as no reading", [p.NX.res, p.asked.gauges], [null, 2]);
+
 const drawn = p.asked.drawn;
 for (let i = 0; i < 6; i++) p.last().fire("alive");
 t.check("the heartbeat asks for nothing", p.asked.drawn, drawn);
@@ -186,13 +206,13 @@ p.last().fire("stale", { event: "stale", route: "/api/nothing-shown" });
 t.check("a stale route is asked again, and only the routes the page shows", [p.asked.jobs, p.asked.update], [1, 1]);
 
 // The point of the change: with all of that, the page fetched nothing and set no timer.
-t.check("no route was asked for the board or the Inbox", [p.asked.boxes, p.asked.queue, p.asked.fetches], [0, 0, []]);
+t.check("no route was asked for the board, the Inbox or the gauges", [p.asked.boxes, p.asked.queue, p.asked.machine, p.asked.fetches], [0, 0, 0, []]);
 p.tick(60_000);
-t.check("and nothing is asked on a timer", [p.asked.boxes, p.asked.queue, p.asked.jobs, p.asked.update, p.timers.length], [0, 0, 1, 1, 0]);
+t.check("and nothing is asked on a timer", [p.asked.boxes, p.asked.queue, p.asked.machine, p.asked.jobs, p.asked.update, p.timers.length], [0, 0, 0, 1, 1, 0]);
 
 p.last().fire("behind");
 t.check("ticks missed: everything the stream carries or names is asked again",
-  [p.asked.boxes, p.asked.queue, p.asked.jobs, p.asked.update], [1, 1, 2, 2]);
+  [p.asked.boxes, p.asked.queue, p.asked.machine, p.asked.jobs, p.asked.update], [1, 1, 1, 2, 2]);
 
 // A drawn board also reopens terminals waiting for their box (`wait-box`); this is the other one.
 p.asked.waiting.length = 0;

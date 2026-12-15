@@ -193,8 +193,6 @@ depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", 
 # repo's memory files (SKEIN-1648); and for the clock that takes each repo's memory history every
 # `memories::LOOK_EVERY` with no cockpit open (SKEIN-1672), which is where the repos are named, so
 # `memories` itself still does not depend on `repos`.
-# `boxfile` for the Claude limits route (SKEIN-1631): it reads each box's own status-line file,
-# which the box can write, through `boxfile::Dir` so no link the box planted is followed.
 # `remotejob` for the machine port's job routes (SKEIN-1743) and the queue's loop's dispatcher,
 # which sends each job a box asked onto another machine.
 # `ci` for the twenty-minute GitHub tick, which reads CI on each repo's default branch (SKEIN-1554).
@@ -205,7 +203,7 @@ depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", 
 # `signals` for one thing: `signals::engine_session`, handed to `transcript::ENGINE_SESSION` at the
 # start, so an answer is judged late once the session that asked has ended (SKEIN-1566) without
 # `transcript`, which is in the knot, depending on `signals`, which SKEIN-1735 cut out of it.
-depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "permask", "place", "probes", "queue", "remotejob", "reply", "repos", "resource_signal", "runtime", "sandbox", "sbx", "signals", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "permask", "place", "probes", "queue", "remotejob", "reply", "repos", "resource_signal", "runtime", "sandbox", "sbx", "signals", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -737,7 +735,10 @@ depends_on = ["boxfile", "digest", "registry", "util"]
 # `queue` for the Inbox it carries beside the board (SKEIN-1523): `Row` and `standing`, the shape
 # `/api/queue` answers, and `take_moved`, the flag `forget_decisions` sets so the producer knows to
 # recompute it. Not the other way round: `queue` naming `stream` pulled `stream` into the knot.
-depends_on = ["board", "queue"]
+# `fleet` for the rail's gauges it carries (SKEIN-1523): `FleetResources` and `ClaudeLimits`, the
+# shapes `/api/fleet/resources` and `/api/fleet/claude-limits` answer. Types only; the producer in
+# the server reads them. `board` already names `fleet`, so the edge adds no knot.
+depends_on = ["board", "fleet", "queue"]
 
 [current.asks]
 # A box's questions for the fleet's owner (SKEIN-1061), shaped as `gitgate`'s write requests are:

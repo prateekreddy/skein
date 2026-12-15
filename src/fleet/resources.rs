@@ -24,7 +24,7 @@ use super::*;
 /// gave 1.2 GB and 0.8 GB, which sum inside the total and leave the VM's own services visible as
 /// the difference. It is also the memory that *matters* here, being the part the kernel cannot
 /// reclaim its way out of and therefore the part that ends in an OOM kill.
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct FleetResources {
     pub mem_total: u64,
     pub mem_used: u64,
