@@ -1618,7 +1618,7 @@ fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
         mended.contains("if False:"),
         "the stand-in has no refusal to mend"
     );
-    crate::common::write_executable(&new.join("skein-server.tmp"), &mended);
+    crate::common::write_executable(new.join("skein-server.tmp"), &mended);
     fs::rename(new.join("skein-server.tmp"), new.join("skein-server")).unwrap();
     let retried = Command::new(fleet.fleet_root.join(".skein/start-door.sh"))
         .env_clear()
