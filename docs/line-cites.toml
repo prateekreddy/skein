@@ -98,7 +98,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:528"]
+["docs/modules.toml:533"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -330,32 +330,32 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"a working login reached {n} place(s) that had none\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/repomove.rs:843"]
+["src/bin/skein-server/repomove.rs:844"]
 line = "/// removed however it ends: a move whose stream did not finish is sent again from a new pack."
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/bin/skein-server/repomove.rs:906"]
+["src/bin/skein-server/repomove.rs:907"]
 line = "\"Copying stopped: {why}\\nNothing was started on {to}, and it kept nothing of \\"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/bin/skein-server/repomove.rs:915"]
+["src/bin/skein-server/repomove.rs:916"]
 line = "let answer = match skein::repos::confirm_arrival(&id, &landed.code) {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/bin/skein-server/repomove.rs:1016"]
+["src/bin/skein-server/repomove.rs:1017"]
 line = "\"{} ran out of room or could not write: {e}\","
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/bin/skein-server/repomove.rs:1027"]
+["src/bin/skein-server/repomove.rs:1028"]
 line = "let _ = std::fs::remove_file(&partial);"
 window = "if let Err(why) = wrote {\u000blet _ = std::fs::remove_file(&partial);\u000breturn machine_refused(StatusCode::BAD_REQUEST, why);"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/bin/skein-server/repomove.rs:1050"]
+["src/bin/skein-server/repomove.rs:1051"]
 line = "code: skein::repos::arrival_code(&bundle),"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/bin/skein-server/repomove.rs:1065"]
+["src/bin/skein-server/repomove.rs:1066"]
 line = "pub(super) async fn machine_repo_start("
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -1958,7 +1958,7 @@ cited_by = ["docs/architecture.md"]
 line = "LaunchEvent::Exited(0) => format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/state/access.rs:176"]
+["src/state/access.rs:182"]
 line = "pub fn derive(repo: &str, record: &Record, now: DateTime<Utc>) -> Shown {"
 cited_by = ["docs/architecture.md"]
 
