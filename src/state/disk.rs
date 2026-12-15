@@ -20,21 +20,25 @@ pub fn gb(mib: u64) -> String {
     }
 }
 
-/// What the owner decided about the ask, as the host's record says it.
+/// How the ask was closed, as the host's record says it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Declared {
     /// No answer on record.
     Unanswered,
     Approved,
     Denied,
+    /// Closed by the disk asks' reconcile pass (`diskask::settle_covered`): the allowance was set
+    /// to cover it some other way than the ask's own button, so nobody is left to answer it.
+    Covered,
 }
 
 impl Declared {
-    /// The record's word: `approved`, `denied`, anything else for none.
+    /// The record's word: `approved`, `denied`, `covered`, anything else for none.
     pub fn from_word(word: &str) -> Declared {
         match word {
             "approved" => Declared::Approved,
             "denied" => Declared::Denied,
+            "covered" => Declared::Covered,
             _ => Declared::Unanswered,
         }
     }
@@ -101,7 +105,14 @@ pub fn derive(record: &Record) -> Shown {
                  again if it still needs more."
             ),
         ),
-        (Declared::Unanswered | Declared::Denied, true) => shown(
+        (Declared::Covered, false) => shown(
+            "lowered",
+            format!(
+                "The allowance covered the {asked} asked for, but has since been set to {now}. \
+                 Ask again if it still needs more."
+            ),
+        ),
+        (Declared::Unanswered | Declared::Denied | Declared::Covered, true) => shown(
             "covered",
             format!("The allowance is now {now}, which covers the {asked} asked for."),
         ),
@@ -146,6 +157,8 @@ mod tests {
             (Declared::Denied, Some(30 * 1024), "covered"),
             (Declared::Unanswered, ten, "waiting"),
             (Declared::Unanswered, Some(twenty), "covered"),
+            (Declared::Covered, Some(twenty), "covered"),
+            (Declared::Covered, ten, "lowered"),
         ];
         for (declared, allowance, want) in cases {
             let got = derive(&record(declared, twenty, allowance));

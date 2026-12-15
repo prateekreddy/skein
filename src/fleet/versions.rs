@@ -50,6 +50,9 @@ use std::path::{Path, PathBuf};
 /// An agent CLI as the depot holds it: one npm prefix per version, holding that one package.
 pub const AGENT_CLI: Kind = Kind {
     name: "agent-cli",
+    at: None,
+    noun: "an agent-cli entry",
+    bookkeeping: &[],
     entry_is_nameable: cli_entry_is_nameable,
     // npm's `bin/<command>` is a relative link into the package, and that is how a prefix says
     // which file the command is.
@@ -65,6 +68,9 @@ pub const AGENT_CLI: Kind = Kind {
 /// A Rust toolchain as the depot holds it: the directory rustup keeps under `toolchains/<name>`.
 pub const RUST_TOOLCHAIN: Kind = Kind {
     name: "rust-toolchain",
+    at: None,
+    noun: "a rust-toolchain entry",
+    bookkeeping: &[],
     entry_is_nameable: toolchain_is_nameable,
     // The fleet's toolchain has none (`find -type l`, 2026-10-30); a relative one inside the entry
     // is harmless, so a future component that adds one is not refused for it.
@@ -81,6 +87,9 @@ pub const RUST_TOOLCHAIN: Kind = Kind {
 /// so it is not in [`CLIS`].
 pub const TYPESCRIPT: Kind = Kind {
     name: "typescript",
+    at: None,
+    noun: "a typescript entry",
+    bookkeeping: &[],
     entry_is_nameable: typescript_entry_is_nameable,
     // npm's `bin/tsc` is a relative link into the package, as an agent CLI's command is.
     links: Links::Internal,
@@ -1915,14 +1924,6 @@ pub fn let_go_of_stranded() -> Option<String> {
 /// How long a box must have been idle, by the fallback reading, before skein restarts it onto a
 /// rollout on its own. Long enough that a person reading the box's last answer is not cut off.
 pub const IDLE_GRACE: Duration = Duration::from_secs(10 * 60);
-
-/// Where a box started before slice 7 of `docs/designs/one-outbox.md` asks to be restarted onto a
-/// rollout once its turn ends: one file in its own package drop-box, whose presence is all it says.
-/// A box asks with a `restart` envelope in its outbox now, and `self_asks::carry_old_asks` files
-/// this file's ask there.
-pub fn restart_request_path(name: &str) -> PathBuf {
-    Path::new(&crate::substrate::box_requests_dir(name)).join("restart-when-idle")
-}
 
 /// Has box `name` asked? By skein's copies of the `restart` envelopes in its outbox that wait
 /// (`self_asks::restart_asked`), never by a file the box can still change.

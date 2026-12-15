@@ -144,7 +144,8 @@ fn statusline_cmd() -> String {
 /// and these), the ones the attach shell and the tracker run, and the status line. Installed into
 /// the turn-state variant's [`PLUGIN_PROBE_DIR`]. A helper left in the store is one a
 /// sibling box can rewrite and this box then runs as it starts.
-/// `every_start_helper_runs_from_the_read_only_plugin` holds every caller to this list.
+/// `every_start_helper_runs_from_the_read_only_plugin` holds every caller skein builds to this
+/// list, and `tools/plugin-script-check.py` the kit's lines.
 fn start_helpers() -> [(&'static str, &'static str); 4] {
     [
         ("sync-install.sh", SYNC_INSTALL_SH),
@@ -255,7 +256,8 @@ pub(crate) const TRACKER_READ_TOOLS: [&str; 4] = [
 /// hook runs, and every script one of those runs in turn. A script left out of
 /// this list and run by one that is in it is a script a sibling box can still rewrite, which is why
 /// the siblings are here: `sandbox-bootstrap.sh` runs `shared-home.sh`, `agent-guide.sh` and
-/// `mailbox.sh` from its own directory, and every one of them sources `box-self.sh` from its own directory (SKEIN-1174). `plugin_probe_scripts_are_every_script_a_hook_runs` holds the list to that.
+/// `mailbox.sh` from its own directory, and every one of them sources `box-self.sh` from its own
+/// directory (SKEIN-1174). `tools/plugin-script-check.py` holds the list to that.
 fn plugin_probe_scripts() -> [(&'static str, &'static str); 12] {
     [
         ("box-self.sh", BOX_SELF_SH),
@@ -2891,67 +2893,18 @@ mod tests {
         assert_eq!(seen, 24 + 24 + 4, "the hooks read are not the whole set");
     }
 
-    /// **A script the plugin installs runs nothing out of the store**, and every sibling it runs
-    /// by its own directory is installed beside it (SKEIN-1144).
-    ///
-    /// Moving the hook's own script is not enough: `sandbox-bootstrap.sh` runs `shared-home.sh`,
-    /// `agent-guide.sh` and `mailbox.sh`, and a helper run from the store is a helper a sibling box
-    /// can rewrite and this box's SessionStart then executes. What would make it fail: any of
-    /// those put back on `$store/skein/bin/…` (a code line names `skein/bin`), or a helper run as
-    /// `$here/<name>` that [`plugin_probe_scripts`] does not install.
-    #[test]
-    fn plugin_probe_scripts_are_every_script_a_hook_runs() {
-        let names: Vec<&str> = plugin_probe_scripts().iter().map(|(n, _)| *n).collect();
-        let mut siblings = 0;
-        for (name, body) in plugin_probe_scripts() {
-            for (n, line) in body.lines().enumerate() {
-                let trimmed = line.trim_start();
-                if trimmed.starts_with('#') {
-                    continue;
-                }
-                let code = line.split(" #").next().unwrap_or(line);
-                assert!(
-                    !code.contains("skein/bin"),
-                    "{name}:{} runs something from the store: {line}",
-                    n + 1
-                );
-                let mut rest = code;
-                while let Some(at) = rest.find("$here/") {
-                    let tail = &rest[at + "$here/".len()..];
-                    let helper: String = tail
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-                        .collect();
-                    if helper.ends_with(".sh") {
-                        assert!(
-                            names.contains(&helper.as_str()),
-                            "{name}:{} runs {helper} beside itself, and the plugin does not \
-                             install it",
-                            n + 1
-                        );
-                        siblings += 1;
-                    }
-                    rest = tail;
-                }
-            }
-        }
-        assert!(
-            siblings >= 3,
-            "sandbox-bootstrap.sh's three helpers were not found, so this checked nothing"
-        );
-    }
-
     /// **Everything a box runs from skein as it starts, rather than from a hook, is a copy skein's
     /// read-only plugin installs under `.skein`**, and nothing runs one out of the store, which
     /// every box of the repo can write (SKEIN-1149).
     ///
-    /// Every caller, read as the shell it is: the kit's provisioning script, the
-    /// attach shell's guide refresh, the tracker's install and refresh, and the
-    /// status line skein sets — fresh, and moved from the store-era default. Each path a caller
-    /// names for one of these helpers is resolved the way the box resolves it
-    /// (`${SKEIN_FLEET_ROOT:-/boxes}` is the fleet root; the kit's `$skein_probe` is its own
-    /// directory's `plugin-turn-state/probe`, and the fleet runs it from `.skein`) and has to be a
-    /// file [`plugin_install_under`] writes there.
+    /// Every caller skein builds the shell of, as it builds it: the attach shell's guide refresh and
+    /// agent guard, the tracker's install and refresh, and the status line skein sets — fresh, and
+    /// moved from the store-era default. Each path a caller names for one of these helpers is
+    /// resolved the way the box resolves it (`${SKEIN_FLEET_ROOT:-/boxes}` is the fleet root) and
+    /// has to be a file [`plugin_install_under`] writes there. The kit is a script of its own, run
+    /// from `.skein` (asserted here); that it names its helpers only from its own directory is a
+    /// rule about its lines, and `tools/plugin-script-check.py` holds it, with the rule that no
+    /// script the plugin installs runs anything out of the store.
     ///
     /// What would make it fail: any caller put back on `$store/skein/bin/…` or on the checkout's
     /// `.claude/skein/bin/…` (the path does not resolve under `.skein`); a helper dropped from
@@ -2971,38 +2924,14 @@ mod tests {
             .map(|(path, _)| path)
             .collect();
 
-        // The kit finds its helpers from where it runs, and the fleet runs it from `.skein`.
-        let kit_probe =
-            r#"skein_probe="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/plugin-turn-state/probe""#;
-        let kit = crate::kit::KIT_STARTUP_SH;
-        assert_eq!(
-            kit.lines()
-                .filter(|l| l.starts_with("skein_probe="))
-                .count(),
-            1,
-            "the kit no longer names its helpers' directory in one place"
-        );
-        assert!(
-            kit.lines().any(|l| l == kit_probe),
-            "the kit's helpers' directory is not its own directory's plugin-turn-state/probe"
-        );
+        // The kit runs its helpers from its own directory (`tools/plugin-script-check.py` holds its
+        // lines to that), so that directory has to be the read-only `.skein`.
         let kit_at = crate::fleet::box_provision_path();
-        let kit_dir = kit_at.rsplit_once('/').expect("a directory").0;
         assert_eq!(
-            kit_dir,
+            kit_at.rsplit_once('/').expect("a directory").0,
             format!("{root}/.skein"),
             "the fleet no longer runs the kit from .skein, so its own directory is not read-only"
         );
-        let kit_probe_dir = format!(
-            "{kit_dir}/{}/{PLUGIN_PROBE_DIR}",
-            crate::runtime::TURN_STATE_PLUGIN
-        );
-        // Its code, without comments.
-        let kit_code: String = kit
-            .lines()
-            .filter(|l| !l.trim_start().starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n");
 
         let status_line = |existing: serde_json::Value| {
             store_settings(&existing)["statusLine"]["command"]
@@ -3012,7 +2941,6 @@ mod tests {
         };
         let mut callers: Vec<(&str, String)> = start_invocations();
         callers.extend([
-            ("the kit", kit_code),
             (
                 "the tracker's forced refresh",
                 crate::tracking::sync_refresh_in_box(true),
@@ -3029,8 +2957,11 @@ mod tests {
             ),
         ]);
 
-        let mut helpers: Vec<&str> = start_helpers().iter().map(|(n, _)| *n).collect();
-        helpers.extend(["shared-home.sh", "agent-guide.sh", "box-self.sh"]);
+        // The start helpers, and the plugin's other scripts, which a caller may run too (the
+        // guide refresh runs `agent-guide.sh`).
+        let starting: Vec<&str> = start_helpers().iter().map(|(n, _)| *n).collect();
+        let mut helpers = starting.clone();
+        helpers.extend(plugin_probe_scripts().iter().map(|(n, _)| *n));
         let mut called = std::collections::BTreeSet::new();
         for (caller, text) in &callers {
             assert!(
@@ -3046,9 +2977,7 @@ mod tests {
                         .rfind(['"', '\'', ' ', '=', ';', '\n'])
                         .map_or(0, |i| i + 1);
                     let named = &text[start..from];
-                    let resolved = named
-                        .replace("${SKEIN_FLEET_ROOT:-/boxes}", root)
-                        .replace("$skein_probe", &kit_probe_dir);
+                    let resolved = named.replace("${SKEIN_FLEET_ROOT:-/boxes}", root);
                     assert!(
                         resolved.starts_with(&format!("{root}/.skein/"))
                             && installed.contains(&resolved),
@@ -3064,56 +2993,12 @@ mod tests {
                 "{caller} names no helper, so this checked nothing"
             );
         }
-        for helper in &helpers {
+        for helper in &starting {
             assert!(
                 called.contains(helper),
                 "nothing runs {helper} any more, so it has no business in start_helpers"
             );
         }
-
-        // And no helper runs anything out of the store in turn.
-        for (name, body) in start_helpers() {
-            for line in body.lines().filter(|l| !l.trim_start().starts_with('#')) {
-                assert!(
-                    !line.contains("$store/skein/bin") && !line.contains("bash \"$store"),
-                    "{name} runs something from the store: {line}"
-                );
-            }
-        }
-    }
-
-    /// **The server a token box registers is one whose `held` and `why` every box allows**
-    /// (SKEIN-1666). `sync-install.sh` names the user-scope server it registers for a box with a
-    /// placed token, and Claude Code lists that server's tools as `mcp__<name>__<tool>`, so the
-    /// name is read out of the script and the two rules are looked for under it, in the list and
-    /// in what the kit's merge reads.
-    ///
-    /// What would make it fail: `mcp__sync__held` or `mcp__sync__why` leaving
-    /// [`TRACKER_READ_TOOLS`] (a token box asks its person for `held`, and skein's mod skips its
-    /// once-a-session ask); the script registering the server under another name with the list
-    /// left as it was; `settings_defaults` writing some other list.
-    #[test]
-    fn the_server_a_token_box_registers_has_its_read_tools_allowed() {
-        let add = "mcp add-json -s user ";
-        let names: Vec<&str> = SYNC_INSTALL_SH
-            .lines()
-            .filter(|l| !l.trim_start().starts_with('#'))
-            .filter_map(|l| l.split_once(add))
-            .filter_map(|(_, rest)| rest.split_whitespace().next())
-            .collect();
-        assert_eq!(names, ["sync"], "the server sync-install.sh registers");
-        let allow = settings_defaults()["allow"].clone();
-        assert_eq!(allow, serde_json::json!(TRACKER_READ_TOOLS));
-        for server in [names[0], "plugin_sync_sync"] {
-            for tool in ["held", "why"] {
-                let rule = format!("mcp__{server}__{tool}");
-                assert!(
-                    TRACKER_READ_TOOLS.contains(&rule.as_str()),
-                    "{rule} is not allowed: {TRACKER_READ_TOOLS:?}"
-                );
-            }
-        }
-        assert_eq!(TRACKER_READ_TOOLS.len(), 4, "held and why, and no other");
     }
 
     /// **A store that sets no `subagentPromptCacheTtl` gets skein's `"1h"`, and one that sets its

@@ -273,7 +273,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     // Asked from INSIDE the box, because that is what `sync-install.sh` reads: the sandbox's
     // `~/.local` is the overlay's lower layer, so the stamps planted above would show through if
     // the private bind were missing, as well as if the launcher copied them. What fails it: putting
-    // `.local/state` back in `seed_paths`, or dropping the bind of the box's own `~/.local/state`.
+    // `.local/state` back in `fleet::boxstart::SEED_PATHS`, or dropping the bind of the box's own `~/.local/state`.
     // The credential assertion further down is the presence half: the seed loop did run for this
     // box, it just no longer carries the state.
     for stamp in &seeded_stamps {
@@ -363,7 +363,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     // ---- and the login is ALL it gets of the sandbox's Claude Code home (SKEIN-1235) ----
     // The sandbox's home is the privileged box's, and a new box's `~/.claude` and `~/.claude.json`
     // hold the login plus what skein writes for every box, and nothing of that box's own. What
-    // fails each assertion: `.claude` back in `seed_paths` fails the walk (history, memory, the
+    // fails each assertion: `.claude` back in `SEED_PATHS` fails the walk (history, memory, the
     // plugin marker, settings, all of it), and so does any one file of it seeded alone;
     // `.claude.json` back in it fails the walk on `userID` and the project entry; dropping the
     // `oauthAccount` step fails the account check; seeding `.claude/.credentials.json` whole

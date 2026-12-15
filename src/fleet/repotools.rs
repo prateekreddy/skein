@@ -561,26 +561,6 @@ pub fn prune_tool_caches(last: &mut HashMap<String, std::time::Instant>) {
     }
 }
 
-/// The loop skein-server runs: [`prune_tool_caches`] every hour, so a box is pruned within an hour
-/// of the server starting and then once a day. Never returns.
-pub async fn watch_tool_caches() {
-    let mut tick = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
-    let mut last: HashMap<String, std::time::Instant> = HashMap::new();
-    loop {
-        tick.tick().await;
-        let mut held = std::mem::take(&mut last);
-        match tokio::task::spawn_blocking(move || {
-            prune_tool_caches(&mut held);
-            held
-        })
-        .await
-        {
-            Ok(done) => last = done,
-            Err(e) => eprintln!("skein: tool cache pruning did not run: {e}"),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

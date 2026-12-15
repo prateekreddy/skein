@@ -194,7 +194,7 @@ stamp="$state/sync-$slug.done"
 # **And kept beside the plugin, in `~/.claude`, because a marker must live where the thing it
 # records lives** (SKEIN-1233). It used to be `~/.local/state/skein/sync-plugin.done`, and the
 # launcher seeded a new box's `~/.local/state` by copying the sandbox's, which is the privileged
-# box's own home (`seed_paths` in `src/box-session.sh`, until SKEIN-1234 removed it). So every box
+# box's own home (the launcher's seed list, until SKEIN-1234 removed it). So every box
 # created after that box once installed the plugin arrived believing it had done so too, while its
 # own `~/.claude`, where the plugin actually lives, had none: one box in eighteen had the plugin.
 # That old marker is no longer read, because nothing can tell a copy of another box's from this
@@ -490,10 +490,14 @@ note() {
 
 # 1. The always-in-context rules. Appended once to CLAUDE.md; AGENTS.md is normally the same file
 # through a symlink and is skipped as such. If they are two real files, both get it.
+# A file git tracks is the repo's own, and is never written (SKEIN-1052): appending to it would put
+# the owner's tracker section into every checkout's diff, and into a public repo's history. The
+# heading check stays behind it, for an untracked file that already has the section.
 for doc in CLAUDE.md AGENTS.md; do
   path="$project/$doc"
   [ -f "$path" ] || continue
   [ -L "$path" ] && continue
+  git -C "$project" ls-files --error-unmatch -- "$doc" >/dev/null 2>&1 && continue
   grep -Fq '## Work tracking' "$path" 2>/dev/null && continue
   printf '\n---\n\n' >> "$path" 2>/dev/null || continue
   if cat "$src/work-tracking.block.md" >> "$path" 2>/dev/null; then

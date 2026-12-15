@@ -201,13 +201,13 @@ fn plan_repo_units(
                 ));
             }
         }
-        let declared = home.join("declared").join(key);
+        let declared = crate::state::declared::of_box(&home, key);
         if real_dir(&declared) {
             held.roots
                 .push(root(declared, &format!("home/declared/{key}")));
         }
         units.push(held);
-        if fs::symlink_metadata(home.join("places").join(format!("{key}.json"))).is_ok() {
+        if fs::symlink_metadata(crate::state::places::record(&home, key)).is_ok() {
             left.not_on_allow_list
                 .push(format!("home/places/{}.json", plain(key)));
         }
@@ -402,7 +402,7 @@ impl Import {
                     .iter()
                     .map(|part| home.join("boxes").join(key).join(part))
                     .collect();
-                paths.push(home.join("declared").join(key));
+                paths.push(crate::state::declared::of_box(home, key));
                 paths
             }
             Some(("box", key)) if of_box(key) => vec![self.fleet.join(key)],
@@ -571,7 +571,7 @@ fn already_here(import: &Import) -> Vec<String> {
         .collect();
     // A placement record never travels, but one here means a box of that key runs here.
     for key in &import.boxes {
-        paths.push(import.home.join("places").join(format!("{key}.json")));
+        paths.push(crate::state::places::record(&import.home, key));
     }
     paths
         .into_iter()

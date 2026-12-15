@@ -6,8 +6,7 @@
 //! (SKEIN-1517). The launcher makes that directory outside the box's mount namespace and binds it,
 //! alone, read-write into that box, so **the directory is the identity** and every field in the
 //! envelope is the box's own word. skein copies the envelope once (`crate::outbox`), and this
-//! module reads only that copy. A box started before the outbox existed still writes the old
-//! drop-box, `asks/requests/<box>/`, and `crate::outbox` moves what it finds there into the outbox.
+//! module reads only that copy.
 //!
 //! The owner answers from the cockpit's questions panel. The answer is kept on the **host**, at
 //! [`decision_path`], where no box can write, and delivered into the box's read-only inbox as one
@@ -213,12 +212,14 @@ pub fn asks_dir() -> String {
     format!("{}/.skein/asks", crate::fleet::fleet_root())
 }
 
+/// The root of the question drop-boxes boxes filed in before the outbox. skein reads none of them,
+/// and no box started now is given one.
 pub(crate) fn requests_dir() -> String {
     format!("{}/requests", asks_dir())
 }
 
-/// One box's drop-box, spelled once so what removes it with the box is what reads it
-/// (`fleet::disk`'s `box_side_state`).
+/// One box's old question drop-box, spelled once so what sweeps it when the box departs
+/// (`fleet::disk`'s `box_side_state`) cannot drift from the layout.
 pub(crate) fn box_requests_dir(box_name: &str) -> String {
     format!("{}/{box_name}", requests_dir())
 }
@@ -473,14 +474,12 @@ pub fn question(box_name: &str, id: &str) -> Option<Ask> {
     copied_questions(box_name).into_iter().find(|a| a.id == id)
 }
 
-/// **Copy what is new in one box's outbox, questions alone**: first moving any question it filed
-/// the old way, then judging each question envelope, and each withdrawal of a question: refused
+/// **Copy what is new in one box's outbox, questions alone**: judging each question envelope, and each withdrawal of a question: refused
 /// with its reason when it is not one, or when the box already has [`CAP`] waiting. Every other
 /// envelope is left for the pass that judges every kind (`inbox::copy_box`), which runs on the
 /// outbox tick; this one is for a reader that wants a question filed since that tick now. Returns
 /// how many envelopes were new.
 pub fn copy_box(box_name: &crate::util::Name) -> Result<usize, String> {
-    carry_old_questions(box_name);
     let name = box_name.as_str();
     let mut judge = Judge::default();
     let pass = crate::outbox::copy_box(box_name, |env| match reads(name, env) {
@@ -677,74 +676,16 @@ pub fn rewrite_note(id: &str) -> String {
     )
 }
 
-/// [`copy_box`] for every box with an outbox, or a question still in its old drop-box. Each with how
-/// many envelopes were new, or why it could not be read.
+/// [`copy_box`] for every box with an outbox. Each with how many envelopes were new, or why it
+/// could not be read.
 pub fn copy_every_box() -> Vec<(crate::util::Name, Result<usize, String>)> {
-    asking_boxes()
+    crate::outbox::filing_boxes()
         .into_iter()
         .map(|name| {
             let copied = copy_box(&name);
             (name, copied)
         })
         .collect()
-}
-
-/// Every box with an outbox, or with an old drop-box a running box may still file into.
-pub fn asking_boxes() -> Vec<crate::util::Name> {
-    crate::outbox::filing_boxes(&[requests_dir()])
-}
-
-/// **The one-time move of a box's questions from its old drop-box into its outbox** (SKEIN-1517).
-///
-/// A box that was running when the outbox arrived has the mounts it started with, so it can still
-/// write only `asks/requests/<box>/`, and its tool writes there when its outbox is not writable.
-/// Each question found there is written into the box's outbox as the envelope the tool would now
-/// write, and the old file is removed, so the copy reads it like any other. Answered ones move too:
-/// the owner's answer is kept on the host by id and still answers it. The `permission/` and `rule/`
-/// directories beside them are carried by their own kinds (`permask::carry_old_prompts`,
-/// `box_rules::carry_old_asks`).
-pub fn carry_old_questions(box_name: &crate::util::Name) {
-    let old = std::path::PathBuf::from(box_requests_dir(box_name.as_str()));
-    let (read, _) = crate::boxfile::drop_box_dir(&old, crate::boxfile::DROP_BOX_CAP);
-    for (file, text) in read {
-        let stem = file.strip_suffix(".json").unwrap_or(&file).to_string();
-        if let Some((id, bytes)) = envelope_of_old(&stem, &text) {
-            if let Err(e) = crate::outbox::file_for(box_name, &id, &bytes) {
-                eprintln!("skein: question {id} of {box_name} stays in its old queue: {e}");
-                continue;
-            }
-        }
-        let _ = std::fs::remove_file(old.join(&file));
-    }
-}
-
-/// The envelope a question in the old drop-box's shape is, with the id it goes by: its own `id`
-/// field, which is the id the old reader and the owner's answer used, or the file's name.
-fn envelope_of_old(stem: &str, text: &str) -> Option<(String, Vec<u8>)> {
-    let old: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text).ok()?;
-    let id = old
-        .get("id")
-        .and_then(serde_json::Value::as_str)
-        .filter(|id| id_is_nameable(id))
-        .unwrap_or(stem)
-        .to_string();
-    if !id_is_nameable(&id) {
-        return None;
-    }
-    let mut body = serde_json::Map::new();
-    for k in ["question", "options", "recommended", "item"] {
-        if let Some(v) = old.get(k) {
-            body.insert(k.into(), v.clone());
-        }
-    }
-    let envelope = serde_json::json!({
-        "schema": crate::outbox::SCHEMA,
-        "id": id,
-        "kind": "question",
-        "at": old.get("asked").and_then(serde_json::Value::as_str).unwrap_or(""),
-        "body": body,
-    });
-    Some((id, serde_json::to_vec(&envelope).ok()?))
 }
 
 // ───────────────────────────── the queue ─────────────────────────────
@@ -1395,15 +1336,12 @@ mod tests {
                 + "\n",
         )
         .unwrap();
-        let drop = std::path::PathBuf::from(box_requests_dir("web-main"));
-        std::fs::create_dir_all(&drop).unwrap();
+        let name = crate::util::Name::new("web-main").unwrap();
         let filed = |id: &str, asked: &str| {
             let a = ask("web-main", id, asked);
-            std::fs::write(
-                drop.join(format!("{id}.json")),
-                serde_json::to_string(&a).unwrap(),
-            )
-            .unwrap();
+            let envelope = serde_json::json!({"schema": 1, "id": id, "kind": "question",
+                "at": asked, "body": {"question": a.question, "options": a.options}});
+            crate::outbox::file_for(&name, id, envelope.to_string().as_bytes()).unwrap();
             Ask {
                 asked: String::new(),
                 ..a

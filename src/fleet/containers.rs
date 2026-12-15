@@ -100,7 +100,7 @@ pub fn unattributed_containers() -> String {
 /// test reached it. `sandbox`'s stop test runs [`unattributed_containers`] for real, and a full
 /// `cargo test` printed "container … belongs to no box" for every container this machine was
 /// running. The same scripts' [`box_containers_stop`] and [`box_containers_remove`] send `docker
-/// stop` and `docker rm -f` to whatever carries the test box's label. `volume`'s move plan and [`watch_unowned`] ask the daemon directly.
+/// stop` and `docker rm -f` to whatever carries the test box's label. `volume`'s move plan and [`reconcile_unowned`] ask the daemon directly.
 ///
 /// So every docker call in skein goes through here. A test names a fake, a recording one or a
 /// path where nothing is, and one that names nothing is refused before anything runs.
@@ -427,8 +427,9 @@ mod tests {
 
     /// The docker shim, run for real against a fake `docker` that reports the argv it was given.
     ///
-    /// Extracted from `box-session.sh` rather than restated: a copy of the shim in a test is a
-    /// second thing to keep in step, and it would go on passing after the real one broke.
+    /// The installed body itself (`docker-shim.sh`) rather than a restatement: a copy of the shim
+    /// in a test is a second thing to keep in step, and it would go on passing after the real one
+    /// broke. The three lines in front are the ones the launcher writes for each box.
     fn docker_shim_argv(name: &str, args: &[&str]) -> Vec<String> {
         let dir = crate::testutil::tempdir();
         let real = dir.join("docker.real");
@@ -441,11 +442,7 @@ mod tests {
             ),
         );
 
-        let block = BOX_SESSION_SH
-            .split_once("cat <<'DOCKERSHIM'\n")
-            .and_then(|(_, rest)| rest.split_once("\nDOCKERSHIM"))
-            .map(|(body, _)| body.to_string())
-            .expect("the docker shim block is still in box-session.sh");
+        let block = DOCKER_SHIM_SH;
         let shim = dir.join("docker");
         crate::testutil::write_executable(
             &shim,
@@ -733,11 +730,7 @@ exit 0
             std::fs::write(dir.join("state/containers"), "").unwrap();
             std::fs::write(dir.join("state/log"), "").unwrap();
             crate::testutil::write_executable(dir.join("docker.real"), FAKE_DOCKER);
-            let block = BOX_SESSION_SH
-                .split_once("cat <<'DOCKERSHIM'\n")
-                .and_then(|(_, rest)| rest.split_once("\nDOCKERSHIM"))
-                .map(|(body, _)| body.to_string())
-                .expect("the docker shim block is still in box-session.sh");
+            let block = DOCKER_SHIM_SH;
             for name in [Self::A, Self::B] {
                 std::fs::create_dir_all(dir.join(format!("fleet/{name}/tree"))).unwrap();
                 std::fs::create_dir_all(dir.join(format!("home-{name}"))).unwrap();

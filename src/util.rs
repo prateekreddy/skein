@@ -136,7 +136,7 @@ pub const DEFAULT_CGROUP_ROOT: &str = "/sys/fs/cgroup";
 ///
 /// The cgroup tree is not under `$SKEIN_FLEET_ROOT`: it is the kernel's, one per machine, so
 /// pinning the fleet root does nothing to keep a test off it. And a test reached it. A test
-/// `skein-server`'s unowned pass (`fleet::watch_unowned`) read the machine's real
+/// `skein-server`'s unowned pass (`fleet::reconcile_unowned`) read the machine's real
 /// `/sys/fs/cgroup/skein` against the test fleet's empty box list, so every real box's empty cgroup
 /// read as a gone box's and was handed to `sudo -n rmdir`. Only a `sudo` that refused kept that
 /// from acting on the live fleet. The stop and destroy scripts a test server runs write
@@ -2772,10 +2772,10 @@ mod tests {
 
     #[test]
     fn age_buckets() {
-        assert!(sb("", &secs_ago(5)).age().ends_with("s ago"));
-        assert!(sb("", &secs_ago(120)).age().ends_with("m ago"));
-        assert!(sb("", &secs_ago(7200)).age().ends_with("h ago"));
-        assert_eq!(sb("", "nope").age(), "?");
+        assert!(sb(&secs_ago(5)).age().ends_with("s ago"));
+        assert!(sb(&secs_ago(120)).age().ends_with("m ago"));
+        assert!(sb(&secs_ago(7200)).age().ends_with("h ago"));
+        assert_eq!(sb("nope").age(), "?");
     }
 
     #[test]

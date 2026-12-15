@@ -20,6 +20,12 @@ fn main() {
         let rest: Vec<String> = std::env::args().skip(2).collect();
         skein::scope::run(&rest);
     }
+    // The launcher's preparation of a box's own directories (SKEIN-1518, slice 9): run at fleet
+    // scope while a box starts, before anything below, for the reason the signal wall is.
+    if std::env::args().nth(1).as_deref() == Some(skein::fleet::boxstart::VERB) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        skein::fleet::boxstart::run(&rest);
+    }
     // **Ctrl-C has to reach the command, and this is the only `main` where that is true.**
     // `util::run_bounded` puts every child it spawns in a process group of its own so that a
     // deadline ends the work and not the shell in front of it (SKEIN-912) — which also takes that
@@ -2536,7 +2542,7 @@ mod tests {
         );
         std::env::set_var("SKEIN_HOME", &home);
         std::env::set_var("SKEIN_FLEET_ROOT", &home);
-        let record = home.join("starts").join("web-main.err");
+        let record = skein::state::starts::failure(&home, "web-main");
 
         let said = super::settle_start(
             &skein::util::Name::new("web-main").unwrap(),

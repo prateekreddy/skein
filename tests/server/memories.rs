@@ -9,8 +9,8 @@ use super::*;
 ///
 /// Slow on purpose: it waits for two of the server's real passes, `memories::LOOK_EVERY` apart.
 ///
-/// Fails if `skein-server` stops spawning `watch_memories`, or if the pass stops committing what
-/// moved: the history is never begun, or never gains its second and third commits.
+/// Fails if `skein-server` stops registering its `memories` reconciler, or if the pass stops
+/// committing what moved: the history is never begun, or never gains its second and third commits.
 #[test]
 fn a_memory_change_is_recorded_with_no_cockpit_open() {
     if !have("git") {

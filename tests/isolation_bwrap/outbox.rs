@@ -30,8 +30,7 @@ fn files_in(dir: &Path) -> Vec<String> {
 /// The shipped `skein_ask_person` runs inside the real cover twice, as `web-main` and claiming to
 /// be `other-main`, a name the box chooses. Then the box writes into the neighbour's outbox by
 /// hand, lists it, lists the outbox root, and tries to make an outbox under a third name. Read
-/// back from outside: one envelope in its own outbox, nothing new in the neighbour's, and its old
-/// drop-box untouched by the claim (the tool must not fall back into a neighbour's old queue).
+/// back from outside: one envelope in its own outbox, and nothing new in the neighbour's.
 ///
 /// **What would make it fail**: the launcher binding `.skein/outbox` writable instead of
 /// `.skein/outbox/<box>` (the write into the neighbour's lands); no tmpfs over `.skein/outbox` (the
@@ -121,24 +120,17 @@ if mkdir "$o/third-main" 2>/dev/null; then echo "made third-main"; else echo "co
         said.contains("other-main: ") && said.contains("not-recorded"),
         "the tool did not say the neighbour's question was not recorded:\n{said}"
     );
-    assert_eq!(
-        files_in(&fleet.fleet_root.join(".skein/asks/requests/other-main")),
-        ["20260101-000000-1.json"],
-        "the tool filed the neighbour's question into its old queue instead:\n{said}"
-    );
 }
 
 /// **A box files its disk ask into its own outbox, and none as another box** (SKEIN-1517, slice 6).
 ///
 /// The shipped `skein_request_disk` runs inside the real cover as `web-main` and claiming to be
-/// `other-main`. Read back from outside: one `disk` envelope in its own outbox, nothing in the
-/// neighbour's, and nothing in the neighbour's package drop-box either, where a box with no outbox
-/// asks: the tool must not fall back into a queue that is not its own.
+/// `other-main`. Read back from outside: one `disk` envelope in its own outbox, and nothing in the
+/// neighbour's.
 ///
 /// **What would make it fail**: the tool writing anywhere but a `disk` envelope in the outbox (no
 /// envelope); the launcher binding `.skein/outbox` writable instead of `.skein/outbox/<box>` (the
-/// neighbour's ask lands); the package drop-box loop binding every box's drop-box writable (the
-/// fallback lands there).
+/// neighbour's ask lands).
 #[test]
 fn a_box_files_its_disk_ask_in_its_own_outbox_and_none_as_another() {
     if !bwrap_works() {
@@ -195,17 +187,94 @@ done"#,
         "a box filed a disk ask in another box's outbox:\n{said}"
     );
     assert!(
-        !files_in(
-            &fleet
-                .fleet_root
-                .join(".skein/substrate/requests/other-main")
-        )
-        .contains(&"disk-allowance".to_string()),
-        "a box filed a disk ask in another box's package drop-box:\n{said}"
-    );
-    assert!(
         said.contains("other-main: ") && said.contains("not-recorded"),
         "the tool did not say the neighbour's ask was not recorded:\n{said}"
+    );
+}
+
+/// **A box files its restart and measure asks into its own outbox, and none as another box**
+/// (SKEIN-1517, slice 7).
+///
+/// The shipped `skein_resources` runs inside the real cover, `restart: "when-idle"` and then
+/// `measure: "disk"`, as `web-main` and claiming to be `other-main`. The box's signal file names a
+/// rollout, so the restart has something to ask for. Read back from outside: one `restart` and one
+/// `measure` envelope in its own outbox, and nothing in the neighbour's.
+///
+/// **What would make it fail**: the tool filing either ask anywhere but an envelope of its kind in
+/// the outbox, such as the old `restart-when-idle` or `measure-disk` file in the package drop-box
+/// (no envelope); the launcher binding `.skein/outbox` writable instead of `.skein/outbox/<box>`
+/// (the neighbour's asks land).
+#[test]
+fn a_box_files_its_restart_and_measure_asks_in_its_own_outbox_and_none_as_another() {
+    if !bwrap_works() {
+        return skip(
+            "bwrap cannot create a user namespace here, so the restart and measure asks' outbox \
+             was NOT exercised",
+        );
+    }
+    let fleet = Fleet::make("outbox-self");
+    let outboxes = fleet.fleet_root.join(".skein/outbox");
+    fs::create_dir_all(outboxes.join("other-main")).unwrap();
+    let state = fleet.state_parent.join("web-main");
+    fs::create_dir_all(state.join("signals")).unwrap();
+    fs::write(
+        state.join("signals/resources.json"),
+        r#"{"updates":[{"what":"claude","from":"2.1.0","to":"2.2.0"}]}"#,
+    )
+    .unwrap();
+    let server = install_tool(&fleet);
+    let restart = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"skein_resources","arguments":{"restart":"when-idle"}}}"#;
+    let measure = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"skein_resources","arguments":{"measure":"disk"}}}"#;
+
+    let said = String::from_utf8_lossy(&fleet.in_box(
+        Born::Covered,
+        r#"for who in web-main other-main; do
+  for call in "$1" "$2"; do
+    printf '%s: ' "$who"
+    printf '%s\n' "$call" | SKEIN_BOX="$who" SKEIN_STATE="$4" python3 "$3"
+  done
+done"#,
+        &[
+            restart.to_string(),
+            measure.to_string(),
+            server.to_string_lossy().into_owned(),
+            state.to_string_lossy().into_owned(),
+        ],
+    ))
+    .to_string();
+
+    let own = files_in(&outboxes.join("web-main"));
+    let kinds: Vec<(String, serde_json::Value)> = own
+        .iter()
+        .map(|n| {
+            let v: serde_json::Value =
+                serde_json::from_slice(&fs::read(outboxes.join("web-main").join(n)).unwrap())
+                    .unwrap();
+            (
+                v["kind"].as_str().unwrap_or_default().to_string(),
+                v["body"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        own.len(),
+        2,
+        "the box did not file one restart and one measure ask: {own:?}\n{said}"
+    );
+    assert!(
+        kinds.contains(&("restart".into(), serde_json::json!({"when": "idle"})))
+            && kinds.contains(&("measure".into(), serde_json::json!({"what": "disk"}))),
+        "the tool did not write a restart and a measure envelope: {kinds:?}\n{said}"
+    );
+    assert_eq!(
+        files_in(&outboxes.join("other-main")),
+        Vec::<String>::new(),
+        "a box filed a restart or measure ask in another box's outbox:\n{said}"
+    );
+    assert_eq!(
+        said.matches("not-recorded").count(),
+        2,
+        "the tool did not say each of the neighbour's asks was not recorded:\n{said}"
     );
 }
 

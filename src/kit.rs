@@ -2293,7 +2293,7 @@ mod tests {
     /// such as `docs/decisions/`, are the repository's to have or not, so they are not asked about.
     ///
     /// The mailbox it names is the plugin's read-only copy, not the store's `skein/bin/`, which a
-    /// sibling box can rewrite: `plugin_probe_scripts_are_every_script_a_hook_runs` holds the
+    /// sibling box can rewrite: `tools/plugin-script-check.py` holds the
     /// guide's script to that, because the guide is one of the plugin's scripts.
     ///
     /// What would make it fail: the guide naming `.claude/mailbox/` or `.claude/memory/` again,

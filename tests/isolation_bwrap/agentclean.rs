@@ -9,8 +9,8 @@ fn calls(paths: &[String]) -> String {
     format!("{call}\n")
 }
 
-/// Start covered box `web-main` of repo `web` with the launcher's isolation block and repo-cache
-/// block, its `$HOME` bound from `home_from` as the launcher binds `<box>/home`, and run the
+/// Start covered box `web-main` of repo `web` with the launcher's walls, the repo cache among them,
+/// its `$HOME` bound from `home_from` as the launcher binds `<box>/home`, and run the
 /// shipped `skein-mcp` in it with `input` on stdin. Returns what the server printed.
 fn clean_in_box(f: &Fleet, server: &Path, home_from: &Path, input: &str) -> String {
     clean_in_box_with(f, server, home_from, input, "", "exec python3 \"$1\"")
@@ -38,9 +38,8 @@ fn clean_in_box_with(
          root={root}\n\
          state={state}\n\
          export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED=0 \
-         SKEIN_FLEET_MOUNTS={mounts} SKEIN_BOX_STORE={store}\n\
+         SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store}\n\
          {iso}\n\
-         {cache}\n\
          binds+=(--bind {home_from} {boxhome} {extra})\n\
          exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} -- \
            /usr/bin/env HOME={boxhome} SKEIN_STATE=\"$state\" SKEIN_BOX=web-main \
@@ -48,10 +47,9 @@ fn clean_in_box_with(
         root = q(&root),
         state = q(&state),
         fleet = q(&f.fleet_root),
-        mounts = skein::util::sh_quote(&f.mounts(Born::Covered)),
+        walls = f.walls("web-main", Born::Covered, &f.store().to_string_lossy(), ""),
         store = q(&f.store()),
         iso = isolation_block(),
-        cache = super::repocache::repo_cache_block(),
         home_from = q(home_from),
         boxhome = q(&boxhome),
         server = q(server),

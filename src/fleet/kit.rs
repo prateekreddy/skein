@@ -28,6 +28,21 @@ pub(super) fn launcher_write_helpers() -> String {
         .join("\n")
 }
 pub(super) const GIT_CREDENTIAL_SH: &str = include_str!("../git-credential-skein.sh");
+/// The docker shim's body (SKEIN-1518, slice 7), which the launcher writes after each box's own
+/// three values to make that box's `docker`. Installed beside the launcher, where it reads it.
+pub(super) const DOCKER_SHIM_SH: &str = include_str!("../docker-shim.sh");
+/// The `gh` shim's body, which the launcher writes after each box's own three values (SKEIN-1518,
+/// slice 7). Installed beside the launcher, where it reads it.
+pub(super) const GH_SHIM_SH: &str = include_str!("../gh-shim.sh");
+/// The `git` shim's body, which the launcher writes after each box's own four values (SKEIN-1518,
+/// slice 7). Installed beside the launcher, where it reads it.
+pub(super) const GIT_SHIM_SH: &str = include_str!("../git-shim.sh");
+/// The `sudo` shim's body, which the launcher writes after each box's own two values (SKEIN-1518,
+/// slice 7). Installed beside the launcher, where it reads it.
+pub(super) const SUDO_SHIM_SH: &str = include_str!("../sudo-shim.sh");
+/// The `rustup` shim's body, which the launcher writes after each box's own values (SKEIN-1518,
+/// slice 7). Installed beside the launcher, where it reads it.
+pub(super) const RUSTUP_SHIM_SH: &str = include_str!("../rustup-shim.sh");
 /// The fleet sandbox's own sbx kit — one startup command, and the only thing in that sandbox that
 /// survives its own restart.
 ///
@@ -79,61 +94,6 @@ pub fn ensure_fleet_kit() -> Result<std::path::PathBuf, String> {
 mod tests {
     use super::*;
 
-    /// **The launcher's two test seams default to the paths production has** (SKEIN-572,
-    /// SKEIN-1491): `$SKEIN_RUNTIME_DIR` to `/run/user/<uid>`, the runtime directory the `/run`
-    /// cover hides, and `$SKEIN_SHELL_ENV_FILE` to `/etc/sandbox-persistent.sh`, the file a box may
-    /// neither write nor run. Each exists so `tests/isolation_bwrap/network.rs` and
-    /// `tests/fleet_launch/shellenv.rs` can plant files of their own and ask a real namespace about
-    /// them, and every one of those tests runs through the seam. So the seam is honest only while,
-    /// unset, it is the path production has: nothing in production sets either.
-    ///
-    /// Each assignment is run as the launcher spells it, with its variable unset, and its value
-    /// read back. What would make it fail: a fallback changed, or the variable made mandatory
-    /// (`${…:?}`), which would leave production covering nothing.
-    #[test]
-    fn the_launchers_test_seams_default_to_the_paths_production_has() {
-        let uid = std::process::Command::new("id").arg("-u").output().unwrap();
-        let uid = String::from_utf8_lossy(&uid.stdout).trim().to_string();
-        for (name, seam, production) in [
-            (
-                "runtime_dir",
-                "SKEIN_RUNTIME_DIR",
-                format!("/run/user/{uid}"),
-            ),
-            (
-                "shell_env_file",
-                "SKEIN_SHELL_ENV_FILE",
-                "/etc/sandbox-persistent.sh".to_string(),
-            ),
-        ] {
-            let assigned: Vec<&str> = BOX_SESSION_SH
-                .lines()
-                .filter(|l| l.starts_with(&format!("{name}=")))
-                .collect();
-            assert_eq!(
-                assigned.len(),
-                1,
-                "where the launcher sets `{name}`: {assigned:?}"
-            );
-            let out = std::process::Command::new("bash")
-                .arg("-c")
-                .arg(format!("set -u\n{}\nprintf %s \"${name}\"", assigned[0]))
-                .env_remove(seam)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "the launcher cannot set `{name}` without `{seam}`: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            assert_eq!(
-                String::from_utf8_lossy(&out.stdout),
-                production,
-                "with `{seam}` unset, `{name}` is not the path production has, so the cover and \
-                 every test of it are aimed somewhere production never looks"
-            );
-        }
-    }
     use crate::testutil::*;
 
     /// The create attaches the fleet kit, and attaches it where sbx will read it.
@@ -271,16 +231,8 @@ mod tests {
     #[test]
     fn sudo_in_a_box_says_why_rather_than_failing_in_hex() {
         let launcher = BOX_SESSION_SH;
-        // Anchored on the heredoc that carries the shim's body rather than on the redirect that
-        // writes it: the body is now preceded by a generated preamble (the box name and the
-        // launcher's path, which cannot be known until a box starts), so the redirect is no longer
-        // the line the body follows.
-        let shim = launcher
-            .lines()
-            .skip_while(|l| !l.contains("cat <<'SHIM'"))
-            .take_while(|l| *l != "SHIM")
-            .collect::<Vec<_>>()
-            .join("\n");
+        // The body the launcher writes after the box's own values (SKEIN-1518, slice 7).
+        let shim = SUDO_SHIM_SH;
         assert!(
             shim.contains("does not work inside a box"),
             "the shim no longer says what happened"
@@ -288,6 +240,10 @@ mod tests {
         assert!(
             shim.contains("--user") && shim.contains("substrate"),
             "a refusal with no way forward is the error message it replaced: {shim}"
+        );
+        assert!(
+            launcher.contains(r#"cat -- "$launcher_dir/sudo-shim.sh""#),
+            "the launcher no longer writes the shim's body into the box's sudo"
         );
         assert!(
             launcher.contains(r#"binds+=(--ro-bind-fd "$new_fd" "$sudo_real")"#),
@@ -312,12 +268,7 @@ mod tests {
             .spawn()
             .and_then(|mut c| {
                 use std::io::Write;
-                let body = shim
-                    .split_once('\n')
-                    .map(|x| x.1)
-                    .unwrap_or_default()
-                    .to_string();
-                c.stdin.take().unwrap().write_all(body.as_bytes())?;
+                c.stdin.take().unwrap().write_all(shim.as_bytes())?;
                 c.wait()
             });
         assert!(
@@ -393,9 +344,13 @@ mod tests {
                     // `box` because the shim now bakes the box's name into itself, and under
                     // `set -u` an unset one would fail the block for a reason that has nothing to
                     // do with what this test is about.
+                    // `launcher_dir` as the launcher's top sets it: where the shim's body is read
+                    // from (SKEIN-1518, slice 7), the repo's `src` here.
                     "set -uo pipefail\nbinds=()\nroot={root}\nbox=testbox\nexport PATH={bin}:{tools}\n\
+                     launcher_dir={src}\n\
                      {helpers}\nmkdir -p \"$root/bin\"; bin_at=\"$root/bin\"\n\
                      {block}\nprintf '%s\\n' \"${{binds[@]:-}}\"\n",
+                    src = concat!(env!("CARGO_MANIFEST_DIR"), "/src"),
                     root = root.display(),
                     bin = bin.display(),
                     tools = tools.display(),

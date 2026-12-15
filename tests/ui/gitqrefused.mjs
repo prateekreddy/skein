@@ -49,12 +49,12 @@ function makeFixture() {
   }));
   fs.mkdirSync(path.join(home, "private", "github-pats"), { recursive: true });
   fs.writeFileSync(path.join(home, "private", "github-pats", "acme-thing"), "skein-test-pat", { mode: 0o600 });
-  // The box's ask, in its old drop-box (`gitgate::requests_dir`), which skein carries into its outbox.
-  const asked = path.join(fleet, ".skein", "gitgate", "requests", BOX);
+  // The box's ask, a `write` envelope in its outbox, which skein copies.
+  const asked = path.join(fleet, ".skein", "outbox", BOX);
   fs.mkdirSync(asked, { recursive: true });
   fs.writeFileSync(path.join(asked, `${ID}.json`), JSON.stringify({
-    id: ID, box: BOX, repo: "acme/thing", reason: "fix the shared type",
-    asked: "2026-09-23T09:00:00Z", state: "pending",
+    schema: 1, id: ID, kind: "write", at: "2026-09-23T09:00:00Z",
+    body: { repo: "acme/thing", reason: "fix the shared type" },
   }));
   return { root, home, fleet };
 }

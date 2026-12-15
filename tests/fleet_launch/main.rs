@@ -96,6 +96,7 @@ fn write_remote(root: &Path) -> String {
 mod anchor;
 mod browsers;
 mod crosscg;
+mod dockershim;
 mod environment;
 mod fixture;
 mod lifecycle;
@@ -115,5 +116,4 @@ use environment::with_launch_env;
 use fixture::*;
 use lifecycle::*;
 use onboarding::*;
-use sudo::*;
 use trust::*;

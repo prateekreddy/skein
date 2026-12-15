@@ -99,14 +99,16 @@ reaches = {}
 #
 # `place` was here for the in-sandbox agent, and left: the agent listens on a unix socket under
 # `.skein/private/` rather than on `0.0.0.0:8317` (ISO-4), so what `place` speaks to it is a
-# `socket` reach and no longer a network one. **It is back at 1 for a reach that was never
-# counted, not a new one**: `place/crossing.rs` embeds `box-session.sh`, whose git shim runs
+# `socket` reach and no longer a network one. It came back at 1 for a reach that was never
+# counted (SKEIN-1201): `place/crossing.rs` embeds `box-session.sh`, whose git shim runs
 # `skein_reach_hint` when a git command that reaches GitHub fails — `curl --noproxy '*'` to
 # api.github.com, bounded (`-m 5 --connect-timeout 3`), no credential, status discarded, so a
-# blocked egress policy is named instead of read as a transient git error. `health` asks the same
-# question from the server (`probe_github_reach_at`); the shim asks it inside the box, at the
-# moment git failed, where no skein binary runs. The checker read Rust only until SKEIN-1201
-# taught it the shell a unit embeds.
+# blocked egress policy is named instead of read as a transient git error. **And left again with
+# SKEIN-1518's slice 7**, the reach unchanged: the git shim's body moved out of the launcher into
+# `src/git-shim.sh`, which only `fleet` embeds (`fleet/kit.rs`), and `fleet` already counted the
+# same curl through its own copy of the launcher. `health` asks the same question from the server
+# (`probe_github_reach_at`); the shim asks it inside the box, at the moment git failed, where no
+# skein binary runs.
 #
 # `gitgate` left the same way, and for the better reason: it had a curl client of its own to mint
 # App tokens, and it now asks `github` instead. Two units spelling the same reach were two sets of
@@ -173,7 +175,7 @@ reaches = {}
 # cockpit's server on loopback to make a verb's change — `TcpStream::connect` for a verb's request,
 # `connect_timeout` for the probe that asks whether it is up, and the stream type they share. One
 # host, the fleet's own server, and the fleet's own token.
-reaches = { doorway = 1, fleet = 5, github = 1, health = 2, machine = 3, place = 1, repos = 1, tracking = 3, "warden/serve" = 2, warden_client = 3 }
+reaches = { doorway = 1, fleet = 5, github = 1, health = 2, machine = 3, repos = 1, tracking = 3, "warden/serve" = 2, warden_client = 3 }
 
 [sbx]
 # The warden's one is the read-only listing, `warden/sightings` (`sbx ls --json`), which decides

@@ -11,9 +11,9 @@
 //! person read as skein's (SKEIN-1498). Now the placement record and the notice are read off the
 //! spec, and the launcher is told the sentence rather than choosing it.
 //!
-//! The walls themselves are still the launcher's: it covers by `SKEIN_BOX_PRIVILEGED` and
-//! `SKEIN_FLEET_MOUNTS`, and [`BoxSpec::exposure`] reads the same two values, so what the spec says
-//! and what bwrap builds cannot drift apart without `tests/isolation_bwrap/cover.rs` seeing it.
+//! The mount cover is the spec's too since slice 8 ([`BoxSpec::walls`], `fleet::walls`), decided
+//! from `privileged` and `mounts`, the same two values [`BoxSpec::exposure`] reads, so what the
+//! spec says the cover is and the walls the launcher applies are one value's.
 
 use super::*;
 use crate::place::{INHERITED_ENV, VISITING_REMOVES};
@@ -25,6 +25,8 @@ use crate::place::{INHERITED_ENV, VISITING_REMOVES};
 /// which a test fills in field by field.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BoxSpec {
+    /// The skein the launcher runs `box-start` with ([`super::boxstart::box_start_bin`]).
+    pub start_bin: String,
     /// The workshop box: exempt from the mount cover by a switch somebody threw. Already `false`
     /// for a visiting box, which is never the workshop box whatever the switch says.
     pub privileged: bool,
@@ -50,8 +52,16 @@ pub struct BoxSpec {
     pub versions: std::collections::BTreeMap<String, String>,
     /// The kinds of project the repo is, when they can be told (SKEIN-1373).
     pub kinds: Option<String>,
-    /// A visiting box's tools area, by repo id. Empty for every other box.
+    /// The repo tools area this box gets, by repo id ([`tools_area_id`]): its repo's, or a visiting
+    /// box's repo's. Empty for a box with no area.
     pub tools: String,
+    /// `$SKEIN_FLEET_ROOT`, which every box's root and the fleet's `.skein` are under.
+    pub fleet_root: String,
+    /// The sandbox user's `HOME`, the sandbox's runtime directory and its shell-environment file:
+    /// where the walls put the peer network, the `/run` cover and the `.sh` cover (slice 8b).
+    pub home: String,
+    pub runtime_dir: String,
+    pub shell_env_file: String,
     /// The box's own root, pidfile and host state directory.
     pub root: String,
     pub pidfile: String,
@@ -90,6 +100,33 @@ pub struct BornAs {
     pub telemetry: bool,
     /// The depot entries it was given ([`BoxSpec::versions`]).
     pub versions: std::collections::BTreeMap<String, String>,
+    /// The walls it was given, with what they were decided from ([`BoxSpec::walls`]).
+    pub walls: crate::place::WallsBorn,
+}
+
+/// **Which repo's tools area a box with this store gets** (SKEIN-1431; decided here since
+/// SKEIN-1518, slice 9, where the launcher used to read it back out of `SKEIN_BOX_STORE`): the
+/// `<id>` of a managed store, `<anything>/repos/<id>/store/data` (or `store/.claude`), the shape
+/// `store/shared-home` is read from too. Empty for any other store, which is one kept elsewhere by
+/// the old `skein add --store`: it names no repo id any box shares, so its boxes get no area and keep
+/// their own tools and caches. A path with an empty, `.` or `..` component names nothing.
+pub fn tools_area_id(store: &str) -> String {
+    let Some(rest) = store.strip_prefix('/') else {
+        return String::new();
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || *p == "." || *p == "..")
+    {
+        return String::new();
+    }
+    match parts.as_slice() {
+        [above @ .., "repos", id, "store", "data" | ".claude"] if !above.is_empty() => {
+            id.to_string()
+        }
+        _ => String::new(),
+    }
 }
 
 impl BoxSpec {
@@ -98,19 +135,35 @@ impl BoxSpec {
     pub fn for_box(name: &Name, tell: &mut dyn FnMut(&str)) -> BoxSpec {
         let visiting = crate::repos::visiting::for_box(name);
         let inherits = inherits(visiting.is_some());
+        // A per-box size that does not parse is never handed over (`box_limits`); the start says
+        // so rather than starting the box on a ceiling nobody chose without a word (SKEIN-1942).
+        if let Some(why) = super::limits::box_limits_problem() {
+            tell(&format!(
+                "{why} {name} starts with skein's own share until it is fixed."
+            ));
+        }
+        let store = repo_for_box(name).map(|r| r.store).unwrap_or_default();
         BoxSpec {
+            start_bin: super::boxstart::box_start_bin(),
             // The launcher's own rule, made here: a visiting box is never the workshop box.
             privileged: visiting.is_none() && box_is_privileged(name),
             visiting: visiting.is_some(),
             mounts: mount_manifest(name, tell),
-            store: repo_for_box(name).map(|r| r.store).unwrap_or_default(),
+            tools: Some(tools_area_id(&store))
+                .filter(|id| !id.is_empty())
+                .or_else(|| visiting.as_ref().map(|v| v.repo_id.clone()))
+                .unwrap_or_default(),
+            store,
             master: crate::repos::box_master_copy(name),
             telemetry: crate::config::telemetry_plugin_allowed(),
             repo: crate::gitgate::box_repo_slug(name),
             fleet_name: crate::place::fleet_sandbox(),
             versions: super::versions::wanted_versions(name),
             kinds: box_kinds(name).map(|k| k.join(" ")),
-            tools: visiting.map(|v| v.repo_id).unwrap_or_default(),
+            fleet_root: fleet_root(),
+            home: std::env::var("HOME").unwrap_or_default(),
+            runtime_dir: runtime_dir(),
+            shell_env_file: shell_env_file(),
             root: box_root(name),
             pidfile: box_pidfile(name),
             state: box_state(name),
@@ -175,14 +228,48 @@ impl BoxSpec {
         }
     }
 
+    /// **The walls** (slice 8): the mount cover this box gets, in the order bwrap applies it
+    /// ([`cover`]). Rendered for the launcher as `SKEIN_BOX_WALLS`; the launcher checks each
+    /// wall's source in the sandbox and applies it.
+    pub fn walls(&self, name: &str) -> Vec<Wall> {
+        cover(&CoverOf {
+            name,
+            fleet_root: &self.fleet_root,
+            root: &self.root,
+            state: &self.state,
+            mounts: &self.mounts,
+            store: &self.store,
+            master: &self.master,
+            privileged: self.privileged,
+            visiting: self.visiting,
+            home: &self.home,
+            runtime_dir: &self.runtime_dir,
+            shell_env_file: &self.shell_env_file,
+        })
+    }
+
     /// What this box is born as. Every box is scoped to its own repository on GitHub since the
     /// fleet-wide scope went (SKEIN-1643).
-    pub fn born(&self) -> BornAs {
+    pub fn born(&self, name: &str) -> BornAs {
         BornAs {
             scoped: true,
             exposure: self.exposure(),
             telemetry: self.telemetry,
             versions: self.versions.clone(),
+            walls: crate::place::WallsBorn {
+                fleet_root: self.fleet_root.clone(),
+                root: self.root.clone(),
+                state: self.state.clone(),
+                mounts: self.mounts.clone(),
+                store: self.store.clone(),
+                master: self.master.clone(),
+                privileged: self.privileged,
+                visiting: self.visiting,
+                home: self.home.clone(),
+                runtime_dir: self.runtime_dir.clone(),
+                shell_env_file: self.shell_env_file.clone(),
+                rendered: render_walls(&self.walls(name)),
+            },
         }
     }
 
@@ -234,10 +321,10 @@ impl BoxSpec {
             "{filter}SKEIN_FLEET_LIMITS={fleet_q} SKEIN_FLEET_GUARANTEES={guard_q} \
              SKEIN_CGROUP_ROOT={cgroup_q} SKEIN_BOX_REPO={repo_q} \
              SKEIN_BOX_PRIVILEGED={priv_q} \
-             SKEIN_FLEET_MOUNTS={mounts_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
+             SKEIN_BOX_WALLS={walls_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
              SKEIN_BOX_TELEMETRY={telemetry_q} SKEIN_BOX_NOTICE={notice_q} \
              SKEIN_FLEET_NAME={fleetname_q} SKEIN_BOX_VERSIONS={versions_q} {kinds_env}\
-             SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} {identity}\
+             SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} SKEIN_BOX_START={start_q} {identity}\
              env \"${{skein_odd[@]}}\" {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
             launcher = sh_quote(&box_session_path()),
             cgroup_q = sh_quote(&self.cgroup_root),
@@ -247,7 +334,7 @@ impl BoxSpec {
                 .iter()
                 .map(|(k, v)| format!("{k}={} ", sh_quote(v)))
                 .collect::<String>(),
-            mounts_q = sh_quote(&self.mounts),
+            walls_q = sh_quote(&render_walls(&self.walls(name))),
             store_q = sh_quote(&self.store),
             master_q = sh_quote(&self.master),
             telemetry_q = flag(self.telemetry),
@@ -266,6 +353,7 @@ impl BoxSpec {
             versions_q = sh_quote(&super::versions::versions_env(&self.versions)),
             visiting_q = sh_quote(if self.visiting { "1" } else { "" }),
             tools_q = sh_quote(&self.tools),
+            start_q = sh_quote(&self.start_bin),
             cmd_q = sh_quote(agent_command),
         )
     }
@@ -289,12 +377,43 @@ fn scratch_under(home: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A box gets its repo's tools area when its store is a managed one, and none otherwise**
+    /// (SKEIN-1431), decided here rather than by the launcher reading `SKEIN_BOX_STORE` back
+    /// (SKEIN-1518, slice 9). Each row is a store and the area it names, the launcher's old
+    /// `case` row for row: both managed shapes, a store kept elsewhere, and the paths that would
+    /// name a different directory than they read as.
+    ///
+    /// What would make this fail: an area for a store kept elsewhere (its boxes would share one
+    /// nobody chose), or one for a path with `..` in it.
+    #[test]
+    fn a_box_gets_its_repos_tools_area_only_from_a_managed_store() {
+        for (store, want) in [
+            ("/host/.skein/repos/web/store/data", "web"),
+            ("/host/.skein/repos/web/store/.claude", "web"),
+            ("/a/b/repos/api.v2/store/data", "api.v2"),
+            ("/host/elsewhere/store/data", ""),
+            ("/repos/web/store/data", ""),
+            ("/host/repos/web/store/other", ""),
+            ("/host/../repos/web/store/data", ""),
+            ("/host/./repos/web/store/data", ""),
+            ("/host//repos/web/store/data", ""),
+            ("host/repos/web/store/data", ""),
+            ("/host/repos/web/x/store/data", ""),
+            ("", ""),
+        ] {
+            assert_eq!(tools_area_id(store), want, "the store {store:?}");
+        }
+    }
     use crate::testutil::*;
 
     fn spec(privileged: bool, mounts: &str) -> BoxSpec {
         BoxSpec {
             privileged,
             mounts: mounts.to_string(),
+            fleet_root: "/boxes".to_string(),
+            root: "/boxes/web-main".to_string(),
+            state: "/s/boxes/web-main".to_string(),
             ..BoxSpec::default()
         }
     }
@@ -309,7 +428,7 @@ mod tests {
         assert_eq!(spec(false, "").exposure(), Exposure::Uncovered);
         assert_eq!(spec(true, "/repos\n").exposure(), Exposure::Workshop);
         assert_eq!(spec(true, "").exposure(), Exposure::Workshop);
-        assert!(spec(false, "/repos\n").born().scoped);
+        assert!(spec(false, "/repos\n").born("web-main").scoped);
     }
 
     /// **A covered box says nothing; the two uncovered boxes say different things, each naming the
@@ -332,9 +451,10 @@ mod tests {
         assert!(!loose.contains('\n') && !workshop.contains('\n'));
     }
 
-    /// **The rendered command hands the launcher the notice the spec decided, and the cover inputs
-    /// it was decided from.** What would make it fail: `render` dropping `SKEIN_BOX_NOTICE`, or
-    /// passing a privileged flag the spec did not compute its exposure from.
+    /// **The rendered command hands the launcher the notice the spec decided, and the walls
+    /// decided from the same inputs.** What would make it fail: `render` dropping
+    /// `SKEIN_BOX_NOTICE` or `SKEIN_BOX_WALLS`, or passing a privileged flag the spec did not
+    /// compute its exposure from.
     #[test]
     fn the_rendered_start_carries_the_notice_and_the_inputs_it_came_from() {
         // `render` names the launcher under the fleet root, which a test must pin.
@@ -346,13 +466,23 @@ mod tests {
         let name = Name::new("web-main").unwrap();
         let loose = spec(false, "").render(&name, "skein-shell", "exec bash -l");
         assert!(loose.contains("SKEIN_BOX_PRIVILEGED='0' "), "{loose}");
-        assert!(loose.contains("SKEIN_FLEET_MOUNTS='' "), "{loose}");
+        assert!(
+            loose.contains("SKEIN_BOX_WALLS='tmpfs\t/boxes\t/boxes\n"),
+            "{loose}"
+        );
+        assert!(!loose.contains("/repos"), "{loose}");
         assert!(
             loose.contains("SKEIN_BOX_NOTICE='web-main came up UNCOVERED"),
             "{loose}"
         );
         let covered = spec(false, "/repos\n").render(&name, "skein-shell", "exec bash -l");
         assert!(covered.contains("SKEIN_BOX_NOTICE='' "), "{covered}");
+        assert!(
+            covered.contains("tmpfs\t/repos\t/repos\tdir:/repos\n"),
+            "{covered}"
+        );
+        let workshop = spec(true, "/repos\n").render(&name, "skein-shell", "exec bash -l");
+        assert!(workshop.contains(" SKEIN_BOX_WALLS='' "), "{workshop}");
     }
 
     /// **The spec decides who the box is, and the rendered start hands the launcher exactly
@@ -595,7 +725,7 @@ mod tests {
         let spec = BoxSpec::for_box(&name, &mut |_| {});
         let want = std::collections::BTreeMap::from([("claude".to_string(), good.to_string())]);
         assert_eq!(spec.versions, want);
-        assert_eq!(spec.born().versions, want);
+        assert_eq!(spec.born("web-main").versions, want);
         let start = spec.render(&name, "skein-shell", "exec bash -l");
         assert!(
             start.contains(" SKEIN_BOX_VERSIONS='claude=claude@1.0.0' "),

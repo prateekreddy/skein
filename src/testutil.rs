@@ -561,11 +561,10 @@ pub(crate) fn secs_ago(s: i64) -> String {
 }
 
 /// A registry entry with only the fields a test cares about set.
-pub(crate) fn sb(status: &str, last_seen: &str) -> Sandbox {
+pub(crate) fn sb(last_seen: &str) -> Sandbox {
     Sandbox {
         branch: "b".into(),
         last_seen: last_seen.into(),
-        status: status.into(),
     }
 }
 
