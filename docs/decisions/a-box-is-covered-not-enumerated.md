@@ -515,9 +515,12 @@ leaving them to be discovered.
 **A box's ceiling is reported, because nothing on the host could read it.** The launcher records
 what it managed to apply in `limits.state` under the box's own root — which is *inside the sandbox* —
 so "an uncapped box says so" was true only of a file no surface could open, and a box with no
-ceiling looked exactly like a box with one from the board, `skein doctor` and the API alike. It now
-travels the way the anchor and the launcher revision do: on the launcher's stdout, into the placement
-record, where a board tick reads it for nothing.
+ceiling looked exactly like a box with one from the board, `skein doctor` and the API alike. It was
+moved onto the launcher's stdout, into the placement record, where a board tick reads it for nothing;
+since box-spec slice 5 it is a file again, `limits.state` in the box's host state directory, which a
+covered box has read-only, so no box can write itself `capped` (SKEIN-1942,
+`a_box_that_writes_capped_where_its_ceiling_is_read_is_still_read_as_uncapped`). The workshop box
+skips the cover and could; it is the one box trusted with the fleet anyway.
 
 And the cgroup is made **whether or not there is a ceiling to write into it**. It does two jobs and
 only one of them is optional: it is also the box's identity as a set of processes, which is what

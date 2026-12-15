@@ -75,8 +75,15 @@ drift with every edit; the landmark in the third column is what to search for.
    read as capped, while a covered box has `$state` read-only. `$state` is the same path on the
    host, so the read is not a crossing. Proof: `src/fleet/limits.rs`'s launcher tests, which run
    the block up to that write; `the_ceiling_a_start_records_is_the_one_the_launcher_left_in_host_state`
-   at the read; and `tests/fleet_launch/start.rs`, under real bwrap, which requires the record's
-   ceiling to be the file's.
+   at the read; `tests/fleet_launch/start.rs`, under real bwrap, which requires the record's
+   ceiling to be the file's; and `tests/fleet_launch/anchor.rs`'s
+   `a_box_that_writes_capped_where_its_ceiling_is_read_is_still_read_as_uncapped`, where an
+   uncapped box writes `capped` into `$state` in place, by rename, and into its root, and is still
+   read as uncapped (SKEIN-1942). A configured per-box size that does not parse is never handed to
+   the launcher: the settings refuse to save one, `box_limits` gives that half skein's own share
+   and the start says so, and "apply now" applies nothing, each with the sentence from
+   `box_memory_problem`. Passed through, its `memory.max` write failed quietly and the box was
+   recorded `capped` with that text.
 
    The signal wall's answer (R) went the same way, since it is the same kind of fact: a result
    only the sandbox has at the start (`skein scope-signals --check` asks its kernel). The launcher
