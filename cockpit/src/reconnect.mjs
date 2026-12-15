@@ -114,7 +114,7 @@ export function termOriginSays(page) {
   const host = String((page && page.hostname) || "").replace(/^\[|\]$/g, "") || "this page's host";
   return { title: "skein does not serve this page's address",
     body: `This page is open at ${origin}, and skein refuses its terminals to an address it does not serve. `
-      + "Open the cockpit at its own address instead (`skein doctor` prints it). "
+      + "Open the cockpit at its own address instead, the one the install's last words give. "
       + `If a proxy of yours serves skein here, add ${host} to SKEIN_ALLOWED_ORIGINS where skein-server is started, `
       + "restart skein-server, and press Try again. Until you do one or the other, no terminal opens on this page; "
       + "the boxes themselves go on working.", offer: true };

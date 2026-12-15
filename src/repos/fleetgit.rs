@@ -16,7 +16,7 @@ const FLEET_TOKEN_VAR: &str = "SKEIN_FLEET_GIT_TOKEN";
 /// A `credential.helper` that answers from [`FLEET_TOKEN_VAR`] and from nothing else.
 ///
 /// **The token reaches git through the environment and never through argv or a URL**, which is
-/// §9.5's rule about secrets and the reason this is a helper rather than the one-liner that rewrites
+/// docs/decisions/skein-and-its-boxes-share-one-uid.md §9.5's rule about secrets and the reason this is a helper rather than the one-liner that rewrites
 /// `https://github.com/…` into `https://<token>@github.com/…`. A rewritten URL is in
 /// `/proc/<pid>/cmdline`, in git's own error messages, and in the `origin` of anything cloned from
 /// it; an environment variable is readable only by the same uid.
@@ -327,7 +327,7 @@ pub(super) fn git_refusal(doing: &str, stderr: &str, auth: &FleetGit) -> String 
             "skein had no GitHub credential to send for {slug}, which is exactly how a private \
              repository answers. It looks in {} for a stored token ticked for {slug} (the token \
              itself is then at {}), at $GH_TOKEN and $GITHUB_TOKEN, for a read-only token at {}, \
-             and at the host's `gh` login; none had one. Tick {slug} on a token of its identity, or add one, under \
+             and at the fleet sandbox's `gh` login; none had one. Tick {slug} on a token of its identity, or add one, under \
              Settings → GitHub identities",
             stored_credentials_path().display(),
             stored_credential_path("<id>").display(),

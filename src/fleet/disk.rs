@@ -345,6 +345,8 @@ fn installed_substrate_dirs() -> std::collections::BTreeSet<String> {
         crate::asks::asks_dir(),
         // Every box's outbox (SKEIN-1517).
         crate::outbox::outbox_dir(),
+        // What every box reports about itself (SKEIN-1896).
+        crate::reports::reports_dir(),
         // A box's heavy jobs (SKEIN-1388), the fourth request queue.
         crate::jobs::jobs_dir(),
         // A box's port claims (SKEIN-1880), the fifth.
@@ -521,6 +523,8 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 /// * the box's **outbox** ([`crate::outbox::box_outbox_dir`]) and skein's copies of what it filed
 ///   there ([`crate::outbox::copies_dir`], SKEIN-1517): a box re-created under the name would
 ///   otherwise find the old box's waiting questions in front of the owner as its own.
+/// * the box's **reports** ([`crate::reports::box_reports_dir`], SKEIN-1896), the one other
+///   directory the launcher binds writable into it alone.
 ///
 /// * the box's **`git-tokens/`** inside [`box_state`] (SKEIN-1242): the credentials the host
 ///   minted for it, one per repository. Nothing reads them once the box is gone, and on the owner's
@@ -541,6 +545,7 @@ fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
         std::path::PathBuf::from(crate::claims::box_requests_dir(name)),
         std::path::PathBuf::from(crate::outbox::box_outbox_dir(name)),
         crate::outbox::copies_dir(name),
+        crate::reports::box_reports_dir(name),
     ]
 }
 
@@ -1668,6 +1673,8 @@ mod tests {
         "previous",
         "private",
         "releases",
+        // What every box reports about itself (SKEIN-1896).
+        "reports",
         "src",
         "substrate",
         "toolchain",
@@ -3046,10 +3053,9 @@ mod tests {
         /// a name this carries and the code has dropped fails too.
         ///
         /// `server.tmux` left this list with SKEIN-529, when the socket moved under `private/` on
-        /// both sides, and came back with SKEIN-1020 for `review-github.token`'s reason:
-        /// `start-door.sh` spells the OLD path, because a fleet serving since before the move still
-        /// has its cockpit's session there and the upgrade has to find it and move it. It is the
-        /// live socket on such a fleet, so it is skein's own and never a stray.
+        /// both sides, and is here for `review-github.token`'s reason: `heal_fleet` spells the OLD
+        /// path to remove the socket file a fleet from before the move still has there
+        /// (SKEIN-1513).
         /// `review-github.token` stays because `stale_sandbox_secrets` still spells the OLD path it
         /// exists to delete.
         const FILES: &[&str] = &[

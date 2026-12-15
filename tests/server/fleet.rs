@@ -35,8 +35,6 @@ fn a_server_heals_the_fleet_root_it_was_given_and_refuses_when_given_none() {
             .env("SKEIN_FLEET_ROOT", &root)
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -64,7 +62,6 @@ fn a_server_heals_the_fleet_root_it_was_given_and_refuses_when_given_none() {
         )
         .env("SKEIN_HOME", bare.path())
         .env_remove("SKEIN_FLEET_ROOT")
-        .env_remove("SKEIN_SHARED")
         .output()
         .expect("the server binary ran");
     assert!(
@@ -84,6 +81,46 @@ fn a_server_heals_the_fleet_root_it_was_given_and_refuses_when_given_none() {
     assert!(
         !bare.join("fleet").exists(),
         "the refusal came after something had already been written"
+    );
+}
+
+/// **A server start removes the socket file the cockpit's session had before SKEIN-529**
+/// (SKEIN-1513).
+///
+/// The session sat at `<root>/.skein/server.tmux`, where every box can connect, until it moved
+/// under `private/`. Nothing asks the old place since SKEIN-1513, so a fleet from before the move
+/// is carried over by `heal_fleet` taking the file away at the start. A real socket is planted, the
+/// kind a stopped tmux server leaves, and the server is a real spawn, so the test is the start and
+/// not a function the start might stop calling.
+///
+/// **What makes it fail**: dropping the `remove_file` from `heal_fleet`.
+#[test]
+fn a_server_start_removes_the_socket_file_from_before_the_move() {
+    let home = token_home("old-socket");
+    let root = fleet_root_in(&home);
+    let old = root.join(".skein/server.tmux");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(&old).expect("a socket at the old place"));
+    assert!(
+        old.exists(),
+        "the fixture planted no socket at {}",
+        old.display()
+    );
+
+    let (child, _addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", &root)
+            // The warden too, where nothing listens — see the first spawn above.
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    assert!(
+        !old.exists(),
+        "the server started and left the pre-SKEIN-529 socket at {}, which every box can connect to",
+        old.display()
     );
 }
 
@@ -114,8 +151,6 @@ fn a_start_whose_fleet_repair_failed_serves_and_is_not_taken_for_ready() {
             .env("SKEIN_FLEET_ROOT", &root)
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -197,8 +232,6 @@ fn the_doorway_supervisor_stops_when_the_teardown_runs_and_not_when_the_fixture_
             .env("SKEIN_FLEET_ROOT", &root)
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -487,7 +520,6 @@ fn an_uploaded_body_is_on_the_crossings_stdin_and_not_in_its_cmdline() {
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
             .env("HOME", &served_from)
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );

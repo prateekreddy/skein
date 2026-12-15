@@ -3,12 +3,22 @@
 
 use super::*;
 
+/// How long a line the server printed has to reach its log: far above what the log's reader
+/// takes on an idle machine, which is milliseconds, so that only a line that never comes waits it.
+const LOG_LAG: Duration = Duration::from_secs(10);
+
 /// The installed fleet this file's verbs run against: a volume, a fleet root with the `skein-server`
 /// this `cargo test` built where `bootstrap.sh` installs one, and a port of its own for the door.
+///
+/// **The port is held for the fixture's whole life** ([`common::fixture_port`], SKEIN-1959). Each
+/// verb stops the server and the next one starts it again, so the number is free in between; it
+/// was the kernel's pick, released, and another test's server took it there, which a verb then
+/// probed instead of its own.
 struct Installed {
     home: Scratch,
     root: PathBuf,
     port: u16,
+    _held: common::FixturePort,
 }
 
 impl Installed {
@@ -22,26 +32,54 @@ impl Installed {
             root.join(".skein/skein-server"),
         )
         .unwrap();
+        let held = common::fixture_port();
         Installed {
             home,
             root,
-            port: free_port(),
+            port: held.port,
+            _held: held,
         }
     }
 
-    /// Stop the door and the server behind it, and check nothing answers on the port after.
+    /// Stop the door and the server behind it, and check that neither is still there: no process
+    /// names the fleet root, and nothing on the port accepts this volume's token.
+    ///
+    /// **By its process and by its token, not by "anything on the port"** (SKEIN-1959). A connect
+    /// that succeeds says something listens, not whose it is; with the number free between verbs,
+    /// another test's server was the something (run 49614403722).
     fn server_down(&self) {
         let killed = stop_doorway(&self.root);
         assert!(
             killed.left.is_empty(),
-            "the fixture's server outlived its stop: {:?}",
+            "the fixture's doorway or server outlived its stop: {:?}",
             killed.left
         );
-        assert!(
-            TcpStream::connect(("127.0.0.1", self.port)).is_err(),
-            "something still answers on :{} with the fixture's server stopped",
-            self.port
+        if let Some(answer) = self.answers_as_ours() {
+            panic!(
+                "the fixture's server still answers on :{} with this volume's token after its \
+                 stop: {answer}",
+                self.port
+            );
+        }
+    }
+
+    /// The answer, when what listens on the port accepts this volume's API token on the fence
+    /// question, which only this fleet's own server does; `None` for no answer or a refusal.
+    fn answers_as_ours(&self) -> Option<String> {
+        let token = std::fs::read_to_string(self.home.join("private/api-token")).ok()?;
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(1)).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+        let ask = format!(
+            "GET /api/fleet/owner HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+             Authorization: Bearer {}\r\n\r\n",
+            token.trim()
         );
+        stream.write_all(ask.as_bytes()).ok()?;
+        let mut raw = Vec::new();
+        let _ = stream.read_to_end(&mut raw);
+        let answer = String::from_utf8_lossy(&raw).into_owned();
+        answer.starts_with("HTTP/1.1 200").then_some(answer)
     }
 
     /// `skein <args>`, with the server stopped first. The server it starts inherits this
@@ -59,11 +97,9 @@ impl Installed {
             .env("SKEIN_GITHUB_API", common::NO_GITHUB)
             .env("SKEIN_TEST_DOCKER", common::NO_DOCKER)
             .env("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
-            .env("SKEIN_REGISTRY", "")
             .env(disk, figures)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("SKEIN_SHARED")
             .env_remove("SKEIN_BOX")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
@@ -84,6 +120,27 @@ impl Installed {
     /// The server's own log, which the supervisor `skein` started keeps on the volume.
     fn log(&self) -> String {
         std::fs::read_to_string(self.home.join("server.log")).unwrap_or_default()
+    }
+
+    /// Whether `line` reaches the server's log, waiting for it a bounded while.
+    ///
+    /// **Waited for, not read once** (SKEIN-1959). The server prints the line before it answers,
+    /// but the log is appended by a separate reader at the far end of a FIFO (`skein_logged` in
+    /// `src/door.sh`), which nothing waits for. So the verb can be answered and exit before the
+    /// line is in the file: try run 49620684304 read the log once, under the whole server binary,
+    /// and found no `finish-arrival` line in 2 of 8 runs, though the verb had the route's own
+    /// refusal. Only a line that never comes pays the full wait.
+    fn logged(&self, line: &str) -> bool {
+        let deadline = Instant::now() + LOG_LAG;
+        loop {
+            if self.log().contains(line) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Whether repo `id` is registered, and archived.
@@ -118,11 +175,12 @@ fn each_verb_that_writes_starts_the_server_and_writes_through_it() {
         return skip("this machine lacks tmux/python3, so it cannot run the doorway or its fleet");
     }
     let fleet = Installed::new("cliclient");
-    let through = |fleet: &Installed, verb: &str, route: &str| {
+    let through = |fleet: &Installed, verb: &str, route: &str, said: &str| {
         let line = format!("`skein {verb}` from the command line: {route}");
         assert!(
-            fleet.log().contains(&line),
-            "`skein {verb}` did not go through the server: its log has no {line:?}:\n{}",
+            fleet.logged(&line),
+            "`skein {verb}` did not go through the server: its log has no {line:?}. The verb \
+             said:\n{said}\nThe server's log:\n{}",
             fleet.log()
         );
     };
@@ -133,21 +191,21 @@ fn each_verb_that_writes_starts_the_server_and_writes_through_it() {
     assert!(ok, "skein add --local, with no server ever started: {said}");
     assert!(said.contains("skein is starting it"), "{said}");
     assert_eq!(fleet.repo("notes"), Some(false), "{said}");
-    through(&fleet, "add", "POST /api/repos");
+    through(&fleet, "add", "POST /api/repos", &said);
 
     let (ok, said) = fleet.verb(&["add", "http://127.0.0.1:1/acme/nothing.git"]);
     assert!(!ok, "a clone of nothing was added: {said}");
-    through(&fleet, "add", "POST /api/repos");
+    through(&fleet, "add", "POST /api/repos", &said);
 
     let (ok, said) = fleet.verb(&["archive", "notes"]);
     assert!(ok, "skein archive: {said}");
     assert_eq!(fleet.repo("notes"), Some(true), "{said}");
-    through(&fleet, "archive", "POST /api/repos/notes/archive");
+    through(&fleet, "archive", "POST /api/repos/notes/archive", &said);
 
     let (ok, said) = fleet.verb(&["unarchive", "notes"]);
     assert!(ok, "skein unarchive: {said}");
     assert_eq!(fleet.repo("notes"), Some(false), "{said}");
-    through(&fleet, "unarchive", "POST /api/repos/notes/archive");
+    through(&fleet, "unarchive", "POST /api/repos/notes/archive", &said);
 
     // The four verbs of a move, on a repo that never moved: each is refused by its route.
     for (args, verb, route) in [
@@ -174,16 +232,16 @@ fn each_verb_that_writes_starts_the_server_and_writes_through_it() {
     ] {
         let (ok, said) = fleet.verb(args);
         assert!(!ok, "skein {args:?} on a repo that never moved: {said}");
-        through(&fleet, verb, route);
+        through(&fleet, verb, route, &said);
     }
 
-    let _ = fleet.verb(&["stop", "notes-idle"]);
-    through(&fleet, "stop", "POST /api/boxes/notes-idle/stop");
+    let (_, said) = fleet.verb(&["stop", "notes-idle"]);
+    through(&fleet, "stop", "POST /api/boxes/notes-idle/stop", &said);
 
     let (ok, said) = fleet.verb(&["remove", "notes"]);
     assert!(ok, "skein remove: {said}");
     assert_eq!(fleet.repo("notes"), None, "{said}");
-    through(&fleet, "remove", "DELETE /api/repos/notes");
+    through(&fleet, "remove", "DELETE /api/repos/notes", &said);
 
     fleet.server_down();
 }
@@ -210,7 +268,7 @@ fn restart_starts_the_server_restarts_through_it_and_keeps_a_failure() {
     assert!(said.contains("skein is starting it"), "{said}");
     let line = "`skein restart` from the command line: POST /api/boxes/nothing-here/restart";
     assert!(
-        fleet.log().contains(line),
+        fleet.logged(line),
         "`skein restart` did not go through the server: its log has no {line:?}:\n{}",
         fleet.log()
     );

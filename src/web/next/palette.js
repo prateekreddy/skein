@@ -30,7 +30,7 @@ function palNewBoxIn(id) {
 function palCommands() {
   if (palMode === "new-box") return palNewBoxCommands();
   const places = [
-    { sec: "Places", label: "Inbox", meta: NX.queue.length ? `${NX.queue.length} need you` : "", run: () => go("inbox") },
+    { sec: "Places", label: "Inbox", meta: inboxHeadline(NX.standing).sub, run: () => go("inbox") },
     { sec: "Places", label: "Fleet", run: () => go("fleet") },
     { sec: "Places", label: "Settings", run: () => go("settings") },
     ...SETTING_PAGES.map(p => ({

@@ -148,7 +148,7 @@ impl BoxSpec {
     ///   (docs/delivery.md section 4.1b). The sandbox's own value is not on the inherited list,
     ///   so nothing in a box sees it. The hostname is left alone.
     /// * `SKEIN_STATE`: the host state directory, bound read-only into the box, which is what
-    ///   makes a message skein puts in its `inbox` one no box can have written (architecture §9.5
+    ///   makes a message skein puts in its `inbox` one no box can have written (docs/decisions/a-box-is-covered-not-enumerated.md,
     ///   R10).
     /// * `SKEIN_IN_BOX`: that this is a box at all, for `apiauth::off_switch_refused`, which
     ///   refuses `$SKEIN_NO_API_AUTH` to a `skein-server` started in one (SKEIN-1086).

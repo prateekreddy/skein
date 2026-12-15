@@ -121,14 +121,13 @@ puts it.
 **Enforced at.**
 
 - The sandbox's home: bwrap test `the_sandboxs_cargo_and_npm_reach_no_box`
-  (`tests/isolation_bwrap/homes.rs`), and `fleet::shared_into_every_box`, which fails a test if a
-  `share_paths` list comes back.
+  (`tests/isolation_bwrap/homes.rs`), which asks a real box whether it can reach or write them.
 - The repo's tools area: bwrap tests
   `a_repos_boxes_share_its_tools_area_and_another_repos_box_sees_none_of_it`,
   `a_tool_installed_into_the_area_survives_a_box_restart`,
   `the_caches_are_on_the_trees_file_system_and_pnpm_hard_links_into_a_worktree` and
   `a_link_where_the_area_should_be_is_refused` (`tests/isolation_bwrap/repocache.rs`); its bind is
-  `src/box-session.sh:2483` and the tools are pointed at it at `src/box-session.sh:3514`. Which
+  `src/box-session.sh:2501` and the tools are pointed at it at `src/box-session.sh:3532`. Which
   caches follow which kind, and no box gets a compiler wrapper: bwrap test
   `a_repos_kinds_decide_its_caches_and_no_box_gets_a_compiler_wrapper`; the kinds a box is handed:
   tests `a_checkouts_kinds_are_read_off_its_files` (`src/repos/kinds.rs`) and

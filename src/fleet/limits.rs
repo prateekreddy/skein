@@ -1990,6 +1990,59 @@ mod tests {
         assert_eq!(said, "capped max=1G,high=800M,pids=512");
     }
 
+    /// **The CPU controller is handed down to the cgroup whose weight is set, and the weight is
+    /// half a box's** (docs/decisions/a-box-is-covered-not-enumerated.md).
+    ///
+    /// `cpu.weight` on a child exists only if its parent delegated the controller, and a write to
+    /// a file that does not exist is silently nothing, so containers would weigh the default while
+    /// the launcher looked like it had set them. Run with a `sudo` that does what it is asked, over
+    /// a fixture tree, and read what the tree holds afterwards.
+    ///
+    /// What would make it fail: `+cpu` dropped from `ensure_container_cgroup`'s delegation at
+    /// either level, or the containers' weight not written, or written as anything but 50.
+    #[test]
+    fn the_cpu_controller_reaches_the_cgroup_whose_weight_is_set() {
+        let dir = tempdir();
+        let root = std::path::Path::new(&dir);
+        let cg = root.join("cgroup");
+        std::fs::create_dir_all(&cg).unwrap();
+        let out = run_harness(
+            root,
+            &format!(
+                "set -uo pipefail\n\
+                 sudo() {{ [ \"$1\" = -n ] && shift; \"$@\"; }}\n\
+                 {ensure}\n{ceilings}\n\
+                 cgroup_mount={mount}\n\
+                 fleet_limits='skein=1000M/900M'\n\
+                 apply_fleet_ceilings\n",
+                ensure = launcher_function("ensure_container_cgroup"),
+                ceilings = launcher_function("apply_fleet_ceilings"),
+                mount = sh_quote(&cg.to_string_lossy()),
+            ),
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        for level in ["skein", "skein/containers"] {
+            let handed = std::fs::read_to_string(cg.join(level).join("cgroup.subtree_control"))
+                .unwrap_or_default();
+            assert!(
+                handed.split_whitespace().any(|c| c == "+cpu"),
+                "{level} does not hand the cpu controller down ({handed:?}), so the containers' \
+                 `cpu.weight` has nowhere to land"
+            );
+        }
+        let weight =
+            std::fs::read_to_string(cg.join("skein/containers/cpu.weight")).unwrap_or_default();
+        assert_eq!(
+            weight.trim(),
+            "50",
+            "nothing weighs the containers against the boxes"
+        );
+    }
+
     /// **With no root named, the launcher writes no cgroup at all, and says so** — it does not
     /// fall back to the machine's mount, at a box start or for `--ceilings`.
     ///

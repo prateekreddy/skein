@@ -18,7 +18,7 @@
 # ## Why the toolchain is not the sandbox's own
 #
 # `box-session.sh` once bound `~/.cargo` and `~/.rustup` read-write into EVERY box (`share_paths`,
-# gone since SKEIN-1350; architecture §9.2: no shared writable path may contain anything another box
+# gone since SKEIN-1350; docs/decisions/a-box-is-covered-not-enumerated.md §9.2: no shared writable path may contain anything another box
 # executes). Building the server with those put the process that holds the fleet's credentials
 # downstream of a compiler any box could overwrite — worse than the host build this replaces, where the sandbox's most privileged
 # process was the one thing the sandbox did not build. So CARGO_HOME and RUSTUP_HOME are pointed at
@@ -1048,7 +1048,8 @@ fi
 # The supervisor is door.sh's `skein_door_start`, the same function `fleet::start_server` calls, so
 # the loop that keeps the door has one source (SKEIN-1202): its stopping condition, its back-off and
 # the reader that keeps what the doorway and the server print in `$skein_home/server.log`, moved
-# aside past `log_max` bytes (SKEIN-1317) — door.sh says why each is the way it is.
+# aside past the cap on the next line (SKEIN-1317), which is `fleet::SERVER_LOG_MAX` — door.sh says
+# why each is the way it is.
 log_max=10485760
 
 # Before the `has-session`, not just before the `new-session`: tmux does not create a socket's
@@ -1056,23 +1057,6 @@ log_max=10485760
 # first one after an upgrade, on a fleet whose `.skein` predates `private/` existing at all.
 mkdir -p "$private"
 chmod 700 "$private"
-
-# ---- a supervisor still on the socket every fleet had before SKEIN-529 --------------------------
-#
-# The session used to live at `.skein/server.tmux`, beside `private/` instead of in it. A fleet
-# serving since then still has it there, and asking only the new path whether the cockpit runs
-# answered "no" about a cockpit that was running: this started a SECOND supervisor, whose doorway
-# looped on "cannot bind" while the first kept the port and kept serving the build it was started
-# with (SKEIN-1020). Both are asked now.
-#
-# The old session is MOVED, not restarted: its socket file is renamed into `private/`. The tmux
-# server keeps its listening socket — a rename moves the name, not the socket — so it goes on
-# answering at the new path and nowhere else, and the doorway it supervises is reloaded in place
-# below like any other. Restarting it on the new socket instead would mean letting go of the port
-# for a moment, which is architecture §9.4's squat window; leaving it where it is would keep a tmux
-# socket every box can connect to, which is the fleet-scope command channel SKEIN-529 closed. The
-# rename costs neither.
-legacy_sock="$skein_dir/server.tmux"
 
 supervising() { tmux -S "$1" has-session -t skein-server 2>/dev/null; }
 
@@ -1084,17 +1068,13 @@ supervising() { tmux -S "$1" has-session -t skein-server 2>/dev/null; }
 # `fleet::reload_server`, `fleet::start_server` and `fleet::stop_server` (src/fleet/server.rs)
 # embed this file with include_str!, and bootstrap.sh's start-door.sh, which
 # runs before any skein binary exists, carries it byte for byte between the `>>> door.sh` and
-# `<<< door.sh` marker lines.
-# `fleet::server`'s `the_doorway_is_found_one_way` fails when that copy differs. Edit this file,
-# then paste it there.
+# `<<< door.sh` marker lines. `tools/door-check.py` fails when that copy differs, and when the
+# supervisor's loop or the reload's signal is written anywhere but here. Edit this file, then paste
+# it there.
 #
-# Reload used to be two mechanisms: Rust sent `pkill -USR1 -f <pattern>`, a command-line match
-# the repository's own rules ban, and start-door.sh sent `kill -USR1` to the pid in the stamp.
-#
-# The supervisor's loop was two as well (SKEIN-1202): start_server built it in Rust and
-# start-door.sh typed it again in shell. Both call skein_door_start now. And a stop used to end
-# whatever had outlived its session with `pkill -f` on the doorway's and the server's paths, which
-# matches any process whose command line mentions them; skein_door_stop ends the pids it found.
+# Nothing here finds a process by its command line, which a box's process that mentions the
+# doorway's or the server's path would match too: the reload signals the pid the stamp names, and
+# skein_door_stop ends the pids it found.
 #
 # Definitions only: sourcing it runs nothing. POSIX sh, except skein_door_pane, which hands the
 # pane skein_logged's definition with bash's `declare -f`; both of its callers run under bash.
@@ -1139,7 +1119,7 @@ skein_supervised_door() {
 # skein_door_reload STAMP PORT DOORWAY SOCKET...
 #
 # Send the doorway SIGUSR1, which ends the server behind it and re-execs the doorway across the
-# SAME listening socket, so the port is never free (architecture §9.4). Print the pid signalled,
+# SAME listening socket, so the port is never free (architecture §3). Print the pid signalled,
 # or fail when there was no doorway to signal, which tells the caller to start one.
 #
 # The stamp's doorway first. When the stamp says nothing, the supervisor's: a doorway that is alive
@@ -1215,7 +1195,7 @@ _door_q() {
 # before the condition was added. The doorway is renamed into place, so the file is never absent
 # while it is being replaced. The `sleep` is conditional, so a doorway that cannot start backs off,
 # while one that had been up is restarted in the time python takes to start: that gap is the port
-# standing empty (architecture §9.4). bootstrap.sh's upgrade check and the leak harness find a
+# standing empty (architecture §3). bootstrap.sh's upgrade check and the leak harness find a
 # supervisor by its `while [ -f '<doorway>' ]`, so the loop's first words are kept as they are.
 skein_door_pane() {
   case "$2" in '' | *[!0-9]*) return 1 ;; esac
@@ -1313,65 +1293,14 @@ skein_door_stop() {
 }
 # <<< door.sh
 
-# Is the doorway $2 the one the session on socket $1 runs? The supervisor loop is the pane's shell
-# and the doorway is its child.
-runs_door() {
-  pane=$(tmux -S "$1" list-panes -t skein-server -F '#{pane_pid}' 2>/dev/null | head -n1)
-  parent=$(awk '/^PPid:/ { print $2 }' "/proc/$2/status" 2>/dev/null)
-  [ -n "$pane" ] && [ "$pane" = "$parent" ]
-}
-
-# End the tmux server on socket $1 and wait for it to be gone. The wait is not politeness: tmux
-# unlinks its socket's path as it exits, and a rename onto that path made before it has finished
-# would be deleted by it.
-retire() {
-  t=$(tmux -S "$1" display-message -p '#{pid}' 2>/dev/null || true)
-  tmux -S "$1" kill-server 2>/dev/null || true
-  n=0
-  while [ -n "$t" ] && kill -0 "$t" 2>/dev/null && [ "$n" -lt 50 ]; do
-    sleep 0.1
-    n=$((n + 1))
-  done
-}
-
-door=$(skein_stamped_door "$stamp" "$port" "$doorway" || true)
-on_new=''
-on_old=''
-supervising "$sock" && on_new=yes
-supervising "$legacy_sock" && on_old=yes
-
-# Both at once is what the bug above leaves behind. The one to keep is the one whose doorway holds
-# the port, so ending the other frees nothing; with no stamp to say which, the new socket's.
-if [ -n "$on_new" ] && [ -n "$on_old" ]; then
-  if [ -n "$door" ] && runs_door "$legacy_sock" "$door"; then
-    say "two cockpit supervisors are running; ending the one on $sock, which does not hold :$port"
-    retire "$sock"
-    on_new=''
-  else
-    say "two cockpit supervisors are running; ending the one on $legacy_sock"
-    retire "$legacy_sock"
-    on_old=''
-  fi
-fi
-
-if [ -n "$on_old" ]; then
-  if mv -f "$legacy_sock" "$sock"; then
-    say "moved the running cockpit's tmux socket from $legacy_sock to $sock, where no box can reach it"
-    on_new=yes
-  else
-    say "could not move the cockpit's tmux socket from $legacy_sock into $private, so it keeps"
-    say "running there — a socket every box can connect to (SKEIN-529). Reloading it in place."
-  fi
-fi
-
-if [ -n "$on_new" ] || [ -n "$on_old" ]; then
+if supervising "$sock"; then
   if [ -z "$quiet" ]; then
     say "the cockpit is already running; sending it the reload it uses to swap binaries"
   fi
   # SIGUSR1 re-execs the doorway across the SAME descriptor, so the socket is never closed and the
   # port is never free. Killing and restarting here would reopen exactly the window the doorway
-  # exists to close (architecture §9.4).
-  if ! skein_door_reload "$stamp" "$port" "$doorway" "$sock" "$legacy_sock" >/dev/null \
+  # exists to close (architecture §3).
+  if ! skein_door_reload "$stamp" "$port" "$doorway" "$sock" >/dev/null \
     && [ -z "$quiet" ]; then
     say "no doorway holds :$port by its stamp at $stamp, and the supervisor is not running one, so"
     say "there is nothing to reload; the supervisor starts the doorway on disk the next time round"
@@ -1433,7 +1362,7 @@ commands:
     # `start-door.sh` is the same file the install runs and the same file a person
     # runs by hand. It is safe to run when the door is already open: it reloads
     # across the existing socket rather than rebinding, so the port is never free
-    # (architecture §9.4). That is what makes it correct to run unconditionally at
+    # (architecture §3). That is what makes it correct to run unconditionally at
     # every start rather than only when something looks wrong.
     - command:
         - bash
@@ -1501,6 +1430,19 @@ answer_wait="${SKEIN_BOOTSTRAP_ANSWER_WAIT:-120}"
 release_said() {
   [ "$(sed -n 's/^failed=//p' "$skein_dir/release-state" 2>/dev/null)" = "$release" ] || return 0
   sed -n "s/^$1=//p" "$skein_dir/release-state" 2>/dev/null
+}
+
+# The release the link `$1` (`current` or `previous`) names: its directory's name, and the build
+# its `build` file says it is, or the name when it has none, as the doorway names one.
+linked_name() {
+  linked_target=$(readlink "$skein_dir/$1" 2>/dev/null) || return 0
+  printf '%s\n' "${linked_target##*/}"
+}
+linked_build() {
+  linked_release=$(linked_name "$1")
+  [ -n "$linked_release" ] || return 0
+  linked_said=$(sed -n '1p' "$skein_dir/releases/$linked_release/build" 2>/dev/null)
+  printf '%s\n' "${linked_said:-$linked_release}"
 }
 
 await_expected() {
@@ -1598,17 +1540,19 @@ awaited=0
 await_expected || awaited=1
 if [ "$awaited" = 1 ] && [ -n "$(release_said state)" ]; then
   say "the new build, $(release_said failed_build), did not start: $(release_said failed_why)."
+  # Which build serves, or which one was tried before, is read off the links, where the doorway's
+  # swap left them: the record holds only what happened (SKEIN-1516).
   if [ "$(release_said state)" = rolled-back ]; then
-    if [ "$(release_said serving)" = before-releases ]; then
+    if [ "$(linked_name current)" = before-releases ]; then
       say "The cockpit went back to the build that was installed before it, which is answering now."
     else
-      say "The cockpit went back to the build before it, $(release_said serving_build), which is answering now."
+      say "The cockpit went back to the build before it, $(linked_build current), which is answering now."
     fi
   else
-    if [ "$(release_said previous)" = before-releases ]; then
+    if [ "$(linked_name previous)" = before-releases ]; then
       say "The build that was installed before it did not start either: $(release_said previous_why)."
-    elif [ -n "$(release_said previous_build)" ]; then
-      say "The build before it, $(release_said previous_build), did not start either: $(release_said previous_why)."
+    elif [ -n "$(release_said previous_why)" ] && [ -n "$(linked_build previous)" ]; then
+      say "The build before it, $(linked_build previous), did not start either: $(release_said previous_why)."
     else
       say "There is no build before it to go back to."
     fi
@@ -1678,8 +1622,8 @@ fi
 # (SKEIN-1886). The build answered a moment ago behind `$doorway.previous`, so that doorway is
 # renamed back into place and reloaded once more; a doorway that exited at start leaves only the
 # supervisor's loop, which runs the file on disk on its next turn whether or not the reload found a
-# process to signal. When it answers, `release-state` says `doorway-restored`, naming the build
-# serving, and the install goes on as one whose build answers: it is serving the new build, and only
+# process to signal. When it answers, `release-state` says `doorway-restored`, and the build serving
+# is the `current` link's, and the install goes on as one whose build answers: it is serving the new build, and only
 # the doorway is the old one. Written after the wait, not before it: the wait gives up early on a
 # state it reads as this release's. When the old doorway does not answer either, the check below
 # reports it like any build that does not answer, with the command for what it finds.
@@ -1703,8 +1647,7 @@ if [ -n "$expected" ] && [ "$answering" = "$expected" ] && [ -f "$doorway.staged
       mv "$doorway.previous" "$doorway"
       "$skein_dir/start-door.sh" --quiet || true
       if await_expected; then
-        printf 'state=doorway-restored\nserving=%s\nserving_build=%s\n' "$release" "$expected" \
-          > "$skein_dir/release-state.new"
+        printf 'state=doorway-restored\n' > "$skein_dir/release-state.new"
         mv "$skein_dir/release-state.new" "$skein_dir/release-state"
         say "the cockpit is serving $expected behind the doorway from before this update, because the"
         say "new doorway did not start. What it printed is in $skein_home/server.log."

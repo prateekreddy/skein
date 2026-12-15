@@ -211,7 +211,7 @@ pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
 ///
 /// A withdrawal ends the request while it still waits, which is SKEIN-1489: a write filed by
 /// mistake leaves the owner's Inbox without costing them a card. Once the owner granted it, the
-/// withdrawal **gives the grant back** (§4 of the design, the owner's answer 2): it ends the grant
+/// withdrawal **gives the grant back** (§4 of `docs/designs/one-outbox.md`, the owner's answer 2): it ends the grant
 /// for that box and repository as the owner's Revoke does ([`super::revoke`]), and the request
 /// reads `revoked`. A denied request, or a grant already ended, has nothing to give back, and the
 /// withdrawal is refused saying so.
@@ -317,13 +317,7 @@ pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> 
 /// that judges every kind (`inbox::copy_box`); this one is for the readers that want a request
 /// filed since skein's last pass now: the cockpit's list and the owner's press.
 pub fn copy_every_box() {
-    let mut boxes = crate::outbox::outbox_boxes();
-    boxes.extend(crate::outbox::box_dirs(std::path::Path::new(
-        &requests_dir(),
-    )));
-    boxes.sort();
-    boxes.dedup();
-    for name in boxes {
+    for name in crate::outbox::filing_boxes(&[requests_dir()]) {
         if let Err(e) = copy_box(&name) {
             eprintln!("skein: {name}'s write requests were not read: {e}");
         }
@@ -1698,8 +1692,8 @@ mod tests {
         assert!(grants().is_empty(), "{:?}", grants());
     }
 
-    /// **A box gives back a write grant by withdrawing the request it was granted on** (§4 of the
-    /// design, the owner's answer 2): the grant ends as the owner's Revoke ends it, and the
+    /// **A box gives back a write grant by withdrawing the request it was granted on** (§4 of
+    /// `docs/designs/one-outbox.md`, the owner's answer 2): the grant ends as the owner's Revoke ends it, and the
     /// request reads `revoked`. A second withdrawal, and one of a denied request, are refused,
     /// saying why, and change nothing.
     ///
@@ -1747,7 +1741,7 @@ mod tests {
         assert!(why.contains("already taken back"), "{why}");
     }
 
-    /// **A grant the box gave back says so; one the owner took back does not** (one-outbox §2.7).
+    /// **A grant the box gave back says so; one the owner took back does not** (one-outbox.md §2.7).
     ///
     /// Both read `revoked`. The box's own give-back tells its agent only what it did, so its
     /// answer names the withdrawal in `by`, and the box's `mailbox.sh` leaves it out of the mail;

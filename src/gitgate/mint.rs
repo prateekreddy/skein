@@ -905,7 +905,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     };
     let name = &name;
     let mut problems = Vec::new();
-    // What changed about what this box can reach, for the host audit log (§9.5 R6). **Changes
+    // What changed about what this box can reach, for the host audit log (docs/decisions/the-warden-is-a-separate-host-service.md, R6). **Changes
     // only**: this runs on a cadence and rewrites every token as it rotates, so reporting each
     // write would be a line a minute per box and a log nobody reads. A credential arriving and a
     // credential being taken away are the two things worth a permanent record.
@@ -913,7 +913,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     let mut withdrawn: Vec<String> = Vec::new();
     let dir = box_tokens_dir(name);
 
-    // **Not through a link** (§9.5 R8). `create_dir_all` follows a symlink at this path, and so
+    // **Not through a link** (docs/decisions/a-box-is-covered-not-enumerated.md, R8). `create_dir_all` follows a symlink at this path, and so
     // does the one inside `crate::secret::write` — so a `git-tokens` that is a link to somewhere
     // else is a directory the host creates through and places credentials in. The write itself is
     // already safe: `crate::secret::write` renames into place, and `rename` replaces a link rather
@@ -1242,7 +1242,7 @@ fn write_app_record(path: &std::path::Path) -> Result<(), String> {
     crate::util::write_atomic(path, parent, b"")
 }
 
-/// What changed about what a box can push to, into the log skein does not own (§9.5 R6).
+/// What changed about what a box can push to, into the log skein does not own (docs/decisions/the-warden-is-a-separate-host-service.md, R6).
 ///
 /// **Silent when nothing changed**, which is most refreshes: a rotation is not an event, and a log
 /// that recorded one per box per hour would be a log nobody reads at the moment they need to.
@@ -1926,10 +1926,9 @@ mod tests {
 
         // GitHub out of reach: Work's tick still answers, but Personal's App and Spare's token
         // could not be asked, so one reach is not "exactly one".
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead = free.local_addr().unwrap().port();
-        drop(free);
-        env.set("SKEIN_GITHUB_API", format!("http://127.0.0.1:{dead}"));
+        // Port 1 refuses, and nothing in a test can take it (SKEIN-1963): a number bound and
+        // dropped was back in the ephemeral range, for a sibling's server to answer on.
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
         match choose_identity("w/job") {
             IdentityChoice::Undecided(why) => assert!(
                 why.contains("Work can reach w/job") && why.contains("could not ask"),
@@ -2495,7 +2494,7 @@ mod tests {
 
     /// A token directory that is a symbolic link stops the placement, rather than redirecting it.
     ///
-    /// The rule is §9.5 R8: no privileged actor follows a path a box can influence. The host mints
+    /// The rule is R8 of docs/decisions/a-box-is-covered-not-enumerated.md: no privileged actor follows a path a box can influence. The host mints
     /// a write credential and places it at `<box state>/git-tokens/<repo>`, and `create_dir_all`
     /// follows a link at that path — so a `git-tokens` pointing somewhere else is a directory the
     /// host would create through and drop a live token into.
@@ -2923,7 +2922,7 @@ mod tests {
         );
         assert!(set_repo_identity("gone", "me")
             .unwrap_err()
-            .contains("no repo with id \"gone\": `skein repos`"));
+            .contains("no repo with id \"gone\": the rail lists"));
     }
 
     /// **The GitHub App is put under the identity chosen and leaves the one that had it**

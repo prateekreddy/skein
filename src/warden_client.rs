@@ -1,4 +1,4 @@
-//! The host warden, as skein reaches it (§14's `warden-client`), and the host acts skein shows the
+//! The host warden, as skein reaches it (docs/decisions/five-nouns-replace-the-primitives.md §14's `warden-client`), and the host acts skein shows the
 //! person instead of doing.
 //!
 //! **The warden audits and observes** (SKEIN-1515, checkpoint 6.10, with `sbx` as the one
@@ -23,7 +23,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-/// Where the warden listens. Loopback, and §8.6 says why.
+/// Where the warden listens. Loopback, and docs/decisions/the-warden-is-a-separate-host-service.md §8.6 says why.
 pub const DEFAULT_PORT: u16 = 7879;
 
 /// The header the shared secret travels in. Spelled here rather than imported: this crate does not
@@ -144,7 +144,7 @@ fn remember_sighting_failure(why: Option<String>) {
 /// **Two variables because they are two questions, not one setting spelled twice.** `serve::bind`
 /// takes a port and no host at all: the warden works out its own addresses — loopback, and each
 /// Docker bridge — from the machine it is standing on, and a `host:port` variable on that side
-/// would be a way to widen the bind by configuration, which is the one thing §8.6 rules out. The
+/// would be a way to widen the bind by configuration, which is the one thing docs/decisions/the-warden-is-a-separate-host-service.md §8.6 rules out. The
 /// client needs a full address for the opposite reason: it reaches the host from inside the
 /// sandbox, where the host is not `127.0.0.1`. They share a number and nothing else.
 ///
@@ -227,7 +227,7 @@ pub struct Warden {
     defaulted: bool,
 }
 
-/// Where the shared secret is (§9.5 R5), derived the same way on both sides.
+/// Where the shared secret is (docs/decisions/the-warden-is-a-separate-host-service.md, R5), derived the same way on both sides.
 ///
 /// **From the volume root, because that is what the cover is derived over.** R5 puts the secret
 /// "under the cover of requirement 2", and the cover follows `$SKEIN_HOME`; a secret at a fixed
@@ -432,7 +432,7 @@ impl Warden {
         }
     }
 
-    /// One request, one reply, connection closed — the only shape the warden speaks (§8.6).
+    /// One request, one reply, connection closed — the only shape the warden speaks (docs/decisions/the-warden-is-a-separate-host-service.md §8.6).
     fn send(&self, method: &str, path: &str, body: &str) -> Result<(u16, String), String> {
         self.send_within(method, path, body, REPLY)
     }
@@ -443,7 +443,7 @@ impl Warden {
         format!(
             "the host warden is not answering on {}:{} ({why}). It keeps the SSH tunnels to your \
              other machines and records what skein reports — start it with `skein-warden`, \
-             somewhere a person can approve what it asks (architecture §8).",
+             somewhere a person can approve what it asks (architecture §6).",
             self.host, self.port
         )
     }
@@ -548,7 +548,7 @@ impl Warden {
     }
 }
 
-/// Report something skein did, into a log skein does not own (§9.5 R6).
+/// Report something skein did, into a log skein does not own (docs/decisions/the-warden-is-a-separate-host-service.md, R6).
 ///
 /// **After the fact, carrying the outcome.** An entry written before and an entry written after are
 /// different claims, and only one of them can be checked: "skein destroyed this box" is settled by
@@ -708,17 +708,17 @@ impl Act {
         match self {
             Act::Create { sandbox, .. } => format!(
                 "skein cannot make the sandbox it runs inside: create terminates skein, because \
-                 there is no skein until the fleet exists (architecture §8). {sandbox} is where \
+                 there is no skein until the fleet exists (architecture §5). {sandbox} is where \
                  every box, the cockpit and skein itself live, so this is the first command and \
                  nothing else can happen before it."
             ),
             Act::Destroy { sandbox } => format!(
                 "sbx fixes a sandbox's memory, CPUs and disk at create, so a new size for \
-                 {sandbox} is a destroy and a recreate, and both are run on the host: `skein \
-                 resize` and the cockpit's Fleet page give you this line, because skein runs \
-                 inside {sandbox} and cannot remove it. Every box's checkout lives inside {sandbox} and nowhere else, and \
-                 nothing has copied it out — so run `skein save` first if any box's uncommitted or \
-                 unpushed work matters, because this takes it with the sandbox."
+                 {sandbox} is a destroy and a recreate, and both are run on the host: the \
+                 cockpit's Rebuild refuses from inside the fleet and hands you this line instead. \
+                 Every box's checkout lives inside {sandbox} and nowhere else, and nothing has \
+                 copied it out — so push or copy out first any box's uncommitted or unpushed work \
+                 that matters, because this takes it with the sandbox."
             ),
             Act::Tunnel {
                 peer, local_port, ..
@@ -929,7 +929,7 @@ mod tests {
         std::env::remove_var("SKEIN_WARDEN");
     }
 
-    /// The secret is read from under the volume, wherever the volume is (§9.5 R5).
+    /// The secret is read from under the volume, wherever the volume is (docs/decisions/the-warden-is-a-separate-host-service.md, R5).
     ///
     /// The middle rung is the one that was broken: `$SKEIN_HOME` set, `$SKEIN_WARDEN_HOME` not —
     /// the repointed-volume case, where a fixed `~/.skein/warden` sat outside the cover.
@@ -1246,14 +1246,15 @@ mod tests {
     /// It used to say `skein resize` "has already copied every box" out before the line was
     /// offered. Resize refuses from inside the fleet now and copies nothing, so a person reading
     /// that would destroy every checkout believing it was on disk elsewhere. What is true is that
-    /// nothing has copied them, and `skein save` is the step that would.
+    /// nothing has copied them, and copying them out is the person's step. It named `skein save`,
+    /// which nothing the person reaches can run (SKEIN-1939), so the step is said in words.
     ///
-    /// **What would make this fail:** the prompt claiming a copy again, or dropping `skein save`.
+    /// **What would make this fail:** the prompt claiming a copy again, or dropping the step.
     #[test]
     fn the_destroy_prompt_says_nothing_is_saved_and_names_the_save() {
         let prompt = destroying().prompt(None);
         assert!(
-            prompt.why.contains("`skein save`") && prompt.why.contains("nothing has copied it"),
+            prompt.why.contains("push or copy out first") && prompt.why.contains("nothing has copied it"),
             "the destroy's prompt does not say the boxes are unsaved, or names no way to save them: \
              {:?}",
             prompt.why

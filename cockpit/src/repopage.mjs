@@ -198,12 +198,13 @@ export function repoMoveDay(at) {
 // `null` for a repo in no move. Otherwise `{ kind, ... }`:
 //
 //   * `arrival`: moved here and waiting for the machine it left to record that; `code` is what to
-//     give that machine, `command` the line that gives it there, and `starts` the boxes the answer
-//     starts.
+//     give that machine, and `starts` the boxes the answer starts.
 //   * `moving`: leaving for `to`, not yet confirmed there; the code the import there ends with
 //     records it.
 //   * `moved`: confirmed on `to`. The copy here comes back (`back`) or goes (`del`) only by the
-//     repo's name typed again; each says its cost and carries the command that does the same.
+//     repo's name typed again; each says its cost. Neither carries a `skein` command to run
+//     instead: there is no `skein` on the host or in a box shell, so the line was one nobody
+//     reading the page could run (SKEIN-1939).
 //
 // Taking over is never automatic, so Bring it back here is always the confirm-in-words case:
 // the machine it went to cannot be asked yet (SKEIN-1749).
@@ -217,7 +218,6 @@ export function repoMove(rec) {
       kind: "arrival",
       title: "Moved here, waiting to start",
       code,
-      command: `skein repo-arrived ${id} ${code}`,
       starts,
       says: `${id} was moved here and checked. Nothing of it starts until the machine it came from records the move, so that machine can no longer call it off and run it there.`,
       startsSays: starts.length
@@ -251,14 +251,12 @@ export function repoMove(rec) {
       button: "Bring it back here",
       says: `skein cannot see ${where}. If ${id} runs there, both machines will work on it. What was done there since the move${day} is not here.`,
       safe: "Its boxes here come back stopped. Moving it back from there brings its work with it.",
-      command: `skein bring-back ${id} --confirm ${id}`,
       go: `Bring ${id} back here`,
     },
     del: {
       button: "Delete the copy here",
       says: `Deleting the copy of ${id} left here removes, for good:`,
       kept: `${id} on ${to} is not touched.`,
-      command: `skein delete-copy ${id} --confirm ${id}`,
       go: `Delete the copy of ${id}`,
     },
   };

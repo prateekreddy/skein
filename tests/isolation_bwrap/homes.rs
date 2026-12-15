@@ -327,7 +327,7 @@ fn shared_read_write_again(block: String) -> String {
 /// `share_paths` — bound read-write from the sandbox's real `$HOME` into every box. So
 /// `~/.local/bin/claude` written by one box was what every other box executed on its next start:
 /// persistent cross-box code execution needing no live target and no exploit, just a file copy
-/// into a directory the box already wrote. architecture §9.2 path 1 states the rule this broke in
+/// into a directory the box already wrote. docs/decisions/a-box-is-covered-not-enumerated.md §9.2 path 1 states the rule this broke in
 /// as many words — *no shared writable path may contain anything another box executes*.
 ///
 /// # The change that would make this fail, named before it was written

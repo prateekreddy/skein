@@ -1,6 +1,6 @@
 //! What a board tick actually forks, counted — and compared with what `signal.rs` declares.
 //!
-//! §10 says a signal whose cost is not known is not admissible, and that the board refresh is the
+//! docs/decisions/a-signal-says-where-it-came-from.md §10 says a signal whose cost is not known is not admissible, and that the board refresh is the
 //! budget with teeth: it runs for every open browser tab every two seconds. `signal::board_tick`
 //! sums what the board's signals declare they spend. This is the half that makes the sum true
 //! rather than tidy — every process the tick forks is counted by a `PATH` of wrappers, and the
@@ -87,20 +87,26 @@ fn counting_path(dir: &Path, real_path: &str) {
     }
 }
 
+/// Every box's registry entry, in its own reports under the fleet root (SKEIN-1948), and an empty
+/// store registry at `path`, which is no longer read for them.
 fn registry(path: &Path, branch_known: bool) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let rows: Vec<String> = (0..BOXES)
-        .map(|i| {
+    fs::write(path, "{}").unwrap();
+    for i in 0..BOXES {
+        let name = format!("cost-{i}");
+        fs::create_dir_all(skein::reports::box_reports_dir(&name)).unwrap();
+        fs::write(
+            skein::reports::report(&name, skein::reports::REGISTRY),
             format!(
-                r#""cost-{i}":{{"branch":"{b}","dir":"/nowhere/{i}","lastSeen":"{now}","status":""}}"#,
+                r#"{{"branch":"{b}","lastSeen":"{now}"}}"#,
                 b = if branch_known { "feat/x" } else { "" }
-            )
-        })
-        .collect();
-    fs::write(path, format!("{{{}}}", rows.join(","))).unwrap();
+            ),
+        )
+        .unwrap();
+    }
 }
 
 /// The signals a cold board tick pays for, named so the arithmetic is over a list somebody can
@@ -142,7 +148,8 @@ fn a_board_tick_forks_exactly_what_its_signals_declare() {
         .unset("SKEIN_SELF");
     let reg = root.join("sandboxes.json");
     registry(&reg, true);
-    pins.set("SKEIN_REGISTRY", &reg);
+    // The boxes' repo, whose store is where their registry rows and signals are read from.
+    common::register_store(&root, &["cost"]);
 
     let mut config = skein::config::load_config();
     config.fleet_sandbox = FLEET.into();
@@ -184,7 +191,7 @@ fn a_board_tick_forks_exactly_what_its_signals_declare() {
     // **The number itself, summed from the Sources actually in play** — not spelled out, because a
     // literal is a number somebody has to keep in step with `source::Source::forks` by hand.
     //
-    // §2.3: "each [Source] declares its cost". A fork is a property of how a subject is *reached*,
+    // docs/decisions/five-nouns-replace-the-primitives.md §2.3: "each [Source] declares its cost". A fork is a property of how a subject is *reached*,
     // not of what is observed: the liveness sweep reaches by `file` and `socket` and forks nothing,
     // and reached through a process — which is how the host-driven skein reached it — it forked.
     // Same signal, same subject, different Source. Spelling `2` here asserted the host's

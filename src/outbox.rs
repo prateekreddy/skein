@@ -3,24 +3,24 @@
 //!
 //! A box files a request as one file, `<id>.json`, in `<fleet root>/.skein/outbox/<box>/`. The
 //! launcher makes that directory at fleet scope, covers every outbox in the box with a read-only
-//! tmpfs and binds this one back writable (`src/box-session.sh`, §2.3 of the design), so **the
+//! tmpfs and binds this one back writable (`src/box-session.sh`, §2.3 of `docs/designs/one-outbox.md`), so **the
 //! directory is who asked**, and no box sees or writes another's.
 //!
 //! skein reads each envelope **once**, by `boxfile`'s rules, and copies the bytes it read into its
 //! own record on the host, [`copies_dir`]. The copy is what the cockpit draws and what an answer
-//! acts on (architecture §8.4: the approving side keeps the bytes it rendered). After the copy,
+//! acts on (architecture §2.2: the approving side keeps the bytes it rendered). After the copy,
 //! rewriting or deleting the box's file changes nothing. The verdict is taken at the copy too: an
 //! envelope skein cannot read, or that its kind's reader will not take, is refused with a reason,
 //! kept beside the copy as `<id>.refused`. Every other copy is its kind's to answer.
 //!
 //! A box takes a request back, or replaces it, with another envelope, never by deleting or
-//! rewriting the file (slice 4, §4 of the design): a `withdraw` naming it in `withdraws`, or a new
+//! rewriting the file (slice 4, §4 of `docs/designs/one-outbox.md`): a `withdraw` naming it in `withdraws`, or a new
 //! request naming it in `supersedes`. When the kind's judge says that envelope ends the one it
 //! names, the end is kept beside that request's copy ([`ended`]), under the same lock a decision is
 //! written under ([`with_requests_lock`]), so of a decision and an end only the first is written. A
 //! rewrite under an id already copied is read once more only to tell the box it changes nothing
 //! ([`Pass::rewritten`], SKEIN-1907). Seven days after a request's final answer the box's file of it
-//! is deleted, and skein's copy kept ([`delete_settled`], §5 of the design).
+//! is deleted, and skein's copy kept ([`delete_settled`], §5 of `docs/designs/one-outbox.md`).
 //!
 //! This module knows envelopes and nothing of any kind: what a question must hold, and what it is
 //! answered, is `asks`'s, a permission prompt `permask`'s, a rule ask `box_rules`'s and a disk ask
@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 /// The version of the envelope a box writes.
 pub const SCHEMA: u64 = 1;
 
-/// Every kind an envelope may name (the design's §2.2). Which of them skein reads from the outbox
+/// Every kind an envelope may name (`docs/designs/one-outbox.md` §2.2). Which of them skein reads from the outbox
 /// yet is the judge's to say ([`copy_box`]).
 pub const KINDS: &[&str] = &[
     "question",
@@ -110,7 +110,7 @@ pub struct Envelope {
     /// The box's own clock, shown to people and trusted for nothing.
     pub at: String,
     pub body: serde_json::Value,
-    /// The request of the same kind from this box that this one replaces (§4 of the design).
+    /// The request of the same kind from this box that this one replaces (§4 of `docs/designs/one-outbox.md`).
     pub supersedes: Option<String>,
     /// On a `withdraw` alone: the request of this box's it takes back.
     pub withdraws: Option<String>,
@@ -356,7 +356,7 @@ pub fn unreadable(box_name: &str) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FleetUnread {
     /// Why the fleet-side outbox every box files into ([`outbox_dir`]) could not be listed, naming
-    /// it (SKEIN-1952). [`outbox_boxes`] reads that as no boxes, so no box's new request is copied.
+    /// it (SKEIN-1952). [`filing_boxes`] reads that as no boxes, so no box's new request is copied.
     pub outbox: Option<String>,
     /// Why the directory of skein's copies could not be listed, naming it (SKEIN-1949).
     pub copies: Option<String>,
@@ -417,10 +417,44 @@ pub fn copied_boxes() -> Vec<Name> {
     box_dirs(&copies_root())
 }
 
-/// The boxes with an outbox. None when the fleet's outbox cannot be listed; [`fleet_unreadable`]
-/// says why, for the Inbox to say (SKEIN-1952).
-pub fn outbox_boxes() -> Vec<Name> {
-    box_dirs(Path::new(&outbox_dir()))
+/// **Every box filing into the fleet's outbox, or into one of the `old` drop-boxes a box started
+/// before its kind moved to the outbox may still file into**: the boxes a copy pass reads, sorted.
+///
+/// A directory that cannot be listed adds no boxes, and its pass copies nothing from it, so that is
+/// said in the log, once each time why changes rather than at every tick (SKEIN-1955). The fleet's
+/// outbox is also a row in the Inbox ([`fleet_unreadable`], SKEIN-1952); an old drop-box is said
+/// only here.
+pub fn filing_boxes(old: &[String]) -> Vec<Name> {
+    filing_boxes_saying(old, &mut |line| eprintln!("{line}"))
+}
+
+/// [`filing_boxes`], with each listing that failed told to `say` once per change of why.
+fn filing_boxes_saying(old: &[String], say: &mut dyn FnMut(String)) -> Vec<Name> {
+    static SAID: std::sync::Mutex<std::collections::BTreeMap<PathBuf, String>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let mut boxes = Vec::new();
+    for root in std::iter::once(outbox_dir()).chain(old.iter().cloned()) {
+        let root = PathBuf::from(root);
+        let listed = box_dirs_or_why(&root);
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        match listed {
+            Ok(names) => {
+                said.remove(&root);
+                boxes.extend(names);
+            }
+            Err(why) if said.get(&root) != Some(&why) => {
+                say(format!(
+                    "skein: could not list {why}; no box's new request filed there is copied \
+                     until it can be."
+                ));
+                said.insert(root, why);
+            }
+            Err(_) => {}
+        }
+    }
+    boxes.sort();
+    boxes.dedup();
+    boxes
 }
 
 /// The directories directly in `root` that are boxes' names, by their own entries (a link is not
@@ -486,8 +520,8 @@ pub fn ended(box_name: &str, id: &str) -> Option<Ended> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// **Run `f` under the lock every one of this box's requests is decided under** (SKEIN-1517, §4
-/// of the design): the copy lock, which [`copy_box`] holds while it copies. A decision takes it
+/// **Run `f` under the lock every one of this box's requests is decided under** (SKEIN-1517, §4 of
+/// `docs/designs/one-outbox.md`): the copy lock, which [`copy_box`] holds while it copies. A decision takes it
 /// around reading whether the request still stands and writing what was decided, and the copying
 /// of a withdrawal or a supersede holds it around reading whether the request is decided and
 /// writing that it ended, so of a press and a withdrawal one is written first and the other reads
@@ -534,7 +568,7 @@ pub fn told_rewrite(box_name: &Name, id: &str) -> Result<(), String> {
 /// next pass, and the judge reads an end made by this same envelope as its own.
 ///
 /// It also finds each envelope the box wrote again, under an id skein already holds, with other
-/// bytes. That rewrite is never read (§2.2: the copy is the request), and it is not refused in the
+/// bytes. That rewrite is never read (`docs/designs/one-outbox.md` §2.2: the copy is the request), and it is not refused in the
 /// inbox either, where its refusal would replace the answer to the request it rewrote. It is
 /// returned in [`Pass::rewritten`], for the caller to tell the box once.
 pub fn copy_box(
@@ -642,11 +676,11 @@ pub fn copy_box(
 }
 
 /// How long a box's own file of a request stays in its outbox after the request's final answer
-/// (§5 of the design): seven days.
+/// (§5 of `docs/designs/one-outbox.md`): seven days.
 pub const KEEP_SETTLED: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 /// **Delete from this box's outbox each envelope whose request has had its final answer for
-/// [`KEEP_SETTLED`]** (§5 of the design), under the box's copy lock. Returns the ids deleted.
+/// [`KEEP_SETTLED`]** (§5 of `docs/designs/one-outbox.md`), under the box's copy lock. Returns the ids deleted.
 ///
 /// Only the box's file goes. skein's copy, its refusal and its end stay: they are the record every
 /// answer is made from (`crate::inbox` puts a lost answer back from them), the cockpit's account
@@ -696,8 +730,8 @@ pub fn delete_settled(
             }
         }
         // A file whose name cannot be an id is never read, so nothing settles it: it is final the
-        // moment it is written, and it goes seven days after the box last wrote it (§2.2 of the
-        // design). A name starting with a dot is where the tools write an envelope before naming
+        // moment it is written, and it goes seven days after the box last wrote it (§2.2 of
+        // `docs/designs/one-outbox.md`). A name starting with a dot is where the tools write an envelope before naming
         // it, and a directory is not an envelope: both are left alone.
         let Ok(entries) = std::fs::read_dir(outbox.path("")) else {
             return Ok(deleted);
@@ -1341,7 +1375,7 @@ mod tests {
 
     /// **Seven days after a request's final answer, the box's file of it is deleted from its outbox;
     /// skein's copy stays, so every answer is still made from it and the id stays taken**
-    /// (SKEIN-1907, §5 of the design).
+    /// (SKEIN-1907, §5 of `docs/designs/one-outbox.md`).
     ///
     /// Settled eight days ago and deleted: a question answered, a question withdrawn and its
     /// withdrawal, an envelope skein refused. Kept: a question answered six days ago, and one that
@@ -1414,7 +1448,7 @@ mod tests {
     }
 
     /// **A file whose name cannot be an id leaves the outbox seven days after the box last wrote
-    /// it** (SKEIN-1908, §2.2 of the design). skein never reads it, so no answer settles it.
+    /// it** (SKEIN-1908, §2.2 of `docs/designs/one-outbox.md`). skein never reads it, so no answer settles it.
     ///
     /// Deleted, written eight days ago: `my question.json` (a space), `-q-1.json` (a leading dash)
     /// and `notes.txt` (not `.json`). Kept: `later.txt`, written six days ago; `.q-1.tmp`, where a
@@ -1467,7 +1501,7 @@ mod tests {
     }
 
     /// **A withdrawal copied while the owner's answer is being written waits for it, and is refused:
-    /// the question ends one way, never both** (SKEIN-1517, §4: the decision and the copied
+    /// the question ends one way, never both** (SKEIN-1517, `docs/designs/one-outbox.md` §4: the decision and the copied
     /// withdrawal are written under the request's lock, and whichever is written first wins).
     ///
     /// The press is held after it has read that the question stands and before it writes, and the
@@ -1503,5 +1537,63 @@ mod tests {
         );
         assert_eq!(state_of(&f, "q-12000001"), "answered");
         assert_eq!(state_of(&f, "x-12000001"), "refused");
+    }
+
+    /// **A copy pass that cannot list where boxes file says so in the log, once per change of
+    /// why, not at every tick** (SKEIN-1955).
+    ///
+    /// The fleet's outbox is made unlistable for real, beside an old drop-box that lists. Read as
+    /// no boxes, as it was, every pass (`substrate`'s, `asks`', `diskask`'s, `gitgate`'s) skipped
+    /// every box filing there and nothing said so, not even the log. Two passes say it once; once
+    /// it lists again and fails again, it is said again.
+    ///
+    /// What would make it fail: a listing error read as no boxes with nothing said, the line not
+    /// naming the directory and the error, said at every pass, or never again after it recovered.
+    #[test]
+    fn an_outbox_that_cannot_be_listed_is_said_in_the_log_once_per_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture();
+        let old = f.home.join("old");
+        std::fs::create_dir_all(old.join("web-old")).unwrap();
+        let old = [old.display().to_string()];
+        let root = PathBuf::from(outbox_dir());
+        let mut said = Vec::new();
+        let mut passes = Vec::new();
+        let chmod =
+            |mode| std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+        chmod(0o000);
+        let listed = std::fs::read_dir(&root).map(|_| ());
+        for _ in 0..2 {
+            passes.push(filing_boxes_saying(&old, &mut |l| said.push(l)));
+        }
+        chmod(0o755);
+        let after_unlisted = said.len();
+        passes.push(filing_boxes_saying(&old, &mut |l| said.push(l)));
+        let after_listed = said.len();
+        chmod(0o000);
+        filing_boxes_saying(&old, &mut |l| said.push(l));
+        // Readable again before any assertion, so the temporary directory can be removed.
+        chmod(0o755);
+
+        assert!(
+            listed.is_err(),
+            "{} is still readable: is this test running as root?",
+            root.display()
+        );
+        let names = |p: &Vec<Name>| p.iter().map(|n| n.as_str().to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            names(&passes[0]),
+            ["web-old"],
+            "the old drop-box still lists"
+        );
+        assert_eq!(names(&passes[2]), ["web-main", "web-old"]);
+        assert_eq!(after_unlisted, 1, "said once over two passes: {said:?}");
+        assert_eq!(after_listed, 1, "said while it listed: {said:?}");
+        assert_eq!(said.len(), 2, "not said again after it recovered: {said:?}");
+        let head = format!("skein: could not list {}: ", root.display());
+        assert!(
+            said[0].starts_with(&head) && said[0].contains("Permission denied"),
+            "{said:?}"
+        );
     }
 }

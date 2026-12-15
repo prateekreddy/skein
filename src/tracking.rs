@@ -3162,8 +3162,6 @@ exit 0
         // under test is only what destroy asks the gateway.
         crate::testutil::placed("gone");
         let _crossing = crate::place::seam::doing_nothing();
-        env.set("SKEIN_REGISTRY", dir.join("sandboxes.json"));
-        fs::write(dir.join("sandboxes.json"), "{}").unwrap();
 
         destroy_box(&crate::util::Name::new("gone").unwrap()).unwrap();
         let request = seen.join().unwrap();
@@ -3224,13 +3222,12 @@ exit 0
         (port, seen)
     }
 
-    /// A port nothing listens on: bound, then let go.
+    /// A port where a connection is refused: port 1, which nothing in a test binds, and which no
+    /// `bind(0)` or outgoing connection is ever handed, being below the ephemeral range. It was a
+    /// number bound and let go, back in that range at once, where a sibling's server could take it
+    /// and answer what was meant to be refused (SKEIN-795, SKEIN-1963).
     fn nobody_listening() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
+        1
     }
 
     /// **Moving a box off the connection that minted its token revokes that token there**
@@ -3454,8 +3451,6 @@ exit 0
         crate::testutil::placed("gone");
         record_minted("gone", "vanished").unwrap();
         let _crossing = crate::place::seam::doing_nothing();
-        env.set("SKEIN_REGISTRY", dir.join("sandboxes.json"));
-        fs::write(dir.join("sandboxes.json"), "{}").unwrap();
 
         let warning = destroy_box(&crate::util::Name::new("gone").unwrap()).unwrap();
         let warning = warning.expect("a token nothing could revoke was not reported");

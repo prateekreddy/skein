@@ -5,7 +5,6 @@
 //! different branch — a confidently wrong answer that looked exactly like a right one.
 
 use crate::place::located;
-use crate::registry::store_for_box;
 use crate::sbx::{box_liveness, Liveness};
 use crate::util::*;
 use serde::{Deserialize, Serialize};
@@ -214,12 +213,11 @@ pub fn box_unpushed(name: &Name) -> Option<Unpushed> {
 /// The box's own number, never the host's. Host-side git ran against whatever `dir` resolved to
 /// here — for a clone-mode box that's a different checkout on a different branch — so it produced
 /// a plausible wrong number for exactly the boxes the badge matters most for. Free, because the
-/// box already wrote it to `<store>/diffs/<name>.json`; this runs on every fleet tick and must
-/// never fork anything.
+/// box already wrote it to its own reports' `diff.json`; this runs on every fleet tick and must
+/// never fork anything. Not the repo's store, where it was until SKEIN-1948: any box of the repo
+/// can write that, so any of them could set this box's badge.
 pub(crate) fn read_diffstat_file(name: &str) -> Option<DiffStat> {
-    let path = store_for_box(&Name::new(name)?)?
-        .join("diffs")
-        .join(format!("{name}.json"));
+    let path = crate::reports::report(Name::new(name)?.as_str(), crate::reports::DIFF);
     // Through `boxfile`, because this runs on every board poll and the box writes this directory:
     // a FIFO here parked a blocking-pool thread per poll per tab (SKEIN-1257).
     let s = crate::boxfile::read_text(&path, crate::boxfile::SIGNAL_CAP).ok()?;
@@ -563,7 +561,7 @@ mod tests {
         );
     }
 
-    // The board reads `<store>/diffs/<name>.json` on every poll, and the box writes that directory.
+    // The board reads the box's `diff.json` report on every poll, and the box writes that directory.
     // Fails if the read opens the path plainly again: with no writer, the FIFO open waits for ever
     // and `within` fails after five seconds.
     #[test]
@@ -572,16 +570,15 @@ mod tests {
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &dir)
-            .set("SKEIN_FLEET_ROOT", dir.join("fleet"))
-            .set("SKEIN_REGISTRY", dir.join("sandboxes.json"))
-            .unset("SKEIN_SHARED");
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        register_store(&dir, &["fifo"]);
         fs::write(
             dir.join("sandboxes.json"),
-            r#"{"fifo-box":{"branch":"b","dir":"/nope","lastSeen":"","status":""}}"#,
+            r#"{"fifo-box":{"branch":"b","lastSeen":"","status":""}}"#,
         )
         .unwrap();
-        fs::create_dir_all(dir.join("diffs")).unwrap();
-        let fifo = dir.join("diffs").join("fifo-box.json");
+        fs::create_dir_all(crate::reports::box_reports_dir("fifo-box")).unwrap();
+        let fifo = crate::reports::report("fifo-box", crate::reports::DIFF);
         crate::boxfile::plant_fifo(&fifo);
         let stat =
             crate::boxfile::within(&fifo, "the diff badge", || read_diffstat_file("fifo-box"));

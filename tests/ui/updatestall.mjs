@@ -43,7 +43,6 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({}));
   fs.writeFileSync(path.join(home, "repos.json"), "[]");
-  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   fs.writeFileSync(path.join(home, "update.run"), RUN);
   fs.writeFileSync(path.join(home, "update.log"),
     `skein: using the toolchain in ${root}/toolchain\n${LAST_LINE}\n`);
@@ -98,7 +97,6 @@ const { log: serverLog } = await startServer({
   door,
   token: API_TOKEN,
   env: {
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
     SKEIN_GITHUB_API: github.url,

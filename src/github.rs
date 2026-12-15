@@ -765,7 +765,7 @@ pub(crate) fn get_json(
 /// and that is the whole of why this answers with a `Result` rather than an `Option`. Measured from
 /// a box on 2026-09-20 with `Authorization: token skein-test-garbage`: `HTTP/2 401`, and no
 /// expiration header — so an absent header is also exactly what a dead credential looks like. Every
-/// non-2xx is an `Err` here, and the reporting layer renders an `Err` as architecture §2.2's
+/// non-2xx is an `Err` here, and the reporting layer renders an `Err` as architecture §2.5's
 /// `unknown` rather than as a pass.
 ///
 /// `/user` rather than the quota-free `/rate_limit`: it is the endpoint the header was actually
@@ -1912,7 +1912,7 @@ mod tests {
     /// readable by every process on the host — the same hazard the `--config -` document beside it
     /// existed to close for the credential, left open for everything else. The other member of that
     /// class was the fleet-wide seeding, which handed `sbx secret set -g` a token on argv; it is
-    /// deleted (architecture §13a), so this is the last client that has to keep the property.
+    /// deleted (docs/decisions/five-nouns-replace-the-primitives.md §13a), so this is the last client that has to keep the property.
     ///
     /// **The control is the half that makes the absence mean something.** An assertion that a
     /// string is missing from `ps` passes just as well when `ps` is broken, when the marker never

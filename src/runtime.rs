@@ -82,7 +82,7 @@ pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[RuntimeAdapter {
     // something anyone can address, and not something the fleet has any other name for.
     //
     // `--plugin-dir {plugin}` on every `claude` here, both halves of each `||`: skein's own
-    // plugin, loaded from the read-only build for this session only (box-plugin §2.1, SKEIN-1056).
+    // plugin, loaded from the read-only build for this session only (box-plugin.md §2.1, SKEIN-1056).
     // Passed by the launcher's argv rather than installed into settings, so a box cannot unload
     // it and no box can remove it from another. `{plugin}` is resolved by [`for_box_with`].
     interactive_start: "claude --name '{box}' --plugin-dir {plugin}",
@@ -184,7 +184,8 @@ pub(crate) fn resolve_runtime(id: &str) -> &'static RuntimeAdapter {
 /// SKEIN-1678, and so could hold no `$`: the outer shell would have expanded it first.
 ///
 /// **It says what became of the agent's process** (SKEIN-1678): `box-launch.sh started` before the
-/// command and `exited <status>` once it returns, into `<store>/status/<box>.agent.json`
+/// command and `exited <status>` once it returns, into the box's own
+/// `agent.json` report ([`crate::reports::LAUNCH`], SKEIN-1896)
 /// (`signals::agent_launch`). An agent that never came up, or exited and left this shell, has no
 /// session to say so, and the board used to learn it from the screen alone. A box whose plugin has
 /// no `box-launch.sh` says nothing and starts its agent all the same. The `started` names this
@@ -208,7 +209,7 @@ pub(crate) const AGENT_CLI_WAIT_SECS: u32 = 20;
 
 /// What the attach shell runs when the agent's CLI is still not on PATH after its wait
 /// (`agent_session_shell`, SKEIN-1685): `box-launch.sh missing`, naming the command it looked for
-/// and for how long, into the same `<store>/status/<box>.agent.json` the guard writes. No guard
+/// and for how long, into the same `agent.json` report the guard writes. No guard
 /// runs in that branch, since no session is made, so without this the board learnt of a box with
 /// no CLI only from its screen. Each word single-quoted ([`sh_quote`]): the attach shell hands them
 /// to the script as written.
@@ -298,7 +299,7 @@ pub(crate) fn box_plugin_on() -> bool {
 }
 
 /// Where skein's own box plugin is installed: under the fleet root's `.skein`, which every box
-/// has bound read-only (box-plugin §2.1). Installed with the launcher on every start and heal, so
+/// has bound read-only (box-plugin.md §2.1). Installed with the launcher on every start and heal, so
 /// it is always the plugin of the skein build that is running.
 pub(crate) fn plugin_dir() -> String {
     plugin_dir_under(&fleet_root())
@@ -352,7 +353,7 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
         "bin/skein-resources",
         include_str!("plugin/bin/skein-resources"),
     ),
-    // The in-box tools (box-plugin §2.3, SKEIN-1059): an MCP server over stdio, registered by the
+    // The in-box tools (box-plugin.md §2.3, SKEIN-1059): an MCP server over stdio, registered by the
     // plugin's own `.mcp.json`, so it loads and unloads with the plugin.
     (".mcp.json", include_str!("plugin/.mcp.json")),
     ("bin/skein-mcp", include_str!("plugin/bin/skein-mcp")),
@@ -748,13 +749,12 @@ mod tests {
     /// SKEIN-1458 named the first two, no box used either: the question tool is deferred, so an
     /// agent saw only its name.
     ///
-    /// And the kit says it nowhere else: `agent-guide.sh` carries no guide text of its own (for a
-    /// session with no hooks module it copies this same file, SKEIN-1661), where the guide was once
-    /// said again.
+    /// The kit says it nowhere else: for a session with no hooks module `agent-guide.sh` copies
+    /// this same file, byte for byte (SKEIN-1661), which `kit`'s
+    /// `the_box_guide_is_in_claude_md_only_when_the_hooks_module_will_not_load` runs.
     ///
     /// What would make it fail: a section deleted or a name reworded out of the guide; a second
-    /// `guide/` file shipped, or the guide not shipped; a block of text put back into the kit's
-    /// guide writer.
+    /// `guide/` file shipped, or the guide not shipped.
     #[test]
     fn the_box_guide_has_one_source_and_names_what_a_box_cannot_find_out() {
         let guides: Vec<_> = PLUGIN_FILES
@@ -790,12 +790,6 @@ mod tests {
                 "the box guide does not name `{name}`, so no agent learns of it"
             );
         }
-
-        let writer = include_str!("store/agent-guide.sh");
-        assert!(
-            !writer.contains("<<"),
-            "the kit's guide writer writes a text of its own again"
-        );
     }
 
     /// **The box guide stays under 600 words** (SKEIN-1876). Every box carries it whole in its
@@ -1026,7 +1020,11 @@ mod tests {
         std::fs::create_dir_all(store.join("skein")).unwrap();
         std::fs::create_dir_all(project.join(".claude")).unwrap();
         std::os::unix::fs::symlink(store.join("skein"), project.join(".claude/skein")).unwrap();
-        let record = store.join("status/thing-x.agent.json");
+        // The box's own reports, which the launcher makes (SKEIN-1896).
+        let record = dir
+            .join(".box-script/fleet")
+            .join(".skein/reports/thing-x/agent.json");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
         let sock = dir.join("t.sock");
 
         // This test's tmux server, and nobody else's: its own socket, no config, and taken down
@@ -1222,7 +1220,11 @@ mod tests {
         std::fs::create_dir_all(store.join("skein")).unwrap();
         std::fs::create_dir_all(project.join(".claude")).unwrap();
         std::os::unix::fs::symlink(store.join("skein"), project.join(".claude/skein")).unwrap();
-        let record = store.join("status/thing-x.agent.json");
+        // The box's own reports, which the launcher makes (SKEIN-1896).
+        let record = dir
+            .join(".box-script/fleet")
+            .join(".skein/reports/thing-x/agent.json");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
         let seen = dir.join("seen.json");
         let first = dir.join("first.json");
         let starts = dir.join("starts");

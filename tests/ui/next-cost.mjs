@@ -54,7 +54,6 @@ fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({}));
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(home, "repos.json"), "[]");
-fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 
 const { check, report } = ledger();
 const door = await openDoor();
@@ -64,7 +63,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
     SKEIN_LS_CMD: "echo []",
     SKEIN_SELF: "",
   },

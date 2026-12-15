@@ -11,7 +11,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use common::{have, skein_server, skein_server_behind, skip, Scratch};
+use common::{free_port, have, refusing, skein_server, skein_server_behind, skip, Scratch};
 use skein::doorway::{FIRST, INHERITED_ONLY};
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -22,11 +22,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+mod announce;
 mod asks;
 mod cliclient;
 mod door;
 mod fixture;
 mod fleet;
+mod floors;
+mod limits;
 mod memories;
 mod movestream;
 mod pair;

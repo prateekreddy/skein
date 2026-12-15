@@ -46,6 +46,7 @@ mod hookscripts;
 mod mastercopy;
 mod network;
 mod outbox;
+mod ownreports;
 mod path;
 mod pids;
 mod private;

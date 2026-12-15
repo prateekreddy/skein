@@ -7,9 +7,9 @@
 # get wider while the rewrite is under way.
 #
 # architecture.md §2.3 is the design; `src/source.rs` is the taxonomy, and its own test
-# checks itself against §2.3.
+# checks itself against docs/decisions/five-nouns-replace-the-primitives.md §2.3.
 #
-# Two crates are read. `warden/…` units are the host service (§8), which is deliberately not
+# Two crates are read. `warden/…` units are the host service (architecture §6), which is deliberately not
 # part of skein — and is the one component whose reaches matter most, because it is the
 # process that runs `sbx create` and `sbx rm`.
 #
@@ -34,12 +34,12 @@
 [enter]
 reaches = { place = 3 }
 
-# `fleet`'s 22 are eight in its Rust and fourteen in the scripts it embeds. The eight in Rust are
-# `tmux -S`, all at sandbox scope. Three are the cockpit's own
+# `fleet`'s 18 are seven in its Rust and eleven in the scripts it embeds. The seven in Rust are
+# `tmux -S`, all at sandbox scope. Two are the cockpit's own
 # session: the `capture-pane` line handed to a person to type (`doorway_pane_command`), and
-# `start_server_script`'s has-session on `private/server.tmux` and on the pre-SKEIN-529
-# `.skein/server.tmux`, so a fleet not yet re-bootstrapped is not given a second supervisor
-# (SKEIN-1025). The session's new-session and both kill-sessions are no longer here: SKEIN-1202 moved
+# `start_server_script`'s has-session on `private/server.tmux`. The pre-SKEIN-529
+# `.skein/server.tmux` was asked as well until SKEIN-1513, when no fleet had a supervisor there
+# any more. The session's new-session and both kill-sessions are no longer here: SKEIN-1202 moved
 # them into `src/door.sh` (`skein_door_start`, `skein_door_stop`), the one source both `fleet` and
 # start-door.sh run. Five are a detached run's own socket, `private/detached.tmux`
 # (`fleet::detached_tmux_sock`): has-session and new-session in `detach_command_at`, has-session in
@@ -56,21 +56,20 @@ reaches = { place = 3 }
 # **The shell counts were never counted, and are not new reaches** (SKEIN-1214). The checker read
 # the scripts a unit embeds for curl alone until then, and these are every tmux they run as a
 # command; a `tmux` they only ask about (`command -v tmux`) or quote to a person is not counted.
-# `fleet`'s fourteen are in three scripts. `door.sh` (`fleet/server.rs`) has three: the
+# `fleet`'s eleven are in three scripts. `door.sh` (`fleet/server.rs`) has three: the
 # `list-panes` that finds the door's pane, `skein_door_start`'s `new-session` through
 # `$_start_tmux`, and `skein_door_stop`'s `kill-session`. `bootstrap.sh` (`fleet/install.rs`)
 # carries the same three again in the copy it writes to start-door.sh, so they count twice
-# because two copies ship. Its other five handle the cockpit's session on `private/server.tmux`
-# and the pre-SKEIN-529 socket: a `has-session` asking which of them supervises the door, a
-# `list-panes` asking whether the old one runs it, a `display-message` and a `kill-server` retiring
-# a session, and the
-# `has-session` that puts the door back after a stop. `box-session.sh`
+# because two copies ship. Its other two are `has-session`s on the cockpit's session at
+# `private/server.tmux`: the one asking whether a supervisor already runs the door, and the one that
+# puts the door back after a stop. Three more, which moved a supervisor off the pre-SKEIN-529
+# socket, went with that move in SKEIN-1513. `box-session.sh`
 # (`fleet/kit.rs`) has three: the `ls` that refuses to start a box twice, and the box session's
 # `new-session` and `display` through `$tmux_bin`. `place` embeds the same `box-session.sh`
 # (`place/crossing.rs`), so its count is those three over its one. `probes` had two, the screen
 # observer's (`box-pane.sh`), which went with it in SKEIN-1523.
 [socket]
-reaches = { fleet = 22, place = 4, sandbox = 1 }
+reaches = { fleet = 18, place = 4, sandbox = 1 }
 
 [file]
 # Empty on purpose, and the emptiness is the claim: every module reads files, so `fs::read` is not
@@ -79,9 +78,9 @@ reaches = {}
 
 [http]
 # `warden/serve` is the warden's own listener and `warden_client` is the near end: together they
-# are §2.3's "http reaches GitHub, and the warden", and this is the pair that carries fleet create
+# are docs/decisions/five-nouns-replace-the-primitives.md §2.3's "http reaches GitHub, and the warden", and this is the pair that carries fleet create
 # and destroy since delivery step 3. The warden listens on loopback and on each Docker bridge and
-# never on `0.0.0.0` — §8.6 says why, and what it measured to correct the reasoning it used to
+# never on `0.0.0.0` — docs/decisions/the-warden-is-a-separate-host-service.md §8.6 says why, and what it measured to correct the reasoning it used to
 # give. The client's end is the one that moved with the deployment: in-fleet `127.0.0.1` is the
 # sandbox, so it asks `host.docker.internal`.
 #
@@ -213,7 +212,7 @@ reaches = { doorway = 1, fleet = 5, github = 1, health = 2, machine = 3, repos =
 # the tool list `skein doctor` checks for, and that list dropped it wherever its absence was
 # correct — which is now everywhere, so the entry went with the condition that made it conditional.
 #
-# `repos` came off this list with the fleet-wide GitHub secret (architecture §13a). Its reach was
+# `repos` came off this list with the fleet-wide GitHub secret (docs/decisions/five-nouns-replace-the-primitives.md §13a). Its reach was
 # `sbx secret set -g github -t <token>`: the machine-global store, which is why two fleets on one
 # host shared one credential — and a token on argv, which is the leak `github`'s `--config -`
 # document exists to close. Nothing replaces it, and since SKEIN-1643 every box is scoped, so no

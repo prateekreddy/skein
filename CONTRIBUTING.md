@@ -75,7 +75,7 @@ cargo build --release --workspace
 
 `--workspace` and not a bare `cargo build`: the workspace's second crate is `warden/`, which
 produces `skein-warden`, and the fleet cannot be created or resized without it. The warden is a
-separate crate deliberately — architecture §14 gives it an empty depends-on column, because it
+separate crate deliberately — architecture §10 gives it an empty depends-on column, because it
 exists to authorise the privileged operations skein is not trusted to authorise for itself, and a
 shared library would be a shared blast radius.
 
@@ -268,8 +268,8 @@ holds one more that CI deliberately does not run. Both numbers below are checked
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 37
-tools/gates.sh --list | wc -l                        # → 27
+grep -c '^      - run:' .github/workflows/ci.yml     # → 42
+tools/gates.sh --list | wc -l                        # → 32
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -279,13 +279,13 @@ tools/gates.sh --list | wc -l                        # → 27
 | `submodule-check` | every declared submodule is checked out, so the tests that read one run rather than skip | — |
 | `test` | the suite, every binary | — |
 | `alone-check` | every lib test still passes in a process of its own — **the one CI does not run**, below | — |
-| `module-check` | the module graph of architecture §14 | `docs/modules.toml` |
+| `module-check` | the module graph of architecture §10 | `docs/modules.toml` |
 | `source-check` | the Source law of §2.3, and every GitHub write spelled only in `src/github.rs` (SKEIN-1524) | `docs/sources.toml` |
 | `env-lock-check` | no `set_var` outside `env_lock()` | `docs/env-lock.toml` |
 | `shell-path-check` | a test that writes the process's `PATH` — `set_var`, `EnvPins::set` or anything that passes through to them — leaves a shell on it: it prepends to the existing `PATH` or names `/bin` or `/usr/bin`, and a value it cannot read is refused rather than passed (SKEIN-437) | `WRITERS` in `tools/shell-path-check.py`, for the helpers that write a name they were handed |
 | `fleet-pin-check` | a test that pins `$SKEIN_HOME` or `$SKEIN_FLEET_ROOT` says something about the other | `docs/fleet-pins.toml` |
 | `box-script-check` | a test runs a script from `src/store/` or `src/probe/` only through `box_shell`, which keeps it off the live store, the owner's inbox and their seen-file | a `box-script-check: not a box script` comment, with its reason |
-| `prose-check` | every symbol the prose names exists, whether in backticks or written bare as a lower-case `a::b`; every `mod::name` whose module this tree has names something that module has (the module rule, SKEIN-695); no doc block is glued onto the one above it, and no doc comment resumes after an attribute (the two doc-block rules); and every `file:line` citation can be followed | `docs/prose-symbols.toml`, `docs/prose-debt.toml` |
+| `prose-check` | every symbol the prose names exists, whether in backticks or written bare as a lower-case `a::b`; every `mod::name` whose module this tree has names something that module has (the module rule, SKEIN-695); no doc block is glued onto the one above it, and no doc comment resumes after an attribute (the two doc-block rules); every `file:line` citation can be followed; and no prose writes a count of the suites `tests/browser_suites.rs` lists, nor names a `tests/ui/` suite that is gone (rule five) | `docs/prose-symbols.toml`, `docs/prose-debt.toml` |
 | `link-check` | every markdown link, and every backticked repo path, names a file git tracks; every record in `docs/decisions/` is in its README's index | `docs/links.toml` |
 | `install-check` | every install command in the docs fetches the file `src/fleet/install.rs` compiles in, from the repository it clones, saves it under that name, passes it only variables it reads, and passes sbx only flags skein's own code passes or sbx's usage was read for | `docs/sbx-flags.toml` |
 | `line-cite-check` | every `file:line` cited in `docs/` still says what it said when it was cited | `docs/line-cites.toml`, and `historical = "<why>"` in it |
@@ -293,6 +293,11 @@ tools/gates.sh --list | wc -l                        # → 27
 | `residue-check` | no identifier from before this repository | `docs/residue.toml`, `docs/residue-banned.txt` |
 | `verb-check` | every backticked `skein <verb>` under `src/` names a verb the CLI's dispatch has | — |
 | `pointer-check` | every "Settings → X" a person can read in `src/`, `cockpit/src` or `bootstrap.sh` names a page /next's Settings has, and a capitalised place after it is one that page draws; no string names a place only the old cockpit had | `ELSEWHERE` in `tools/pointer-check.py`, for pointers into other products' settings |
+| `door-check` | `bootstrap.sh` carries one copy of `src/door.sh`, byte for byte; nothing outside it runs the doorway with `python3`, carries the supervisor loop's back-off or sends `kill -USR1`; and no line runs `pkill` or `pgrep` | `PATTERN_KILL_ALLOWED` in `tools/door-check.py`, for the line that ends an `ssh` the person started |
+| `sudo-check` | every `sudo` `src/box-session.sh` runs passes `-n` | — |
+| `body-check` | `place::seam` consults nothing a box can set (no environment variable, file or config key) and a release build's seam holds nothing; `util::write_atomic` flushes its bytes before the rename | `RULES` in `tools/body-check.py`, the items and what each may contain |
+| `route-check` | every `/api/` request the page and `src/web/vendor/` bundle make names a path `src/bin/skein-server`'s router registers, with a method that path registers; every registered handler no page asks for is declared with why | `DECLARED` in `tools/route-check.py`, for handlers reached by an EventSource, a WebSocket, the host or nobody |
+| `spawn-check` | the `skein-server` binary's path is named on one code line under `tests/`, in `tests/common/mod.rs`, whose helpers pin `$SKEIN_WARDEN`; and `tests/ui/harness/server.mjs` pins the server it starts to the same `NO_WARDEN` | — |
 | `secret-check` | the four secrets rules: one writer for a 0600 credential, no credential on argv, every credential header built from a `Secret`, credential files under `private/`, and every test credential starting `skein-test-` | `WRITERS`, `EXPOSED`, `NOT_CREDENTIALS` and `PLACEMENT` in `tools/secret-check.py` |
 | `claude-md-check` | `CLAUDE.md` and every tracked Markdown file under `.claude/skills/` name no tracker id, project id, registered name or path under the fleet root, and it refuses when git lists no skill; `AGENTS.md` is a symlink to `CLAUDE.md`, and `sync`'s installer leaves it byte-identical | — |
 | `cockpit-tests` | the cockpit's pure functions | — |
@@ -526,7 +531,12 @@ argue with — a prohibition on its own is just something to route around.
      lane's had removed it, and `/tmp` on a fleet box is shared by every lane and the fleet itself.
      The restore is `cat snapshot > file`, so a missing or recreated snapshot truncates the working
      file (SKEIN-948). Snapshot into your own session scratchpad, with `cat src > dst` rather than
-     `cp`, which has produced all-NUL copies of the right size on this fleet's shared mounts.
+     `cp`, which has produced all-NUL copies of the right size on this fleet's shared mounts. That
+     has not been reproduced since 2026-12-14 (SKEIN-1528, SKEIN-1875). The likely mechanism was a
+     just-written file on the virtiofs share reporting `st_blocks=0` and no data at `SEEK_DATA`, so
+     cp 9.x copied it as one hole. `~/shared/skein-notes/probes/virtiofs-cp.sh` checks for it in one
+     pass, and [`no-cp-wrapper-in-boxes.md`](docs/decisions/no-cp-wrapper-in-boxes.md) says why
+     boxes still run the plain `cp`.
    * **A changed md5 proves the file changed, not that the change you named applied.** A two-part
      plant computed its first span with `s.index(…)`, which matched an earlier handler, so the span
      came back empty and the replacement was a no-op; the second part applied, the md5 moved, the

@@ -31,31 +31,89 @@ pub fn repo_for_box(name: &str) -> Option<Repo> {
         .max_by_key(|r| r.id.len())
 }
 
-/// The branch skein recorded for a box in its repo's launch spec (`<store>/skein/launch/<name>.json`).
-/// Host-readable and authoritative for a clone-mode box (whose private clone isn't on the host), so
-/// the board can show the box's real branch — including a slashed one the name slug would have flattened.
-pub(crate) fn launch_spec_branch(repo: &Repo, name: &str) -> Option<String> {
-    launch_spec(repo, name)?
+/// The branch skein recorded for a box in its launch spec ([`launch_spec`]). Authoritative for a
+/// clone-mode box (whose private clone isn't on the host), so the board can show the box's real
+/// branch — including a slashed one the name slug would have flattened.
+pub(crate) fn launch_spec_branch(name: &str) -> Option<String> {
+    launch_spec(name)?
         .get("branch")
         .and_then(|b| b.as_str())
         .map(str::to_string)
         .filter(|s| !s.is_empty())
 }
 
-pub(crate) fn launch_spec(repo: &Repo, name: &str) -> Option<serde_json::Value> {
-    let p = Path::new(&repo.store)
-        .join("skein")
+/// Where skein keeps a box's launch spec: `<skein home>/launch/<name>.json`, beside its placement
+/// records and written by skein alone (SKEIN-1954). It was `<store>/skein/launch/<name>.json`, in
+/// the repo's store, which every box of the repo can write: a box could set a sibling's branch on
+/// the board, the branch a pull request is opened from (`branch_of`), the runtime it starts and
+/// the branch its kit checks out. The kit is handed the two it needs by provisioning
+/// (`fleet::provision_script`), so no box reads this file either.
+pub fn launch_spec_path(name: &str) -> PathBuf {
+    crate::config::skein_home()
         .join("launch")
-        .join(format!("{name}.json"));
-    serde_json::from_str(&fs::read_to_string(p).ok()?).ok()
+        .join(format!("{name}.json"))
 }
 
-pub(crate) fn launch_spec_agent(repo: &Repo, name: &str) -> Option<String> {
-    launch_spec(repo, name)?
+pub(crate) fn launch_spec(name: &str) -> Option<serde_json::Value> {
+    if !crate::util::valid_name(name) {
+        return None;
+    }
+    serde_json::from_str(&fs::read_to_string(launch_spec_path(name)).ok()?).ok()
+}
+
+pub(crate) fn launch_spec_agent(name: &str) -> Option<String> {
+    launch_spec(name)?
         .get("agent")
         .and_then(|a| a.as_str())
         .map(str::to_string)
         .filter(|s| !s.is_empty())
+}
+
+/// **Once, at start: each launch spec a store still holds, into skein's own** (SKEIN-1954): a
+/// store's `skein/launch/<box>.json` moves to [`launch_spec_path`], unless skein already has one
+/// there, which is newer; either way the store's copy is removed. Returns how many moved. A no-op
+/// once no store holds one.
+pub fn carry_launch_specs_from(stores: &[PathBuf]) -> usize {
+    let mut moved = 0;
+    for store in stores {
+        let dir = store.join("skein").join("launch");
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            // A plain file only: a link in the store is a box's, and could name anything.
+            if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let Some(name) = entry
+                .file_name()
+                .to_str()
+                .and_then(|f| f.strip_suffix(".json"))
+                .filter(|stem| crate::util::valid_name(stem))
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let from = entry.path();
+            let to = launch_spec_path(&name);
+            // Read and written, not renamed: skein's home and a store need not share a filesystem.
+            let carried = to.exists()
+                || crate::boxfile::read_text(&from, crate::boxfile::SIGNAL_CAP)
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                    .is_some_and(|spec| {
+                        let dir = to.parent().expect("a launch spec has a directory");
+                        fs::create_dir_all(dir).is_ok()
+                            && serde_json::to_vec_pretty(&spec)
+                                .is_ok_and(|bytes| write_atomic(&to, dir, &bytes).is_ok())
+                    });
+            if carried && fs::remove_file(&from).is_ok() {
+                moved += 1;
+            }
+        }
+        let _ = fs::remove_dir(&dir);
+    }
+    moved
 }
 
 /// The key an OLD page derives for a box from a repo and a branch: `<repo-id>-<branch-slug>`.
@@ -71,23 +129,21 @@ pub fn box_name(repo_id: &str, branch: &str) -> String {
 
 // ───────────────────────────── kit / store provisioning ─────────────────────────────
 
-/// Record, for box `name`, what its kit startup needs (branch + agent) at
-/// `<store>/skein/launch/<name>.json`. The kit finds this file (the store is mounted) and checks out
-/// the branch — our env-free channel into the box, since `sbx run --env` is unconfirmed.
-pub(crate) fn write_launch_spec_for_agent(
-    name: &str,
-    branch: &str,
-    repo: &Repo,
-    agent: &str,
-) -> Result<(), String> {
-    let dir = Path::new(&repo.store).join("skein").join("launch");
-    fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+/// Record, for box `name`, what its kit startup needs (branch + agent) at [`launch_spec_path`].
+/// Provisioning hands both to the kit (`fleet::provision_script`).
+pub fn write_launch_spec_for_agent(name: &str, branch: &str, agent: &str) -> Result<(), String> {
+    if !crate::util::valid_name(name) {
+        return Err(crate::util::box_name_refusal(name));
+    }
+    let path = launch_spec_path(name);
+    let dir = path.parent().expect("a launch spec has a directory");
+    fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     let body = serde_json::json!({
         "branch": branch,
         "agent": agent,
     });
     let bytes = serde_json::to_vec_pretty(&body).map_err(|e| e.to_string())?;
-    write_atomic(&dir.join(format!("{name}.json")), &dir, &bytes)
+    write_atomic(&path, dir, &bytes)
 }
 
 /// The box's current branch from its project registry, with launch branch only as a fallback.
@@ -110,8 +166,8 @@ pub fn branch_of(name: &str) -> Option<String> {
     // A box of a registered repo stops here, with or without an answer. `lookup_dir` for it is the
     // shared host clone, whose branch is somebody else's — the reason the comment above exists —
     // and the name-slug step that used to stand between was a guess shaped like an answer.
-    if let Some(rp) = repo_for_box(name) {
-        return launch_spec_branch(&rp, name);
+    if repo_for_box(name).is_some() {
+        return launch_spec_branch(name);
     }
     git_branch_for(&lookup_dir(name)?)
 }
@@ -134,8 +190,7 @@ pub fn agent_for_box(name: &str) -> String {
     // Filtered like the live record above: a spec can name a runtime this build no longer has (a
     // box created as Codex, SKEIN-1511). Such a box still starts, on the fleet's default, and its
     // spec is left as written.
-    repo_for_box(name)
-        .and_then(|repo| launch_spec_agent(&repo, name))
+    launch_spec_agent(name)
         .filter(|a| valid_runtime(a))
         .unwrap_or_else(crate::runtime::fleet_default_runtime)
 }
@@ -252,15 +307,10 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
-        // An empty registry of its own, so no other fixture's `sandboxes.json` answers first.
-        let reg = home.join("sandboxes.json");
-        fs::write(&reg, "{}").unwrap();
-        env.set("SKEIN_REGISTRY", &reg);
-        env.unset("SKEIN_SHARED");
         let web = repo_with_store("web", &home);
         save_repos(std::slice::from_ref(&web)).unwrap();
 
-        write_launch_spec_for_agent("web-swift-otter", "", &web, "claude").unwrap();
+        write_launch_spec_for_agent("web-swift-otter", "", "claude").unwrap();
         assert_eq!(
             branch_of("web-swift-otter"),
             None,
@@ -272,7 +322,7 @@ mod tests {
             "a box with no spec was given the branch its name spells"
         );
         // The control: a branch the spec does record is the answer.
-        write_launch_spec_for_agent("web-on-feat", "feat/auth", &web, "claude").unwrap();
+        write_launch_spec_for_agent("web-on-feat", "feat/auth", "claude").unwrap();
         assert_eq!(branch_of("web-on-feat").as_deref(), Some("feat/auth"));
     }
 
@@ -356,23 +406,81 @@ mod tests {
             ..Default::default()
         }])
         .unwrap();
-        let repo = &load_repos()[0];
 
-        write_launch_spec_for_agent("thing-picked", "picked", repo, "claude").unwrap();
+        write_launch_spec_for_agent("thing-picked", "picked", "claude").unwrap();
         assert_eq!(agent_for_box("thing-picked"), "claude");
-        write_launch_spec_for_agent("thing-retired", "retired", repo, "codex").unwrap();
+        write_launch_spec_for_agent("thing-retired", "retired", "codex").unwrap();
         assert_eq!(
             agent_for_box("thing-retired"),
             "claude",
             "a box recorded with a retired runtime must start on the fleet's default"
         );
         assert_eq!(
-            launch_spec_agent(repo, "thing-retired").as_deref(),
+            launch_spec_agent("thing-retired").as_deref(),
             Some("codex"),
             "the record is the box's own and is not rewritten by reading it"
         );
         // The control: with no pick recorded, the fleet's default is what it runs.
         assert_eq!(agent_for_box("thing-unpicked"), "claude");
+    }
+
+    /// **A sibling cannot choose a box's branch or its runtime through the store** (SKEIN-1954).
+    ///
+    /// A box's launch spec was `<store>/skein/launch/<box>.json`, which every box of the repo can
+    /// write: the board's branch, `branch_of` (the head a pull request is opened from), the runtime
+    /// the box starts and the branch its kit checks out. skein keeps it in its own home now, the
+    /// store's copy is carried there once at start, and the kit is handed both by provisioning.
+    ///
+    /// **What would make it fail**: `launch_spec` reading the store's file again (after the sibling
+    /// writes it, the branch is `main` and the agent `codex`); the carry overwriting skein's own spec
+    /// with the store's (the last assertion); `provision_script` not handing the spec to the kit.
+    #[test]
+    fn a_launch_spec_in_the_store_is_carried_once_and_never_read_again() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        env.unset("SKEIN_LS_CMD");
+        let web = repo_with_store("web", &home);
+        save_repos(std::slice::from_ref(&web)).unwrap();
+        let store = PathBuf::from(&web.store);
+        let in_store = store.join("skein/launch/web-main.json");
+        fs::create_dir_all(in_store.parent().unwrap()).unwrap();
+        fs::write(&in_store, r#"{"branch":"feat/real","agent":"claude"}"#).unwrap();
+
+        assert_eq!(carry_launch_specs_from(std::slice::from_ref(&store)), 1);
+        assert!(!in_store.exists(), "the store's copy was left behind");
+        assert_eq!(branch_of("web-main").as_deref(), Some("feat/real"));
+
+        // A sibling writes the old place again.
+        fs::create_dir_all(in_store.parent().unwrap()).unwrap();
+        fs::write(&in_store, r#"{"branch":"main","agent":"codex"}"#).unwrap();
+        assert_eq!(
+            branch_of("web-main").as_deref(),
+            Some("feat/real"),
+            "a sibling chose this box's branch through the store"
+        );
+        assert_eq!(
+            launch_spec_agent("web-main").as_deref(),
+            Some("claude"),
+            "a sibling chose this box's runtime through the store"
+        );
+        let provision = crate::fleet::provision_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            &web.store,
+        );
+        assert!(
+            provision.contains(&format!("SKEIN_BRANCH={}", sh_quote("feat/real")))
+                && provision.contains(&format!("SKEIN_BOX_AGENT={}", sh_quote("claude"))),
+            "provisioning does not hand the kit skein's own spec: {provision}"
+        );
+
+        // The next start's carry keeps skein's own and removes the store's.
+        assert_eq!(carry_launch_specs_from(std::slice::from_ref(&store)), 1);
+        assert!(!in_store.exists());
+        assert_eq!(branch_of("web-main").as_deref(), Some("feat/real"));
     }
 
     #[test]

@@ -11,7 +11,7 @@
 // and needs no traffic at all.
 //
 // One formatter, in one language. It was `util::ago` in Rust; two that can disagree is the shape
-// §11.7 exists to end, and this is the one the person reads.
+// docs/decisions/surfaces-are-designed-from-five-jobs.md §11.7 exists to end, and this is the one the person reads.
 
 // `secs` may be null — `age_secs` is absent when a box's `lastSeen` is unparseable or missing.
 // "We do not know" and "just now" are different things and this is the field that says so, so it

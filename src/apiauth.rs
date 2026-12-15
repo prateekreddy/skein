@@ -87,7 +87,7 @@ pub fn switch_set() -> bool {
 /// now, by [`inside_a_box`] (SKEIN-1086).
 ///
 /// **Why a box is refused as well as the cockpit.** The switch's justification is "an owner who has
-/// some other boundary", and §9.4's answer to why there is none in-fleet is the shared network
+/// some other boundary", and docs/decisions/the-cockpit-port-is-never-free.md §9.4's answer to why there is none in-fleet is the shared network
 /// namespace — which a box is on. A server a box starts with auth off is reachable from every other
 /// box exactly as the cockpit is. What lies outside both is a machine that is not a skein fleet, and
 /// there the switch works exactly as it is documented to.
@@ -100,7 +100,7 @@ pub fn switch_set() -> bool {
 /// the fleet — and nothing it can delete to make the cockpit accept the switch. A signal derived
 /// from the fleet root or from a marker file would fail on precisely that point, since
 /// `~/.skein/boxes` is bind-mounted into every box. This variable already decides whether skein may
-/// be the cockpit at all (§9.4), so it carries no trust it was not carrying already.
+/// be the cockpit at all (docs/decisions/the-cockpit-port-is-never-free.md §9.4), so it carries no trust it was not carrying already.
 fn under_the_fleets_doorway() -> bool {
     crate::doorway::inherited_only()
 }
@@ -141,7 +141,7 @@ fn refused_here() -> bool {
 ///
 /// **Under the fleet's doorway, or inside a box, the answer is no, whatever the variable says**
 /// (SKEIN-962 for the cockpit, SKEIN-1086 for a box; and
-/// architecture §9.4, which has said "in-fleet there is no such boundary, so the switch is refused"
+/// docs/decisions/the-cockpit-port-is-never-free.md, which has said "in-fleet there is no such boundary, so the switch is refused"
 /// since it was written). The switch is for an owner who has some other boundary; here there is none to
 /// have — every box shares one network namespace with the cockpit's port, and the token is the
 /// whole of what stands between a box and `/api/fleet/git-grants`. So there the variable stops
@@ -169,7 +169,7 @@ pub fn off_switch_refused() -> bool {
 pub fn off_switch_refusal() -> &'static str {
     "skein-server: $SKEIN_NO_API_AUTH is set and this server is running under the fleet's doorway \
      ($SKEIN_LISTEN_INHERITED_ONLY=1) or inside a box ($SKEIN_IN_BOX=1), where the switch is refused \
-     (architecture §9.4).\n\
+     (architecture §7).\n\
      The switch exists for an owner who has some other boundary. Inside the sandbox there is no \
      other boundary to have: every box shares one network namespace with this port, so the fleet's \
      API token is the only thing standing between a box and /api/fleet/git-grants.\n\
@@ -180,13 +180,11 @@ pub fn off_switch_refusal() -> &'static str {
 
 /// **The one way to open the cockpit with its token**, from the host (SKEIN-1185).
 ///
-/// Every place that tells a person how to get in used to say "open the URL skein printed", and on
-/// the documented install nothing prints one anywhere a person is looking: `skein-server` runs
-/// under the fleet's doorway inside the sandbox, and `bootstrap.sh` never printed it. The cockpit's
-/// own 401 page (`sayUnauthorised` in the old page's `board.js`) already had the line that works from
-/// the host, so that line is the one every other place gives — this refusal, the off-switch
-/// refusal above, and the end of `bootstrap.sh`.
-/// `the_way_in_is_one_line_everywhere_it_is_given` holds them to it.
+/// On the documented install nothing prints a URL anywhere a person is looking: `skein-server`
+/// runs under the fleet's doorway inside the sandbox. So every place that tells a person how to get
+/// in gives this line, which works from the host: this refusal, the off-switch refusal above, the
+/// cockpit's own 401 wall and the end of `bootstrap.sh`.
+/// `the_way_in_is_one_line_everywhere_it_is_given` names the tests that hold each to it.
 pub const OPEN_FROM_THE_HOST: &str =
     "open \"http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)\"";
 
@@ -310,6 +308,101 @@ pub fn authorised(headers: &HeaderMap) -> bool {
         .is_some_and(|got| want.same(got.trim()))
 }
 
+/// Where an answer came from, weakest first (SKEIN-1565, TARGET 2c). Read from the credential a
+/// call carried and never from its body: a body is whatever the caller chose to write.
+///
+/// Two surfaces, because two credentials. The owner's cockpit link and the host's command line
+/// carry the same `api-token`, so the API cannot tell them apart, and both are [`Surface::Cockpit`]
+/// here. The host terminal's own floor (deletes, stored keys, host acts) is therefore not yet held
+/// above the cockpit's; what this does hold is that chat reaches none of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Surface {
+    /// The chat bridge's credential, [`chat_token`]: answer a question, deny anything, stop a box.
+    Chat,
+    /// The fleet's API token, as the cockpit and the host's command line hold it.
+    Cockpit,
+}
+
+/// `$SKEIN_HOME/private/chat-token`, beside [`token_path`] and as far out of a box's reach.
+pub fn chat_token_path_in(home: &std::path::Path) -> std::path::PathBuf {
+    crate::config::private_dir_in(home).join("chat-token")
+}
+
+/// **The chat bridge's credential, minting one the first time it is asked for** (SKEIN-1565).
+///
+/// How it is minted, plainly: by this function and nothing else, called in a process on the host
+/// that can write `$SKEIN_HOME/private/`. No route mints it or returns it, so holding a credential
+/// of any kind does not get you this one over the API, and a box, which has no `private/` bound in
+/// (the threat model's table), cannot write or read the file. It is 256 bits from the kernel, drawn
+/// apart from the API token's. Its one caller to come is the chat bridge (SKEIN-1568), which runs
+/// on the host; until then a test is the only thing that mints one.
+///
+/// It is never a browser session: the `?t=` exchange ([`matches`]) and the cookie compare with the
+/// API token only, so this is honoured as `Authorization: Bearer` and nowhere else.
+pub fn chat_token() -> Result<crate::secret::Secret, String> {
+    let path = chat_token_path_in(&crate::config::skein_home());
+    if let Ok(Some(existing)) = crate::secret::read(&path) {
+        return Ok(existing);
+    }
+    if NEVER_MINT.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("this fleet does not own the volume, so it mints no token there".to_string());
+    }
+    crate::secret::make_dir(&crate::config::private_dir())?;
+    crate::secret::mint(&path, 32)
+}
+
+/// The surface a request's credential stands for, or `None` when it carries neither.
+///
+/// The chat credential is looked for first and wins: a request carrying both is held to chat's
+/// floor, and the auth-off switch does not lift it, since the switch is about callers with no
+/// credential. It is read, never minted, here: a fleet whose bridge never asked for one has no chat
+/// credential at all.
+pub fn surface(headers: &HeaderMap) -> Option<Surface> {
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim);
+    if let Some(offered) = bearer.filter(|b| !b.is_empty()) {
+        let chat = crate::secret::read(&chat_token_path_in(&crate::config::skein_home()));
+        if let Ok(Some(chat)) = chat {
+            if chat.same(offered) {
+                return Some(Surface::Chat);
+            }
+        }
+    }
+    authorised(headers).then_some(Surface::Cockpit)
+}
+
+/// What chat may reach: the queue, an answer by ref (held to each kind's floor by the reply route),
+/// and stopping a box. Matched on whole path segments and the method, so nothing that merely
+/// begins like one of these is let through.
+pub fn chat_may_reach(method: &axum::http::Method, path: &str) -> bool {
+    let parts: Vec<&str> = path.strip_prefix('/').unwrap_or("").split('/').collect();
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || *p == "." || *p == "..")
+    {
+        return false;
+    }
+    matches!(
+        (method.as_str(), parts.as_slice()),
+        ("GET", ["api", "queue"])
+            | ("POST", ["api", "queue", _])
+            | ("POST", ["api", "boxes", _, "stop"])
+    )
+}
+
+/// What a chat credential is told on a route above its floor.
+pub fn chat_refusal() -> (StatusCode, String) {
+    (
+        StatusCode::FORBIDDEN,
+        "From chat you can answer a box's question, deny a request or stop a box, and nothing \
+         else: everything more needs the cockpit. Open the cockpit to do this.\n"
+            .to_string(),
+    )
+}
+
 /// The refusal, phrased so the person reading it in a terminal knows what to do next.
 pub fn refusal() -> (StatusCode, String) {
     (
@@ -367,12 +460,14 @@ mod tests {
         assert!(crate::secret::Secret::new("").same(""));
     }
 
-    /// **Every place that tells a person how to open the cockpit gives the same line, and it is
-    /// the one that works from the host** (SKEIN-1185).
+    /// **Every refusal that tells a person how to open the cockpit gives the same line, and it is
+    /// the one that works from the host** (SKEIN-1185): the API's 401 and the off-switch refusal.
+    /// The install's last words give it too (`fleet::install`'s
+    /// `a_first_install_ends_with_the_way_into_the_cockpit`, which runs a first install), and so
+    /// does the cockpit's own 401 wall (`tests/ui/next.mjs`, "a visitor with no token").
     ///
-    /// **The concrete change that makes it fail, named before it was written:** putting "the URL
-    /// skein printed" back into [`refusal`], or reverting the end of `bootstrap.sh` to "open what
-    /// the cockpit prints for its token", fails `points at output nobody sees`. Both planted.
+    /// What would make it fail: putting "the URL skein printed" back into [`refusal`] or
+    /// [`off_switch_refusal`], or either of them dropping the line.
     #[test]
     fn the_way_in_is_one_line_everywhere_it_is_given() {
         // `refusal` names the token's path, so it resolves `$SKEIN_HOME`: pinned, or run alone this
@@ -381,31 +476,12 @@ mod tests {
         let dir = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        // The cockpit answers a 401 with its own wall (SKEIN-1762).
-        let next = crate::cockpit::NEXT;
-        assert!(
-            next.contains(OPEN_FROM_THE_HOST),
-            "the cockpit's 401 wall (src/web/next/noauth.js) no longer gives `{OPEN_FROM_THE_HOST}`"
-        );
         let (_, said) = refusal();
-        assert!(
-            said.contains(OPEN_FROM_THE_HOST),
-            "the API's 401 gives the line: {said}"
-        );
-        assert!(
-            off_switch_refusal().contains(OPEN_FROM_THE_HOST),
-            "the off-switch refusal gives the line: {}",
-            off_switch_refusal()
-        );
-        // The install's last words, where the port is the one it just started on. Asserted on the
-        // shape that survives the shell — `\$(cat …)` in the heredoc prints as `$(cat …)`.
-        let install = include_str!("../bootstrap.sh");
-        assert!(
-            install
-                .contains("open \"http://127.0.0.1:$port/?t=\\$(cat ~/.skein/private/api-token)\""),
-            "the install ends with the line"
-        );
-        for said in [next, said.as_str(), off_switch_refusal(), install] {
+        for said in [said.as_str(), off_switch_refusal()] {
+            assert!(
+                said.contains(OPEN_FROM_THE_HOST),
+                "a refusal does not give `{OPEN_FROM_THE_HOST}`: {said}"
+            );
             for gone in [
                 "URL skein printed",
                 "URL skein prints",
@@ -490,6 +566,86 @@ mod tests {
                 .mode()
                 & 0o777;
             assert_eq!(mode, 0o600, "the fleet's API token was {mode:o}");
+        }
+    }
+
+    /// **The chat credential is its own, minted once, owner-only, and read as chat and nothing
+    /// more** (SKEIN-1565). The API token is still the cockpit, and a request carrying both is
+    /// held to chat's floor.
+    ///
+    /// What would make it fail: the chat credential minted at the API token's path or equal to it;
+    /// [`surface`] checking the API token first, so a request carrying both is the cockpit; chat
+    /// matched by prefix in [`chat_may_reach`].
+    #[test]
+    fn the_chat_credential_is_its_own_and_reaches_only_chats_routes() {
+        let _lock = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &dir).unset("SKEIN_NO_API_AUTH");
+        let api = token().unwrap();
+        let chat = chat_token().unwrap();
+        assert!(!api.same(chat.expose()), "chat was given the API token");
+        assert!(
+            chat_token().unwrap().same(chat.expose()),
+            "asking again minted another"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("private/chat-token"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "the chat credential was {mode:o}");
+        }
+        let bearer = |t: &str| format!("Bearer {t}");
+        let auth = axum::http::header::AUTHORIZATION;
+        let cookie = axum::http::header::COOKIE;
+        assert_eq!(
+            surface(&headers(&[(auth.clone(), &bearer(chat.expose()))])),
+            Some(Surface::Chat)
+        );
+        assert_eq!(
+            surface(&headers(&[(auth.clone(), &bearer(api.expose()))])),
+            Some(Surface::Cockpit)
+        );
+        assert_eq!(
+            surface(&headers(&[
+                (auth.clone(), &bearer(chat.expose())),
+                (cookie.clone(), &format!("{COOKIE}={}", api.expose())),
+            ])),
+            Some(Surface::Chat),
+            "a chat call that also carried the cockpit's cookie was let through as the cockpit"
+        );
+        assert_eq!(
+            surface(&headers(&[(
+                cookie,
+                &format!("{COOKIE}={}", chat.expose())
+            )])),
+            None,
+            "the chat credential worked as a cookie"
+        );
+        assert!(
+            !matches(chat.expose()),
+            "the chat credential became a session"
+        );
+
+        use axum::http::Method;
+        for (method, path, may) in [
+            (Method::GET, "/api/queue", true),
+            (Method::POST, "/api/queue/a7k3m", true),
+            (Method::POST, "/api/boxes/web-main/stop", true),
+            (Method::POST, "/api/queue", false),
+            (Method::GET, "/api/queue/a7k3m", false),
+            (Method::POST, "/api/boxes/web-main/stop/x", false),
+            (Method::POST, "/api/boxes/web-main/destroy", false),
+            (Method::GET, "/api/queuex", false),
+            (Method::POST, "/api/boxes//stop", false),
+            (Method::POST, "/api/boxes/../stop", false),
+            (Method::GET, "/", false),
+        ] {
+            assert_eq!(chat_may_reach(&method, path), may, "{method} {path}");
         }
     }
 

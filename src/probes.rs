@@ -273,12 +273,46 @@ fn plugin_probe_scripts() -> [(&'static str, &'static str); 12] {
     ]
 }
 
+/// The file under the plugin's `probe/` that holds [`probe_revision`].
+pub(crate) const PROBE_REVISION: &str = "probe-revision";
+
+/// The file under the plugin's `probe/` that holds [`runtime_manifest`].
+pub(crate) const RUNTIMES_TSV: &str = "runtimes.tsv";
+
+/// One row per [`RUNTIME_ADAPTERS`] entry, tab-separated: id, label, executable, instruction file
+/// and instruction override. The kit reads it to find the selected runtime's instruction file and
+/// which runtimes the box can run; `sandbox-bootstrap.sh` reads it to refresh every runtime's
+/// guidance.
+///
+/// Installed in the plugin as [`RUNTIMES_TSV`], read-only to every box. It was the store's
+/// `skein/runtimes.tsv`, which every box of the repo could rewrite to decide what a sibling's
+/// start did with its runtime (SKEIN-1962).
+pub(crate) fn runtime_manifest() -> String {
+    RUNTIME_ADAPTERS
+        .iter()
+        .map(|runtime| {
+            format!(
+                "{}\t{}\t{}\t{}\t{}\n",
+                runtime.info.id,
+                runtime.info.label,
+                runtime.info.executable,
+                runtime.instruction_file,
+                runtime.instruction_override
+            )
+        })
+        .collect()
+}
+
 /// Content-derived revision for lifecycle *wiring* loaded when an agent starts. Probe scripts live
 /// on the shared mount and update in place, so hashing their bodies made harmless docs/implementation
 /// edits demand agent restarts. Only generated hook configuration belongs here — the store's
 /// settings and the plugin's turn-state hooks, since a box loads each of them only when its agent
 /// starts.
-fn probe_revision() -> String {
+///
+/// Installed in the plugin as [`PROBE_REVISION`], where a box's start reads it, and asked of this
+/// build directly by `signals::probe_is_stale`. It was the store's `skein/probe-revision`, which
+/// every box of the repo could rewrite to make every sibling's row read `stale` (SKEIN-1954).
+pub(crate) fn probe_revision() -> String {
     let mut hash = 0xcbf29ce484222325u64;
     let claude = serde_json::to_vec(&store_settings(&serde_json::json!({}))).unwrap_or_default();
     let plugin = serde_json::to_vec(&turn_state_hooks()).unwrap_or_default();
@@ -291,6 +325,16 @@ fn probe_revision() -> String {
     format!("{hash:016x}")
 }
 
+/// **Once, at start: each box's reports out of every store skein reads** (SKEIN-1896): what these
+/// scripts and the plugin wrote into a store's `status/`, `sessions/` and `tasks/` before each box
+/// had a directory of its own ([`crate::reports::carry_old_reports_from`]); and each launch spec a
+/// store still holds, into skein's own home (SKEIN-1954, [`crate::repos::carry_launch_specs_from`]).
+/// How many moved.
+pub fn carry_old_reports() -> usize {
+    let stores = all_stores();
+    crate::reports::carry_old_reports_from(&stores) + crate::repos::carry_launch_specs_from(&stores)
+}
+
 /// Install skein's turn-state probe into the shared store: write the hook scripts to
 /// `<store>/skein/bin/`, and take skein's own hooks back **out** of `<store>/settings.json`
 /// ([`store_settings`]: the repo's own hooks are preserved, re-runs change nothing). The hooks come
@@ -298,7 +342,7 @@ fn probe_revision() -> String {
 /// these (SKEIN-1144), and the kit runs the plugin's too (SKEIN-1149); the store's copies are for
 /// the agent's own use.
 ///
-/// Refreshes *every* store skein reads — each managed repo's plus `store_dir()` — so multi-repo
+/// Refreshes *every* store skein reads — each managed repo's — so multi-repo
 /// fleets all report turn-state. Best-effort: errors are collected, not fatal.
 pub fn ensure_probe_all() -> Result<(), String> {
     let mut errs = Vec::new();
@@ -440,31 +484,13 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
     // The shared-folder rules said a third time, until the box guide became their one source
     // (`src/plugin/guide/box-guide.md`, SKEIN-1615). Nothing reads a store's old copy; it goes.
     let _ = fs::remove_file(skein_dir.join("SHARED-HOME.md"));
-    write_atomic(
-        &skein_dir.join("probe-revision"),
-        &skein_dir,
-        format!("{}\n", probe_revision()).as_bytes(),
-    )?;
-    let runtime_manifest = RUNTIME_ADAPTERS
-        .iter()
-        .map(|runtime| {
-            format!(
-                "{}\t{}\t{}\t{}\t{}",
-                runtime.info.id,
-                runtime.info.label,
-                runtime.info.executable,
-                runtime.instruction_file,
-                runtime.instruction_override
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    write_atomic(
-        &skein_dir.join("runtimes.tsv"),
-        &skein_dir,
-        runtime_manifest.as_bytes(),
-    )?;
+    // The hook revision is the plugin's now ([`PROBE_REVISION`], SKEIN-1954), and nothing reads a
+    // store's old copy, which every box of the repo could rewrite; it goes.
+    let _ = fs::remove_file(skein_dir.join("probe-revision"));
+    // The runtime manifest is the plugin's now ([`RUNTIMES_TSV`], SKEIN-1962), and nothing reads a
+    // store's old copy, where any box of the repo could choose which runtime's guidance a sibling's
+    // start wrote and which runtimes its boot report claimed; it goes.
+    let _ = fs::remove_file(skein_dir.join(RUNTIMES_TSV));
 
     Ok(())
 }
@@ -516,7 +542,7 @@ fn publish_sync_gateway(store: &Path) -> Result<(), String> {
 
 /// skein's 24 turn-state hooks, as (event, command, optional matcher), before [`wire`] wraps each
 /// command. **They load from skein's plugin, not from the store's `settings.json`** (SKEIN-1062,
-/// box-plugin §2.1): [`turn_state_hooks`] is the plugin's `hooks/hooks.json`, and every box's argv
+/// box-plugin.md §2.1): [`turn_state_hooks`] is the plugin's `hooks/hooks.json`, and every box's argv
 /// names a plugin that carries them whatever the fleet's switch says ([`crate::runtime::box_plugin`]).
 /// The store's `settings.json` is writable by every box of the repo, so a box could delete a
 /// sibling's hooks there; it cannot unload a `--plugin-dir` the read-only launcher passes.
@@ -730,6 +756,17 @@ pub fn plugin_install_under(fleet_root: &str) -> Vec<(String, String)> {
         for (file, body) in plugin_probe_scripts() {
             out.push((format!("{dir}/{PLUGIN_PROBE_DIR}/{file}"), body.to_string()));
         }
+        // Beside `sandbox-bootstrap.sh`, and for the kit in the narrow variant: the revision a
+        // start records in its boot report, from where no box can rewrite it (SKEIN-1954).
+        out.push((
+            format!("{dir}/{PLUGIN_PROBE_DIR}/{PROBE_REVISION}"),
+            format!("{}\n", probe_revision()),
+        ));
+        // And the runtime manifest the kit and `sandbox-bootstrap.sh` read (SKEIN-1962).
+        out.push((
+            format!("{dir}/{PLUGIN_PROBE_DIR}/{RUNTIMES_TSV}"),
+            runtime_manifest(),
+        ));
     }
     // What a box runs as it starts (SKEIN-1149): the turn-state variant only,
     // because that is the one [`box_probe_dir`] names.
@@ -1866,11 +1903,17 @@ mod tests {
             // A UserPromptSubmit hook's stdout is injected into the prompt, so it must stay empty.
             assert!(out.stdout.is_empty(), "{box_name} {mode} wrote to stdout");
         };
+        // Each box's own reports, which the launcher makes and the probe never does (SKEIN-1896),
+        // under the fleet root `box_shell` gives the script.
+        let reports = store_tmp.join(".box-script/fleet/.skein/reports");
+        for name in ["alpha", "beta"] {
+            fs::create_dir_all(reports.join(name)).unwrap();
+        }
         report("alpha", "working");
         report("beta", "waiting");
 
         let status = |name: &str| -> serde_json::Value {
-            let p = store.join("status").join(format!("{name}.json"));
+            let p = reports.join(name).join("turn.json");
             serde_json::from_str(
                 &fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
             )
@@ -1879,17 +1922,15 @@ mod tests {
         assert_eq!(status("alpha")["status"], "working");
         assert_eq!(status("beta")["status"], "waiting");
         assert!(
-            !store.join("status").join("skein-fleet.json").exists(),
+            !reports.join("skein-fleet").exists(),
             "a box must never report under the name of the sandbox holding it"
         );
         // The heartbeat is per box too: hook health that pools every box into one log cannot say
-        // WHICH box's probes have gone quiet, which is the only question it is asked.
+        // WHICH box's probes have gone quiet, which is the only question it is asked. In each
+        // box's own reports, where no other box can write it (SKEIN-1948).
         for name in ["alpha", "beta"] {
             assert!(
-                store
-                    .join("hook-log")
-                    .join(format!("{name}.jsonl"))
-                    .exists(),
+                reports.join(name).join("hook-log.jsonl").exists(),
                 "{name} left no heartbeat"
             );
         }
@@ -2110,7 +2151,11 @@ mod tests {
                 if seeded.contains(p) {
                     continue;
                 }
-                let rel = p.strip_prefix(&store).unwrap_or(p).to_string_lossy();
+                let rel = p
+                    .strip_prefix(&store)
+                    .or_else(|_| p.strip_prefix(&fleet_root))
+                    .unwrap_or(p)
+                    .to_string_lossy();
                 assert!(
                     !rel.contains(vm),
                     "{script} filed a signal under the sandbox's name: {rel}"
@@ -2141,13 +2186,22 @@ mod tests {
             }
         };
 
+        // What a probe writes: the store, and since SKEIN-1896 and SKEIN-1948 the box's own reports,
+        // which the launcher makes for `alpha` and nobody else.
+        let reports = fleet_root.join(".skein").join("reports");
+        fs::create_dir_all(reports.join("alpha")).unwrap();
+        let written = || {
+            let mut all = files(&store);
+            all.extend(files(&reports));
+            all
+        };
         for (script, args, stdin) in probes {
             // A fresh pending brief per pass, since box-handoff.sh consumes the one it finds.
             for p in &seeded {
                 fs::write(p, "brief\n").unwrap();
             }
             // 1. The box says who it is. It writes, and under its own name.
-            let before = files(&store);
+            let before = written();
             let out = run(
                 script,
                 args,
@@ -2157,7 +2211,7 @@ mod tests {
                 &fleet_root,
             );
             assert!(out.status.success(), "{script}: {out:?}");
-            let after = files(&store);
+            let after = written();
             assert!(
                 after != before,
                 "{script} wrote nothing at all, so this test is not exercising it"
@@ -2166,10 +2220,10 @@ mod tests {
 
             // 2. A shared sandbox with no SKEIN_BOX: the old chain wrote `skein-fleet.*` here, on
             //    top of whatever already owned that name. Nothing at all is written now.
-            let before = files(&store);
+            let before = written();
             let out = run(script, args, stdin, None, "skein-fleet", &fleet_root);
             assert!(out.status.success(), "{script}: {out:?}");
-            let after = files(&store);
+            let after = written();
             no_sandbox_named(&after, script, "skein-fleet");
             if *script != "sandbox-bootstrap.sh" {
                 // sandbox-bootstrap.sh is the exception and says so in its own comment: most of
@@ -2185,10 +2239,10 @@ mod tests {
 
             // 3. No SKEIN_BOX and no launcher in this sandbox. Fails if box-self.sh's per-VM arm
             //    is put back: the script files under `old-style-box`, the sandbox's name.
-            let before = files(&store);
+            let before = written();
             let out = run(script, args, stdin, None, "old-style-box", &vm_root);
             assert!(out.status.success(), "{script}: {out:?}");
-            let after = files(&store);
+            let after = written();
             no_sandbox_named(&after, script, "old-style-box");
             if *script != "sandbox-bootstrap.sh" {
                 assert_eq!(
@@ -2240,8 +2294,8 @@ mod tests {
         // The signals whose reader can CHECK the filename rather than believe it say so inside the
         // file. Not every probe can: a journal `.md` is opaque bytes with nowhere to put a name,
         // and for it the refusal above is the whole fix.
-        let claims = |kind: &str, name: &str| -> String {
-            let p = store.join(kind).join(format!("{name}.json"));
+        let claims = |file: &str, name: &str| -> String {
+            let p = reports.join(name).join(file);
             let v: serde_json::Value = serde_json::from_str(
                 &fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
             )
@@ -2251,11 +2305,11 @@ mod tests {
                 .unwrap_or_default()
                 .to_string()
         };
-        for kind in ["status", "sessions", "tasks"] {
+        for kind in ["turn.json", "session.json", "task.json"] {
             assert_eq!(
                 claims(kind, "alpha"),
                 "alpha",
-                "{kind}/alpha.json does not say whose it is, so the filename is a claim nothing \
+                "alpha's {kind} does not say whose it is, so the directory is a claim nothing \
                  can check"
             );
         }
@@ -2263,7 +2317,7 @@ mod tests {
         // The reader's half, on the file the probe actually wrote. Read under any other name it is
         // refused rather than believed.
         let status: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(store.join("status").join("alpha.json")).unwrap(),
+            &fs::read_to_string(reports.join("alpha").join("turn.json")).unwrap(),
         )
         .unwrap();
         assert!(crate::signals::signal_is_ours(&status, "alpha"));
@@ -2294,7 +2348,7 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_SHARED", home.join("store"));
+        register_store(&home.join("store"), &["web"]);
         let offsets = home.join("store").join("telemetry").join(".offsets");
         fs::create_dir_all(&offsets).unwrap();
         let old = ["web-main", "lattice.feat-design"];
@@ -2559,6 +2613,10 @@ mod tests {
         ensure_store(&store).unwrap();
         fs::create_dir_all(tree.join(".claude")).unwrap();
         std::os::unix::fs::symlink(store.join("skein"), tree.join(".claude/skein")).unwrap();
+        // The box's own reports, which the launcher makes, under the fleet root `box_shell` gives
+        // the script: where the badge goes (SKEIN-1948).
+        let reports = home.join(".box-script/fleet/.skein/reports/b1");
+        fs::create_dir_all(&reports).unwrap();
         let out = box_shell(&home)
             .arg(store.join("skein").join("bin").join("box-diff.sh"))
             .env("SKEIN_BOX", "b1")
@@ -2567,17 +2625,16 @@ mod tests {
             .expect("run box-diff.sh");
         assert!(out.status.success());
         let stat: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(store.join("diffs").join("b1.json")).unwrap())
-                .unwrap();
+            serde_json::from_str(&fs::read_to_string(reports.join("diff.json")).unwrap()).unwrap();
         assert_eq!(
             stat["files"], 1,
             "only the box's own file, not develop's two: {stat}"
         );
         // The shortstat is all it writes: the patch and the commit list had no reader (SKEIN-1803).
-        for gone in ["b1.patch", "b1.commits"] {
+        for gone in ["diffs/b1.patch", "diffs/b1.commits", "diffs/b1.json"] {
             assert!(
-                !store.join("diffs").join(gone).exists(),
-                "box-diff.sh still writes {gone}, which nothing reads"
+                !store.join(gone).exists(),
+                "box-diff.sh still writes {gone} into the store, which nothing reads"
             );
         }
     }
@@ -2658,8 +2715,11 @@ mod tests {
                     .expect("bash");
                 assert!(out.status.success(), "{command}: {out:?}");
             };
+            // Into the box's own reports, which the launcher makes (SKEIN-1896).
+            let turn = crate::reports::report("example", crate::reports::TURN);
+            fs::create_dir_all(turn.parent().unwrap()).unwrap();
             let status = || {
-                let text = fs::read_to_string(store.join("status/example.json"))
+                let text = fs::read_to_string(&turn)
                     .unwrap_or_else(|e| panic!("{path}'s hook wrote no state: {e}"));
                 let v: serde_json::Value = serde_json::from_str(&text).expect(&text);
                 v["status"].as_str().unwrap_or_default().to_string()
@@ -2668,7 +2728,7 @@ mod tests {
             assert_eq!(status(), "working", "through {path}");
             run("Stop", r#"box-status.sh" waiting"#);
             assert_eq!(status(), "waiting", "through {path}");
-            fs::remove_file(store.join("status/example.json")).unwrap();
+            fs::remove_file(&turn).unwrap();
         }
     }
 

@@ -426,13 +426,7 @@ pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> 
 /// that judges every kind (`inbox::copy_box`); this one is for the readers that want a request
 /// filed since skein's last pass now: the Inbox, the owner's press, and the browser pass.
 pub fn copy_every_box() {
-    let mut boxes = crate::outbox::outbox_boxes();
-    boxes.extend(crate::outbox::box_dirs(std::path::Path::new(
-        &requests_dir(),
-    )));
-    boxes.sort();
-    boxes.dedup();
-    for name in boxes {
+    for name in crate::outbox::filing_boxes(&[requests_dir()]) {
         if let Err(e) = copy_box(&name) {
             eprintln!("skein: {name}'s package requests were not read: {e}");
         }
@@ -1118,7 +1112,7 @@ impl From<String> for NotRun {
 /// beside the inbox locks and out of every box's reach for the same reason
 /// (`mailbox::inbox_lock_path`).
 ///
-/// **An flock, not a lease file with a deadline** (architecture §2.4 describes the second). The
+/// **An flock, not a lease file with a deadline** (docs/decisions/five-nouns-replace-the-primitives.md §2.4 describes the second). The
 /// kernel lets go of an flock when the process holding it dies, so a server that stops mid-install
 /// leaves nothing held, and the next pass takes the lease over at once. A deadline would have to
 /// outlast apt's own fifteen minutes before a stopped install could be taken over, and could
@@ -1744,7 +1738,7 @@ mod tests {
     }
 
     /// **A box takes back a waiting package request, replaces one, and cannot take back one the
-    /// owner granted** (SKEIN-1517, §4 of the design).
+    /// owner granted** (SKEIN-1517, §4 of `docs/designs/one-outbox.md`).
     ///
     /// A withdrawn request leaves the Inbox, reads `withdrawn` naming the withdrawal, and a press on
     /// it is refused saying the box withdrew it. A request that supersedes a waiting one takes its

@@ -100,7 +100,6 @@ fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ github_app_id:
 fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({ identities: ["personal", "work", "lab"].map(id => ({ id, name: id })) }));
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
   { id: "alpha", source: "https://github.com/acme/alpha.git" },
   { id: "beta", source: "https://github.com/acme/beta.git" },
@@ -117,7 +116,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
     SKEIN_LS_CMD: "echo []",
     SKEIN_SELF: "",
   },

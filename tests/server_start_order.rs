@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{skein_server, Scratch};
+use common::{free_port, skein_server, Scratch};
 use skein::doorway::{FIRST, INHERITED_ONLY};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -54,14 +54,6 @@ impl Drop for Kid {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// Block until something answers an HTTP request on `addr`, failing at once if the child exits.
@@ -171,8 +163,6 @@ fn nothing_the_server_starts_inherits_the_socket_activation_variables() {
     // Never 7878: the port `heal_fleet` would open a door on, were the stand-in to let it run.
     .env("SKEIN_SERVER_PORT", free_port().to_string())
     .env("SKEIN_WARDEN", "127.0.0.1:1")
-    .env("SKEIN_REGISTRY", "")
-    .env_remove("SKEIN_SHARED")
     .env_remove(skein::apiauth::IN_BOX)
     .env("LISTEN_FDS", "1")
     .env_remove("LISTEN_PID")

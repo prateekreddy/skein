@@ -245,7 +245,7 @@ fn a_box_cannot_choose_the_pid_skein_records_as_its_address() {
         ),
         Err(refused)
             if !(refused.contains("not in this box")
-                && refused.contains("skein restart anchor-hostile")) =>
+                && refused.contains("stop anchor-hostile with Stop, in Settings on its page")) =>
         {
             wrong.push(format!(
                 "SIBLING: the refusal does not say what was wrong and what to do: {refused}"

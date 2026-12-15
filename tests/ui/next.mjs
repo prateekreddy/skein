@@ -78,7 +78,6 @@ fs.mkdirSync(path.join(home, "places"), { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 // `gamma` has no box at all, and still gets its line.
 fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify(["alpha", "beta", "gamma"].map(id => ({
   id, source: `/src/${id}`, work: path.join(root, "work", id), store: path.join(root, "store", id),
@@ -113,7 +112,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
     SKEIN_LS_CMD: `${sbx} ls --json`,
     SKEIN_ATTACH_CMD: `exec ${attach}`,
     PATH: `${bin}:${process.env.PATH}`,
@@ -443,7 +441,7 @@ await check("a visitor with no token is told how to open the cockpit, not shown 
   const said = await visitor.locator("#noauth").innerText();
   // `apiauth::OPEN_FROM_THE_HOST`, as the API's own refusal gives it.
   const line = 'open "http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)"';
-  for (const want of ["token", line, "skein doctor"]) {
+  for (const want of ["token", line, "the install's last words"]) {
     if (!said.includes(want)) throw new Error(`the wall never says ${JSON.stringify(want)}: ${said}`);
   }
   // It covers the page: the empty rail behind it is not to be read as "no boxes".

@@ -83,14 +83,14 @@ that a fleet can be destroyed, recreated and remounted with nothing lost. That n
   bind-mounted into boxes while `~/.skein` itself is not — "checked, not assumed". Mounting a volume
   root whole puts `credentials/`, `api-token`, `github-pats/` and `tokens/` inside every box's reach
   on the shared uid. The cover is an **inversion derived per box** — tmpfs the state
-  root, bind back what this box needs — not a list of things to hide (architecture §9.5.2).
+  root, bind back what this box needs — not a list of things to hide (`docs/decisions/a-box-is-covered-not-enumerated.md`, R2).
   **Done** (`d1c078c`, `0ad554e`, `5a4179d`, `2f15f38`): the cover is derived per box; declared state
   is not under any mount at all; the volume root and its credentials are stated as a property over a
   *walk of the whole volume*, so a secret written tomorrow at a path nobody listed is private without
   anybody listing it; and a repo pointed at the volume (the since-removed `skein add --store ~/.skein`, or `/`) is
   refused rather than mounted. The host's working checkout left the sandbox entirely.
 - **`places/` holds the box anchors**, which are volume state but **declared** and under the cover,
-  stamped with the sandbox generation (architecture §9.5.1). Moving them without the stamp is how a
+  stamped with the sandbox generation (`docs/decisions/skein-and-its-boxes-share-one-uid.md`). Moving them without the stamp is how a
   rebuilt fleet re-enters a recycled pid. **Done**: the record carries `(generation, pid, starttime)`
   and a crossing is refused when any of the three disagrees — the generation guards a sandbox cycle,
   `starttime` guards pid reuse within one.
@@ -173,8 +173,8 @@ What step 3 does not close, stated where it will be looked for: with the uid spl
 any process at the host uid can reach the warden's file descriptors, so the approval guarantee is
 against a *box* rather than against a compromised skein on the same machine (§8.1).
 
-**4 — The mount cover, then move in.** The cover is a gate rather than a follow-up (architecture
-§9.5). The uid split that was planned between them was declined (4b).
+**4 — The mount cover, then move in.** The cover is a gate rather than a follow-up
+(`docs/decisions/a-box-is-covered-not-enumerated.md`). The uid split that was planned between them was declined (4b).
 
 **4a — the cover. Done** (`029c10b`, `d1c078c`) — SKEIN-3. `tmpfs` the state root and bind back what
 a box needs, *derived per box*: `src/box-session.sh` covers the fleet root and the box-state parent,
@@ -190,7 +190,7 @@ mounted into the sandbox uncovered.
 **4b — the uid split. Declined** (2026-11-22, SKEIN-1490;
 [`docs/decisions/repos-are-the-trust-boundary.md`](decisions/repos-are-the-trust-boundary.md)).
 It was skein on its own uid, boxes on theirs, every crossing through `sudo -u <box uid>`;
-architecture §9.5.1 keeps the design as the record of what was weighed. The decision settles that a
+`docs/decisions/skein-and-its-boxes-share-one-uid.md` keeps the design as the record of what was weighed. The decision settles that a
 box is accident-prone, not hostile, and declines the stronger walls that only a box meaning harm
 would test. What the split alone closes is exactly that: a box signalling or killing skein, and a
 box that defeats its own mount namespace becoming skein's peer. The cover (4a) already closes what
@@ -208,7 +208,7 @@ work: what is left open is what only a box meaning harm would use, which the tru
 | requirement | shape of the work | notes |
 |---|---|---|
 | ~~R3 control API on a covered socket~~ **dropped, deliberately** | the port stays; §9.5 R3 names what that leaves open | the owner's call: a browser cannot open a socket, and every way of keeping a working URL cost more than the exposure |
-| ~~R4 no shared writable executable path~~ **done between repos** | a copy-on-write `~/.local` and a read-only npm prefix per box (SKEIN-963, SKEIN-968); caches and installed tools in one area per repo (SKEIN-1350, SKEIN-1431) | within a repo the area stays shared, by the trust decision; architecture §9.2 path 1 |
+| ~~R4 no shared writable executable path~~ **done between repos** | a copy-on-write `~/.local` and a read-only npm prefix per box (SKEIN-963, SKEIN-968); caches and installed tools in one area per repo (SKEIN-1350, SKEIN-1431) | within a repo the area stays shared, by the trust decision; `docs/decisions/a-box-is-covered-not-enumerated.md` §9.2 path 1 |
 | ~~R5 warden secret under the cover~~ **done** | the warden mints it, skein reads it, checked before routing | fails closed: a warden that cannot read its own copy refuses everything and says which failure it is |
 | ~~R6 audit log, warden-written, host-side~~ **done** | the sink endpoint, and skein reporting into it | never compilable-out; §9.5 R6 lists what is and is not logged |
 | R7 credentials never win on self-asserted freshness | ~~replace the expiry comparison~~ — **done**: the comparison could not be fixed, the *direction* was | The expiry is a field inside a file a box writes, and a box legitimately holds the refresh token — so nothing it can produce honestly it cannot also produce dishonestly, and no field in that file is evidence about it. The fleet's login now flows **down only**; a box's reaches the fleet solely when the fleet has none, where there is nothing to poison. Cost, stated: a token refreshed in a box no longer improves the fleet's copy, which ages until `skein login`. |
@@ -689,7 +689,7 @@ skipped-files report.
 ## 6. Underspecified — settle before two engineers build incompatible things
 
 - **Signal schema**: identity/key, value type, how cost is expressed, and who enforces the
-  budget. *(Fusion is no longer here — architecture §2.2 defines it, matched against the code.)*
+  budget. *(Fusion is no longer here — `docs/decisions/a-signal-says-where-it-came-from.md` §2.2 defines it, matched against the code.)*
 - **Operation failure model**: partial progress, check-passes-but-doer-errored, what the reconciler
   runs on, and stuck versus slow — which the gate story says is the most important distinction here.
 - **The component list versus the surface**: eight components against ~155 elements. Missing at
@@ -713,7 +713,7 @@ check is a claim about some build, and twice they have been pinned on the wrong 
 1. **The cockpit's door is open before any box exists.** Inside the sandbox, `ss -ltnp | grep
    :7878` names `server-doorway.py` on a fleet that has only been created. *Failure means* the port
    stood free for an interval after create, and the first box to bind it in that interval becomes
-   the cockpit and is handed the fleet token (architecture §9.4) — the one failure here that is a
+   the cockpit and is handed the fleet token (architecture §3) — the one failure here that is a
    security failure rather than an inconvenience. An upgrade must keep the same socket: re-running
    `bootstrap.sh` (or `-USR1` to the doorway) leaves its pid and its listening descriptor unchanged,
    and an open tab reconnects on the same URL. And the door comes back by itself: after `kill -9` of
@@ -742,7 +742,8 @@ check is a claim about some build, and twice they have been pinned on the wrong 
    warden each read their own environment: point one at a volume with `SKEIN_HOME` and not the
    other, and every request is refused for a mismatched secret, which reads as a broken warden
    rather than as a disagreement — skein then shows the tunnel's line instead.
-6. **Turn state is attributed to its box.** A running box's `<store>/status/<box>.mod.json` carries
+6. **Turn state is attributed to its box.** It is in the box's own reports, which no other box can
+   write (`<fleet root>/.skein/reports/<box>/`, SKEIN-1896). A running box's `mod.json` there carries
    `"box":"<that box>"`, and one naming another box or none is read as no signal. Its hook edge,
-   `<store>/status/<box>.json`, carries the same; one without it is accepted on purpose, so a box on
+   `turn.json`, carries the same; one without it is accepted on purpose, so a box on
    an older probe does not go dark, but it is not checked either.

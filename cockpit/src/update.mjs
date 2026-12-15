@@ -72,7 +72,7 @@ export const UPD_WORDS = {
     env: "GitHub refused the token in $GH_TOKEN, so the check asked without it. Set a new one where skein-server gets its environment (for a fleet: sbx secret set github --sandbox <fleet> on your host), then restart skein.",
     repo: "GitHub refused the token you stored for this repository, so the check asked without it. Replace it under Settings → GitHub identities.",
     read: "GitHub refused your read token, so the check asked without it. Replace it under Settings → GitHub identities → Read-only token.",
-    gh: "GitHub refused the host's gh login, so the check asked without it. Run gh auth login again on the host, then restart skein.",
+    gh: "GitHub refused the gh login of the fleet sandbox skein runs in, so the check asked without it. Run gh auth login again in that sandbox's own shell (not in a box, whose home is its own), then restart skein.",
   })[source] || "GitHub refused your stored token, so the check asked without it. Replace it under Settings → GitHub identities.",
   update: "Update skein",
   updating: "Updating…",
@@ -151,7 +151,7 @@ export function updVerdict(u) {
 }
 
 // The lasting line for an update whose build never answered, from `/api/update`'s `release`
-// (`fleet::ReleaseState`): `{ text, why }`, or null when the cockpit did not fall back. Only
+// (`state::release::Shown`): `{ text, why }`, or null when the cockpit did not fall back. Only
 // `rolled-back` is said here: with `stopped` nothing serves this page, and the doorway's own page
 // says it. `before-releases` is the release name bootstrap.sh gives an install from before releases
 // were kept, whose build has no revision to put in the slot.
@@ -164,7 +164,7 @@ export function updFellBack(r) {
   return { text, why: r.failed_why ? UPD_WORDS.fellBackWhy(r.failed_why) : "" };
 }
 
-// The lasting line for a person's Roll back, from `/api/update`'s `release` (`fleet::ReleaseState`
+// The lasting line for a person's Roll back, from `/api/update`'s `release` (`state::release::Shown`
 // with `state` `rolled-back-by-person`): `{ text, why }`, or null when they did not roll back.
 // `serving` is the build they went back to and `previous` the newer one they left.
 export function updRolledBack(r) {
@@ -177,7 +177,7 @@ export function updRolledBack(r) {
 }
 
 // The lasting line for an update whose new doorway did not start, from `/api/update`'s `release`
-// (`fleet::ReleaseState` with `state` `doorway-restored`, `fleet::DOORWAY_RESTORED`): `{ text, why }`,
+// (`state::release::Shown` with `state` `doorway-restored`, `fleet::DOORWAY_RESTORED`): `{ text, why }`,
 // or null when the doorway was not put back. `serving` is the new build, which is answering.
 export function updDoorwayRestored(r) {
   if (!r || r.state !== "doorway-restored") return null;

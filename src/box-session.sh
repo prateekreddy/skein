@@ -58,31 +58,20 @@ set -uo pipefail
 # runs at FLEET scope — outside any box's mount namespace, where `sudo` works, where `/boxes` is
 # whole, and where the fleet agent's token is a readable file.
 #
-# What it replaces: the PATH inherited from the fleet agent, which is a login shell's. On this
-# substrate that begins `~/.local/bin:/usr/local/share/npm-global/bin:…`, and both of those are
-# uid 1000 — the same uid every box runs as. `.local` was bound read-WRITE into every one of them
-# when this was written, so that eleven boxes shared one toolchain instead of paying for it each,
-# and a box that dropped a `sudo`, a `jq`, a `python3` or a `bwrap` into `~/.local/bin` had it run
-# here, at fleet scope, with the real one still sitting behind it on the path. Nothing about that
-# needed an exploit: it was a file copy into a directory the box already wrote.
+# The PATH inherited from the fleet agent is a login shell's, and on this substrate it begins
+# `~/.local/bin:/usr/local/share/npm-global/bin:…`: directories of uid 1000, the uid every box runs
+# as. A box that could drop a `sudo`, a `jq`, a `python3` or a `bwrap` into one of them would have
+# it run here, at fleet scope, with the real one still behind it on the path. A box cannot write
+# either today (`.local` is a copy-on-write overlay per box and the npm prefix is read-only in a box,
+# `overlay_paths` below, SKEIN-963/968), and this export holds regardless: a fleet-scope script does
+# not resolve its commands through anything a box can reach, by construction rather than because of
+# today's mounts. One export covers every `sudo`, `python3`, `bwrap` and `tmux` this script runs,
+# including the ones a later edit adds; resolving one binary at a time against a fixed PATH covers
+# only the ones somebody thought of.
 #
-# `.local` is a copy-on-write overlay per box now and `/usr/local/share/npm-global` is read-only in
-# a box (`overlay_paths` below, SKEIN-963/968), so neither half of that sentence is still live —
-# and this export stays exactly as it is, because the reason it exists is that a fleet-scope script
-# must not resolve its commands through anything a box can reach, and "cannot today" is a weaker
-# claim than "does not, by construction".
-#
-# The narrow fix — resolving one binary against a fixed PATH — was already here, for `tmux`, and
-# the seventeen `sudo` calls, the two `python3` calls and the `bwrap` below went on resolving through
-# the inherited one. A single export is the only spelling that covers the ones nobody thought of,
-# including the ones a later edit adds.
-#
-# It DOES reach inside a box, so the box's own PATH is decided here as well.
-#
-# This paragraph used to say the opposite: that the `bash -lc` under `exec bwrap` at the end of this
-# file "rebuilds PATH from the profile exactly as before", and that a fixed PATH here therefore
-# could not reach a box. Every clause of that is false on this substrate, and the measurement is
-# here instead of the belief:
+# It DOES reach inside a box, so the box's own PATH is decided here as well. An `export` is
+# inherited by the `bash` under `exec bwrap` at the end of this file like any other variable, and
+# nothing rebuilds it there:
 #
 #   $ ls ~/.profile ~/.bash_profile ~/.bash_login      # in the sandbox, and in every box
 #   (nothing: no box's private home under the fleet root has one, and nor does the sandbox's)
@@ -93,14 +82,9 @@ set -uo pipefail
 #   /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 #   /usr/local/bin/claude
 #
-# An `export` is inherited by that child like any other variable, a login shell rebuilds nothing,
-# and a box runs on the PATH it was handed. So the belief was not a harmless simplification: left
-# alone it hands every agent session the fixed six, with no `~/.local/bin` in it, which is the very
-# thing the old paragraph said must not happen. The `claude` a box ran would be the substrate's
-# copy rather than the one the fleet installs and shares. It never bit only because the sandbox was
-# carrying an older copy of this file with no `export PATH=` line at all, so the next install of the
-# launcher is what would have exposed it (SKEIN-851). `Place::wrap` in `src/place/argv.rs` reached
-# the same conclusion one file over, for a crossing, by the same route (SKEIN-832).
+# So a box runs on the PATH it is handed, and left at the fixed six it would have no `~/.local/bin`
+# and run the substrate's `claude` rather than the one the fleet installs and shares (SKEIN-851).
+# `Place::wrap` in `src/place/argv.rs` decides a crossing's PATH the same way (SKEIN-832).
 #
 # `box_path` below is what the session gets instead: the box's own `~/.local/bin`, then the shared
 # npm prefix, then exactly the six above. Three things about it are deliberate.
@@ -119,16 +103,14 @@ set -uo pipefail
 #     `tests/isolation_bwrap/path.rs::a_box_session_and_a_crossing_into_it_agree_on_the_boxs_path`
 #     measures both and fails on the difference.
 #   * It is exported INSIDE the block `bwrap` runs, not here and not through `--setenv`. That block
-#     was a login shell, and the export was placed after the profile it sourced so that no profile
-#     could undo it. It sources no profile at all now (SKEIN-1492, at the foot of this file), so
-#     nothing a box writes runs before the export or before the box's tmux server starts. Exporting
-#     it here would be worse than useless: it would put a box-writable directory in front of
-#     `bwrap` itself, which is the whole of ISO-1.
+#     sources no profile (SKEIN-1492, at the foot of this file), so nothing a box writes runs
+#     before the export or before the box's tmux server starts. Exported here it would put a
+#     box-writable directory in front of `bwrap` itself, which is the whole of ISO-1.
 #
-# That export stopped SKEIN's own scripts being one of the things a box can decide. `overlay_paths`
-# and the `--ro-bind` beside it finish the other half: neither entry of `box_path` is writable from
-# inside a box any more, so the agent one box runs is no longer a file another box can replace.
-# Boxes remain one trust domain for their STATE — §9.2 says so and it is still true — but the
+# The export above keeps skein's own scripts out of what a box can decide. `overlay_paths` and the
+# `--ro-bind` beside it are the other half: neither entry of `box_path` is writable from inside a
+# box, so the agent one box runs is not a file another box can replace.
+# Boxes remain one trust domain for their STATE — docs/decisions/a-box-is-covered-not-enumerated.md §9.2 says so and it is still true — but the
 # domain's membership is no longer writable from inside it (SKEIN-963, SKEIN-968).
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # The third entry is the repo's tools area, bound at `~/.repo-tools` in every box of the repo (SKEIN-1431):
@@ -315,7 +297,7 @@ apply_fleet_ceilings() {
     sudo -n sh -c 'echo "$1" > "$2"' _ "${mib}M" "$dir/memory.min" 2>/dev/null || true
   done
 
-  # What a container is worth against a box when both want the machine (architecture §9.5).
+  # What a container is worth against a box when both want the machine (docs/decisions/a-box-is-covered-not-enumerated.md, R11).
   #
   # **A weight, not a cap.** A `cpu.max` would idle cores while a container waits, which is the waste
   # the paragraph below rejects for boxes and rejects here for the same reason: when nothing else
@@ -415,6 +397,31 @@ jq_will_run() {
     "$(command -v jq)" "$rc" "${said:-it said nothing}" >&2
   return 1
 }
+
+# **The agent session this box's engine names now**, or nothing (SKEIN-1951): the `session` of the
+# box's engine signal, `mod.json` in its own reports (SKEIN-1896), which the plugin's attention
+# module writes and moves to the new session at a `/clear` or a resume (`keep`). What an envelope's
+# `session` is stamped from, by both shims below and by skein-mcp (`--live-session`), because it is
+# what the host judges an answer late against (`transcript::session_ended`): stamped from anything
+# else, the two can disagree. `CLAUDE_CODE_SESSION_ID` was that source, and it is fixed when a
+# process starts, so skein-mcp, started once with the CLI, went on naming the session a `/clear` had
+# ended. The reports and the box are box-self.sh's answer, as they are for the module that writes
+# the file; nothing is printed where either is unknown, or the file is not the mod's for this box,
+# and then the envelope names no session, and no answer to it is late for its session's sake.
+live_session() (
+  self="${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/box-self.sh"
+  [ -r "$self" ] && . "$self" 2>/dev/null || exit 0
+  reports="$(skein_box_reports)" && name="$(skein_box_name)" || exit 0
+  jq -r --arg box "$name" \
+    'select(.from == "mod" and .box == $box) | .session // empty
+      | select(type == "string" and test("^[A-Za-z0-9_-]{1,128}$"))' \
+    "$reports/mod.json" 2>/dev/null || true
+)
+
+if [ "${1-}" = "--live-session" ]; then
+  live_session
+  exit 0
+fi
 
 # Where a box files a request for a system package, and where the host reads it back.
 #
@@ -651,11 +658,11 @@ request_package() {
        '{id:$id, box:$box, kind:$kind, packages:$ARGS.positional, why:$why, asked:$asked}' \
        --args "${packages[@]}" 2>&1 >"$tmp")" || rc=$?
   else
-    # The envelope of §2.2: the box's clock in `at`, trusted for nothing, and the agent session
-    # that asked when this runs under one, so an answer that comes once another session runs here
+    # The envelope of `docs/designs/one-outbox.md` §2.2: the box's clock in `at`, trusted for nothing, and the agent session
+    # its engine names now (`live_session`), so an answer that comes once another session runs here
     # is told as late (SKEIN-1566, `transcript::answered_late`).
     said="$(jq -n --arg id "$id" --arg manager "$kind" --arg why "$why" --arg at "$asked" \
-       --arg session "${CLAUDE_CODE_SESSION_ID-}" \
+       --arg session "$(live_session)" \
        '{schema:1, id:$id, kind:"package", at:$at,
          body:{manager:$manager, packages:$ARGS.positional, why:$why}}
         + (if ($session | test("^[A-Za-z0-9_-]{1,128}$")) then {session:$session} else {} end)' \
@@ -866,9 +873,9 @@ request_write() {
        --arg asked "$asked" \
        '{id:$id, box:$box, repo:$repo, reason:$reason, asked:$asked}' 2>&1 >"$tmp")" || rc=$?
   else
-    # The envelope of §2.2, with the session that asked, as `request_package` writes it.
+    # The envelope of `docs/designs/one-outbox.md` §2.2, with the session that asked, as `request_package` writes it.
     said="$(jq -n --arg id "$id" --arg repo "$repo" --arg reason "$reason" --arg at "$asked" \
-       --arg session "${CLAUDE_CODE_SESSION_ID-}" \
+       --arg session "$(live_session)" \
        '{schema:1, id:$id, kind:"write", at:$at, body:{repo:$repo, reason:$reason}}
         + (if ($session | test("^[A-Za-z0-9_-]{1,128}$")) then {session:$session} else {} end)' \
        2>&1 >"$tmp")" || rc=$?
@@ -1548,14 +1555,15 @@ for rel in "${login_rels[@]}"; do
       # model call skein made with the fleet's copy came back refused; skein makes no model calls
       # since SKEIN-1802, and that evidence went with them.) So a token refreshed in a box reaches
       # its siblings within the minute and reaches the fleet's canonical copy only once the
-      # fleet's has stopped holding a login. Until then the answer is `skein login`.
+      # fleet's has stopped holding a login. Until then the answer is signing the fleet in again,
+      # which no box can do (SKEIN-1939: this named `skein login`, and no box has a `skein`).
       #
       # The line says that and no more (SKEIN-1819). A fleet copy that was revoked, or superseded
       # by a refresh, while its refresh token still claims a future expiry reads exactly like a
       # working one, and nothing skein still holds can tell them apart: the box's agent reporting
       # an auth failure is a file in the repo's store every box writes, requested state and never
       # authoritative (architecture §2.1), so it cannot be what unlocks the fleet's copy (ISO-5).
-      echo "skein: ${SKEIN_BOX:-this box} has a longer-lived $rel than the fleet's; a box cannot write the fleet's copy, so it reaches the other boxes within the minute and the fleet's own only once the fleet's holds no login or its refresh token has expired. A fleet copy revoked before then is not noticed, so if boxes are being signed out, run \`skein login\` to replace it now" >&2
+      echo "skein: ${SKEIN_BOX:-this box} has a longer-lived $rel than the fleet's; a box cannot write the fleet's copy, so it reaches the other boxes within the minute and the fleet's own only once the fleet's holds no login or its refresh token has expired. A fleet copy revoked before then is not noticed, so if boxes are being signed out, the fleet's own login needs signing in again" >&2
     fi
   elif [ -n "$canon_life" ]; then
     merge_login "$canon" "$mine"
@@ -2293,6 +2301,16 @@ unset asking drop
 outbox="${SKEIN_FLEET_ROOT:-/boxes}/.skein/outbox/$box"
 mkdir -p "$outbox" 2>/dev/null || true
 
+# --- This box's reports (SKEIN-1896) -------------------------------------------------------------
+#
+# `<fleet root>/.skein/reports/<box>/` is where the box writes what it says about itself: its turn
+# state, its engine's word, what became of its agent's process, its last words and its task
+# (`src/reports.rs`). They were in the repo's store, which every box of the repo can write, so any
+# box could set another's row on the board. Made here, for every box, for the outbox's reasons, and
+# covered and bound back below the same way.
+reports="${SKEIN_FLEET_ROOT:-/boxes}/.skein/reports/$box"
+mkdir -p "$reports" 2>/dev/null || true
+
 # --- One box cannot see another's files ----------------------------------------------------------
 #
 # Measured on this fleet, from inside a box, before any of this existed:
@@ -2387,7 +2405,7 @@ while IFS=$'\t' read -r -a wall; do
 done <<SKEIN_WALLS
 ${SKEIN_BOX_WALLS-}
 SKEIN_WALLS
-unset wall wall_ok wall_check wall_at wall_fd outbox
+unset wall wall_ok wall_check wall_at wall_fd outbox reports
 unset SKEIN_BOX_WALLS
 # Which store is this box's, recorded where every script skein ships into the box looks first
 # (`skein_box_store` in box-self.sh, SKEIN-1174): the checkout's git directory, beside the kit's
@@ -2428,8 +2446,8 @@ fi
 # **Where: `<fleet root>/.repo-tools/<repo id>`.** On the fleet's disk, the file system the box
 # roots and their checkouts are on (measured: one device number), so a toolchain unpacks at local
 # disk speed. Under the fleet root and not under `.skein`: `.skein` is skein's own, read-only in
-# every box but for the drop-boxes and the outbox above, and a box-writable directory inside it
-# would be a hole in that rule. A name that begins with a dot, because nothing that lists the fleet
+# every box but for the drop-boxes, the outbox and the reports above, and a box-writable directory
+# inside it would be a hole in that rule. A name that begins with a dot, because nothing that lists the fleet
 # root takes one for a box (`util::valid_name` refuses a box named so). A covered box sees none of
 # it, since the fleet root is under a tmpfs above; this one area is bound back. An uncovered box
 # sees the fleet root whole, every repo's area with it, as it already sees every other box.
@@ -2898,7 +2916,7 @@ unset browsers
 # as the account, exactly as one can re-export the ssh-agent socket path the block binds a file over:
 # a variable anything can set again is not a containment. This narrows the NORMAL path to skein's own
 # credential; escaping it takes intent, and the substrate (a deny-by-default egress policy, SKEIN-926)
-# is what turns intent away. `docs/architecture.md` §9.5/§9.6 carry the mechanism; `docs/threat-model.md`
+# is what turns intent away. `docs/architecture.md` §7 carries the mechanism; `docs/threat-model.md`
 # ("GitHub through the sandbox proxy", and the commands under "Checking this page") and
 # `tests/github_reach_live.rs` carry the reproduction.
 #
@@ -3202,7 +3220,7 @@ unset browsers
 # **The shim is a convention, not a boundary**, exactly as the git shim above is. A box holds the
 # daemon: it can curl the socket directly and ask for anything, or run `docker.real`, and neither
 # carries what this stamps nor meets what this refuses. That is stated where it is decided
-# (architecture §9.5 R11) rather than pretended away, and skein's stop names every running container
+# (docs/decisions/a-box-is-covered-not-enumerated.md, R11) rather than pretended away, and skein's stop names every running container
 # it cannot attribute rather than reporting success over the ones it missed. What the shim buys is
 # that the ordinary command is neither a leak nor an accident.
 #

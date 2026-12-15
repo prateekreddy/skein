@@ -9,13 +9,16 @@
 //! `Blocked::Auth`), which SKEIN-1523 stopped reading, so these checks are now the only place
 //! either is said.
 //!
-//! What is read instead is the boot record the kit writes at every start (`skein-startup.sh`):
-//! `agent_trust` and `agent_login`, read inside the box, as the box, from the two files Claude
-//! Code itself decides these from — `~/.claude.json`'s `projects[<dir>].hasTrustDialogAccepted`
-//! and `hasCompletedOnboarding`, and `~/.claude/.credentials.json`. That is a prediction made from
-//! what Claude Code reads, not an observation of its screen, so it is cleared by the one thing
-//! that proves the prediction wrong or out of date: the box's mod reporting after the record was
-//! written ([`got_past`]). A session whose mod loaded is past both prompts.
+//! What is read instead is what Claude Code itself decides these from. The trust half is the boot
+//! record the kit writes at every start (`skein-startup.sh`): `agent_trust`, read inside the box,
+//! as the box, from `~/.claude.json`'s `projects[<dir>].hasTrustDialogAccepted`. The login half is
+//! read now, from the box's own home ([`box_login`]): `~/.claude/.credentials.json` and
+//! `~/.claude.json`'s `hasCompletedOnboarding`, judged by the login noun (`crate::state::login`).
+//! It used to be a word in the boot record too, `agent_login`, judged once at the start, so a login
+//! the fleet shared into the box afterwards still read as none (SKEIN-1516). Either is a
+//! prediction made from what Claude Code reads, not an observation of its screen, so it is cleared
+//! by the one thing that proves it wrong or out of date: the box's mod reporting after the record
+//! was written ([`got_past`]). A session whose mod loaded is past both prompts.
 //!
 //! The trust half has two overrides in the agent's environment, which the boot record cannot see
 //! (measured on Claude Code 2.1.332, docs/inventory.md §9.1): `CLAUDE_CODE_SANDBOXED` opens no
@@ -29,6 +32,9 @@
 
 use super::*;
 use crate::signals::AgentLaunch;
+pub use crate::state::login::LoginPrompt;
+use crate::state::login::{Credential, Observed};
+use std::path::Path;
 
 /// Why a box's Claude Code will ask whether to trust its tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,49 +46,17 @@ pub enum TrustPrompt {
     IgnoresTrust,
 }
 
-/// What a box's boot record says Claude Code will ask about its login before it can start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoginPrompt {
-    /// No credential at all in the box.
-    Absent,
-    /// A credential whose refresh token has died.
-    Expired,
-    /// A working credential, and `hasCompletedOnboarding` not set, which shows the login screen
-    /// over it all the same.
-    Onboarding,
-}
-
-impl LoginPrompt {
-    fn of(value: &str) -> Option<LoginPrompt> {
-        match value {
-            "absent" => Some(LoginPrompt::Absent),
-            "expired" => Some(LoginPrompt::Expired),
-            "onboarding" => Some(LoginPrompt::Onboarding),
-            // `live`, `unknown`, empty (another runtime) and anything a newer kit writes: no claim.
-            _ => None,
-        }
-    }
-
-    fn says(self) -> &'static str {
-        match self {
-            LoginPrompt::Absent => "has no Claude login",
-            LoginPrompt::Expired => "holds a Claude login whose refresh token has expired",
-            LoginPrompt::Onboarding => "has a Claude login but has never finished onboarding",
-        }
-    }
-}
-
-/// What one box's boot record predicts Claude Code will ask: the trust question, and which login
-/// screen, if any. `unknown` and absent fields are no claim, never a fault.
+/// What one box's boot record predicts Claude Code will ask about trusting its tree. `unknown`
+/// and an absent field are no claim, never a fault.
 ///
 /// `launch` is the box's launch record ([`crate::signals::agent_launch`]). A `started` one that
 /// says the agent's environment and is not older than the boot record decides the trust half: a
 /// sandboxed agent is not asked, and one that ignores persisted trust is, whatever the boot record
 /// says. Both set was not measured; sandboxed is taken to win, since it skips the dialog itself.
-pub fn prompts_of(
+pub fn trust_prompt_of(
     boot: &serde_json::Value,
     launch: Option<&AgentLaunch>,
-) -> (Option<TrustPrompt>, Option<LoginPrompt>) {
+) -> Option<TrustPrompt> {
     let field = |key: &str| boot.get(key).and_then(|v| v.as_str()).unwrap_or("");
     let booted = boot
         .get("ts")
@@ -92,12 +66,61 @@ pub fn prompts_of(
     let env = launch
         .filter(|l| booted.is_none_or(|booted| l.at >= booted))
         .and_then(|l| l.trust_env);
-    let trust = match env {
+    match env {
         Some(env) if env.sandboxed => None,
         Some(env) if env.ignore_persisted_trust => Some(TrustPrompt::IgnoresTrust),
         _ => (field("agent_trust") == "asks").then_some(TrustPrompt::Untrusted),
+    }
+}
+
+/// The largest `~/.credentials.json` read: a few hundred bytes in practice.
+const CREDENTIAL_CAP: u64 = 1 << 20;
+/// The largest `~/.claude.json` read. Claude Code keeps every project's history in it, so it grows
+/// with use; past this it is not judged, which is no claim.
+const CONFIG_CAP: u64 = 64 << 20;
+
+/// **What the home at `home` holds of a Claude login, read now** (SKEIN-1516), judged by the login
+/// noun into the sign-in screen Claude Code will open on, if any.
+///
+/// The home is the box's, so this is hostile input read on skein's side, the rule
+/// `fleet::heal_logins` keeps: the home is held open as a [`crate::boxfile::Dir`], `.claude` is
+/// opened through it with `O_NOFOLLOW`, and each file through its held directory by
+/// [`crate::boxfile::read`], which refuses a link, a FIFO and anything past its cap. A file that is
+/// missing or empty is no login, or not onboarded, as Claude Code takes it; one that is a link, not
+/// JSON or too large cannot be judged, which is no claim.
+pub fn box_login(home: &Path, now_ms: i64) -> Option<LoginPrompt> {
+    use crate::boxfile::{read, Dir};
+    use std::io::ErrorKind::NotFound;
+    let home = Dir::open(home).ok()?;
+    let credential = match Dir::open(&home.path(".claude"))
+        .and_then(|claude| read(&claude.path(".credentials.json"), CREDENTIAL_CAP))
+    {
+        Err(e) if e.kind() == NotFound => Some(Credential::Absent),
+        Err(_) => None,
+        Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Some(Credential::Absent),
+        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .map(|_| match crate::fleet::login_state(&bytes, now_ms) {
+                crate::fleet::LoginState::Live => Credential::Live,
+                crate::fleet::LoginState::Expired { .. } => Credential::Expired,
+                crate::fleet::LoginState::Absent => Credential::Absent,
+            }),
     };
-    (trust, LoginPrompt::of(field("agent_login")))
+    let onboarded = match credential {
+        Some(Credential::Live) => match read(&home.path(".claude.json"), CONFIG_CAP) {
+            Err(e) if e.kind() == NotFound => Some(false),
+            Err(_) => None,
+            Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Some(false),
+            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .map(|v| v.get("hasCompletedOnboarding") == Some(&serde_json::Value::Bool(true))),
+        },
+        _ => None,
+    };
+    crate::state::login::derive(&Observed {
+        credential,
+        onboarded,
+    })
 }
 
 /// Whether the box's own mod has reported since its boot record was written: then its session
@@ -175,13 +198,15 @@ pub fn trust_health(asking: &[(String, TrustPrompt)]) -> HealthCheck {
         said.join("; "),
         match why {
             TrustPrompt::Untrusted => format!(
-                "answer Yes in {first}'s terminal (it is the tree skein cloned for it), or `skein \
-                 restart {first}`, which writes the trust again and says why if it cannot"
+                "answer Yes in {first}'s terminal (it is the tree skein cloned for it), or {}: \
+                 its start writes the trust again and says why if it cannot",
+                crate::place::stop_and_reopen(first)
             ),
             TrustPrompt::IgnoresTrust => format!(
                 "answer Yes in {first}'s terminal at each start, or remove \
                  CLAUDE_CODE_IGNORE_PERSISTED_TRUST from wherever {first}'s agent gets its \
-                 environment and `skein restart {first}`"
+                 environment and {}",
+                crate::place::stop_and_reopen(first)
             ),
         },
         costs,
@@ -190,7 +215,7 @@ pub fn trust_health(asking: &[(String, TrustPrompt)]) -> HealthCheck {
 
 /// **The agent-login check**: the boxes whose Claude Code will open on a sign-in screen.
 /// `fleet_live` is the shared-login half: whether the fleet itself holds a login that works, which
-/// decides whether a restart can fix the box or `skein login` has to come first.
+/// decides whether a restart can fix the box or the fleet's own login has to come first.
 pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> HealthCheck {
     let Some((first, _)) = asking.first() else {
         return HealthCheck::satisfied("no box is waiting at Claude Code's sign-in screen");
@@ -203,13 +228,16 @@ pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> Healt
     let check = HealthCheck::unsatisfied(
         format!("{detail}, so Claude Code will ask to sign in before starting"),
         match fleet_live {
+            // Restart on the box's page, or on this row in the Inbox, is the whole box here: a box
+            // at the sign-in screen while the fleet holds a working login is `loginRestartAlso`'s
+            // `login`, which `boxRestartPlan` restarts whole (cockpit/src/login.mjs).
             true => format!(
-                "`skein restart {first}` — the fleet holds a working login, and a start hands it \
-                 to the box"
+                "Restart, on {first}'s page or on this row of the Inbox — the fleet holds a \
+                 working login, and a start hands it to the box"
             ),
             false => format!(
-                "`skein login`, then `skein restart {first}` — the fleet holds no working login, \
-                 so there is none to hand the box"
+                "Log in to claude, on this row of the Inbox, then Restart on {first}'s page — \
+                 the fleet holds no working login, so there is none to hand the box"
             ),
         },
         match fleet_live {
@@ -235,41 +263,93 @@ mod tests {
     use super::*;
     use crate::signals::{EngineRead, EngineSignal, LaunchEvent, TrustEnv};
 
-    fn boot(trust: &str, login: &str) -> serde_json::Value {
+    fn boot(trust: &str) -> serde_json::Value {
         serde_json::json!({
             "ts": "2026-12-10T10:00:00Z",
             "agent_trust": trust,
-            "agent_login": login,
         })
     }
 
-    /// **Each prompt the kit can name is a claim, and every other value is none.** What would make
-    /// it fail: `unknown` (a `~/.claude.json` the kit could not read) read as a prompt, which cries
-    /// wolf over a box that may be fine; or `onboarding` dropped, the case where a box holds a good
-    /// login and still opens on the sign-in screen.
+    /// **Each trust prompt the kit can name is a claim, and every other value is none.** What would
+    /// make it fail: `unknown` (a `~/.claude.json` the kit could not read) read as a prompt, which
+    /// cries wolf over a box that may be fine.
     #[test]
     fn only_what_the_kit_saw_is_a_prompt() {
-        let asks = Some(TrustPrompt::Untrusted);
-        assert_eq!(prompts_of(&boot("asks", "live"), None), (asks, None));
-        assert_eq!(prompts_of(&boot("accepted", "live"), None), (None, None));
-        assert_eq!(prompts_of(&boot("unknown", "unknown"), None), (None, None));
         assert_eq!(
-            prompts_of(&boot("accepted", "absent"), None),
-            (None, Some(LoginPrompt::Absent))
+            trust_prompt_of(&boot("asks"), None),
+            Some(TrustPrompt::Untrusted)
         );
+        assert_eq!(trust_prompt_of(&boot("accepted"), None), None);
+        assert_eq!(trust_prompt_of(&boot("unknown"), None), None);
+        // A kit from before SKEIN-1628, or a box of another runtime: no field, no claim.
+        assert_eq!(trust_prompt_of(&serde_json::json!({"ts": "x"}), None), None);
+    }
+
+    /// **The login prompt is read from the box's home as it is now, never from its boot record**
+    /// (SKEIN-1516). The record is written with `agent_login: absent`, as the kit wrote it for a box
+    /// started before the fleet held a login, and then the home is changed under it the way the
+    /// fleet changes it: the login shared in, the login dying, onboarding finished. Each reading
+    /// follows the home, and a file a box replaced with a link, or one that is not JSON, is no
+    /// claim.
+    ///
+    /// What would make it fail: [`box_login`] answering from anything but the two files (a stored
+    /// verdict reads `absent` throughout); the refresh token's expiry ignored (`expired` reads as
+    /// fine); `hasCompletedOnboarding` ignored; a link followed, so another login is judged as the
+    /// box's.
+    #[test]
+    fn the_login_prompt_follows_the_credential_placed_in_the_home() {
+        let dir = crate::testutil::tempdir();
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let now = 1_000_000;
+        let said = || box_login(&home, now);
+        let credential = |dies: i64| {
+            std::fs::create_dir_all(home.join(".claude")).unwrap();
+            std::fs::write(
+                home.join(".claude/.credentials.json"),
+                serde_json::json!({"claudeAiOauth": {
+                    "accessToken": "a", "refreshToken": "r", "refreshTokenExpiresAt": dies,
+                }})
+                .to_string(),
+            )
+            .unwrap();
+        };
+        let config = |body: &str| std::fs::write(home.join(".claude.json"), body).unwrap();
+
+        assert_eq!(said(), Some(LoginPrompt::Absent), "an empty home");
+        credential(now * 2);
         assert_eq!(
-            prompts_of(&boot("accepted", "expired"), None),
-            (None, Some(LoginPrompt::Expired))
+            said(),
+            Some(LoginPrompt::Onboarding),
+            "a login shared in, and no ~/.claude.json"
         );
+        config(r#"{"hasCompletedOnboarding": true}"#);
+        assert_eq!(said(), None, "a login shared in, onboarded");
+        credential(now / 2);
+        assert_eq!(said(), Some(LoginPrompt::Expired), "the login died");
+        credential(now * 2);
+        config(r#"{"hasCompletedOnboarding": false}"#);
+        assert_eq!(said(), Some(LoginPrompt::Onboarding));
+        config("{ not json");
         assert_eq!(
-            prompts_of(&boot("accepted", "onboarding"), None),
-            (None, Some(LoginPrompt::Onboarding))
+            said(),
+            None,
+            "a ~/.claude.json that cannot be read is no claim"
         );
-        // A kit from before SKEIN-1628, or a box of another runtime: no fields, no claim.
-        assert_eq!(
-            prompts_of(&serde_json::json!({"ts": "x"}), None),
-            (None, None)
-        );
+
+        // A box's own link at the credential, to a live login elsewhere: not followed. With
+        // onboarding unfinished, so a followed link would be a claim (`Onboarding`), not none.
+        config(r#"{"hasCompletedOnboarding": false}"#);
+        std::fs::remove_file(home.join(".claude/.credentials.json")).unwrap();
+        let elsewhere = dir.join("elsewhere.json");
+        std::fs::write(&elsewhere, r#"{"claudeAiOauth":{"accessToken":"a"}}"#).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, home.join(".claude/.credentials.json")).unwrap();
+        assert_eq!(said(), None, "a credential that is a link is no claim");
+        std::fs::remove_file(home.join(".claude/.credentials.json")).unwrap();
+        std::fs::write(home.join(".claude/.credentials.json"), "{ not json").unwrap();
+        assert_eq!(said(), None, "a credential that is not JSON is no claim");
+        std::fs::write(home.join(".claude/.credentials.json"), "").unwrap();
+        assert_eq!(said(), Some(LoginPrompt::Absent), "an empty credential");
     }
 
     /// **The agent's environment decides the trust question over the boot record** (SKEIN-1705):
@@ -294,30 +374,30 @@ mod tests {
         };
         // Launched 30s after the boot record, as a start does.
         let now = "2026-12-10T10:00:30Z";
-        let untrusted = boot("asks", "live");
-        let trusted = boot("accepted", "live");
+        let untrusted = boot("asks");
+        let trusted = boot("accepted");
         assert_eq!(
-            prompts_of(&untrusted, Some(&launched(true, false, now))).0,
+            trust_prompt_of(&untrusted, Some(&launched(true, false, now))),
             None,
             "a sandboxed agent is not asked, in an untrusted tree"
         );
         assert_eq!(
-            prompts_of(&trusted, Some(&launched(false, true, now))).0,
+            trust_prompt_of(&trusted, Some(&launched(false, true, now))),
             Some(TrustPrompt::IgnoresTrust),
             "an agent ignoring persisted trust is asked, in a trusted tree"
         );
         assert_eq!(
-            prompts_of(&trusted, Some(&launched(true, true, now))).0,
+            trust_prompt_of(&trusted, Some(&launched(true, true, now))),
             None
         );
         assert_eq!(
-            prompts_of(&untrusted, Some(&launched(false, false, now))).0,
+            trust_prompt_of(&untrusted, Some(&launched(false, false, now))),
             Some(TrustPrompt::Untrusted),
             "neither set: the boot record's word"
         );
         let before = launched(true, false, "2026-12-10T09:59:00Z");
         assert_eq!(
-            prompts_of(&untrusted, Some(&before)).0,
+            trust_prompt_of(&untrusted, Some(&before)),
             Some(TrustPrompt::Untrusted),
             "a launch from before this boot says nothing of this start"
         );
@@ -326,7 +406,7 @@ mod tests {
             ..launched(false, false, now)
         };
         assert_eq!(
-            prompts_of(&untrusted, Some(&older_guard)).0,
+            trust_prompt_of(&untrusted, Some(&older_guard)),
             Some(TrustPrompt::Untrusted)
         );
         // The check says which of the two it is, and the fix for the first box's.
@@ -347,7 +427,7 @@ mod tests {
     /// none doing so (a box that got past the prompt stays a fault until its next restart).
     #[test]
     fn a_session_that_reported_since_the_boot_is_past_both_prompts() {
-        let record = boot("asks", "absent");
+        let record = boot("asks");
         let seen = |at: &str| {
             EngineRead::Stale(EngineSignal {
                 seen: at.into(),
@@ -379,13 +459,21 @@ mod tests {
         assert!(healed.is_fault());
         assert!(healed.detail.contains("web-main"), "{}", healed.detail);
         assert!(
-            healed.fix.contains("skein restart web-main"),
+            healed
+                .fix
+                .starts_with("Restart, on web-main's page or on this row of the Inbox"),
             "{}",
             healed.fix
         );
-        assert!(!healed.fix.contains("skein login"), "{}", healed.fix);
+        assert!(!healed.fix.contains("Log in"), "{}", healed.fix);
         let none = login_health(&asking, false);
-        assert!(none.fix.starts_with("`skein login`"), "{}", none.fix);
+        assert!(
+            none.fix.starts_with(
+                "Log in to claude, on this row of the Inbox, then Restart on web-main's"
+            ),
+            "{}",
+            none.fix
+        );
         assert!(!none.fix.contains('\n'), "one line: {}", none.fix);
     }
 

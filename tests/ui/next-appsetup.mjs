@@ -49,7 +49,6 @@ fs.mkdirSync(fleet, { recursive: true });
 fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({ identities: [{ id: "personal", name: "personal" }] }));
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 fs.writeFileSync(path.join(home, "repos.json"), "[]");
 
 const pem = () => crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" });
@@ -91,7 +90,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
     SKEIN_LS_CMD: "echo []",
     SKEIN_SELF: "",
     SKEIN_GITHUB_API: github.url,

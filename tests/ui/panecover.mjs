@@ -75,7 +75,6 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
   fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   // Placed, so `absent_box_reason` lets the attach through (an unplaced box is refused `wait-box`,
   // which is recovery.mjs's subject). Unstamped, so `ensure_box_session` leaves a LIVE session alone
   // ("unprovable") — and ENDS is given one below, because without it `ensure_box_session` fails
@@ -107,7 +106,6 @@ const fx = makeFixture();
 const env = {
   SKEIN_HOME: fx.home,
   SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
-  SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
   SKEIN_LS_CMD: `${fx.sbx} ls --json`,
   SKEIN_ATTACH_CMD: ATTACH_CMD,
   PATH: `${fx.bin}:${process.env.PATH}`,

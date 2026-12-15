@@ -259,7 +259,7 @@ fn mount_cover(of: &CoverOf) -> Vec<Wall> {
     // further down: bwrap applies its arguments in order, so a tmpfs over `~/.skein` written after
     // the binds of `~/.skein/boxes/<box>` throws them away, and the box comes up with no state at
     // all. That is why the loop skips ancestors — and skipping is not covering. The fleet
-    // skein-server runs inside is mounted at exactly such an ancestor (delivery §3 4c: the volume
+    // skein-server runs inside is mounted at exactly such an ancestor (docs/delivery.md §3 4c: the volume
     // holding `credentials/`, `private/api-token` and `private/github-pats/`), so from every box on
     // that fleet the fleet's own credentials were one `cat` away. Measured, not reasoned:
     // `tests/isolation_bwrap/` runs bwrap and reads them back.
@@ -351,8 +351,8 @@ fn mount_cover(of: &CoverOf) -> Vec<Wall> {
     // narrower mount is the one that wins.
     //
     // **`requests/<box>/`, not `requests/`, and the difference is who a request is from.**
-    // Unmasking the queue as one shared directory is the second of the three steps architecture
-    // §8.4 puts in order — "bind the artifact, make the request path per box, *then* unmask" — and
+    // Unmasking the queue as one shared directory is the second of the three steps
+    // docs/decisions/the-approving-side-keeps-the-bytes.md §8.4 puts in order — "bind the artifact, make the request path per box, *then* unmask" — and
     // it was the step that got skipped. With one directory every box could delete, rewrite or flip
     // the state of every other box's pending request, and could file one in another box's name; the
     // only thing standing against the last of those was `$SKEIN_BOX`, which is an environment
@@ -391,7 +391,7 @@ fn mount_cover(of: &CoverOf) -> Vec<Wall> {
         ));
     }
 
-    // --- the outbox: every box's hidden, this box's own bound back writable (SKEIN-1517) ---------
+    // --- the outbox and the reports: every box's hidden, this box's own bound back writable ------
     //
     // Unlike the drop-boxes above, whose queue roots every box can READ, no box sees another box's
     // outbox at all: a tmpfs covers `.skein/outbox`, this box's own directory is bound back over
@@ -403,18 +403,23 @@ fn mount_cover(of: &CoverOf) -> Vec<Wall> {
     // The box's own directory is bound only when it is a directory and not a link. bwrap follows a
     // link in a bind's source, so a link planted at `outbox/<box>` would bind its target, which
     // could be anything under `.skein`, writable into the box.
-    let outbox_root = format!("{skein}/outbox");
-    let outbox = format!("{outbox_root}/{}", of.name);
-    let there = Check::Dir(outbox_root.clone());
-    walls.push(wall(Mount::Tmpfs(outbox_root.clone()), vec![there.clone()]));
-    walls.push(wall(
-        Mount::Bind {
-            from: outbox.clone(),
-            to: outbox.clone(),
-        },
-        vec![there.clone(), Check::RealDir(outbox)],
-    ));
-    walls.push(wall(Mount::RemountRo(outbox_root), vec![there]));
+    //
+    // The box's reports are kept apart the same way, and for the same reason the other way round:
+    // what a box writes there is what the board shows of it (SKEIN-1896).
+    for kept in ["outbox", "reports"] {
+        let kept_root = format!("{skein}/{kept}");
+        let own = format!("{kept_root}/{}", of.name);
+        let there = Check::Dir(kept_root.clone());
+        walls.push(wall(Mount::Tmpfs(kept_root.clone()), vec![there.clone()]));
+        walls.push(wall(
+            Mount::Bind {
+                from: own.clone(),
+                to: own.clone(),
+            },
+            vec![there.clone(), Check::RealDir(own)],
+        ));
+        walls.push(wall(Mount::RemountRo(kept_root), vec![there]));
+    }
 
     walls.push(wall(
         Mount::Bind {
@@ -427,7 +432,7 @@ fn mount_cover(of: &CoverOf) -> Vec<Wall> {
     // cover. Guarded on the two being different directories: if a fleet ever put box state inside
     // the fleet root, a tmpfs over it here would erase the bind just made above.
     //
-    // READ-ONLY, and the box loses nothing by it. Architecture §5 divides a box's durable state by
+    // READ-ONLY, and the box loses nothing by it. Architecture §2.1 divides a box's durable state by
     // who writes it, and this directory holds two kinds:
     //
     //   * **recorded** — `claude-projects/`, the box's own conversation. Bound read-WRITE by the
@@ -594,7 +599,7 @@ fn repo_cache(store: &str) -> Vec<Wall> {
 
 /// The covers over `/run` (slice 8b), for every box but the workshop box.
 fn run_covers(runtime_dir: &str) -> Vec<Wall> {
-    // --- /run: what the cover never reached (architecture §9.5 R11) ------------------------------
+    // --- /run: what the cover never reached (docs/decisions/a-box-is-covered-not-enumerated.md, R11)
     //
     // Every cover above is about paths skein chose. `/run` is not one of them, and three things
     // live there that every box shares because every box is the same uid:
@@ -608,7 +613,8 @@ fn run_covers(runtime_dir: &str) -> Vec<Wall> {
     //     the one channel through it is declared, reasoned about and tested rather than discovered
     //     later.
     //   * `/run/secrets` — world-writable and sticky. Same treatment, and no hole.
-    //   * `/run/docker.sock` — **deliberately left reachable**, and §9.5 R11 says why: skein points
+    //   * `/run/docker.sock` — **deliberately left reachable**, and R11 of
+    //     docs/decisions/a-box-is-covered-not-enumerated.md says why: skein points
     //     the sandbox's dockerd at the workload cgroup precisely so containers a box starts are
     //     accounted for. Covering it would remove a capability the design supports. What it grants
     //     — a container in this sandbox, as root, with any bind mount — is written down there
@@ -620,9 +626,9 @@ fn run_covers(runtime_dir: &str) -> Vec<Wall> {
     // bwrap namespace whether it is there — which against `/run/user/1000` means writing into the
     // live fleet's own runtime directory, beside the inbox sockets of running agents. Named the way
     // `$SKEIN_FLEET_ROOT` is, set by the host or by nobody, never by a box: a box cannot reach the
-    // launcher's environment any more than it can reach `$SKEIN_BOX_PRIVILEGED`. A test in
-    // `cockpit.rs` asserts the default is still the real path, so the seam cannot quietly become
-    // the production value.
+    // launcher's environment any more than it can reach `$SKEIN_BOX_PRIVILEGED`.
+    // `the_walls_test_seams_default_to_the_paths_production_has` reads both with their variables
+    // unset, so the seam cannot quietly become the production value.
     let mut walls = Vec::new();
     if !runtime_dir.is_empty() {
         walls.push(wall(
@@ -650,7 +656,8 @@ fn visiting_docker() -> Vec<Wall> {
 
 /// The peer network, both halves or neither (slice 8b).
 fn peer_network(of: &CoverOf) -> Vec<Wall> {
-    // --- The peer network: discovery and transport, together, for every box (architecture §9.5 R11
+    // --- The peer network: discovery and transport, together, for every box
+    // (docs/decisions/a-box-is-covered-not-enumerated.md, R11) ---------------------------------------
     //
     // Claude Code's session-to-session messaging is TWO shared paths, and skein controls them
     // separately: `ListAgents` finds a session by reading `~/.claude/sessions/<pid>.json`
@@ -803,6 +810,42 @@ pub fn render_walls(walls: &[Wall]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The walls' two test seams default to the paths production has** (SKEIN-572,
+    /// SKEIN-1491): `$SKEIN_RUNTIME_DIR` to `/run/user/<uid>`, the runtime directory the `/run`
+    /// cover hides, and `$SKEIN_SHELL_ENV_FILE` to `/etc/sandbox-persistent.sh`, the file a box may
+    /// neither write nor run. Each exists so `tests/isolation_bwrap/network.rs` and
+    /// `tests/fleet_launch/shellenv.rs` can plant files of their own and ask a real namespace about
+    /// them, and every one of those tests runs through the seam. So the seam is honest only while,
+    /// unset, it is the path production has: nothing in production sets either.
+    ///
+    /// What would make it fail: a fallback changed in [`runtime_dir`] or [`shell_env_file`].
+    #[test]
+    fn the_walls_test_seams_default_to_the_paths_production_has() {
+        let _g = crate::testutil::env_lock();
+        let mut env = crate::testutil::env_pins();
+        env.unset("SKEIN_RUNTIME_DIR").unset("SKEIN_SHELL_ENV_FILE");
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        for (seam, got, production) in [
+            (
+                "SKEIN_RUNTIME_DIR",
+                runtime_dir(),
+                format!("/run/user/{uid}"),
+            ),
+            (
+                "SKEIN_SHELL_ENV_FILE",
+                shell_env_file(),
+                "/etc/sandbox-persistent.sh".to_string(),
+            ),
+        ] {
+            assert_eq!(
+                got, production,
+                "with `{seam}` unset, the walls name a path production does not have, so the cover \
+                 and every test of it are aimed somewhere production never looks"
+            );
+        }
+    }
 
     fn covered<'a>(mounts: &'a str, store: &'a str, master: &'a str) -> CoverOf<'a> {
         CoverOf {

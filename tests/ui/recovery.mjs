@@ -136,7 +136,6 @@ function makeFixture(root) {
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
   fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   // The stand-in for sbx. The terminal route asks the fleet for the box's directory on its way
   // past, and without a stub that question reaches whatever `sbx` this machine happens to have.
   // `#!/bin/bash` with the interpreter spelled absolutely, because one of the two servers below
@@ -174,7 +173,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_LS_CMD: `${fx.sbx} ls --json`,
     SKEIN_LAUNCH_CMD: HOLD_CMD,
     // `{name}` arrives single-quoted, which `case` matches as the bare word; outside the double
@@ -204,7 +202,6 @@ const { log: log2 } = await startServer({
   env: {
     SKEIN_HOME: fx2.home,
     SKEIN_FLEET_ROOT: path.join(fx2.root, "fleet"),
-    SKEIN_REGISTRY: path.join(fx2.root, "sandboxes.json"),
     SKEIN_LS_CMD: `${fx2.sbx} ls --json`,
     SKEIN_LAUNCH_CMD: HOLD_CMD,
     // Through `sh` as well, so a try the pane makes on its own — which reconnects rather than
@@ -408,9 +405,9 @@ try {
   await settle();
   const ghost = await probe(GHOST);
 
-  await check("the refusal names the command to run and says skein is watching for the box", () => {
+  await check("the refusal says what would place the box and that skein is watching for it", () => {
     if (!/does not exist/.test(ghost.said)) throw new Error(`the pane holds ${JSON.stringify(ghost.said.slice(0, 240))}`);
-    if (!ghost.said.includes(`skein start ${GHOST}`)) throw new Error("the refusal lost the command that fixes it");
+    if (!ghost.said.includes("Starting it again is what would place it.")) throw new Error("the refusal lost what fixes it");
     if (!/watching the board/.test(ghost.said)) throw new Error(`the refusal does not say it recovers: ${JSON.stringify(ghost.said.slice(0, 300))}`);
   });
 

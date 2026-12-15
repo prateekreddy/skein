@@ -1,4 +1,4 @@
-//! One queue, many sources: everything that stopped and is waiting on you (§11).
+//! One queue, many sources: everything that stopped and is waiting on you (docs/decisions/surfaces-are-designed-from-five-jobs.md §11.2).
 //!
 //! # Why one list
 //!
@@ -54,7 +54,7 @@ pub enum Source {
     ///
     /// In the **same** queue rather than a panel of its own, because a fleet whose substrate will
     /// not install is not a quiet fleet — it is a fleet that needs you, and putting that somewhere
-    /// else is how a first run looks like nothing happening. §11.6 makes the same point about the
+    /// else is how a first run looks like nothing happening. docs/decisions/surfaces-are-designed-from-five-jobs.md §11.6 makes the same point about the
     /// first-run surface: the blocked state is the board, not a different page.
     Setup,
     /// A box's question for you, asked with `skein_ask_person` (`crate::asks`).
@@ -85,6 +85,12 @@ pub enum Source {
     /// own row because an unread queue is not an empty one: anything waiting in it is missing from
     /// the list, or cannot be answered, and the board must not read as calm while it is.
     Unread,
+    /// The fleet's login for a runtime, found dead (`fleet::expired_logins`): every box is handed
+    /// that login when it starts, so until it is renewed a box that starts or restarts has none.
+    /// Not a check, so it was no row, and [`standing`] said calm over the Inbox's "Sign in" item
+    /// (SKEIN-1961). The page draws its "Sign in" item from this row (`loginItems`), the same read
+    /// the headline counts, so the two agree while a login dies and comes back (SKEIN-1964).
+    Login,
 }
 
 /// One thing waiting on you.
@@ -205,16 +211,21 @@ pub struct DiskRef {
 
 /// What the board is, as one value.
 ///
-/// **Three states most tools botch** (§11.3), and they are three because they need different words,
+/// **Three states most tools botch** (docs/decisions/surfaces-are-designed-from-five-jobs.md §11.3), and they are three because they need different words,
 /// not because a count happens to be zero. A dashboard that looks the same whether or not anything
 /// is wrong has failed at its only job — so "nothing needs you" is a state to render, not an empty
 /// list to fall through to.
+///
+/// **It is the page's headline, and the page has no other** (SKEIN-1961). The Inbox's sub-heading
+/// and the tab title read this value off `/api/queue` and the stream's `queue` event, and count
+/// nothing themselves: a page that counted the rows said "N need you" over every box in the fleet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "standing", rename_all = "kebab-case")]
 pub enum Standing {
     /// Something is not set up, and until it is, the fleet cannot do the thing you came for. First,
-    /// because everything below it is downstream of this being wrong.
-    SetupIncomplete { faults: usize },
+    /// because everything below it is downstream of this being wrong. `rows` is every item the
+    /// Inbox lists, the `faults` among them, so the tab can count the same items in either state.
+    SetupIncomplete { faults: usize, rows: usize },
     /// Work has stopped and is waiting on you.
     NeedsYou { rows: usize },
     /// Nothing is waiting. **Said, not implied.**
@@ -225,18 +236,39 @@ pub enum Standing {
 ///
 /// Derived from the rows rather than computed beside them, so the headline and the list cannot
 /// disagree — which is the failure a separate "all clear" banner invites.
+///
+/// **It counts what the Inbox lists** ([`is_an_item`]), held to the page's own `inboxItems` by
+/// `cockpit::tests::the_headline_counts_what_the_inbox_lists`. Counting every row it was handed
+/// said a fleet needed you over a list that showed nothing.
 pub fn standing(rows: &[Row]) -> Standing {
     let faults = rows.iter().filter(|r| r.source == Source::Setup).count();
-    if faults > 0 {
-        return Standing::SetupIncomplete { faults };
+    let items = rows.iter().filter(|r| is_an_item(r, rows)).count();
+    match (faults, items) {
+        (0, 0) => Standing::Calm,
+        (0, rows) => Standing::NeedsYou { rows },
+        (faults, rows) => Standing::SetupIncomplete { faults, rows },
     }
-    match rows
-        .iter()
-        .filter(|r| matches!(r.need, Need::You | Need::YourAttention))
-        .count()
-    {
-        0 => Standing::Calm,
-        rows => Standing::NeedsYou { rows },
+}
+
+/// Whether `row` is one of the Inbox's items: whether it waits on you, said once.
+///
+/// - A box only when it [`Need::You`]: a box that ended its turn ([`Need::YourAttention`]) or is
+///   working, done or gone is on the rail and the Fleet page, and the Inbox lists it nowhere
+///   (SKEIN-1589: "without boxes that are only working or finished").
+/// - A box blocked on a permission prompt is not counted beside the prompt's own row: it is the
+///   same ask, which the prompt's row answers. Only its terminal does when the plugin's copy is
+///   missing, and then the box row is the item.
+/// - Every other source is a request, a fault or an unread queue, each of which is [`Need::You`].
+fn is_an_item(row: &Row, rows: &[Row]) -> bool {
+    match row.source {
+        Source::Box => {
+            row.need == Need::You
+                && !(row.blocked == "permission"
+                    && rows
+                        .iter()
+                        .any(|p| p.source == Source::Permission && p.name == row.name))
+        }
+        _ => row.need == Need::You,
     }
 }
 
@@ -270,7 +302,8 @@ pub fn who_needs_you() -> Vec<Row> {
 pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
     // Setup first, and in the same list. A failing check is not a footnote beside the work — it is
     // the reason there is no work, and it carries the line that clears it.
-    let mut rows: Vec<Row> = crate::health::health_report()
+    let report = crate::health::health_report();
+    let mut rows: Vec<Row> = report
         .checks()
         .into_iter()
         .filter(|(_, check)| check.is_fault())
@@ -303,6 +336,12 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
             asked: String::new(),
         })
         .collect();
+    rows.extend(
+        report
+            .expired_logins
+            .iter()
+            .map(|dead| login_row(&dead.runtime, &dead.expired_at)),
+    );
 
     let repo_of: HashMap<String, String> = views
         .iter()
@@ -814,10 +853,41 @@ pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
         .collect()
 }
 
+/// A dead fleet login as a row ([`Source::Login`]), named by its runtime.
+pub(crate) fn login_row(runtime: &str, expired_at: &str) -> Row {
+    Row {
+        source: Source::Login,
+        r#ref: String::new(),
+        says: String::new(),
+        need: Need::You,
+        repo: String::new(),
+        name: runtime.to_string(),
+        headline: format!("The fleet's {runtime} login expired."),
+        state: "expired".into(),
+        // Like a check, it has not been "waiting": it is wrong, and its death date is in `asked`.
+        waiting_secs: None,
+        url: "/#health".into(),
+        fix: "skein login".into(),
+        if_declined: String::new(),
+        blocked: String::new(),
+        disk: None,
+        permission: None,
+        rule: None,
+        why: String::new(),
+        id: String::new(),
+        asked: expired_at.to_string(),
+    }
+}
+
 /// A box's row, carrying which dialog holds it.
 ///
 /// `blocked` travels so a surface can tell a box asking a question on its own screen from one that
 /// merely stopped: the first is a decision, and only its terminal can take the answer.
+///
+/// **A box row is never sent outside the cockpit** (SKEIN-1569): it gets no `ref` (a box is not
+/// [`answerable`]) and no `says`, which are what a surface with no card to draw sends. A box that
+/// ended its turn is the commonest row there is, 83 a day across the fleet with about 6% followed by
+/// a prompt, so the cockpit draws it as one quiet row per box and nothing carries it to a phone.
 pub(crate) fn box_row(view: &BoxView) -> Row {
     Row {
         source: Source::Box,
@@ -1064,6 +1134,59 @@ mod tests {
         );
     }
 
+    /// **A turn-end alone is not "needs you"** (SKEIN-1943). The owner's answer Q4a: a box that
+    /// ended its turn is one quiet row and never reaches the phone, so a fleet of them is calm; an
+    /// ask beside them still raises the standing, and is the only row counted.
+    ///
+    /// What would make it fail: `standing` counting `Need::YourAttention` again.
+    #[test]
+    fn a_fleet_of_turn_ends_is_calm_and_an_ask_still_needs_you() {
+        let turn_ends = [boxed("ended-a", 1, Some(5)), boxed("ended-b", 1, Some(9))];
+        assert_eq!(
+            standing(&turn_ends),
+            Standing::Calm,
+            "a box that ended its turn raised the standing to needs-you"
+        );
+        let mut asked = turn_ends.to_vec();
+        asked.push(boxed("asking", 0, Some(1)));
+        assert_eq!(standing(&asked), Standing::NeedsYou { rows: 1 });
+    }
+
+    /// **The standing counts what the Inbox lists, not every row** (SKEIN-1961).
+    ///
+    /// Every box in the fleet is a row; the Inbox lists a box only while it needs you. A box that
+    /// ended its turn, finished, is working, is over or is gone is on the rail, and counting it put
+    /// "1 needs you" over an Inbox that listed nothing. A box blocked on a permission prompt is the
+    /// prompt's row, which the Inbox lists once.
+    ///
+    /// What would make this fail: [`standing`] counting `Need::YourAttention` again, counting every
+    /// row, or counting a box's permission wait beside its prompt.
+    #[test]
+    fn the_standing_counts_only_what_the_inbox_lists() {
+        let quiet: Vec<Row> = [1, 2, 3, 4, 5]
+            .into_iter()
+            .map(|tier| boxed(&format!("t{tier}"), tier, Some(1)))
+            .collect();
+        assert_eq!(
+            standing(&quiet),
+            Standing::Calm,
+            "a fleet of boxes owing nothing read as needing you"
+        );
+        let mut asking = boxed("asking", 0, Some(1));
+        asking.blocked = "permission".into();
+        let mut prompt = boxed("asking", 0, Some(1));
+        prompt.source = Source::Permission;
+        let mut rows = quiet.clone();
+        rows.push(asking.clone());
+        assert_eq!(standing(&rows), Standing::NeedsYou { rows: 1 });
+        rows.push(prompt);
+        assert_eq!(
+            standing(&rows),
+            Standing::NeedsYou { rows: 1 },
+            "a box's permission wait counted beside the prompt that answers it"
+        );
+    }
+
     /// Setup outranks everything, because everything below it is downstream of it being wrong.
     ///
     /// And it is in the **same** queue: a fleet whose substrate will not install is not a quiet
@@ -1075,7 +1198,7 @@ mod tests {
         broken.fix = "skein login claude".into();
         assert_eq!(
             standing(&[broken.clone(), boxed("asking", 0, Some(1))]),
-            Standing::SetupIncomplete { faults: 1 },
+            Standing::SetupIncomplete { faults: 1, rows: 2 },
             "a fleet that is not set up reported as merely busy"
         );
         assert!(
@@ -1385,6 +1508,34 @@ mod tests {
             ..Default::default()
         });
         assert_eq!((row.need, row.blocked.as_str()), (Need::You, "question"));
+    }
+
+    /// **A box that ended its turn, however often, has nothing a chat could send** (SKEIN-1569):
+    /// one row for the box, with no ref and no `says`, even after refs are given out.
+    ///
+    /// What would make it fail: `Source::Box` made [`answerable`], or `box_row` given a `says` or a
+    /// request id, any of which would hand every turn-end to a surface outside the cockpit.
+    #[test]
+    fn a_turn_end_is_never_given_anything_to_send() {
+        let ended = |name: &str| {
+            box_row(&BoxView {
+                name: name.into(),
+                state: "waiting".into(),
+                tier: 1,
+                ..Default::default()
+            })
+        };
+        assert!(!answerable(Source::Box), "a box row is answerable by ref");
+        let mut rows = vec![ended("box-a"), ended("box-b")];
+        give_refs(&mut rows);
+        for row in &rows {
+            assert_eq!(
+                (row.need, row.r#ref.as_str(), row.says.as_str()),
+                (Need::YourAttention, "", ""),
+                "a turn-end row for {} carries something to send",
+                row.name
+            );
+        }
     }
 
     /// **A browser fetch is not a decision, and an apt request beside it is.**
@@ -1739,7 +1890,7 @@ mod tests {
     /// (SKEIN-1952).
     ///
     /// `<fleet root>/.skein/outbox` is made unreadable for real, with a box's request filed under
-    /// it. Every kind finds the boxes to copy from by listing that directory (`outbox_boxes`), so
+    /// it. Every kind finds the boxes to copy from by listing that directory (`filing_boxes`), so
     /// no box's new request is copied and none reaches the Inbox; read as no boxes, as it was,
     /// nothing said so.
     ///
@@ -1766,7 +1917,7 @@ mod tests {
         let root = std::path::PathBuf::from(crate::outbox::outbox_dir());
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
         let listed = std::fs::read_dir(&root).map(|_| ());
-        let boxes = crate::outbox::outbox_boxes();
+        let boxes = crate::outbox::filing_boxes(&[]);
         let unread = crate::outbox::fleet_unreadable();
         // Readable again before any assertion, so the temporary directory can be removed.
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();

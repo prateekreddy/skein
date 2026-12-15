@@ -9,7 +9,6 @@
 //! `testkit.rs`.
 
 use crate::board::load_views;
-use crate::registry::load_registry;
 use crate::repos::load_repos;
 use crate::runtime::*;
 use crate::sbx::{fleet_boxes, fleet_degraded};
@@ -19,6 +18,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+#[cfg(test)]
+mod advice;
 mod agent;
 mod check;
 mod disk;

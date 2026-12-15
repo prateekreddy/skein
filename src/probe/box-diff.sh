@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# skein box-diff.sh — write this box's branch-vs-base shortstat to the shared store, for the
+# skein box-diff.sh — write this box's branch-vs-base shortstat into its own reports, for the
 # board's diff badge. Only the shortstat: the patch and the commit list it once wrote had no reader
-# left (SKEIN-1803).
+# left (SKEIN-1803). Not the repo's store, which every box of the repo can write, so any of them
+# could set this box's badge (SKEIN-1948).
 # Wired from the Stop hook (turn-end). Fail-soft; prints nothing to stdout (Stop hook output
 # is injected into the prompt).
 set -uo pipefail
@@ -17,8 +18,8 @@ here="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 store="$(skein_box_store "$root")" || exit 0
 vmid="$(skein_box_name)" || exit 0
 
-dir="$store/diffs"
-mkdir -p "$dir" 2>/dev/null || exit 0
+# Never made here: the launcher makes it, and every other box's is under a read-only cover.
+dir="$(skein_box_reports)" || exit 0
 
 # Find the merge-base against the nearest base branch. The branch this box was cloned from comes
 # first: skein records it in the checkout's `skein.base` when it clones (`fleet::clone_script`), so a
@@ -50,6 +51,7 @@ if [ -n "$stat_out" ]; then
   del="$(printf '%s' "$stat_out" | grep -o '[0-9]\+ deletion' | grep -o '[0-9]\+' || echo 0)"
 fi
 printf '{"files":%s,"ins":%s,"del":%s}\n' \
-  "${files:-0}" "${ins:-0}" "${del:-0}" >"$dir/$vmid.json" 2>/dev/null || true
+  "${files:-0}" "${ins:-0}" "${del:-0}" >"$dir/.diff.tmp" 2>/dev/null \
+  && mv "$dir/.diff.tmp" "$dir/diff.json" 2>/dev/null || rm -f "$dir/.diff.tmp" 2>/dev/null
 
 exit 0

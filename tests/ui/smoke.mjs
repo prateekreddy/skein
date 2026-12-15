@@ -63,12 +63,16 @@ async function makeFixture() {
   fs.writeFileSync(path.join(ws, "docs", "guide.md"), "# Guide\n\nBack to [the readme](../README.md).\n");
   fs.writeFileSync(path.join(ws, "docs", "nested", "deep.md"), "# Deep\n");
   fs.symlinkSync(path.join(ws, "docs"), path.join(ws, "linked"));  // a symlink to a directory
-  const bare = path.join(root, "bare-clone");
-  fs.mkdirSync(bare, { recursive: true });
-  fs.writeFileSync(path.join(root, "sandboxes.json"), JSON.stringify({
-    [BOX]: { branch: "main", dir: ws, lastSeen: new Date().toISOString(), status: "" },
-    [STOPPED]: { branch: "master", dir: bare, lastSeen: new Date().toISOString(), status: "" },
-  }));
+  // The repo's store (SKEIN-1950), which `repos.json` below names. Each box's registry entry is in
+  // its own reports under the fleet root (SKEIN-1948), `STOPPED`'s included: the board lists every
+  // box that has reports, whichever repo it is in. No `dir`: where a box's checkout is comes from its
+  // placement record below (SKEIN-1954).
+  fs.mkdirSync(path.join(root, "store"), { recursive: true });
+  for (const [name, entry] of [[BOX, { branch: "main" }], [STOPPED, { branch: "master" }]]) {
+    const reports = path.join(root, "fleet", ".skein", "reports", name);
+    fs.mkdirSync(reports, { recursive: true });
+    fs.writeFileSync(path.join(reports, "registry.json"), JSON.stringify({ ...entry, lastSeen: new Date().toISOString() }));
+  }
   // Stand-in for sbx: the cockpit asks it for the fleet, and must never reach the real one.
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
@@ -161,7 +165,6 @@ const { log } = await startServer({
   door,
   token: apiToken(),
   env: {
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_LS_CMD: `${fx.sbx} ls --json`,   // verbatim through `sh -c` — the args matter
     SKEIN_HOME: path.join(fx.root, "home"),   // keep probe/kit installs out of the real store
     // The fixture's own fleet root. `fleet_liveness` scans `<root>/<box>/session.sock` and asks

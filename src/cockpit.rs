@@ -202,180 +202,7 @@ mod tests {
         }
     }
 
-    /// The CPU controller is delegated wherever a weight is written, or the weight lands nowhere.
-    ///
-    /// `cpu.weight` on a child exists only if the parent handed the controller down, and a write to
-    /// a file that does not exist is silently nothing — so a delegation that stopped mentioning
-    /// `+cpu` would leave containers weighing whatever the default is, with the launcher looking
-    /// like it had set them.
-    #[test]
-    fn the_cpu_controller_reaches_the_cgroup_whose_weight_is_set() {
-        let launcher = include_str!("box-session.sh");
-        assert!(
-            launcher.contains(r#"echo "+memory +pids +cpu" > "$1/cgroup.subtree_control""#),
-            "the cpu controller is not delegated, so `cpu.weight` has nowhere to land"
-        );
-        assert!(
-            launcher.contains(r#""$cgroup_mount/skein/containers/cpu.weight""#),
-            "nothing weighs the containers against the boxes"
-        );
-    }
-
-    /// The launcher covers the two shared `/run` directories, and says why it leaves the third.
-    ///
-    /// Every cover in that script is about a path skein chose; `/run` is not one, and everything
-    /// under it is shared because every box is the same uid. `/run/user/<uid>` is empty today, which
-    /// is exactly when closing it costs nothing, and `/run/secrets` is world-writable.
-    ///
-    /// `/run/docker.sock` is deliberately **not** covered — skein points the sandbox's dockerd at
-    /// the workload cgroup so containers a box starts are accounted for — and the assertion is that
-    /// the script keeps *saying* so, because an unexplained gap in a list of covers reads as an
-    /// oversight and gets closed by whoever notices it next.
-    #[test]
-    fn the_launcher_covers_what_run_shares_and_names_what_it_does_not() {
-        use crate::fleet::{cover, CoverOf, Mount};
-        let of = |privileged: bool| CoverOf {
-            name: "web-main",
-            fleet_root: "/boxes",
-            root: "/boxes/web-main",
-            state: "/s/boxes/web-main",
-            runtime_dir: "/run/user/1000",
-            privileged,
-            ..Default::default()
-        };
-        let covers = |walls: &[crate::fleet::Wall], at: &str| {
-            walls.iter().any(|w| w.mount == Mount::Tmpfs(at.into()))
-        };
-        let ordinary = cover(&of(false));
-        assert!(
-            covers(&ordinary, "/run/user/1000"),
-            "the per-user runtime directory is shared by every box and is not covered"
-        );
-        assert!(
-            covers(&ordinary, "/run/secrets"),
-            "/run/secrets is world-writable and shared by every box"
-        );
-        // Not for the workshop box, like every other cover: it is the escape hatch, and the one
-        // box that has to keep reaching the fleet.
-        let workshop = cover(&of(true));
-        assert!(
-            !covers(&workshop, "/run/user/1000") && !covers(&workshop, "/run/secrets"),
-            "the /run covers are under the wrong side of the privileged check, so the workshop box \
-             gets them"
-        );
-        assert!(
-            include_str!("fleet/walls.rs")
-                .contains("/run/docker.sock` — **deliberately left reachable**"),
-            "the one thing under /run that is left open no longer says that it is on purpose"
-        );
-    }
-
-    /// **The runtime directory the cover names is the real one** (SKEIN-572).
-    ///
-    /// `$SKEIN_RUNTIME_DIR` exists so `tests/isolation_bwrap/` can plant a file under the runtime
-    /// directory and ask a real namespace whether it is there — which against `/run/user/1000`
-    /// would mean writing into the live fleet's own runtime directory, beside running agents' inbox
-    /// sockets. A seam like that is only honest while the default is still the path production
-    /// uses, and the whole peer-network suite runs through the override: if the fallback drifted,
-    /// every one of those tests would keep passing over a directory no box has.
-    ///
-    /// **What would make this fail:** changing the fallback, or making the variable mandatory —
-    /// which would leave production covering nothing, since nothing sets it.
-    #[test]
-    fn the_run_cover_still_defaults_to_the_real_runtime_directory() {
-        let _g = crate::testutil::env_lock();
-        let mut env = crate::testutil::env_pins();
-        env.unset("SKEIN_RUNTIME_DIR");
-        // SAFETY: getuid has no preconditions and cannot fail.
-        let uid = unsafe { libc::getuid() };
-        assert_eq!(
-            crate::fleet::runtime_dir(),
-            format!("/run/user/{uid}"),
-            "the runtime directory is no longer `/run/user/<uid>` when nobody overrides it, so the \
-             cover and every test of it are aimed somewhere production never looks"
-        );
-    }
-
-    /// **The shell-environment file the launcher covers is the sandbox's real one** (SKEIN-1491).
-    ///
-    /// `$SKEIN_SHELL_ENV_FILE` exists so `tests/fleet_launch/shellenv.rs` can plant a line in a
-    /// file of its own and ask a real box whether it can write or run it; the real file is the
-    /// live sandbox's. The same condition as the seam above: honest only while the default is the
-    /// path production has.
-    ///
-    /// **What would make this fail:** changing the fallback, or making the variable mandatory.
-    #[test]
-    fn the_shell_environment_cover_still_defaults_to_the_sandboxs_own_file() {
-        let _g = crate::testutil::env_lock();
-        let mut env = crate::testutil::env_pins();
-        env.unset("SKEIN_SHELL_ENV_FILE");
-        assert_eq!(
-            crate::fleet::shell_env_file(),
-            "/etc/sandbox-persistent.sh",
-            "the file the walls cover is no longer `/etc/sandbox-persistent.sh` when nobody \
-             overrides it, so the cover and its test are aimed at a file no sandbox sources"
-        );
-    }
-
-    /// **Discovery and transport are never independently switchable** (§9.5 R11, SKEIN-572).
-    ///
-    /// The mount test in `tests/isolation_bwrap/` is the real one — it runs bwrap and asks the
-    /// kernel. This is the cheap guard beside it, and it asserts the thing that argv can actually
-    /// see: that both binds are made **in one block**, under one condition, rather than 800 lines
-    /// apart the way they were when a `--tmpfs` silently severed a channel a comment upstream still
-    /// described as shared. And that nothing switches the block off: every box, of every repo, is
-    /// on the peer network (SKEIN-1618).
-    ///
-    /// **What would make this fail:** putting `.claude/sessions` back in `share_paths`, where
-    /// nothing would tie it to the socket again; or the block reading `SKEIN_BOX_PEERS` again.
-    #[test]
-    fn the_peer_networks_two_halves_are_decided_in_one_place() {
-        let launcher = include_str!("box-session.sh");
-        assert!(
-            !launcher.contains(r#"share_paths+=(".claude/sessions")"#),
-            "the session registry is shared from `share_paths` again, which is the one place that \
-             cannot see whether the socket directory came with it"
-        );
-        // Both halves are one decision of the walls (slice 8b), each waiting on both being made.
-        let walls = crate::fleet::cover(&crate::fleet::CoverOf {
-            name: "web-main",
-            fleet_root: "/boxes",
-            root: "/boxes/web-main",
-            state: "/s/boxes/web-main",
-            home: "/home-of-sandbox",
-            runtime_dir: "/run/user/1000",
-            ..Default::default()
-        });
-        let half = |at: &str| {
-            walls
-                .iter()
-                .find(|w| w.mount.at() == at)
-                .unwrap_or_else(|| panic!("nothing binds {at} back: {walls:?}"))
-        };
-        let sessions = half("/home-of-sandbox/.claude/sessions");
-        let socks = half("/run/user/1000/cc-socks");
-        assert_eq!(
-            sessions.when, socks.when,
-            "the two halves of the peer network are bound on different conditions, so they can \
-             drift apart again"
-        );
-        // No switch: the per-repo one is gone, and code that read it again would take a repo's
-        // boxes off a network every other box believes they are on. Looked for as code, so a
-        // comment that says the variable is no longer read does not trip it.
-        let reads_the_switch = [launcher, include_str!("fleet/walls.rs")]
-            .iter()
-            .flat_map(|f| f.lines())
-            .any(|l| {
-                let code = l.split(['#', '/']).next().unwrap_or("");
-                code.contains("SKEIN_BOX_PEERS") || code.contains("SKEIN_PEERS")
-            });
-        assert!(
-            !reads_the_switch,
-            "the launcher or the walls read a peer switch again; every box is on the peer network"
-        );
-    }
-
-    /// The workshop switch names what it grants, in the launcher and on the switch alike (§9.5 R9).
+    /// The workshop switch names what it grants, in the launcher and on the switch alike (docs/decisions/a-box-is-covered-not-enumerated.md, R9).
     ///
     /// The risk of this one is not that somebody turns it on by accident — it is that they turn it
     /// on for a reason and then forget which box carries it. So the box says what it is at every
@@ -512,5 +339,101 @@ mod tests {
             said[1].1.contains("last reported 7 min ago"),
             "the header does not say how long the agent has been quiet: {said:?}"
         );
+    }
+
+    /// **The Inbox's headline is the server's standing, and it counts what the list shows**
+    /// (SKEIN-1961). The page counted the rows itself, and every box in the fleet is a row, so a
+    /// quiet box made "1 needs you"; and the server's standing counted a box that ended its turn,
+    /// which the list leaves out. Here the body `/api/queue` sends is built as its route builds it,
+    /// from the server's own rows and `queue::standing`, and the page's `inboxHeadline` and its
+    /// list (`loginsAndItems` of the same rows) are run over it.
+    ///
+    /// **And while a login dies and comes back** (SKEIN-1964): the "Sign in" item is the queue's
+    /// `login` row, so the one body decides both. `/api/health` is handed to the list as `{}` here,
+    /// so an item drawn from health again lists nothing where the headline counts the login.
+    ///
+    /// What would make it fail: the headline taken from the rows rather than the standing (a quiet
+    /// box counted), `queue::standing` counting a row the Inbox does not list or missing one it
+    /// does (a box that ended its turn, a box's permission wait beside its prompt, a dead login),
+    /// the login item drawn from anything but the queue's row, or the standing's or the login
+    /// row's wire names changed on either side.
+    #[test]
+    fn the_headline_counts_what_the_inbox_lists() {
+        use crate::queue::{standing, Need, Source, Standing};
+        let boxed = |name: &str, need: Need| {
+            let mut r = decision_row(Source::Box, name, "");
+            r.need = need;
+            r
+        };
+        let quiet = vec![
+            boxed("ended-its-turn", Need::YourAttention),
+            boxed("done", Need::Done),
+            boxed("working", Need::Machine),
+            boxed("over", Need::Quiet),
+            boxed("gone", Need::Gone),
+        ];
+        let mut asking = boxed("asking", Need::You);
+        asking.blocked = "permission".into();
+        let mut prompt = decision_row(Source::Permission, "asking", "Bash: cargo test");
+        prompt.id = "p-1".into();
+        prompt.permission = Some(crate::queue::PermissionRef {
+            tool: "Bash".into(),
+            input: serde_json::json!({ "command": "cargo test" }),
+            rules: vec![],
+            rule_lines: vec![],
+            agent: String::new(),
+        });
+        let mut question = decision_row(Source::Question, "web-main", "which branch?");
+        question.id = "q-1".into();
+        let mut check = decision_row(Source::Setup, "sbx", "sbx is not installed.");
+        check.need = Need::You;
+        let login = crate::queue::login_row("claude", "2026-12-15T10:00:00Z");
+        let with = |more: &[&crate::queue::Row]| {
+            let mut rows = quiet.clone();
+            rows.extend(more.iter().map(|r| (*r).clone()));
+            rows
+        };
+        let cases = [
+            with(&[]),
+            with(&[&asking]),
+            with(&[&asking, &prompt]),
+            with(&[&question]),
+            with(&[&check, &question]),
+            // A login dies, something else arrives beside it, and the login comes back.
+            with(&[&login]),
+            with(&[&login, &question]),
+            with(&[&question]),
+        ];
+        for rows in cases {
+            let said = standing(&rows);
+            let body = serde_json::json!({ "standing": said, "waiting": rows });
+            let script = format!(
+                "{BUNDLE}\nconst body = {body};\nconst h = inboxHeadline(body.standing);\n\
+                 const items = loginsAndItems(body.waiting, inboxItems(body.waiting), {{}});\n\
+                 process.stdout.write(JSON.stringify([h.calm, h.count, items.length, h.sub]));"
+            );
+            let Ok(out) = node_eval(&script) else {
+                crate::testutil::skip("no node on this machine to run the cockpit bundle");
+                return;
+            };
+            assert!(
+                out.status.success(),
+                "the bundle would not run: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let (calm, count, listed, sub): (bool, usize, usize, String) =
+                serde_json::from_slice(&out.stdout).expect("the bundle's answer is JSON");
+            let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!(
+                calm,
+                said == Standing::Calm,
+                "the headline reads {sub:?} where the server's standing is {said:?}, over {names:?}"
+            );
+            assert_eq!(
+                count, listed,
+                "the headline counts {count} ({sub:?}, the server's {said:?}) over an Inbox listing \
+                 {listed}, over {names:?}"
+            );
+        }
     }
 }

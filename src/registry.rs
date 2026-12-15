@@ -1,85 +1,28 @@
-//! `sandboxes.json`, and the stores it lives in.
+//! The box registry, and the stores skein reads.
 //!
-//! A box writes its own entry — branch, working directory, last seen, and the turn state the probe
-//! hook reports. skein only reads them, which is why a registry that has gone missing or become
-//! unparseable degrades rather than fails: the board's source of record is [`crate::sbx`], and this
-//! carries the one datum the sandbox cannot.
+//! A box writes its own entry — branch, working directory, last seen — into its own reports'
+//! `registry.json` ([`crate::reports::REGISTRY`], SKEIN-1948), which no other box can write. skein
+//! only reads them, which is why an entry that has gone missing or become unparseable degrades
+//! rather than fails: which boxes exist is the placements' answer, and this carries the datum
+//! only the box knows. Until SKEIN-1948 the entries were keys of one `sandboxes.json` in the
+//! repo's store, which every box of the repo can write, so a box could set another's branch: the
+//! branch a pull request is opened from and merged ([`crate::repos::branch_of`]). The kit still
+//! writes that file, for `mailbox.sh` inside the box to know who it can mail; skein reads none of it.
 //!
 //! **There is more than one store, and that is the whole subtlety.** Each managed repo has its own
 //! store, mounted into that repo's boxes — so a box's signals must be read from ITS repo's
 //! store, not from a single global one. Reading only the legacy global registry is what made the
-//! board show a box's launch branch forever after an in-box checkout. Aggregate views span every
-//! store; per-box reads pick the right one and fall back.
+//! board show a box's launch branch forever after an in-box checkout, and that registry is gone
+//! (SKEIN-1950): the repo list is the only place a store is named. Aggregate views span every
+//! store; per-box reads pick the box's own and have nothing to fall back to.
 
-use crate::mailbox::sandboxes_in;
 use crate::repos::{load_repos, repo_for_box};
 use crate::sbx::Liveness;
 use crate::util::{ago, Name};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::env;
-use std::fs;
 use std::path::PathBuf;
-
-pub fn locate_registry() -> Result<PathBuf, String> {
-    if let Ok(p) = env::var("SKEIN_REGISTRY") {
-        if !p.is_empty() {
-            return Ok(PathBuf::from(p));
-        }
-    }
-    if let Ok(p) = env::var("SKEIN_SHARED") {
-        if !p.is_empty() {
-            return Ok(PathBuf::from(p).join("sandboxes.json"));
-        }
-    }
-    // **Nothing is derived from the cwd in-fleet.** The last arm asks `git` where the *process's*
-    // working directory sits and puts a store beside it. On the host that is a person standing in
-    // their checkout, and the answer is theirs. In-fleet it is not a person at all: the server is
-    // started under `tmux new-session` with no `-c`, so it keeps whatever cwd bootstrap ran in —
-    // and a cwd inside the fleet is somebody's *box tree*. The path that comes back is one nobody
-    // configured, and `all_stores` hands it to `ensure_store`, which CREATES it: a shadow store,
-    // built successfully, in the wrong place, indistinguishable from the real one.
-    //
-    // So a store is named or it does not exist. This is the arm SKEIN-476 is about, and it is
-    // unconditional now (SKEIN-576): the fall-through below derived a store from the working
-    // directory when skein ran on a host, and there is no host left for that to be right in.
-    Err(
-        "no store is configured — set $SKEIN_REGISTRY or $SKEIN_SHARED. (skein does not guess \
-         one from its working directory: it would be inside somebody's box tree.)"
-            .into(),
-    )
-}
-
-/// Where `locate_registry` got its answer. Worth saying out loud when the lookup fails, because
-/// "no store" and "the wrong store" read identically to somebody who does not know which variable
-/// was consulted.
-///
-/// There used to be a third answer: with neither variable set the path was derived from the
-/// *current checkout*, so running from a second clone silently looked for a store beside that
-/// clone. That arm went with the host (SKEIN-576) — the cwd of a skein inside the fleet is
-/// whatever bootstrap ran in, which is inside somebody's box tree — so the only remaining reading
-/// of "neither is set" is that nothing chose a store, and the answer says exactly that.
-pub fn registry_origin() -> &'static str {
-    let set = |k: &str| env::var(k).map(|v| !v.is_empty()).unwrap_or(false);
-    if set("SKEIN_REGISTRY") {
-        "$SKEIN_REGISTRY"
-    } else if set("SKEIN_SHARED") {
-        "$SKEIN_SHARED"
-    } else {
-        "nothing — skein does not derive a store from its working directory, which in the fleet \
-         would be inside somebody's box tree, and neither $SKEIN_REGISTRY nor $SKEIN_SHARED is set"
-    }
-}
-
-pub fn load_registry() -> Result<(BTreeMap<String, Sandbox>, PathBuf), String> {
-    let path = locate_registry()?;
-    let data = fs::read_to_string(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
-    let value = parse_registry(&data).map_err(|e| format!("parsing {}: {e}", path.display()))?;
-    let boxes: BTreeMap<String, Sandbox> =
-        serde_json::from_value(value).map_err(|e| format!("parsing {}: {e}", path.display()))?;
-    Ok((boxes, path))
-}
 
 /// Parse the registry JSON, self-healing one corruption we've seen in the wild: a stray leading `{}`
 /// that an interrupted/legacy writer left before the real object, which serde rejects as "trailing
@@ -102,41 +45,32 @@ pub(crate) fn parse_registry(data: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str::<serde_json::Value>(data).map_err(|e| e.to_string())
 }
 
-/// The shared store directory (parent of `sandboxes.json`).
-pub(crate) fn store_dir() -> Option<PathBuf> {
-    locate_registry().ok()?.parent().map(|p| p.to_path_buf())
-}
-
-/// The store to read a *specific box's* per-box signals from. Each managed repo has its own store
+/// The store to read a *specific box's* per-box signals from: its repo's own
 /// (`~/.skein/repos/<id>/store/data`, mounted into its boxes), so turn-state / task / session /
-/// journal for a box must come from ITS repo's store — not a single global one. Falls back to
-/// `store_dir()` for boxes that match no registered repo (the legacy single-repo path).
+/// journal for a box come from ITS repo's store. A box that matches no registered repo has no store
+/// (SKEIN-1950): the single-repo store it used to fall back to, named by `$SKEIN_REGISTRY` or
+/// `$SKEIN_SHARED`, belonged to a layout no install has any more.
 ///
-/// **A repo whose store is not there says so.** That fallback is the one worth hearing about: the
-/// box HAS a repo, the repo names a store, and the store is missing or is not a directory — so
-/// every per-box read for it silently answers out of the legacy store instead, which is a different
-/// box's data or none. Once per box per process, for `load_config`'s reason: this is on the path of
-/// every board row on every tick, and a line per call buries itself.
+/// **A repo whose store is not there says so.** The box HAS a repo, the repo names a store, and the
+/// store is missing or is not a directory — so every per-box read for it answers nothing. Once per
+/// box per process, for `load_config`'s reason: this is on the path of every board row on every
+/// tick, and a line per call buries itself.
 pub(crate) fn store_for_box(name: &Name) -> Option<PathBuf> {
-    if let Some(repo) = repo_for_box(name) {
-        let p = PathBuf::from(&repo.store);
-        if p.is_dir() {
-            return Some(p);
-        }
-        if said_once_about(name) {
-            eprintln!(
-                "skein: {name}'s repo ({}) names a store at {} that is not there — reading its \
-                 signals from {} instead, which is not where that box writes them. Fix the store \
-                 path with `skein add`, or restore the directory.",
-                repo.id,
-                p.display(),
-                store_dir()
-                    .map(|d| d.display().to_string())
-                    .unwrap_or_else(|| "nowhere".into()),
-            );
-        }
+    let repo = repo_for_box(name)?;
+    let p = PathBuf::from(&repo.store);
+    if p.is_dir() {
+        return Some(p);
     }
-    store_dir()
+    if said_once_about(name) {
+        eprintln!(
+            "skein: {name}'s repo ({}) names a store at {} that is not there — skein reads no \
+             signals for that box until it is. Fix the store path with `skein add`, or restore \
+             the directory.",
+            repo.id,
+            p.display(),
+        );
+    }
+    None
 }
 
 /// True the first time this process is asked about `subject`. Keyed by subject rather than a bare
@@ -152,8 +86,8 @@ fn said_once_about(subject: &str) -> bool {
         .insert(subject.to_string())
 }
 
-/// Every distinct store skein reads from: each managed repo's store plus the legacy `store_dir()`.
-/// Boxes write signals/mailbox into their own repo store, so aggregate views must span all of them.
+/// Every distinct store skein reads from: each managed repo's store. Boxes write signals/mailbox
+/// into their own repo store, so aggregate views must span all of them.
 ///
 /// **A repo whose `store` is not an absolute path contributes nothing here**, and says so once.
 /// This list is not only read from: [`crate::probes::ensure_probe_all`] scaffolds every entry, so a
@@ -181,50 +115,59 @@ pub(crate) fn all_stores() -> Vec<PathBuf> {
             None
         })
         .collect();
-    if let Some(d) = store_dir() {
-        out.push(d);
-    }
     out.sort();
     out.dedup();
     out
 }
 
-/// Aggregate every project registry. Managed boxes report their *current* branch into their own
-/// mounted store; consulting only the legacy global registry made the board fall back to the launch
-/// branch forever after an in-box checkout. For duplicate legacy entries, the newest lastSeen wins.
+/// Every box's registry entry, one per box that has reports ([`crate::reports::box_reports_dir`]):
+/// a box the launcher has started since SKEIN-1896 and nothing has destroyed. A box that has written
+/// no entry yet is listed with an empty one, so it is still a box mail can reach.
+///
+/// Read from each box's own reports and never from a store's `sandboxes.json` (SKEIN-1948): every
+/// box of a repo can write that, so an entry there says only what some box of the repo wanted it to.
 pub(crate) fn all_sandboxes() -> BTreeMap<String, Sandbox> {
-    let mut boxes: BTreeMap<String, Sandbox> = BTreeMap::new();
-    for store in all_stores() {
-        for (name, sandbox) in sandboxes_in(&store) {
-            let replace = boxes
-                .get(&name)
-                .is_none_or(|current| sandbox.last_seen >= current.last_seen);
-            if replace {
-                boxes.insert(name, sandbox);
-            }
-        }
-    }
-    boxes
+    let Ok(entries) = std::fs::read_dir(crate::reports::reports_dir()) else {
+        return BTreeMap::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| Name::new(e.file_name().to_str()?))
+        .map(|name| {
+            let entry = reported_entry(&name).unwrap_or_default();
+            (name.as_str().to_string(), entry)
+        })
+        .collect()
 }
 
 pub(crate) fn registry_entry_for_box(name: &str) -> Option<Sandbox> {
-    Name::new(name)
-        .and_then(|checked| store_for_box(&checked))
-        .and_then(|store| sandboxes_in(&store).remove(name))
-        .or_else(|| all_sandboxes().remove(name))
+    reported_entry(&Name::new(name)?)
+}
+
+/// One box's entry, as it wrote it into its own reports. Through `boxfile`, since the box writes it
+/// (no link, FIFO or file over the signal cap), and `None` for one that does not parse.
+fn reported_entry(name: &Name) -> Option<Sandbox> {
+    let path = crate::reports::report(name.as_str(), crate::reports::REGISTRY);
+    let text = crate::boxfile::read_text(&path, crate::boxfile::SIGNAL_CAP).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 /// The turn state of a box whose engine stopped beating without its session saying it ended
 /// (`signals::engine_decides`): neither at work nor idle, and said as exactly that.
 pub const NOT_REPORTING: &str = "not-reporting";
 
-/// One entry in the shared `sandboxes.json` registry written by sandbox-bootstrap.sh.
+/// One box's registry entry, its reports' `registry.json`, written by sandbox-bootstrap.sh and
+/// box-status.sh.
+///
+/// No `dir`: an entry once said where the box's checkout was, and that decided which host
+/// directory the Files tab listed and where a journal was read from, so a box could point its own
+/// at any directory skein can read. Where a box's checkout is comes from its placement record,
+/// which skein writes (`sbx::lookup_dir`, SKEIN-1954).
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct Sandbox {
     #[serde(default)]
     pub branch: String,
-    #[serde(default)]
-    pub dir: String,
     #[serde(default, rename = "lastSeen")]
     pub last_seen: String,
     /// The box's turn state, as the reader worked it out — [`crate::signals::turn_state`], filled in
@@ -306,6 +249,8 @@ mod tests {
     use super::*;
     use crate::repos::{branch_of, save_repos, write_launch_spec_for_agent, Repo, REPOS_CACHE};
     use crate::testutil::*;
+    use std::env;
+    use std::fs;
 
     /// A `status` left in `sandboxes.json` by an older skein is not a turn state. Nothing writes the
     /// key now, so a value there is as old as that skein, and a board that showed it would say
@@ -316,8 +261,7 @@ mod tests {
     #[test]
     fn a_status_left_in_the_registry_is_not_read() {
         let sb: Sandbox =
-            serde_json::from_str(r#"{"branch":"b","dir":"/d","lastSeen":"","status":"waiting"}"#)
-                .unwrap();
+            serde_json::from_str(r#"{"branch":"b","lastSeen":"","status":"waiting"}"#).unwrap();
         assert_eq!(
             sb.status, "",
             "the registry's `status` key was read as the box's turn state"
@@ -331,19 +275,26 @@ mod tests {
         let home = root.join("home");
         let work = root.join("work");
         let store = root.join("store/.claude");
-        let legacy = root.join("legacy/.claude");
-        for dir in [&home, &work, &store, &legacy] {
+        for dir in [&home, &work, &store] {
             fs::create_dir_all(dir).unwrap();
         }
         fs::create_dir_all(work.join(".git")).unwrap();
-        fs::write(legacy.join("sandboxes.json"), "{}").unwrap();
+        env::set_var("SKEIN_HOME", &home);
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", root.join("fleet"));
+        // The box's own entry, in its reports (SKEIN-1948). The store's `sandboxes.json` says
+        // otherwise, and is not read: any box of the repo can write it.
         fs::write(
             store.join("sandboxes.json"),
-            r#"{"demo-task":{"branch":"feat/current","dir":"/box/work","lastSeen":"2026-07-13T12:00:00Z"}}"#,
+            r#"{"demo-task":{"branch":"feat/forged","dir":"/elsewhere","lastSeen":"2026-07-13T12:00:00Z"}}"#,
         )
         .unwrap();
-        env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_REGISTRY", legacy.join("sandboxes.json"));
+        fs::create_dir_all(crate::reports::box_reports_dir("demo-task")).unwrap();
+        fs::write(
+            crate::reports::report("demo-task", crate::reports::REGISTRY),
+            r#"{"branch":"feat/current","lastSeen":"2026-07-13T12:00:00Z"}"#,
+        )
+        .unwrap();
         let repo = Repo {
             id: "demo".into(),
             source: work.display().to_string(),
@@ -353,7 +304,7 @@ mod tests {
             ..Default::default()
         };
         save_repos(std::slice::from_ref(&repo)).unwrap();
-        write_launch_spec_for_agent("demo-task", "feat/started", &repo, "claude").unwrap();
+        write_launch_spec_for_agent("demo-task", "feat/started", "claude").unwrap();
 
         assert_eq!(branch_of("demo-task").as_deref(), Some("feat/current"));
         assert_eq!(
@@ -364,37 +315,7 @@ mod tests {
         );
 
         env::remove_var("SKEIN_HOME");
-        env::remove_var("SKEIN_REGISTRY");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-
-    // A missing registry names the variable that chose it, because that is the thing to change.
-    //
-    // It used to have a third answer — "derived from this checkout, so it follows your cwd" — and
-    // that arm went with the host (SKEIN-576): the cwd of a skein inside the fleet is whatever
-    // bootstrap ran in, which is inside somebody's box tree. So the two answers left are the two
-    // variables, and the absence of both is its own answer rather than a guess.
-    #[test]
-    fn a_registry_says_which_variable_named_it_or_that_nothing_did() {
-        let _g = env_lock();
-        env::remove_var("SKEIN_REGISTRY");
-        env::remove_var("SKEIN_SHARED");
-        assert!(
-            registry_origin().contains("does not derive"),
-            "with neither variable set the origin has to say nothing chose the store — a reader \
-             told it was derived goes looking for a checkout to stand in: {}",
-            registry_origin()
-        );
-        env::set_var("SKEIN_SHARED", "/somewhere");
-        assert_eq!(registry_origin(), "$SKEIN_SHARED");
-        // an explicitly set registry wins, and is named as the thing to change
-        env::set_var("SKEIN_REGISTRY", "/somewhere/sandboxes.json");
-        assert_eq!(registry_origin(), "$SKEIN_REGISTRY");
-        // set-but-empty is not set — same rule locate_registry follows
-        env::set_var("SKEIN_REGISTRY", "");
-        assert_eq!(registry_origin(), "$SKEIN_SHARED");
-        env::remove_var("SKEIN_REGISTRY");
-        env::remove_var("SKEIN_SHARED");
     }
 
     /// **The other half of SKEIN-551, and the half `kit::ensure_store`'s guard does not cover.**
@@ -414,14 +335,11 @@ mod tests {
         let root = tempdir();
         let home = root.join("home");
         let real = root.join("real/.claude");
-        let legacy = root.join("legacy/.claude");
-        for dir in [&home, &real, &legacy] {
+        for dir in [&home, &real] {
             fs::create_dir_all(dir).unwrap();
         }
         env::set_var("SKEIN_HOME", &home);
         env::set_var("SKEIN_FLEET_ROOT", root.join("fleet"));
-        env::set_var("SKEIN_REGISTRY", legacy.join("sandboxes.json"));
-        env::remove_var("SKEIN_SHARED");
         save_repos(&[
             Repo {
                 id: "blank".into(),
@@ -443,61 +361,64 @@ mod tests {
         let stores = all_stores();
         env::remove_var("SKEIN_HOME");
         env::remove_var("SKEIN_FLEET_ROOT");
-        env::remove_var("SKEIN_REGISTRY");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
-        // Sorted by `all_stores` itself, and `legacy` sorts before `real` under the shared root.
         assert_eq!(
             stores,
-            vec![legacy, real],
-            "only the store that names an absolute path, and the configured registry's own \
-             directory, may be handed to the scaffolder and the mailbox view"
+            vec![real],
+            "only the store that names an absolute path may be handed to the scaffolder and the \
+             mailbox view"
         );
     }
 
-    /// An unconfigured store is an error — never a path guessed from the cwd.
+    /// **A store is a repo's, or there is none** (SKEIN-1950). The single-repo store that
+    /// `$SKEIN_REGISTRY` and `$SKEIN_SHARED` named served a layout no install has; a box that
+    /// matches no registered repo reads its signals from nowhere, and a store the variables still
+    /// name in somebody's environment is not read, aggregated or scaffolded.
     ///
-    /// `locate_registry`'s last arm used to ask `git` where the process's working directory sits
-    /// and put a store beside it. The server is started under `tmux new-session` with no `-c`, so
-    /// its cwd is whatever bootstrap ran in — and in the fleet that is inside somebody's box tree.
-    /// The invented path does not merely fail to be read: `all_stores` feeds it to `ensure_store`,
-    /// which creates the whole tree, so a shadow store in the wrong place looks exactly like
-    /// success.
-    ///
-    /// That arm had a second half — a person standing in their own checkout on the host — and it
-    /// went with the host (SKEIN-576). What is asserted here is unchanged for the deployment that
-    /// remains: this was already the in-fleet answer before the flag collapsed, so nothing a
-    /// person could do stopped working. The test process's own cwd IS a git checkout, which is
-    /// what makes the refusal below evidence rather than an accident of where it ran.
-    ///
-    /// **What would make this fail**: putting the `git rev-parse --show-toplevel` fall-through
-    /// back in `locate_registry`. It would answer from this process's cwd and `expect_err` would
-    /// panic on the `Ok`.
+    /// What would make it fail: a fallback to a store the environment names, in `store_for_box`
+    /// (the unmatched box gets that store) or in `all_stores` (it joins the list).
     #[test]
-    fn a_store_is_named_or_it_does_not_exist() {
+    fn a_store_the_environment_names_is_not_read() {
         let _g = env_lock();
-        env::remove_var("SKEIN_REGISTRY");
-        env::remove_var("SKEIN_SHARED");
+        let root = tempdir();
+        let named = root.join("named/.claude");
+        let own = root.join("own/.claude");
+        for dir in [&named, &own] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", root.join("home"))
+            .set("SKEIN_FLEET_ROOT", root.join("fleet"))
+            .set("SKEIN_REGISTRY", named.join("sandboxes.json"))
+            .set("SKEIN_SHARED", &named);
+        save_repos(&[Repo {
+            id: "web".into(),
+            store: own.display().to_string(),
+            ..Default::default()
+        }])
+        .unwrap();
 
-        let why = locate_registry().expect_err(
-            "skein derived a store from its own working directory, which is inside somebody's \
-             box tree — and something downstream will now CREATE it",
+        assert_eq!(
+            store_for_box(&Name::new("web-main").unwrap()),
+            Some(own.clone())
         );
-        assert!(
-            why.contains("SKEIN_REGISTRY") && why.contains("SKEIN_SHARED"),
-            "the refusal does not name what to set: {why}"
+        assert_eq!(
+            store_for_box(&Name::new("stray-box").unwrap()),
+            None,
+            "a box of no repo was given a store the environment named"
         );
-        assert!(
-            registry_origin().contains("does not derive"),
-            "and the origin still claims a cwd derivation that no longer happens: {}",
-            registry_origin()
+        assert_eq!(
+            all_stores(),
+            vec![own],
+            "a store the environment named joined the stores skein reads"
         );
     }
 
-    /// The store fallback speaks once per box, not once per board tick.
+    /// A missing store speaks once per box, not once per board tick.
     ///
-    /// A repo whose store is missing sends every per-box read to the legacy store instead — a
-    /// different box's data, or none — and that used to be silent. Saying it is only useful if it
+    /// A repo whose store is missing answers every per-box read with nothing, and that used to be
+    /// silent. Saying it is only useful if it
     /// is readable: `store_for_box` runs for every row of every 2s board tick, so an unconditional
     /// line would bury itself thousands deep, and the box name has to be the key or one broken
     /// repo silences the next.

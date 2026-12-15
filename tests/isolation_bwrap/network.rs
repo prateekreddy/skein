@@ -100,10 +100,18 @@ impl Peers {
 
     /// What this box can reach of that peer, and of the runtime directory around it.
     ///
-    /// Four lines: `discovery`, `transport`, `neighbour` and `socket-dir`. `peers` is what an old
+    /// Five lines: `discovery`, `transport`, `neighbour`, `socket-dir` and `secrets`. `peers` is what an old
     /// host puts in `$SKEIN_BOX_PEERS`, the per-repo switch that is gone (SKEIN-1618) — `None` for
     /// a host that does not set it. Nothing reads it, and the tests below say so.
     fn seen(&self, privileged: bool, peers: Option<&str>) -> String {
+        self.seen_under(privileged, peers, None)
+    }
+
+    /// [`Peers::seen`], with a fifth line, `secrets`: whether the box sees a file planted in
+    /// `/run/secrets`. With `secrets` given, the box's namespace is built inside one whose `/run`
+    /// is a tmpfs holding that directory as `/run/secrets`, so the cover is asked about a
+    /// directory this test made rather than the machine's (which may not exist, and is shared).
+    fn seen_under(&self, privileged: bool, peers: Option<&str>, secrets: Option<&Path>) -> String {
         // python3 rather than sh: only a syscall can answer the transport half, and a directory
         // listing is exactly the wrong question — a path that resolves says nothing about whether
         // anything is listening at the other end of it.
@@ -116,7 +124,8 @@ impl Peers {
                      except OSError as e:\n\
                      \x20   print('transport no-' + e.__class__.__name__)\n\
                      print('neighbour', 'yes' if os.path.isfile(neighbour) else 'no')\n\
-                     print('socket-dir', 'yes' if os.path.isdir(socks) else 'no')\n";
+                     print('socket-dir', 'yes' if os.path.isdir(socks) else 'no')\n\
+                     print('secrets', 'yes' if os.path.exists('/run/secrets/planted') else 'no')\n";
         let args = [
             self.sandbox_home
                 .join(".claude/sessions/4242.json")
@@ -163,11 +172,16 @@ impl Peers {
             probe = skein::util::sh_quote(probe),
             args = quoted.join(" "),
         );
-        let out = box_runner("bash")
-            .arg("-c")
-            .arg(&runner)
-            .output()
-            .expect("bash");
+        let out = match secrets {
+            None => box_runner("bash").arg("-c").arg(&runner).output(),
+            Some(dir) => box_runner("bwrap")
+                .args(["--dev-bind", "/", "/", "--tmpfs", "/run", "--bind"])
+                .arg(dir)
+                .args(["/run/secrets", "--", "bash", "-c"])
+                .arg(&runner)
+                .output(),
+        }
+        .expect("bash");
         assert!(
             out.status.success(),
             "the namespace could not be built: {}\n--- script ---\n{runner}",
@@ -187,7 +201,7 @@ pub(super) fn answer<'a>(report: &'a str, key: &str) -> &'a str {
 }
 
 /// **A box is never discoverable on a socket it cannot reach, and every box is on the network**
-/// (SKEIN-572, SKEIN-1618, architecture §9.5 R11).
+/// (SKEIN-572, SKEIN-1618, docs/decisions/a-box-is-covered-not-enumerated.md, R11).
 ///
 /// The invariant first: whichever side of the privileged switch a box is on, the registry that
 /// advertises it and the socket that serves it are reachable together or not at all. Half-open is
@@ -234,7 +248,7 @@ fn a_box_is_never_discoverable_on_a_socket_it_cannot_reach() {
     }
 }
 
-/// **The cover that remains: one hole, the size of one directory** (architecture §9.5 R11).
+/// **The cover that remains: one hole, the size of one directory** (docs/decisions/a-box-is-covered-not-enumerated.md, R11).
 ///
 /// Opening `cc-socks` is only safe if the next path under `/run/user/<uid>` cannot be opened by
 /// accident, and until now that cover had no test at all — `isolation_block` stops at the mount
@@ -266,6 +280,55 @@ fn nothing_but_the_socket_directory_comes_through_the_run_cover() {
         "the peer network's bind carried the whole runtime directory through the cover, not just \
          the socket directory:\n{open}"
     );
+}
+
+/// **The `/run` cover is an ordinary box's, and the workshop box is given `/run` as it is**
+/// (R11 in docs/decisions/a-box-is-covered-not-enumerated.md).
+///
+/// Every box is the same uid, so `/run/user/<uid>` and the world-writable `/run/secrets` are
+/// shared by all of them unless covered. An ordinary box sees neither a neighbour's runtime state
+/// nor a file planted in `/run/secrets`; the workshop box, skein's developer box, keeps both,
+/// because it has to keep reaching the fleet. `/run/docker.sock` is not covered, on purpose: the
+/// launcher's comment and that record's R11 say why.
+///
+/// **What would make this fail.** Dropping either `--tmpfs` (the ordinary box sees `neighbour` or
+/// `secrets`), or putting the covers under the wrong side of the privileged check (the ordinary box
+/// sees them and the workshop box does not).
+#[test]
+fn the_run_cover_is_an_ordinary_boxs_and_the_workshop_box_keeps_run() {
+    if !bwrap_works() {
+        return skip(
+            "bwrap cannot create a user namespace here, so the /run cover was NOT checked",
+        );
+    }
+    let f = Peers::make("runcover");
+    let secrets = f.dir.join("secrets");
+    fs::create_dir_all(&secrets).unwrap();
+    fs::write(secrets.join("planted"), "another box's secret\n").unwrap();
+
+    let ordinary = f.seen_under(false, None, Some(&secrets));
+    for (what, key) in [
+        ("runtime directory", "neighbour"),
+        ("/run/secrets", "secrets"),
+    ] {
+        assert_eq!(
+            answer(&ordinary, key),
+            "no",
+            "an ordinary box sees the {what} every box shares:\n{ordinary}"
+        );
+    }
+    let workshop = f.seen_under(true, None, Some(&secrets));
+    for (what, key) in [
+        ("runtime directory", "neighbour"),
+        ("/run/secrets", "secrets"),
+    ] {
+        assert_eq!(
+            answer(&workshop, key),
+            "yes",
+            "the workshop box lost the {what}, so the cover is on the wrong side of the \
+             privileged check:\n{workshop}"
+        );
+    }
 }
 
 /// **A box of one repo reaches a running box of another by message, and nothing else of that

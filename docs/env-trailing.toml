@@ -8,13 +8,13 @@
 vars = ["SKEIN_ALLOWED_ORIGINS"]
 
 [leaks."src/board::a_box_started_under_an_older_launcher_says_so_on_its_row"]
-vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_LS_CMD", "SKEIN_REGISTRY"]
+vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_LS_CMD"]
 
 [leaks."src/board::the_board_marks_a_box_that_still_owns_a_whole_vm"]
-vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_LS_CMD", "SKEIN_REGISTRY"]
+vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_LS_CMD"]
 
 [leaks."src/board::the_board_shows_boxes_in_the_shared_sandbox_and_not_the_sandbox_itself"]
-vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_LS_CMD", "SKEIN_REGISTRY"]
+vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_LS_CMD"]
 
 [leaks."src/config::a_config_that_does_not_parse_is_reported_rather_than_silently_defaulted"]
 vars = ["SKEIN_HOME"]
@@ -29,10 +29,10 @@ vars = ["SKEIN_HOME"]
 vars = ["SKEIN_HOME"]
 
 [leaks."src/digest::read_journal_prefers_store_over_host_dir"]
-vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
+vars = ["SKEIN_HOME"]
 
 [leaks."src/files::file_api_lists_reads_and_guards_the_workspace"]
-vars = ["SKEIN_HOME", "SKEIN_LS_CMD", "SKEIN_REGISTRY"]
+vars = ["SKEIN_HOME", "SKEIN_LS_CMD"]
 
 [leaks."src/fleet/checkout::a_box_cloned_from_the_host_still_pushes_to_the_remote"]
 vars = ["SKEIN_FLEET_ROOT"]
@@ -235,11 +235,8 @@ vars = ["SKEIN_HOME"]
 [leaks."src/probes::no_probe_files_a_signal_under_the_sandboxs_name"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
-[leaks."src/registry::a_registry_says_which_variable_named_it_or_that_nothing_did"]
-vars = ["SKEIN_REGISTRY", "SKEIN_SHARED"]
-
 [leaks."src/registry::managed_registry_current_branch_beats_launch_branch"]
-vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
+vars = ["SKEIN_HOME"]
 
 [leaks."src/sandbox::a_box_is_brought_up_by_skein_rather_than_by_sbx_create"]
 vars = ["SKEIN_HOME"]
@@ -263,10 +260,10 @@ vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 vars = ["SKEIN_HOME"]
 
 [leaks."src/sandbox::delist_box_removes_records_and_guards"]
-vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
+vars = ["SKEIN_HOME"]
 
 [leaks."src/sandbox::delisting_uses_the_boxs_own_store_and_cleans_up_even_when_the_registry_will_not"]
-vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
+vars = ["SKEIN_HOME"]
 
 [leaks."src/sandbox::repo_launch_command_uses_skein_kit_and_persistent_session"]
 vars = ["SKEIN_HOME"]
@@ -275,13 +272,13 @@ vars = ["SKEIN_HOME"]
 vars = ["SKEIN_HOME", "SKEIN_LS_CMD"]
 
 [leaks."src/sbx::a_box_in_the_fleet_can_still_be_found_by_name"]
-vars = ["SKEIN_HOME", "SKEIN_LS_CMD", "SKEIN_REGISTRY"]
+vars = ["SKEIN_HOME", "SKEIN_LS_CMD"]
 
 [leaks."src/sbx::a_fleet_that_could_not_be_listed_says_why_not"]
 vars = ["SKEIN_HOME", "SKEIN_LS_CMD"]
 
 [leaks."src/sbx::a_migrated_boxs_stopped_old_sandbox_does_not_make_it_look_dead"]
-vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_LS_CMD", "SKEIN_REGISTRY"]
+vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_LS_CMD"]
 
 [leaks."src/sbx::in_the_fleet_the_machine_listing_is_a_question_skein_cannot_put"]
 vars = ["SKEIN_LS_CMD"]
@@ -290,10 +287,7 @@ vars = ["SKEIN_LS_CMD"]
 vars = ["FAKE_BOX_HOME", "FAKE_BOX_WORK", "SKEIN_HOME"]
 
 [leaks."src/signals::current_task_prefers_live_then_journal"]
-vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
-
-[leaks."src/signals::session_signal_reads_store_file"]
-vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
+vars = ["SKEIN_HOME"]
 
 [leaks."src/substrate::a_decision_file_skein_cannot_read_does_not_let_a_request_be_approved_a_second_time"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]

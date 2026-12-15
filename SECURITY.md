@@ -154,7 +154,7 @@ Not because they do not matter, but because they are the product rather than a d
 * **An ordinary box reaching the sandbox's Docker socket, or becoming root in the sandbox through
   it.** `/run/docker.sock` is left reachable on purpose: `grep -n 'docker.sock' src/box-session.sh`
   finds only the comment that says so, because skein points the sandbox's dockerd at the workload
-  cgroup so that containers a box starts are accounted for (architecture §9.5 R11). That is a
+  cgroup so that containers a box starts are accounted for (`docs/decisions/a-box-is-covered-not-enumerated.md`, R11). That is a
   complete escape from the box: a root container in the sandbox, with any bind mount it asks for,
   reaches every other box's files, the fleet root and the volume. A report that an ordinary box can do
   this is describing the design, not a defect in it — see [In scope](#in-scope) above for what is

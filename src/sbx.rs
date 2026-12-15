@@ -16,7 +16,6 @@
 
 use crate::fleet::fleet_liveness;
 use crate::place::shared_record;
-use crate::registry::registry_entry_for_box;
 use crate::util::valid_name;
 use crate::util::{clip, output_with_timeout_why, Gate};
 use std::env;
@@ -44,7 +43,7 @@ pub struct SbxBox {
 }
 
 /// Micro-cache over `sbx ls`: `load_views` used to re-run it once at the top and then again via
-/// `lookup_dir` for every box the registry didn't know (`read_journal` → `lookup_dir` →
+/// `lookup_dir` for every box with no placement record (`read_journal` → `lookup_dir` →
 /// `fleet_boxes`) — an N-box fleet paid 1+N subprocess spawns per 2s tick, times open browser tabs.
 ///
 /// A [`Gate`] rather than a plain cache, because the tabs were still multiplying: the answer is
@@ -57,7 +56,7 @@ static FLEET_GATE: Gate<Vec<SbxBox>> = Gate::new();
 /// in production calls it (SKEIN-1893).
 ///
 /// It was written for an act that changes the listing, a sandbox created or destroyed, and skein
-/// performs neither any more: fleet lifecycle is on the host (§7.5), and the create and resize that
+/// performs neither any more: fleet lifecycle is on the host (architecture §5), and the create and resize that
 /// once settled this gate are deleted (SKEIN-1826, SKEIN-1811). What still needs it is a test that
 /// pins `$SKEIN_LS_CMD` to a listing of its own. The gate is process-global, and from `tests/` it is
 /// live (`cfg!(test)` is false for the library they link), so without this the listing such a test
@@ -421,18 +420,14 @@ fn collect_ls_entries_checked(v: serde_json::Value) -> Option<Vec<serde_json::Va
     }
 }
 
-/// Look up a box's clone root (the `dir` it registered) by name.
+/// Look up a box's checkout by name: what skein recorded, never what the box says.
+///
+/// A placed box's checkout is its placement record's `tree`, which skein writes when it starts the
+/// box. Its registry entry's `dir` came first until SKEIN-1954, and the box writes that entry: a box
+/// could name any directory skein can read, and the Files tab's host fallback listed it, and
+/// `digest::read_journal` read a journal out of it. A box the fleet never placed answers from
+/// `sbx ls`, which is the sandbox runtime's word.
 pub fn lookup_dir(name: &str) -> Option<String> {
-    // registry first (no subprocess); else the box's workspace from sbx, for boxes the registry
-    // doesn't know about (sbx-only / not-yet-registered).
-    if let Some(dir) = registry_entry_for_box(name)
-        .map(|box_| box_.dir)
-        .filter(|dir| !dir.is_empty())
-    {
-        return Some(dir);
-    }
-    // A box in the fleet is not a sandbox, so `sbx ls` has never heard of it — but its placement
-    // record names its checkout, which is the very thing being asked for.
     if let Some(tree) = shared_record(name)
         .map(|r| r.tree)
         .filter(|t| !t.is_empty())
@@ -799,7 +794,9 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_REGISTRY", home.join("sandboxes.json"));
+        // The registry is each box's reports, under the fleet root (SKEIN-1948).
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         fs::write(home.join("sandboxes.json"), "{}").unwrap();
         // `sbx ls` knows nothing — the fleet's normal state.
         env::set_var("SKEIN_LS_CMD", "echo '[]'");
@@ -829,7 +826,6 @@ mod tests {
             "a placed box knows its own checkout even when sbx has never heard of it"
         );
         env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_REGISTRY");
         forget_place("web-main");
         env::remove_var("SKEIN_HOME");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -846,20 +842,23 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_REGISTRY", home.join("sandboxes.json"));
+        // The box's repo, whose store is where its registry entry and turn state are read from.
+        register_store(&home, &["demo"]);
         fs::write(
             home.join("sandboxes.json"),
             format!(
-                r#"{{"demo-task":{{"branch":"b","dir":"/boxes/demo-task/tree","lastSeen":"{}"}}}}"#,
+                r#"{{"demo-task":{{"branch":"b","lastSeen":"{}"}}}}"#,
                 secs_ago(20)
             ),
         )
         .unwrap();
         // The box's own turn state, as its hooks write it. It used to be a `status` in the
-        // registry row, which nothing writes and the board no longer reads.
-        fs::create_dir_all(home.join("status")).unwrap();
+        // registry row, which nothing writes and the board no longer reads. In the box's own
+        // reports, under the fleet root pinned below (SKEIN-1896).
+        let reports = home.join("boxes/.skein/reports/demo-task");
+        fs::create_dir_all(&reports).unwrap();
         fs::write(
-            home.join("status/demo-task.json"),
+            reports.join("turn.json"),
             format!(
                 r#"{{"status":"waiting","ts":"{}","box":"demo-task"}}"#,
                 secs_ago(20)
@@ -925,7 +924,6 @@ mod tests {
         forget_place("demo-task");
         env::remove_var("SKEIN_FLEET_ROOT");
         env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }

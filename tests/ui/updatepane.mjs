@@ -37,7 +37,6 @@ function makeFixture() {
   fs.writeFileSync(path.join(root, "home", "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(root, "home", "config.json"), JSON.stringify({}));
   fs.writeFileSync(path.join(root, "home", "repos.json"), "[]");
-  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   return { root };
 }
 
@@ -73,7 +72,6 @@ await startServer({
   door,
   token: API_TOKEN,
   env: {
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_HOME: path.join(fx.root, "home"),
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
     // Without these two the pane's `/api/update` asks the real, unauthenticated api.github.com
@@ -148,7 +146,7 @@ await page.click('.setnav [data-setting="update"]');
     env: "GitHub refused the token in $GH_TOKEN, so the check asked without it. Set a new one where skein-server gets its environment (for a fleet: sbx secret set github --sandbox <fleet> on your host), then restart skein.",
     repo: "GitHub refused the token you stored for this repository, so the check asked without it. Replace it under Settings → GitHub identities.",
     read: "GitHub refused your read token, so the check asked without it. Replace it under Settings → GitHub identities → Read-only token.",
-    gh: "GitHub refused the host's gh login, so the check asked without it. Run gh auth login again on the host, then restart skein.",
+    gh: "GitHub refused the gh login of the fleet sandbox skein runs in, so the check asked without it. Run gh auth login again in that sandbox's own shell (not in a box, whose home is its own), then restart skein.",
   };
   check("the stored token was tried, refused, and the answer came from an ask without it",
     [heard[0], heard.includes("")], [`Bearer ${STORED_TOKEN}`, true]);

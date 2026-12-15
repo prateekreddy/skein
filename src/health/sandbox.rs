@@ -155,10 +155,13 @@ pub fn cover_health(uncovered: &[String]) -> HealthCheck {
                 "started before the current isolation and still running under the old one: {}",
                 uncovered.join(", ")
             ),
+            // Restart on its page is the whole box here, not the agent alone: these are exactly the
+            // rows whose `cover` is "older" (`uncovered_boxes`), which `boxRestartPlan` restarts
+            // whole (SKEIN-1939).
             format!(
-                "`skein restart {}` — restarting it rebuilds the box's namespace with the covers \
-                 this skein installs. Its checkout and its branch are untouched; whatever the \
-                 agent was part-way through is not, so pick the moment",
+                "Restart, on {}'s page, which restarts the whole box: that rebuilds its namespace \
+                 with the covers this skein installs. Its checkout and its branch are untouched; \
+                 whatever the agent was part-way through is not, so pick the moment",
                 uncovered.first().map(String::as_str).unwrap_or("<box>")
             ),
             format!(
@@ -284,9 +287,10 @@ pub fn signals_health(wall: &SignalWall) -> HealthCheck {
                 }
             ),
             fix: format!(
-                "`skein restart {first}` starts it behind the wall, and its record then says so. \
-                 Its checkout and its branch are untouched; whatever the agent was part-way \
-                 through is not, so pick the moment"
+                "{} — its start puts it behind the wall, and its record then says so. Its \
+                 checkout and its branch are untouched; whatever the agent was part-way through \
+                 is not, so pick the moment",
+                crate::place::stop_and_reopen(first)
             ),
             if_declined: format!(
                 "nothing says whether what runs in {first} can stop or kill skein's own processes \
@@ -302,13 +306,14 @@ pub fn signals_health(wall: &SignalWall) -> HealthCheck {
     let first = &unscoped[0].0;
     let fix = match unscoped.iter().find(|(_, why)| why == "no-skein") {
         Some((name, _)) => format!(
-            "install skein again, which puts it in the fleet's .skein folder, then `skein restart \
-             {name}` to start it behind the wall"
+            "install skein again, which puts it in the fleet's .skein folder, then {} to start it \
+             behind the wall",
+            crate::place::stop_and_reopen(name)
         ),
         None => format!(
             "the sandbox needs a kernel with Landlock ABI 6 or newer (Linux 6.12). Nothing skein \
-             can set changes this; on a newer kernel, `skein restart {first}` starts it behind \
-             the wall"
+             can set changes this; on a newer kernel, {} to start it behind the wall",
+            crate::place::stop_and_reopen(first)
         ),
     };
     HealthCheck::unsatisfied(
@@ -364,7 +369,7 @@ pub fn unfinished_of(views: &[crate::board::BoxView]) -> Vec<(String, String)> {
 
 /// The `starts` line: satisfied when no running box's last start stopped part-way, and
 /// unsatisfied naming each one that did, with where, and the restart that runs the whole start
-/// again. Not `skein start`, which keeps a live session; a restart is the start that provisions.
+/// again: the page's Restart, whole-box for an unfinished start (`boxStartUnfinished`, SKEIN-1939).
 pub fn starts_health(unfinished: &[(String, String)]) -> HealthCheck {
     let Some((first, _)) = unfinished.first() else {
         return HealthCheck::satisfied("every running box's last start finished");
@@ -394,9 +399,11 @@ pub fn starts_health(unfinished: &[(String, String)]) -> HealthCheck {
             },
             said.join("; ")
         ),
+        // The page's Restart is the whole box for these rows: a box that is up with a start
+        // failure on it is `boxStartUnfinished`, which `boxRestartPlan` restarts whole.
         format!(
-            "`skein restart {first}` runs its whole start again, provisioning included. It stops \
-             everything running in the box first; its files and conversation stay"
+            "Restart, on {first}'s page, runs its whole start again, provisioning included. It \
+             stops everything running in the box first; its files and conversation stay"
         ),
         format!(
             "{first}'s hooks may not report its turns, so the board can show it idle or quiet \
@@ -602,7 +609,12 @@ mod tests {
             "one box is outside the signal wall, so what runs in it can signal skein and every \
              other box: bare (there was no skein in the fleet's .skein folder when it started)"
         );
-        assert!(bad.fix.contains("`skein restart bare`"), "{}", bad.fix);
+        assert!(
+            bad.fix
+                .contains("stop bare with Stop, in Settings on its page, then open its Agent tab"),
+            "{}",
+            bad.fix
+        );
 
         let why = "this kernel's Landlock is ABI 5, and scoping signals needs ABI 6 (Linux 6.12)";
         let kernel = signals_health(&signals_of(&[row(
@@ -681,7 +693,12 @@ mod tests {
                 Provision.doing().to_lowercase()
             )
         );
-        assert!(bad.fix.starts_with("`skein restart half`"), "{}", bad.fix);
+        assert!(
+            bad.fix
+                .starts_with("Restart, on half's page, runs its whole start again"),
+            "{}",
+            bad.fix
+        );
         assert!(!bad.if_declined.is_empty());
 
         let fine = starts_health(&unfinished_of(&views[..1]));
@@ -704,12 +721,11 @@ mod tests {
     fn a_warden_that_is_not_answering_is_information_that_says_what_one_adds() {
         let _g = crate::testutil::env_lock();
 
-        // A port nothing is listening on. Bound and dropped, so the number is real and free —
-        // picking one out of the air races another test that happens to have bound it.
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead = free.local_addr().unwrap().port();
-        drop(free);
-        std::env::set_var("SKEIN_WARDEN", format!("127.0.0.1:{dead}"));
+        // A port that refuses: port 1, which nothing in a test binds and no `bind(0)` is handed.
+        // A number bound and dropped was back in the ephemeral range at once, where a sibling's
+        // server could take it and answer as a warden would (SKEIN-795, SKEIN-1963).
+        let dead = "127.0.0.1:1";
+        std::env::set_var("SKEIN_WARDEN", dead);
         let missing = warden_health(crate::warden_client::sighting());
         assert!(
             !missing.is_fault(),
@@ -740,7 +756,7 @@ mod tests {
         // Where it looked, because somebody who IS running a warden needs the address to see why
         // this one cannot reach it.
         assert!(
-            missing.detail.contains(&dead.to_string()),
+            missing.detail.contains(&format!("at {dead} ")),
             "the line does not say where it looked: {:?}",
             missing.detail
         );

@@ -7,7 +7,7 @@
 //! keeps a tunnel open.
 //!
 //! **Under a pty, and that is the point rather than a detail.** The warden's approval surface is
-//! `/dev/tty` — it opens it, or it decides nobody is there and refuses everything (§8.1). A test
+//! `/dev/tty` — it opens it, or it decides nobody is there and refuses everything (docs/decisions/the-warden-is-a-separate-host-service.md §8.1). A test
 //! that could approve without a terminal would be testing a warden with a hole in it. So this one
 //! allocates a pty, starts the warden inside it, and types.
 

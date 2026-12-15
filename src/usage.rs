@@ -1764,20 +1764,6 @@ pub fn report(max_age: Duration) -> Result<UsageReport, String> {
     refresh()
 }
 
-/// What this cost to run when it was written, so the next person deciding where to call it from has
-/// a number rather than an intuition.
-///
-/// Release build, 2026-09-12, 16 boxes / 2,232 transcripts / 2.72 GB. These are the figures the
-/// module's cost table quotes, and `the_measured_costs_are_stated` fails if the table stops
-/// quoting them — a table and a constant that disagree is worse than either alone.
-pub const MEASURED: &[(&str, &str)] = &[
-    ("2,232 transcripts", "the fleet this was measured on"),
-    ("2.72 GB", "their total size"),
-    ("5.2 s", "refresh with an empty cache"),
-    ("0.11 s", "refresh with nothing changed"),
-    ("under 1 ms", "cached, the page-load path"),
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2323,18 +2309,6 @@ mod tests {
             "the age zero is not itself suspect: under a window that admits anything, a reading \
              taken this second is the freshest there is"
         );
-    }
-
-    #[test]
-    fn the_measured_costs_are_stated() {
-        let doc = include_str!("usage.rs");
-        for (figure, what) in MEASURED {
-            assert!(
-                doc.contains(figure),
-                "the cost table no longer quotes {figure} ({what}), so the doc comment and \
-                 MEASURED disagree about what this costs to run"
-            );
-        }
     }
 
     // A box writes its own `claude-projects/`, and the scan reads every `*.jsonl` there while

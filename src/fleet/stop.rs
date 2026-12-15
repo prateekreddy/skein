@@ -172,8 +172,8 @@ pub(crate) fn stop_script(name: &str, rec: &crate::place::PlaceRecord) -> String
 /// replace: tmux's own client honours MSG_SHELL and MSG_EXEC from the server unconditionally — its
 /// dispatch loop execs what it is sent, in tmux's client.c — so a rogue server runs a command **in
 /// the client**, at fleet scope, on the owner's next stop, start or readiness check. (Those are
-/// tmux's names, not skein's, which is why they are not spelled as symbols here.) Architecture
-/// §9.5.1 treats the
+/// tmux's names, not skein's, which is why they are not spelled as symbols here.) docs/decisions/skein-and-its-boxes-share-one-uid.md
+/// treats the
 /// socket as a crossing already, but reasons about reading it rather than about what a client does
 /// when the server is hostile.
 ///
@@ -284,7 +284,8 @@ pub fn stamp_anchor(sandbox: &str, name: &Name, ns_pid: u32) -> Result<(String, 
     let refused = |what: &str| {
         format!(
             "{name}'s launcher reported pid {ns_pid} as its anchor and {what}, so skein has \
-             recorded no address for {name}; restart it with `skein restart {name}`"
+             recorded no address for {name}; {}",
+            crate::place::stop_and_reopen(name)
         )
     };
     let (verdict, checked) = crate::place::parse_anchor_belongs(&out).ok_or_else(|| {
@@ -337,7 +338,8 @@ pub(super) fn adopt_anchor(sandbox: &str, name: &str) -> Result<(u32, String, u6
     let record = shared_record(name).ok_or_else(|| {
         format!(
             "{name} has a live session but no placement record, so skein has no address for it \
-             that did not come from the box; restart it with `skein restart {name}`"
+             that did not come from the box. It needs starting again from nothing, which \
+             records one; the cockpit's Stop cannot reach a box with no record either"
         )
     })?;
     let seen = recorded_anchor_now(sandbox, name, record.ns_pid)?;
@@ -351,7 +353,9 @@ pub(super) fn adopt_anchor(sandbox: &str, name: &str) -> Result<(u32, String, u6
 /// means **the box is gone**, and none of them means "enter this instead". Getting that backwards
 /// is the whole vulnerability — a wrong address is not a degraded address, it is another box.
 fn anchor_matches(name: &str, record: &PlaceRecord, seen: &(String, u64)) -> Result<(), String> {
-    let restart = format!("restart it with `skein restart {name}`");
+    // A whole start, which makes a new anchor: the page's Restart restarts the agent alone for most
+    // boxes, and that goes through this same address and is refused here again (SKEIN-1939).
+    let restart = crate::place::stop_and_reopen(name);
     if record.generation.is_empty() || record.ns_start == 0 {
         return Err(format!(
             "{name}'s placement record predates the anchor check, so skein cannot prove the \
@@ -438,7 +442,7 @@ mod tests {
         let said = anchor_matches("web-main", &old, &("boot-a".into(), 900)).unwrap_err();
         assert!(said.contains("predates"), "{said}");
         assert!(
-            said.contains("skein restart web-main"),
+            said.contains("stop web-main with Stop, in Settings on its page"),
             "every refusal names the fix: {said}"
         );
     }
@@ -446,7 +450,7 @@ mod tests {
     /// **skein never reads the anchor pidfile**, and this is what makes that a rule rather than a
     /// sentence in a comment.
     ///
-    /// The file exists on purpose: the launcher writes it "only for the box to read", and §9.5 R1
+    /// The file exists on purpose: the launcher writes it "only for the box to read", and R1 of docs/decisions/skein-and-its-boxes-share-one-uid.md
     /// says so in words — *the pidfile in the box's tree may remain for the box's own use, and skein
     /// must never read it*. It sits under the box's own root, which is bound read-write, so a box
     /// can put a **sibling tmux server's pid** there; anything of skein's that read it would then

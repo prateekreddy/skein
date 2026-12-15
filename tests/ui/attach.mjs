@@ -98,9 +98,11 @@ async function fixture() {
   fs.mkdirSync(path.join(home, "places"), { recursive: true });
   fs.mkdirSync(path.join(root, "boxhome"), { recursive: true });
   fs.mkdirSync(path.join(root, "fleet", BOX), { recursive: true });
-  fs.writeFileSync(path.join(root, "sandboxes.json"), JSON.stringify({
-    [BOX]: { branch: "main", dir: ws, lastSeen: new Date().toISOString(), status: "" },
-  }));
+  // The box's registry entry, in its own reports under the fleet root (SKEIN-1948). Its checkout is
+  // its placement record's (SKEIN-1954).
+  fs.mkdirSync(path.join(root, "fleet", ".skein", "reports", BOX), { recursive: true });
+  fs.writeFileSync(path.join(root, "fleet", ".skein", "reports", BOX, "registry.json"),
+    JSON.stringify({ branch: "main", lastSeen: new Date().toISOString() }));
   fs.writeFileSync(path.join(home, "config.json"), "{}");
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
@@ -285,7 +287,6 @@ const { log } = await startServer({
   door,
   tries: 150,
   env: {
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_LS_CMD: `${fx.sbx} ls --json`,
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),

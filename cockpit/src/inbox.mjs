@@ -44,6 +44,25 @@ const INBOX_KINDS = {
 // A box stopped on a permission prompt is two rows on the wire: the box, whose dialog only its
 // terminal can take, and the prompt skein's plugin carried out (`source: "permission"`), which the
 // Inbox answers. They are one ask, so while the prompt's row is there the box's is left out.
+// The Inbox's headline from the server's standing (`queue::Standing`, beside the rows on `/api/queue`
+// and the stream's `queue` event), and nothing else (SKEIN-1961). The page counted the rows itself,
+// and every box in the fleet is a row, so a fleet owing nothing could read as needing you; the
+// server counts what this list shows (`queue::standing`), once. `sub` is the line under the Inbox's
+// title, `count` the tab title's number, and `calm` whether the standing says nothing is waiting.
+// No standing yet (or one this page does not know) says nothing, rather than a guess.
+export function inboxHeadline(standing) {
+  const s = standing && typeof standing === "object" ? standing : {};
+  const n = Number.isInteger(s.rows) && s.rows > 0 ? s.rows : 0;
+  const need = `${n} need${n === 1 ? "s" : ""} you`;
+  if (s.standing === "calm") return { sub: "nothing waiting", count: 0, calm: true };
+  if (s.standing === "needs-you") return { sub: need, count: n, calm: false };
+  if (s.standing === "setup-incomplete") {
+    const f = Number.isInteger(s.faults) && s.faults > 0 ? s.faults : 0;
+    return { sub: `${f} failed check${f === 1 ? "" : "s"} · ${need}`, count: n, calm: false };
+  }
+  return { sub: "", count: 0, calm: false };
+}
+
 export function inboxItems(rows) {
   const out = [];
   const list = Array.isArray(rows) ? rows : [];
@@ -98,6 +117,29 @@ export function inboxItems(rows) {
       disk: r.disk || null,
       permission: r.source === "permission" ? r.permission : null,
       rule: r.source === "rule" ? r.rule : null,
+    });
+  }
+  return out;
+}
+
+// The boxes that ended their turn, one quiet row per box, in the server's order (SKEIN-1569).
+//
+// A turn-end asks nothing: a spike counted 3,723 in 14 days, a fleet median of 83 a day, and only
+// about 6% were followed by a prompt. So it is not an Inbox item, not in the count or the tab
+// title, and it is never sent outside the cockpit: a box row carries no `ref` and no `says`, which
+// are what a surface with no card to draw would send. It is a lane of its own, and a box that ends
+// its turn again is the same row, not another one.
+export function inboxYourTurn(rows) {
+  const out = [];
+  const seen = new Set();
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r || r.source !== "box" || r.state !== "waiting" || !r.name || seen.has(r.name)) continue;
+    seen.add(r.name);
+    out.push({
+      box: r.name,
+      repo: r.repo || "",
+      text: r.headline || "",
+      secs: r.waiting_secs === undefined ? null : r.waiting_secs,
     });
   }
   return out;

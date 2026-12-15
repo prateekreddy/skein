@@ -1672,7 +1672,7 @@ fn an_unscoped_box_gets_a_shim_that_does_nothing() {
 /// than attribution.
 ///
 /// `gitgate::decide` builds the grant from the request's box as well as its repo, and the refresher
-/// writes the minted installation token into the box the grant names. Architecture §8.4 orders the
+/// writes the minted installation token into the box the grant names. docs/decisions/the-approving-side-keeps-the-bytes.md §8.4 orders the
 /// three steps for this — bind the artifact, make the request path per box, *then* unmask the queue
 /// — and the middle one was skipped.
 #[test]
@@ -1951,7 +1951,7 @@ fn a_box_sees_its_own_directories_and_no_other_boxs() {
         "the fleet root holds the launcher and the credential helper: {binds}"
     );
     // The drop-boxes: **this box's own directory under each queue, never the queue root.**
-    // Architecture §8.4 orders it — bind the artifact, make the request path per box, then unmask —
+    // docs/decisions/the-approving-side-keeps-the-bytes.md §8.4 orders it — bind the artifact, make the request path per box, then unmask —
     // and unmasking the root alone gave every box a writable path to every other box's pending
     // requests, and a way to file one in a neighbour's name. `jobs` stands for the queues still
     // bound. A package request and a git write are envelopes in the box's outbox now (SKEIN-1517,

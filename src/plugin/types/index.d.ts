@@ -100,7 +100,7 @@ export type SkeinAttentionHeart = {
 }
 
 export type SkeinAttention = {
-  /** `<store>/status/<box>.mod.json`, from `probe/box-self.sh`. */
+  /** `<fleet root>/.skein/reports/<box>/mod.json`, from `probe/box-self.sh` (SKEIN-1896). */
   file: string
   box: string
   /** The plugin's own version, so the cockpit can say which mod wrote it. */

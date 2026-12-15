@@ -67,7 +67,6 @@ impl CheckLabel {
 /// In [`HealthReport::checks_with_banner`]'s order, which is the order the page lists them in;
 /// `every_check_has_one_label_and_every_surface_reads_it` holds the two level.
 pub const CHECK_LABELS: [CheckLabel; HealthReport::CHECK_COUNT] = [
-    CheckLabel::named("registry", "registry"),
     CheckLabel::named("sbx", "sbx"),
     CheckLabel::named("git", "git"),
     // Not about the `gh` CLI any more: "curl is installed" and "GitHub can be connected to at
@@ -114,7 +113,7 @@ pub fn label(key: &str) -> &'static str {
 impl HealthReport {
     /// How many checks [`HealthReport::checks`] returns — the length of its array, named rather
     /// than written into the signature so that [`CHECK_LABELS`] can be sized by it.
-    pub const CHECK_COUNT: usize = 16;
+    pub const CHECK_COUNT: usize = 15;
 
     /// Every check in the report, by its name on the wire, each with whether it turns the banner
     /// red ([`OnBanner`]). One list, so a check added to the struct and forgotten here shows up as
@@ -150,7 +149,6 @@ impl HealthReport {
     ) -> [(&'static str, &HealthCheck, OnBanner); Self::CHECK_COUNT] {
         use OnBanner::{Counted, NotCounted};
         let HealthReport {
-            registry,
             sbx,
             git,
             gh,
@@ -184,7 +182,6 @@ impl HealthReport {
             counted: _,
         } = self;
         [
-            ("registry", registry, Counted),
             ("sbx", sbx, Counted),
             ("git", git, Counted),
             // **Counted since SKEIN-1003, and it is the item's whole point.** This check is not
@@ -314,7 +311,6 @@ pub struct HealthReport {
     /// surface every deployment serves — the cockpit, curl, and a box all reach it — so it is where
     /// "is the fix deployed" gets answered without grepping HTML for marker strings.
     pub build: &'static str,
-    pub registry: HealthCheck,
     pub sbx: HealthCheck,
     pub git: HealthCheck,
     pub gh: HealthCheck,
@@ -462,8 +458,8 @@ fn memory_fault(divided: &str, killed: u64, restarts: u64, boxes: &str) -> Healt
     };
     HealthCheck::unsatisfied(
         format!("{divided}.{count}{named}"),
-        "give the fleet more memory (Settings → Fleet), or stop a box you are not using — \
-         `skein ls` shows what is holding it",
+        "give the fleet more memory (Settings → Fleet), or stop a box you are not using with \
+         Stop, in Settings on its page — the rail shows which boxes are running",
         "the kernel goes on killing processes whenever the boxes together reach the ceiling — \
          usually the biggest build or test run, part way through, in whichever box it is — until \
          the boxes use less or the fleet has more",
@@ -472,68 +468,24 @@ fn memory_fault(divided: &str, killed: u64, restarts: u64, boxes: &str) -> Healt
 
 /// The memory check when the fleet's total is unset: no ceiling anywhere. Its fix REBUILDS the
 /// sandbox — sbx has no resize, so changing the size means a new sandbox — so it is marked
-/// destructive, and nothing may drive it on its own. `skein resize` only prints the host lines;
-/// `skein save` takes each box across.
+/// destructive, and nothing may drive it on its own. Settings → Fleet holds the size and shows the
+/// host lines that rebuild at it; nothing in the cockpit copies a box's work out first, so the
+/// person is told to (SKEIN-1939: it said `skein save` and `skein resize`, which no shell the
+/// person has can run).
 fn no_memory_ceiling() -> HealthCheck {
     HealthCheck::unsatisfied(
         "no memory ceiling anywhere: not per box, not on the boxes together, not on Docker. \
          One build can reach the VM's memory, and with no swap the kernel picks a victim by \
          badness rather than by blame",
-        "skein save, then skein resize 26g   (prints the host commands that rebuild the sandbox; it \
-         changes nothing itself. Settings → Fleet → Memory, at the next create, does the same)",
+        "set a size in Settings → Fleet → Memory, such as 26g, then run on the host the lines \
+         Settings → Fleet shows, which rebuild the sandbox at it — skein changes nothing itself. \
+         The rebuild takes every box's checkout with the old sandbox, so push or copy out first \
+         any work that matters",
         "nothing stops one box's build from taking all of the VM's memory, and when it does \
          the kernel kills whatever it scores worst — another box's agent, or the Docker daemon \
          every box shares. That stays possible for as long as this sandbox is the fleet",
     )
     .destroys()
-}
-
-/// The legacy registry's line, for the health report and for `skein doctor`, which printed its own
-/// ✗ for every unreadable registry until SKEIN-752 — on a fresh fleet, where nothing names one and
-/// this line is satisfied, that was a fault with no step for a file nobody needs.
-pub fn registry_health() -> HealthCheck {
-    // The legacy single-repo registry. Managed repos are the supported path and the board does not
-    // read this at all — it aggregates per-repo stores via `all_stores` — so a fleet with repos
-    // registered is healthy whether or not a `sandboxes.json` exists anywhere.
-    //
-    // It used to be a hard failure, and on a clean install it failed *by construction*: with no
-    // `$SKEIN_REGISTRY`, `locate_registry` falls back to a sibling `skein-shared/` directory named
-    // after a different project, which no new user has. So the first thing anyone saw was the
-    // product declaring itself broken, permanently, over a file it no longer needs — and every real
-    // fault afterwards was noise in a banner that never cleared.
-    let repos_registered = !crate::repos::load_repos().is_empty();
-    // An unset registry is not a broken registry. It is a fault only when someone has *named* one —
-    // `$SKEIN_REGISTRY` or `$SKEIN_SHARED` — and it cannot be read. With neither set and no repos
-    // yet, the honest report is "nothing here yet"; the empty state already says to add a repo, and
-    // a red banner repeating it is noise on the one screen that should be welcoming.
-    let registry_named = std::env::var_os("SKEIN_REGISTRY")
-        .or_else(|| std::env::var_os("SKEIN_SHARED"))
-        .is_some_and(|v| !v.is_empty());
-    match load_registry() {
-        Ok((boxes, path)) => {
-            HealthCheck::satisfied(format!("{} ({} boxes)", path.display(), boxes.len()))
-        }
-        Err(error) if repos_registered => HealthCheck::satisfied(format!(
-            "not in use — {} repos are managed directly ({error})",
-            crate::repos::load_repos().len()
-        )),
-        Err(error) if !registry_named => HealthCheck::satisfied(format!(
-            "not in use — add a repository with `skein add <url>` ({error})"
-        )),
-        Err(error) => named_registry_unreadable(&error.to_string()),
-    }
-}
-
-/// The registry line when one is named and cannot be read: `error` is why.
-fn named_registry_unreadable(error: &str) -> HealthCheck {
-    HealthCheck::unsatisfied(
-        error,
-        "it is named by $SKEIN_REGISTRY or $SKEIN_SHARED — unset whichever is set, or point it at \
-         a readable file",
-        "only what reads that legacy registry gets nothing from it; repos added with `skein add` \
-         keep working. The banner stays red over it until the variable is unset or the file can \
-         be read",
-    )
 }
 
 pub fn health_report() -> HealthReport {
@@ -589,7 +541,6 @@ pub fn health_report() -> HealthReport {
         // kernel's global OOM killer picks a victim by badness rather than by blame.
         None => no_memory_ceiling(),
     };
-    let registry = registry_health();
     let fleet = fleet_boxes();
     let fleet_degraded = fleet_degraded();
     let sbx = sbx_health(&fleet, fleet_degraded);
@@ -659,8 +610,6 @@ pub fn health_report() -> HealthReport {
             continue;
         }
         for relative in [
-            "skein/probe-revision",
-            "skein/runtimes.tsv",
             "skein/bin/box-status.sh",
             "skein/bin/mailbox.sh",
             "skein/bin/shared-home.sh",
@@ -676,55 +625,64 @@ pub fn health_report() -> HealthReport {
         if !crate::kit::shared_home_dir(store).is_dir() {
             probe_errors.push(format!("{} shared-home directory missing", repo.id));
         }
-        let boot_dir = store.join("skein/boot");
-        if let Ok(entries) = fs::read_dir(boot_dir) {
-            for path in entries.flatten().map(|entry| entry.path()) {
-                let box_name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("box");
-                if fleet_names
-                    .as_ref()
-                    .is_some_and(|names| !names.contains(box_name))
-                {
-                    continue;
-                }
-                let boot = fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-                let jq_available = boot.as_ref().and_then(|value| value.get("jq")?.as_bool());
-                if jq_available == Some(false) {
-                    mailbox_errors.push(format!("{box_name} is missing required jq"));
-                }
-                let tmux_available = boot.as_ref().and_then(|value| value.get("tmux")?.as_bool());
-                if tmux_available == Some(false) {
-                    probe_errors.push(format!("{box_name} is missing required tmux"));
-                }
-                if boot
-                    .as_ref()
-                    .and_then(|value| value.get("shared_home")?.as_str())
-                    .is_some_and(|state| state != "linked")
-                {
-                    probe_errors.push(format!("{box_name} shared home is unavailable"));
-                }
-                if boot
-                    .as_ref()
-                    .and_then(|value| value.get("agent_guide")?.as_str())
-                    .is_some_and(|state| state != "installed")
-                {
-                    probe_errors.push(format!("{box_name} durable agent guidance is unavailable"));
-                }
-                // What Claude Code will ask before it starts (SKEIN-1628), unless the box's mod has
-                // reported since the record was written, which it does only past both prompts.
-                if let Some(boot) = boot.as_ref() {
+    }
+    // Each box's boot report, out of its own reports (SKEIN-1954): it was the store's
+    // `skein/boot/<box>.json`, where any box of the repo could write lines about a sibling here.
+    if let Ok(entries) = fs::read_dir(crate::reports::reports_dir()) {
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().and_then(crate::util::Name::new) else {
+                continue;
+            };
+            let box_name = name.as_str();
+            if fleet_names
+                .as_ref()
+                .is_some_and(|names| !names.contains(box_name))
+            {
+                continue;
+            }
+            let path = crate::reports::report(box_name, crate::reports::BOOT);
+            let boot = crate::boxfile::read_text(&path, crate::boxfile::SIGNAL_CAP)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+            let jq_available = boot.as_ref().and_then(|value| value.get("jq")?.as_bool());
+            if jq_available == Some(false) {
+                mailbox_errors.push(format!("{box_name} is missing required jq"));
+            }
+            let tmux_available = boot.as_ref().and_then(|value| value.get("tmux")?.as_bool());
+            if tmux_available == Some(false) {
+                probe_errors.push(format!("{box_name} is missing required tmux"));
+            }
+            if boot
+                .as_ref()
+                .and_then(|value| value.get("shared_home")?.as_str())
+                .is_some_and(|state| state != "linked")
+            {
+                probe_errors.push(format!("{box_name} shared home is unavailable"));
+            }
+            if boot
+                .as_ref()
+                .and_then(|value| value.get("agent_guide")?.as_str())
+                .is_some_and(|state| state != "installed")
+            {
+                probe_errors.push(format!("{box_name} durable agent guidance is unavailable"));
+            }
+            // What Claude Code will ask before it starts (SKEIN-1628), unless the box's mod has
+            // reported since the record was written, which it does only past both prompts. The
+            // trust half from the record; the login half from the box's home as it is now
+            // (`box_login`, SKEIN-1516), read only for a box not yet past them.
+            if let Some(boot) = boot.as_ref() {
+                if !got_past(&crate::signals::engine_signal(box_name), boot) {
                     let launch = crate::signals::agent_launch(box_name);
-                    let (trust, login) = prompts_of(boot, launch.as_ref());
-                    if (trust.is_some() || login.is_some())
-                        && !got_past(&crate::signals::engine_signal(box_name), boot)
-                    {
-                        if let Some(trust) = trust {
-                            trust_asking.push((box_name.to_string(), trust));
-                        }
-                        if let Some(login) = login {
-                            login_asking.push((box_name.to_string(), login));
-                        }
+                    let trust = trust_prompt_of(boot, launch.as_ref());
+                    let login = crate::util::Name::new(box_name).and_then(|name| {
+                        let home = Path::new(&crate::fleet::box_root(&name)).join("home");
+                        box_login(&home, chrono::Utc::now().timestamp_millis())
+                    });
+                    if let Some(trust) = trust {
+                        trust_asking.push((box_name.to_string(), trust));
+                    }
+                    if let Some(login) = login {
+                        login_asking.push((box_name.to_string(), login));
                     }
                 }
             }
@@ -781,7 +739,6 @@ pub fn health_report() -> HealthReport {
         counted: Vec::new(),
         build: BUILD_REVISION,
         labels: &CHECK_LABELS,
-        registry,
         sbx,
         git,
         gh,
@@ -843,8 +800,11 @@ fn probes_line(repos: usize, errors: &[String]) -> HealthCheck {
         true => HealthCheck::satisfied(format!("installed for {repos} managed repos")),
         false => HealthCheck::unsatisfied(
             errors.join("; "),
-            "restart the server, which recreates every repo's store and reinstalls the probes into \
-             it; a box that is missing tmux or jq needs `skein restart <box>` after that",
+            format!(
+                "restart skein's server, which recreates every repo's store and reinstalls the \
+                 probes into it; a box that is missing tmux or jq then needs a whole start: {}",
+                crate::place::stop_and_reopen("<box>")
+            ),
             "the boxes these name report nothing to the cockpit: their questions, permission \
              prompts and finished turns never reach the Inbox, and each looks idle whatever it is \
              doing, until the server is restarted",
@@ -860,8 +820,11 @@ fn mailbox_line(errors: &[String]) -> HealthCheck {
         }
         false => HealthCheck::unsatisfied(
             errors.join("; "),
-            "a missing mailbox directory is created by restarting the server; a box missing jq \
-             needs `skein restart <box>`, which reprovisions it",
+            format!(
+                "a missing mailbox directory is created by restarting skein's server; a box \
+                 missing jq needs a whole start, which reprovisions it: {}",
+                crate::place::stop_and_reopen("<box>")
+            ),
             "mail to and from these boxes is not delivered: a box that sends is refused, and one \
              waiting for a reply waits for good, until the directory exists or jq is installed",
         ),
@@ -869,7 +832,7 @@ fn mailbox_line(errors: &[String]) -> HealthCheck {
 }
 
 /// The boxes [`health_report`] names, in the board's own rows.
-struct BoxFaults {
+pub(super) struct BoxFaults {
     dark_boxes: Vec<String>,
     stale_boxes: Vec<String>,
     uncovered_boxes: Vec<String>,
@@ -880,7 +843,7 @@ struct BoxFaults {
 /// — `probes` for a box whose signals do not arrive, `memory` for one outside the ceiling — each
 /// with the step that clears it. Apart from [`health_report`] so a test can hand it rows, since the
 /// board's tokens for these are drawn nowhere and these lines are where a person reads them.
-fn box_faults(
+pub(super) fn box_faults(
     views: Vec<crate::board::BoxView>,
     probes: &mut HealthCheck,
     memory: &mut HealthCheck,
@@ -900,7 +863,7 @@ fn box_faults(
     // refused — so the box reports nothing while looking exactly like one that has nothing to say.
     //
     // Here rather than only on the row, and NOT folded into `dark_boxes`, because the two answers
-    // send a person somewhere different: `dark_boxes` carries "`skein restart <box>`", and
+    // send a person somewhere different: `dark_boxes` carries a whole-box restart, and
     // restarting a box does not remove a file that is already on disk under the wrong name. This
     // one is a store to clean. Folding them would have given every misfiled box the recipe that
     // cannot fix it, which is worse than the silence it replaces.
@@ -956,8 +919,9 @@ fn box_faults(
         let (fix, if_declined) = match skeins_own {
             true => (
                 format!(
-                    "`skein restart {first}` — it started before this fleet had a memory plan, \
-                     and a restart puts it under the current one"
+                    "{} — it started before this fleet had a memory plan, and a start puts it \
+                     under the current one",
+                    crate::place::stop_and_reopen(first)
                 ),
                 format!(
                     "{first} can use all the memory the boxes share: one runaway build in it gets \
@@ -984,8 +948,9 @@ fn box_faults(
             "; ",
             &format!("no signals from running boxes: {}", dark_boxes.join(", ")),
             format!(
-                "`skein restart {first}` — a box whose probes have never reported was started \
-                 before they were installed"
+                "{} — a box whose probes have never reported was started before they were \
+                 installed",
+                crate::place::stop_and_reopen(first)
             ),
             format!(
                 "{first} reports nothing to the cockpit: its questions, permission prompts and \
@@ -1049,40 +1014,6 @@ fn install_cure(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// **The registry line is a fault only when something names a registry, and then it says what
-    /// to unset** — the line `skein doctor` now prints too, where it used to print its own ✗ for
-    /// every unreadable registry (SKEIN-752).
-    ///
-    /// What would make it fail: the `!registry_named` arm dropped, so a fresh fleet is told its
-    /// registry is broken; or the fix reworded or emptied.
-    #[test]
-    fn an_unreadable_registry_is_a_fault_only_when_named_and_then_says_what_to_unset() {
-        let _lock = crate::testutil::env_lock();
-        let home = crate::testutil::tempdir();
-        let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        env.set("SKEIN_SHARED", "");
-        env.set("SKEIN_REGISTRY", home.join("no-such-registry.json"));
-        let named = registry_health();
-        assert!(named.is_fault(), "{}", named.detail);
-        assert_eq!(
-            named.fix,
-            "it is named by $SKEIN_REGISTRY or $SKEIN_SHARED — unset whichever is set, or point it \
-             at a readable file"
-        );
-        env.set("SKEIN_REGISTRY", "");
-        let unnamed = registry_health();
-        assert!(!unnamed.is_fault(), "{}", unnamed.detail);
-        assert!(
-            unnamed
-                .detail
-                .starts_with("not in use — add a repository with `skein add <url>` ("),
-            "{}",
-            unnamed.detail
-        );
-    }
 
     /// **The memory fault names the box** (SKEIN-1504), with or without the fleet's count, since
     /// the two are read on different ticks. What makes it fail: `memory_fault` dropping `boxes`.
@@ -1190,8 +1121,9 @@ mod tests {
             (probes.problem.as_str(), probes.fix.as_str()),
             (
                 "no signals from running boxes: dark",
-                "`skein restart dark` — a box whose probes have never reported was started \
-                 before they were installed"
+                "stop dark with Stop, in Settings on its page, then open its Agent tab, which \
+                 starts it again — a box whose probes have never reported was started before they \
+                 were installed"
             )
         );
 
@@ -1212,8 +1144,9 @@ mod tests {
             (memory.problem.as_str(), memory.fix.as_str()),
             (
                 "One box is running outside that ceiling entirely: early",
-                "`skein restart early` — it started before this fleet had a memory plan, and a \
-                 restart puts it under the current one"
+                "stop early with Stop, in Settings on its page, then open its Agent tab, which \
+                 starts it again — it started before this fleet had a memory plan, and a start \
+                 puts it under the current one"
             )
         );
         let (_, memory) = said(vec![
@@ -1579,7 +1512,7 @@ mod tests {
     /// thing a test moves. `health_report`'s own fixture cannot do this job: it has a fault of its
     /// own (no warden answers a test process, by design), so `ok` is already false there.
     ///
-    /// The literal names all 29 fields, which is deliberate and costs nothing to keep: a field
+    /// The literal names all 28 fields, which is deliberate and costs nothing to keep: a field
     /// added to `HealthReport` stops this compiling, in the same breath as the destructuring in
     /// `checks_with_banner`.
     fn every_check_satisfied() -> HealthReport {
@@ -1591,7 +1524,6 @@ mod tests {
             counted: Vec::new(),
             build: BUILD_REVISION,
             labels: &CHECK_LABELS,
-            registry: satisfied(),
             sbx: satisfied(),
             git: satisfied(),
             gh: satisfied(),
@@ -1772,7 +1704,6 @@ mod tests {
         let disk = |biggest: Vec<(String, u64)>| {
             disk_verdict(
                 &full_disk,
-                "skein-fleet",
                 move |_| biggest,
                 || Ok(Vec::new()),
                 || Ok(Vec::new()),
@@ -1830,7 +1761,6 @@ mod tests {
                 "box agent",
                 super::agent::box_agent_verdict(&rolled, &|_| false, &[]),
             ),
-            ("registry", named_registry_unreadable("no such file")),
             ("memory", no_memory_ceiling()),
             ("memory", memory_fault("3.0G across all boxes", 2, 1, "")),
             (
@@ -1846,7 +1776,7 @@ mod tests {
             ),
             (
                 "probes",
-                probes_line(1, &one("web missing skein/probe-revision")),
+                probes_line(1, &one("web missing skein/bin/mailbox.sh")),
             ),
             (
                 "mailbox",

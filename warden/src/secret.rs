@@ -6,7 +6,7 @@
 //! gateway address, so a loopback listener answers host processes and nothing inside the sandbox.
 //! `serve.rs` says so, and says the rest of this paragraph: **step 4c is precisely when that has to
 //! change.** Once skein is a process *inside* the sandbox it reaches the warden the way a box would,
-//! and architecture §9.4 states the consequence — "indistinguishable from skein by address or uid".
+//! and docs/decisions/the-cockpit-port-is-never-free.md §9.4 states the consequence — "indistinguishable from skein by address or uid".
 //!
 //! So the bind widens at 4c and something else has to answer "who is asking". This is it, and it is
 //! only possible because 4a landed: `src/box-session.sh` covers the state root and binds back what a
@@ -18,7 +18,7 @@
 //! Possession of a file. That is all, and the two limits are worth stating where somebody will look
 //! for them:
 //!
-//! * **It is not an approval.** §8.1's rule stands untouched — a doer runs because a person at the
+//! * **It is not an approval.** docs/decisions/the-warden-is-a-separate-host-service.md §8.1's rule stands untouched — a doer runs because a person at the
 //!   host said so, and holding the secret does not make anything happen. What it adds is that the
 //!   two *reporting* endpoints stop being world-readable once the bind widens, and that a box cannot
 //!   put a tunnel in front of the person at the warden's terminal.
@@ -174,7 +174,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 /// 32 hex characters from the kernel.
 ///
 /// `/dev/urandom` rather than a crate: this is the whole of what a random-number dependency would be
-/// used for, and the warden's dependency list is an argument it makes about itself (§8).
+/// used for, and the warden's dependency list is an argument it makes about itself (docs/decisions/the-warden-is-a-separate-host-service.md §8).
 ///
 /// An unreadable `/dev/urandom` yields an empty string, which `kept_in` writes nowhere and reports as
 /// missing — a warden that refuses everything, rather than one holding a predictable secret.

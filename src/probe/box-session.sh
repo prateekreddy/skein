@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# skein box-session.sh — write THIS box's narrative signal into the shared store so the cockpit's
+# skein box-session.sh — write THIS box's narrative signal into its own reports (SKEIN-1896) so the cockpit's
 # inbox headline / fork-detector / session digest have words to work with.
 # SHIPPED AND INSTALLED BY SKEIN (not the repo) — written into <store>/skein/bin/ and wired from
 # <store>/settings.json. Modes (the hook event that drives each, in parens):
@@ -10,9 +10,9 @@
 #   ask   (Notification, matcher permission_prompt|elicitation_dialog|agent_needs_input)
 #                         the agent is blocked on you → record the prompt it's blocked on
 #                         (the payload's `message` text).
-# Writes <store>/sessions/<vmid>.json = {"ts":..,"kind":"stop"|"notification","lastMessage":..,"prompt":..}
+# Writes <fleet root>/.skein/reports/<box>/session.json = {"ts":..,"kind":"stop"|"notification","lastMessage":..,"prompt":..}
 # (the schema session_signal() in lib.rs deserializes). Fail-soft, never blocks the turn, and prints
-# NOTHING to stdout. Also appends one heartbeat line to <store>/hook-log/<vmid>.jsonl FIRST, so a
+# NOTHING to stdout. Also appends one heartbeat line to its reports' hook-log.jsonl FIRST, so a
 # box whose hooks are broken is distinguishable from a box with nothing to say (see hook_health).
 set -uo pipefail
 
@@ -33,11 +33,11 @@ vmid="$(skein_box_name)" || exit 0
 ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?')"
 
 # Heartbeat before anything can fail: proof the hook fired at all. Rotated crudely at ~256KB so a
-# long-lived box can't grow it unbounded (keep the newest half).
+# long-lived box can't grow it unbounded (keep the newest half). In the box's own reports, so no
+# other box can make this one's hooks look wired (SKEIN-1948).
 beat() {
-  local hl="$store/hook-log" f line
-  mkdir -p "$hl" 2>/dev/null || return 0
-  f="$hl/$vmid.jsonl"
+  local f line
+  f="$(skein_box_reports)/hook-log.jsonl" || return 0
   printf '{"ts":"%s","script":"box-session","event":"%s","ok":%s}\n' "$ts" "$mode" "${1:-true}" >>"$f" 2>/dev/null || true
   if [ "$(wc -c <"$f" 2>/dev/null || echo 0)" -gt 262144 ]; then
     line="$(wc -l <"$f" 2>/dev/null || echo 0)"
@@ -64,8 +64,8 @@ last_from_transcript() {
 }
 
 write_signal() { # $1 = kind, $2 = lastMessage, $3 = prompt
-  local dir="$store/sessions" tmp
-  mkdir -p "$dir" 2>/dev/null || return 0
+  local dir tmp
+  dir="$(skein_box_reports)" || return 0
   tmp="$(mktemp "$dir/.ss.XXXXXX" 2>/dev/null)" || return 0
   # `box` names whose words these are, inside the file, so the filename is a claim the reader can
   # check rather than one it has to believe (`signal_is_ours`, src/signals.rs). This signal is words
@@ -81,7 +81,7 @@ write_signal() { # $1 = kind, $2 = lastMessage, $3 = prompt
     printf '{"ts":"%s","kind":"%s","lastMessage":"%s","prompt":"%s","box":"%s"}\n' \
       "$ts" "$1" "$(s "$2")" "$(s "$3")" "$vmid" >"$tmp" 2>/dev/null
   fi
-  mv "$tmp" "$dir/$vmid.json" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  mv "$tmp" "$dir/session.json" 2>/dev/null || rm -f "$tmp" 2>/dev/null
 }
 
 case "$mode" in

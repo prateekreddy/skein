@@ -66,20 +66,20 @@ moved — so what it says now is narrower than what it said, and the narrowing i
 
 What is mounted was the first half, and this document had it wrong. `fleet_mounts()` mounts
 `~/.skein/repos`, the box-state parent, and **every repo's `store` and nothing else** — the loop is
-literally `for path in [repo.store.clone()]` (`src/fleet/create.rs:325`). It used to mount the host's own
+literally `for path in [repo.store.clone()]` (`src/fleet/create.rs:324`). It used to mount the host's own
 working checkout as well, for a repo adopted in place; there are no such repos (§6), and the code
 says in as many words that the tree its user works in "is not in the sandbox at all", which is
 stronger than the read-only bind it replaced.
 
 The cover was the second half, and it is built. The launcher is *given* the mount set, tmpfses every
-path in it (`src/fleet/walls.rs:500`) and binds back only the one store this box is entitled to
-(`src/fleet/walls.rs:511`) — the inversion §9.5.2 asks for, not an enumeration. So:
+path in it (`src/fleet/walls.rs:505`) and binds back only the one store this box is entitled to
+(`src/fleet/walls.rs:516`) — the inversion §9.5.2 asks for, not an enumeration. So:
 
 - **across repos, the file boundary holds for a covered box.** Another repo's store, launch specs
   and status are under a tmpfs. It does not hold for an **uncovered** one: a box skein matched to
   no repository has no mount manifest, and that is deliberately read as "no cover" rather than
   "cover with nothing bound back", which would take the box's store away
-  (`src/fleet/walls.rs:485`). A fleet that has not had its boxes restarted onto a current
+  (`src/fleet/walls.rs:490`). A fleet that has not had its boxes restarted onto a current
   launcher is still in the old state.
 - **the box → host code-execution path has lost both of its named instances, and its shape
   survives.** The two host-side git calls this section cited ran against a repo's *working checkout*
@@ -199,7 +199,7 @@ leaving them to be discovered.
    repo adopted in place; there is no `work` field on `Repo` and no adopted repo to have one (§6),
    and the argument survives its loss intact, because one arbitrary path is enough to defeat a rule
    written over a root. **Built**: the cover is *given* the mount set rather than learning it, as
-   the spec's manifest from `mount_manifest` (`src/fleet/start.rs:89`), and each box gets back only its
+   the spec's manifest from `mount_manifest` (`src/fleet/start.rs:87`), and each box gets back only its
    own repo's store. `tmpfs` the whole of the state root and bind
    back the short list a box needs — which is what the walls' tmpfs over the fleet root
    already does (`grep -n 'Mount::Tmpfs(fleet' src/fleet/walls.rs`). Enumerating what to *hide* is the wrong direction and an earlier revision froze that

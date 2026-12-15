@@ -7,7 +7,7 @@
 //!
 //! **Why here rather than in an agent.** It used to live in `src/fleet-agent.py`, on the correct
 //! grounds that the agent was already the long-lived in-sandbox process. The agent is deleted
-//! (architecture §13a, SKEIN-521) because it existed to survive a host-to-guest hop that no longer
+//! (docs/decisions/five-nouns-replace-the-primitives.md §13a, SKEIN-521) because it existed to survive a host-to-guest hop that no longer
 //! happens — and `skein-server` is now the long-lived in-sandbox process, so the two jobs the agent
 //! had that were *not* transport moved here rather than going with it. Neither capability is lost:
 //! the watchdog is the same decisions, and [`counters`] reads the same files.

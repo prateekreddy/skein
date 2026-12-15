@@ -111,20 +111,19 @@ pub fn load_views() -> Vec<BoxView> {
         .into_iter()
         .map(|name| {
             let r = reg.get(&name);
-            // The registry's known-good directory. The `sbx ls` row used to stand in behind it and
-            // no longer can: a placed box has no sandbox of its own for sbx to have a workspace for.
-            let dir = r
-                .map(|x| x.dir.clone())
-                .filter(|d| !d.is_empty())
+            // The box's checkout as its placement record names it, which skein writes. Not its
+            // registry entry's `dir`, which the box writes (SKEIN-1954, `sbx::lookup_dir`). The
+            // `sbx ls` row used to stand in behind it and no longer can: a placed box has no
+            // sandbox of its own for sbx to have a workspace for.
+            let dir = crate::place::shared_record(&name)
+                .map(|p| p.tree)
                 .unwrap_or_default();
             // The repo this box belongs to (if any), used for grouping + branch fallback.
             let repo = repo_for_box(&name);
             // Runtime resolution mirrors branch resolution: the launch spec records the per-box
             // pick, and the fleet's default is the rest. sbx used to lead this list with the agent
             // that created the box's own sandbox — a box does not have one.
-            let agent = repo
-                .as_ref()
-                .and_then(|rp| launch_spec_agent(rp, &name))
+            let agent = launch_spec_agent(&name)
                 .filter(|a| valid_runtime(a))
                 .unwrap_or_else(crate::runtime::fleet_default_runtime);
             // Branch resolution, most-authoritative first. Lifecycle probes refresh the per-store
@@ -133,7 +132,7 @@ pub fn load_views() -> Vec<BoxView> {
             let branch = r
                 .map(|x| x.branch.clone())
                 .filter(|b| !b.is_empty() && b != "?")
-                .or_else(|| repo.as_ref().and_then(|rp| launch_spec_branch(rp, &name)))
+                .or_else(|| repo.as_ref().and_then(|_| launch_spec_branch(&name)))
                 // Nothing is read out of the name: a box is not named after a branch (rebuild
                 // 0.3), and one made on the base branch has none until its probe records one. Host
                 // git only for a box of no registered repo, as `repos::branch_of` does: the slug
@@ -155,7 +154,6 @@ pub fn load_views() -> Vec<BoxView> {
             } = turn_state(&name, &agent);
             let sb = Sandbox {
                 branch: branch.clone(),
-                dir: dir.clone(),
                 last_seen: r.map(|x| x.last_seen.clone()).unwrap_or_default(),
                 status: status.unwrap_or_default(),
             };
@@ -574,7 +572,7 @@ pub struct BoxView {
     /// half the boxes predate it is the state the mechanism was meant to make impossible to be in
     /// unknowingly. This is the part that makes it *known*, and no more: skein must not restart a
     /// box for it. A restart loses whatever the agent had half-finished, and the board's job is to
-    /// surface what needs a person (architecture §11), not to act on their behalf.
+    /// surface what needs a person (architecture §9), not to act on their behalf.
     ///
     /// Empty means checked and current, not unchecked — a box with no placement record at all
     /// reads `"older"`, since nothing said otherwise and this is not a direction to guess in.
@@ -678,8 +676,6 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_REGISTRY", home.join("sandboxes.json"));
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         env::set_var("SKEIN_LS_CMD", "echo '[{\"name\":\"skein-fleet\"}]'");
         // **A fleet root of this test's own.** `load_views` measures every box's disk through
         // `fleet::fleet_disk_usage`, which unpinned walks `/boxes` — the owner's live fleet,
@@ -717,7 +713,6 @@ mod tests {
 
         env::remove_var("SKEIN_FLEET_ROOT");
         env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -740,10 +735,8 @@ mod tests {
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
             .set("SKEIN_LS_CMD", "echo '[]'")
             .set("SKEIN_FLEET_ROOT", home.join("boxes"));
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
@@ -804,10 +797,8 @@ mod tests {
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
             .set("SKEIN_LS_CMD", "echo '[]'")
             .set("SKEIN_FLEET_ROOT", home.join("boxes"));
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
@@ -908,8 +899,6 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_REGISTRY", home.join("sandboxes.json"));
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         env::set_var(
             "SKEIN_LS_CMD",
             r#"echo '[{"name":"skein-fleet"},{"name":"old-box"}]'"#,
@@ -957,7 +946,6 @@ mod tests {
         forget_place("demo-task");
         env::remove_var("SKEIN_FLEET_ROOT");
         env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -974,8 +962,6 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_REGISTRY", home.join("sandboxes.json"));
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         env::set_var("SKEIN_LS_CMD", "echo '[{\"name\":\"skein-fleet\"}]'");
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
@@ -1139,7 +1125,6 @@ mod tests {
 
         env::remove_var("SKEIN_FLEET_ROOT");
         env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
     }
 
@@ -1161,10 +1146,8 @@ mod tests {
         let root = home.join("boxes");
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
             .set("SKEIN_LS_CMD", "echo '[{\"name\":\"skein-fleet\"}]'")
             .set("SKEIN_FLEET_ROOT", &root);
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
@@ -1219,7 +1202,12 @@ mod tests {
              side of the wall a box is on, and its next start puts it behind it. The developer box \
              shop is outside it by design"
         );
-        assert!(line.fix.starts_with("`skein restart old`"), "{}", line.fix);
+        assert!(
+            line.fix
+                .starts_with("stop old with Stop, in Settings on its page"),
+            "{}",
+            line.fix
+        );
 
         drop(listening);
     }
@@ -1268,12 +1256,10 @@ mod tests {
         let root = home.join("boxes");
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
             .set("SKEIN_LS_CMD", "echo '[]'")
             .set("SKEIN_FLEET_ROOT", &root)
             .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
             .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
@@ -1403,12 +1389,10 @@ mod tests {
         let root = home.join("boxes");
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
             .set("SKEIN_LS_CMD", "echo '[]'")
             .set("SKEIN_FLEET_ROOT", &root)
             .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
             .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();

@@ -23,7 +23,7 @@ pub(super) async fn api_health() -> Json<serde_json::Value> {
     let body = serde_json::to_value(&report).unwrap_or_else(|_| serde_json::json!({"ok": false}));
     // The report goes as it is. There is one deployment (SKEIN-576), so nothing about where skein
     // runs is added for the page to branch on: fleet lifecycle is outside the fleet
-    // (`docs/architecture.md` §7.5), and the page offers no rebuild.
+    // (`docs/architecture.md` §5), and the page offers no rebuild.
     Json(body)
 }
 
@@ -56,7 +56,6 @@ fn crashed_report(error: &dyn std::fmt::Display) -> skein::health::HealthReport 
         // anything the task had to go and ask.
         build: skein::health::BUILD_REVISION,
         labels: &skein::health::CHECK_LABELS,
-        registry: failed(),
         sbx: failed(),
         git: failed(),
         gh: failed(),
@@ -281,7 +280,6 @@ mod tests {
             log.display()
         );
         let rows = [
-            &report.registry,
             &report.sbx,
             &report.git,
             &report.gh,

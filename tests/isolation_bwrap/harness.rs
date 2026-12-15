@@ -251,7 +251,7 @@ impl Fleet {
         Fleet::build(tag, false)
     }
 
-    /// The fleet skein-server runs inside (delivery §3 4c): box state lives on the VOLUME the
+    /// The fleet skein-server runs inside (docs/delivery.md §3 4c): box state lives on the VOLUME the
     /// server is given, beside the fleet's credentials — so the path the sandbox mounts is an
     /// ancestor of the two directories a box owns, which is the case the cover used to skip.
     /// [`Fleet::make`], with skein installed where the launcher looks for it, so a box this fleet
@@ -314,7 +314,7 @@ impl Fleet {
         fs::write(f.fleet_root.join(".skein/box-session.sh"), "launcher\n").unwrap();
         fs::write(f.fleet_root.join(".skein/src/Cargo.toml"), "[package]\n").unwrap();
         // The compiler itself. If a box can write this file it can choose what the fleet's own
-        // server is built from, which is architecture §9.2's rule with the stakes at their highest.
+        // server is built from, which is docs/decisions/a-box-is-covered-not-enumerated.md §9.2's rule with the stakes at their highest.
         fs::write(
             f.fleet_root.join(".skein/toolchain/cargo/bin/cargo"),
             "#!/bin/sh\n",
@@ -336,7 +336,7 @@ impl Fleet {
         )
         .unwrap();
         // The six request queues, one drop-box per box. A box may write its OWN and no other's,
-        // which is architecture §8.4's per-box request path — the step that was skipped when the
+        // which is docs/decisions/the-approving-side-keeps-the-bytes.md §8.4's per-box request path — the step that was skipped when the
         // queues were unmasked, leaving every box a writable path to every other box's pending
         // requests and a way to file one in a neighbour's name (ISO-7). A file in each, because
         // the probe reports an empty directory as `empty` and never gets as far as writing to it.

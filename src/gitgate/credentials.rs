@@ -1732,7 +1732,7 @@ pub enum GhToken {
     /// account's gh token` three lines above `github token none`, with every pull request queue
     /// answering 502.
     ///
-    /// That seeding is gone with the machine-global store (architecture §13a), so this arm no longer
+    /// That seeding is gone with the machine-global store (docs/decisions/five-nouns-replace-the-primitives.md §13a), so this arm no longer
     /// has a fleet-wide caller keeping it warm — which makes it more important rather than less, as
     /// the queue's last resort on a machine where somebody has run `gh auth login`.
     GhCli,
@@ -1747,7 +1747,7 @@ impl GhToken {
             GhToken::Environment => "$GH_TOKEN",
             GhToken::ReadToken => "the read token in Settings",
             GhToken::WritePat => "a repository write token you stored",
-            GhToken::GhCli => "the host's `gh` login",
+            GhToken::GhCli => "the fleet sandbox's `gh` login",
             GhToken::None => "no token at all",
         }
     }

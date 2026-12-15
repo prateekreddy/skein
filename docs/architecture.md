@@ -3,8 +3,8 @@
 What skein is built from, as the code on `master` has it today. Nothing here describes a design that
 is not yet code: a design waits in its tracker item, and this page changes in the commit that makes
 it real. Why things are the way they are, and what they used to be, is in
-[`docs/decisions/`](decisions/README.md). §11 says where each section of the previous version of
-this page went.
+[`docs/decisions/`](decisions/README.md). Each record there that keeps part of the previous version
+of this page names the sections it keeps, under their old numbers and headings.
 
 Two rules govern it. **Derive, do not assert** ([`CONTRIBUTING.md`](../CONTRIBUTING.md)): a claim
 names the code that holds it. And the one this page states: **skein is built from five nouns —
@@ -89,7 +89,7 @@ grant, disk, a restart, a measurement, and a withdrawal.
 ### 2.3 Signal
 
 **Turn state** is what a box is doing and whether it waits on you (`src/signals.rs`). It has one
-writer, skein's plugin, and skein never reads a box's screen. `turn_state` (`src/signals.rs:145`)
+writer, skein's plugin, and skein never reads a box's screen. `turn_state` (`src/signals.rs:151`)
 reads three things in order: the launch record, where the shell that ran the agent says its process
 is gone; the engine file skein's mod writes, which hears the moments a hook misses (a prompt
 answered, a dialog dismissed, a turn interrupted); and last the plugin's command-hook edge, exactly
@@ -127,18 +127,26 @@ finds, so starting twice is not doing it twice.
 
 ### 2.5 Reconciler
 
-A reconciler compares what is with what should be, and closes the gap. skein has no registry of them:
-each is a loop `skein-server` starts in `src/bin/skein-server/main.rs`.
+A reconciler compares what is with what should be, and closes the gap. `reconcile::Reconciler` is
+one: a name, what it keeps, the wait between passes, and one pass, which returns what it closed or
+why it could not. `reconcile::start` runs each on a task of its own and records every pass in the
+server's `reconcile::Registry`: last start and end, `ok` or `failed`, the reason, what was closed,
+and failures in a row. A pass that errs or panics is recorded and the next one runs; nothing a pass
+does ends its loop. `GET /api/reconcilers` lists every registered reconciler with that status, so an
+unattended job's last run and result are in one place rather than in the server's log
+(`src/bin/skein-server/reconcilers.rs`). Three loops are on it so far, `logins`, `browsers` and
+`pairs`; the rest are still started one by one in `src/bin/skein-server/main.rs`, and each moves by
+implementing the trait.
 
 | loop | keeps |
 |---|---|
 | `inbox::watch_outboxes` | every outbox copied, each new request answered `received` or `refused` |
 | `inbox::watch_inboxes` | every inbox holding every answer skein's records hold |
 | `substrate::watch_grants` | every granted package installed |
-| `fleet::heal_logins`, each minute | a working agent login in every place that has none |
+| `logins` (`fleet::heal_logins`), each minute, registered | a working agent login in every place that has none |
 | the token refresher, every twenty minutes | each running box's GitHub write token ahead of its expiry, and each stored token's reach and expiry |
-| `gitgate::answer_by_pairs`, every thirty seconds | a write request a standing pair grant covers, granted |
-| `fleet::browsers::serve`, every thirty seconds | a box's browser request fetched or refused |
+| `pairs` (`gitgate::answer_by_pairs`), every thirty seconds, registered | a write request a standing pair grant covers, granted |
+| `browsers` (`fleet::browsers::serve`), every thirty seconds, registered | a box's browser request fetched or refused |
 | `jobs::watch_jobs` | the fleet's heavy-work queue |
 | `announce::watch_fleet_disk`, `resource_signal::watch_box_resources` | the fleet's disk and each box's resource file |
 | `fleet::watch_unowned` | containers no box owns reported, empty cgroups removed |
@@ -323,29 +331,3 @@ server still runs `skein start` and the repo-move verbs as its own children (`sk
 `src/sandbox.rs:164`), and those run in-process. Declared files are still written under a lock
 (§2.1), for the writes the server makes on behalf of several tabs at once.
 
----
-
-## 11. Where the previous sections went
-
-Code comments and other documents cite this page by section. Those numbers were the previous
-version's; this table says where each went. The previous version is
-`git show 1de8092f:docs/architecture.md`.
-
-| was | now |
-|---|---|
-| §1 What skein is | §1 |
-| §2, §2.1, §2.3–§2.6, §3 the primitives and compositions | §2 here; history in [five-nouns-replace-the-primitives.md](decisions/five-nouns-replace-the-primitives.md) |
-| §2.2 Signal | §2.3; history in [a-signal-says-where-it-came-from.md](decisions/a-signal-says-where-it-came-from.md) |
-| §4 Topology | §3; history in [the-warden-is-a-separate-host-service.md](decisions/the-warden-is-a-separate-host-service.md) |
-| §5 The durable volume, §6 Boxes and repos | §2.1 and §4; history in [the-volume-is-the-only-thing-that-persists.md](decisions/the-volume-is-the-only-thing-that-persists.md) |
-| §7 Privilege, §8 The host warden (but §8.4) | §5 and §6; history in [the-warden-is-a-separate-host-service.md](decisions/the-warden-is-a-separate-host-service.md) |
-| §8.4 The approving side writes the artifact | §2.2; history in [the-approving-side-keeps-the-bytes.md](decisions/the-approving-side-keeps-the-bytes.md) |
-| §9, §9.1, §9.2, §9.5 requirements 2, 4, 8–11 | §7; history in [a-box-is-covered-not-enumerated.md](decisions/a-box-is-covered-not-enumerated.md) |
-| §9.3, §9.5 requirement 7, §9.6 | §7; history in [a-credential-never-wins-on-its-own-word.md](decisions/a-credential-never-wins-on-its-own-word.md) |
-| §9.4, §9.5 requirement 3 | §3 and §7; history in [the-cockpit-port-is-never-free.md](decisions/the-cockpit-port-is-never-free.md) |
-| §9.5 requirement 1 | §4; history in [skein-and-its-boxes-share-one-uid.md](decisions/skein-and-its-boxes-share-one-uid.md) |
-| §9.5 requirements 5 and 6 | §6; history in [the-warden-is-a-separate-host-service.md](decisions/the-warden-is-a-separate-host-service.md) |
-| §10, §10.1 Budgets and delivery | §8; history in [a-signal-says-where-it-came-from.md](decisions/a-signal-says-where-it-came-from.md) |
-| §11 Surfaces | §9; history in [surfaces-are-designed-from-five-jobs.md](decisions/surfaces-are-designed-from-five-jobs.md) |
-| §12 Rules, §13 Testing, §13a, §13b, §14, §14.2, §15 | §2 and §10; history in [five-nouns-replace-the-primitives.md](decisions/five-nouns-replace-the-primitives.md) |
-| §14.1 The CLI stays standalone, later the CLI as a client | §10.1; history in [the-volume-is-the-only-thing-that-persists.md](decisions/the-volume-is-the-only-thing-that-persists.md) |

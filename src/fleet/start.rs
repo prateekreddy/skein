@@ -19,17 +19,15 @@ use super::*;
 /// reason as the status: it is the old session's last word, and the new one writes its own.
 ///
 /// Absent files are the normal case (a box being created for the first time), so this is silent.
-fn forget_turn_state(repo: &Repo, name: &str) {
-    let status = std::path::Path::new(&repo.store).join("status");
+fn forget_turn_state(name: &str) {
+    use crate::reports::{report, ENGINE, LAUNCH, PRECOMPACT, SUBAGENTS, TURN};
     for file in [
-        format!("{name}.json"),
-        format!("{name}.mod.json"),
+        TURN, ENGINE,
         // What the last session's shell said of its agent process (SKEIN-1678): an old exit would
         // read `ended` on the new box until its own agent session is made.
-        format!("{name}.agent.json"),
-        format!("{name}.agents"),
+        LAUNCH, SUBAGENTS, PRECOMPACT,
     ] {
-        let _ = std::fs::remove_file(status.join(file));
+        let _ = std::fs::remove_file(report(name, file));
     }
 }
 
@@ -198,14 +196,13 @@ pub fn refuse_if_uncovered(name: &Name) -> Result<(), String> {
          way.\n\
          \n\
          Usually the repository is the fix rather than the exception:\n\
-         \x20 `skein repos` lists the ids skein knows, and a box whose name starts with one of \
-         them is covered with no further ceremony.\n\
-         \x20 `skein add <git-url> --id <id>` registers the repository this box is for.\n\
+         \x20 the cockpit's rail lists the repos skein knows, and a box whose name starts with \
+         one of their ids is covered with no further ceremony.\n\
+         \x20 Add a repo, in the cockpit, registers the repository this box is for.\n\
          \n\
-         To start it uncovered anyway, having read that, add --uncovered to the command you just \
-         ran:\n\
-         \x20 skein start {name} --uncovered   \u{2014} or skein attach {name} --uncovered\n\
-         or, in the cockpit, turn on \"Start uncovered\" under Mount cover in {name}'s settings.\n\
+         To start it uncovered anyway, having read that, turn on \"Start uncovered\" under Mount \
+         cover in {name}'s settings in the cockpit (or, where it was started by a command, add \
+         --uncovered to that command).\n\
          skein remembers that for {name}, so its restarts, attaches and heals do not ask again."
     ))
 }
@@ -293,21 +290,26 @@ fn setup_wait_script(markers: &str, wait_secs: u64) -> String {
 /// most of them fail *quietly*: a box whose store never got linked looks perfectly healthy and
 /// simply never reports.
 ///
-/// Four env vars carry what the script cannot work out for itself in a shared sandbox, because
+/// Six env vars carry what the script cannot work out for itself in a shared sandbox, because
 /// every signal it could read there belongs to the sandbox rather than to the box:
 ///   * `SKEIN_PROVISION` — that this is skein's provisioning, the only thing that runs the kit;
-///   * `SKEIN_BOX`       — the identity, or every box reads one launch spec and one boot report;
+///   * `SKEIN_BOX`       — the identity, or every box writes one boot report;
 ///   * `SKEIN_STORE`     — the repo's store, a directory inside the mounted workspace rather than
 ///     a mount of its own;
-///   * `WORKSPACE_DIR`   — the box's checkout, which is not this process's cwd.
+///   * `WORKSPACE_DIR`   — the box's checkout, which is not this process's cwd;
+///   * `SKEIN_BRANCH` and `SKEIN_BOX_AGENT` — the branch and the runtime of the box's launch spec
+///     (`repos::launch_spec`), which skein keeps where no box can write it (SKEIN-1954). The kit
+///     read them from the store's `skein/launch/<box>.json`, which every box of the repo can.
 ///
 /// **Must run inside the box's namespace**, not the sandbox: it writes `~/.claude` and
 /// `~/shared`, and outside the namespace those are the sandbox's, shared by every box.
 pub fn provision_script(name: &Name, store: &str) -> String {
     format!(
         "SKEIN_PROVISION=1 SKEIN_BOX={name_q} SKEIN_STORE={store_q} WORKSPACE_DIR={tree_q} \
-         bash {script_q}",
+         SKEIN_BRANCH={branch_q} SKEIN_BOX_AGENT={agent_q} bash {script_q}",
         name_q = sh_quote(name),
+        branch_q = sh_quote(&crate::repos::launch_spec_branch(name).unwrap_or_default()),
+        agent_q = sh_quote(&crate::repos::launch_spec_agent(name).unwrap_or_default()),
         store_q = sh_quote(store),
         tree_q = sh_quote(&format!("{}/tree", box_root(name))),
         script_q = sh_quote(&box_provision_path()),
@@ -346,7 +348,7 @@ fn provision_box(
     step: &dyn Fn(&str),
 ) -> Result<(), String> {
     let boxed = place_of(name).ok_or_else(|| {
-        format!("box {name} was not placed, so this start stopped: run `skein start {name}` again")
+        format!("box {name} was not placed, so this start stopped: it needs starting again")
     })?;
     // **Said before it starts, because this step can take minutes.** It installs the kit, the hooks
     // and any approved packages, over one `exec` with a fifteen-minute budget, and it used to say
@@ -364,8 +366,8 @@ fn provision_box(
         .map_err(|why| {
             format!(
                 "{why}\n       {name} IS running — its session and namespace came up — but it has \
-                 no hooks or kit, so the board cannot see its turns. Run `skein restart {name}` \
-                 to try again{}",
+                 no hooks or kit, so the board cannot see its turns. Restart, on its page, tries \
+                 again{}",
                 what_to_look_at(&why)
             )
         })
@@ -549,7 +551,8 @@ impl StartStep {
             }
             StartStep::Mirror => {
                 "Nothing was made for this box: the fleet sandbox did not answer. Start it again; \
-                 if it repeats, `skein doctor` on the host says why the sandbox is not answering."
+                 if it repeats, the sandbox itself is not answering, which nothing on this box \
+                 changes."
             }
             StartStep::Clone => {
                 "The clone did not finish. Check that the branch exists and the repo can be reached, \
@@ -1123,6 +1126,9 @@ pub fn last_start_failure(name: &str) -> Option<String> {
 ///
 /// So the advice is chosen by what actually happened, and a failure it cannot classify gets none:
 /// no advice is better than advice about a mechanism that had no part in it.
+///
+/// It once ended "`skein doctor` reports the substrate queue": a sentence on a box's row, naming a
+/// command there is no `skein` to run on the host or in a box (SKEIN-1939).
 fn what_to_look_at(why: &str) -> &'static str {
     if why.contains("was killed by") {
         return ". Nothing in the script failed — it was stopped from outside, so the fault is not \
@@ -1130,8 +1136,7 @@ fn what_to_look_at(why: &str) -> &'static str {
                 for a cause";
     }
     if why.contains("did not finish in time") || why.contains("timed out") {
-        return "; if it keeps timing out, something in the sandbox's apt is stuck and \
-                `skein doctor` reports the substrate queue";
+        return "; if it keeps timing out, something in the sandbox's apt is stuck";
     }
     ""
 }
@@ -1319,7 +1324,7 @@ fn start_box_inner(
     if has_session {
         eprintln!("skein: {name} already has a live session; keeping it");
     } else {
-        forget_turn_state(repo, name);
+        forget_turn_state(name);
         // Two minutes' budget, and the same silence problem as the provisioning below: the launcher
         // covers the mounts, makes the cgroup and starts tmux before it reports, so there is nothing
         // to see until it is done.
@@ -1400,8 +1405,8 @@ fn start_box_inner(
     // the clone put it. The legacy path writes it while building the `sbx create` line; this path had no
     // equivalent. A spec already there is kept.
     starting.reached(name, StartStep::Provision);
-    if launch_spec(repo, name).is_none() {
-        write_launch_spec_for_agent(name, branch, repo, &agent_for_box(name))?;
+    if launch_spec(name).is_none() {
+        write_launch_spec_for_agent(name, branch, &agent_for_box(name))?;
     }
 
     provision_box(name, &repo.store, &mut say_on_stderr, &|words| {
@@ -1411,7 +1416,7 @@ fn start_box_inner(
     starting.reached(name, StartStep::Ready);
     // The rest of this start still needs the placement, for the identity script below.
     let boxed = place_of(name).ok_or_else(|| {
-        format!("box {name} was not placed, so this start stopped: run `skein start {name}` again")
+        format!("box {name} was not placed, so this start stopped: it needs starting again")
     })?;
 
     // Every start, not just a migration's. `migrate_box` used to be the only caller, and its call
@@ -1463,9 +1468,10 @@ fn uncovered_box(name: &str) -> String {
         "{name} matches no repository skein knows, so it cannot be told which mounts are \
          its own — it comes up with no mount cover over the host's, so every other repo's store \
          and work tree, and whatever this fleet's state sits on, are readable from it. Its own \
-         checkout and the other boxes' are still separate. Register its repository again (`skein \
-         add <git-url> --id <repo-id>`, under the id the box's name starts with) and `skein \
-         restart {name}` to cover it; `skein stop {name}` meanwhile keeps its checkout."
+         checkout and the other boxes' are still separate. Register its repository again, with \
+         Add a repo in the cockpit, under the id the box's name starts with, and then Restart on \
+         its page restarts the whole box and covers it; Stop, in Settings on its page, meanwhile \
+         keeps its checkout."
     )
 }
 
@@ -1664,8 +1670,8 @@ fn uncapped_warning(name: &str, why: &str) -> String {
 fn launcher_not_refreshed(sandbox: &str, name: &str, e: &str) -> String {
     format!(
         "could not refresh the launcher in {sandbox} ({e}); {name} starts with whichever \
-         copy is already there. `skein restart {name}` refreshes it first, and stops saying why if \
-         it still cannot."
+         copy is already there, so its page offers to restart the whole box: that restart \
+         refreshes the launcher first, and stops saying why if it still cannot."
     )
 }
 
@@ -1730,7 +1736,7 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
     Some(format!(
         "box {name} does not exist: skein has no placement for it.\r\n\
          {}\r\n\
-         Run `skein start {name}` on the host to try again.\r\n",
+         Starting it again is what would place it.\r\n",
         absent_start_line(name)
     ))
 }
@@ -1854,7 +1860,7 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     }
     if !has_tree {
         return Err(format!(
-            "box {name} has no checkout in {} — `skein start {name}` to build one",
+            "box {name} has no checkout in {} — a start of it builds one",
             record.sandbox
         ));
     }
@@ -2149,8 +2155,8 @@ mod tests {
         assert_eq!(
             launcher_not_refreshed("skein-fleet", "web-main", "timed out"),
             "could not refresh the launcher in skein-fleet (timed out); web-main starts \
-             with whichever copy is already there. `skein restart web-main` refreshes it first, \
-             and stops saying why if it still cannot."
+             with whichever copy is already there, so its page offers to restart the whole box: \
+             that restart refreshes the launcher first, and stops saying why if it still cannot."
         );
         assert_eq!(
             no_usable_home(""),
@@ -2262,7 +2268,10 @@ mod tests {
         // Absent: no placement record, which is the whole of what skein has to go on.
         let why = absent_box_reason("PROJ-S6").expect("an absent box to be named as absent");
         assert!(why.contains("does not exist"), "{why}");
-        assert!(why.contains("skein start PROJ-S6"), "no way forward: {why}");
+        assert!(
+            why.contains("Starting it again is what would place it."),
+            "no way forward: {why}"
+        );
         // And it does not claim to have asked something it cannot ask. The refusal used to be able
         // to cite `sbx ls`; a sentence offering evidence skein never gathered is the kind of
         // confident wrong answer this function exists to replace.
@@ -2776,64 +2785,58 @@ mod tests {
     // while sitting there alive. What the box did stays; what it is doing right now does not.
     #[test]
     fn a_new_session_does_not_inherit_the_previous_ones_turn_state() {
+        use crate::reports::{box_reports_dir, report, ENGINE, LAUNCH, SESSION, SUBAGENTS, TURN};
         use std::fs;
-        let store_tmp = tempdir();
-        let store = store_tmp.join("store").join(".claude");
-        for dir in ["status", "sessions", "hook-log", "telemetry"] {
-            fs::create_dir_all(store.join(dir)).unwrap();
+        let _g = env_lock();
+        let tmp = tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", tmp.join("home"));
+        pins.set("SKEIN_FLEET_ROOT", tmp.join("fleet"));
+        for name in ["bridge-main", "other-box"] {
+            fs::create_dir_all(box_reports_dir(name)).unwrap();
         }
-        let repo = Repo {
-            id: "bridge".into(),
-            source: String::new(),
-            store: store.to_string_lossy().into_owned(),
-            plane_project: String::new(),
-            sync_connection: String::new(),
-            ..Default::default()
-        };
-        let write = |rel: &str, body: &str| fs::write(store.join(rel), body).unwrap();
+        let write =
+            |name: &str, file: &str, body: &str| fs::write(report(name, file), body).unwrap();
         write(
-            "status/bridge-main.json",
+            "bridge-main",
+            TURN,
             r#"{"status":"ended","detail":"session ended: other"}"#,
         );
-        write("status/bridge-main.agents", "2");
+        write("bridge-main", SUBAGENTS, "2");
+        write("bridge-main", ENGINE, r#"{"from":"mod","state":"ended"}"#);
         write(
-            "status/bridge-main.agent.json",
+            "bridge-main",
+            LAUNCH,
             r#"{"box":"bridge-main","from":"launch","agent":"claude","event":"exited","code":1}"#,
         );
-        write(
-            "sessions/bridge-main.json",
-            r#"{"lastMessage":"shipped it"}"#,
-        );
-        write("hook-log/bridge-main.jsonl", "{\"event\":\"ended\"}\n");
-        write("telemetry/bridge-main.jsonl", "{\"total\":1}\n");
-        // Another box's state must be untouched: these all live in one shared directory.
-        write("status/other-box.json", r#"{"status":"working"}"#);
+        write("bridge-main", SESSION, r#"{"lastMessage":"shipped it"}"#);
+        // Another box's state must be untouched.
+        write("other-box", TURN, r#"{"status":"working"}"#);
 
-        forget_turn_state(&repo, "bridge-main");
+        forget_turn_state("bridge-main");
 
         assert!(
-            !store.join("status/bridge-main.json").exists(),
+            !report("bridge-main", TURN).exists(),
             "a dead session's last word must not greet the new one"
         );
         assert!(
-            !store.join("status/bridge-main.agents").exists(),
+            !report("bridge-main", SUBAGENTS).exists(),
             "the counter counts processes that died with the old session"
         );
         assert!(
-            !store.join("status/bridge-main.agent.json").exists(),
+            !report("bridge-main", ENGINE).exists(),
+            "the old session's engine said its last word, and the new one writes its own"
+        );
+        assert!(
+            !report("bridge-main", LAUNCH).exists(),
             "the last session's agent exited, and the new box would read `ended` from that"
         );
-        for kept in [
-            "sessions/bridge-main.json",
-            "hook-log/bridge-main.jsonl",
-            "telemetry/bridge-main.jsonl",
-            "status/other-box.json",
-        ] {
-            assert!(store.join(kept).exists(), "{kept} is history, not a claim");
+        for kept in [report("bridge-main", SESSION), report("other-box", TURN)] {
+            assert!(kept.exists(), "{} is history, not a claim", kept.display());
         }
 
         // A box being created for the first time has none of this, and that is not an error.
-        forget_turn_state(&repo, "brand-new");
+        forget_turn_state("brand-new");
     }
 
     // Every argument is quoted: a branch like `feat/auth` or a name with a space must reach the
@@ -3290,84 +3293,56 @@ mod tests {
 
     /// **A tracker install does not stop the box coming up, and does not slow it down either.**
     ///
-    /// This is the last block of provisioning, and its comment has always said "a box with no
-    /// tracker is not a broken box, so this can never gate startup". Nothing made that true, twice
-    /// over.
-    ///
-    /// First it FAILED starts: the script it runs reached GitHub over ssh with no bound, on a fleet
-    /// with no token that clone sat on a credential prompt, provisioning was killed at its deadline,
-    /// and the kill landed BEFORE `touch /tmp/skein-startup.ready` — so the EXIT trap wrote
-    /// `startup_failed` and the next agent launch read a fully provisioned box as one whose setup
-    /// had failed. The box worked. Nothing could start in it. Bounding the block fixed that.
-    ///
-    /// Then it COST them, and the bound is why nobody saw it: this test used to shorten
-    /// `sync_budget=240` to 2 before running it, so it proved the block was bounded and never once
-    /// asked what the bound was worth. On a live fleet, 2026-09-03, nine boxes out of nine
-    /// spent 240s here — every one within a second of the others, on trees from 130 MB to 1.5 GB —
-    /// and not one of them had an artifact to show for it. Four minutes per box, for nothing.
-    ///
-    /// So the budget is left ALONE now and the clock is the assertion. The stand-in hangs for 45s
-    /// against a 240s bound: a block that waits for it takes 45s, and a block that has been put
-    /// behind the marker and detached takes none of them.
+    /// The tracker wiring is the last block of provisioning, and a box with no tracker is not a
+    /// broken box. So it runs after the ready marker, where a kill at the provisioning deadline
+    /// cannot leave `startup_failed` on a box that is provisioned, and detached, so a hanging
+    /// install costs a box creation nothing. The budget is left as the script has it and the clock
+    /// is the assertion: the stand-in hangs for 45s against a 240s bound, so a block that waits for
+    /// it takes 45s and a detached one takes none of them. Why the block sits where it does is in
+    /// the commits that put it there (`git log -S sync_budget`).
     ///
     /// **What would make this fail:** dropping the `&` (or the redirections and `setsid` that make
-    /// it real — the fleet agent reads to EOF, so a child still holding the pipe blocks the create
-    /// exactly as before) takes the elapsed time to 45s; moving the block back above
-    /// `touch "$startup_ready"` fails the ordering assertion, which is the half that decides
-    /// whether a killed tracker can still condemn a working box.
+    /// it real — the fleet agent reads to EOF, so a child still holding the pipe blocks the create)
+    /// takes the elapsed time to 45s; moving the block above the last `touch "$startup_ready"`
+    /// takes it out of what runs, and no log is written.
     ///
     /// Linux because `timeout(1)` is GNU coreutils — and a box is Linux, which is why the script may
     /// depend on it at all.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_tracker_install_that_hangs_does_not_hold_up_the_box() {
-        // The marker first. Asserted on the real script, because the whole failure this block has
-        // had twice is about which side of that line it falls on.
-        // `rfind`, and the reason is a sabotage that this test survived when it should not have:
-        // the direct-mode early exit near the top writes the same marker, so `find` matched THAT
-        // one and the comparison held however far down the real write moved. The marker this test
-        // is about is the last one — the end of provisioning.
-        let ready_at = KIT_STARTUP_SH
-            .rfind(r#"touch "$startup_ready""#)
-            .expect("the ready marker is written somewhere");
-        let sync_at = KIT_STARTUP_SH
-            .rfind("sync_install=")
-            .expect("the tracker block is still here");
-        assert!(
-            ready_at < sync_at,
-            "the tracker wiring runs before the box is marked ready, so anything that kills it \
-             mid-way leaves a fully provisioned box looking like a failed one"
-        );
-
-        // The block, lifted from the script rather than restated — a copy here would pass while the
-        // real one hung.
-        let block: String = KIT_STARTUP_SH
-            .lines()
-            .skip_while(|l| !l.starts_with("sync_install="))
-            .take_while(|l| *l != "fi")
-            .chain(std::iter::once("fi"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            block.contains("sync_budget") && block.contains("timeout"),
-            "the tracker block is not the shape this test lifts:\n{block}"
-        );
+        // The script from its last ready marker (the end of provisioning; the direct-mode early
+        // exit writes an earlier one) to its end, run as it stands rather than restated: a tracker
+        // block moved above that marker is not in what runs, and the log assertion below fails.
+        let tail: String = {
+            let lines: Vec<&str> = KIT_STARTUP_SH.lines().collect();
+            let at = lines
+                .iter()
+                .rposition(|l| l.trim() == r#"touch "$startup_ready""#)
+                .expect("the kit writes no ready marker");
+            lines[at..].join("\n")
+        };
 
         let home = crate::testutil::tempdir();
         let dir = home.as_ref() as &std::path::Path;
         // Where the kit finds its helpers: skein's read-only copies, not the store (SKEIN-1149).
         let bin = dir.join("probe");
         std::fs::create_dir_all(&bin).expect("probe dir");
-        // Hangs, the way a git clone waiting on a credential prompt hangs.
+        // Hangs for up to 45s, the way a git clone waiting on a credential prompt hangs, and ends
+        // as soon as this test's directory is gone: the test ends it on every exit path, a panic
+        // included, because the directory goes when `home` is dropped.
         std::fs::write(
             bin.join("sync-install.sh"),
-            "#!/usr/bin/env bash\nsleep 45\n",
+            format!(
+                "#!/usr/bin/env bash\nfor _ in $(seq 225); do [ -d {d} ] || exit 0; sleep 0.2; done\n",
+                d = sh_quote(&bin.display().to_string())
+            ),
         )
         .expect("the stand-in script");
 
         // The budget is NOT shortened. That edit is what hid the cost for as long as it did.
         let script = format!(
-            "skein_probe={p}\nmarkers={d}\n{block}\n",
+            "skein_probe={p}\nmarkers={d}\nstartup_ready=\"$markers/skein-startup.ready\"\n{tail}\n",
             p = sh_quote(&bin.display().to_string()),
             d = sh_quote(&dir.display().to_string())
         );
@@ -3391,9 +3366,14 @@ mod tests {
              box creation pays for it — which is what nine boxes at 240s apiece looked like"
         );
         assert!(
+            dir.join("skein-startup.ready").exists(),
+            "the end of provisioning did not mark the box ready"
+        );
+        assert!(
             dir.join("skein-sync.log").exists(),
-            "no log, so the wiring was not started at all — detaching it must not become skipping \
-             it, or a box silently stops coming up with a tracker"
+            "no log, so the wiring did not start after the ready marker: it was skipped, or it runs \
+             before the marker, where anything that kills it leaves a provisioned box looking like a \
+             failed one"
         );
     }
 
@@ -3929,8 +3909,8 @@ mod tests {
     #[test]
     fn a_box_started_without_its_cover_says_how_to_cover_it() {
         assert!(uncovered_box("web-main").contains(
-            "and `skein restart web-main` to cover it; `skein stop web-main` meanwhile keeps its \
-             checkout"
+            "and then Restart on its page restarts the whole box and covers it; Stop, in Settings \
+             on its page, meanwhile keeps its checkout"
         ));
         assert!(
             unmountable_path("/a\nb").contains("register it there, and restart that repo's boxes")

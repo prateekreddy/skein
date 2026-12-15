@@ -423,14 +423,12 @@ fn told(ask: &Ask, state: &str, late: bool) -> crate::mailbox::Answers {
 /// judges every kind (`inbox::copy_box`); this one is for the Inbox and the owner's press, which
 /// want an ask filed since skein's last pass now.
 pub fn copy_every_box() {
-    let mut boxes = crate::asks::asking_boxes();
     // A box whose only queue is its package drop-box, where a box started before slice 6 asks.
-    boxes.extend(crate::outbox::box_dirs(std::path::Path::new(
-        &crate::substrate::requests_dir(),
-    )));
-    boxes.sort();
-    boxes.dedup();
-    for name in boxes {
+    let old = [
+        crate::asks::requests_dir(),
+        crate::substrate::requests_dir(),
+    ];
+    for name in crate::outbox::filing_boxes(&old) {
         if let Err(e) = copy_box(&name) {
             eprintln!("skein: {name}'s disk asks were not read: {e}");
         }
