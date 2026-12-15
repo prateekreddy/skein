@@ -98,7 +98,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:514"]
+["docs/modules.toml:516"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -273,61 +273,57 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let why = format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:137"]
+["src/bin/skein-server/main.rs:139"]
 line = "eprintln!(\"skein-server: {msg}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:201"]
+["src/bin/skein-server/main.rs:203"]
 line = "eprintln!(\"skein-server: {e}\");"
 window = "if let Err(e) = skein::volume::ensure_volume() {\u000beprintln!(\"skein-server: {e}\");\u000bstd::process::exit(1);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:368"]
-line = "match tokio::task::spawn_blocking(skein::fleet::heal_logins).await {"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:373"]
-line = "\"skein: a working login reached {} place(s) that had none\","
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:459"]
+["src/bin/skein-server/main.rs:393"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:849"]
+["src/bin/skein-server/main.rs:785"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:959"]
+["src/bin/skein-server/main.rs:895"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:965"]
+["src/bin/skein-server/main.rs:901"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1141"]
+line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1149"]
+line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1159"]
+line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1169"]
+line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/main.rs:1203"]
 historical = "the survey records this message as it read it in 2026-12. SKEIN-1513 deleted the line with what it reported on, the sbx kit spec that only a box running as its own sandbox read, so there is no line left to re-point it at. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1205"]
-line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:1213"]
-line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:1223"]
-line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:1233"]
-line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/bin/skein-server/memories.rs:51"]
 line = "(StatusCode::NOT_FOUND, skein::repos::no_such_repo(id)).into_response()"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/reconcilers.rs:38"]
+line = "let healed = skein::fleet::heal_logins()?;"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/repomove.rs:843"]
@@ -1657,7 +1653,7 @@ cited_by = ["docs/prose-symbols.toml"]
 historical = "`docs/inventory.md` cites `src/lib.rs:35-50` for what the module graph looked like BEFORE SKEIN-576 split it — “was `pub use <mod>::*` over sixteen modules”, past tense, and the point of the paragraph. Lines 61-76 today are `pub mod` declarations, so relocating the citation would move it onto code that does not support the sentence."
 cited_by = ["docs/inventory.md"]
 
-["src/lib.rs:79"]
+["src/lib.rs:80"]
 line = "mod testutil;"
 cited_by = ["docs/modules.toml"]
 
