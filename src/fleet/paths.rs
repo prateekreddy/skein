@@ -9,7 +9,7 @@ use super::*;
 /// both, so a root beneath either would be visible only from inside the box that owns it — and the
 /// tmux socket and anchor pidfile that skein reads from outside live in this root.
 ///
-/// `$SKEIN_FLEET_ROOT` overrides it, in the same spirit as `$SKEIN_LS_CMD` and `$SKEIN_LAUNCH_CMD`:
+/// `$SKEIN_FLEET_ROOT` overrides it, in the same spirit as `$SKEIN_LAUNCH_CMD`:
 /// `/boxes` needs root to create, so without this seam the launch path could only ever be exercised
 /// against a real sandbox — which is precisely the part that kept going untested.
 pub fn fleet_root() -> String {
@@ -158,7 +158,9 @@ pub fn box_pidfile(name: &Name) -> String {
 /// Distinct from a repo's store on purpose: this is per-box and skein-owned, not project-scoped
 /// shared data, so nothing here crosses between boxes and it is not somewhere the user puts files.
 pub fn box_state_root() -> String {
-    skein_home().join("boxes").to_string_lossy().into_owned()
+    crate::state::boxes::root(&skein_home())
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]
@@ -371,7 +373,7 @@ mod tests {
     fn a_box_clones_one_branch_and_can_still_fetch_the_rest() {
         let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_FLEET_ROOT", dir.join("boxes"));
+        std::env::set_var("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
 
         let run = |script: &str| {
             std::process::Command::new("sh")

@@ -29,7 +29,7 @@ pub(crate) fn box_requests_dir(box_name: &str) -> String {
 /// vanished on rebuild would have every box asking again for access its owner already approved.
 /// The queue is in the sandbox because boxes write it; the record is not, because only the host does.
 pub(super) fn grants_path() -> std::path::PathBuf {
-    crate::config::skein_home().join("git-grants.json")
+    crate::state::access::grants_path(&crate::config::skein_home())
 }
 
 /// The standing grants for a pair of repositories ([`PairGrant`]), on the host beside
@@ -109,7 +109,7 @@ pub fn token_file(box_name: &crate::util::Name, slug: &str) -> String {
 
 /// A box's token directory, which [`crate::state::access`] is handed rather than working out.
 pub(super) fn box_tokens_dir(box_name: &crate::util::Name) -> std::path::PathBuf {
-    crate::state::access::tokens_dir(std::path::Path::new(&crate::fleet::box_state(box_name)))
+    crate::state::boxes::git_tokens(&crate::config::skein_home(), box_name.as_str())
 }
 
 /// Where the host says why a box holds no token for a repository it was granted: `why/<slug>` in
@@ -448,16 +448,10 @@ pub(crate) fn decision(box_name: &str, id: &str) -> Option<Request> {
 /// so (SKEIN-1517). The decision itself is left as it was. [`super::grants::revoke`] calls this
 /// before it tells the box, so the record says `revoked` before the inbox does.
 ///
-/// Returns when the record says it was revoked, which the answer is stamped with. `at` is when,
-/// or now: `crate::inbox::carry_old_revocations` passes the time of a revocation the box was told
-/// before records carried one. `by` is the box's withdrawal that gave the grant back, or `None`
+/// Returns when the record says it was revoked, which the answer is stamped with. `by` is the
+/// box's withdrawal that gave the grant back, or `None`
 /// for the owner's revoke ([`super::grants::revoke_as`]). The caller holds the box's inbox lock.
-pub fn record_revoked(
-    box_name: &str,
-    id: &str,
-    at: Option<&str>,
-    by: Option<&str>,
-) -> Result<String, String> {
+pub fn record_revoked(box_name: &str, id: &str, by: Option<&str>) -> Result<String, String> {
     let path = decision_path(box_name, id).ok_or_else(|| format!("unusable request id {id:?}"))?;
     let Some(mut done) = decision_or_why(box_name, id)? else {
         return Err(format!("no decision is recorded for {id}"));
@@ -468,7 +462,7 @@ pub fn record_revoked(
     if done.state != "granted" {
         return Err(format!("write request {id} is {}, not granted", done.state));
     }
-    done.revoked = at.map_or_else(|| chrono::Utc::now().to_rfc3339(), str::to_string);
+    done.revoked = chrono::Utc::now().to_rfc3339();
     done.revoked_by = by.unwrap_or_default().to_string();
     write_decision(&path, &done)?;
     Ok(done.revoked)
@@ -819,8 +813,8 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/other-box/inbox")).unwrap();
-        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "other-box")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "web-main")).unwrap();
         tokens_for(&["acme/web"]);
         web_main_has_an_identity();
 
@@ -881,8 +875,8 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/other-box/inbox")).unwrap();
-        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "other-box")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "web-main")).unwrap();
         tokens_for(&["acme/web", "acme/other"]);
         web_main_has_an_identity();
 
@@ -1073,7 +1067,7 @@ mod tests {
 
     fn inbox_messages(home: &std::path::Path) -> Vec<(String, serde_json::Value)> {
         let mut out: Vec<(String, String, serde_json::Value)> = Vec::new();
-        let Ok(boxes) = std::fs::read_dir(home.join("boxes")) else {
+        let Ok(boxes) = std::fs::read_dir(crate::state::boxes::root(home)) else {
             return Vec::new();
         };
         for b in boxes.flatten() {

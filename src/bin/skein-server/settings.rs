@@ -652,7 +652,7 @@ mod tests {
         // library's, for the reason its doc gives, and a third copy is how copies drift.
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
-        let file = home.join("boxes/probe-a/tracking");
+        let file = skein::state::boxes::tracking(&home, "probe-a");
 
         let post = |connection: &str| {
             let r = TrackingReq {
@@ -822,7 +822,6 @@ mod tests {
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", home.join("home"))
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
-            .set("SKEIN_LS_CMD", "printf '[]'")
             .set("SKEIN_WARDEN", "127.0.0.1:1")
             .set("HOME", home.join("person"))
             .set("GIT_CONFIG_GLOBAL", &gitconfig)
@@ -878,7 +877,6 @@ mod tests {
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", home.join("home"))
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
-            .set("SKEIN_LS_CMD", "printf '[]'")
             // Where nothing listens, so a route that got past its mint could not report anywhere.
             .set("SKEIN_WARDEN", "127.0.0.1:1");
         // A box beside the climb's target, with a setting of each kind, so a stray write has

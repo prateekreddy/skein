@@ -45,6 +45,8 @@
 // - `.fscroll`'s `overflow-x` made visible: "Fleet does not scroll sideways, …" at 390 (`#fleetlist`
 //   scrolled 350px; the page itself did not, which is why the place's scroller is asked too).
 // - `#costkind` given a 600px min-width: "Settings does not scroll sideways, …" at 390 (`#cost`).
+// - `.frecon .fwhere` left `nowrap`, as it was: "Fleet does not scroll sideways, …" at 390 and 1280
+//   (`#fleetlist` scrolled sideways), with the loop below whose words do not break.
 // - `.rpsk` made `nowrap` with `overflow:hidden` and `.rpsl` 600px wide, so the switch and Move are
 //   clipped off their rows' edge with nothing scrolling: "the repo page …, and New box, the jobs
 //   switch and Move are on screen" at 390 and 1280. This one passed until `reachAll` refused a
@@ -59,7 +61,6 @@ import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 
 const API_TOKEN = "y".repeat(64);
 const FLEET = "skein-next-layout";
@@ -76,10 +77,6 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{
   id: "alpha", source: "/src/alpha", work: path.join(root, "work", "alpha"), store: path.join(root, "store", "alpha"),
   agent: "claude", check: "", plane_project: "", sync_connection: "", review_queue: false,
 }]));
-const bin = path.join(root, "bin");
-fs.mkdirSync(bin);
-const sbx = path.join(bin, "sbx");
-writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
 const listeners = [];
 for (const name of BOXES) {
   fs.writeFileSync(path.join(home, "places", `${name}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
@@ -103,12 +100,8 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_LS_CMD: `${sbx} ls --json`,
     SKEIN_ATTACH_CMD: "exec cat",
     SKEIN_SHELL_CMD: "exec cat",
-    PATH: `${bin}:${process.env.PATH}`,
-    // Set and empty, so a server started inside a box does not add that box to the fixture's fleet.
-    SKEIN_SELF: "",
   },
 });
 const base = `http://127.0.0.1:${door.port}`;
@@ -193,6 +186,14 @@ async function cockpit(w, h) {
     }));
   });
   await page.route("**/api/sync", route => route.fulfill(json({ connections: [], ready: true })));
+  // The server's own list of the loops kept outside the registry, and one more whose words are as
+  // long as any could be and one of them does not break: the Fleet page must wrap them.
+  await page.route("**/api/reconcilers/outside", async route => {
+    const body = await (await route.fetch()).json();
+    body.outside.push({ name: "long-words", keeps: `${"unbroken".repeat(30)} and a sentence after it`,
+      why: "not moved onto it yet: ".repeat(12) });
+    route.fulfill(json(body));
+  });
   // The move dialog's measurements and paired machines, so it draws in full: the plan's shape is
   // `volume::carry::MovePlan`, the peers' `next-move.mjs`'s.
   const part = (bytes, size) => ({ bytes, size });
@@ -254,6 +255,7 @@ async function placesAt(page, w) {
   await page.evaluate(() => go("fleet"));
   await page.locator('#fleetmachine [data-machine="edit"]').waitFor();
   await check(`Fleet does not scroll sideways, and its order switch and Name it are on screen (${w})`, async () => {
+    await page.locator('#fleetlist [data-outside="long-words"]').waitFor();
     await noSideways(page, ["#fleetlist"]);
     await reachAll(page, ['#fleetby [data-by="state"]', '#fleetby [data-by="repo"]', '#fleetmachine [data-machine="edit"]']);
     await noSideways(page, ["#fleetlist"]);

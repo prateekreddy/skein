@@ -1690,7 +1690,7 @@ mod tests {
         let mut pins = crate::testutil::env_pins();
         recording_docker(&dir, &mut pins);
         pins.set("SKEIN_TEST_CGROUP_ROOT", dir.join("cgroup"));
-        env::set_var("SKEIN_FLEET_ROOT", dir.join("boxes"));
+        env::set_var("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
         let cg = dir.join("cgroup/skein/thing-x");
         fs::create_dir_all(&cg).unwrap();
         fs::write(cg.join("cgroup.kill"), "").unwrap();
@@ -1739,7 +1739,7 @@ mod tests {
         let mut pins = crate::testutil::env_pins();
         recording_docker(&dir, &mut pins);
         pins.set("SKEIN_TEST_CGROUP_ROOT", dir.join("cgroup"));
-        env::set_var("SKEIN_FLEET_ROOT", dir.join("boxes"));
+        env::set_var("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
         let cg = dir.join("cgroup/skein/thing-x");
         for child in ["box", "job-j-1"] {
             fs::create_dir_all(cg.join(child)).unwrap();
@@ -2304,10 +2304,6 @@ mod tests {
         let _warden = crate::testutil::no_warden();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        // sbx answers, and lists nothing — so the refusal is the "no such box" one rather than
-        // "cannot tell", and this test does not depend on whether the machine running it has sbx.
-        env::set_var("SKEIN_LS_CMD", "printf '[]'");
-
         for why in [
             stop_box(&crate::util::Name::new("web-main").unwrap()).unwrap_err(),
             destroy_box(&crate::util::Name::new("web-main").unwrap()).unwrap_err(),
@@ -2323,7 +2319,6 @@ mod tests {
             );
         }
 
-        env::remove_var("SKEIN_LS_CMD");
         env::remove_var("SKEIN_HOME");
     }
 
@@ -2746,7 +2741,7 @@ mod tests {
         let _g = env_lock();
         let dir = tempdir();
         env::set_var("SKEIN_HOME", &dir);
-        let root = dir.join("boxes");
+        let root = crate::testutil::fleet_root_beside(&dir);
         env::set_var("SKEIN_FLEET_ROOT", &root);
         fs::create_dir_all(root.join("thing-x")).unwrap();
         let sock = root.join("thing-x/session.sock");

@@ -310,7 +310,6 @@ pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
     let proposed = skein::fleet::proposed_fleet_size(&host);
     Json(serde_json::json!({
         "sandbox": sandbox,
-        "why": skein::sbx::fleet_failure(),
         "lifecycle_refusal": refusal,
         "host": host,
         "proposed": proposed,
@@ -473,6 +472,7 @@ mod tests {
         warden.set_nonblocking(true).unwrap();
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", home.join("skein"))
+            // state-paths: the fleet root, beside the skein home at `skein/`
             .set("SKEIN_FLEET_ROOT", home.join("boxes"))
             .set(
                 "SKEIN_WARDEN",

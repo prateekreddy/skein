@@ -127,10 +127,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         ),
     )
     .unwrap();
-    pins.set("HOME", &sandbox_home)
-        // The fleet sandbox already exists, so `ensure_fleet` goes straight to substrate +
-        // launcher.
-        .set("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"));
+    pins.set("HOME", &sandbox_home);
 
     let store = root.join("store");
     fs::create_dir_all(&store).unwrap();
@@ -750,9 +747,6 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
 /// could not start. Nothing else in a run observes that mismatch, which is why the repair belongs to
 /// the restart.
 ///
-/// And it must not cost a VM boot. Starting the cockpit is not a request to run the fleet, so a
-/// sleeping sandbox is asked about (`sbx ls`) rather than asked *of* (`sbx exec`) — the launcher it
-/// carries is repaired by `ensure_box_session` on the path that wakes it instead.
 #[test]
 fn a_server_restart_repairs_a_fleet_that_predates_it() {
     let _env = env_lock();
@@ -794,11 +788,6 @@ fn a_server_restart_repairs_a_fleet_that_predates_it() {
     // not. What replaced the observation is that `sbx ls` is not asked at all from in here.
     //
     // ---- the copy out there becomes this binary's copy ----
-    pins.set(
-        "SKEIN_LS_CMD",
-        format!(r#"echo '[{{"name":"{FLEET}","status":"running"}}]'"#),
-    );
-    await_ls(Some(Liveness::Running));
     heal_fleet().expect("heal a running fleet");
     let now = fs::read_to_string(&launcher).unwrap();
     assert_ne!(
@@ -903,26 +892,6 @@ fn a_server_restart_repairs_a_fleet_that_predates_it() {
          under it is the state nothing else in this suite can observe, and the count that would \
          report it is `node tests/ui/harness/leaks.mjs`, not this suite's own result: {left:#?}"
     );
-}
-
-/// Wait until `fleet_boxes` serves what `sbx ls` is now saying about the fleet sandbox.
-///
-/// Changing what sbx says is not the same as skein seeing it. The answer is gated (1.5s), and once
-/// it ages out the *first* caller is handed the remembered one while the refresh runs behind — that
-/// is deliberate, so a wedged daemon makes the cockpit stale instead of making it stop, and it is
-/// exactly why a test cannot assume its next call reflects the change it just made. Bounded, so a
-/// gate that never comes round fails the assertion it was called for rather than hanging the suite.
-fn await_ls(want: Option<Liveness>) {
-    for _ in 0..60 {
-        if fleet_boxes()
-            .unwrap_or_default()
-            .iter()
-            .any(|b| b.name == FLEET && b.live == want)
-        {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
 
 /// The start a box is on, as its launcher wrote it: `<root>/tmp/skein-start-id`, the id the kit

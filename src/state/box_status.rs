@@ -36,8 +36,6 @@ pub struct Observed {
     pub live: Live,
     /// Seconds since the box last wrote its registry entry; `None` when it has none that reads.
     pub last_seen_secs: Option<i64>,
-    /// skein-server runs inside this box.
-    pub self_box: bool,
     /// A start of this box is under way.
     pub starting: bool,
     /// Why its last start failed, when it did and it has not started since.
@@ -107,8 +105,7 @@ fn of_age(secs: Option<i64>) -> (String, u8) {
 ///
 /// A box whose process is up is never aged: with no turn state it is `live`, and its turn state
 /// wins when it has one. A stopped box is `stale` whatever its last turn state said. Only when
-/// liveness cannot be read does the registry entry's age decide, and then skein's own box is
-/// `live` however old its entry. A start under way beats every one of those, a failed start beats
+/// liveness cannot be read does the registry entry's age decide. A start under way beats every one of those, a failed start beats
 /// them while the box is not up, and a box that came up and then failed its start keeps its status
 /// and says the failure beside it.
 pub fn derive(o: &Observed) -> Shown {
@@ -117,10 +114,6 @@ pub fn derive(o: &Observed) -> Shown {
         Live::Stopped => ("stale".into(), 5),
         Live::Unknown => of_turn(&o.turn).unwrap_or_else(|| of_age(o.last_seen_secs)),
     };
-    if o.live == Live::Unknown && o.turn.is_empty() && o.self_box && tier > 3 {
-        state = "live".into();
-        tier = 3;
-    }
     let start = if o.starting {
         state = "starting".into();
         tier = 3;
@@ -151,7 +144,6 @@ mod tests {
             turn: turn.into(),
             live,
             last_seen_secs: secs,
-            self_box: false,
             starting: false,
             start_failure: None,
             failed_after_up: false,
@@ -167,7 +159,7 @@ mod tests {
     ///
     /// The turn state reads as its word and tier; a running box is never aged; a stopped one is
     /// stale whatever its last turn said; the registry entry's age decides only when liveness is
-    /// unknown, and then skein's own box is live; a start under way beats everything; a failed
+    /// unknown; a start under way beats everything; a failed
     /// start beats the signals only while the box is not up.
     ///
     /// What would make it fail: a stopped box shown by its last turn state (the old `working` that
@@ -200,18 +192,6 @@ mod tests {
                 "{turn:?} {live:?} {secs:?}"
             );
         }
-
-        // skein's own box is up when nothing else can say so, and only then.
-        let mine = Observed {
-            self_box: true,
-            ..seen("", Live::Unknown, Some(7200))
-        };
-        assert_eq!(word(&mine), ("live".into(), 3));
-        let stopped_mine = Observed {
-            self_box: true,
-            ..seen("", Live::Stopped, None)
-        };
-        assert_eq!(word(&stopped_mine), ("stale".into(), 5));
 
         // A start under way beats what the last session said.
         let starting = Observed {

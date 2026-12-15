@@ -29,7 +29,6 @@ mod bundle;
 mod carry;
 pub mod jobfiles;
 mod plan;
-pub mod private;
 mod receive;
 mod repo;
 mod rollback;
@@ -969,12 +968,16 @@ mod tests {
 
     /// A populated volume: enough shapes that a copy which skipped one would be caught.
     fn populate(home: &Path) {
-        fs::create_dir_all(home.join("boxes/web-main")).unwrap();
+        fs::create_dir_all(crate::state::boxes::of_box(home, "web-main")).unwrap();
         fs::create_dir_all(crate::state::declared::of_box(home, "web-main")).unwrap();
         fs::create_dir_all(home.join("repos/web/mirror")).unwrap();
         fs::write(home.join("config.json"), "{}").unwrap();
         fs::write(home.join("repos.json"), "[]").unwrap();
-        fs::write(home.join("boxes/web-main/conversation.jsonl"), "{}").unwrap();
+        fs::write(
+            crate::state::boxes::of_box(home, "web-main").join("conversation.jsonl"),
+            "{}",
+        )
+        .unwrap();
         fs::write(
             crate::state::declared::of_box(home, "web-main").join("privileged"),
             "1",
@@ -984,8 +987,11 @@ mod tests {
         // linked rather than copied — and a copy that turned links into duplicates would look
         // perfectly correct until something followed one out of the volume.
         #[cfg(unix)]
-        std::os::unix::fs::symlink("../repos/web/mirror", home.join("boxes/web-main/mirror"))
-            .unwrap();
+        std::os::unix::fs::symlink(
+            "../repos/web/mirror",
+            crate::state::boxes::of_box(home, "web-main").join("mirror"),
+        )
+        .unwrap();
         fs::create_dir_all(home.join("private")).unwrap();
         let token = home.join("private/api-token");
         fs::write(&token, "secret").unwrap();
@@ -1035,7 +1041,7 @@ mod tests {
         }
         #[cfg(unix)]
         {
-            let link = target.join("boxes/web-main/mirror");
+            let link = crate::state::boxes::of_box(&target, "web-main").join("mirror");
             assert!(
                 link.is_symlink(),
                 "a symlink arrived as a copy of what it pointed at"

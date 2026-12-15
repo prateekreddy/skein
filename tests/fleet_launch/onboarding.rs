@@ -121,7 +121,6 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     pins.set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
         .set("HOME", &sandbox_home)
-        .set("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"))
         // The stop and destroy below run the box's docker teardown (SKEIN-1408).
         .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
         // And skein's own cgroup paths where nothing is (SKEIN-1840): `util::cgroup_root` refuses
@@ -249,7 +248,6 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
         .env("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         .env("SKEIN_WARDEN", "127.0.0.1:1")
         .env("HOME", &sandbox_home)
-        .env("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"))
         .stdin(std::process::Stdio::null())
         .output()
         .expect("run the real skein");

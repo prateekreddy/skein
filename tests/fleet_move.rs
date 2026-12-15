@@ -340,19 +340,10 @@ fn wait_for_door(port: u16) -> bool {
 /// by the time this ran, on the unwind path where it matters most. The field is dropped after the
 /// body, which is what makes that true. A test that wants a stand-in still installs one:
 /// [`record_fleet_scope`] is consulted first, so it wins wherever it is asked for.
-struct Staged(EnvPins, skein::place::seam::Real);
-
-impl Staged {
-    /// Pin one more variable for the life of this staging, restored with the rest.
-    ///
-    /// Here rather than on the [`EnvPins`] `stage` returns, so that the restore happens **after**
-    /// `unstage` rather than before it: the one caller pins `$SKEIN_LS_CMD`, and `unstage` removes
-    /// that name itself only once `stop_server` has run.
-    fn pin(&mut self, name: &str, value: impl AsRef<std::ffi::OsStr>) -> &mut Staged {
-        self.0.set(name, value);
-        self
-    }
-}
+///
+/// The pins are held, never read: they are here for their drop, which puts the environment back
+/// after `unstage` has used it.
+struct Staged(#[allow(dead_code)] EnvPins, skein::place::seam::Real);
 
 impl Drop for Staged {
     fn drop(&mut self) {
@@ -369,7 +360,7 @@ impl Drop for Staged {
 ///
 /// No `sbx` is put on `$PATH`. It used to be a recording fake here, and nothing in this file's
 /// paths runs `sbx` any more: a fleet-scope command is the `nsenter` alone (9545e959), the
-/// listing is `$SKEIN_LS_CMD` (d7b2d9f8), and the cockpit's port is a line a person runs
+/// `sbx ls` listing is gone (SKEIN-1513), and the cockpit's port is a line a person runs
 /// (7b390149) — so what it recorded was nothing.
 fn stage(root: &Path) -> (u16, EnvPins) {
     fs::write(root.join("fleet-scope.log"), "").unwrap();
@@ -400,9 +391,7 @@ fn unstage() {
     let _ = Command::new("tmux")
         .args(["-S", &server_tmux_sock(), "kill-server"])
         .status();
-    for var in ["SKEIN_SERVER_PORT", "SKEIN_LS_CMD"] {
-        std::env::remove_var(var);
-    }
+    std::env::remove_var("SKEIN_SERVER_PORT");
 }
 
 /// An observer that adopts descriptor 3 the way `doorway.rs` does, records which socket it was
@@ -520,17 +509,9 @@ fn the_door_is_open_before_the_launcher_that_makes_boxes_possible() {
     let _env = env_lock();
     let root = scratch();
     let (port, pins) = stage(&root);
-    let mut teardown = Staged(pins, skein::place::seam::real_crossings());
+    let _teardown = Staged(pins, skein::place::seam::real_crossings());
     // Recording only: every fleet-scope command is logged and nothing is run.
     let _recorder = record_fleet_scope(root.join("fleet-scope.log"), false);
-    // The fleet already exists, so nothing is created and the warden is never asked. Pinned through
-    // the staging rather than beside it, so `unstage` still removes this name with `stop_server`
-    // behind it before the prior value comes back.
-    teardown.pin(
-        "SKEIN_LS_CMD",
-        format!("echo '[{{\"name\":\"{FLEET}\",\"status\":\"running\"}}]'"),
-    );
-    skein::sbx::forget_fleet_boxes();
 
     let _ = ensure_fleet(FLEET);
 
@@ -929,10 +910,6 @@ fn a_test_that_panics_still_takes_its_supervisor_down() {
         "the loop's own exit condition is still on disk, so anything that re-runs the supervisor \
          brings it back"
     );
-
-    for var in ["SKEIN_SERVER_PORT", "SKEIN_LS_CMD"] {
-        std::env::remove_var(var);
-    }
 }
 
 /// `skein cockpit-stop` (`fleet::stop_serving`): the server goes and **the door stays open**.

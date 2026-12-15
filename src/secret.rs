@@ -770,7 +770,7 @@ mod tests {
     #[test]
     fn a_boxs_token_is_written_under_git_tokens_and_nowhere_else() {
         let home = crate::testutil::tempdir();
-        let tokens = crate::state::access::tokens_dir(&home.join("boxes/web"));
+        let tokens = crate::state::access::tokens_dir(&crate::state::boxes::of_box(&home, "web"));
         std::fs::create_dir_all(&tokens).unwrap();
         write_for_box(&tokens.join("acme--thing"), &Secret::new("skein-test-box")).unwrap();
         assert_eq!(mode_of(&tokens.join("acme--thing")), 0o600);

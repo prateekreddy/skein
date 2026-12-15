@@ -1358,7 +1358,7 @@ mod tests {
     /// Every message file in each box's owner inbox under `home`, as `(box, message)`.
     fn inbox_messages(home: &std::path::Path) -> Vec<(String, serde_json::Value)> {
         let mut out: Vec<(String, String, serde_json::Value)> = Vec::new();
-        let Ok(boxes) = std::fs::read_dir(home.join("boxes")) else {
+        let Ok(boxes) = std::fs::read_dir(crate::state::boxes::root(home)) else {
             return Vec::new();
         };
         for b in boxes.flatten() {
@@ -1408,7 +1408,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/other-box/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "other-box")).unwrap();
         // The sandbox this skein stands in, so the crossing needs no hop and the seam's stand-in is
         // what runs.
         std::fs::write(
@@ -1954,8 +1954,8 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/other-box/inbox")).unwrap();
-        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "other-box")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "web-main")).unwrap();
 
         for (id, approve, word) in [
             ("20260924-100000-1", true, "granted"),
@@ -2003,9 +2003,13 @@ mod tests {
 
     /// The owner's press on `r`: filed first unless skein holds it or it could not be filed at
     /// all, then [`decide`], and the decision on `r` itself.
+    /// [`decide`] on `r`, filed first when it is a request skein could have copied. One with a
+    /// [`Request::problem`] is not looked for at all: where a copy would be is under
+    /// `$SKEIN_HOME`, and a test of a refused id pins none, because `decide` refuses it before
+    /// reading anything (SKEIN-1972).
     fn decided(r: &Request, approve: bool, remember: bool) -> Result<Request, String> {
-        let held = crate::outbox::copies_dir(&r.box_name).join(format!("{}.json", r.id));
-        if r.problem().is_none() && !held.exists() {
+        let held = || crate::outbox::copies_dir(&r.box_name).join(format!("{}.json", r.id));
+        if r.problem().is_none() && !held().exists() {
             filed(r);
         }
         decide(r, approve, remember).map(|v| v.into_iter().next().unwrap())

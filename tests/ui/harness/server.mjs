@@ -4,7 +4,7 @@
 // `door.close()`, same 100×100ms poll, same `srv.kill(); throw` — and the same three paragraphs of
 // comment pasted with them, so the subtle part (the inherited socket) was explained six times and
 // owned by nobody. What actually differed between the copies was the environment, which is the one
-// thing that belongs to a suite: its registry, its stubbed `sbx`, its fake GitHub. So that is the
+// thing that belongs to a suite: its registry, its fleet root, its fake GitHub. So that is the
 // argument, and everything around it lives here.
 //
 // `lift.mjs` already makes this case for `openDoor` and `serverBinary` — one copy of a subtle thing

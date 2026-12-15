@@ -34,7 +34,8 @@ extraction into a destination module set; that plan left the document with its r
 history is in docs/decisions/five-nouns-replace-the-primitives.md.)
 
 The `place -> fleet` reference that used to be named here is gone (SKEIN-22), and the knot did not
-change size — `place` is still in it through `config -> runtime -> repos -> place`. Worth knowing
+change size then — `place` stayed in it through `config -> runtime -> repos -> place`, and the last
+`repos -> place` edge went with the `sbx ls` listing (SKEIN-1513). Worth knowing
 before anyone spends a day on a single edge: in a component this dense, removing one is a local
 tidy, not a structural change.
 
@@ -298,7 +299,9 @@ depends_on = ["answer", "place", "sbx", "source", "util"]
 # lists them without entering a box (SKEIN-1664, SKEIN-1517 slice 5), the folder naming the box as
 # for `permask`; this module is their judge, and `outbox` knows no kind, so the edge runs one way.
 # `mailbox` for the inbox answer each ask is projected as. Nothing below it depends on it.
-depends_on = ["config", "fleet", "mailbox", "outbox", "place", "repos", "sbx", "util"]
+# `state` for the owner's record's path in the box's state directory, which `state::boxes` owns
+# (SKEIN-1975).
+depends_on = ["config", "fleet", "mailbox", "outbox", "place", "repos", "sbx", "state", "util"]
 
 [current.memories]
 # A repo's memory files and the history skein keeps of them (SKEIN-1648). `boxfile` because the
@@ -312,12 +315,12 @@ depends_on = ["boxfile", "config"]
 # A box's permission prompt, offered in the Inbox (SKEIN-1592). `outbox` for the `permission`
 # envelope the plugin files in the box's own outbox, so the folder it is in names the box that asked
 # (SKEIN-1517 slice 5); this module is its judge, and `outbox` knows no kind, so the edge runs one
-# way. `fleet` for the box's state directory, where
-# the answer is written read-only to the box; `mailbox` for the inbox answer the prompt is also
+# way. `mailbox` for the inbox answer the prompt is also
 # projected as; `signals` for the engine's session, so a prompt from a session that is gone is not
 # offered; `util` for the atomic write. Nothing in the knot depends on it: `asks` does not judge a
-# permission envelope, `inbox` does.
-depends_on = ["fleet", "mailbox", "outbox", "signals", "util"]
+# permission envelope, `inbox` does. The answer's directory is `state::boxes::permission`, given
+# skein's home from `config` (SKEIN-1975); that replaced the edge to `fleet`.
+depends_on = ["config", "mailbox", "outbox", "signals", "state", "util"]
 
 [current.fence]
 # Its own module, below `fleet` and `volume`, because both must ask it and `fleet` depending on
@@ -513,7 +516,7 @@ depends_on = ["secret", "util"]
 # `reports` and `boxfile` for each box's boot report, its boot lines' source, which is in the box's
 # own reports since SKEIN-1954 and is read like every other file a box writes (no link, FIFO or file
 # over the signal cap).
-depends_on = ["board", "boxfile", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "reports", "repos", "resource_signal", "runtime", "sbx", "signals", "state", "util", "warden_client"]
+depends_on = ["board", "boxfile", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "reports", "repos", "resource_signal", "runtime", "signals", "state", "util", "warden_client"]
 
 [current.help]
 # What `skein help` prints, and nothing else: a constant, so no edges. In the library rather than
@@ -558,7 +561,10 @@ depends_on = ["config", "fence", "place", "secret", "util", "warden_client"]
 # on (SKEIN-1318).
 # `config` for one path: `records` reads skein's per-box decision directories under its home, for
 # each kind's answers to the inbox (SKEIN-1517).
-depends_on = ["boxfile", "config", "fleet", "registry", "util"]
+# `state` for a box's inbox path, which `state::boxes` owns (SKEIN-1975).
+# `reports` for one path, the reports directory, whose box names `mark` takes in so a recipient
+# that goes moves the mailbox's fingerprint (SKEIN-1523), without reading each box's entry.
+depends_on = ["boxfile", "config", "fleet", "registry", "reports", "state", "util"]
 
 [current.inbox]
 # Each box's inbox kept equal to skein's records (SKEIN-1517). `asks`, `substrate`, `gitgate`,
@@ -706,7 +712,6 @@ depends_on = [
   "fleet",
   "gitgate",
   "kit",
-  "place",
   "registry",
   "runtime",
   "sbx",
@@ -735,7 +740,9 @@ depends_on = [
 # own `jobs.json` does. `jobs` reads this module's file as plain JSON, so the edge closes no cycle.
 # `jobs` for `pulse`: the pauses the queue's two-second look has seen, from which each box's file
 # carries the host's last sleep for its agent (SKEIN-1874). `fleet` already depends on `jobs`.
-depends_on = ["announce", "diskask", "fleet", "health", "jobs", "repos", "usage", "util"]
+# `state` for the signal and spend files' paths in a box's state directory, which `state::boxes`
+# owns (SKEIN-1975).
+depends_on = ["announce", "diskask", "fleet", "health", "jobs", "repos", "state", "usage", "util"]
 
 [current.runtime]
 # `config` for one read: the fleet's box-plugin switch (SKEIN-1058). `for_box` is where every start
@@ -762,7 +769,7 @@ depends_on = ["config", "diff", "fleet", "kit", "operation", "place", "registry"
 # `boxfile` for `branch_at`, which reads `.git` and `HEAD` out of a box's tree, a directory the box
 # writes (SKEIN-1301). No `registry` since SKEIN-1954: `lookup_dir` takes a box's checkout from its
 # placement record and never from the registry entry the box writes.
-depends_on = ["boxfile", "fleet", "place", "util"]
+depends_on = ["boxfile", "fleet", "place"]
 
 [current.sharedhome]
 # `probes` for box-self.sh (SKEIN-1174): the import runs in a box and asks it which store is the
@@ -790,7 +797,9 @@ depends_on = ["boxfile", "digest", "probes", "registry", "reports", "util"]
 # `fleet` for the rail's gauges it carries (SKEIN-1523): `FleetResources` and `ClaudeLimits`, the
 # shapes `/api/fleet/resources` and `/api/fleet/claude-limits` answer. Types only; the producer in
 # the server reads them. `board` already names `fleet`, so the edge adds no knot.
-depends_on = ["board", "fleet", "queue"]
+# `reconcile` for `Status`, the shape `/api/reconcilers` answers, which it carries to the Fleet page
+# when a pass ended (SKEIN-1523). `reconcile` depends on nothing, so it cannot reach back.
+depends_on = ["board", "fleet", "queue", "reconcile"]
 
 [current.asks]
 # A box's questions for the fleet's owner (SKEIN-1061), shaped as `gitgate`'s write requests are:
@@ -840,11 +849,15 @@ depends_on = []
 [current.tracking]
 # `secret` since a connection's Plane PAT became a `Secret`: it is written, read and put into the
 # environment of the two `curl` children that mint and revoke agent tokens, and nowhere else.
-depends_on = ["config", "place", "repos", "sbx", "secret", "util"]
+# `state` for each box's `tracking` and `tracking-minted` paths and the state root they are listed
+# under, which `state::boxes` owns (SKEIN-1975).
+depends_on = ["config", "place", "repos", "sbx", "secret", "state", "util"]
 
 [current.transcript]
 # `boxfile` for the conversation tail, read out of a directory the box writes (SKEIN-1257).
-depends_on = ["boxfile", "fleet", "place", "repos", "util"]
+# `state` for a box's `claude-projects/` path, `state::boxes::projects`, given skein's home from
+# `config` (SKEIN-1975); that replaced the edge to `fleet`.
+depends_on = ["boxfile", "config", "place", "repos", "state", "util"]
 
 [current.volume]
 # `fleet` for two things now: is the sandbox up — because moving the volume out from under a running
@@ -975,7 +988,8 @@ depends_on = ["config", "health", "mailbox", "reconcile", "util"]
 # can be summed by repo (SKEIN-1622). `repo_of_box` is the one place that asks.
 # `util` for `Name`: `box_state` takes a checked box name (SKEIN-1841), and a directory under the
 # state root becomes one here, where the scan reads it.
-depends_on = ["boxfile", "config", "fleet", "repos", "util"]
+# `state` for a box's `claude-projects/` path, which `state::boxes` owns (SKEIN-1975).
+depends_on = ["boxfile", "config", "fleet", "repos", "state", "util"]
 
 [current.jobs]
 # The heavy-work queue (SKEIN-1388, cores since SKEIN-1420). `config` for the per-job cap on cores

@@ -1,51 +1,7 @@
-//! The sandbox the boxes run in: its listing, the host warden, the isolation cover every
-//! running box should be under, and the git scope a box holds.
+//! The sandbox the boxes run in: the host warden, the isolation cover every running box should be
+//! under, and the git scope a box holds.
 
 use super::*;
-
-/// The `sbx` line, extracted so it can be read without building a whole report — which is why
-/// `git_scope_health` sits beside it.
-///
-/// **Whether `sbx` is on `$PATH` decides nothing, and that is the change** (SKEIN-576). It used to
-/// be the first question: a missing `sbx` was a fault with a fix, because `sbx` was how skein
-/// reached every box. Skein runs inside the fleet sandbox now — it enters a box by its namespace,
-/// and `sbx ls` is a question about the HOST's machine, which this process is not standing on. So
-/// the binary's presence became a fact about nothing, while still flipping this row from
-/// *satisfied* to *unknown* when it happened to be installed. That is a row that changes for a
-/// reason the reader cannot act on, which is worse than one that says the same thing every time.
-///
-/// A listing still ANSWERS when something can answer it — `$SKEIN_LS_CMD`, a test or a proxy — and
-/// those two arms are kept for that: skein reporting from a picture it took a moment ago is neither
-/// current nor wrong, which is what `unknown` is for. What is gone is the fault.
-///
-/// What a person stops being told: nothing on skein's own report says that `sbx` is broken or
-/// missing on their host. If it is, `sbx` says so when they run it.
-pub(super) fn sbx_health(fleet: &Option<Vec<crate::sbx::SbxBox>>, degraded: bool) -> HealthCheck {
-    match (fleet, degraded) {
-        // A listing is only ever asked through `$SKEIN_LS_CMD` (`crate::sbx::fleet_boxes`), so
-        // that command is the one to run by hand; the next read of the fleet asks again, and a
-        // success clears the failure count this arm is on (SKEIN-752).
-        (Some(boxes), true) => HealthCheck::unknown(format!(
-            "`sbx ls` did not answer just now; showing the last successful snapshot ({} boxes). \
-             The listing is whatever `$SKEIN_LS_CMD` runs, so running that by hand shows why; \
-             skein asks again the next time anything reads the fleet, and this clears the moment \
-             it answers",
-            boxes.len()
-        )),
-        (Some(boxes), false) => {
-            HealthCheck::satisfied(format!("available ({} boxes)", boxes.len()))
-        }
-        // Nothing asked, which is the ordinary state rather than a failure to get an answer.
-        // `unknown` here would report a question skein deliberately does not put, and on the
-        // first-run checklist that reads as a step somebody has to go and fix — the one step a new
-        // person cannot fix from inside the cockpit.
-        (None, _) => HealthCheck::satisfied(
-            "not asked, and not needed: skein is inside the fleet sandbox, so it enters a box by \
-             its namespace rather than through sbx, and which boxes exist is read from their \
-             placement records",
-        ),
-    }
-}
 
 /// Whether the host warden is answering, and what that changes — which is **information, not a
 /// verdict** (SKEIN-1184).
@@ -929,67 +885,6 @@ mod tests {
 
         std::env::remove_var("SKEIN_WARDEN_PORT");
         std::env::remove_var("SKEIN_WARDEN");
-    }
-
-    /// A missing `sbx` is the normal state, and never a fault.
-    ///
-    /// Reporting it red would hand somebody a fault they cannot clear — `sbx` is host-only and
-    /// cannot be installed into the sandbox — and, worse, would hide behind a false alarm the one
-    /// thing they wanted to know: that skein reaches boxes another way. A banner that is red for a
-    /// correct state is how the next real fault gets read as noise too.
-    ///
-    /// This had a second arm: on a host, no `sbx` meant no box could be created, started or
-    /// entered, and that was a fault with `PATH` in the fix. There is no such host any more
-    /// (SKEIN-576), so the arm that was true for it went with it. The row it produced is one a
-    /// person used to be able to see, and `sbx_health`'s own doc says what they stop being told.
-    ///
-    /// **What would make this fail**: making the `(false, _, _)` arm of `sbx_health` unsatisfied
-    /// again, which is precisely the deleted arm coming back.
-    #[test]
-    fn a_missing_sbx_is_the_normal_state_and_never_a_fault() {
-        let _g = crate::testutil::env_lock();
-
-        // **Nothing asked**, which is the production state: `fleet_boxes` returns `None` unless
-        // something can answer for the host's machine. Satisfied, not unknown — the first-run
-        // checklist reads `unknown` as a step somebody must go and fix, and this is the one step a
-        // new person cannot fix from inside the cockpit (`tests/ui/onboarding.mjs` asserts it).
-        let absent = sbx_health(&None, false);
-        assert_eq!(
-            absent.level,
-            Level::Satisfied,
-            "skein reported a question it deliberately does not put as one it could not get an \
-             answer to: {}",
-            absent.detail
-        );
-        assert!(
-            absent.detail.contains("namespace"),
-            "it says sbx is not asked without saying how boxes are reached instead: {}",
-            absent.detail
-        );
-
-        // And a listing that DID answer still reports what it saw, so the seam that lets something
-        // answer for the host has not been collapsed away with the fault.
-        let answered = sbx_health(&Some(Vec::new()), false);
-        assert_eq!(answered.level, Level::Satisfied);
-        assert!(
-            answered.detail.contains("available"),
-            "a listing that answered stopped saying so: {}",
-            answered.detail
-        );
-        // A stale snapshot is the one case that is neither current nor wrong, which is what the
-        // third state is for — and it is not a fault either.
-        let stale = sbx_health(&Some(Vec::new()), true);
-        assert_eq!(stale.level, Level::Unknown, "{}", stale.detail);
-        assert!(!stale.is_fault(), "{}", stale.detail);
-        // And it says what to run and that it clears itself (SKEIN-752). What would make it
-        // fail: the step dropped, or naming a command other than the one the listing runs.
-        assert_eq!(
-            stale.detail,
-            "`sbx ls` did not answer just now; showing the last successful snapshot (0 boxes). \
-             The listing is whatever `$SKEIN_LS_CMD` runs, so running that by hand shows why; \
-             skein asks again the next time anything reads the fleet, and this clears the moment \
-             it answers"
-        );
     }
 
     /// **The scope line names a repo's write token by its one name and its one home** (SKEIN-1319).

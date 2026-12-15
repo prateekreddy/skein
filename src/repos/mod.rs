@@ -1,9 +1,8 @@
 //! The repos skein manages (`~/.skein/repos.json`) and everything derived from one.
 //!
 //! skein is not single-repo: each box is `<repo-id>-<branch>` and maps back to its repo by
-//! id-prefix, longest id winning. This is skein's OWN registration of a repo — distinct from the
-//! sbx registry of sandboxes — and it is what makes "add a repo URL and go" work without the repo
-//! shipping anything for skein.
+//! id-prefix, longest id winning. This is skein's OWN registration of a repo, and it is what makes
+//! "add a repo URL and go" work without the repo shipping anything for skein.
 //!
 //! ## Layout
 //!
@@ -16,8 +15,8 @@ use crate::config::*;
 use crate::kit::ensure_store;
 use crate::registry::registry_entry_for_box;
 use crate::runtime::*;
+use crate::sbx::git_branch_for;
 use crate::sbx::lookup_dir;
-use crate::sbx::{fleet_boxes, git_branch_for};
 use crate::tracking::{load_connections, plane_project_id};
 use crate::util::valid_name;
 use crate::util::*;
