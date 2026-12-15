@@ -160,18 +160,27 @@ const RECHECK_EVERY: u64 = 60;
 /// with GitHub's own `reset`: there is a minute count a reader can trust and plan around. A
 /// secondary limit comes with nothing — it spends no quota, so `/rate_limit` has nothing to say
 /// about it — and any minute count skein prints there is invented. Both used to print one.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// **And a quota skein could not read is a third fact, not the second** (SKEIN-1909). A hold
+/// engaged while `/rate_limit` failed used to be [`Because::NoQuotaSpent`], so it told the reader
+/// no quota was spent when skein had learned nothing about the quota at all — the 502 or missing
+/// `curl` that kept it from knowing went unsaid.
+#[derive(Clone, PartialEq, Eq, Debug)]
 enum Because {
     /// `/rate_limit` named a resource with `remaining` 0 and a `reset` still ahead. The hold ends
     /// at GitHub's moment, not skein's.
     QuotaSpent,
     /// GitHub refused, and no primary quota was spent — `/rate_limit` reported every resource with
-    /// quota left, or could not be read. [`BLIND_HOLD`] long, and no reset to quote.
+    /// quota left. [`BLIND_HOLD`] long, and no reset to quote.
     NoQuotaSpent,
+    /// GitHub refused, and `/rate_limit` could not be read to say whether a quota is spent; this is
+    /// why ([`Quota::Unknown`]'s reason). [`BLIND_HOLD`] long, no reset to quote, and no claim about
+    /// the quota either way.
+    QuotaUnread(String),
 }
 
 /// A hold in force: until when, why, and when its reason was last measured against `/rate_limit`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Hold {
     /// Epoch seconds until which GitHub must not be called.
     until: u64,
@@ -210,7 +219,7 @@ fn set_rate_hold(until: Option<u64>) {
 /// it while it formats a failure message.
 #[cfg(test)]
 fn held() -> Option<Hold> {
-    *rate_hold()
+    rate_hold().clone()
 }
 
 /// Test-only: a hold whose reason was last measured longer ago than [`RECHECK_EVERY`], so the next
@@ -1122,14 +1131,21 @@ fn engage_hold(token: &crate::secret::Secret) {
             because: Because::QuotaSpent,
             checked: now,
         },
-        Quota::Free | Quota::Unknown(_) => Hold {
+        Quota::Free => Hold {
             until: now + BLIND_HOLD,
             because: Because::NoQuotaSpent,
             checked: now,
         },
+        // Not `NoQuotaSpent`: nothing was learned about the quota, and saying none is spent would
+        // be a claim skein never measured (SKEIN-1909).
+        Quota::Unknown(why) => Hold {
+            until: now + BLIND_HOLD,
+            because: Because::QuotaUnread(why),
+            checked: now,
+        },
     };
-    *rate_hold() = Some(hold);
-    match hold.because {
+    *rate_hold() = Some(hold.clone());
+    match &hold.because {
         Because::QuotaSpent => eprintln!(
             "skein: GitHub rate limit hit — not calling GitHub for about {}m, resuming around \
              {:02}:{:02} UTC",
@@ -1142,6 +1158,11 @@ fn engage_hold(token: &crate::secret::Secret) {
         Because::NoQuotaSpent => eprintln!(
             "skein: GitHub asked skein to slow down — no quota is spent, so there is no reset to \
              wait for; pausing calls for {BLIND_HOLD}s"
+        ),
+        Because::QuotaUnread(why) => eprintln!(
+            "skein: GitHub asked skein to slow down — skein could not read GitHub's /rate_limit to \
+             learn whether a quota is spent ({why}), so there is no reset to wait for; pausing \
+             calls for {BLIND_HOLD}s"
         ),
     }
 }
@@ -1160,7 +1181,7 @@ fn refuse_while_held(token: &crate::secret::Secret) -> Option<String> {
     let now = epoch_now();
     let hold = {
         let mut guard = rate_hold();
-        let mut hold = (*guard)?;
+        let mut hold = guard.clone()?;
         if now >= hold.until {
             // A hold is a timer, not a switch: its moment passing is enough, and the spent hold is
             // cleared on the way through.
@@ -1171,7 +1192,7 @@ fn refuse_while_held(token: &crate::secret::Secret) -> Option<String> {
             return Some(refusal(&hold, now));
         }
         hold.checked = now;
-        *guard = Some(hold);
+        *guard = Some(hold.clone());
         hold
     };
     // The guard is dropped above on purpose. The probe is an HTTP round trip with its own ten
@@ -1196,8 +1217,9 @@ fn refuse_while_held(token: &crate::secret::Secret) -> Option<String> {
                 because: Because::QuotaSpent,
                 checked: now,
             };
+            let refused = refusal(&hold, now);
             *rate_hold() = Some(hold);
-            Some(refusal(&hold, now))
+            Some(refused)
         }
         // Nothing was learned, so nothing changes: the hold stands as it was engaged. The refusal
         // still says that it was asked and why it got no answer. It used to repeat the old wait as
@@ -1218,13 +1240,15 @@ fn refuse_while_held(token: &crate::secret::Secret) -> Option<String> {
 /// it spends no quota, so there is no reset anywhere to read — and the seconds are skein's own
 /// back-off, named as such. Both used to print the same "resuming in about 15m" — measured on
 /// 2026-08-27, twice, with every quota reported full — and only one of them was ever entitled to
-/// say when.
+/// say when. A third sentence is for a quota skein could not read (SKEIN-1909): the same pause as
+/// the second, but it makes no claim about the quota, and says what kept skein from reading it.
 ///
-/// Both keep "not calling GitHub" in the words: it is what a caller's tests read a refusal by, and
-/// it is the fact common to the two.
+/// All of them keep "not calling GitHub" in the words: it is what a caller's tests read a refusal
+/// by, and it is the fact common to them. The two without a reset keep "GitHub asked skein to slow
+/// down" too, which is what [`unreachable_for_now`] reads them by.
 fn refusal(hold: &Hold, now: u64) -> String {
     let left = hold.until.saturating_sub(now);
-    match hold.because {
+    match &hold.because {
         Because::QuotaSpent => format!(
             "GitHub is rate limiting skein — resuming in about {}m; until then skein is not \
              calling GitHub at all, and what you see is the last answer it holds.",
@@ -1234,6 +1258,13 @@ fn refusal(hold: &Hold, now: u64) -> String {
             "GitHub asked skein to slow down — no quota is spent, so there is no reset time to \
              give you; skein is not calling GitHub for another {left}s or so, and what you see is \
              the last answer it holds."
+        ),
+        // The same pause and the same lack of a reset, but not the same claim: skein does not know
+        // whether a quota is spent, and says what kept it from finding out (SKEIN-1909).
+        Because::QuotaUnread(why) => format!(
+            "GitHub asked skein to slow down, and skein could not read GitHub's /rate_limit to learn \
+             whether a quota is spent ({why}), so there is no reset time to give you; skein is not \
+             calling GitHub for another {left}s or so, and what you see is the last answer it holds."
         ),
     }
 }
@@ -2365,6 +2396,72 @@ mod tests {
             held().map(|h| h.because),
             Some(Because::QuotaSpent),
             "a re-check that learned nothing leaves the hold as it was"
+        );
+    }
+
+    /// **A hold engaged while `/rate_limit` cannot be read says that, and why, rather than that no
+    /// quota is spent** (SKEIN-1909).
+    ///
+    /// `engage_hold` used to fold `Quota::Unknown` into [`Because::NoQuotaSpent`], so a GitHub that
+    /// refused skein and then answered 502 on `/rate_limit` produced a hold whose sentence said
+    /// "no quota is spent" — a claim about the quota skein had just failed to read.
+    ///
+    /// What fails it: `Quota::Unknown(_)` mapped back to `Because::NoQuotaSpent` in `engage_hold`.
+    /// Then the held call's refusal says "no quota is spent", and neither the failed read nor the
+    /// 502 is in it.
+    #[test]
+    fn a_hold_engaged_when_the_quota_cannot_be_read_says_so_and_why() {
+        let _g = crate::testutil::env_lock();
+        let _hold = HoldClear::new();
+        let github = crate::testutil::FakeGithub::start(vec![
+            (
+                "/user".into(),
+                403,
+                r#"{"message":"You have exceeded a secondary rate limit."}"#.into(),
+                String::new(),
+            ),
+            (
+                "/rate_limit".into(),
+                502,
+                r#"{"message":"Bad Gateway"}"#.into(),
+                String::new(),
+            ),
+        ]);
+        std::env::set_var("SKEIN_GITHUB_API", &github.url);
+        let first = get_json("/user", &fixture_token());
+        let held_call = get_json("/user", &fixture_token());
+        std::env::remove_var("SKEIN_GITHUB_API");
+
+        let first = first.expect_err("a rate-limited answer is an error");
+        // Without curl no hold is engaged and the second call refuses the same way, so this one
+        // return covers both pins.
+        if !crate::testutil::pinned_refusal(
+            &first,
+            &["rate limiting skein"],
+            &[crate::testutil::NO_CURL],
+            "a hold engaged while /rate_limit answers 502",
+        ) {
+            return;
+        }
+        let refused = held_call.expect_err("the call after the hold engages is refused");
+        assert!(
+            refused.contains("not calling GitHub")
+                && refused.contains("could not read GitHub's /rate_limit")
+                && refused.contains("it answered 502"),
+            "the hold names the failed read and its cause: {refused}"
+        );
+        assert!(
+            !refused.contains("no quota is spent"),
+            "a quota skein could not read is not reported as unspent: {refused}"
+        );
+        assert!(
+            unreachable_for_now(&refused),
+            "a hold is still read as GitHub not answering for now: {refused}"
+        );
+        assert_eq!(
+            github.asked(),
+            ["/user", "/rate_limit"],
+            "the held call never reaches the wire"
         );
     }
 
