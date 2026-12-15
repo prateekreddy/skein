@@ -134,7 +134,17 @@ fn enclosing_fn(text: &str, at: usize) -> (String, &str) {
         if offset > at {
             break;
         }
-        for prefix in ["pub async fn ", "pub fn ", "async fn ", "fn "] {
+        // `pub(super)` and `pub(crate)` too: `mount_manifest` became `pub(super)` when
+        // `fleet::BoxSpec` took over calling it (SKEIN-1518), and a scan blind to that prefix
+        // credited its read to the function above it.
+        for prefix in [
+            "pub async fn ",
+            "pub fn ",
+            "pub(super) fn ",
+            "pub(crate) fn ",
+            "async fn ",
+            "fn ",
+        ] {
             if let Some(rest) = line.strip_prefix(prefix) {
                 start = offset;
                 name = rest
