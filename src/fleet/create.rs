@@ -670,7 +670,7 @@ pub fn ensure_fleet_steps(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), Stri
     if let Err(e) = ensure_fleet_door(sandbox) {
         eprintln!("{}", door_not_open(sandbox, &e));
     }
-    // After the substrate (which may have just installed the runtimes) and before any box starts,
+    // After the substrate and before any box starts,
     // so a rebuilt sandbox has its login back before the first box seeds from it.
     step("copying the fleet's login");
     sync_fleet_login(sandbox);
@@ -698,7 +698,10 @@ pub fn ensure_fleet_steps(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), Stri
         );
     }
     step("installing the box launcher");
-    install_launcher(sandbox)
+    install_launcher(sandbox)?;
+    // Last, because a box is about to bind it: a fleet with nothing rolled out fetches, tests and
+    // rolls out Claude Code here, once, and every later start only reads that one is (SKEIN-1382).
+    super::versions::ensure_claude(sandbox, step).map(|_| ())
 }
 
 /// Create the fleet root and hand it to the sandbox user.

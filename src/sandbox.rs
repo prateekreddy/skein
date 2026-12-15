@@ -2121,6 +2121,8 @@ mod tests {
             ..Default::default()
         };
         save_repos(std::slice::from_ref(&repo)).unwrap();
+        // Past the fleet step, which fetches Claude Code on a fleet with none (SKEIN-1382).
+        crate::testutil::plant_claude_rollout();
         // Every command "succeeds" and says `ok`, having read whatever it was sent: enough for the
         // fleet, the store check, the clone and the credentials, and not for the launch, which has
         // to report the box's anchor.

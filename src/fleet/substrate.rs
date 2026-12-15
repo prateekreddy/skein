@@ -1,6 +1,6 @@
-//! The sandbox's substrate: its base packages and the runtimes on it, installed when missing.
-//! A newer agent CLI is not installed here: it is fetched into the depot and rolled out
-//! (`fleet::versions`).
+//! The sandbox's substrate: its base packages, installed when missing. No agent CLI is installed
+//! here: every box runs a depot entry that was fetched, tested and rolled out, and a fleet with none
+//! makes its first before a box starts (`fleet::versions::ensure_claude`, SKEIN-1382).
 
 use super::*;
 
@@ -27,37 +27,21 @@ const SUBSTRATE_SCRIPT: &str = concat!(
          for p in $SKEIN_APPROVED_APT; do
            dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed' || extra="$extra $p";
          done;
-         # The agent runtimes are substrate too. The `shell` image has neither, and an agent image
-         # would only ever carry one of them — so they are installed once, into the sandbox, and
-         # every box in it shares them. Measured on a real sandbox: 6s and 3s. What stays per box is
-         # the state, which box-session.sh keeps private; only the binaries are shared.
-         npm="$SKEIN_RUNTIME_PACKAGES";
          command -v bwrap >/dev/null 2>&1 || { echo 'skein: this sandbox image has no bwrap; boxes cannot be isolated in it' >&2; exit 1; };
          log=/tmp/skein-substrate.log;
-         # Asked on the PATH a box gets, not on this script's (SKEIN-1413). This runs on
-         # `FLEET_PATH`, which has no npm-global `bin`, and that is where the runtimes are: so a bare
-         # `command -v claude` answered "missing" at every launch, every box start reinstalled both
-         # runtimes into the prefix every box runs from, and boxes starting beside it found no
-         # `claude`. `skein_runtime_at` is `runtime_lookup`, which `substrate_script` puts in front.
-         want=""; for p in $npm; do
-           case "$p" in
-             *claude-code) [ -n "$(skein_runtime_at claude)" ] || want="$want $p" ;;
-             *)            want="$want $p" ;;
-           esac;
-         done;
          # Approved npm packages, asked of npm itself rather than of $PATH: a global package need
          # not put a command on it, so `command -v` would reinstall it on every single launch.
+         npm='';
          for p in $SKEIN_APPROVED_NPM; do
-           npm ls -g --depth=0 "$p" >/dev/null 2>&1 || want="$want $p";
+           npm ls -g --depth=0 "$p" >/dev/null 2>&1 || npm="$npm $p";
          done;
-         npm="$want";
          apt_want="$need$extra";
          [ -n "$apt_want" ] || [ -n "$npm" ] || exit 0;
          : >"$log";
          [ -z "$apt_want" ] || echo 'skein-step: installing system packages' >&2;
          [ -z "$apt_want" ] || skein_apt_install "$log" $apt_want;
-         # npm's failure does not fail the launch: a runtime or an approved package that did not
-         # arrive is named by what later needs it, and a box that needs neither still starts.
+         # npm's failure does not fail the launch: an approved package that did not arrive is
+         # named by what later needs it, and a box that does not need it still starts.
          if [ -n "$npm" ] && command -v npm >/dev/null 2>&1; then
            echo 'skein-step: installing npm packages' >&2;
            skein_npm_install "$log" $npm || true;
@@ -70,29 +54,6 @@ const SUBSTRATE_SCRIPT: &str = concat!(
              exit 1;
          } >&2"#
 );
-
-/// **Where a box would find `claude`, as shell** — what the launch's [`SUBSTRATE_SCRIPT`] asks
-/// before it installs a runtime (SKEIN-1224, SKEIN-1413).
-///
-/// The script runs as a crossing into the sandbox itself, on the fixed `FLEET_PATH`, and a bare
-/// `command -v claude` there finds the root-owned `/usr/local/bin/claude` or nothing. No box runs
-/// that copy: a box's PATH leads with `$HOME/.local/bin` and the npm-global prefix
-/// ([`crate::place::box_path`]). So the lookup runs on the PATH a box gets, built by the same
-/// function `Place::wrap` exports to a box, with `$HOME` left for the sandbox's shell to fill in — a
-/// box's home is the sandbox's own path (the box-agent check in `src/bin/skein.rs` says why). That
-/// PATH ends in `FLEET_PATH`, so a plain image with nothing but a root `/usr/local` prefix still
-/// finds its one copy.
-///
-/// `skein_runtime_at R` prints the path of the `R` a box runs, or nothing. In a subshell, so the
-/// caller's PATH stays `FLEET_PATH` for everything else the script runs.
-fn runtime_lookup() -> String {
-    format!(
-        r#"skein_box_path="{}";
-skein_runtime_at() {{ ( PATH="$skein_box_path"; command -v "$1" 2>/dev/null ); }};
-"#,
-        crate::place::box_path("$HOME")
-    )
-}
 
 /// Install the tools a box needs in order to exist at all.
 ///
@@ -110,34 +71,24 @@ skein_runtime_at() {{ ( PATH="$skein_box_path"; command -v "$1" 2>/dev/null ); }
 ///
 /// The script names its installs as it starts them (`skein-step:` lines), and they go to `step`.
 pub fn ensure_substrate(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), String> {
-    // The packages are named by the caller, not by the script, so a harness can ask for none.
-    // Without that seam the integration test — whose `sbx exec` runs on the developer's own machine
-    // — npm-installs an agent runtime onto it, which is both a 50s test and software nobody asked
-    // for. $SKEIN_RUNTIME_PACKAGES set to empty means "install no runtimes".
-    let packages = std::env::var("SKEIN_RUNTIME_PACKAGES")
-        .unwrap_or_else(|_| "@anthropic-ai/claude-code".to_string());
     // Read on the host, because the record of what was approved lives there — see
     // `substrate::manifest_path` for why keeping it in the sandbox would defeat the whole point.
     let (apt, npm) = crate::substrate::approved_packages();
     own_sandbox(sandbox)
         .exec_steps(
-            &substrate_script(&packages, &apt.join(" "), &npm.join(" ")),
+            &substrate_script(&apt.join(" "), &npm.join(" ")),
             Duration::from_secs(900),
             step,
         )
         .map(|_| ())
 }
 
-/// The whole of what [`ensure_substrate`] sends: the packages, the approved lists,
-/// [`runtime_lookup`], then [`SUBSTRATE_SCRIPT`] — so the launch asks whether a runtime is there
-/// where a box would find it (SKEIN-1413).
-fn substrate_script(packages: &str, apt: &str, npm: &str) -> String {
+/// The whole of what [`ensure_substrate`] sends: the approved lists, then [`SUBSTRATE_SCRIPT`].
+fn substrate_script(apt: &str, npm: &str) -> String {
     format!(
-        "SKEIN_RUNTIME_PACKAGES={}; SKEIN_APPROVED_APT={}; SKEIN_APPROVED_NPM={}; {}{SUBSTRATE_SCRIPT}",
-        sh_quote(packages.trim()),
+        "SKEIN_APPROVED_APT={}; SKEIN_APPROVED_NPM={}; {SUBSTRATE_SCRIPT}",
         sh_quote(apt),
         sh_quote(npm),
-        runtime_lookup(),
     )
 }
 
@@ -334,26 +285,24 @@ mod tests {
         crate::testutil::write_executable(&path, format!("#!/bin/sh\n{body}\n"));
     }
 
-    /// **A launch does not reinstall a runtime a box already has** (SKEIN-1413).
+    /// **The launch installs no agent CLI, even on a sandbox where no box would find one**
+    /// (SKEIN-1382).
     ///
-    /// On 2026-10-31 a restart of skein rewrote the sandbox's claude-code at the version it already
-    /// had, while boxes were starting, and the boxes found no `claude`. The cause: the launch's
-    /// script runs on `FLEET_PATH`, which has no npm-global `bin`, and asked `command -v claude`
-    /// there. So every launch read "missing" and reinstalled. This runs the script the launch sends,
-    /// [`substrate_script`], on that PATH, with the runtimes only where a box finds them (its
-    /// `~/.local/bin`, which `place::box_path` puts first), and with stubs for every tool it could
-    /// install with, so nothing is installed on whoever runs it.
+    /// It used to: the launch npm-installed claude-code into the prefix every box runs from
+    /// whenever a box's PATH found no `claude`, which was a second way of changing the CLI a box
+    /// runs beside the depot's rollout, untested and in place. A fleet with nothing rolled out now
+    /// fetches, tests and rolls out its first entry (`versions::ensure_claude`). This runs the script
+    /// the launch sends, [`substrate_script`], on `FLEET_PATH` with no `claude` anywhere and stubs
+    /// for every tool it could install with, so nothing is installed on whoever runs it.
     ///
-    /// **What makes it fail:** asking `command -v claude` on the script's own PATH again, as it
-    /// did before this — the stub npm is then asked to install both runtimes.
+    /// **What makes it fail:** the launch asking npm for an agent CLI again, however it decides to.
     #[test]
-    fn a_launch_does_not_reinstall_a_runtime_a_box_already_runs() {
+    fn the_launch_installs_no_agent_cli_where_none_is_found() {
         let dir = crate::testutil::tempdir();
         let stubs = dir.join("stubs");
         let home = dir.join("home");
-        let local_bin = home.join(".local/bin");
         std::fs::create_dir_all(&stubs).unwrap();
-        std::fs::create_dir_all(&local_bin).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
         let asked = dir.join("asked");
         for tool in ["npm", "sudo", "apt-get", "dpkg-query"] {
             stub(
@@ -365,9 +314,8 @@ mod tests {
         for tool in ["tmux", "jq", "bwrap"] {
             stub(&stubs, tool, "exit 0");
         }
-        stub(&local_bin, "claude", "echo '2.1.316 (Claude Code)'");
 
-        let script = substrate_script("@anthropic-ai/claude-code", "", "");
+        let script = substrate_script("", "");
         let out = std::process::Command::new("bash")
             .arg("-c")
             .arg(&script)
@@ -387,8 +335,8 @@ mod tests {
         );
         assert!(
             !asked.contains("install"),
-            "the launch reinstalled a runtime every box already has, into the prefix those boxes \
-             run from — so a box starting beside it finds no CLI. It asked:\n{asked}"
+            "the launch installed an agent CLI into the prefix boxes run from, beside the one the \
+             fleet rolled out. It asked:\n{asked}"
         );
     }
 

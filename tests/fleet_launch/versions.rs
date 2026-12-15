@@ -414,6 +414,87 @@ fn a_rolled_out_cli_is_read_only_in_every_box() {
     );
 }
 
+/// **A fleet with nothing rolled out gets its first Claude Code by the rollout, and a box runs that
+/// and not the sandbox's own copy** (SKEIN-1382). `versions::ensure_claude` is what every start
+/// runs last in `ensure_fleet_steps`: with no rollout it tests the floor through the real check
+/// namespace, rolls it out, and the box binds it. Once there is one, it does nothing.
+///
+/// The fixture floor is already in the depot, so the fetch is the one step not run here: it is the
+/// watch's own `fill_entry`, and this suite downloads nothing.
+///
+/// What would make each assertion fail:
+///   * `rolled`: `ensure_claude` not testing (`test_pass` dropped: nothing passes, so nothing rolls
+///     out) or not rolling out (`roll_forward` dropped).
+///   * `cli`: the launcher not binding the rollout (the box runs the sandbox's own `0.0.1`).
+///   * `quiet`: the fast path dropped, so every start of a fleet with a rollout tests again.
+#[test]
+fn a_fleet_with_nothing_rolled_out_gets_its_first_claude_by_the_rollout() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    if !bwrap_works() || !have("tmux") {
+        return skip(
+            "this machine cannot make a bwrap namespace, or lacks tmux, so a fleet's first Claude \
+             Code was NOT exercised",
+        );
+    }
+    let (root, prefix, _pins) = versions_fleet("firstcli");
+    let pin = versions::pinned("claude").expect("claude is pinned");
+    publish_typescript(&root);
+    let entry = stage_cli(&root, "claude", pin);
+    assert_eq!(
+        versions::rolled_out_claude(),
+        None,
+        "the fixture rolled one out"
+    );
+
+    let steps = std::cell::RefCell::new(Vec::<String>::new());
+    let got = versions::ensure_claude(FLEET, &|w| steps.borrow_mut().push(w.to_string()))
+        .unwrap_or_else(|why| panic!("no Claude Code for the first box: {why}"));
+    assert_eq!(got, entry, "rolled: {:?}", versions::rollouts());
+    assert_eq!(versions::rolled_out_claude(), Some(entry.clone()));
+    assert!(
+        steps
+            .borrow()
+            .iter()
+            .any(|s| s.contains("testing Claude Code")),
+        "the start did not say it was testing: {:?}",
+        steps.borrow()
+    );
+
+    let p = prefix.display().to_string();
+    let agent = format!(
+        "printf 'cli %s\\n' \"$('{p}/bin/claude' --version 2>&1)\" > /tmp/first.tmp \
+         && mv /tmp/first.tmp /tmp/first.report; exec sleep 300"
+    );
+    let (launched, anchor, report) = start("firstcli-main", false, &prefix, &agent, "first");
+    end("firstcli-main", anchor);
+    assert_eq!(
+        field(&report, "cli"),
+        format!("{pin} (Claude Code)"),
+        "the first box does not run the Claude Code its start rolled out: {report:?}"
+    );
+    assert_eq!(
+        versions::versions_from_launch(&launched),
+        Some(std::collections::BTreeMap::from([(
+            "claude".to_string(),
+            entry.clone()
+        )])),
+        "the launcher did not report the CLI it bound: {launched}"
+    );
+
+    steps.borrow_mut().clear();
+    let tested_at = versions::rollouts().tested[&entry].at;
+    assert_eq!(
+        versions::ensure_claude(FLEET, &|w| steps.borrow_mut().push(w.to_string())),
+        Ok(entry.clone())
+    );
+    assert!(
+        steps.borrow().is_empty() && versions::rollouts().tested[&entry].at == tested_at,
+        "quiet: a fleet with a rollout fetched or tested again at a start: {:?}",
+        steps.borrow()
+    );
+}
+
 /// **A claude-code entry is not tested before the pinned TypeScript is in the depot, and a record
 /// from before it, the stale failure an entry tested without `tsc` was left with, is tested again
 /// once it is** (SKEIN-1396).

@@ -3818,7 +3818,7 @@ mod tests {
         };
         crate::repos::save_repos(std::slice::from_ref(&repo)).unwrap();
         let _crossing = crate::place::seam::install(Box::new(|argv: &[String]| {
-            let script = if argv.iter().any(|a| a.contains("SKEIN_RUNTIME_PACKAGES=")) {
+            let script = if argv.iter().any(|a| a.contains("SKEIN_APPROVED_APT=")) {
                 "printf 'npm warn deprecated\\nskein-step: installing npm packages\\n' >&2; sleep 6"
             } else {
                 "cat >/dev/null; echo ok"
@@ -3879,6 +3879,8 @@ mod tests {
             ..Default::default()
         };
         crate::repos::save_repos(std::slice::from_ref(&repo)).unwrap();
+        // Past the fleet step, which fetches Claude Code on a fleet with none (SKEIN-1382).
+        crate::testutil::plant_claude_rollout();
         // The rule is set from another box of the repo, the way the cockpit sets one.
         std::fs::create_dir_all(box_state(&crate::util::Name::new("thing-a").unwrap())).unwrap();
         crate::box_rules::change_box_rules(

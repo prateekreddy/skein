@@ -229,6 +229,24 @@ function fixtureTmuxDir(base) {
 }
 
 /**
+ * **A fleet that has Claude Code rolled out**, so a box this suite starts goes past
+ * `versions::ensure_claude` instead of fetching the floor from npm and testing skein's mod against
+ * it (SKEIN-1382): on CI the onboarding suite's first start did exactly that, reached the registry,
+ * and failed the test it could not run in a fixture. The entry is an empty directory of the depot,
+ * so the launcher binds no command from it and the box runs the fixture's agent, as before. A
+ * record the suite wrote itself is left alone.
+ */
+function plantClaudeRollout(env) {
+  const record = path.join(env.SKEIN_HOME, "versions.json");
+  if (fs.existsSync(record)) return;
+  const floor = fs.readFileSync(path.join(REPO, "src", "claude-code.version"), "utf8").trim();
+  const entry = `claude@${floor}`;
+  fs.mkdirSync(path.join(env.SKEIN_FLEET_ROOT, ".skein", "depot", "agent-cli", entry), { recursive: true });
+  fs.mkdirSync(env.SKEIN_HOME, { recursive: true });
+  fs.writeFileSync(record, JSON.stringify({ current: { claude: { entry, previous: null, at: 0 } } }));
+}
+
+/**
  * Start a `skein-server` on `door` and wait until it answers.
  *
  * `door` is the open listening socket from `openDoor` — not a port number. `env` is what this
@@ -319,6 +337,7 @@ export async function startServer({ door, env = {}, token = "", cwd = REPO, trie
   const { port } = door;
   // First, so a suite that pinned neither path is refused before anything is written or started.
   const base = fixtureBase(env);
+  plantClaudeRollout(env);
   // Built rather than spread inline, so the replacement below is visible at the spawn. A suite that
   // wants a different credential passes one in its own `env`, which still wins — this drops only
   // what was inherited from whoever typed the command.

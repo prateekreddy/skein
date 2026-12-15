@@ -18,12 +18,12 @@
 #
 # The `claude` a box runs is the first file of that name on the box's PATH (`src/agentpath.rs`).
 # `box_path` below puts the box's own `~/.local/bin` first and the npm prefix
-# `/usr/local/share/npm-global/bin` second (`BOX_PATH_HEAD`, src/place/crossing.rs), and the
-# substrate npm-installs the agent runtimes into that prefix (`ensure_substrate`,
-# src/fleet/substrate.rs). So the copy a box runs is the one in the npm prefix, shared by every box,
-# unless something sits in front of it in `~/.local/bin`. A box can write neither: `~/.local` is a
-# copy-on-write overlay per box and the prefix is bound read-only, or replaced by the depot's copy
-# at the version skein rolled out (SKEIN-963, SKEIN-968, `SKEIN_BOX_VERSIONS`). The root-owned
+# `/usr/local/share/npm-global/bin` second (`BOX_PATH_HEAD`, src/place/crossing.rs), and that
+# prefix's `claude` is the depot's copy at the version skein rolled out (`SKEIN_BOX_VERSIONS`, the
+# agent CLI section below; nothing installs one into the sandbox's own prefix since SKEIN-1382). So
+# the copy a box runs is that one, unless something sits in front of it in `~/.local/bin`. A box
+# can write neither: `~/.local` is a copy-on-write overlay per box and the prefix is bound
+# read-only (SKEIN-963, SKEIN-968). The root-owned
 # `/usr/local/bin/claude` further down the PATH is not one a box reaches while the prefix has one.
 #
 # A box shares no part of the sandbox's home read-write (`share_paths` is gone, SKEIN-1350). The
@@ -3158,10 +3158,11 @@ unset uncovered
 # own prefix read-only as before, except that each named CLI's package directory is bound from its
 # depot entry and its command is the link npm made in that entry. So a box runs exactly the version
 # skein rolled out, at the path its PATH already names, and a rollout changes nothing under a running
-# box: it changes what the NEXT start binds, and the box is shown "restart to apply". A CLI with
-# nothing rolled out is the sandbox's own copy, followed live as a box with nothing rolled out
-# follows it (`share_item` below says why). What was bound is reported on the
-# `SKEIN_VERSIONS` line below, and the placement record keeps it.
+# box: it changes what the NEXT start binds, and the box is shown "restart to apply". skein starts
+# no box with nothing rolled out: a fleet with none makes its first before the launch
+# (`versions::ensure_claude`, SKEIN-1382), so a CLI here with no entry named is only what a sandbox
+# kept from before, bound read-only and followed live (`share_item` below says why). What was bound
+# is reported on the `SKEIN_VERSIONS` line below, and the placement record keeps it.
 #
 # `SKEIN_NPM_PREFIX` exists for the fleet tests, which cannot write the real prefix; skein never
 # sets it, and it names where the projection goes, not anything a box chooses.

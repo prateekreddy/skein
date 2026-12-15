@@ -215,6 +215,9 @@ fn main() {
             print_help();
             Ok(())
         }
+        // Gone (SKEIN-1655, SKEIN-1382): it npm-installed the agent CLI in place. Said rather than
+        // "unknown", for whoever still has it in their fingers or their notes.
+        "update-agents" => Err(UPDATE_AGENTS_GONE.into()),
         other => Err(format!("unknown command {other:?} (try: skein help)")),
     };
 
@@ -223,6 +226,12 @@ fn main() {
         std::process::exit(1);
     }
 }
+
+/// What `skein update-agents` says now that there is one way to change the CLI a box runs.
+const UPDATE_AGENTS_GONE: &str = "skein update-agents is gone: no box runs an agent CLI installed \
+     in place any more. skein fetches each Claude Code version, tests its mod against it and rolls \
+     it out by itself, and each box moves onto it when it is idle. Settings → Update in the cockpit \
+     shows which version boxes start on and which boxes are still to move.";
 
 /// The help `skein help` prints, laid out in the source exactly as it prints. A description that
 /// wraps carries its own padding to the description column: written with a trailing `\` instead,

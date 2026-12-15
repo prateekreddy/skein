@@ -236,6 +236,28 @@ pub(crate) fn no_warden() -> EnvPins {
     pins
 }
 
+/// **A fleet that has Claude Code rolled out**, so a start under `$SKEIN_HOME` and
+/// `$SKEIN_FLEET_ROOT` goes past `fleet::versions::ensure_claude` without fetching anything
+/// (SKEIN-1382). The entry is a directory of the depot and nothing in it: a launcher binds no
+/// command from it, which is all a test about something else needs.
+pub(crate) fn plant_claude_rollout() {
+    use crate::fleet::{depot, versions};
+    let entry = format!("claude@{}", versions::CLAUDE_CODE_PIN.trim());
+    std::fs::create_dir_all(depot::kind_dir(&versions::AGENT_CLI).join(&entry)).unwrap();
+    let mut r = versions::rollouts();
+    r.current.insert(
+        "claude".into(),
+        versions::Rolled {
+            entry,
+            previous: None,
+            at: 0,
+        },
+    );
+    let home = crate::config::skein_home();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("versions.json"), serde_json::to_vec(&r).unwrap()).unwrap();
+}
+
 /// **A warden that only listens to the audit log**, for the width of the returned guards: every
 /// request that reaches it is handed back on the receiver, and answered `200`. For the tests that
 /// are ABOUT an audit entry — that an act is reported, and with what words — where [`no_warden`]
