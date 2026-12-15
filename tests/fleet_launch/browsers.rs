@@ -697,3 +697,93 @@ fn a_fetched_browser_reaches_running_boxes_without_a_restart() {
         "{said}"
     );
 }
+
+/// **An ordinary box, not the workshop, runs WebKit out of the fleet's store: the browser is a
+/// store entry the kit linked into the box's own browsers directory, and the system libraries are
+/// the sandbox's, which the box sees as its `/`** (SKEIN-1389).
+///
+/// The browser is the real one Playwright installed for `tests/ui` (CI installs it with its
+/// libraries, `.github/workflows/ci.yml`), staged and checked by `browsers::verify` and published
+/// by `browsers::publish` exactly as a fill would. The agent in the box launches it headless through
+/// Playwright, sets a page and reads it back, with nothing but the box's own environment.
+///
+/// What would make it fail:
+///   * `says`: WebKit not starting in a box — a system library the sandbox lacks (Playwright's
+///     launch names it), the store not linked into the box, or `PLAYWRIGHT_BROWSERS_PATH` not the
+///     box's own directory, so Playwright looks where nothing is.
+///   * `from`: the browser resolved anywhere but the store, a private download for instance.
+///   * the publish `expect`: `verify` refusing WebKit's soname links again, the refusal that kept
+///     WebKit out of the store until this test's commit.
+#[test]
+fn an_ordinary_box_runs_webkit_from_the_fleet_s_store() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    if !bwrap_works() || !have("tmux") {
+        return skip(
+            "this machine cannot make a bwrap namespace, or lacks tmux, so WebKit in a box was NOT \
+             exercised",
+        );
+    }
+    if !common::webkit_ready() {
+        return skip(
+            "Playwright's WebKit is not installed for tests/ui (`cd tests/ui && npx playwright \
+             install --with-deps webkit`), so WebKit in a box was NOT exercised",
+        );
+    }
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ui");
+    // `<browsers>/webkit-<revision>/pw_run.sh`: the entry is the directory under the browsers path.
+    let exe = common::webkit_executable().expect("webkit_ready resolved it");
+    let entry_dir = exe
+        .ancestors()
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("webkit-"))
+        })
+        .unwrap_or_else(|| panic!("no webkit-<revision> directory above {}", exe.display()))
+        .to_path_buf();
+    let entry = entry_dir
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let (root, _sandbox_home, _pins) = browser_fleet("pwwebkit");
+    let out = root.join("staged-webkit");
+    fs::create_dir_all(&out).unwrap();
+    // `cp -a` keeps WebKit's soname links as links, which is the shape a fill stages.
+    let copied = Command::new("cp")
+        .arg("-a")
+        .arg(&entry_dir)
+        .arg(out.join(&entry))
+        .status()
+        .unwrap();
+    assert!(copied.success(), "copy {}", entry_dir.display());
+    let staged = browsers::verify(&out, browsers::DEFAULT_FILL_CAP)
+        .unwrap_or_else(|why| panic!("the store refuses Playwright's WebKit: {why}"));
+    let store = PathBuf::from(browsers::store_dir());
+    fs::create_dir_all(&store).unwrap();
+    browsers::publish(&out, &store, &staged).expect("published");
+
+    let script = "const { webkit } = require('playwright'); (async () => { \
+                    const b = await webkit.launch(); \
+                    console.log('from ' + require('fs').realpathSync(webkit.executablePath())); \
+                    const p = await b.newPage(); \
+                    await p.setContent('<p id=x>skein</p>'); \
+                    console.log('says ' + await p.textContent('#x')); \
+                    await b.close(); \
+                  })().catch(e => { console.log('error ' + String(e).split('\\n').slice(0, 8).join(' | ')); process.exit(1); });";
+    let agent = format!(
+        "cd {ui} && node -e {script} > /tmp/wk.tmp 2>&1; mv /tmp/wk.tmp /tmp/wk.report; exec sleep 300",
+        ui = skein::util::sh_quote(&ui.display().to_string()),
+        script = skein::util::sh_quote(script),
+    );
+    let report = run_in_box("pwwebkit-main", false, &agent, "wk");
+    assert_eq!(
+        field(&report, "says"),
+        "skein",
+        "WebKit did not run in an ordinary box: {report:?}"
+    );
+    assert!(
+        field(&report, "from").starts_with(&store.join(&entry).display().to_string()),
+        "the box ran a WebKit that is not the store's {entry}: {report:?}"
+    );
+}

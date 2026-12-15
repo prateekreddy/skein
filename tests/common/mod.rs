@@ -109,6 +109,39 @@ pub fn chromium_ready() -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
+/// Is Playwright's WebKit installed for `tests/ui` — the same question [`chromium_ready`] asks, of
+/// the other browser (SKEIN-1389).
+///
+/// Only the browser: whether its system libraries are here is what the test that needs it finds
+/// out, because Playwright's own launch names the one that is missing, and that is the finding.
+pub fn webkit_ready() -> bool {
+    Command::new("node")
+        .args([
+            "-e",
+            "const fs = require('node:fs'); \
+             import('playwright') \
+               .then(p => process.exit(fs.existsSync(p.webkit.executablePath()) ? 0 : 1)) \
+               .catch(() => process.exit(1))",
+        ])
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ui"))
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+/// Where Playwright's WebKit is for `tests/ui`, as [`webkit_ready`] resolves it.
+pub fn webkit_executable() -> Option<PathBuf> {
+    let out = Command::new("node")
+        .args([
+            "-e",
+            "import('playwright').then(p => console.log(p.webkit.executablePath()))",
+        ])
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ui"))
+        .output()
+        .ok()?;
+    let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    (out.status.success() && path.is_file()).then_some(path)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Skipping, out loud
 // ---------------------------------------------------------------------------------------------
@@ -204,6 +237,13 @@ pub const CHROMIUM: Tool = Tool {
     probe: Some(chromium_ready),
 };
 
+/// **A capability, not a PATH lookup**, for [`CHROMIUM`]'s reason: `fleet_launch` runs WebKit in a
+/// box out of the fleet's store (SKEIN-1389), and Playwright's WebKit is never on PATH.
+pub const WEBKIT: Tool = Tool {
+    name: "webkit",
+    probe: Some(webkit_ready),
+};
+
 // The rest are on PATH or they are not, and `probe: None` says so in the declaration rather than by
 // being silent: an entry that wants asking some other way has somewhere to say it.
 pub const CARGO: Tool = Tool {
@@ -287,7 +327,11 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // `jq` because the browser request pass reads the package queue through it (SKEIN-1341).
     // `flock` because the shim's install lock is one, and the test that serialises two auto-installs
     // (`versions.rs`, SKEIN-1431) skips without it.
-    ("fleet_launch", &[BWRAP, TMUX, GIT, GH, PYTHON3, JQ, FLOCK]),
+    // `webkit` because an ordinary box runs Playwright's WebKit out of the store (SKEIN-1389).
+    (
+        "fleet_launch",
+        &[BWRAP, TMUX, GIT, GH, PYTHON3, JQ, FLOCK, WEBKIT],
+    ),
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),
     // `curl` because the git shim's reachability probe IS a curl call: the two tests that drive the
     // blocked-egress hint guard on it, and without it here a machine with no curl skips them while

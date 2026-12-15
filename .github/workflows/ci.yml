@@ -385,11 +385,12 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('tests/ui/package.json') }}
+      # WebKit too, for `fleet_launch`'s box that runs it out of the fleet's store (SKEIN-1389).
       # `--with-deps` installs chromium's system libraries too. On a runner that is the supported
       # path and it has the sudo to do it; inside a skein box it is not (see tests/ui/README.md,
       # where the libraries have to be asked for through the substrate instead). A cache hit still
       # runs this, and it is then a no-op for the browser and a fast apt check for the libraries.
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium webkit
         working-directory: tests/ui
       # **The precondition of two tests in the gate below, asserted before them rather than skipped
       # inside them.** `upstream/sync` is a submodule and the two drift guards that read it return
@@ -568,7 +569,7 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('tests/ui/package.json') }}
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium webkit
         working-directory: tests/ui
       # Cockpit first: it takes seconds, so a drop there is reported before the long Rust run —
       # and the Rust run still happens when the cockpit's fails, because one run that reports both
