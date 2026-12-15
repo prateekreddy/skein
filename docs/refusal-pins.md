@@ -51,9 +51,9 @@ behaviour, a port, a deadline, an unpinned variable).
 | **a** | 20 | the action has one refusal reachable: the pin is the only refusal | none |
 | **a-fixed** | 240 | several refusals, and every other one is decided by the test's own inputs or fixture, or **shielded**: an earlier `unwrap`/`expect` in the same test needs the same machine condition and fails first, naming it | none |
 | **a-timing** | 10 | the only other machine-dependent refusal is a deadline | none, on purpose: see below |
-| **b** | 18 | another real refusal can fire on some machines, before or instead of the pinned one | converted to `pinned_refusal` |
+| **b** | 19 | another real refusal can fire on some machines, before or instead of the pinned one | converted to `pinned_refusal` (the 19th by SKEIN-1903, section 7) |
 | **b-covered** | 5 | as **b**, and an earlier converted pin in the same test returns (or gates the check) first | covered by that pin |
-| **b-open** | 1 | as **b**, and the other refusal carries no trace of its cause, so no marker can recognise it | none possible here; a finding (section 5) |
+| **b-open** | 0 | as **b**, and the other refusal carries no trace of its cause, so no marker can recognise it | none possible here; the one there was is section 7's first |
 
 **A deadline is never recognised as another legitimate refusal.** "Did not answer within 2s" is
 also exactly what a hang regression produces. A pin that skipped on it would turn the regression
@@ -79,7 +79,7 @@ The **a-fixed** verdicts outside those were spot-read, not each re-derived.
 ## 2. Totals
 
 294 sites: 260 **a**/**a-fixed**, 10 **a-timing**, 24 **b**. Of the 24: 18 converted pins, 5 covered
-by them, and 1 open. Every change is in a test body, apart from the helper itself and the two `mod`
+by them, and 1 open, which SKEIN-1903 converted (section 7). Every change is in a test body, apart from the helper itself and the two `mod`
 lines that share it.
 
 ## 3. What was converted, and how each was proved
@@ -140,7 +140,8 @@ only sites that misreport. That is a proposal, not built here.
 
 ## 5. Findings outside this item
 
-Found during the triage and left for their own items:
+Found during the triage and left for their own items. SKEIN-1903 took up all of them; section 7 says
+what each turned out to be.
 
 - **`common::REQUIREMENTS` does not list `curl` or `openssl` for the library's tests**, and the
   library's tests use both. Under `$SKEIN_TESTS_NO_SKIP` the new skips on a machine without them are
@@ -173,11 +174,11 @@ gives today's lines. "Refusals" is the count on the action's path.
 | file | test | action | refusals | machine-dependent others | verdict |
 |---|---|---|---|---|---|
 | `src/fleet/clean.rs` | `a_name_that_cannot_be_a_box_is_told_what_a_box_name_is` ×2 | `box_cleanables` | 3 | none | **a-fixed** |
-| `src/fleet/disk.rs` | `the_sweep_refuses_rather_than_saying_nothing_is_stranded` ×2 | `substrate_strays` | 6 | none | **a-fixed** |
+| `src/fleet/disk.rs` | `the_sweep_refuses_rather_than_saying_nothing_is_stranded` ×2 | `substrate_strays` | 6 | none; the second pin passed on the no-boxes refusal until SKEIN-1903 gave its fixture a real box | **a-fixed** |
 | `src/fleet/disk.rs` | `what_skein_decided_about_a_box_survives_exactly_as_long_as_the_box_does` | `forget_departed_box` | 6 | none | **a-fixed** |
 | `src/fleet/disk.rs` | `a_fleet_with_no_boxes_refuses_rather_than_reporting_nothing_stranded` | `orphaned_builds` | 4 | none | **a-fixed** |
 | `src/fleet/disk.rs` | `no_boxes_and_a_zero_threshold_are_both_refusals` ×2 | `stale_builds` | 5 | none | **a-fixed** |
-| `src/fleet/install.rs` | `an_install_whose_size_was_never_stated_refuses_before_it_builds` ×3 | `bootstrap.sh` | 5 | the only other is `cc` absent, and the script runs on the compile-time `env!("PATH")`, where the `cc` that linked this binary was found | **a-fixed** |
+| `src/fleet/install.rs` | `an_install_whose_size_was_never_stated_refuses_before_it_builds` ×3 | `bootstrap.sh` | 5 | none: every program the apt step looks for is stood in, and `sudo` refuses (SKEIN-1903) | **a-fixed** |
 | `src/fleet/install.rs` | `the_image_is_given_everything_the_install_runs_before_it_runs_it` | `bootstrap.sh` | 10 | none (hermetic PATH) | **a-fixed** |
 | `src/fleet/install.rs` | `the_servers_home_is_the_mounted_volume_and_not_the_sandboxs_own` | `bootstrap.sh` | 5 | none (hermetic PATH) | **a-fixed** |
 | `src/fleet/resize.rs` | `a_placement_record_that_will_not_parse_fails_the_census_rather_than_shrinking_it` | `census_placed_boxes` | 6 | none | **a-fixed** |
@@ -243,7 +244,7 @@ gives today's lines. "Refusals" is the count on the action's path.
 | `src/place/run.rs` | `a_write_to_a_box_that_never_reads_it_gives_up_instead_of_hanging` ×2 | `Place::write` | 8 | none | **a-fixed** |
 | `src/place/run.rs` | `a_failed_write_reports_what_the_sandbox_said` | `Place::write` | 8 | none | **a-fixed** |
 | `src/repos/backwards.rs` | `the_old_tip_comes_back_by_the_command_shown_or_the_new_history_is_accepted` | `accept_new_history` | ~14 | git shielded by earlier fetch_mirror unwrap | **a-fixed** |
-| `src/repos/local.rs` | `a_master_copy_refused_says_what_to_do_next` | `add_machine_only_repo` | ~30 | git absent or `git init` past 20s: one message, "failed to start or exceeded the 20s timeout", that a hang also gives | **a-timing** |
+| `src/repos/local.rs` | `a_master_copy_refused_says_what_to_do_next` | `add_machine_only_repo` | ~30 | git absent (declared for the library) or `git init` past 20s; one message for both until SKEIN-1903, two now, and the deadline is still never an other | **a-timing** |
 | `src/repos/local.rs` | `main` | `add_machine_only_repo` | ~30 | none | **a-fixed** |
 | `src/repos/local.rs` | `a_one_time_copy_keeps_branches_and_tags_and_no_way_back_to_the_remote` ×2 | `add_machine_only_repo` | ~30 | none | **a-fixed** |
 | `src/repos/local.rs` | `a_name_is_never_taken_and_a_kept_master_copy_is_used_again_only_as_it_is` ×3 | `add_machine_only_repo` | ~30 | none | **a-fixed** |
@@ -307,7 +308,7 @@ gives today's lines. "Refusals" is the count on the action's path.
 | `src/github.rs` | `the_rate_limit_endpoint_passes_through_an_active_hold` | `get_json under hold` | 11 | none | **a-fixed** |
 | `src/github.rs` | `a_refusal_that_spent_no_quota_pauses_briefly_instead_of_blacking_out` | `get_json` | 11 | curl absent github.rs | **b** |
 | `src/github.rs` | `a_refusal_that_spent_no_quota_pauses_briefly_instead_of_blacking_out` | `get_json` | 11 | no curl; returns at the pin on the first call above | **b-covered** |
-| `src/github.rs` | `a_re_measured_hold_that_is_still_spent_refuses_at_githubs_current_reset` | `get_json stale hold` | 11 | no curl, or `/rate_limit` past 10s: `quota()` answers Unknown and the hold refuses with its old minutes, carrying no trace of why, so no marker can recognise it | **b-open** |
+| `src/github.rs` | `a_re_measured_hold_that_is_still_spent_refuses_at_githubs_current_reset` | `get_json stale hold` | 11 | no curl, or `/rate_limit` past 10s: `quota()` answers Unknown, and since SKEIN-1903 the refusal says the re-check failed and why | **b** (was **b-open**) |
 | `src/github.rs` | `a_connection_that_keeps_dying_is_reported_as_the_connection_and_not_as_github` | `get_json` | 11 | curl absent github.rs | **b** |
 | `src/github.rs` | `a_204_with_no_body_is_the_call_having_worked_and_an_empty_200_is_not` | `get_json` | 11 | shielded by earlier send_json panic | **a-fixed** |
 | `src/mailbox.rs` | `mail_goes_to_one_box_by_name_and_no_wider_address_is_sent_or_delivered` | `mailbox.sh send` | 11 exits | jq absent mailbox.sh | **b** |
@@ -353,10 +354,10 @@ gives today's lines. "Refusals" is the count on the action's path.
 | `src/gitgate/credentials.rs` | `a_token_is_shared_only_when_github_says_it_can_push_to_the_new_repo` | `shareable_token` | 5 | curl absent github.rs → credentials.rs | **b** |
 | `src/gitgate/credentials.rs` | `a_credential_list_skein_cannot_read_is_never_written_over` | `set_write_credential` | 11 | none | **a-fixed** |
 | `src/gitgate/credentials.rs` | `a_refusal_github_puts_a_status_on_is_not_read_as_a_token_without_push` | `check_token` | 1 passthrough of get_json | curl absent github.rs | **b** |
-| `src/gitgate/credentials.rs` | `a_token_github_turns_down_is_never_saved_and_the_one_before_keeps_working` | `store_repo_token_checked` | 3 | none (curl absent → Ok, not another refusal) | **a-fixed** |
-| `src/gitgate/credentials.rs` | `a_shared_token_is_replaced_only_by_one_that_pushes_to_every_repo_on_it` | `replace_token_checked` | 5 | none (same) | **a-fixed** |
+| `src/gitgate/credentials.rs` | `a_token_github_turns_down_is_never_saved_and_the_one_before_keeps_working` | `store_repo_token_checked` | 3 | none (curl absent → Ok, not another refusal; it skips naming that since SKEIN-1903) | **a-fixed** |
+| `src/gitgate/credentials.rs` | `a_shared_token_is_replaced_only_by_one_that_pushes_to_every_repo_on_it` | `replace_token_checked` | 5 | none (same, and the same skip) | **a-fixed** |
 | `src/gitgate/credentials.rs` | `a_new_token_is_filed_under_the_identity_the_owner_names` ×2 | `set_write_credential_under` | 5+ | none | **a-fixed** |
-| `src/gitgate/credentials.rs` | `a_tick_github_turns_down_is_refused_and_the_ticks_before_it_stay` | `check_new_ticks` | 1 | none | **a** |
+| `src/gitgate/credentials.rs` | `a_tick_github_turns_down_is_refused_and_the_ticks_before_it_stay` | `check_new_ticks` | 1 | none (curl absent → Ok unchecked, which it skips naming since SKEIN-1903) | **a** |
 | `src/jobs/cgroup.rs` | `a_box_that_cannot_have_job_cgroups_says_why_and_makes_none` | `place_with (fake fs)` | 5 | none | **a-fixed** |
 | `src/jobs/cgroup.rs` | `a_box_that_cannot_have_job_cgroups_says_why_and_makes_none` ×3 | `place_with` | 5 | none | **a-fixed** |
 | `src/place/record.rs` | `a_box_with_no_place_is_refused_by_what_is_wrong` ×2 | `located` | 1 | none | **a** |
@@ -392,3 +393,42 @@ gives today's lines. "Refusals" is the count on the action's path.
 | `warden/src/doer.rs` | `a_create_naming_a_sandbox_other_than_the_approved_one_is_refused` ×4 | `argv_create` | 3 | none | **a-fixed** |
 | `warden/src/doer.rs` | `a_port_act_on_record_is_borne_out_by_the_listing_or_it_is_not` | `undone (fake sbx)` | 4 | none | **a-fixed** |
 | `warden/src/doer.rs` | `a_tunnel_that_is_anything_but_loopback_to_loopback_is_refused` | `argv_tunnel` | 6 | none | **a-fixed** |
+
+## 7. What SKEIN-1903 found in section 5
+
+Each finding was made real and read, rather than taken from section 5.
+
+- **`common::REQUIREMENTS` for the library: a defect, fixed.** `curl` and `openssl` are declared for
+  it, `openssl` as a new `common::OPENSSL`. `tests/platform_gates.rs`'s
+  `every_binary_that_recognises_a_missing_tool_declares_it` derives the rule from the `NO_<TOOL>`
+  constants in `src/testutil/refusal.rs`, so a binary that recognises one must declare its tool.
+- **The stale hold: a defect, fixed, and no longer b-open.** `Quota::Unknown` carries why
+  `/rate_limit` could not be read, and the refusal says the re-check was tried and why it failed.
+  `a_re_check_that_cannot_read_the_quota_says_so_and_why` makes `/rate_limit` answer 502. Without
+  `curl` the cause is `NO_CURL`'s words, so the stale-hold pin is now a `pinned_refusal`.
+- **The sudo shim's silent 4: a defect, fixed.** The launcher's `jq_will_run` runs `jq` once and
+  prints what it said when it will not run. The two request writes and their `mv` no longer send
+  their stderr to /dev/null. `tests/substrate_request.rs`'s
+  `a_jq_that_is_found_and_will_not_run_is_named_as_the_cause` hands the launcher a `jq` that runs a
+  file with no execute bit, through `$BASH_ENV`.
+- **`run_bounded`'s fused sentence: a defect, fixed.** It was `util::bounded_output`'s and
+  `Place::exec_steps`'s, which both threw away the why that `run_bounded` already gave. Both now
+  pass it on behind their label.
+- **The debug-only disk reading: not a defect.** `util::test_disk` needs `debug_assertions` on
+  purpose: it is what stops a shipped skein being told a false disk. The suite cannot be built
+  `--release` at all: the library's tests and `tests/fleet_move.rs` use `place::seam`, which only
+  exists under `debug_assertions`. Nothing (CI, `tools/gates.sh`, CONTRIBUTING) runs a release test.
+  A hand-run release build of `migrate_backup` alone would read the real `df`. Even then,
+  `migrate receive` and `receive-repo` need only the fixture's bundle size, a few KB, and their
+  refusals name the free space and the path, so the cause is not hidden.
+- **The bootstrap tests' real `sudo -n apt-get`: a defect, fixed.** Three tests ran `bootstrap.sh`
+  on a PATH ending in the compile-time one, so a machine without `tmux`, `curl`, `python3`, `jq`
+  or `cc` reached apt as root wherever sudo needs no password. They now stand in for all five, and
+  the two with no `sudo` of their own get one that refuses and is asserted never asked.
+- **`fleet/disk.rs`'s ".skein could not be listed" pin: a defect in the test, fixed.** Its fixture's
+  box was an empty directory, and an empty directory is not a box (SKEIN-1242). So the refusal that
+  answered was "can see no boxes at all", whose text names `.skein` too. The box has a `tree` now,
+  and the pin asks for "`<root>/.skein` could not be listed".
+- **The three `credentials.rs` tests: a defect in the tests, fixed.** Without `curl` the save
+  succeeds unchecked, and the unchecked mark carries `NO_CURL`'s words. Each test reads it there and
+  skips naming it, instead of failing with "a token GitHub turned down was saved".
