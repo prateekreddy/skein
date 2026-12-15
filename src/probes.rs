@@ -1575,6 +1575,7 @@ mod tests {
         let root = dir.as_ref() as &std::path::Path;
         let home = root.join("home");
         let store = root.join("store");
+        // state-paths: a path inside a box, under the fleet root these fixtures name `boxes`
         let cwd = root.join("boxes").join("api.v2").join("my_tree");
         for d in [&home, &store, &cwd] {
             std::fs::create_dir_all(d).unwrap();
@@ -2004,7 +2005,7 @@ mod tests {
         // A sandbox that holds boxes is one skein installed its launcher into
         // (`fleet::box_session_path`), and that is the only thing a HOOK can read to tell the two
         // worlds apart — it is not started by the attach, so `SKEIN_TMUX_SOCK` never reaches it. Two roots here, one of each kind.
-        let fleet_root = home.join("boxes");
+        let fleet_root = crate::testutil::fleet_root_beside(&home);
         fs::create_dir_all(fleet_root.join(".skein")).unwrap();
         fs::write(
             fleet_root.join(".skein").join("box-session.sh"),

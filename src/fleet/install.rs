@@ -1187,6 +1187,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let locked = scratch.join("locked");
         std::fs::create_dir_all(&locked).unwrap();
+        // state-paths: a fleet root under a directory nobody may write
         let root = locked.join("boxes");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
         assert_eq!(

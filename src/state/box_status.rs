@@ -62,8 +62,8 @@ pub struct Shown {
     /// The word: `needs-input`, `waiting`, `working`, `starting`, `failed`, `stale` and the rest.
     pub state: String,
     /// "Who needs me first", lower first: 0 error, needs-input or a failed start; 1 waiting;
-    /// 2 done; 3 working, compacting, starting or live; 4 ended, not-reporting or idle; 5 stale or
-    /// unknown.
+    /// 3 working, compacting, starting or live; 4 ended, not-reporting or idle; 5 stale or
+    /// unknown. Nothing is tier 2: it was `done`, a word no writer of a turn state says.
     pub tier: u8,
     pub start: Start,
 }
@@ -72,14 +72,18 @@ pub struct Shown {
 pub const NOT_REPORTING: &str = "not-reporting";
 
 /// The word and tier for a turn state alone, or `None` for no turn state.
+///
+/// The words are the ones `signals::turn_state` can return: what the plugin's command hooks write
+/// (`probe/box-status.sh`), what the engine decides (`signals::engine_decides`), and the launch
+/// shell's `ended`. `done`, `running`, `needs-input` and `needs-decision` were read here too, and
+/// nothing has written them since the screen's grammar went (SKEIN-1523).
 fn of_turn(turn: &str) -> Option<(String, u8)> {
     let (word, tier) = match turn {
         "" => return None,
         "error" => ("error", 0),
-        "needs-input" | "needs-decision" | "blocked" => ("needs-input", 0),
+        "blocked" => ("needs-input", 0),
         "waiting" => ("waiting", 1),
-        "done" => ("done", 2),
-        "working" | "running" => ("working", 3),
+        "working" => ("working", 3),
         "compacting" => ("compacting", 3),
         "ended" => ("ended", 4),
         // The engine stopped beating without the session saying it ended: not a box at work, and
@@ -155,6 +159,75 @@ mod tests {
         (s.state, s.tier)
     }
 
+    /// **Every word a turn state's writers say reads as it did before the dead words went**
+    /// (SKEIN-1523). The words are read from the writers' source: each literal `write_status` in
+    /// `probe/box-status.sh`, which the plugin's command hooks run, and each state
+    /// `signals::engine_decides` returns, `not-reporting` with them. The launch shell says `ended`,
+    /// which both have. Each must be in the table below, so a writer's new word fails here until it
+    /// is given its row; and each must read, on a running box, as the table says.
+    ///
+    /// What would make it fail: a written word's arm removed with a dead one (`blocked` with
+    /// `needs-decision`, `working` with `running`), its tier moved, or a writer given a word this
+    /// does not map.
+    #[test]
+    fn the_words_the_plugin_and_the_engine_write_read_as_they_did() {
+        let mut written = std::collections::BTreeSet::new();
+        for line in include_str!("../probe/box-status.sh").lines() {
+            let code = line.split('#').next().unwrap_or("");
+            for (i, call) in code.match_indices("write_status ") {
+                let word: String = code[i + call.len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_lowercase() || *c == '-')
+                    .collect();
+                if !word.is_empty() {
+                    written.insert(word);
+                }
+            }
+        }
+        let signals = include_str!("../signals.rs");
+        let from = signals
+            .find("fn engine_decides(")
+            .expect("signals has engine_decides");
+        let body = &signals[from..from + signals[from..].find("\n}\n").unwrap()];
+        for (i, _) in body.match_indices("(\"") {
+            let word: String = body[i + 2..]
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || *c == '-')
+                .collect();
+            if body[i + 2 + word.len()..].starts_with("\", ") && !word.is_empty() {
+                written.insert(word);
+            }
+        }
+        assert!(
+            body.contains("NOT_REPORTING"),
+            "engine_decides no longer says not-reporting"
+        );
+        written.insert(NOT_REPORTING.to_string());
+        written.insert("ended".to_string());
+        let reads: [(&str, (&str, u8)); 7] = [
+            ("error", ("error", 0)),
+            ("blocked", ("needs-input", 0)),
+            ("waiting", ("waiting", 1)),
+            ("working", ("working", 3)),
+            ("compacting", ("compacting", 3)),
+            ("ended", ("ended", 4)),
+            (NOT_REPORTING, (NOT_REPORTING, 4)),
+        ];
+        let known: std::collections::BTreeSet<String> =
+            reads.iter().map(|(w, _)| w.to_string()).collect();
+        assert_eq!(
+            written, known,
+            "the words written, and the words this table reads"
+        );
+        for (turn, (want, tier)) in reads {
+            assert_eq!(
+                word(&seen(turn, Live::Running, None)),
+                (want.to_string(), tier),
+                "{turn}"
+            );
+        }
+    }
+
     /// **A box's status is derived from what is observed about it, and every rule is here.**
     ///
     /// The turn state reads as its word and tier; a running box is never aged; a stopped one is
@@ -171,8 +244,6 @@ mod tests {
             ("error", Live::Running, None, ("error", 0)),
             ("blocked", Live::Running, None, ("needs-input", 0)),
             ("waiting", Live::Running, None, ("waiting", 1)),
-            ("done", Live::Running, None, ("done", 2)),
-            ("running", Live::Running, None, ("working", 3)),
             ("compacting", Live::Running, None, ("compacting", 3)),
             ("compiling", Live::Running, None, ("compiling", 3)),
             ("ended", Live::Running, None, ("ended", 4)),

@@ -14,11 +14,9 @@ use super::*;
 /// for "All repositories", or a classic token, can push wherever GitHub lets it — which is why
 /// skein asks ([`reach_beyond`]).
 ///
-/// **Ticks, not one repository per token** (the owner, 2026-12-09, decision D). Until then a stored
-/// token covered exactly one repository unless the person "shared" it, and a token already covering
-/// a repository could not be reused for it without being pasted again — so the owner minted a new
-/// token per repository. Now a token is entered once and ticked for every repository skein may use
-/// it for, at any time. What did not change, and is why the ticks are kept at all:
+/// **Ticks, not one repository per token** (the owner, 2026-12-09, decision D). A token is entered
+/// once and ticked for every repository skein may use it for, at any time, so nobody mints a new
+/// token per repository. Why the ticks are kept at all:
 ///
 /// * **A token wider than its ticks is never handed out for an unticked repository.** The
 ///   credential helper offers it only when git asks about a ticked repository, and [`covers`] is
@@ -249,7 +247,7 @@ pub fn credential_has_token(id: &str) -> bool {
 /// Only the tokens of the repository's own identity are candidates when it has one
 /// ([`repo_identity`], SKEIN-1600): a token of another identity ticked for the same slug is never
 /// the answer, and a repository whose recorded identity no longer exists gets none. A repository
-/// in no identity looks across all of them, as before identities existed.
+/// in no identity looks across all of them.
 ///
 /// First match wins, in the order its owner arranged them: identity by identity, and in each in
 /// the order of its credentials. A repo ticked on two tokens is a preference, not a conflict — both
@@ -1135,11 +1133,11 @@ pub fn mark_ticks_checked(id: &str, checked: &Checked) -> Result<(), String> {
 }
 
 /// Store `token` as `slug`'s own, as [`store_repo_token`] does, once GitHub has said it can push
-/// there (SKEIN-1239). No route calls it since the old page's repo card went (SKEIN-1795): the
-/// identities page stores through `POST /api/fleet/git-credentials`, which calls
-/// [`check_new_token`] itself. It stays as the tests' way to store a checked token and read back
-/// what the check marked. Answers as [`check_new_token`] does: the refusal, or why it was saved unchecked ("" when it was
-/// checked). Turned down, nothing is written, and whatever `slug` pushed with before still works.
+/// there (SKEIN-1239). No route calls it (SKEIN-1795): the identities page stores through `POST
+/// /api/fleet/git-credentials`, which calls [`check_new_token`] itself. It stays as the tests' way
+/// to store a checked token and read back what the check marked. Answers as [`check_new_token`]
+/// does: the refusal, or why it was saved unchecked ("" when it was checked). Turned down, nothing
+/// is written, and whatever `slug` pushed with before still works.
 pub fn store_repo_token_checked(slug: &str, token: &str) -> Result<String, Refusal> {
     if !slug_is_nameable(slug) {
         return Err(format!("{slug:?} is not a repository").into());
@@ -1572,12 +1570,12 @@ pub struct ProbeResult {
 /// The tokens minted here are thrown away. Nothing is placed in a box; this only asks GitHub
 /// whether it *would* issue one.
 ///
-/// **A stored PAT is checked against GitHub too, and that is not a detail.** [`mint_token`] returns a
-/// stored token verbatim without a round trip — correctly, since minting it is not skein's job — so
-/// asking it alone answered "is a token on disk", not "does this token work". An expired or revoked
-/// PAT reported **ok**. That is exactly the wrong way round: the App path renews itself hourly and
-/// cannot quietly rot, while a PAT carries an expiry its owner chose months ago and fails silently.
-/// The credential most in need of checking was the one the check could not see.
+/// **A stored PAT is checked against GitHub too, and that is not a detail.** [`mint_token`] returns
+/// a stored token verbatim without a round trip — correctly, since minting it is not skein's job —
+/// so asking it alone answers "is a token on disk", not "does this token work", and an expired or
+/// revoked PAT would report **ok**. That is exactly the wrong way round: the App path renews itself
+/// hourly and cannot quietly rot, while a PAT carries an expiry its owner chose months ago and
+/// fails silently. The credential most in need of checking is the PAT.
 pub fn probe_credentials() -> Vec<ProbeResult> {
     let mut out = Vec::new();
     for repo in crate::repos::load_repos() {
@@ -1704,9 +1702,9 @@ pub fn set_read_pat(token: &str) -> Result<(), String> {
 
 /// Where a GitHub token skein acts with came from.
 ///
-/// The order is the point: skein offers several ways to give it GitHub access, and the review queue
-/// used to require a fourth — `gh auth login` — because it was built out of the `gh` CLI and `gh`
-/// only knows its own store. One credential the user chose should do every job it is capable of.
+/// The order is the point: skein offers several ways to give it GitHub access, and one credential
+/// the user chose does every job it is capable of. The review queue is not built on the `gh` CLI's
+/// own store, so it needs no `gh auth login` beside them.
 ///
 /// **Which order depends on the question** (the owner's decision of 2026-09-27, SKEIN-953). A call
 /// about one repository asks [`credential_for_repo`], which puts that repository's own stored token
@@ -1725,16 +1723,11 @@ pub enum GhToken {
     WritePat,
     /// The host's own `gh` login, asked for last.
     ///
-    /// It was missing, and its absence contradicted this list's own reason for existing: skein used
-    /// to read this login itself, to put the account token in front of every box, so a fleet whose
-    /// boxes pushed as you necessarily had a credential here that could say who you are. Reported
-    /// from a live fleet: `skein doctor` showing `gh secret seeded` and `boxes push with this
-    /// account's gh token` three lines above `github token none`, with every pull request queue
-    /// answering 502.
-    ///
-    /// That seeding is gone with the machine-global store (docs/decisions/five-nouns-replace-the-primitives.md §13a), so this arm no longer
-    /// has a fleet-wide caller keeping it warm — which makes it more important rather than less, as
-    /// the queue's last resort on a machine where somebody has run `gh auth login`.
+    /// The queue's last resort on a machine where somebody has run `gh auth login` and stored
+    /// nothing else: without it, such a machine would show every pull request queue failing while a
+    /// credential that can say who you are sits on the host. No fleet-wide caller reads this login
+    /// (docs/decisions/five-nouns-replace-the-primitives.md §13a); this arm reaches it through
+    /// [`crate::repos::gh_cli_token`] and nothing else does.
     GhCli,
     /// Nothing. The queue says so instead of reporting an empty queue, which is the one failure it
     /// must never look like.
@@ -1799,8 +1792,7 @@ static GH_CLI: std::sync::Mutex<Option<Option<Secret>>> = std::sync::Mutex::new(
 /// the badge poll — would turn a host with no credential from slow to unusable. So `gh` is asked
 /// once per process, and a host given a `gh` login after startup needs a restart. The routes the
 /// cockpit sends a person to — Settings, which writes the files [`credential_for`] and [`read_pat`]
-/// read — do not. The one road that asked again after a 401 (SKEIN-1281) was the review queue's
-/// "who am I", which went with the queue (SKEIN-1735).
+/// read — do not, and nothing asks `gh` again after a 401 (SKEIN-1281, SKEIN-1735).
 pub fn gh_login() -> Option<Secret> {
     let mut asked = match GH_CLI.lock() {
         Ok(asked) => asked,
@@ -1857,12 +1849,12 @@ pub fn credentials_generation() -> u64 {
 /// that clones and fetches mirrors (`repos::fleet_git`) — one resolver, so the update check, the
 /// mirror and the page that reports them cannot disagree about which token reaches a repository.
 ///
-/// There is no "any stored token" step. That was the host token's, and it handed repository A's
-/// token to every call about repository B — a fine-grained PAT outside its scope answers 401, so
-/// the call failed while a token that covered B sat one line further down the file (SKEIN-953).
+/// There is no "any stored token" step: it would hand repository A's token to a call about
+/// repository B, and a fine-grained PAT outside its scope answers 401, so the call would fail while
+/// a token that covers B sat one line further down the file (SKEIN-953).
 ///
 /// Read fresh on every call, stored files included (SKEIN-1177); only `gh` is asked once. Nothing
-/// is kept per repository in a process-wide slot, which was SKEIN-953's own constraint.
+/// is kept per repository in a process-wide slot (SKEIN-953).
 pub fn credential_for_repo(slug: &str, need: Need) -> (GhToken, Option<Secret>) {
     if let Some((_, token)) = credential_for(slug) {
         return (GhToken::WritePat, Some(token));
@@ -1917,10 +1909,9 @@ mod tests {
 
     /// The revocation gap. Forgetting a stored PAT left every box still holding it.
     ///
-    /// The repo is the box's *own*, so it stays "wanted" and the prune never touches it — and the
-    /// mint, having nothing left to mint from, used to fail and leave the previous file exactly
-    /// where it was. A stored PAT does not expire on its own, so nothing would ever have removed it:
-    /// "Forget" reported success and revoked nothing.
+    /// The repo is the box's *own*, so it stays "wanted" and the prune never touches it. A stored
+    /// PAT does not expire on its own, so the mint, with nothing left to mint from, removes the
+    /// file itself; left in place, "Forget" would report success and revoke nothing.
     #[test]
     fn forgetting_a_stored_token_takes_it_away_from_the_boxes_holding_it() {
         let (_lock, _home, _env) = fresh_home();
@@ -1957,11 +1948,11 @@ mod tests {
     /// **A box of a repository with no identity holds nothing** (SKEIN-1643; the owner's decision
     /// of 2026-12-10). Its repository losing its identity takes the token it was holding, rather
     /// than merely stopping its refresh: a stored PAT is handed over verbatim and expires whenever
-    /// its owner said — possibly never — and a box in no identity used to keep the order from before
-    /// identities, so the same token went on being placed.
+    /// its owner said — possibly never — so a box in no identity that kept any token would go on
+    /// being handed it.
     ///
     /// What would make it fail: `grant_identity` serving a box whose own repository is
-    /// `Unassigned`, as it did (the token is placed again, and the first assertion fails).
+    /// `Unassigned` (the token is placed again, and the first assertion fails).
     #[test]
     fn a_box_whose_repository_has_no_identity_is_given_nothing() {
         let (_lock, _home, _env) = fresh_home();
@@ -2536,15 +2527,13 @@ mod tests {
     }
 
     /// **"Your token cannot push here" and "GitHub refused to tell me" are told apart by the HTTP
-    /// status**, which is the whole reason this module lost its own curl client.
+    /// status**, never by the body.
     ///
-    /// The one it had could not see a status at all: it parsed the body and called the answer an
-    /// error only when it carried a `message` and neither a `token` nor an `id`. A 403 that carries
-    /// an `id` — GitHub's refusals routinely do — therefore came back as SUCCESS, and
-    /// [`check_token`] read a body with no `permissions` in it as a token that has lost its push
-    /// rights. That answer is acted on: `refresh_tokens` drops a credential a box is using, and the
-    /// health report tells its owner their PAT expired, on the strength of a refusal skein never
-    /// read.
+    /// A body can lie about which it is: a 403 that carries an `id`, as GitHub's refusals routinely
+    /// do, reads like a success to anything that looks only for a `message`, and [`check_token`]
+    /// would then read a body with no `permissions` in it as a token that has lost its push rights.
+    /// That answer is acted on: `refresh_tokens` drops a credential a box is using, and the health
+    /// report tells its owner their PAT expired, so a refusal must never be read as one.
     ///
     /// Both directions are pinned here, because a status that is read but read wrongly is the same
     /// defect: a 401 saying "Bad credentials" IS a checked answer of no, and must stay `Ok(false)`
@@ -2926,7 +2915,7 @@ mod tests {
 
     fn pinned(env: &mut crate::testutil::EnvPins, home: &crate::testutil::TempDir, api: &str) {
         let home: &std::path::Path = home.as_ref();
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(home));
         env.set("SKEIN_GITHUB_API", api);
     }
 
@@ -3197,7 +3186,7 @@ mod tests {
     /// **A token added from an identity's own page is filed under that identity** (SKEIN-1668),
     /// whichever repository it is ticked for, and a token already stored under another identity
     /// is refused there. What fails it: `put_back` ignoring the identity named (the token lands
-    /// in the first identity, as one ticked for an unrecorded repository always did), or the
+    /// in the first identity, as one ticked for an unrecorded repository does), or the
     /// refusal missing (one token then answers for two accounts).
     #[test]
     fn a_new_token_is_filed_under_the_identity_the_owner_names() {

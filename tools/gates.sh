@@ -230,6 +230,7 @@ gates() {
     "state-paths-check|yes|python3 tools/state-paths-check.py" \
     "body-check|yes|python3 tools/body-check.py" \
     "route-check|yes|python3 tools/route-check.py" \
+    "poll-check|yes|python3 tools/poll-check.py" \
     "spawn-check|yes|python3 tools/spawn-check.py" \
     "plugin-script-check|yes|python3 tools/plugin-script-check.py" \
     "package-install-check|yes|python3 tools/package-install-check.py" \

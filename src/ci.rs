@@ -523,7 +523,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         let root: &std::path::Path = home.as_ref();
         env.set("SKEIN_HOME", root)
-            .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+            .set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(root))
             .set("SKEIN_GITHUB_API", &api.url)
             .set("GH_TOKEN", "skein-test-ci-token")
             .unset("GITHUB_TOKEN");

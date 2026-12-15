@@ -526,7 +526,10 @@ pub fn box_floor_budget() -> u64 {
 ///
 /// Empty, never `capped`, when the file is missing: an unknown ceiling is not a reassuring one.
 pub fn ceiling_said(name: &Name) -> String {
-    launcher_left(name, "limits.state")
+    launcher_left(&crate::state::boxes::limits_state(
+        &skein_home(),
+        name.as_str(),
+    ))
 }
 
 /// Why a box has no memory ceiling, or `None` when it has one or nothing said.

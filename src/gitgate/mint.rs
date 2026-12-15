@@ -232,11 +232,11 @@ fn reached_only_by(slug: &str, whose: &RepoIdentity) -> String {
 ///
 /// A box acts as the identity of its own repository and as no other (decision D: "a box acts as one
 /// identity only"), so that identity serves the box's own repository and every grant, and nothing
-/// serves a box whose own repository has no identity — not registered, registered before
-/// identities and never assigned, or no GitHub repository at all. That box gets no GitHub access
-/// until the owner chooses an identity (the owner's decision of 2026-12-10); it used to keep the
-/// order from before identities. A grant — another repository — stays within the box's identity
-/// (decision D: "write access to another repo stays within one identity"):
+/// serves a box whose own repository has no identity — not registered, registered before identities
+/// and never assigned, or no GitHub repository at all. That box gets no GitHub access until the
+/// owner chooses an identity (the owner's decision of 2026-12-10). A grant — another repository —
+/// stays within the box's identity (decision D: "write access to another repo stays within one
+/// identity"):
 ///
 /// - the target belongs to another identity: refused, naming both;
 /// - the target belongs to no identity: the box's identity serves it, so only its App or its token
@@ -550,7 +550,7 @@ pub fn mint_token(slug: &str) -> Result<Secret, String> {
 /// - A repository whose identity has no App: that identity's token ticked for it, else an error
 ///   naming the identity and the missing tick. Another identity's App or token is never used.
 /// - A repository in no identity (not registered, or registered before identities and never
-///   assigned): as before identities existed, a stored token ticked for it first, then the App.
+///   assigned): a stored token ticked for it first, then the App.
 pub fn mint_token_from(slug: &str) -> Result<(Secret, Minted), String> {
     mint_token_as(slug, &repo_identity(slug))
 }
@@ -754,13 +754,13 @@ fn mint_app_token_with(slug: &str, app_id: &str, key_path: &str) -> Result<Secre
 /// **GitHub failing to answer the App's mint is said as that, never as the App being absent**
 /// (SKEIN-1859).
 ///
-/// Every failure of the installation lookup used to read "the App is not installed on {slug}",
-/// so a connection that died sent the person to reinstall an App that was installed and working.
-/// When [`crate::github::unreachable_for_now`] reads `why` as GitHub not answering, the sentence
-/// says so; anything GitHub did answer goes to `answered`, which words it for its own call. The
-/// outage sentence keeps `why` whole, so `unreachable_for_now` still reads it as an outage
-/// further up ([`keeps_through`]). Whether the box keeps a token is not said here: that depends
-/// on what it holds, which only [`refresh_tokens`] knows.
+/// A connection that died is not a missing App, and saying it was would send the person to
+/// reinstall an App that is installed and working. When [`crate::github::unreachable_for_now`]
+/// reads `why` as GitHub not answering, the sentence says so; anything GitHub did answer goes to
+/// `answered`, which words it for its own call. The outage sentence keeps `why` whole, so
+/// `unreachable_for_now` still reads it as an outage further up ([`keeps_through`]). Whether the
+/// box keeps a token is not said here: that depends on what it holds, which only [`refresh_tokens`]
+/// knows.
 fn app_unreachable(slug: &str, why: String, answered: impl FnOnce(String) -> String) -> String {
     if crate::github::unreachable_for_now(&why) {
         format!("GitHub could not be reached to mint {slug}'s App token ({why})")
@@ -772,11 +772,10 @@ fn app_unreachable(slug: &str, why: String, answered: impl FnOnce(String) -> Str
 /// **Only GitHub's 404 says the App is not installed** (SKEIN-1864): the sentence for an
 /// installation lookup GitHub answered and refused.
 ///
-/// Every refusal used to read "the App is not installed on {slug}", so a 401, which is GitHub
-/// turning down the App's own JWT, sent the person to install an App that was installed. A 401 now
-/// points at the App's key; any other answer says only that GitHub would not tell, with what it
-/// said. The status is read with [`crate::github::answered_status`], from the sentence that
-/// module wrote.
+/// A 401 is GitHub turning down the App's own JWT, not a missing App, so it points at the App's key
+/// rather than at installing an App that is installed; any other answer says only that GitHub would
+/// not tell, with what it said. The status is read with [`crate::github::answered_status`], from
+/// the sentence that module wrote.
 fn lookup_refused(slug: &str, why: String) -> String {
     match crate::github::answered_status(&why) {
         Some(404) => format!("the App is not installed on {slug}: {why}"),
@@ -917,7 +916,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // does the one inside `crate::secret::write` — so a `git-tokens` that is a link to somewhere
     // else is a directory the host creates through and places credentials in. The write itself is
     // already safe: `crate::secret::write` renames into place, and `rename` replaces a link rather
-    // than following it. The directory was the half that was not.
+    // than following it. The directory is the half this check is for.
     //
     // An ordinary box cannot make one — 4a binds its state read-only in its own namespace — which
     // is exactly why finding one means something is wrong rather than something is missing, and why
@@ -1030,12 +1029,12 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
             }
         }
     }
-    // **What the box is told when a granted repository gets no token** (the live case of
-    // 2026-11-13): the mint's failure used to go into `problems` alone, which only the server log
-    // reads, so a box granted access was told by git that it had no token and to ask for access it
-    // already had. The reason goes in the box's own token directory, which it reads and cannot
-    // write, and the credential helper says it. Not for the box's own repository: that one was
-    // never asked for, and its failure is the fleet's setup, which the cockpit already shows.
+    // **What the box is told when a granted repository gets no token**: `problems` is read only by
+    // the server log, and git alone would tell a box granted access that it had no token and to ask
+    // for access it already has. So the reason goes in the box's own token directory, which it
+    // reads and cannot write, and the credential helper says it. Not for the box's own repository:
+    // that one was never asked for, and its failure is the fleet's setup, which the cockpit already
+    // shows.
     let own_slug = box_repo_slug(box_name);
     let explain = |slug: &str, why: Option<&str>| -> Result<(), String> {
         let path = std::path::PathBuf::from(token_reason_file(name, slug));
@@ -1093,7 +1092,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
             // The record of where the token came from moves with it, ordered so that a failure
             // between the two steps leaves no record rather than a wrong one: an App token is
             // written before its record, and a stored token only once the App's record is gone. A
-            // missing record withdraws on the next failed mint, as before SKEIN-1496; a stale one
+            // missing record withdraws on the next failed mint (SKEIN-1496); a stale one
             // beside a stored token would keep that token through an outage after Forget.
             Ok((token, how)) => {
                 let record = match how {
@@ -1136,7 +1135,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
             // its owner believes is gone.
             //
             // **Except an App token while GitHub cannot be reached** (SKEIN-1496): a network blip
-            // or a rate limit used to take a working token away until the next tick. See
+            // or a rate limit must not take a working token away until the next tick. See
             // [`keeps_through`] for why that one is safe to keep and nothing else is.
             Err(e) if kept => problems.push(format!(
                 "{slug}: {e}; the box keeps the App token it has, which GitHub expires within the \
@@ -1552,9 +1551,9 @@ mod tests {
     /// **Inside an identity that has both, the App goes before the token, and the token is the
     /// fallback — visibly** (SKEIN-1600, the owner's decision of 2026-12-09).
     ///
-    /// What fails it: the old order, stored token first, gives `a/one` the token instead of the
-    /// App's token; ignoring the repository's identity does the same (an unassigned repository
-    /// keeps the old order); taking the fallback away turns `b/two`, where the App is not
+    /// What fails it: the stored token first gives `a/one` the token instead of the App's token;
+    /// ignoring the repository's identity does the same (an unassigned repository puts the stored
+    /// token first); taking the fallback away turns `b/two`, where the App is not
     /// installed, into an error; and a fallback that says nothing leaves `app_failed` empty and
     /// the credential check without the App's reason.
     #[test]
@@ -1635,7 +1634,7 @@ mod tests {
     /// (SKEIN-1864). The lookup's 401 is about the App's credentials, and says nothing about
     /// whether it is on the repository.
     ///
-    /// What fails it: wording every refused lookup as "not installed" again, as before SKEIN-1864.
+    /// What fails it: wording every refused lookup as "not installed".
     #[test]
     fn a_refused_app_key_gets_the_credentials_sentence() {
         let (_lock, home, mut env) = fresh_home();
@@ -1694,10 +1693,10 @@ mod tests {
     }
 
     /// **A dying connection is said as GitHub out of reach, never as the App being absent**
-    /// (SKEIN-1859). The connection died on a repository the App is installed on, and the person
-    /// used to be told to install it.
+    /// (SKEIN-1859). The connection dies on a repository the App is installed on, so telling the
+    /// person to install it would be wrong.
     ///
-    /// What fails it: wrapping the outage in the install sentence again, as before SKEIN-1859, or
+    /// What fails it: wrapping the outage in the install sentence, or
     /// swapping the two branches of [`app_unreachable`]; and an outage sentence that drops why,
     /// which refresh would then read as an answer and withdraw the box's App token on.
     #[test]
@@ -1983,12 +1982,12 @@ mod tests {
     }
 
     /// **A GitHub repository with no identity is a question in the Inbox, because its boxes now get
-    /// nothing** (SKEIN-1643; the owner's decision of 2026-12-10). Until then only a repository two
-    /// identities reach was asked about: one nobody reaches, or one registered before identities,
-    /// kept the fleet-wide reads and the old token order, so there was nothing to ask.
+    /// nothing** (SKEIN-1643; the owner's decision of 2026-12-10). A repository nobody reaches, or
+    /// one registered before identities and never assigned, is asked about as well as one two
+    /// identities reach.
     ///
     /// What fails it: `identity_questions` asking only when several identities reach a repository,
-    /// as it did (the first assertion: nothing is asked about `o/lone`); asking about a repository
+    /// (the first assertion: nothing is asked about `o/lone`); asking about a repository
     /// with no GitHub remote, which no identity could ever act for (`local` is asked about too).
     #[test]
     fn a_github_repo_with_no_identity_is_asked_about_and_a_local_one_is_not() {
@@ -2120,13 +2119,13 @@ mod tests {
     /// (SKEIN-1601; one-identity.md: "a box acts as one identity only").
     ///
     /// Personal holds the App and the read-only token; Work holds only a token for its own
-    /// repository. What fails it: placing every read credential in every box, as before identities,
-    /// hands `w-two-main` Personal's App read token and read token; a prune that keeps a read file
-    /// its identity no longer holds leaves `_any` in `a-one-main` after the read token moves to
-    /// Work; giving a box of a repository in no identity the reads every box had before identities,
-    /// as `box_reads` did until the owner removed that on 2026-12-10 (SKEIN-1643), hands
-    /// `u-free-main` both; and a committer chosen without the identity leaves `a-one-main`
-    /// committing as the fleet's default, or lets the identity outrank a box's own choice.
+    /// repository. What fails it: placing every read credential in every box hands `w-two-main`
+    /// Personal's App read token and read token; a prune that keeps a read file its identity no
+    /// longer holds leaves `_any` in `a-one-main` after the read token moves to Work; giving a box
+    /// of a repository in no identity any reads at all (the owner's decision of 2026-12-10,
+    /// SKEIN-1643) hands `u-free-main` both; and a committer chosen without the identity leaves
+    /// `a-one-main` committing as the fleet's default, or lets the identity outrank a box's own
+    /// choice.
     #[test]
     fn a_box_reads_and_commits_only_as_its_own_identity() {
         let (_lock, home, mut env) = fresh_home();
@@ -2565,7 +2564,7 @@ mod tests {
     ///
     /// Personal owns the App, installed on `a/one` only, and ticks a stored token for `b/two`, so
     /// `a-one-main` holds an App token and `b-two-main` the stored one. Then nothing listens where
-    /// GitHub was. What fails it: withdrawing on any failed mint, as refresh did (the App token is
+    /// GitHub was. What fails it: withdrawing on any failed mint (the App token is
     /// gone after a blip); and keeping on a transient failure without asking where the token came
     /// from (forgetting the stored token while GitHub is out of reach leaves it in `b-two-main`,
     /// because the App's failure there is the same connection failure); and leaving the App's
@@ -2660,7 +2659,7 @@ mod tests {
     /// **An App whose key cannot be used, and a token that cannot be withdrawn, say what to do**
     /// (SKEIN-752): set the App up again under Settings → GitHub identities, or delete the files.
     ///
-    /// What fails it: any of the three going back to stopping at the failure, as each once did.
+    /// What fails it: any of the three stopping at the failure.
     #[test]
     fn an_unusable_app_key_or_a_stuck_token_names_the_next_step() {
         let (_lock, home, _env) = fresh_home();
@@ -2706,7 +2705,7 @@ mod tests {
     /// fails with EPIPE every time.
     ///
     /// What fails it: `sign_jwt_with` returning the write's error ("openssl: Broken pipe") ahead of
-    /// openssl's exit, as it did; or dropping openssl's stderr from the refusal.
+    /// openssl's exit; or dropping openssl's stderr from the refusal.
     #[test]
     fn openssl_exiting_before_it_reads_the_claim_still_names_the_next_step() {
         let dir = crate::testutil::tempdir();

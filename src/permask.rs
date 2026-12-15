@@ -36,9 +36,6 @@ use serde_json::Value;
 /// of another shape is refused.
 pub const SHAPE: &str = "permask-1";
 
-/// The subdirectory of a box's state directory skein writes the answers to.
-pub const SUBDIR: &str = "permission";
-
 /// The kind of the envelope a permission prompt is filed as (`crate::outbox`).
 pub const KIND: &str = "permission";
 
@@ -215,8 +212,7 @@ fn id_is_nameable(id: &str) -> bool {
 pub fn answer_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
     let name = crate::util::Name::new(box_name).filter(|_| id_is_nameable(id))?;
     Some(
-        std::path::PathBuf::from(crate::fleet::box_state(&name))
-            .join(SUBDIR)
+        crate::state::boxes::permission(&crate::config::skein_home(), name.as_str())
             .join(format!("{id}.json")),
     )
 }
@@ -674,7 +670,7 @@ mod tests {
 
         answer_against(&shown, Some(&shown), Decision::Always).expect("answered");
         let path = answer_path("web-main", "toolu_1").unwrap();
-        assert!(path.starts_with(home.join("boxes/web-main/permission")));
+        assert!(path.starts_with(crate::state::boxes::of_box(&home, "web-main").join("permission")));
         let read: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(read["decision"], "always");
         assert_eq!(read["id"], "toolu_1");
@@ -777,7 +773,7 @@ mod tests {
     #[test]
     fn a_settled_prompt_leaves_the_inbox_through_a_withdraw() {
         let (_g, _env, dir) = fleet();
-        let state = dir.join("boxes/web-main");
+        let state = crate::state::boxes::of_box(&dir, "web-main");
         std::fs::create_dir_all(state.join("inbox")).unwrap();
         let shown = || -> Vec<String> {
             offered(filed(), |_| Some("s1".into()))
@@ -842,14 +838,14 @@ mod tests {
     /// reads it after the answer. The prompt's own answer is what stands. `mailbox.sh` is run as the
     /// box's hooks run it, against the inbox skein wrote.
     ///
-    /// What would make it fail: the refusal told in the `withdraw` queue, as slice 5 first told it
-    /// (`inbox` and `stop-check` hand it over, and `wake.ts`'s `toldRefusal` wakes the agent with
-    /// "skein refused your withdrawal"); `mailbox.sh`'s owner filter letting a `permission` answer
-    /// through (the prompt's own `granted` is mail).
+    /// What would make it fail: the refusal told in the `withdraw` queue (`inbox` and `stop-check`
+    /// hand it over, and `wake.ts`'s `toldRefusal` wakes the agent with "skein refused your
+    /// withdrawal"); `mailbox.sh`'s owner filter letting a `permission` answer through (the
+    /// prompt's own `granted` is mail).
     #[test]
     fn a_withdrawal_the_owners_answer_made_moot_wakes_nobody_and_is_no_mail() {
         let (_g, _env, dir) = fleet();
-        let state = dir.join("boxes/web-main");
+        let state = crate::state::boxes::of_box(&dir, "web-main");
         std::fs::create_dir_all(state.join("inbox")).unwrap();
         let p = prompt("web-main", "toolu_1", "2026-12-10T12:00:00Z");
         file("toolu_1", &envelope(&p));

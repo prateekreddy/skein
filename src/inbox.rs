@@ -2,11 +2,11 @@
 //! `docs/designs/one-outbox.md`).
 //!
 //! A box learns that a request of its own was answered from one place: the answer in its read-only
-//! inbox (`crate::mailbox::write_answer`, one file per request). That file used to be written once,
-//! when the owner decided, and nothing wrote it again. So an answer that was lost — removed by
-//! hand, never written because the disk was full, or written to an inbox that was then cleared —
-//! left the request reading as waiting in the box for ever, and five such questions held the box at
-//! `skein_ask_person`'s cap with nobody left to answer (SKEIN-1895).
+//! inbox (`crate::mailbox::write_answer`, one file per request). An answer can be lost: removed by
+//! hand, never written because the disk was full, or written to an inbox that was then cleared.
+//! Written once and never again, it would leave the request reading as waiting in the box for ever,
+//! and five such questions would hold the box at `skein_ask_person`'s cap with nobody left to
+//! answer (SKEIN-1895). So this pass writes it again.
 //!
 //! The records are skein's own and are kept on the host: questions in `asks/<box>/`, packages in
 //! `substrate/<box>/`, writes in `gitgate/<box>/`, the disk ask and what skein did with a restart
@@ -82,8 +82,8 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
             crate::fleet::self_asks::judge(name, env)
         } else {
             // A question, or a withdrawal no other kind reads. Any other kind is refused there too
-            // (`asks::question_of`): none reaches it since slice 8, but a kind added to
-            // `outbox::KINDS` before its judge would, and is refused with a reason, not taken.
+            // (`asks::question_of`): every kind in `outbox::KINDS` has its judge above, but a kind
+            // added there before its judge would reach here, and is refused with a reason.
             questions.judge(name, env)
         }
     })?;
@@ -261,7 +261,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        let inbox = home.join("boxes/web-main/inbox");
+        let inbox = crate::state::boxes::inbox(&home, "web-main");
         std::fs::create_dir_all(&inbox).unwrap();
         let ask = crate::asks::Ask {
             id: "q-1e5e0000".into(),
@@ -319,7 +319,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         for b in ["web-main", "api-main"] {
-            std::fs::create_dir_all(home.join("boxes").join(b).join("inbox")).unwrap();
+            std::fs::create_dir_all(crate::state::boxes::of_box(&home, b).join("inbox")).unwrap();
         }
         let ask = crate::asks::Ask {
             id: "q-10c40000".into(),
@@ -329,7 +329,7 @@ mod tests {
             ..Default::default()
         };
         crate::asks::answer(&ask, &crate::asks::Reply::Answer("Keep it".into())).expect("answered");
-        let inbox = home.join("boxes/api-main/inbox");
+        let inbox = crate::state::boxes::inbox(&home, "api-main");
         for e in std::fs::read_dir(&inbox).unwrap().flatten() {
             std::fs::remove_file(e.path()).unwrap();
         }

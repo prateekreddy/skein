@@ -798,7 +798,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         std::fs::create_dir_all(box_outbox_dir("web-main")).unwrap();
-        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "web-main")).unwrap();
         Fixture {
             home,
             _env: env,
@@ -842,7 +842,7 @@ mod tests {
 
     /// Every message in the box's inbox, as its file's name and what it holds.
     fn messages(f: &Fixture) -> Vec<(String, serde_json::Value)> {
-        let mut out: Vec<_> = std::fs::read_dir(f.home.join("boxes/web-main/inbox"))
+        let mut out: Vec<_> = std::fs::read_dir(crate::state::boxes::inbox(&f.home, "web-main"))
             .unwrap()
             .flatten()
             .map(|e| {
@@ -984,9 +984,8 @@ mod tests {
             "q-0b000005",
             &question_envelope("q-0b000005", "x").replace("\"schema\":1", "\"schema\":2"),
         );
-        // There is no "kind skein does not read yet" row any more: since slice 8 every kind in
-        // `KINDS` has its judge, and a kind outside `KINDS` is the `poem` row above, refused
-        // before any judge reads it.
+        // Every kind in `KINDS` has its judge, so the only unread kind is one outside `KINDS`:
+        // the `poem` row above, refused before any judge reads it.
 
         assert!(pass().is_empty());
         assert_eq!(questions(), vec![], "a refused envelope reached the owner");
@@ -1392,7 +1391,8 @@ mod tests {
 
         // A lost answer is still put back, from skein's copy and its records.
         for (name, _) in messages(&f) {
-            std::fs::remove_file(f.home.join("boxes/web-main/inbox").join(name)).unwrap();
+            std::fs::remove_file(crate::state::boxes::inbox(&f.home, "web-main").join(name))
+                .unwrap();
         }
         assert_eq!(crate::inbox::keep(&web_main()).1, Vec::<String>::new());
         assert_eq!(states(&f), before, "a lost answer was not put back");

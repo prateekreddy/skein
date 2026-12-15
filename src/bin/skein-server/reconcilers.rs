@@ -1,12 +1,14 @@
 //! The reconcilers this server runs on `skein::reconcile`'s registry, and `/api/reconcilers`, which
 //! lists each with its last run and result (SKEIN-1516, SKEIN-1523).
 //!
-//! Four loops are not on it, each for a reason the trait cannot carry, and `main` starts them:
+//! Six loops are not on it, and `main` starts them; each is named in [`OUTSIDE`] with why, and the
+//! Fleet page lists them under the registry's. Three for a reason the trait cannot carry:
 //! `fence::beat`, which must stop the process the moment the volume is taken over, on a thread of
-//! its own so a busy runtime cannot delay it; `dockerd::watch_forever`, on its own OS thread;
-//! `jobs::watch_jobs`, whose look is timed while it runs (`jobs::pulse::timed`), so a sandbox that
-//! stops answering is said mid-pass, which a pass that only reports when it ends cannot do; and
-//! the inbox and outbox watchers.
+//! its own so a busy runtime cannot delay it; `dockerd::watch_forever`, whose look blocks for the
+//! grace period and keeps its own backoff, on its own OS thread; and `jobs::watch_jobs`, whose look
+//! is timed while it runs (`jobs::pulse::timed`), so a sandbox that stops answering is said
+//! mid-pass, which a pass that only reports when it ends cannot do. The inbox and outbox watchers
+//! and the look at the paired machines are one pass on a timer, and are not moved yet.
 
 use super::*;
 use skein::reconcile::Reconciler;
@@ -409,4 +411,127 @@ pub(super) fn start_reconcilers() {
 /// Every reconciler this server runs, with its last run and result: `skein::reconcile::Status`.
 pub(super) async fn api_reconcilers() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "reconcilers": skein::reconcile::registry().view() }))
+}
+
+/// One loop the server runs by itself that is not on the registry: what it keeps, why it is kept
+/// outside, and the text in `main` that starts it.
+#[derive(serde::Serialize)]
+pub(super) struct Outside {
+    pub name: &'static str,
+    pub keeps: &'static str,
+    pub why: &'static str,
+    /// Text that occurs once in `serve`, where the loop is started: how the test below finds it,
+    /// and read by nothing else.
+    #[serde(skip)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    site: &'static str,
+}
+
+/// A loop that is a plain tick and one blocking pass, which the registry could run as it is.
+const NOT_MOVED: &str = "not moved onto it yet: one pass on a timer, which the registry could run";
+
+/// **Every unattended loop `serve` starts besides the registry's**, for the Fleet page (SKEIN-1523):
+/// so that what runs with nobody watching is listed in one place, the registry's with its last run
+/// and these with why they have none. What a person starts (a repo move, a terminal, an upload) is
+/// not here: it follows that person's request and ends with it. The event stream is not either: it
+/// runs only while a page listens.
+pub(super) const OUTSIDE: &[Outside] = &[
+    Outside {
+        name: "fleet owner",
+        keeps: "this machine the owner of the fleet's volume",
+        why: "it stops this server the moment another machine takes the volume over, on a thread \
+              of its own so that nothing busy can delay it",
+        site: ".name(\"fleet-owner\".into())",
+    },
+    Outside {
+        name: "docker",
+        keeps: "dockerd running for the boxes that use it",
+        why: "a look waits out dockerd's grace period, up to five minutes, and keeps its own \
+              backoff, where the registry waits a fixed time between passes",
+        site: ".name(\"docker-watchdog\".into())",
+    },
+    Outside {
+        name: "heavy jobs",
+        keeps: "the heavy-work queue: each job granted, started and ended",
+        why:
+            "its look is timed while it runs, so a sandbox that stops answering is said before the \
+              pass ends, and a pass on the registry says nothing until it ends",
+        site: "skein::jobs::watch_jobs(",
+    },
+    Outside {
+        name: "inboxes",
+        keeps: "each box's inbox holding every answer skein recorded for it",
+        why: NOT_MOVED,
+        site: "skein::inbox::watch_inboxes()",
+    },
+    Outside {
+        name: "outboxes",
+        keeps: "each box's outbox copied, and each new request answered received or refused",
+        why: NOT_MOVED,
+        site: "skein::inbox::watch_outboxes()",
+    },
+    Outside {
+        name: "paired machines",
+        keeps: "each paired machine told this one's status, and its own heard",
+        why: NOT_MOVED,
+        site: "start_machine_look(skein::config::skein_home())",
+    },
+];
+
+/// [`OUTSIDE`], for the Fleet page: it does not change while the server runs, so the page asks once.
+pub(super) async fn api_reconcilers_outside() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "outside": OUTSIDE }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **Every loop `serve` starts is on the registry or in [`OUTSIDE`]** (SKEIN-1523). Read from
+    /// the source, from `serve` to the router: each statement that starts a loop (`tokio::spawn(`,
+    /// a `std::thread::Builder`) and the one call that starts one elsewhere
+    /// (`start_machine_look`, in `pairing.rs`). Each entry's site is there once, and there are as
+    /// many entries as starts.
+    ///
+    /// What would make it fail: a loop started in `serve` and not listed (one more start than
+    /// entries); an entry for a loop no longer started there (its site gone); two entries naming
+    /// one start (a site twice); or two entries with one name.
+    #[test]
+    fn every_loop_the_server_starts_is_on_the_registry_or_listed_outside_it() {
+        let main = include_str!("main.rs");
+        let from = main.find("async fn serve(").expect("main.rs has serve");
+        let to = main
+            .find("let app = Router::new()")
+            .expect("serve builds the router");
+        let serve = &main[from..to];
+        let starts = serve
+            .lines()
+            .map(str::trim_start)
+            .filter(|l| !l.starts_with("//"))
+            .filter(|l| {
+                l.starts_with("tokio::spawn(")
+                    || l.contains("std::thread::Builder::new()")
+                    || l.starts_with("start_machine_look(")
+            })
+            .count();
+        for o in OUTSIDE {
+            assert_eq!(
+                serve.matches(o.site).count(),
+                1,
+                "{}: its site {:?} is not started once in serve",
+                o.name,
+                o.site
+            );
+        }
+        assert_eq!(
+            starts,
+            OUTSIDE.len(),
+            "serve starts {starts} loops besides the registry's and OUTSIDE lists {}",
+            OUTSIDE.len()
+        );
+        let mut names: Vec<&str> = OUTSIDE.iter().map(|o| o.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), OUTSIDE.len(), "two entries share a name");
+    }
 }

@@ -374,7 +374,7 @@ mod tests {
         // Restored from `Drop`, so a failing assertion below cannot leave the root set for the
         // next test (SKEIN-696).
         let mut env = env_pins();
-        env.set("SKEIN_FLEET_ROOT", dir.join("boxes"));
+        env.set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
         let run = |script: &str| {
             std::process::Command::new("sh")
                 .arg("-c")

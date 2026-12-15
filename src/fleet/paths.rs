@@ -158,7 +158,9 @@ pub fn box_pidfile(name: &Name) -> String {
 /// Distinct from a repo's store on purpose: this is per-box and skein-owned, not project-scoped
 /// shared data, so nothing here crosses between boxes and it is not somewhere the user puts files.
 pub fn box_state_root() -> String {
-    skein_home().join("boxes").to_string_lossy().into_owned()
+    crate::state::boxes::root(&skein_home())
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]
@@ -371,7 +373,7 @@ mod tests {
     fn a_box_clones_one_branch_and_can_still_fetch_the_rest() {
         let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_FLEET_ROOT", dir.join("boxes"));
+        std::env::set_var("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
 
         let run = |script: &str| {
             std::process::Command::new("sh")

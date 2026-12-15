@@ -251,7 +251,7 @@ case "$mode" in
       rm -f "$dir/turn.precompact" 2>/dev/null || true
     fi
     case "$prev" in
-      waiting | blocked | needs-input | needs-decision | error | ended | done | working) ;;
+      waiting | blocked | error | ended | working) ;;
       # No note (an older skein wired PreCompact to a script that left none, or the hook never
       # fired) or a state this version does not know: fall back to the long-standing behaviour.
       *)

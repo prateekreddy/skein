@@ -35,7 +35,7 @@ pub fn realign_transcript(name: &Name) -> Result<usize, String> {
     use std::ffi::OsString;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-    let root_path = std::path::PathBuf::from(box_state(name)).join("claude-projects");
+    let root_path = crate::state::boxes::projects(&skein_home(), name.as_str());
     let target_name = OsString::from(transcript_slug(&format!("{}/tree", box_root(name))));
     let refused = |path: &std::path::Path| {
         format!(

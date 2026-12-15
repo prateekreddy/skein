@@ -613,7 +613,10 @@ mod tests {
         // measured at 383,606 files — so every run of this test recursively stats somebody's
         // running work to answer a question about two names. Nothing here is placed under the
         // root, which is what these assertions already assume: none of the boxes below is running.
-        env::set_var("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env::set_var(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
@@ -663,8 +666,10 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
-        pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        pins.set("SKEIN_HOME", &home).set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
@@ -690,7 +695,7 @@ mod tests {
         // And `places` that cannot be listed at all: the checkouts on disk stand in for it.
         fs::remove_dir_all(crate::state::places::dir(&home)).unwrap();
         fs::write(crate::state::places::dir(&home), b"not a directory").unwrap();
-        fs::create_dir_all(home.join("boxes").join("demo-fine").join("tree")).unwrap();
+        fs::create_dir_all(crate::state::boxes::of_box(&home, "demo-fine").join("tree")).unwrap();
         let views = load_views();
         let fine = views
             .iter()
@@ -720,8 +725,10 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
-        pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        pins.set("SKEIN_HOME", &home).set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
@@ -838,7 +845,7 @@ mod tests {
         // `/boxes` — this machine's live fleet, which has no `demo-task` in it (SKEIN-530). A
         // fleet root of its own and a real listening socket say "running" the way the sweep
         // actually asks: by being something that accepts on the box's socket.
-        let root = home.join("boxes");
+        let root = crate::testutil::fleet_root_beside(&home);
         env::set_var("SKEIN_FLEET_ROOT", &root);
         fs::create_dir_all(root.join("demo-task")).unwrap();
         let sock = root.join("demo-task/session.sock");
@@ -977,7 +984,7 @@ mod tests {
     fn a_running_box_with_no_signals_fact_is_not_counted_as_behind_the_wall() {
         let _g = env_lock();
         let home = tempdir();
-        let root = home.join("boxes");
+        let root = crate::testutil::fleet_root_beside(&home);
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &root);
         let mut config = load_config();
@@ -1085,7 +1092,7 @@ mod tests {
     fn a_box_relaunched_after_a_failed_start_does_not_read_failed_once_stopped() {
         let _g = env_lock();
         let home = tempdir();
-        let root = home.join("boxes");
+        let root = crate::testutil::fleet_root_beside(&home);
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", &root)
@@ -1217,7 +1224,7 @@ mod tests {
     /// relaunch tests; the caller holds `env_lock`.
     fn relaunch_fixture(kit: Option<&str>) -> (TempDir, EnvPins) {
         let home = tempdir();
-        let root = home.join("boxes");
+        let root = crate::testutil::fleet_root_beside(&home);
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", &root)
@@ -1405,7 +1412,10 @@ mod tests {
             row().stale
         );
 
-        place_down(&home.join("boxes"), Some("kit-of-an-older-skein"));
+        place_down(
+            &crate::testutil::fleet_root_beside(&home),
+            Some("kit-of-an-older-skein"),
+        );
         let (_, _crossing) = relaunch_crossing("exit 0");
         crate::fleet::ensure_box_session(&name).expect("the provisioning worked");
         assert_eq!(
@@ -1457,7 +1467,7 @@ mod tests {
             ("cargo test", "2026-12-15T10:00:00Z", 2),
             "[the job granted first, when, how many run]"
         );
-        for state in ["done", "idle", "ended", "live", "needs-input"] {
+        for state in ["idle", "ended", "live", "needs-input"] {
             assert!(
                 unattended_job(state, api).is_some(),
                 "{state} hid the box's jobs"

@@ -1215,7 +1215,7 @@ function fleetSummary(boxes, res) {
 
 // Which order the groups go in when the page is sorted by state: what needs you first, then work,
 // then what is quiet, then stopped.
-const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "done", "ended", "idle", "stale"];
+const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "ended", "idle", "stale"];
 
 // The colour each group's state word is drawn in.
 const FLEET_TONES = { attn: "wait", error: "attn", waiting: "wait", working: "work", stale: "stop" };
@@ -1351,6 +1351,41 @@ function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, 
     ? (a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0) || name(a, b)
     : (a, b) => rank(a.group) - rank(b.group) || name(a, b));
   return rows;
+}
+
+// The loops skein runs by itself, from the stream's `reconcilers` (or `/api/reconcilers`, each a
+// `reconcile::Status`; SKEIN-1523): one line each, `{ name, keeps, said, tone, ago }`. `said` is
+// "ok", or the failure in the reconciler's own words with how many passes in a row failed; `ago`
+// is how long since its last pass ended, at `now` (ms). A reconciler that has not finished a pass
+// says so rather than look like one that passed.
+function fleetReconcilers(list, now) {
+  if (!Array.isArray(list)) return [];
+  return list.filter(r => r && typeof r.name === "string").map(r => {
+    const ended = Date.parse(r.last_ended || "");
+    const ago = Number.isFinite(ended) ? `${fleetSpan(Math.max(0, now - ended) / 1000)} ago` : "";
+    let said, tone;
+    if (r.last === "failed") {
+      const times = r.failures > 1 ? ` (${r.failures} times in a row)` : "";
+      said = `failed${times}: ${r.error || "it gave no reason"}`;
+      tone = "fail";
+    } else if (r.last === "ok") {
+      said = "ok";
+      tone = "pass";
+    } else {
+      said = r.running ? "running its first pass" : "not run yet";
+      tone = "";
+    }
+    return { name: r.name, keeps: String(r.keeps || ""), said, tone, ago };
+  });
+}
+
+// The loops skein runs by itself that are not on its registry (SKEIN-1523), as
+// `/api/reconcilers/outside` lists them: what each keeps and why it is kept outside, said as is.
+// They have no last pass to say.
+function fleetOutside(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter(o => o && typeof o.name === "string" && o.name)
+    .map(o => ({ name: o.name, keeps: String(o.keeps || ""), why: String(o.why || "") }));
 }
 
 // A span of seconds, short: `40s`, `3 min`, `2 h 5 min`.
@@ -2051,7 +2086,6 @@ const GROUPS = [
   { key: "error", label: "error", match: s => s === "error" },
   { key: "attn", label: "needs you", match: s => ["needs-input", "needs-decision", "blocked"].includes(s) },
   { key: "waiting", label: "waiting", match: s => s === "waiting" },
-  { key: "done", label: "done", match: s => s === "done" },
   { key: "working", label: "working", match: s => ["working", "running", "live", "compacting"].includes(s) },
   { key: "ended", label: "ended", match: s => s === "ended" },
   { key: "idle", label: "idle", match: s => s === "idle" },
@@ -4397,7 +4431,7 @@ function railNote(box, groupOf) {
   if (g === "error") return "error";
   if (g === "stale") return "stopped";
   if (g === "working") return "";
-  if (g === "done" || g === "waiting") return box.age ? `done ${box.age}` : "done";
+  if (g === "waiting") return box.age ? `done ${box.age}` : "done";
   return g;
 }
 

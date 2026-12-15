@@ -556,6 +556,14 @@ pub(crate) fn close_listener(listener: std::os::unix::net::UnixListener) {
 }
 
 /// An RFC3339 timestamp `s` seconds in the past — for ageing a signal without sleeping.
+/// A test fleet's root beside its skein home: `<home>/boxes`. The same spelling as the home's own
+/// `boxes/` (`state::boxes::root`) and, in these fixtures, the same directory, which is why it has
+/// one helper rather than a join at every test that pins `$SKEIN_FLEET_ROOT`.
+pub(crate) fn fleet_root_beside(home: &std::path::Path) -> std::path::PathBuf {
+    // state-paths: a test fleet's root, which these fixtures put where the home's boxes/ is
+    home.join("boxes")
+}
+
 pub(crate) fn secs_ago(s: i64) -> String {
     (Utc::now() - chrono::Duration::seconds(s)).to_rfc3339()
 }
