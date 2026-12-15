@@ -126,6 +126,12 @@ fn token() -> Option<crate::secret::Secret> {
         .flatten()
 }
 
+/// The host terminal's credential, minted on first use where this process can write `private/`
+/// (SKEIN-1944). `None` where it cannot, and the API token is sent instead.
+fn host_token() -> Option<crate::secret::Secret> {
+    crate::apiauth::host_token().ok()
+}
+
 impl Server {
     /// Ask whether this fleet's server is serving: the fence question, which every server answers,
     /// fenced or not, and which writes nothing.
@@ -234,7 +240,10 @@ impl Server {
             addr = self.addr,
             len = body.len(),
         );
-        if let Some(token) = token() {
+        // The host terminal's credential when there is one, minted here on first use, so the
+        // command line keeps the routes the host's floor holds above the cockpit (SKEIN-1944);
+        // the API token otherwise, which every other route takes as well.
+        if let Some(token) = host_token().or_else(token) {
             // Exposed here and nowhere else: the request is the credential's delivery channel.
             head.push_str(&format!("Authorization: Bearer {}\r\n", token.expose()));
         }

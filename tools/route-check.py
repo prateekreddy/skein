@@ -32,7 +32,9 @@ WHAT IS READ.
     `*` or `/*` comment, after HTML and block comments are blanked (`without_comments`). `${…}`
     is kept as a placeholder, brace-counted. The method is the first `method: "X"` written after
     the URL, in a window of 400 characters that stops at the next `fetch(`; absent means GET, which
-    is fetch's own rule.
+    is fetch's own rule. A URL that is the second argument of `hostLine("X", …)` is asked for with
+    method X: the request the page shows to send from the Mac, for a route the host terminal's
+    floor holds (`cockpit/src/hostfloor.mjs`, SKEIN-1944). It is the page's caller of that route.
 
   A comment is blanked rather than deleted, so line numbers stay true. A `<!--` or `/*` opens a
   span only where it begins its line (or what is left of a line after a span closed on it), so one
@@ -285,6 +287,10 @@ def method_at(after):
     return best[1] if best else "GET"
 
 
+# `hostLine("DELETE", ` right before a URL: the method is the line's own, not a `method:` near it.
+HOST_LINE = re.compile(r'hostLine\(\s*"([A-Z]+)",\s*$')
+
+
 def asked_for(page):
     """`[(1-based line, path, method)]` for every `/api/` request `page` makes."""
     lines = lines_of(without_comments(page))
@@ -296,8 +302,9 @@ def asked_for(page):
         for i, c in enumerate(line):
             if c in "\"'`" and line.startswith("/api/", i + 1):
                 path, used = url_at(line[i + 1 :])
+                shown = HOST_LINE.search(line[:i])
                 after = "\n".join([line[i + 1 + used :]] + lines[n + 1 : n + 13])
-                out.append((n + 1, path, method_at(after)))
+                out.append((n + 1, path, shown.group(1) if shown else method_at(after)))
     return out
 
 
@@ -378,6 +385,8 @@ def self_check(pages):
     expect(asked_for('  fetch(`/api/x`, {method:"DELETE"})')[0][2], "DELETE", "the unspaced spelling")
     seen = asked_for('  fetch(`/api/a`, { headers: h })\n    .then(r => r.json());\n  fetch(`/api/b`, { method: "POST" });')
     expect([(p, m) for _, p, m in seen], [("/api/a", "GET"), ("/api/b", "POST")], "a request borrowed the method below it")
+    seen = asked_for('  hostLine("DELETE", `/api/c/${i}`)\n  fetch(`/api/d`, { method: "POST" });')
+    expect([(p, m) for _, p, m in seen], [("/api/c/${}", "DELETE"), ("/api/d", "POST")], "a host line's method was not its own")
     seen = asked_for('  idsSend(`/api/x`, { method: "DELETE" });\n  idsSend("/api/y", { method: "POST" });')
     expect([(p, m) for _, p, m in seen], [("/api/x", "DELETE"), ("/api/y", "POST")], "a DELETE read the POST below it")
     expect(asked_for("  fetch(`/api/c`);")[0][2], "GET", "the no-argument fetch")

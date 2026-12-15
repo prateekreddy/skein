@@ -711,7 +711,18 @@ async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>,
             // a secret nobody is shown is a secret nobody can use.
             false => match skein::apiauth::token() {
                 // `expose()` — see the note on `apiauth::token`. The URL is the delivery channel.
-                Ok(t) => println!("skein-server → http://{addr}/?t={}", t.expose()),
+                Ok(t) => {
+                    println!("skein-server → http://{addr}/?t={}", t.expose());
+                    // The host terminal's credential, minted here so a fleet that had none has one
+                    // from this start (SKEIN-1944). Never printed: it is read from the host's disk.
+                    if let Err(e) = skein::apiauth::host_token() {
+                        eprintln!(
+                            "skein-server: no host credential could be made ({e}); deleting, \
+                             removing a stored key and host actions are refused until \
+                             ~/.skein/private is writable"
+                        );
+                    }
+                }
                 Err(e) => println!(
                     "skein-server → http://{addr}\n  \
                      no API token could be created ({e}) — every API call will be refused until \

@@ -1,6 +1,7 @@
 //! The floors, through the real server: each kind of decision has a lowest surface allowed to
 //! answer it, read off the credential the call used (SKEIN-1565, TARGET 2c). Chat may answer a
-//! question, deny anything and stop a box; everything else is the cockpit's.
+//! question, deny anything and stop a box; deleting and removing a stored key are the host
+//! terminal's (SKEIN-1944); everything else is the cockpit's.
 
 use super::*;
 
@@ -214,7 +215,7 @@ fn the_cockpit_credential_is_unchanged() {
     std::fs::write(
         home.join("repos.json"),
         serde_json::json!([{"id": "web", "source": "https://example.com/web.git",
-            "store": store}])
+            "store": store, "agent": "claude"}])
         .to_string(),
     )
     .unwrap();
@@ -263,4 +264,120 @@ fn the_cockpit_credential_is_unchanged() {
     )
     .unwrap();
     assert_eq!(written["decision"], "allow", "{written}");
+}
+
+/// One request with `credential` as its `Bearer`, or as the cockpit's cookie when `cookie`.
+fn carrying(
+    addr: &str,
+    credential: &str,
+    cookie: bool,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> (u16, String) {
+    let auth = match cookie {
+        true => format!("Cookie: skein_api={credential}"),
+        false => format!("Authorization: Bearer {credential}"),
+    };
+    let mut raw = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{auth}\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    raw.extend_from_slice(body);
+    send(addr, &format!("{method} {path}"), &raw)
+}
+
+/// **The host terminal's floor: a delete and a stored key's removal refuse the cockpit's
+/// credential, as its link's cookie or as a `Bearer`, with a sentence naming the host terminal and
+/// the credential that does it; the host's credential reaches both; and the host's credential is
+/// never a browser session** (SKEIN-1944, owner answer Q6a).
+///
+/// One route of each class the floor holds: removing a repo (a delete) and forgetting a
+/// work-tracking connection's token (a stored key). The repo is still registered after the
+/// cockpit's call, so the refusal came before the handler, and gone after the host's. Host actions
+/// have no route on the floor (`apiauth::host_floor` says why). That the command line still
+/// reaches a floored route is `skein remove` in `cliclient.rs`, which goes through this gate.
+///
+/// **What would make it fail**: the gate not holding `apiauth::host_floor` (the cockpit's remove
+/// goes through, and the repo is gone); the floor held against the host's credential too
+/// (`surface` not reading it); the host's credential taken from the cookie or by the `?t=`
+/// exchange.
+#[test]
+fn the_host_floor_holds_deletes_and_stored_keys_at_the_host_terminal() {
+    let home = chat_home("floor-host");
+    let store = home.join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(
+        home.join("repos.json"),
+        serde_json::json!([{"id": "web", "source": "https://example.com/web.git",
+            "store": store, "agent": "claude"}])
+        .to_string(),
+    )
+    .unwrap();
+    let (_kid, addr) = serve(&home);
+    let registered = || {
+        std::fs::read_to_string(home.join("repos.json"))
+            .unwrap()
+            .contains("\"web\"")
+    };
+    let remove = br#"{"name":"web","confirm":"flag"}"#;
+    let held = |code: u16, raw: &str, what: &str| {
+        assert_eq!(
+            code, 403,
+            "{what} reached a route the host's floor holds: {raw}"
+        );
+        assert!(
+            raw.contains("This is done from the host terminal, not the cockpit")
+                && raw.contains("~/.skein/private/host-token")
+                && raw.contains(r#""floor":"host""#),
+            "{what} was refused without saying where it is done instead: {raw}"
+        );
+    };
+
+    for (method, path, body) in [
+        ("DELETE", "/api/repos/web", &remove[..]),
+        ("DELETE", "/api/sync/connections/plane/token", b""),
+    ] {
+        let (code, raw) = carrying(&addr, API_TOKEN, true, method, path, body);
+        held(
+            code,
+            &raw,
+            &format!("the cockpit's session, {method} {path}"),
+        );
+        let (code, raw) = carrying(&addr, API_TOKEN, false, method, path, body);
+        held(code, &raw, &format!("the API token, {method} {path}"));
+        let (code, raw) = carrying(&addr, HOST_TOKEN, true, method, path, body);
+        assert_eq!(
+            code, 401,
+            "the host's credential worked as a cookie, {method} {path}: {raw}"
+        );
+    }
+    assert!(registered(), "a refused remove removed the repo");
+
+    let (code, raw) = carrying(
+        &addr,
+        HOST_TOKEN,
+        false,
+        "DELETE",
+        "/api/sync/connections/plane/token",
+        b"",
+    );
+    assert!(
+        !raw.contains(r#""floor":"host""#),
+        "the host's credential was held below its own floor ({code}): {raw}"
+    );
+    let (code, raw) = carrying(&addr, HOST_TOKEN, false, "DELETE", "/api/repos/web", remove);
+    assert_eq!(code, 200, "the host could not remove the repo: {raw}");
+    assert!(
+        !registered(),
+        "the host's remove left the repo registered: {raw}"
+    );
+
+    let (_, raw) = http_get_unauthenticated(&addr, &format!("/?t={HOST_TOKEN}"));
+    assert!(
+        !raw.to_ascii_lowercase().contains("set-cookie"),
+        "the host's credential was exchanged for a cockpit session: {raw}"
+    );
 }

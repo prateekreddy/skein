@@ -12,7 +12,8 @@
 // The routes are the existing ones: `GET /api/fleet/git-grants` for the identities, their
 // credentials and the grants; `GET /api/github/repos?identity=` for what an identity reaches on
 // GitHub; `POST /api/fleet/git-credentials` to add a token, to replace one, and to change its ticks;
-// `DELETE /api/fleet/git-credentials/<id>`; `POST /api/fleet/git-probe` for "Check all now";
+// `DELETE /api/fleet/git-credentials/<id>`, shown to send from the Mac and never sent, since it is
+// the host terminal's (SKEIN-1944); `POST /api/fleet/git-probe` for "Check all now";
 // `DELETE /api/fleet/git-grants/<box>/<repo>`; and `GET /api/health` for the expiry reading.
 // Each token's own expiry is in `git-grants` as GitHub spelled it (`expires`, `expiry_asked`), and
 // the days left are counted here against this browser's clock (SKEIN-1669). An address GitHub
@@ -145,8 +146,9 @@ function idsForm(c) {
     return `<div class="idform" data-form="remove"><div id="idsrmsays">${esc(r.says)}</div>`
       + (r.lines.length ? `<div class="idlose">${r.lines.map(l => `<div class="idlrow" data-lose="${esc(l.box)}"><span class="mono">${esc(l.box)}</span><span class="mono dim">${esc(l.slug)}</span></div>`).join("")}</div>` : "")
       + r.notes.map(n => `<span class="dim">${esc(n)}</span>`).join("")
-      + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Keep it</button>`
-      + `<button type="button" class="btn danger" data-ids="remove-go"${busy ? " disabled" : ""}>${busy ? "Taking it back from the boxes…" : esc(r.button)}</button></div></div>`;
+      // Removing it is the host terminal's (SKEIN-1944): the request to send from the Mac.
+      + hostFloorHtml("Removing a stored token", hostLine("DELETE", `/api/fleet/git-credentials/${encodeURIComponent(c.id)}`))
+      + `<div class="idacts"><button type="button" class="btn" data-ids="cancel">Close</button></div></div>`;
   }
   return "";
 }
@@ -387,22 +389,6 @@ async function idsReplace(credId) {
     IDS.said[credId] = { text: "Replaced. Its ticks are as they were.", tone: "ok" };
   } catch (e) {
     IDS.said[credId] = idsRefused(e);
-  }
-  IDS.busy = "";
-  await loadIds();
-}
-async function idsRemove(credId) {
-  IDS.busy = credId;
-  drawIds();
-  try {
-    const d = await idsSend(`/api/fleet/git-credentials/${encodeURIComponent(credId)}`, { method: "DELETE" });
-    const problems = (d && d.problems) || [];
-    IDS.form = null;
-    IDS.said.top = problems.length
-      ? { text: `The token ${credId} is removed from this machine, but: ${problems.join(" ")}`, tone: "bad" }
-      : { text: `The token ${credId} is removed and taken back from every box.`, tone: "ok" };
-  } catch (e) {
-    IDS.said[credId] = { text: `Not removed: ${e.message}`, tone: "bad" };
   }
   IDS.busy = "";
   await loadIds();
@@ -667,7 +653,6 @@ if (idsEl) {
     else if (what === "app-go") { if (idnApp(IDS.open, IDS.grants).setup) idsSetUpApp(); else idsUseApp(); }
     else if (what === "move-go") idsMoveRepo();
     else if (what === "replace-go") idsReplace(cred);
-    else if (what === "remove-go") idsRemove(cred);
     else if (what === "add-go") idsAdd();
     else if (what === "page") { IDS.page[act.dataset.cred] = +act.dataset.to || 0; drawIds(); }
     else if (what === "more") idsMore(act.dataset.cred);

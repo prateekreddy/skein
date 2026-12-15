@@ -87,7 +87,9 @@ pub(super) async fn security_headers(
 /// The credential also says which surface the call is from (`apiauth::surface`, SKEIN-1565), and
 /// the gate puts that on the request for a route that holds answers to a floor (`reply.rs`). A
 /// chat credential is stopped here on every route outside the few chat may reach, before any
-/// handler runs, so a route added later is closed to chat the day it is added.
+/// handler runs, so a route added later is closed to chat the day it is added. A route the host
+/// terminal's floor holds (`apiauth::host_floor`) is refused here to anything but the host's own
+/// credential.
 pub(super) async fn gate(
     mut request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -97,6 +99,22 @@ pub(super) async fn gate(
             && !skein::apiauth::chat_may_reach(request.method(), request.uri().path())
         {
             return skein::apiauth::chat_refusal().into_response();
+        }
+        // The host terminal's floor (SKEIN-1944), held the same way and in the same place: before
+        // any handler, so a call the cockpit's credential makes to one of these routes does
+        // nothing at all. Not under the off switch, which is a server with no credentials, where
+        // nobody is the cockpit to be held below the host.
+        if surface < skein::apiauth::Surface::Host
+            && !skein::apiauth::disabled()
+            && skein::apiauth::host_floor(request.method(), request.uri().path())
+        {
+            let (code, body) = skein::apiauth::host_refusal(request.method(), request.uri().path());
+            return (
+                code,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                body,
+            )
+                .into_response();
         }
         request.extensions_mut().insert(surface);
         // The one place a connection stops being a stranger. Deliberately keyed on the credential

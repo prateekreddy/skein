@@ -233,19 +233,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return refuse_origin(ws, &headers);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/door.rs:151"]
+["src/bin/skein-server/door.rs:169"]
 line = "/// `?t=<token>` is exchanged for an `HttpOnly` cookie and redirected **back to the page that was"
 cited_by = ["docs/threat-model.md"]
 
-["src/bin/skein-server/door.rs:223"]
+["src/bin/skein-server/door.rs:241"]
 line = "pub(super) fn origin_ok(headers: &axum::http::HeaderMap) -> bool {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/door.rs:276"]
+["src/bin/skein-server/door.rs:294"]
 line = "pub(super) fn refuse_origin(ws: WebSocketUpgrade, headers: &axum::http::HeaderMap) -> Response {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/door.rs:296"]
+["src/bin/skein-server/door.rs:314"]
 line = "fn origin_refusal(origin: &str) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -290,27 +290,27 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:779"]
+["src/bin/skein-server/main.rs:790"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:785"]
+["src/bin/skein-server/main.rs:796"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:983"]
+["src/bin/skein-server/main.rs:994"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:991"]
+["src/bin/skein-server/main.rs:1002"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1001"]
+["src/bin/skein-server/main.rs:1012"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1011"]
+["src/bin/skein-server/main.rs:1022"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 

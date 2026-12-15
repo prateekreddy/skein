@@ -8,8 +8,9 @@
 // `GET /api/fleet/git-grants`) and its work tracking (`sync_connection` and `plane_project`, from
 // the connections in `GET /api/sync`),
 // `GET /api/boxes/<name>/unpushed` per box, `POST /api/boxes/<name>/restart`, and
-// `DELETE /api/repos/<id>` with `{"name": <typed>}`, which deletes the repo's boxes first and is
-// refused unless the repo's id was typed, and `POST /api/repos/<id>/archive` with
+// `DELETE /api/repos/<id>` with `{"name": <id>}`, which deletes the repo's boxes first and is the
+// host terminal's (SKEIN-1944), so the dialog shows it to send from the Mac rather than sending it,
+// and `POST /api/repos/<id>/archive` with
 // `{"archived": true|false}` (SKEIN-1657), the safe step Remove offers beside itself: it stops the
 // repo's boxes and keeps everything, and no box of it starts until it is unarchived.
 //
@@ -19,7 +20,8 @@
 // the code that starts it there; once recorded it reads "moved to", lists what the copy left here
 // holds and its disk (`GET /api/repos/<id>/copy-left-behind`), and offers Bring it back here and
 // Delete the copy here (`POST /api/repos/<id>/bring-back` and `…/delete-copy` with `{"name"}`), each
-// in a dialog that says its cost and takes the name typed again. On the machine it reached, the code
+// in a dialog that says its cost. Bring it back takes the name typed again; Delete the copy here is
+// the host terminal's (SKEIN-1944), so its dialog shows the request to send from the Mac. On the machine it reached, the code
 // to carry back and a field for the answer (`POST /api/repos/<id>/finish-arrival` with `{"code"}`).
 // Each route is the command's own function; the command itself is not shown, because there is no
 // `skein` on the host or in a box shell to type it into (SKEIN-1939).
@@ -302,7 +304,6 @@ function renderRepoRemove() {
   const id = RP.id;
   const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
   const r = repoRemoval(id, rows, RP.losses, { github: !!(RP.rec && RP.rec.slug), machineOnly: !!(RP.rec && RP.rec.machine_only) });
-  const armed = repoRemoveArmed(id, RP.rm.typed) && !RP.rm.busy;
   el.innerHTML = `<div class="rpcard" role="dialog" aria-label="Remove ${esc(id)} from skein">`
     + `<div class="rpchead"><h2>Remove ${esc(id)} from skein</h2><span class="grow"></span><button type="button" class="btn quiet" data-rm="close" aria-label="Close">×</button></div>`
     + `<div class="rpcbody"><div id="rprmsays">${esc(r.says)}</div>`
@@ -318,13 +319,13 @@ function renderRepoRemove() {
     }).join("")}</div>` : "")
     + (r.lines.some(l => saveOffered(RP.losses[l.name])) ? `<div class="dim" id="rpsavesays">${esc(SAVE_SAYS)}</div>` : "")
     + `<div class="dim">${esc(r.kept)}</div>`
-    + `<label class="rptype">Type <span class="mono">${esc(id)}</span> to confirm<input type="text" id="rptyped" value="${esc(RP.rm.typed)}" spellcheck="false" autocomplete="off" aria-label="The repo's name"></label>`
-    + `<div class="rpsaid bad" id="rprmsaid" aria-live="polite">${esc(RP.rm.said)}</div></div>`
+    // The removal itself is the host terminal's (SKEIN-1944): the request to send from the Mac,
+    // which names the repo the way typing it here used to.
+    + hostFloorHtml("Removing a repo", hostLine("DELETE", `/api/repos/${encodeURIComponent(id)}`, { name: id })) + `</div>`
     + `<div class="rpcfoot"><span class="dim" id="rprmfoot">${esc(r.foot)}</span><span class="grow"></span>`
     + `<button type="button" class="btn quiet" data-rm="recheck">Check again</button>`
     + (RP.rec && !RP.rec.archived ? `<button type="button" class="btn" data-rm="archive" title="${esc(repoArchive(RP.rec, rows).says)}">Archive instead</button>` : "")
-    + `<button type="button" class="btn" data-rm="close">Keep ${esc(id)}</button>`
-    + `<button type="button" class="btn danger" id="rprmgo"${armed ? "" : " disabled"}>${esc(RP.rm.busy ? "Removing…" : r.button)}</button></div></div>`;
+    + `<button type="button" class="btn" data-rm="close">Keep ${esc(id)}</button></div></div>`;
 }
 function closeRepoRemove() { RP.rm = { open: false, typed: "", busy: false, said: "" }; repoSaves = {}; renderRepoRemove(); }
 async function repoSaveBox(name) {
@@ -337,33 +338,6 @@ async function repoSaveBox(name) {
   if (!RP.rm.open) return;
   repoSaves[name] = said;
   renderRepoRemove();
-}
-async function removeRepoNow() {
-  const id = RP.id;
-  if (!repoRemoveArmed(id, RP.rm.typed) || RP.rm.busy) return;
-  RP.rm.busy = true; RP.rm.said = "";
-  renderRepoRemove();
-  let d;
-  try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}`, {
-      method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: RP.rm.typed.trim() }),
-    });
-    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    d = await r.json().catch(() => ({}));
-  } catch (e) {
-    RP.rm.busy = false; RP.rm.said = `Not removed: ${e.message}`;
-    renderRepoRemove();
-    loadBoxes();
-    return;
-  }
-  for (const name of d.deleted || []) if (NX.tabs.includes(name)) closeBox(name);
-  closeRepoRemove();
-  RP = { id: "", rec: null, kinds: null, ids: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
-  go("fleet");
-  await Promise.all([loadBoxes(), loadRepos()]);
-  // Said in the page, above the fleet it has gone back to, and it stays until it is closed: the
-  // repo's own page is gone, and a browser alert leaves nothing to read afterwards (SKEIN-1670).
-  if ((d.warnings || []).length) notice(`${id} is removed, but: ${d.warnings.join(" ")}`, "warn");
 }
 // The safe step for one box: its Agent tab opened with the request typed and not sent, as a box's
 // own Delete does (`askAgentToPush`). The page leaves the repo for the box, so Remove closes.
@@ -387,16 +361,6 @@ document.addEventListener("click", e => {
   if (push) { repoAskPush(push.dataset.push); return; }
   const save = e.target.closest("[data-save]");
   if (save) { repoSaveBox(save.dataset.save); return; }
-  if (e.target.closest("#rprmgo")) removeRepoNow();
-});
-document.addEventListener("input", e => {
-  if (e.target.id !== "rptyped") return;
-  RP.rm.typed = e.target.value;
-  const go = document.getElementById("rprmgo");
-  if (go) go.disabled = !repoRemoveArmed(RP.id, RP.rm.typed) || RP.rm.busy;
-});
-document.addEventListener("keydown", e => {
-  if (RP.rm.open && e.key === "Enter" && e.target.id === "rptyped") removeRepoNow();
 });
 
 // ---------- a repo in a move (SKEIN-1774) ----------
@@ -508,45 +472,35 @@ function renderRepoMoveBox() {
   } else {
     body += `<div class="dim" id="rpmvsafe">${esc(a.safe)}</div>`;
   }
-  body += `<label class="rptype">Type <span class="mono">${esc(id)}</span> to confirm<input type="text" id="rpmvtyped" value="${esc(repoMv.typed)}" spellcheck="false" autocomplete="off" aria-label="The repo's name"></label>`
-    + `<div class="rpsaid bad" id="rpmvboxsaid" aria-live="polite">${esc(repoMv.dsaid)}</div>`;
+  body += del
+    ? hostFloorHtml("Deleting the copy left here", hostLine("POST", `/api/repos/${encodeURIComponent(id)}/delete-copy`, { name: id }))
+    : `<label class="rptype">Type <span class="mono">${esc(id)}</span> to confirm<input type="text" id="rpmvtyped" value="${esc(repoMv.typed)}" spellcheck="false" autocomplete="off" aria-label="The repo's name"></label>`
+      + `<div class="rpsaid bad" id="rpmvboxsaid" aria-live="polite">${esc(repoMv.dsaid)}</div>`;
   el.innerHTML = `<div class="rpcard" role="dialog" aria-label="${esc(a.button)}">`
     + `<div class="rpchead"><h2>${esc(a.button)}: ${esc(id)}</h2><span class="grow"></span><button type="button" class="btn quiet" data-mv="close" aria-label="Close">×</button></div>`
     + `<div class="rpcbody">${body}</div>`
     + `<div class="rpcfoot"><span class="grow"></span><button type="button" class="btn" data-mv="close">Keep it as it is</button>`
-    + `<button type="button" class="btn${del ? " danger" : ""}" id="rpmvboxgo"${armed ? "" : " disabled"}>${esc(repoMv.busy ? (del ? "Deleting…" : "Bringing it back…") : a.go)}</button></div></div>`;
+    + (del ? "" : `<button type="button" class="btn" id="rpmvboxgo"${armed ? "" : " disabled"}>${esc(repoMv.busy ? "Bringing it back…" : a.go)}</button>`)
+    + `</div></div>`;
 }
 function closeRepoMoveBox() { repoMv.open = ""; repoMv.typed = ""; repoMv.dsaid = ""; renderRepoMoveBox(); }
 async function repoMoveBoxGo() {
   const id = RP.id;
-  const del = repoMv.open === "del";
-  if (!repoRemoveArmed(id, repoMv.typed) || repoMv.busy) return;
+  // Only Bring it back is pressed here; Delete the copy here is the host terminal's (SKEIN-1944).
+  if (repoMv.open !== "back" || !repoRemoveArmed(id, repoMv.typed) || repoMv.busy) return;
   repoMv.busy = true; repoMv.dsaid = "";
   renderRepoMoveBox();
-  let d;
   try {
     const name = repoMv.typed.trim();
-    const r = del
-      ? await fetch(`/api/repos/${encodeURIComponent(id)}/delete-copy`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) })
-      : await fetch(`/api/repos/${encodeURIComponent(id)}/bring-back`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/bring-back`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
     if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
-    d = await r.json().catch(() => ({}));
   } catch (e) {
-    repoMv.busy = false; repoMv.dsaid = `${del ? "Not deleted" : "Not brought back"}: ${e.message}`;
+    repoMv.busy = false; repoMv.dsaid = `Not brought back: ${e.message}`;
     renderRepoMoveBox();
     return;
   }
   repoMv.busy = false;
   closeRepoMoveBox();
-  if (del) {
-    RP = { id: "", rec: null, kinds: null, ids: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
-    repoMv = repoMvFresh("");
-    go("fleet");
-    await Promise.all([loadBoxes(), loadRepos()]);
-    const warn = (d.warnings || []).length ? ` But: ${d.warnings.join(" ")}` : "";
-    notice(`The copy of ${id} left here is deleted: ${(d.removed || []).length} place${(d.removed || []).length === 1 ? "" : "s"} removed. ${id} on the machine it went to is not touched.${warn}`, warn ? "warn" : "");
-    return;
-  }
   repoMv.said = { text: `${id} is back here. Its boxes start again when started.`, tone: "ok" };
   await Promise.all([loadRepoPage(id), loadBoxes(), loadRepos()]);
 }
@@ -675,7 +629,6 @@ if (repoEl) {
     if (e.target.closest("#rprm")) {
       RP.rm = { open: true, typed: "", busy: false, said: "" };
       renderRepoRemove();
-      document.getElementById("rptyped")?.focus();
     }
   });
   repoEl.addEventListener("change", e => {

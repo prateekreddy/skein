@@ -4,3 +4,7 @@
   .notice + .notice { border-top:1px solid var(--line); }
   .notice.warn { border-left-color:var(--waiting); }
   .notice .ntext { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; white-space:pre-line; }
+  /* The host terminal's floor (SKEIN-1944): the request to send from the Mac instead. */
+  .hostfloor { display:flex; flex-direction:column; gap:6px; padding:8px 10px; border-left:2px solid var(--waiting); background:var(--panel); font-size:12px; }
+  .hostfloor .hfcmd { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:11px; }
+  .hostfloor .hfcmd .mono { user-select:all; overflow-wrap:anywhere; color:var(--text); }

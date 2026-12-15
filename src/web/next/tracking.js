@@ -2,13 +2,14 @@
 //
 // One card per connection, each its gateway URL and the Plane token skein mints each box its own
 // token with, saved whole as a field changes; Forget takes the stored token back and Remove the
-// connection, each asked in its card first; and Add a connection, a blank card that saves once it
+// connection, each asked in its card first and then shown as the request to send from the Mac,
+// since both are the host terminal's (SKEIN-1944); and Add a connection, a blank card that saves once it
 // has a URL. What each says is cockpit/src/tracking.mjs; this asks and draws. A repo chooses its
 // connection on its page (repo.js) and a box is wired up from its settings (box-settings.js).
 //
 // The routes are the existing ones: `GET /api/sync`, `POST /api/sync/connections` (the whole card;
-// a token only when one was typed), `DELETE /api/sync/connections/<id>/token` and
-// `DELETE /api/sync/connections/<id>`, each answering the new `GET /api/sync` with a `warning` when
+// a token only when one was typed), and `DELETE /api/sync/connections/<id>/token` and
+// `DELETE /api/sync/connections/<id>`, which the page shows and never sends, each answering the new `GET /api/sync` with a `warning` when
 // there is something left to do.
 //
 // A token is typed into a password field and read from it when the request is made. It is never
@@ -60,11 +61,14 @@ function trkCardHtml(c) {
     + `<div class="idacts"><span class="idsays" data-used>${esc(k.used)}</span><span class="pgrow"></span>`
     + (c.token_set ? `<button type="button" class="btn" data-trk="forget"${busy ? " disabled" : ""}>Forget token</button>` : "")
     + `<button type="button" class="btn danger" data-trk="remove"${busy ? " disabled" : ""}>Remove</button></div>`
-    + (ask === "forget" ? `<div class="idform" data-ask="forget"><span>${esc(k.forgetSays)}</span><div class="idacts">`
-      + `<button type="button" class="btn" data-trk="cancel">Keep it</button><button type="button" class="btn danger" data-trk="forget-go"${busy ? " disabled" : ""}>Forget the token</button></div></div>` : "")
-    + (ask === "remove" ? `<div class="idform" data-ask="remove"><span>${esc(k.removeSays)}</span><div class="idacts">`
-      + `<button type="button" class="btn" data-trk="cancel">${k.canRemove ? "Keep it" : "Close"}</button>`
-      + (k.canRemove ? `<button type="button" class="btn danger" data-trk="remove-go"${busy ? " disabled" : ""}>Remove ${esc(c.label || id)}</button>` : "") + `</div></div>` : "")
+    // Forgetting the token and removing the connection are the host terminal's (SKEIN-1944): each
+    // asks here, says its cost, and shows the request to send from the Mac.
+    + (ask === "forget" ? `<div class="idform" data-ask="forget"><span>${esc(k.forgetSays)}</span>`
+      + hostFloorHtml("Forgetting a stored token", hostLine("DELETE", `/api/sync/connections/${encodeURIComponent(id)}/token`))
+      + `<div class="idacts"><button type="button" class="btn" data-trk="cancel">Close</button></div></div>` : "")
+    + (ask === "remove" ? `<div class="idform" data-ask="remove"><span>${esc(k.removeSays)}</span>`
+      + (k.canRemove ? hostFloorHtml("Removing a connection", hostLine("DELETE", `/api/sync/connections/${encodeURIComponent(id)}`)) : "")
+      + `<div class="idacts"><button type="button" class="btn" data-trk="cancel">Close</button></div></div>` : "")
     + `<div class="idsaid${said && said.tone ? ` ${said.tone}` : ""}" data-said aria-live="polite">${esc((said && said.text) || "")}</div></div>`;
 }
 function trkNewHtml() {
@@ -144,23 +148,6 @@ async function trkSave(card) {
   for (const i of trkEl.querySelectorAll(`[data-conn="${CSS.escape(id)}"] input[data-field]`)) i.value = i.defaultValue;
   drawTracking();
 }
-async function trkDrop(id, kind) {
-  TRK.busy = id;
-  drawTracking();
-  const url = kind === "forget" ? `/api/sync/connections/${encodeURIComponent(id)}/token` : `/api/sync/connections/${encodeURIComponent(id)}`;
-  try {
-    const s = await trkSend(url, { method: "DELETE" });
-    TRK.status = s; TRK.ask = null;
-    const said = kind === "forget" ? "Its token is forgotten." : `${id} is removed.`;
-    if (kind === "forget") TRK.said[id] = { text: s.warning ? `${said} ${s.warning}` : said, tone: s.warning ? "bad" : "ok" };
-    else TRK.said.top = { text: s.warning ? `${said} ${s.warning}` : said, tone: s.warning ? "bad" : "ok" };
-  } catch (e) {
-    TRK.said[id] = { text: `${kind === "forget" ? "Not forgotten" : "Not removed"}: ${e.message}`, tone: "bad" };
-  }
-  TRK.busy = "";
-  drawTracking();
-}
-
 if (trkEl) {
   trkEl.addEventListener("change", e => {
     const card = e.target.closest("[data-conn]");
@@ -181,7 +168,5 @@ if (trkEl) {
     if (act === "cancel-new") { TRK.adding = false; delete TRK.said[""]; drawTracking(); }
     else if (act === "cancel") { TRK.ask = null; drawTracking(); }
     else if (act === "forget" || act === "remove") { TRK.ask = { id, kind: act }; delete TRK.said[id]; drawTracking(); }
-    else if (act === "forget-go") trkDrop(id, "forget");
-    else if (act === "remove-go") trkDrop(id, "remove");
   });
 }

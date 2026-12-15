@@ -873,7 +873,7 @@ fn forgetting_a_write_token_answers_with_what_the_boxes_could_not_give_back() {
 
     let raw = format!(
         "DELETE /api/fleet/git-credentials/acme-thing HTTP/1.1\r\nHost: {addr}\r\n\
-         Authorization: Bearer {API_TOKEN}\r\nConnection: close\r\n\r\n"
+         Authorization: Bearer {HOST_TOKEN}\r\nConnection: close\r\n\r\n"
     );
     let (st, body) = send(&addr, "DELETE a write token", raw.as_bytes());
     assert_eq!(st, 200, "the reply carries what the boxes said: {body}");
@@ -1029,7 +1029,7 @@ fn the_token_pass_empties_the_boxes_of_a_repo_that_is_already_archived() {
     let _kid = Kid(child);
     let raw = format!(
         "DELETE /api/fleet/git-credentials/acme-thing HTTP/1.1\r\nHost: {addr}\r\n\
-         Authorization: Bearer {API_TOKEN}\r\nConnection: close\r\n\r\n"
+         Authorization: Bearer {HOST_TOKEN}\r\nConnection: close\r\n\r\n"
     );
     let (st, body) = send(&addr, "DELETE a write token", raw.as_bytes());
     assert_eq!(st, 200, "{body}");

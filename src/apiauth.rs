@@ -311,16 +311,57 @@ pub fn authorised(headers: &HeaderMap) -> bool {
 /// Where an answer came from, weakest first (SKEIN-1565, TARGET 2c). Read from the credential a
 /// call carried and never from its body: a body is whatever the caller chose to write.
 ///
-/// Two surfaces, because two credentials. The owner's cockpit link and the host's command line
-/// carry the same `api-token`, so the API cannot tell them apart, and both are [`Surface::Cockpit`]
-/// here. The host terminal's own floor (deletes, stored keys, host acts) is therefore not yet held
-/// above the cockpit's; what this does hold is that chat reaches none of them.
+/// Three surfaces, because three credentials. The cockpit holds the `api-token`, as its link and
+/// then its cookie. The host terminal holds [`host_token`] as well, which nothing serves and no
+/// page is given, so a call carrying it can only have been sent by something that reads
+/// `$SKEIN_HOME/private/` on the host: `skein` itself, or a `curl` the person runs there
+/// (SKEIN-1944). That is what lets the host terminal's floor, owner answer Q6a's "deletes, stored
+/// keys and host actions are Host terminal", be held above the cockpit's ([`host_floor`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Surface {
     /// The chat bridge's credential, [`chat_token`]: answer a question, deny anything, stop a box.
     Chat,
-    /// The fleet's API token, as the cockpit and the host's command line hold it.
+    /// The fleet's API token, as the cockpit holds it.
     Cockpit,
+    /// The host terminal's credential, [`host_token`]: everything the cockpit may do, and the
+    /// routes [`host_floor`] holds above it.
+    Host,
+}
+
+/// `$SKEIN_HOME/private/host-token`, beside [`token_path`] and as far out of a box's reach.
+pub fn host_token_path_in(home: &std::path::Path) -> std::path::PathBuf {
+    crate::config::private_dir_in(home).join("host-token")
+}
+
+/// **The host terminal's credential, minting one the first time it is asked for** (SKEIN-1944).
+///
+/// Minted the way [`chat_token`] is: by this function and nothing else, in a process that can
+/// write `$SKEIN_HOME/private/`, 256 bits from the kernel drawn apart from the API token's. Its
+/// callers are skein-server as it starts, so a fleet that had none before has one from its next
+/// start, and the `skein` command line, which sends it on every call it makes through the server.
+/// No route mints it, returns it or puts it in a page, and a box, which has no `private/` bound in,
+/// cannot read the file; on the host it is `~/.skein/private/host-token`, which is where a person's
+/// `curl` reads it from.
+///
+/// It is never a browser session: the `?t=` exchange ([`matches`]) and the cookie compare with the
+/// API token only, so this is honoured as `Authorization: Bearer` and nowhere else.
+pub fn host_token() -> Result<crate::secret::Secret, String> {
+    let path = host_token_path_in(&crate::config::skein_home());
+    if let Ok(Some(existing)) = crate::secret::read(&path) {
+        return Ok(existing);
+    }
+    if NEVER_MINT.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("this fleet does not own the volume, so it mints no token there".to_string());
+    }
+    crate::secret::make_dir(&crate::config::private_dir())?;
+    crate::secret::mint(&path, 32)
+}
+
+/// The host credential as it is on disk now, or `None`: read, never minted.
+pub fn host_token_stored() -> Option<crate::secret::Secret> {
+    crate::secret::read(&host_token_path_in(&crate::config::skein_home()))
+        .ok()
+        .flatten()
 }
 
 /// `$SKEIN_HOME/private/chat-token`, beside [`token_path`] and as far out of a box's reach.
@@ -357,6 +398,9 @@ pub fn chat_token() -> Result<crate::secret::Secret, String> {
 /// floor, and the auth-off switch does not lift it, since the switch is about callers with no
 /// credential. It is read, never minted, here: a fleet whose bridge never asked for one has no chat
 /// credential at all.
+///
+/// The host credential is looked for next, and only as a `Bearer`: a cookie is the cockpit's, so
+/// it can never carry the host's floor.
 pub fn surface(headers: &HeaderMap) -> Option<Surface> {
     let bearer = headers
         .get(axum::http::header::AUTHORIZATION)
@@ -370,8 +414,60 @@ pub fn surface(headers: &HeaderMap) -> Option<Surface> {
                 return Some(Surface::Chat);
             }
         }
+        if host_token_stored().is_some_and(|host| host.same(offered)) {
+            return Some(Surface::Host);
+        }
     }
     authorised(headers).then_some(Surface::Cockpit)
+}
+
+/// **The routes owner answer Q6a holds at the host terminal** (SKEIN-1944): "deletes, stored keys
+/// and host actions are Host terminal". Matched on the method and whole path segments, as
+/// [`chat_may_reach`] is, so nothing that merely begins like one of these is caught or let off.
+///
+/// * **Deletes**: removing a repo with its boxes, deleting the copy a move left behind, and
+///   destroying a box.
+/// * **Stored keys**: removing a stored GitHub credential, a work-tracking connection, or the token
+///   a connection holds.
+///
+/// **Host actions have no route here, because none is the cockpit's to take.** Making, destroying
+/// and resizing the fleet sandbox are lines skein shows and the person runs on the host
+/// (`docs/decisions/warden-audits-and-observes.md`); `POST /api/fleet/resize` only ever refuses with
+/// those lines. The one act the warden performs when asked, an SSH tunnel to another machine, is
+/// asked for by pairing and by reopening a paired machine's tunnel, and is left at the cockpit as an
+/// open question for the owner, since the decision above made it the warden's own job.
+///
+/// What else is not here is left at the cockpit on purpose, and listed with the reason in the
+/// threat model's row for this credential: storing a key (the owner's answer of 2026-12-09 is that
+/// tokens are entered only in the cockpit), forgetting a paired machine (the same route dismisses a
+/// note), withdrawing a grant (it takes access away), and the deletes that tidy up after the page
+/// itself (an abandoned upload, a memory the owner edits there).
+pub fn host_floor(method: &axum::http::Method, path: &str) -> bool {
+    let parts: Vec<&str> = path.strip_prefix('/').unwrap_or("").split('/').collect();
+    matches!(
+        (method.as_str(), parts.as_slice()),
+        ("DELETE", ["api", "repos", _])
+            | ("POST", ["api", "repos", _, "delete-copy"])
+            | ("POST", ["api", "boxes", _, "destroy"])
+            | ("DELETE", ["api", "fleet", "git-credentials", _])
+            | ("DELETE", ["api", "sync", "connections", _])
+            | ("DELETE", ["api", "sync", "connections", _, "token"])
+    )
+}
+
+/// What the cockpit's credential is told on a route [`host_floor`] holds: where it is done instead,
+/// with the header that does it. JSON, as every route's own refusal is, so the page and `skein`
+/// read it the same way.
+pub fn host_refusal(method: &axum::http::Method, path: &str) -> (StatusCode, String) {
+    let error = format!(
+        "This is done from the host terminal, not the cockpit: deleting and removing a stored key \
+         each need the host's own credential. On your Mac, send the same request with \
+         `Authorization: Bearer $(cat ~/.skein/private/host-token)` ({method} {path})."
+    );
+    (
+        StatusCode::FORBIDDEN,
+        serde_json::json!({"ok": false, "error": error, "floor": "host"}).to_string(),
+    )
 }
 
 /// What chat may reach: the queue, an answer by ref (held to each kind's floor by the reply route),
@@ -646,6 +742,86 @@ mod tests {
             (Method::GET, "/", false),
         ] {
             assert_eq!(chat_may_reach(&method, path), may, "{method} {path}");
+        }
+    }
+
+    /// **The host terminal's credential is its own, minted once, owner-only, honoured only as a
+    /// `Bearer`, and the floor it holds is matched by whole segments** (SKEIN-1944).
+    ///
+    /// What would make it fail: the host credential minted at the API token's path or equal to it;
+    /// [`surface`] not reading it, so the host is the cockpit and every floored route refuses the
+    /// command line; the host credential taken from the cookie or by the `?t=` exchange, so a page
+    /// could carry it; [`host_floor`] matched by prefix, or missing a class.
+    #[test]
+    fn the_host_credential_is_its_own_and_holds_the_host_floor() {
+        let _lock = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &dir).unset("SKEIN_NO_API_AUTH");
+        let api = token().unwrap();
+        assert!(host_token_stored().is_none(), "reading it minted one");
+        let host = host_token().unwrap();
+        assert!(!api.same(host.expose()), "the host was given the API token");
+        assert!(
+            host_token().unwrap().same(host.expose()),
+            "asking again minted another"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("private/host-token"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "the host credential was {mode:o}");
+        }
+        let auth = axum::http::header::AUTHORIZATION;
+        let cookie = axum::http::header::COOKIE;
+        assert_eq!(
+            surface(&headers(&[(
+                auth.clone(),
+                &format!("Bearer {}", host.expose())
+            )])),
+            Some(Surface::Host)
+        );
+        assert_eq!(
+            surface(&headers(&[(auth, &format!("Bearer {}", api.expose()))])),
+            Some(Surface::Cockpit)
+        );
+        assert_eq!(
+            surface(&headers(&[(
+                cookie,
+                &format!("{COOKIE}={}", host.expose())
+            )])),
+            None,
+            "the host credential worked as a cookie"
+        );
+        assert!(
+            !matches(host.expose()),
+            "the host credential became a session"
+        );
+
+        use axum::http::Method;
+        for (method, path, held) in [
+            (Method::DELETE, "/api/repos/web", true),
+            (Method::POST, "/api/repos/web/delete-copy", true),
+            (Method::POST, "/api/boxes/web-main/destroy", true),
+            (Method::DELETE, "/api/fleet/git-credentials/work-pat", true),
+            (Method::DELETE, "/api/sync/connections/plane", true),
+            (Method::DELETE, "/api/sync/connections/plane/token", true),
+            (Method::POST, "/api/machine/tunnel/up", false),
+            (Method::POST, "/api/machine/tunnels/f1", false),
+            (Method::GET, "/api/repos/web", false),
+            (Method::POST, "/api/repos/web/archive", false),
+            (Method::POST, "/api/boxes/web-main/stop", false),
+            (Method::POST, "/api/boxes/web-main/destroy/x", false),
+            (Method::POST, "/api/fleet/git-credentials", false),
+            (Method::DELETE, "/api/machine/peers/f1", false),
+            (Method::DELETE, "/api/repos/web/memory/file", false),
+            (Method::GET, "/api/machine/tunnels", false),
+        ] {
+            assert_eq!(host_floor(&method, path), held, "{method} {path}");
         }
     }
 

@@ -9,9 +9,10 @@
 //
 // Below them, Stop and Delete (plan 1.10, SKEIN-1596). Delete first says what goes with the box,
 // from `GET /api/boxes/<name>/unpushed` (asked of a running box, read from a stopped one's
-// checkout), offers the safe step, asking its agent to push, as a control of its own, and deletes
-// only once the box's name is typed: `POST /api/boxes/<name>/destroy` with `{"name": <typed>}`,
-// which the server refuses otherwise. The words are cockpit/src/boxview.mjs's `destroyLoss`.
+// checkout), offers the safe step, asking its agent to push, as a control of its own, and shows the
+// delete itself, `POST /api/boxes/<name>/destroy` with `{"name": <name>}`, as the request to send
+// from the Mac: deleting is the host terminal's (SKEIN-1944), so the page never sends it. The words
+// are cockpit/src/boxview.mjs's `destroyLoss`.
 //
 // Beside the push offer, "Save to this Mac" (SKEIN-1658): `POST /api/boxes/<name>/bundle` answers
 // a git bundle of the branches no remote has and the browser saves it (`saveBoxToMac`, which the
@@ -197,10 +198,8 @@ function renderBoxEnd() {
         + `<button type="button" class="btn quiet" id="bsrecheck">Check again</button></div>`
         + (saveOffered(boxEnd.loss) ? `<div class="dim" id="bssavesays">${esc(SAVE_SAYS)}</div>` : "")
         + `</div>`
-        + `<label class="bstype">Type <span class="mono">${esc(name)}</span> to delete it`
-        + `<input type="text" id="bstyped" value="${esc(boxEnd.typed)}" spellcheck="false" autocomplete="off" aria-label="The box's name"></label>`
-        + `<button type="button" class="btn danger" id="bsdelgo"${destroyArmed(name, boxEnd.typed) && !busy ? "" : " disabled"}>`
-        + `${esc(boxEnd.busy === "deleting" ? "Deleting…" : l.button)}</button>`;
+        // The delete itself is the host terminal's (SKEIN-1944): the request to send from the Mac.
+        + hostFloorHtml("Deleting a box", hostLine("POST", `/api/boxes/${encodeURIComponent(name)}/destroy`, { name }));
     }
   }
   html += `<div class="bssaid${boxEnd.tone ? ` ${boxEnd.tone}` : ""}" id="bsendsaid" aria-live="polite">${esc(boxEnd.said)}</div></div>`;
@@ -233,32 +232,6 @@ async function stopBox(name) {
   if (boxEnd.name !== name) return;
   await loadBoxes();
   if (boxEnd.open) askLoss(name); else renderBoxEnd();
-}
-async function deleteBox(name) {
-  const typed = boxEnd.typed;
-  if (!destroyArmed(name, typed) || boxEnd.busy) return;
-  boxEnd.busy = "deleting"; endSays("");
-  renderBoxEnd();
-  let d;
-  try {
-    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/destroy`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: typed }),
-    });
-    d = await r.json().catch(() => ({}));
-    if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
-  } catch (e) {
-    boxEnd.busy = "";
-    endSays(`Not deleted: ${e.message}`, "bad");
-    renderBoxEnd();
-    return;
-  }
-  // Gone. A warning is something left for the person to do (a token not revoked, a clone left
-  // behind), so it is a notice the page draws, which outlives the box's view (SKEIN-1651).
-  boxEnd = { name: "", open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
-  if (boxSetOpen) toggleBoxSettings();
-  closeBox(name);
-  notice(destroyNotice(name, d), "warn");
-  await loadBoxes();
 }
 // The safe step: the request typed into the agent's session and not sent, on the Agent tab, so
 // the person reads what it will be asked and presses Enter. Check again reads the loss afresh.
@@ -335,19 +308,8 @@ boxSetEl.addEventListener("click", e => {
   if (e.target.closest("#bsrecheck")) { askLoss(name); return; }
   if (e.target.closest("#bspush")) { askAgentToPush(name); return; }
   if (e.target.closest("#bssave")) { saveFromDelete(name); return; }
-  if (e.target.closest("#bsdelgo")) { deleteBox(name); return; }
   const sw = e.target.closest("button.sw[data-set]");
   if (sw && !sw.disabled) saveBoxSetting(boxSetFor, sw.dataset.set, !sw.classList.contains("on"));
-});
-// Typing the name arms the delete; the input is not redrawn, so it keeps its focus.
-boxSetEl.addEventListener("input", e => {
-  if (e.target.id !== "bstyped") return;
-  boxEnd.typed = e.target.value;
-  const go = document.getElementById("bsdelgo");
-  if (go) go.disabled = !destroyArmed(boxEnd.name, boxEnd.typed) || !!boxEnd.busy;
-});
-boxSetEl.addEventListener("keydown", e => {
-  if (e.target.id === "bstyped" && e.key === "Enter") deleteBox(boxEnd.name);
 });
 boxSetEl.addEventListener("change", e => {
   const el = e.target.closest("[data-set]");

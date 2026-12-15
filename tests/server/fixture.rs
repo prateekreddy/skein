@@ -321,12 +321,18 @@ pub(super) fn its_start_repaired_the_fleet(child: &Child, addr: &str, home: &Pat
 pub(super) const API_TOKEN: &str =
     "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt";
 
-/// A `$SKEIN_HOME` holding nothing but the API token, so a spawned server authenticates the requests
-/// below and never touches the developer's real `~/.skein`.
+/// The host terminal's credential the homes below hold (SKEIN-1944): what `skein` and a person's
+/// `curl` on the host send, and the only credential the routes `apiauth::host_floor` holds take.
+pub(super) const HOST_TOKEN: &str =
+    "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh";
+
+/// A `$SKEIN_HOME` holding nothing but the API token and the host's credential, so a spawned server
+/// authenticates the requests below and never touches the developer's real `~/.skein`.
 pub(super) fn token_home(tag: &str) -> Scratch {
     let dir = doorway_stopped(Scratch::temp(&format!("skein-it-{tag}")));
     std::fs::create_dir_all(dir.join("private")).unwrap();
     std::fs::write(dir.join("private/api-token"), API_TOKEN).unwrap();
+    std::fs::write(dir.join("private/host-token"), HOST_TOKEN).unwrap();
     dir
 }
 

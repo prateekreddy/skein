@@ -39,3 +39,19 @@ function renderNotices() {
     + `<span class="ntext">${esc(n.text)}</span>`
     + `<button type="button" class="btn quiet" data-notice="${n.id}" aria-label="Close this notice">Close</button></div>`).join("");
 }
+
+// ---------- the host terminal's floor (SKEIN-1944) ----------
+// Where a delete or a stored key's removal used to be pressed: what it is, said plainly, and the
+// request to send from the Mac instead, whole and copyable (cockpit/src/hostfloor.mjs builds it).
+// The page never sends these: the server refuses them to the cockpit's credential.
+function hostFloorHtml(what, line) {
+  return `<div class="hostfloor" data-hostfloor><div class="hfsays">${esc(hostSays(what))}</div>`
+    + `<span class="hfcmd"><span class="mono">${esc(line)}</span>`
+    + `<button type="button" class="btn quiet" data-hostcopy="${esc(line)}">Copy</button></span></div>`;
+}
+document.addEventListener("click", e => {
+  const copy = e.target.closest("[data-hostcopy]");
+  if (!copy) return;
+  try { navigator.clipboard?.writeText(copy.dataset.hostcopy).catch(() => {}); } catch { /* a convenience */ }
+  copy.textContent = "Copied";
+});
