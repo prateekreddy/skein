@@ -100,8 +100,8 @@ fn crashed_report(error: &dyn std::fmt::Display) -> skein::health::HealthReport 
 /// old" at forty minutes would still be telling the truth about the reading it is showing, so the
 /// two are free to differ and neither is a copy of the other.
 ///
-/// It is also the period of [`warm_usage`], which reads the fleet once an hour with nobody asking,
-/// so each box's own spend is never older than this (SKEIN-1384).
+/// It is also the period of [`Usage`], the reconciler that reads the fleet once an hour with nobody
+/// asking, so each box's own spend is never older than this (SKEIN-1384).
 const USAGE_MAX_AGE: Duration = Duration::from_secs(3600);
 
 /// One fleet scan at a time, across every caller.
@@ -141,20 +141,30 @@ fn told(
 }
 
 /// The fleet's usage, read once every [`USAGE_MAX_AGE`] behind [`USAGE_SCAN`]: the owner's "once in
-/// a while", so each box's own spend is at most that old with nobody watching (SKEIN-1384). Never
-/// returns. A reading under [`USAGE_JUST_READ`] old is kept: the first tick fires at start, and a
-/// scan queued behind a request that just read the fleet would only repeat it, then overwrite
-/// whatever has been stored since it began.
-pub(super) async fn warm_usage() {
-    let mut tick = tokio::time::interval(USAGE_MAX_AGE);
-    loop {
-        tick.tick().await;
-        let _one_at_a_time = USAGE_SCAN.lock().await;
-        match tokio::task::spawn_blocking(|| told(skein::usage::report(USAGE_JUST_READ))).await {
-            Ok(Err(e)) => eprintln!("skein: usage reading: {e}"),
-            Err(e) => eprintln!("skein: usage reading did not run: {e}"),
-            Ok(Ok(_)) => {}
-        }
+/// a while", so each box's own spend is at most that old with nobody watching (SKEIN-1384). A
+/// reconciler on the server's registry (SKEIN-1516), whose first pass runs at start. A reading under
+/// [`USAGE_JUST_READ`] old is kept: a scan queued behind a request that just read the fleet would
+/// only repeat it, then overwrite whatever has been stored since it began.
+pub(super) struct Usage;
+
+impl skein::reconcile::Reconciler for Usage {
+    fn name(&self) -> &'static str {
+        "usage"
+    }
+    fn keeps(&self) -> &'static str {
+        "the fleet's usage, and each box's own spend, read within the hour"
+    }
+    fn every(&self) -> Duration {
+        USAGE_MAX_AGE
+    }
+    fn first(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        // On the blocking pool, so the async lock is taken by blocking: a route's read on the
+        // runtime and this pass still wait for each other.
+        let _one_at_a_time = USAGE_SCAN.blocking_lock();
+        told(skein::usage::report(USAGE_JUST_READ)).map(|_| Vec::new())
     }
 }
 

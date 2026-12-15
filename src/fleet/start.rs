@@ -2589,22 +2589,8 @@ mod tests {
     /// [`super::super::versions::ensure_claude`] with one read, as every start after a fleet's
     /// first does, and never tries to fetch it (SKEIN-1382).
     fn a_rolled_out_claude() {
-        use super::super::{depot, versions};
-        let entry = format!("claude@{}", versions::CLAUDE_CODE_PIN.trim());
-        std::fs::create_dir_all(depot::kind_dir(&versions::AGENT_CLI).join(&entry)).unwrap();
-        versions::update_rollouts(|r| {
-            r.current.insert(
-                "claude".into(),
-                versions::Rolled {
-                    entry,
-                    previous: None,
-                    at: 0,
-                },
-            );
-            Ok(())
-        })
-        .unwrap();
-        assert!(versions::rolled_out_claude().is_some());
+        crate::testutil::plant_claude_rollout();
+        assert!(super::super::versions::rolled_out_claude().is_some());
     }
 
     /// **The mirror refresh and the fleet step overlap, so a start costs the longer of the two

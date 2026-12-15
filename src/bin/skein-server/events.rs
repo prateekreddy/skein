@@ -58,6 +58,7 @@ fn sse(tick: &skein::stream::Tick) -> Result<Event, Infallible> {
         skein::stream::Tick::Snapshot { .. } => "snapshot",
         skein::stream::Tick::Changed { .. } => "changed",
         skein::stream::Tick::Queue { .. } => "queue",
+        skein::stream::Tick::Gauges(_) => "gauges",
         skein::stream::Tick::Stale { .. } => "stale",
         skein::stream::Tick::Alive => "alive",
         // Not a fleet fact and not on the producer's clock: a terminal slot was released, and a pane
@@ -76,6 +77,7 @@ fn sse(tick: &skein::stream::Tick) -> Result<Event, Infallible> {
 /// nobody is listening is a property the old shape could not have at all, because there was nobody
 /// to notice.
 fn start_producing() {
+    static GAUGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
@@ -119,6 +121,21 @@ fn start_producing() {
                 continue;
             };
             let queue_sent = rows.is_some_and(skein::stream::publish_queue);
+            // The rail's gauges, off this turn rather than in it: the machine's figures are an
+            // `sbx exec` behind a gate, and the first, cold one waits on it (up to twenty seconds
+            // on an unwell sandbox), which the board must not. One reading at a time; a turn that
+            // finds one still out skips its own.
+            if skein::stream::gauges_due()
+                && !GAUGING.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                tokio::task::spawn_blocking(|| {
+                    skein::stream::publish_gauges(skein::stream::Gauges {
+                        resources: skein::fleet::fleet_resources(),
+                        limits: skein::fleet::claude_limits(),
+                    });
+                    GAUGING.store(false, std::sync::atomic::Ordering::SeqCst);
+                });
+            }
             skein::stream::publish(views, queue_sent);
         }
     });

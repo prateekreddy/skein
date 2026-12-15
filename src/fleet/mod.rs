@@ -57,6 +57,7 @@ use std::time::Duration;
 pub mod browsers;
 mod checkout;
 mod cibuild;
+mod claude_limits;
 mod clean;
 mod client;
 mod containers;
@@ -97,6 +98,7 @@ mod walls;
 
 pub use checkout::*;
 pub use cibuild::*;
+pub use claude_limits::*;
 pub use clean::*;
 pub use client::*;
 pub use containers::*;

@@ -3662,10 +3662,10 @@ function nextKeySheet(mac = true, acts = []) {
 // The rail's two Claude gauges, the 5-hour and the weekly limit (SKEIN-1631), as data: what each
 // says, worked out here so node can test it, and drawn by `src/web/next/rail.js`.
 //
-// **The reading is `/api/fleet/claude-limits`**: the newest of the boxes' status-line files
-// (`src/bin/skein-server/claude_limits.rs`), in Claude Code's own names — `five_hour` and
-// `seven_day`, each a `used_percentage` and a `resets_at` in epoch seconds — with `read_at` and
-// `from_box`. 204 (passed here as null) means no box has been shown them yet.
+// **The reading is the event stream's `gauges` `limits`, or `/api/fleet/claude-limits`**: the
+// newest of the boxes' status-line files (`src/fleet/claude_limits.rs`), in Claude Code's own
+// names — `five_hour` and `seven_day`, each a `used_percentage` and a `resets_at` in epoch seconds
+// — with `read_at` and `from_box`. Null (204 from the route) means no box has been shown them yet.
 //
 // The drawn rail is ~/shared/skein-notes/product-review/ux/sketch-source/lib.mjs: "42% · 17:20"
 // for the 5-hour window, which resets today, and "61% · Fri" for the week, which resets on a day.
@@ -4944,8 +4944,9 @@ const fmtGb = mb => (mb >= 1024 ? `${(mb / 1024).toFixed(1)}G` : `${mb}M`);
 // the EventSource and the timers.
 //
 // The server's half is `src/stream.rs`: `snapshot` is the whole board, `changed` is the boxes that
-// moved and the names of the ones that went, `queue` is the Inbox whole, and `stale` names a route
-// whose answer changed and is not carried, so the page asks that route again.
+// moved and the names of the ones that went, `queue` is the Inbox whole, `gauges` is the rail's
+// gauges whole, and `stale` names a route whose answer changed and is not carried, so the page asks
+// that route again.
 
 // The board after one tick, or null for a tick that is not about the board, or a change that
 // cannot be applied because the page holds no board yet (the caller asks `/api/boxes` then).
@@ -4970,6 +4971,14 @@ function boardAfter(boxes, at, tick, now) {
     out.push(typeof b.age_secs === "number" ? { ...b, age_secs: b.age_secs + held } : b);
   }
   return { boxes: [...out, ...fresh.values()], at: now };
+}
+
+// The rail's gauges a `gauges` tick carries — `res`, the machine's figures as
+// `/api/fleet/resources` answers them, and `limits`, the Claude limits as `/api/fleet/claude-limits`
+// does — each null when nothing answered; or null for a tick that is not the gauges.
+function gaugesFrom(tick) {
+  if (!tick || typeof tick !== "object" || tick.event !== "gauges") return null;
+  return { res: tick.resources ?? null, limits: tick.limits ?? null };
 }
 
 // How long to wait before opening the stream again, after `tries` failed opens in a row: soon for a
@@ -5239,6 +5248,13 @@ const UPD_WORDS = {
     : floor
       ? `Nothing rolled out yet: the next box to start fetches ${c} ${floor}, tests skein's mod against it and rolls it out first.`
       : `Nothing rolled out yet: the next box to start fetches ${c}, tests it and rolls it out first.`,
+  // A rollout the fleet's store no longer holds (SKEIN-1516): no start can hand a box that entry,
+  // so the pane says what a start does instead, as `none` does.
+  missing: (c, e, floor) => `${e} is rolled out, but the fleet's store no longer holds it, so no box can be given it. ` + (c === "rust"
+    ? "Boxes use the toolchain the sandbox was set up with until a toolchain is rolled out again."
+    : floor
+      ? `The next box to start fetches ${c} ${floor}, tests skein's mod against it and rolls it out first.`
+      : `The next box to start fetches ${c}, tests it and rolls it out first.`),
   upstream: v => `Newest on npm: ${v}.`,
   floor: (c, v) => `${c} ${v} is the floor: the oldest version boxes may run, and the one CI checks skein's mod against. Each newer version that passes skein's own test of the mod rolls out by itself, and boxes move onto it when idle. Moving the floor is a change to src/claude-code.version, checked in CI first.`,
   rollout: "Roll out",
@@ -5418,11 +5434,11 @@ function updVersionStatus(e) {
 // passed its tests. Remove: whatever the server says is removable, which it checks again.
 function updVersionView(view) {
   const comps = view && Array.isArray(view.components) ? view.components : [];
-  const components = comps.filter(c => (c.entries || []).length || c.current).map(c => ({
+  const components = comps.filter(c => (c.entries || []).length || c.current || c.missing).map(c => ({
     component: c.component,
     kind: c.kind,
     title: UPD_WORDS.title(c.component),
-    line: (c.current ? UPD_WORDS.current(c.current) : UPD_WORDS.none(c.component, c.floor)) + (c.upstream ? ` ${UPD_WORDS.upstream(c.upstream)}` : ""),
+    line: (c.current ? UPD_WORDS.current(c.current) : c.missing ? UPD_WORDS.missing(c.component, c.missing, c.floor) : UPD_WORDS.none(c.component, c.floor)) + (c.upstream ? ` ${UPD_WORDS.upstream(c.upstream)}` : ""),
     floor: c.floor ? UPD_WORDS.floor(c.component, c.floor) : "",
     waiting: Array.isArray(c.waiting_to_restart) ? c.waiting_to_restart : [],
     entries: [...(c.entries || [])].reverse().map(e => ({

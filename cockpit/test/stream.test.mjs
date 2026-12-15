@@ -2,7 +2,7 @@
 // (cockpit/src/stream.mjs, SKEIN-1523). The page's wiring is tests/ui/stream.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boardAfter, staleAsks, streamRetryIn, STREAM_RETRY_MS } from "../src/stream.mjs";
+import { boardAfter, gaugesFrom, staleAsks, streamRetryIn, STREAM_RETRY_MS } from "../src/stream.mjs";
 
 const box = (name, state, age) => ({ name, state, age_secs: age });
 
@@ -21,6 +21,18 @@ test("a row the change does not carry is aged by the time it was held", () => {
   assert.equal(next.boxes[0].age_secs, 62);
   assert.equal(next.boxes[1].age_secs, null, "an unknown age stays unknown, never becomes a number");
   assert.equal(next.at, 65_000);
+});
+
+// Fails on: the figures read from another field than the server's `resources` and `limits` (the
+// rail draws "no reading" over a sandbox that answered); a missing one left undefined rather than
+// null, which the gauges read as an answer; and a tick that is not the gauges taken for them.
+test("the gauges are the figures a gauges tick carries, and nothing else is", () => {
+  const resources = { cpus: 8, cpu_busy: 2.5, mem_total: 16384, mem_used: 4096 };
+  const limits = { read_at: 7, from_box: "a", five_hour: { used_percentage: 42, resets_at: 9 }, seven_day: null };
+  assert.deepEqual(gaugesFrom({ event: "gauges", resources, limits }), { res: resources, limits });
+  assert.deepEqual(gaugesFrom({ event: "gauges", resources: null }), { res: null, limits: null });
+  assert.equal(gaugesFrom({ event: "queue", resources, limits }), null);
+  assert.equal(gaugesFrom(null), null);
 });
 
 // Fails on: a snapshot merged into the held board rather than replacing it.

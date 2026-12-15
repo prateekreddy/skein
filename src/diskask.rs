@@ -65,7 +65,9 @@ pub struct Ask {
     pub why: String,
     #[serde(default)]
     pub asked: String,
-    /// `waiting`, `approved` or `denied`: **the owner's answer**, from the host's declared record.
+    /// `waiting`, `approved` or `denied`: **the owner's answer**, from the host's declared record,
+    /// or `covered` when [`settle_covered`] closed it because the allowance was raised some other
+    /// way.
     /// Whatever the box wrote is thrown away. It is what was decided, not what the box has now: an
     /// approval stays `approved` after the allowance is lowered, so what is shown comes from
     /// [`shown`].
@@ -374,7 +376,7 @@ pub fn recorded_answers(box_name: &Name) -> Vec<(crate::mailbox::Answers, String
         let id = c.envelope.id;
         ids.insert(id.clone());
         let (fields, at) = match (decision(box_name, &id), crate::outbox::ended(name, &id)) {
-            (Some(d), _) if matches!(d.state.as_str(), "approved" | "denied") => {
+            (Some(d), _) if matches!(d.state.as_str(), "approved" | "denied" | "covered") => {
                 (told(&ask, &d.state, d.late), d.decided)
             }
             (_, Some(e)) => (
@@ -660,6 +662,86 @@ fn decide_locked(name: &Name, rendered: &Ask, approve: bool) -> Result<Ask, Stri
     Ok(done)
 }
 
+/// **The disk noun's reconcile pass: an ask the allowance now covers, closed** (SKEIN-1516).
+///
+/// An ask waits for the owner's press. When the owner gives the box more in its settings instead,
+/// or raises the fleet's default, the ask is met but nothing answers it: its row leaves the Inbox
+/// ([`open_above`]), so no press can come, and the host's record goes on saying `waiting`. Before
+/// this pass that word hid three things: the box's inbox said `received` for ever, the envelope
+/// never settled so its outbox kept it, and if the allowance went down again the old ask came
+/// back to the owner as if new. This records the ask `covered`, once, under the same locks and
+/// the same exclusive create as the owner's press ([`decide`]), so of a press and this pass the
+/// first wins, and tells the box. One line for each ask it closed.
+pub fn settle_covered(sandbox: &str) -> Result<Vec<String>, String> {
+    let mut closed = Vec::new();
+    let mut failed = Vec::new();
+    for ask in list(sandbox)? {
+        if ask.state != "waiting" {
+            continue;
+        }
+        let Ok(name) = Name::checked(&ask.box_name) else {
+            continue;
+        };
+        if shown(&ask, crate::fleet::box_disk_limit(&name)).status != "covered" {
+            continue;
+        }
+        match crate::outbox::with_requests_lock(&name, || cover_locked(&name, &ask.id)) {
+            Ok(Some(line)) => closed.push(line),
+            Ok(None) => {}
+            Err(e) => failed.push(format!("{name}'s disk ask {}: {e}", ask.id)),
+        }
+    }
+    match failed.is_empty() {
+        true => Ok(closed),
+        false => Err(failed.join("; ")),
+    }
+}
+
+/// [`settle_covered`] for one ask, under the box's copy lock: read again, and recorded only if it
+/// still waits and the allowance still covers it.
+fn cover_locked(name: &Name, id: &str) -> Result<Option<String>, String> {
+    let Some(current) = copied_ask(name, id) else {
+        return Ok(None);
+    };
+    if current.state != "waiting" || crate::outbox::ended(name.as_str(), id).is_some() {
+        return Ok(None);
+    }
+    let now = crate::fleet::box_disk_limit(name);
+    if shown(&current, now).status != "covered" {
+        return Ok(None);
+    }
+    let record = Decision {
+        id: current.id.clone(),
+        mb: current.mb,
+        state: "covered".into(),
+        decided: chrono::Utc::now().to_rfc3339(),
+        late: crate::transcript::answered_late(name.as_str(), &current.asked, &current.session),
+    };
+    let body = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
+    crate::mailbox::with_inbox_lock(name.as_str(), || {
+        let flag = format!("{DECISION_FLAG}.{}", current.id);
+        if !crate::fleet::declared_write_once(name, &flag, &body)? {
+            return Ok(None);
+        }
+        if let Err(e) = crate::mailbox::send_fields(
+            name.as_str(),
+            &told(&current, "covered", record.late),
+            &record.decided,
+        ) {
+            eprintln!(
+                "skein: the answer to disk ask {} did not reach {name}'s inbox: {e}",
+                current.id
+            );
+        }
+        let allowance = now.map(gb).unwrap_or_else(|| "the whole disk".into());
+        Ok(Some(format!(
+            "{name}'s disk ask {} for {} is closed: its allowance is {allowance}, which covers it",
+            current.id,
+            gb(current.mb)
+        )))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -733,6 +815,82 @@ mod tests {
             "{said:?}"
         );
         assert!(decide(&rendered("web-main", "d-0000aaaa", 20 * 1024), true).is_err());
+    }
+
+    /// **An ask the allowance was raised to cover some other way is closed, once, and the box is
+    /// told** (SKEIN-1516): the disk noun's reconcile pass.
+    ///
+    /// The owner gives the box 20 GB in its settings rather than pressing the ask's button. Before
+    /// [`settle_covered`] the ask went on reading `waiting` and the box's inbox `received`, with
+    /// no row left for the owner to press, and an ask the allowance does not cover is left alone.
+    ///
+    /// What would make it fail: a pass that closes nothing, one that closes an ask the allowance
+    /// does not cover, a record other than `covered`, no answer in the box's inbox, or a second
+    /// pass that closes the same ask again.
+    #[test]
+    fn an_ask_the_allowance_now_covers_is_closed_and_the_box_told() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        std::fs::write(
+            home.join("config.json"),
+            r#"{"fleet_sandbox":"skein-fleet"}"#,
+        )
+        .unwrap();
+        plant("web-main", asked("d-0000cccc", "20g"));
+        plant("api-main", asked("d-0000dddd", "40g"));
+        let sandbox = crate::place::fleet_sandbox();
+
+        assert_eq!(
+            settle_covered(&sandbox),
+            Ok(Vec::new()),
+            "nothing is covered yet"
+        );
+        assert_eq!(for_box("web-main").unwrap().state, "waiting");
+
+        let web = Name::new("web-main").unwrap();
+        crate::fleet::set_box_disk_limit(&web, Some("20g")).unwrap();
+        crate::fleet::set_box_disk_limit(&Name::new("api-main").unwrap(), Some("30g")).unwrap();
+        let closed = settle_covered(&sandbox).unwrap();
+        assert_eq!(
+            closed,
+            vec!["web-main's disk ask d-0000cccc for 20 GB is closed: its allowance is 20 GB, which \
+                  covers it"
+                .to_string()],
+        );
+        assert_eq!(for_box("web-main").unwrap().state, "covered");
+        assert_eq!(
+            for_box("api-main").unwrap().state,
+            "waiting",
+            "30 GB does not cover 40 GB"
+        );
+        let answers: Vec<String> = recorded_answers(&web)
+            .into_iter()
+            .map(|(a, _)| a.state)
+            .collect();
+        assert_eq!(answers, vec!["covered".to_string()]);
+        let said: Vec<String> = std::fs::read_dir(crate::mailbox::owner_inbox(&web))
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                crate::mailbox::told(
+                    &serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap(),
+                )
+            })
+            .collect();
+        assert!(
+            said.iter()
+                .any(|m| m == "disk request d-0000cccc \"a disk allowance of 20g\", covered"),
+            "{said:?}"
+        );
+        assert_eq!(settle_covered(&sandbox), Ok(Vec::new()), "closed once");
+        assert!(
+            decide(&rendered("web-main", "d-0000cccc", 20 * 1024), false).is_err(),
+            "a covered ask is not answered again"
+        );
     }
 
     /// **Deny changes nothing but the record, and the box is told.**

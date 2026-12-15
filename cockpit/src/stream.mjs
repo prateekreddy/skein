@@ -3,8 +3,9 @@
 // the EventSource and the timers.
 //
 // The server's half is `src/stream.rs`: `snapshot` is the whole board, `changed` is the boxes that
-// moved and the names of the ones that went, `queue` is the Inbox whole, and `stale` names a route
-// whose answer changed and is not carried, so the page asks that route again.
+// moved and the names of the ones that went, `queue` is the Inbox whole, `gauges` is the rail's
+// gauges whole, and `stale` names a route whose answer changed and is not carried, so the page asks
+// that route again.
 
 // The board after one tick, or null for a tick that is not about the board, or a change that
 // cannot be applied because the page holds no board yet (the caller asks `/api/boxes` then).
@@ -29,6 +30,14 @@ export function boardAfter(boxes, at, tick, now) {
     out.push(typeof b.age_secs === "number" ? { ...b, age_secs: b.age_secs + held } : b);
   }
   return { boxes: [...out, ...fresh.values()], at: now };
+}
+
+// The rail's gauges a `gauges` tick carries — `res`, the machine's figures as
+// `/api/fleet/resources` answers them, and `limits`, the Claude limits as `/api/fleet/claude-limits`
+// does — each null when nothing answered; or null for a tick that is not the gauges.
+export function gaugesFrom(tick) {
+  if (!tick || typeof tick !== "object" || tick.event !== "gauges") return null;
+  return { res: tick.resources ?? null, limits: tick.limits ?? null };
 }
 
 // How long to wait before opening the stream again, after `tries` failed opens in a row: soon for a

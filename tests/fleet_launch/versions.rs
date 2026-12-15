@@ -71,7 +71,7 @@ fn publish_cli(root: &Path, runtime: &str, version: &str) -> String {
 }
 
 /// Publish a fixture CLI version, as [`publish_cli`] does, without testing it.
-fn stage_cli(root: &Path, runtime: &str, version: &str) -> String {
+pub(super) fn stage_cli(root: &Path, runtime: &str, version: &str) -> String {
     let entry = format!("{runtime}@{version}");
     let out = root.join(format!("staged-{entry}"));
     assert_eq!(runtime, "claude", "skein manages one CLI");
