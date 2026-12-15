@@ -999,8 +999,9 @@ fn cores_by_repo(queue: &Queue) -> BTreeMap<String, u32> {
 
 /// The order waiting jobs go in, as it stands: every job of this machine's own before any visiting
 /// one ([`Job::visiting`]); then the job of the repo holding the fewest cores first, and among
-/// equals the one skein saw first. Indices into `queue.jobs`.
-fn waiting_order(queue: &Queue) -> Vec<usize> {
+/// equals the one skein saw first. Indices into `queue.jobs`. Also each box's place in the queue in
+/// its repo's view (`resource_signal::repo_view`, SKEIN-1390), so the two cannot disagree.
+pub(crate) fn waiting_order(queue: &Queue) -> Vec<usize> {
     let per_repo = cores_by_repo(queue);
     let mut order: Vec<usize> = (0..queue.jobs.len())
         .filter(|&i| queue.jobs[i].state == "waiting")
@@ -1435,7 +1436,7 @@ pub fn view_for(queue: &Queue, name: &str, pool: Pool, now: DateTime<Utc>) -> Vi
 /// A job's command in two words: [`Job::short`], or for a job queued before the short form was
 /// kept, the first two words of its command, which is the same for any argv without a space inside
 /// a word.
-fn short_of(job: &Job) -> String {
+pub(crate) fn short_of(job: &Job) -> String {
     match job.short.as_str() {
         "" => {
             let words: Vec<String> = job.command.split_whitespace().map(str::to_string).collect();
