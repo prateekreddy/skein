@@ -103,6 +103,29 @@ export function inboxItems(rows) {
   return out;
 }
 
+// The boxes that ended their turn, one quiet row per box, in the server's order (SKEIN-1569).
+//
+// A turn-end asks nothing: a spike counted 3,723 in 14 days, a fleet median of 83 a day, and only
+// about 6% were followed by a prompt. So it is not an Inbox item, not in the count or the tab
+// title, and it is never sent outside the cockpit: a box row carries no `ref` and no `says`, which
+// are what a surface with no card to draw would send. It is a lane of its own, and a box that ends
+// its turn again is the same row, not another one.
+export function inboxYourTurn(rows) {
+  const out = [];
+  const seen = new Set();
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r || r.source !== "box" || r.state !== "waiting" || !r.name || seen.has(r.name)) continue;
+    seen.add(r.name);
+    out.push({
+      box: r.name,
+      repo: r.repo || "",
+      text: r.headline || "",
+      secs: r.waiting_secs === undefined ? null : r.waiting_secs,
+    });
+  }
+  return out;
+}
+
 // Is a failed check the server asking which GitHub identity a repository belongs to
 // (`gitgate::identity_questions`, SKEIN-1638)? It reaches the Inbox as the `gitgate` check failing,
 // because a failing check is how the server puts something to the owner; that check's only other

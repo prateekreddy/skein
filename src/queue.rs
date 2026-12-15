@@ -766,6 +766,11 @@ pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
 ///
 /// `blocked` travels so a surface can tell a box asking a question on its own screen from one that
 /// merely stopped: the first is a decision, and only its terminal can take the answer.
+///
+/// **A box row is never sent outside the cockpit** (SKEIN-1569): it gets no `ref` (a box is not
+/// [`answerable`]) and no `says`, which are what a surface with no card to draw sends. A box that
+/// ended its turn is the commonest row there is, 83 a day across the fleet with about 6% followed by
+/// a prompt, so the cockpit draws it as one quiet row per box and nothing carries it to a phone.
 pub(crate) fn box_row(view: &BoxView) -> Row {
     Row {
         source: Source::Box,
@@ -1333,6 +1338,34 @@ mod tests {
             ..Default::default()
         });
         assert_eq!((row.need, row.blocked.as_str()), (Need::You, "question"));
+    }
+
+    /// **A box that ended its turn, however often, has nothing a chat could send** (SKEIN-1569):
+    /// one row for the box, with no ref and no `says`, even after refs are given out.
+    ///
+    /// What would make it fail: `Source::Box` made [`answerable`], or `box_row` given a `says` or a
+    /// request id, any of which would hand every turn-end to a surface outside the cockpit.
+    #[test]
+    fn a_turn_end_is_never_given_anything_to_send() {
+        let ended = |name: &str| {
+            box_row(&BoxView {
+                name: name.into(),
+                state: "waiting".into(),
+                tier: 1,
+                ..Default::default()
+            })
+        };
+        assert!(!answerable(Source::Box), "a box row is answerable by ref");
+        let mut rows = vec![ended("box-a"), ended("box-b")];
+        give_refs(&mut rows);
+        for row in &rows {
+            assert_eq!(
+                (row.need, row.r#ref.as_str(), row.says.as_str()),
+                (Need::YourAttention, "", ""),
+                "a turn-end row for {} carries something to send",
+                row.name
+            );
+        }
     }
 
     /// **A browser fetch is not a decision, and an apt request beside it is.**
