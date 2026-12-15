@@ -286,39 +286,39 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:793"]
+["src/bin/skein-server/main.rs:795"]
 line = "let listener = match skein::doorway::inherited(handed) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:806"]
+["src/bin/skein-server/main.rs:808"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:907"]
+["src/bin/skein-server/main.rs:909"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:913"]
+["src/bin/skein-server/main.rs:915"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1150"]
+["src/bin/skein-server/main.rs:1152"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1158"]
+["src/bin/skein-server/main.rs:1160"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1167"]
+["src/bin/skein-server/main.rs:1169"]
 line = "\"skein: kit not installed ({e}); boxes will fail to provision. Fix what it names, then \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1177"]
+["src/bin/skein-server/main.rs:1179"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1187"]
+["src/bin/skein-server/main.rs:1189"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1659,11 +1659,11 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "pub fn view_path(state: &Path) -> PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:1208"]
+["src/jobs.rs:1226"]
 line = "pub fn schedule("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:2267"]
+["src/jobs.rs:2370"]
 line = "pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 

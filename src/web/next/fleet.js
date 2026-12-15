@@ -8,7 +8,7 @@
 // while this page is on screen, every 5 seconds, and never twice at once. The jobs list is the
 // queue's last tick, a file read, asked for on the same beat while here (and every 30 s with the
 // gauges otherwise, for the rail's count).
-const FL = { loads: null, asking: false, by: "state", stopping: new Set() };
+const FL = { loads: null, asking: false, by: "state", stopping: new Set(), fronting: new Set() };
 try { if (localStorage.getItem("skein.next.fleetby") === "repo") FL.by = "repo"; } catch { /* a convenience */ }
 
 const flUse = c => c
@@ -30,6 +30,14 @@ function flStop(l, word) {
   return `<button type="button" class="fbtn" data-stop data-box="${esc(l.box)}" data-id="${esc(l.id)}"${busy ? " disabled" : ""}`
     + ` title="${word === "Stop" ? "Kill its processes. The agent is told you stopped it." : "Take it out of the queue. The agent is told you stopped it."}">`
     + `${busy ? "Stopping…" : word}</button>`;
+}
+// The owner's move of a waiting job ahead of every other in the fleet (SKEIN-1890).
+function flFront(l) {
+  if (!l.front) return "";
+  const busy = FL.fronting.has(l.key);
+  return `<button type="button" class="fbtn" data-front data-box="${esc(l.box)}" data-id="${esc(l.id)}"${busy ? " disabled" : ""}`
+    + ` title="Start it before every other waiting job, whatever box, repo or machine it is from.">`
+    + `${busy ? "Moving…" : "Move to front"}</button>`;
 }
 
 // This machine's name (SKEIN-1714), the one another machine's take-over page calls it by, with a
@@ -119,7 +127,7 @@ function renderFleet() {
     + sub("Running", j.running.length)
     + (j.running.length ? j.running.map(l => flJobLine(l, flStop(l, "Stop"))).join("") : none("Nothing running."))
     + sub("Waiting", j.waiting.length)
-    + (j.waiting.length ? j.waiting.map(l => flJobLine(l, flStop(l, "Cancel"))).join("") : none("Nothing waiting."))
+    + (j.waiting.length ? j.waiting.map(l => flJobLine(l, flFront(l) + flStop(l, "Cancel"))).join("") : none("Nothing waiting."))
     + sub("Finished", "last hour")
     + (j.finished.length ? j.finished.map(l => flJobLine({ ...l, line: "" }, `<span class="dim fago">${esc(l.ago)}</span>`, l)).join("") : none("Nothing finished in the last hour."))
     + `<div class="note">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>. A job never uses more than its grant; spare cores are lent while nobody waits.</div>`;
@@ -148,8 +156,20 @@ async function loadFleet() {
 setInterval(() => { if (NX.place === "fleet" && !document.hidden) loadFleet(); }, 5000);
 
 document.getElementById("fleetlist").addEventListener("click", async e => {
-  const b = e.target.closest("[data-box]:not([data-stop])");
+  const b = e.target.closest("[data-box]:not([data-stop]):not([data-front])");
   if (b) { openBox(b.dataset.box); return; }
+  const front = e.target.closest("button[data-front]");
+  if (front) {
+    const key = `${front.dataset.box}/${front.dataset.id}`;
+    FL.fronting.add(key);
+    renderFleet();
+    try {
+      await fetch(`/api/fleet/jobs/${encodeURIComponent(front.dataset.box)}/${encodeURIComponent(front.dataset.id)}/front`, { method: "POST" });
+    } catch { /* the next reading says whether it moved */ }
+    FL.fronting.delete(key);
+    loadFleet();
+    return;
+  }
   const stop = e.target.closest("button[data-stop]");
   if (!stop) return;
   const key = `${stop.dataset.box}/${stop.dataset.id}`;

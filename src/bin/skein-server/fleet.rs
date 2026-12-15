@@ -194,6 +194,17 @@ pub(super) async fn api_fleet_job_stop(Path((name, id)): Path<(String, String)>)
     }
 }
 
+/// Move one waiting job ahead of every other waiting job in the fleet, as the owner (SKEIN-1890),
+/// gated as the stop is. Answers once the queue has moved it, or with `moved: false` when the
+/// queue has not looked within a few ticks.
+pub(super) async fn api_fleet_job_front(Path((name, id)): Path<(String, String)>) -> Response {
+    match tokio::task::spawn_blocking(move || skein::jobs::front_from_cockpit(&name, &id)).await {
+        Ok(Ok(moved)) => Json(serde_json::json!({ "moved": moved })).into_response(),
+        Ok(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 /// This machine's name, fleet, architecture and two switches (`skein::machine::status`).
 pub(super) async fn api_machine_status() -> Json<skein::machine::Status> {
     Json(
