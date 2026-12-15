@@ -2765,9 +2765,13 @@ if [ -d "$npm_prefix" ] && [ "${#cli_rows[@]}" -gt 0 ]; then
   share_item() {
     binds+=(--symlink "$live_prefix${1#"$npm_prefix"}" "$1")
   }
+  # Not the sandbox's own `.skein-sandbox`, which its prefix holds when the sandbox is itself a box
+  # (SKEIN-1971): the live view is bound at that name above, so a link there too is a destination
+  # bwrap finds taken, and the box does not start. It is still there, inside the live view.
   for item in "$npm_prefix"/* "$npm_prefix"/.[!.]*; do
     [ -e "$item" ] || [ -L "$item" ] || continue
     case "${item##*/}" in
+      .skein-sandbox) ;;
       bin)
         for one in "$item"/* "$item"/.[!.]*; do
           [ -e "$one" ] || [ -L "$one" ] || continue
