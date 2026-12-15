@@ -385,20 +385,24 @@ pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
     let dir = path.parent().ok_or("no answers directory")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     let body = serde_json::to_vec_pretty(&done).map_err(|e| e.to_string())?;
-    crate::util::write_atomic(&path, dir, &body)?;
-    if let Err(e) = crate::mailbox::send_question_answer(
-        &rendered.box_name,
-        &rendered.id,
-        &rendered.question,
-        label.as_deref(),
-        done.late,
-        &done.decided,
-    ) {
-        eprintln!(
-            "skein: the answer to question {} did not reach {}'s inbox: {e}",
-            rendered.id, rendered.box_name
-        );
-    }
+    // The record and its answer under the box's inbox lock (`mailbox::with_inbox_lock`).
+    crate::mailbox::with_inbox_lock(&rendered.box_name, || {
+        crate::util::write_atomic(&path, dir, &body)?;
+        if let Err(e) = crate::mailbox::send_question_answer(
+            &rendered.box_name,
+            &rendered.id,
+            &rendered.question,
+            label.as_deref(),
+            done.late,
+            &done.decided,
+        ) {
+            eprintln!(
+                "skein: the answer to question {} did not reach {}'s inbox: {e}",
+                rendered.id, rendered.box_name
+            );
+        }
+        Ok(())
+    })?;
     Ok(done)
 }
 

@@ -36,10 +36,25 @@ pub fn recorded(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
 
 /// One pass over one box: write each recorded answer its inbox lacks. Returns how many were
 /// written, and the reasons any could not be.
+///
+/// Under the box's inbox lock, from reading the records to the last write
+/// ([`crate::mailbox::with_inbox_lock`]), so a decision or an install recorded meanwhile is never
+/// written over by an answer read before it.
 pub fn keep(box_name: &Name) -> (usize, Vec<String>) {
+    crate::mailbox::with_inbox_lock(box_name.as_str(), || Ok(keep_locked(box_name)))
+        .unwrap_or_else(|e| (0, vec![format!("{box_name}: {e}")]))
+}
+
+/// [`keep`], with the lock already held.
+fn keep_locked(box_name: &Name) -> (usize, Vec<String>) {
     let mut wrote = 0;
     let mut failed = Vec::new();
-    for (answer, ts) in recorded(box_name) {
+    let recorded = recorded(box_name);
+    #[cfg(test)]
+    if let Some(hook) = AFTER_READ.lock().unwrap().as_ref() {
+        hook();
+    }
+    for (answer, ts) in recorded {
         match crate::mailbox::write_answer(box_name.as_str(), &answer, &ts) {
             Ok(true) => wrote += 1,
             Ok(false) => {}
@@ -51,6 +66,12 @@ pub fn keep(box_name: &Name) -> (usize, Vec<String>) {
     }
     (wrote, failed)
 }
+
+/// For tests: run between a pass reading a box's records and writing its answers, where the race
+/// the lock closes would fall.
+#[cfg(test)]
+pub(crate) static AFTER_READ: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> =
+    std::sync::Mutex::new(None);
 
 /// One pass over every box with a state directory. Returns how many answers were written.
 pub fn keep_every_box() -> Result<usize, String> {
@@ -73,6 +94,58 @@ pub fn keep_every_box() -> Result<usize, String> {
         true => Ok(wrote),
         false => Err(failed.join("; ")),
     }
+}
+
+/// **Once, at start: a revocation a box was told before records carried one is put on the record**
+/// (SKEIN-1517). Until slice 2 a revoked write's record kept saying `granted`, and only the inbox
+/// said `revoked`; the pass, which writes what the records say, would put `granted` back. Each
+/// typed `write` answer in a box's inbox that says `revoked` stamps its granted record with the
+/// answer's time. Returns how many records were stamped. A no-op once every one carries it.
+pub fn carry_old_revocations() -> usize {
+    let root = crate::fleet::box_state_root();
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return 0;
+    };
+    let mut stamped = 0;
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().and_then(Name::new) else {
+            continue;
+        };
+        let Ok(files) = std::fs::read_dir(crate::mailbox::owner_inbox(&name)) else {
+            continue;
+        };
+        let revoked: Vec<(String, String)> = files
+            .flatten()
+            .filter_map(|f| {
+                let m: serde_json::Value =
+                    serde_json::from_str(&std::fs::read_to_string(f.path()).ok()?).ok()?;
+                let a = &m["answers"];
+                (m["kind"] == "answer" && a["queue"] == "write" && a["state"] == "revoked").then(
+                    || {
+                        (
+                            a["request"].as_str().unwrap_or_default().to_string(),
+                            m["ts"].as_str().unwrap_or_default().to_string(),
+                        )
+                    },
+                )
+            })
+            .collect();
+        for (id, ts) in revoked {
+            let carried = crate::mailbox::with_inbox_lock(name.as_str(), || {
+                let had = crate::gitgate::recorded_answers(&name)
+                    .into_iter()
+                    .any(|(a, _)| a.request == id && a.state == "revoked");
+                let at = (!ts.is_empty()).then_some(ts.as_str());
+                crate::gitgate::record_revoked(name.as_str(), &id, at).map(|_| !had)
+            });
+            match carried {
+                Ok(true) => stamped += 1,
+                Ok(false) => {}
+                Err(e) => eprintln!("skein: write request {id} of {name} kept its old answer: {e}"),
+            }
+        }
+    }
+    stamped
 }
 
 /// The loop skein-server runs. Never returns.
@@ -147,6 +220,154 @@ mod tests {
             keep_every_box(),
             Ok(0),
             "a pass over a whole inbox wrote again"
+        );
+    }
+
+    /// **The first pass after the deploy tells no box an answer again** (SKEIN-1517): over an inbox
+    /// of answers in every old shape, moved to their fields once, with the records skein kept
+    /// before this slice, the pass rewrites no file. A rewritten file is an answer told again.
+    ///
+    /// The records are as they were: a revoked write's still says `granted`, and only its inbox
+    /// said `revoked`, which [`carry_old_revocations`] puts on the record. The oldest question
+    /// answers quoted no question.
+    ///
+    /// What would make it fail: `write_answer` comparing a moved answer's old sentence, or the
+    /// question an old answer never quoted (the file is written again); the revocation not carried
+    /// (`granted` is written back over `revoked`).
+    #[test]
+    fn the_first_pass_after_the_move_rewrites_no_old_answer() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let inbox = home.join("boxes/web-main/inbox");
+        std::fs::create_dir_all(&inbox).unwrap();
+        let mut n = 0;
+        let mut plant = |body: &str| {
+            n += 1;
+            let m = serde_json::json!({"from": "skein", "to": "web-main", "kind": "answer",
+                                       "body": body, "ts": format!("2026-12-01T10:00:{n:02}Z")});
+            std::fs::write(inbox.join(format!("{n:02}-skein.json")), m.to_string()).unwrap();
+        };
+        let record = |kind: &str, id: &str, r: serde_json::Value| {
+            let dir = home.join(kind).join("web-main");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{id}.json")), r.to_string()).unwrap();
+        };
+        let at = "2026-12-01T10:00:00Z";
+        // A package granted and then installed: two answers, one record.
+        plant("package request p1, granted");
+        plant("package request p1, installed");
+        record(
+            "substrate",
+            "p1",
+            serde_json::json!({"id": "p1", "box": "web-main",
+            "kind": "apt", "packages": ["jq"], "state": "installed", "decided": at, "log": "ok"}),
+        );
+        plant("package request p2, denied: not a browser");
+        record(
+            "substrate",
+            "p2",
+            serde_json::json!({"id": "p2", "box": "web-main",
+            "kind": "apt", "packages": ["jq"], "state": "denied", "decided": at,
+            "log": "not a browser"}),
+        );
+        plant("package request p3, granted");
+        plant("package request p3, not installed: E: no such package");
+        record(
+            "substrate",
+            "p3",
+            serde_json::json!({"id": "p3", "box": "web-main",
+            "kind": "apt", "packages": ["jq"], "state": "failed", "decided": at,
+            "log": "Reading package lists...\nE: no such package"}),
+        );
+        // A write granted and then revoked: the record still says granted.
+        plant("write request w1, granted");
+        plant("write request w1, revoked");
+        record(
+            "gitgate",
+            "w1",
+            serde_json::json!({"id": "w1", "box": "web-main",
+            "repo": "acme/web", "state": "granted", "decided": at}),
+        );
+        plant("write request w2, denied");
+        record(
+            "gitgate",
+            "w2",
+            serde_json::json!({"id": "w2", "box": "web-main",
+            "repo": "acme/web", "state": "denied", "decided": at}),
+        );
+        plant(r#"question q-1 "keep the table?", answered "Keep it""#);
+        record(
+            "asks",
+            "q-1",
+            serde_json::json!({"id": "q-1", "box": "web-main",
+            "question": "keep the table?", "state": "answered", "answer": "Keep it",
+            "decided": at}),
+        );
+        plant(r#"question q-2 "which port?", answered late, after you had moved on: "7979""#);
+        record(
+            "asks",
+            "q-2",
+            serde_json::json!({"id": "q-2", "box": "web-main",
+            "question": "which port?", "state": "answered", "answer": "7979", "late": true,
+            "decided": at}),
+        );
+        plant(r#"question q-3 "still wanted?" was dismissed without an answer"#);
+        record(
+            "asks",
+            "q-3",
+            serde_json::json!({"id": "q-3", "box": "web-main",
+            "question": "still wanted?", "state": "dismissed", "decided": at}),
+        );
+        plant(r#"question q-4, "use the new table""#);
+        record(
+            "asks",
+            "q-4",
+            serde_json::json!({"id": "q-4", "box": "web-main",
+            "question": "which table?", "state": "answered", "answer": "use the new table",
+            "decided": at}),
+        );
+
+        assert_eq!(crate::mailbox::type_old_answers(), (12, 0));
+        assert_eq!(carry_old_revocations(), 1);
+        let before: std::collections::BTreeMap<String, Vec<u8>> = std::fs::read_dir(&inbox)
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                (
+                    e.file_name().into_string().unwrap(),
+                    std::fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            keep_every_box(),
+            Ok(0),
+            "the pass told a box an answer again"
+        );
+        let after: std::collections::BTreeMap<String, Vec<u8>> = std::fs::read_dir(&inbox)
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                (
+                    e.file_name().into_string().unwrap(),
+                    std::fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        // What goes is each request's superseded answer, `granted`, and nothing is rewritten.
+        let gone: Vec<&String> = before.keys().filter(|k| !after.contains_key(*k)).collect();
+        assert_eq!(gone, ["01-skein.json", "04-skein.json", "06-skein.json"]);
+        assert!(
+            after.iter().all(|(k, v)| before.get(k) == Some(v)),
+            "{after:?}"
+        );
+        assert_eq!(
+            carry_old_revocations(),
+            0,
+            "the revocation was carried twice"
         );
     }
 }

@@ -499,6 +499,39 @@ pub fn records<T: serde::de::DeserializeOwned>(kind: &str, box_name: &Name) -> V
 /// writing from the record's time never rewrites what the decision wrote a moment earlier.
 ///
 /// Returns whether a file was written. Refuses what [`send_answer`] refuses.
+/// **Run `f` holding this box's inbox lock** (SKEIN-1517): an flock on `.inbox.lock` in the box's
+/// state directory, beside its inbox. Every writer of a record that an inbox answer is derived from
+/// holds it across the record write and the answer it sends, and `crate::inbox::keep` holds it
+/// across reading the records and writing the answers. Without it a pass could read a record
+/// (`approved`), an install could then write `installed` and its answer, and the pass would write
+/// `granted` over it: the box, which remembers what it was told by file name, would never be told
+/// `installed` again. Not re-entrant: `f` must not take it again.
+pub fn with_inbox_lock<T>(
+    box_name: &str,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let name = Name::new(box_name).ok_or_else(|| format!("unusable box name {box_name:?}"))?;
+    let inbox = owner_inbox(&name);
+    let dir = inbox.parent().ok_or("no box state directory")?;
+    crate::util::with_lock(&dir.join(".inbox.lock"), f)
+}
+
+/// Whether an answer already in an inbox, `had`, says what `a` says, so it is kept rather than
+/// written again (a file written again is an answer told again). Its sentence is not compared: an
+/// answer moved from before the fields (`type_old_answers`) keeps the sentence it was told in. Nor
+/// is the question it quotes when it has none, which the oldest answers did not quote.
+fn same_answer(had: &Answers, a: &Answers) -> bool {
+    let question_agrees = had.question.is_none() || had.question == a.question;
+    question_agrees
+        && Answers {
+            question: None,
+            ..had.clone()
+        } == Answers {
+            question: None,
+            ..a.clone()
+        }
+}
+
 pub fn write_answer(box_name: &str, a: &Answers, ts: &str) -> Result<bool, String> {
     if box_name == "broadcast" {
         return Err(format!("unusable box name {box_name:?}"));
@@ -537,7 +570,7 @@ pub fn write_answer(box_name: &str, a: &Answers, ts: &str) -> Result<bool, Strin
             if f.queue != a.queue || f.request != a.request {
                 continue;
             }
-            if kept.is_none() && f == a && m.body == answer_body(a) && m.to == box_name {
+            if kept.is_none() && same_answer(f, a) && m.to == box_name {
                 kept = Some(path);
             } else {
                 same.push(path);

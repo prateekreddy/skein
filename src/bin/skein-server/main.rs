@@ -265,6 +265,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the move of the boxes' answers to fields stopped: {e}"),
     }
+    // And a revocation a box was told before the records carried one, onto its record, so the
+    // inbox pass below does not put `granted` back (SKEIN-1517). Before that pass starts.
+    if let Err(e) = tokio::task::spawn_blocking(skein::inbox::carry_old_revocations).await {
+        eprintln!("skein: the boxes' old revocations were not carried to their records: {e}");
+    }
     // **The move to HTTPS** (SKEIN-1671): skein speaks only HTTPS to git hosts, so a repo registered
     // by a GitHub SSH address is rewritten to its https one, in `repos.json` and on its mirror,
     // before anything fetches. A no-op once nothing is left to move. A repo on another host's SSH

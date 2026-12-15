@@ -173,17 +173,22 @@ pub fn revoke(box_name: &str, repo: &str) -> Result<(), String> {
     })?;
     if removed {
         for id in super::decide::granted_request_ids(box_name, repo) {
-            let when = super::decide::record_revoked(box_name, &id).unwrap_or_else(|e| {
-                eprintln!("skein: write request {id} was not recorded as revoked: {e}");
-                String::new()
-            });
-            if let Err(e) =
-                crate::mailbox::send_answer(box_name, "write", &id, "revoked", None, &when)
-            {
-                eprintln!(
+            // The record and its answer under the box's inbox lock (`mailbox::with_inbox_lock`).
+            let _ = crate::mailbox::with_inbox_lock(box_name, || {
+                let when = super::decide::record_revoked(box_name, &id, None).unwrap_or_else(|e| {
+                    eprintln!("skein: write request {id} was not recorded as revoked: {e}");
+                    String::new()
+                });
+                if let Err(e) =
+                    crate::mailbox::send_answer(box_name, "write", &id, "revoked", None, &when)
+                {
+                    eprintln!(
                     "skein: the answer to write request {id} did not reach {box_name}'s inbox: {e}"
                 );
-            }
+                }
+                Ok(())
+            })
+            .map_err(|e| eprintln!("skein: write request {id} was not recorded as revoked: {e}"));
         }
     }
     Ok(())

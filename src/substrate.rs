@@ -544,25 +544,30 @@ fn decide_once(
     decided.remember = approve && remember;
     decided.decided = chrono::Utc::now().to_rfc3339();
     decided.log = why.unwrap_or_default().to_string();
-    write_decision(&path, &decided)?;
+    // The record and its answer under the box's inbox lock, so a pass over the inbox never writes
+    // an answer read from the record before this one (`mailbox::with_inbox_lock`).
+    crate::mailbox::with_inbox_lock(&rendered.box_name, || {
+        write_decision(&path, &decided)?;
 
-    // The answer the box can believe (SKEIN-1142), worded as the owner approved it: an approval
-    // here is "granted" to the box, the word its write requests get too. One message in its own
-    // read-only inbox, best-effort for `gitgate::decide`'s reason. The install that follows an
-    // approval sends its own answer, `installed` or `not installed: <why>` ([`install_outcome`]).
-    if let Err(e) = crate::mailbox::send_answer(
-        &rendered.box_name,
-        "package",
-        &rendered.id,
-        if approve { "granted" } else { "denied" },
-        if approve { None } else { why },
-        &decided.decided,
-    ) {
-        eprintln!(
-            "skein: the answer to package request {} did not reach {}'s inbox: {e}",
-            rendered.id, rendered.box_name
-        );
-    }
+        // The answer the box can believe (SKEIN-1142), worded as the owner approved it: an approval
+        // here is "granted" to the box, the word its write requests get too. One message in its own
+        // read-only inbox, best-effort for `gitgate::decide`'s reason. The install that follows an
+        // approval sends its own answer, `installed` or `not installed: <why>` ([`install_outcome`]).
+        if let Err(e) = crate::mailbox::send_answer(
+            &rendered.box_name,
+            "package",
+            &rendered.id,
+            if approve { "granted" } else { "denied" },
+            if approve { None } else { why },
+            &decided.decided,
+        ) {
+            eprintln!(
+                "skein: the answer to package request {} did not reach {}'s inbox: {e}",
+                rendered.id, rendered.box_name
+            );
+        }
+        Ok(())
+    })?;
 
     // Courtesy only, and it must stay that way: the box reads its own file to learn what happened,
     // and skein never reads that answer back. Best-effort because a box that has deleted or locked
@@ -670,6 +675,32 @@ fn install_outcome(state: &str, log: &str) -> (&'static str, Option<String>) {
         .take(300)
         .collect();
     ("not-installed", Some(why))
+}
+
+/// An install's outcome, `done`, written to its record at `path` and then told to the box:
+/// `installed` or `not installed: <why>` (SKEIN-1142). The caller holds the box's inbox lock.
+pub(crate) fn install_outcome_recorded(
+    path: &std::path::Path,
+    done: &Request,
+) -> Result<(), String> {
+    write_decision(path, done)?;
+    // The answer the box can believe, after the record and for `decide`'s reason: the owner's
+    // words.
+    let (answer, why) = install_outcome(&done.state, &done.log);
+    if let Err(e) = crate::mailbox::send_answer(
+        &done.box_name,
+        "package",
+        &done.id,
+        answer,
+        why.as_deref(),
+        &done.decided,
+    ) {
+        eprintln!(
+            "skein: the answer to package request {} did not reach {}'s inbox: {e}",
+            done.id, done.box_name
+        );
+    }
+    Ok(())
 }
 
 /// The answer this box's inbox should hold for each package request skein has decided, from the
@@ -784,23 +815,8 @@ pub fn install(sandbox: &str, box_name: &str, id: &str) -> Result<Request, Strin
     let mut done = req.clone();
     done.state = state.into();
     done.log = tail.clone();
-    write_decision(&path, &done)?;
-    // The answer the box can believe, after the record and for `decide`'s reason (SKEIN-1142): the
-    // owner's words, `installed` or `not installed: <why>`.
-    let (answer, why) = install_outcome(state, &tail);
-    if let Err(e) = crate::mailbox::send_answer(
-        &req.box_name,
-        "package",
-        id,
-        answer,
-        why.as_deref(),
-        &done.decided,
-    ) {
-        eprintln!(
-            "skein: the answer to package request {id} did not reach {}'s inbox: {e}",
-            req.box_name
-        );
-    }
+    // Under the box's inbox lock, for `decide`'s reason: this is the write a pass raced.
+    crate::mailbox::with_inbox_lock(&req.box_name, || install_outcome_recorded(&path, &done))?;
     // Then the box's own copy, so an agent can read why its install failed. Courtesy, best-effort,
     // and never read back.
     courtesy(
@@ -1204,6 +1220,60 @@ mod tests {
             remember: true,
             ..Default::default()
         }
+    }
+
+    /// **An install recorded while a pass is reading the box's records is not written over by the
+    /// pass** (SKEIN-1517). The install side holds the box's inbox lock, a pass is started, and the
+    /// install then records `installed` and tells the box. The pass waits on the lock, reads the
+    /// records after the install, and the inbox ends at `installed`.
+    ///
+    /// What would make it fail: the pass reading the records without the lock. It then reads
+    /// `approved` before the install, and writes `granted` over `installed` after it, and the box,
+    /// which remembers the `installed` file by name, is never told it again.
+    #[test]
+    fn a_pass_never_writes_granted_over_an_install_recorded_while_it_read() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let id = "20260924-130000-1";
+        let rendered = Request {
+            id: id.into(),
+            ..req("apt", &["libnss3"])
+        };
+        decide("no-such-sandbox", &rendered, true, false).expect("decided");
+        let web = |body: String| vec![("web-main".to_string(), body)];
+        assert_eq!(
+            answers_for(&home, id),
+            web(format!("package request {id}, granted"))
+        );
+
+        let (read_tx, read_rx) = std::sync::mpsc::channel::<()>();
+        let read_tx = std::sync::Mutex::new(read_tx);
+        *crate::inbox::AFTER_READ.lock().unwrap() = Some(Box::new(move || {
+            let _ = read_tx.lock().unwrap().send(());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }));
+        let name = crate::util::Name::new("web-main").unwrap();
+        let pass = crate::mailbox::with_inbox_lock("web-main", || {
+            let pass = std::thread::spawn(move || crate::inbox::keep(&name));
+            // Unlocked, the pass has read `approved` by now; locked, it is still waiting.
+            let _ = read_rx.recv_timeout(std::time::Duration::from_millis(500));
+            let (path, mut done) = decision_or_why("web-main", id).unwrap().unwrap();
+            done.state = "installed".into();
+            install_outcome_recorded(&path, &done)?;
+            Ok(pass)
+        })
+        .expect("the install side");
+        let kept = pass.join();
+        *crate::inbox::AFTER_READ.lock().unwrap() = None;
+        assert_eq!(kept.expect("the pass").1, Vec::<String>::new());
+        assert_eq!(
+            answers_for(&home, id),
+            web(format!("package request {id}, installed")),
+            "the pass wrote an answer it read before the install over the install's"
+        );
     }
 
     #[test]

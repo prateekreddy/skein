@@ -270,8 +270,10 @@ fn decision(box_name: &str, id: &str) -> Option<Request> {
 /// so (SKEIN-1517). The decision itself is left as it was. [`super::grants::revoke`] calls this
 /// before it tells the box, so the record says `revoked` before the inbox does.
 ///
-/// Returns when the record says it was revoked, which the answer is stamped with.
-pub(super) fn record_revoked(box_name: &str, id: &str) -> Result<String, String> {
+/// Returns when the record says it was revoked, which the answer is stamped with. `at` is when,
+/// or now: `crate::inbox::carry_old_revocations` passes the time of a revocation the box was told
+/// before records carried one. The caller holds the box's inbox lock.
+pub fn record_revoked(box_name: &str, id: &str, at: Option<&str>) -> Result<String, String> {
     let path = decision_path(box_name, id).ok_or_else(|| format!("unusable request id {id:?}"))?;
     let Some(mut done) = decision_or_why(box_name, id)? else {
         return Err(format!("no decision is recorded for {id}"));
@@ -279,7 +281,10 @@ pub(super) fn record_revoked(box_name: &str, id: &str) -> Result<String, String>
     if !done.revoked.is_empty() {
         return Ok(done.revoked);
     }
-    done.revoked = chrono::Utc::now().to_rfc3339();
+    if done.state != "granted" {
+        return Err(format!("write request {id} is {}, not granted", done.state));
+    }
+    done.revoked = at.map_or_else(|| chrono::Utc::now().to_rfc3339(), str::to_string);
     write_decision(&path, &done)?;
     Ok(done.revoked)
 }
@@ -424,9 +429,11 @@ pub fn decide(
     done.state = state.into();
     done.decided = chrono::Utc::now().to_rfc3339();
     // The answer, where [`list`] reads it and no box can write it (SKEIN-940). A denial had no
-    // record anywhere else.
-    write_decision(&path, &done).map_err(|e| {
-        format!(
+    // record anywhere else. The record and its answer under the box's inbox lock
+    // (`mailbox::with_inbox_lock`).
+    crate::mailbox::with_inbox_lock(&rendered.box_name, || {
+        write_decision(&path, &done).map_err(|e| {
+            format!(
             "{} but skein could not record the answer ({e}), so the request will still be shown as \
              waiting",
             if approve {
@@ -435,24 +442,26 @@ pub fn decide(
                 "the request was denied,"
             }
         )
+        })?;
+        // The answer the box can believe (SKEIN-1142): one message in its own read-only inbox, after
+        // the record above and never instead of it. Best-effort, because the decision is made and
+        // recorded either way; a lost answer leaves the request reading as waiting in the box, which
+        // is the direction that is not a lie.
+        if let Err(e) = crate::mailbox::send_answer(
+            &rendered.box_name,
+            "write",
+            &rendered.id,
+            if approve { "granted" } else { "denied" },
+            None,
+            &done.decided,
+        ) {
+            eprintln!(
+                "skein: the answer to write request {} did not reach {}'s inbox: {e}",
+                rendered.id, rendered.box_name
+            );
+        }
+        Ok(())
     })?;
-    // The answer the box can believe (SKEIN-1142): one message in its own read-only inbox, after
-    // the record above and never instead of it. Best-effort, because the decision is made and
-    // recorded either way; a lost answer leaves the request reading as waiting in the box, which
-    // is the direction that is not a lie.
-    if let Err(e) = crate::mailbox::send_answer(
-        &rendered.box_name,
-        "write",
-        &rendered.id,
-        if approve { "granted" } else { "denied" },
-        None,
-        &done.decided,
-    ) {
-        eprintln!(
-            "skein: the answer to write request {} did not reach {}'s inbox: {e}",
-            rendered.id, rendered.box_name
-        );
-    }
     // Courtesy only, and it must stay that way: the box reads its own file to learn what happened,
     // and skein never reads that answer back — [`list`] takes the state from the record above.
     // Best-effort, because a box that deletes its request has changed nothing that matters.

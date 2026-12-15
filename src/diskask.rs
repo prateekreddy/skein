@@ -293,20 +293,24 @@ pub fn decide(rendered: &Ask, approve: bool) -> Result<Ask, String> {
         decided: chrono::Utc::now().to_rfc3339(),
     };
     let body = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
-    crate::fleet::declared_write(&name, DECISION_FLAG, &body)?;
-    if let Err(e) = crate::mailbox::send_answer(
-        &current.box_name,
-        "disk",
-        &current.id,
-        state,
-        None,
-        &record.decided,
-    ) {
-        eprintln!(
-            "skein: the answer to disk ask {} did not reach {}'s inbox: {e}",
-            current.id, current.box_name
-        );
-    }
+    // The record and its answer under the box's inbox lock (`mailbox::with_inbox_lock`).
+    crate::mailbox::with_inbox_lock(&current.box_name, || {
+        crate::fleet::declared_write(&name, DECISION_FLAG, &body)?;
+        if let Err(e) = crate::mailbox::send_answer(
+            &current.box_name,
+            "disk",
+            &current.id,
+            state,
+            None,
+            &record.decided,
+        ) {
+            eprintln!(
+                "skein: the answer to disk ask {} did not reach {}'s inbox: {e}",
+                current.id, current.box_name
+            );
+        }
+        Ok(())
+    })?;
     let mut done = current;
     done.state = record.state;
     done.decided = record.decided;
