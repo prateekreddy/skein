@@ -41,8 +41,10 @@ usage:
                         deleted; silent while the figure has not moved across it)
   skein migrate <dir>   copy this installation onto another volume (nothing is deleted)
   skein migrate plan    report what moving this whole skein would involve (changes nothing)
-  skein migrate send <file> [--leave-out-build-output] [--skip-unreadable]
-                        back up this whole skein to one new file (only reads the fleet)
+  skein migrate send <file> [--leave-out-build-output] [--skip-unreadable] [--stop [--now]]
+                        back up this whole skein to one new file (only reads the fleet);
+                        for a move, --stop first stops its boxes once idle (--now: without
+                        waiting) and holds their starts until the new fleet takes over
   skein migrate receive <file> --into <empty-dir>
                         restore a backup into an empty directory; rerun to resume
   skein migrate rollback <fleet-id> [--now]
@@ -71,8 +73,10 @@ usage:
                         encrypt a finished backup under a passphrase (keeps the plain file)
   skein migrate unseal <sealed-file> <bundle> [--passphrase-fd <n> | --passphrase-file <path>]
                         decrypt a sealed backup to a new file for `migrate receive`
-  skein fleet-owner [claim <owner-id>]
-                        show which fleet owns this volume, or take it from one that is gone
+  skein fleet-owner [claim <owner-id> [--source-gone]]
+                        show which fleet owns this volume, or take it from one that is gone;
+                        a move's cutover needs the backup `send --stop` wrote, unless
+                        --source-gone says that fleet will never run again
   skein repoint         after moving a volume by hand: point what it records at where it now is
   skein version
   skein help

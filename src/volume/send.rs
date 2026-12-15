@@ -13,8 +13,10 @@ use super::plan::{
     declared_output, docker_names, holds_git_history, ignored_by_own_git, never_moves, plain,
     stays_inside, tool_caches, FLOOR_KB,
 };
+use super::rollback::{differences, quiesce, take_stock, what_of, Boxes, Stopping};
 use super::{available_kb, human, migrating_path, moved_to, schema_of, SCHEMA};
 use crate::config::skein_home;
+use crate::fence;
 use crate::util::{fleet_root, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -741,6 +743,8 @@ pub(super) struct Written {
     pub space: String,
     pub written: u64,
     pub closing: Closing,
+    /// The manifest's `created` stamp, which names this bundle.
+    pub created: String,
 }
 
 /// Scan `units`, refuse what a bundle never carries, and write them to `target`, which
@@ -883,11 +887,75 @@ pub(super) fn write_bundle(
         space,
         written,
         closing,
+        created: manifest.created,
     })
 }
 
 /// Back the whole skein up to `file`, which must not exist yet.
 pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String> {
+    send(file, options, false).map(|(report, _)| report)
+}
+
+/// `skein migrate send <file> --stop [--now]`: the source's half of a move's cutover (SKEIN-1946).
+///
+/// A move's cutover is a claim made on the new fleet, which cannot see or stop this one's boxes,
+/// so this fleet stops them first, as a rollback stops the new fleet's ([`quiesce`]): it waits for
+/// them to be idle, or with `now` does not wait, holds starts here ([`fence::hold_for_move`]) and
+/// stops what runs. Only then is the backup written, so no box writes after it. The fleet is read
+/// before and after the backup, and a change between the two is refused, since the backup may not
+/// hold it. The backup is then recorded on the volume, where the cutover checks that it is the
+/// one the new fleet was restored from.
+pub fn migrate_send_for_move(
+    file: &str,
+    options: &SendOptions,
+    boxes: &impl Boxes,
+    now: bool,
+) -> Result<String, String> {
+    let home = skein_home();
+    let fleet = PathBuf::from(fleet_root());
+    // Before anything stops, so a name that cannot be written stops nothing.
+    check_destination(Path::new(file))?;
+    let (mine, _) = fence::may_move_out(&home)?;
+    let now_line = format!("skein migrate send {file} --stop --now");
+    let words = Stopping {
+        hold: &mine,
+        now: &now_line,
+        not_done: "nothing was backed up",
+        during: "it is backed up for the move",
+    };
+    let held = fence::moving_out_path(&home);
+    let held_line = format!(
+        "Boxes do not start on this fleet until the fleet the move goes to takes the volume over \
+         with `skein fleet-owner claim {mine}`. To call the move off, delete {}.",
+        held.display()
+    );
+    let mut said = quiesce(boxes, &words, now).map_err(|why| {
+        if held.exists() {
+            format!("{why}\n{held_line}")
+        } else {
+            why
+        }
+    })?;
+    let read = take_stock(&fleet, &home);
+    let (report, created) =
+        send(file, options, true).map_err(|why| format!("{why}\n{held_line}"))?;
+    let (boxes_since, stores_since) = differences(&read, &take_stock(&fleet, &home));
+    if !boxes_since.is_empty() || !stores_since.is_empty() {
+        return Err(format!(
+            "{} changed while {file} was being written, so it may not hold that change and is not \
+             the backup for the move. Run this again with a new file.\n{held_line}",
+            what_of(&boxes_since, &stores_since)
+        ));
+    }
+    fence::record_move_backup(&home, &created)?;
+    said.push(report);
+    said.push(held_line);
+    Ok(said.join("\n"))
+}
+
+/// Back the whole skein up to `file`: the report, and the backup's `created` stamp. `stopped`
+/// when the boxes were stopped for it, which the report then says instead of that it only read.
+fn send(file: &str, options: &SendOptions, stopped: bool) -> Result<(String, String), String> {
     if let Some(moved) = moved_to() {
         return Err(format!(
             "this installation was moved to {moved}, so what is here is the old copy. Set \
@@ -917,6 +985,7 @@ pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String>
         space,
         written,
         closing,
+        created,
     } = write_bundle(
         &target,
         &units,
@@ -926,20 +995,26 @@ pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String>
         None,
     )?;
     let entries: u64 = closing.units.iter().map(|u| u.files).sum();
-    Ok(format!(
+    let report = format!(
         "Backed up to {}\n{space}\nWritten: {}, {} unit(s), {entries} entries, each unit checked \
          by SHA-256.\n\nIncluded: every box directory (checkouts, git history, stashes, worktrees, \
          uncommitted and ignored files, homes), conversations, repository stores and mirrors, \
          skein's settings and queues, the owner's rules, and the history of every repo's memory.\n\nNOT included:\n  {}\n{}\nThis file is NOT encrypted. \
          Conversations and files such as .env can hold secrets, so keep it somewhere private.\n\
-         The fleet was only read. Restore with: skein migrate receive {} --into <empty-dir>",
+         {}Restore with: skein migrate receive {} --into <empty-dir>",
         target.display(),
         human(written.div_ceil(1024)),
         closing.units.len(),
         docker_text(&docker),
         left_out_text(&closing.left_out),
+        if stopped {
+            ""
+        } else {
+            "The fleet was only read. "
+        },
         target.display(),
-    ))
+    );
+    Ok((report, created))
 }
 
 #[cfg(test)]

@@ -325,6 +325,7 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
         space,
         written,
         closing,
+        ..
     } = write_bundle(
         &target,
         &units,

@@ -1,7 +1,8 @@
 //! A whole-skein move, rehearsed with the real `skein` binary, and killed.
 //!
 //! There is no move command yet, so this runs the sequence the existing verbs make: `migrate plan`,
-//! `send`, `seal`, `unseal`, `receive`, then `fleet-owner claim` on the new fleet. The rollback is
+//! `send --stop`, `seal`, `unseal`, `receive`, then `fleet-owner claim` on the new fleet, which is
+//! the cutover and takes only the backup the old fleet wrote with its boxes stopped (SKEIN-1946). The rollback is
 //! `migrate rollback` on the new fleet, which sets its later work aside and gives the volume back,
 //! or, for a new fleet that cannot run it, the old fleet claiming the volume back. Both fleets
 //! share one volume, as they do on one Mac.
@@ -33,6 +34,8 @@ mod linux {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
+    /// On the volume: the source stopped for a move (`fence::hold_for_move`).
+    const MOVING_OUT: &str = "moving-out.json";
     const OLD: &str = "old-sandbox";
     const NEW: &str = "new-sandbox";
     const SENTINEL: &str = "SENTINEL-MUST-NOT-TRAVEL";
@@ -798,8 +801,9 @@ mod linux {
 
         fn source(&self) -> Source {
             // A rollback's bundle is the one other thing it writes there, and its test reads it.
+            // So is the record of a source stopped for a move, which `send --stop` writes.
             let volume = print_of(&self.volume, &|rel| {
-                ownership_record(rel) || rel.starts_with("rollback")
+                ownership_record(rel) || rel.starts_with("rollback") || rel == Path::new(MOVING_OUT)
             });
             let mut volume = volume;
             // The volume's own directory is where the record is renamed into.
@@ -849,6 +853,14 @@ mod linux {
             vec!["migrate".into(), "send".into(), file.display().to_string()]
         }
 
+        /// The backup for a move: the source's boxes stopped and their starts held first, which a
+        /// cutover requires (SKEIN-1946).
+        fn stop_args(file: &Path) -> Vec<String> {
+            let mut args = Rig::send_args(file);
+            args.push("--stop".into());
+            args
+        }
+
         fn phrase_args(&self, verb: &str, from: &Path, to: &Path) -> Vec<String> {
             vec![
                 "migrate".into(),
@@ -880,9 +892,10 @@ mod linux {
             said(&out)
         }
 
+        /// A backup for a move, written by the old fleet with its boxes stopped.
         fn bundle(&self, name: &str) -> PathBuf {
             let file = self.out(name);
-            self.must(OLD, &Rig::send_args(&file));
+            self.must(OLD, &Rig::stop_args(&file));
             file
         }
 
@@ -1603,6 +1616,94 @@ mod linux {
             refs_of(&back.join("fleet/box-two/tree")),
             refs_of(&late),
             "{when}: the late commit is not in the bundle"
+        );
+    }
+
+    /// SKEIN-1946: a move's cutover takes the volume only once the source has stopped its boxes and
+    /// the new fleet holds the backup written after that stop, so a box's write after an earlier
+    /// backup is carried or refused in a sentence, never left behind on the old fleet unsaid.
+    ///
+    /// A backup is taken while the old fleet runs and restored on the new one; a box then commits
+    /// on the old fleet. The cutover is refused, saying to run `send --stop`. After it, the cutover
+    /// is refused again while the new fleet still holds the earlier backup. Once it holds the one
+    /// written after the stop, the cutover goes through and the late commit is there.
+    ///
+    /// Fails if the cutover does not check that the source stopped (the commit is lost, and the
+    /// first claim succeeds); if it does not check which backup the new fleet was restored from
+    /// (the second claim succeeds without the commit); if `send --stop` records no backup or a
+    /// restore records none (the last claim is refused); or if the last backup lacks the commit.
+    #[test]
+    fn a_cutover_takes_only_a_stopped_source_so_a_write_after_the_backup_is_not_lost() {
+        let Some(rig) = rig("cutover-stop") else {
+            return;
+        };
+        let old_id = rig.id_of(&rig.old);
+        let into = rig.new.parent().unwrap().to_path_buf();
+        let receive = |bundle: &Path| {
+            remove(&into);
+            rig.must(NEW, &Rig::receive_args(bundle, &into));
+            fs::create_dir_all(rig.new.join(".skein")).unwrap();
+            fs::write(rig.new.join(".skein/receive-mode"), "").unwrap();
+        };
+        let refs_of =
+            |dir: &Path| git_in(dir, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+
+        // A backup taken while the old fleet runs, restored on the new one, then a box's commit.
+        let early = rig.out("early.bundle");
+        rig.must(OLD, &Rig::send_args(&early));
+        receive(&early);
+        let late = rig.old.join("box-two/tree");
+        write(&late.join("late.txt"), "written after the backup\n");
+        git_in(&late, &["add", "late.txt"]);
+        git_in(&late, &["commit", "-qm", "after the backup"]);
+        assert_ne!(
+            refs_of(&late),
+            refs_of(&rig.new.join("box-two/tree")),
+            "the commit is already on the new fleet, so this tests nothing"
+        );
+
+        let refused = rig.claim_from(NEW, &old_id);
+        let text = said(&refused);
+        assert!(
+            !refused.status.success()
+                && text.contains(&format!(
+                    "fleet {old_id} did not stop its boxes for this move"
+                ))
+                && text.contains("skein migrate send <file> --stop"),
+            "the cutover took a source that was still running: {text}"
+        );
+        assert_eq!(rig.one_fleet("a cutover from a running source"), OLD);
+
+        // The old fleet stops its boxes and writes the backup for the move.
+        let stopped = rig.out("stopped.bundle");
+        let out = rig.must(OLD, &Rig::stop_args(&stopped));
+        assert!(
+            out.contains(&format!(
+                "Boxes do not start on this fleet until the fleet the move goes to takes the \
+                 volume over with `skein fleet-owner claim {old_id}`."
+            )),
+            "{out}"
+        );
+        let refused = rig.claim_from(NEW, &old_id);
+        let text = said(&refused);
+        assert!(
+            !refused.status.success()
+                && text.contains(&format!(
+                    "this fleet was not restored from the backup fleet {old_id} wrote after \
+                     stopping its boxes"
+                )),
+            "the cutover took a restore older than the stop: {text}"
+        );
+        assert_eq!(rig.one_fleet("a cutover from an earlier backup"), OLD);
+
+        receive(&stopped);
+        let out = rig.claim_from(NEW, &old_id);
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(rig.one_fleet("after the cutover"), NEW);
+        assert_eq!(
+            refs_of(&rig.new.join("box-two/tree")),
+            refs_of(&late),
+            "the commit made after the first backup was not carried"
         );
     }
 

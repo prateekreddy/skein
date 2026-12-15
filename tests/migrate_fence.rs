@@ -208,6 +208,97 @@ fn a_fleet_giving_its_volume_back_starts_no_box() {
     );
 }
 
+/// Fails if `start_box` starts a box on a fleet that stopped its boxes for a move (SKEIN-1946), or
+/// if starts stay held once the volume has moved on and come back, as a rollback brings it.
+#[test]
+fn a_fleet_stopped_for_a_move_starts_no_box_until_the_volume_comes_back() {
+    let _guard = env_lock();
+    let v = volume("moving-out");
+    let a = v.fleet("fleet-a");
+    assert!(passes(&v, &a), "the fleet adopts");
+
+    let crossings = v.base.join("crossings");
+    let log = crossings.clone();
+    let _seam = skein::place::seam::install(Box::new(move |argv: &[String]| {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .unwrap();
+        writeln!(f, "{}", argv.join(" ")).unwrap();
+        Some(vec!["false".to_string()])
+    }));
+    let mut env = env_pins();
+    env.set("SKEIN_HOME", &v.home);
+    env.set("SKEIN_FLEET_ROOT", &a);
+    env.unset("SKEIN_BOX");
+    let start = || {
+        skein::fleet::start_box(
+            &skein::util::Name::new("thing-x").unwrap(),
+            &repo(&v.home),
+            "main",
+            "true",
+            skein::place::Purpose::Manual,
+        )
+    };
+
+    fence::hold_for_move(&v.home).unwrap();
+    let why = start().expect_err("a fleet stopped for a move starts nothing");
+    assert!(
+        why.contains("this fleet stopped its boxes for a move")
+            && why.contains(&fence::moving_out_path(&v.home).display().to_string()),
+        "{why}"
+    );
+    assert!(!crossings.exists(), "the held start reached the fleet");
+    assert!(
+        !v.home.join("starts").exists(),
+        "the held start wrote to the volume"
+    );
+
+    // The move, then its rollback: the volume is this fleet's again, at a later epoch.
+    let was = v.owner();
+    let moved = fence::flip(&v.home, Some(&was), "fleet-new", "mac").unwrap();
+    fence::flip(&v.home, Some(&moved), &id_of(&a), "mac").unwrap();
+    let why = start().expect_err("the stand-in fails every command");
+    assert!(!why.contains("stopped its boxes for a move"), "{why}");
+    assert!(
+        v.home.join("starts/thing-x.err").exists(),
+        "a start after the rollback did not get past the hold: {why}"
+    );
+}
+
+/// Fails if a fleet in receive mode takes the volume from a fleet that did not stop its boxes for
+/// the move (SKEIN-1946), or if `--source-gone` cannot take it from one that will never run again.
+#[test]
+fn a_cutover_from_a_source_that_did_not_stop_is_refused_unless_it_is_gone() {
+    let v = volume("cutover");
+    let (a, b) = (v.fleet("fleet-a"), v.fleet("fleet-b"));
+    assert!(passes(&v, &a));
+    fs::write(b.join(".skein/receive-mode"), "").unwrap();
+    let from = id_of(&a);
+
+    let out = v.skein(&b, &["fleet-owner", "claim", &from]);
+    let text = said(&out);
+    assert!(
+        !out.status.success()
+            && text.contains(&format!(
+                "fleet {from} did not stop its boxes for this move"
+            ))
+            && text.contains(&format!("skein fleet-owner claim {from} --source-gone")),
+        "{text}"
+    );
+    assert_eq!(
+        v.owner().fleet_id,
+        from,
+        "a refused cutover moved the volume"
+    );
+
+    let out = v.skein(&b, &["fleet-owner", "claim", &from, "--source-gone"]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(v.owner().fleet_id, id_of(&b));
+}
+
 /// Fails if the CLI's gate is removed: the second fleet would list the first fleet's volume.
 #[test]
 fn a_cli_on_a_fenced_fleet_refuses_and_says_what_to_do() {
