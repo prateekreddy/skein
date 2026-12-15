@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// How long a line the server printed has to reach its log: far above what the log's reader
+/// takes on an idle machine, which is milliseconds, so that only a line that never comes waits it.
+const LOG_LAG: Duration = Duration::from_secs(10);
+
 /// The installed fleet this file's verbs run against: a volume, a fleet root with the `skein-server`
 /// this `cargo test` built where `bootstrap.sh` installs one, and a port of its own for the door.
 ///
@@ -120,6 +124,27 @@ impl Installed {
         std::fs::read_to_string(self.home.join("server.log")).unwrap_or_default()
     }
 
+    /// Whether `line` reaches the server's log, waiting for it a bounded while.
+    ///
+    /// **Waited for, not read once** (SKEIN-1959). The server prints the line before it answers,
+    /// but the log is appended by a separate reader at the far end of a FIFO (`skein_logged` in
+    /// `src/door.sh`), which nothing waits for. So the verb can be answered and exit before the
+    /// line is in the file: try run 49620684304 read the log once, under the whole server binary,
+    /// and found no `finish-arrival` line in 2 of 8 runs, though the verb had the route's own
+    /// refusal. Only a line that never comes pays the full wait.
+    fn logged(&self, line: &str) -> bool {
+        let deadline = Instant::now() + LOG_LAG;
+        loop {
+            if self.log().contains(line) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Whether repo `id` is registered, and archived.
     fn repo(&self, id: &str) -> Option<bool> {
         let text = std::fs::read_to_string(self.home.join("repos.json")).ok()?;
@@ -155,7 +180,7 @@ fn each_verb_that_writes_starts_the_server_and_writes_through_it() {
     let through = |fleet: &Installed, verb: &str, route: &str, said: &str| {
         let line = format!("`skein {verb}` from the command line: {route}");
         assert!(
-            fleet.log().contains(&line),
+            fleet.logged(&line),
             "`skein {verb}` did not go through the server: its log has no {line:?}. The verb \
              said:\n{said}\nThe server's log:\n{}",
             fleet.log()
@@ -245,7 +270,7 @@ fn restart_starts_the_server_restarts_through_it_and_keeps_a_failure() {
     assert!(said.contains("skein is starting it"), "{said}");
     let line = "`skein restart` from the command line: POST /api/boxes/nothing-here/restart";
     assert!(
-        fleet.log().contains(line),
+        fleet.logged(line),
         "`skein restart` did not go through the server: its log has no {line:?}:\n{}",
         fleet.log()
     );
