@@ -1,14 +1,11 @@
 //! Fleet observation: what sandboxes this machine has (§8.3).
 //!
-//! **Never compilable-out**, for the same reason as the audit sink: it only reports. §8.3 makes the
-//! pair the deliberate exception to §12.10 — a capability that performs may be left unbuilt; one
-//! that reports may not.
+//! **One of the two things the warden is for**, with the audit sink (§8.3, SKEIN-1515): it only
+//! reports.
 //!
 //! **Why the warden has to be the one to answer.** `sbx ls` is host-only. In-fleet skein cannot run
 //! the check that gates its own first run, so `fleet_exists` becomes a `Source: http` call to here.
-//! It reads, it decides nothing, and §8.5's one-outstanding-request rule does not apply to it —
-//! rate-limiting the check that lets skein start would turn a safety measure into the thing that
-//! stops it starting.
+//! It reads, and it decides nothing.
 //!
 //! **On demand, not on a tick.** Decided rather than assumed: `sbx ls` is the right instrument for
 //! "what fleets exist on this machine", which is a question a person asks when they run more than

@@ -11,13 +11,16 @@
 //! road and takes no part in deciding who is at the other end. The far Mac opens nothing beyond
 //! its loopback and Remote Login.
 //!
-//! # Who opens it: the warden if one can, or the person (`docs/decisions/warden-or-prompt.md`)
+//! # Who opens it: the warden if one can, or the person
 //!
 //! skein has no SSH keys in the sandbox and must not have any, so it never runs `ssh`. It asks the
 //! warden for [`Act::Tunnel`], which keeps the tunnel open with this Mac's own keys and reopens it
 //! when it drops (`warden/src/tunnel.rs`). With no warden, or one that will not, the person is
 //! given the same line to run in a terminal on this Mac, filled in; the page then looks for the
-//! tunnel ([`up`]) and carries on when it answers. Which route is taken is detected, never set.
+//! tunnel ([`up`]) and carries on when it answers. Which route is taken is detected, never set
+//! (`docs/decisions/warden-audits-and-observes.md`: the tunnel is the one act the warden still
+//! does, pending the owner's answer on SKEIN-1515). Either way, whether it is open is seen by
+//! looking through it, and ending it is seen the same way.
 //!
 //! # Where the tunnel is, seen from the sandbox
 //!
@@ -301,10 +304,10 @@ pub fn wait_up(home: &Path, route: &Route, pin: Option<String>, within: Duration
 pub enum Opened {
     /// The warden keeps it, and it answers.
     Up,
-    /// Nobody opened it, and this is the line for the person: `docs/decisions/warden-or-prompt.md`.
+    /// Nobody opened it, and this is the line for the person: `docs/decisions/warden-audits-and-observes.md`.
     Prompt(Prompt),
-    /// It may or may not be open, or the warden opened it and nothing answers yet; said in words.
-    /// Never a prompt, which would offer a second `ssh` for a tunnel that may be there.
+    /// The warden opened it and nothing answers through it yet; said in words. Never a prompt,
+    /// which would offer a second `ssh` for a tunnel the warden is keeping.
     Unsure(String),
 }
 
@@ -313,10 +316,6 @@ pub enum Opened {
 pub fn open(home: &Path, route: &Route, peer: &str, pin: Option<String>) -> Opened {
     match crate::warden_client::perform(&route.act(peer)) {
         Performed::Prompt(prompt) => Opened::Prompt(prompt),
-        Performed::Uncertain(answered) => Opened::Unsure(format!(
-            "the warden was asked for the tunnel to {peer} and could not say whether it opened: {}",
-            answered.detail()
-        )),
         Performed::Warden(_) => match wait_up(home, route, pin.clone(), OPENING) {
             true => Opened::Up,
             false => Opened::Unsure(format!(
@@ -336,33 +335,37 @@ pub enum Closed {
     Ended(String),
     /// Another machine still paired here rides the same road, so the tunnel is left as it is.
     Shared(String),
-    /// Nobody ended it, or something still answers through it: the line for the person.
-    Prompt(Prompt),
-    /// The warden could not say whether it ended it; said in words, never a prompt.
-    Unsure(String),
+    /// Something still answers through it: the line for the person, and where to look to see it
+    /// end (the route's near end, which [`up`] asks).
+    Prompt(Prompt, Route),
 }
 
 /// End the tunnel `route` names, for `peer`, which has just been forgotten here: the warden ends
-/// its `ssh` if it can, and otherwise the person is told how to end their own
-/// (`docs/decisions/warden-or-prompt.md`). Asked after the other machine was told it is forgotten,
-/// since the notice travels through this tunnel ([`super::pair::forget`]).
+/// its `ssh` if it can, and otherwise the person is told how to end their own. Asked after the
+/// other machine was told it is forgotten, since the notice travels through this tunnel
+/// ([`super::pair::forget`]).
+///
+/// **Ended is seen, never taken on anybody's word.** Whatever the warden said, skein looks through
+/// the tunnel ([`up`]): nothing answering is ended, whoever ended it, and something answering is
+/// the line for the person, whose ending the page then watches for the same way.
 pub fn close(home: &Path, route: &Route, peer: &str, pin: Option<String>) -> Closed {
     close_through(
         &crate::warden_client::Warden::configured(),
         home,
         route,
         peer,
-        pin,
+        &|| up(home, route, pin.clone()).is_ok(),
     )
 }
 
-/// [`close`], against a named warden.
+/// [`close`], against a named warden, with `answers` the look through the tunnel: `true` when
+/// something still answers at its near end.
 pub fn close_through(
     warden: &crate::warden_client::Warden,
     home: &Path,
     route: &Route,
     peer: &str,
-    pin: Option<String>,
+    answers: &dyn Fn() -> bool,
 ) -> Closed {
     // A machine paired again over the same road was given this same near end
     // ([`with_near_end`]), so its tunnel is this one, and ending it would cut that machine off.
@@ -377,23 +380,31 @@ pub fn close_through(
         ));
     }
     let act = route.close_act(peer);
-    match crate::warden_client::perform_through(warden, &act) {
-        Performed::Prompt(prompt) => Closed::Prompt(prompt),
-        Performed::Uncertain(answered) => Closed::Unsure(format!(
-            "the warden was asked to end the tunnel to {peer} and could not say whether it did: {}",
-            answered.detail()
+    let (prompt, said) = match crate::warden_client::perform_through(warden, &act) {
+        Performed::Prompt(prompt) => (prompt, None),
+        Performed::Warden(said) => (act.prompt(None), Some(said)),
+    };
+    // The warden ends only the `ssh` it kept or a warden before it left; one the person ran by
+    // hand still holds the port. Only a look through it can tell, with the pin, so what answers is
+    // that machine's port and not something else on the number.
+    match (answers(), said) {
+        (false, Some(said)) => Closed::Ended(said),
+        (false, None) => Closed::Ended(format!(
+            "nothing answers through the tunnel to {peer} at 127.0.0.1:{} any more",
+            route.local_port
         )),
-        // The warden ends only the `ssh` it kept or a warden before it left. One the person ran
-        // by hand still holds the port, and only a look through it can tell: with the pin, so
-        // what answers is that machine's port and not something else on the number.
-        Performed::Warden(answered) => match up(home, route, pin) {
-            Ok(()) => Closed::Prompt(act.prompt(Some(format!(
-                "{}, and {peer} still answers at 127.0.0.1:{}, so another ssh holds the tunnel",
-                answered.detail(),
-                route.local_port
-            )))),
-            Err(_) => Closed::Ended(answered.detail().to_string()),
-        },
+        (true, Some(said)) => Closed::Prompt(
+            Prompt {
+                warden_said: Some(format!(
+                    "{said}, and {peer} still answers at 127.0.0.1:{}, so another ssh holds the \
+                     tunnel",
+                    route.local_port
+                )),
+                ..prompt
+            },
+            route.clone(),
+        ),
+        (true, None) => Closed::Prompt(prompt, route.clone()),
     }
 }
 
@@ -402,10 +413,14 @@ pub fn closed_json(closed: &Closed) -> serde_json::Value {
     match closed {
         Closed::Ended(said) => serde_json::json!({ "ended": true, "said": said }),
         Closed::Shared(said) => serde_json::json!({ "ended": false, "said": said }),
-        Closed::Unsure(said) => serde_json::json!({ "ended": null, "said": said }),
-        Closed::Prompt(prompt) => {
-            serde_json::json!({ "ended": false, "prompt": prompt_json(prompt) })
-        }
+        // `address` and `local_port` are where the page looks to see the person's `ssh` end: the
+        // route as it was, since the machine is no longer paired to look it up by.
+        Closed::Prompt(prompt, route) => serde_json::json!({
+            "ended": false,
+            "prompt": prompt_json(prompt),
+            "address": route.shown(),
+            "local_port": route.local_port,
+        }),
     }
 }
 
@@ -584,9 +599,11 @@ mod tests {
     }
 
     /// **A forgotten machine's tunnel is left open while another machine here rides the same
-    /// road, and otherwise ending it is asked of the warden first and falls to the person.** What
-    /// would make it fail: [`close_through`] not looking at the peers left (the shared tunnel is
-    /// put to the warden), or a refusal from the warden not turned into the person's line.
+    /// road; otherwise ending it is asked of the warden first and falls to the person, and whether
+    /// it ended is seen by looking through it** (SKEIN-1515). What would make it fail:
+    /// [`close_through`] not looking at the peers left (the shared tunnel is put to the warden), a
+    /// refusal from the warden not turned into the person's line, the line given for a tunnel
+    /// nothing answers through any more, or the answer carrying no near end for the page to watch.
     #[test]
     fn a_tunnel_another_machine_rides_is_left_and_a_lone_one_is_asked_to_end() {
         let _g = env_lock();
@@ -600,8 +617,8 @@ mod tests {
             local_port: 41950,
         };
         let nowhere = crate::warden_client::Warden::at("127.0.0.1", 1);
-        match close_through(&nowhere, &home, &r, "mini-01", None) {
-            Closed::Prompt(p) => {
+        match close_through(&nowhere, &home, &r, "mini-01", &|| true) {
+            Closed::Prompt(p, near) => {
                 assert!(p.command.starts_with("pkill -f "), "{p:?}");
                 assert!(
                     p.warden_said
@@ -610,8 +627,17 @@ mod tests {
                         .contains("127.0.0.1:1"),
                     "{p:?}"
                 );
+                let sent = closed_json(&Closed::Prompt(p, near));
+                assert_eq!(sent["local_port"], 41950, "{sent}");
+                assert_eq!(sent["address"], r.shown(), "{sent}");
             }
             other => panic!("a lone tunnel with no warden was not put to the person: {other:?}"),
+        }
+        // The person ran the line, or the `ssh` ended on its own: nothing answers, so it is ended,
+        // and nobody is handed a line for a tunnel that is gone.
+        match close_through(&nowhere, &home, &r, "mini-01", &|| false) {
+            Closed::Ended(said) => assert!(said.contains("nothing answers"), "{said}"),
+            other => panic!("a tunnel nothing answers through was put to the person: {other:?}"),
         }
 
         let rider = pair::Peer {
@@ -630,7 +656,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pair::peers(&home).len(), 1, "the rider was not read back");
-        match close_through(&nowhere, &home, &r, "mini-01", None) {
+        match close_through(&nowhere, &home, &r, "mini-01", &|| true) {
             Closed::Shared(said) => assert!(said.contains("mini-01-again"), "{said}"),
             other => panic!("a tunnel another machine rides was asked to end: {other:?}"),
         }

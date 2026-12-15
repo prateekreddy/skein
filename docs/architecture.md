@@ -288,10 +288,9 @@ nobody is to drive, and the caller then has to invent a performer — which is `
 something was wrong". `Doer` names who may act rather than carrying a closure; the performing stays
 in `warden_client::perform`, where the approval and the audit are.
 
-That operation is gone (SKEIN-1835). A publish became a repair (SKEIN-1140): the create already
-publishes the port, nothing skein can observe says a mapping is missing, and the repair is asked of
-the warden's `publish` doer once per server start, by `fleet::ask_warden_to_publish_cockpit_port_at_start`,
-without an Operation between them. The fleet-create route that ended with the printable recipe
+That operation is gone (SKEIN-1835). A publish became a repair (SKEIN-1140), asked of the warden's
+`publish` doer once per server start, and then nothing (SKEIN-1515): the create line already
+publishes the port, and nothing skein can observe says a mapping is missing. The fleet-create route that ended with the printable recipe
 was its last caller and was deleted. The one operation left, `volume::move_to`, is destructive and
 names no doer, so **no production operation names `Doer::Warden` today**, and `may_drive` is false
 for every operation skein builds.
@@ -613,12 +612,13 @@ fold is a consequence of the one-port decision, not an independent simplificatio
 ### 7.5 The two operations that terminate their own reconciler
 
 Create and destroy both kill skein — create because it does not exist yet, destroy because it will
-not afterwards. So **fleet lifecycle cannot live inside the fleet**, permanently. That is the
-warden's reason to exist (§8), and it is a boundary rather than a limitation.
+not afterwards. So **fleet lifecycle cannot live inside the fleet**, permanently. It is a boundary
+rather than a limitation, and since SKEIN-1515 both are one command the person runs on the host,
+which skein shows and then notices done.
 
-**This is about where the *doer* runs, and never about who may ask** (SKEIN-576). In-fleet skein
-asks the warden over `http` — §2.3 already lists that Source as reaching "GitHub, and the warden" —
-and the warden performs on the host with its own approval. Reading this paragraph as "in-fleet skein
+**This is about where the act runs, and never about who may ask** (SKEIN-576). In-fleet skein
+reaches the warden over `http` — §2.3 already lists that Source as reaching "GitHub, and the
+warden" — to record and to look, and the person runs the host command. Reading this paragraph as "in-fleet skein
 must refuse" put the create inside `ensure_fleet`, where it was a *side effect of starting a box*
 and, in-fleet, unreachable: `ensure_fleet` asks about the fleet the process is inside, a question
 that answers itself. Creating a fleet is an explicit act a person takes on the host, with the line
@@ -631,7 +631,11 @@ privilege, so the warden is not involved — but the *authority* question is rea
 
 ## 8. The host warden
 
-A small host service owning fleet create and destroy. **Three removable doers, and two endpoints that are not removable** (§8.3).
+A small host service that **audits and observes** (`docs/decisions/warden-audits-and-observes.md`,
+SKEIN-1515). It records what skein reports and lists the host's sandboxes. Besides that it does one
+thing, pending the owner's answer on SKEIN-1515: it keeps an SSH tunnel to another of the person's
+machines open after a person approves it, and ends it when that machine is forgotten. It creates,
+destroys, resizes and publishes nothing; each of those is one `sbx` command skein shows the person.
 
 ### 8.1 Its approval surface is its own, on the host
 
@@ -657,7 +661,7 @@ deliberately no configuration that turns that into a yes.
 **Approving is typing the operation id, not `y`.** It makes "what you see is what will run" literal,
 because answering requires reading the line; it stops a person clearing a queue of prompts approving
 the wrong one by rhythm; and it is the only confirmation that cannot be given by a keystroke already
-in the buffer. §8.5's flooding is a real risk against a surface where the answer is one character.
+in the buffer.
 
 **And the request has nowhere to put an approval, or a description.** The wire struct refuses unknown
 fields rather than ignoring them — serde's default would make `{"approved": true}` a field silently
@@ -670,74 +674,35 @@ a compromised skein on the same machine. §9.5.1, delivery step 4b, would have c
 it was declined ([`docs/decisions/repos-are-the-trust-boundary.md`](decisions/repos-are-the-trust-boundary.md), 2026-11-22). This is the
 strongest form without it, and it is strictly stronger than a flag on a request.
 
-### 8.2 Requests are at-most-once
+### 8.2 Requests are at-most-once — removed
 
-A timeout on `destroy-fleet` means exactly "did it happen or not?". The first draft congratulated
-itself on deleting the transport-failure-versus-command-failure distinction; that distinction is a
-**safety property**, not redundancy, and moving to HTTP relocates the hazard rather than removing it.
-Operation ids, and the warden answers a repeated id with the original outcome — which means the
-warden has **durable state of its own**, on the host: an outcome store keyed by operation id, with a
-retention window (an id older than the window is answered "unknown" rather than re-executed). It is
-a module in §14 and a thing to back up, not an implementation detail.
+**Deleted with the `sbx` doers (SKEIN-1515, SKEIN-1497).** A timeout on a destroy meant "did it
+happen or not?", so the warden kept an outcome store keyed by operation id, and answered a repeated
+id from the record while the host still looked as that run left it. With no destroy, no create and
+no publish left, nothing the warden does is unsafe to ask twice. The tunnel is idempotent by
+looking: asked for a tunnel it already keeps, it says so without asking anyone; asked to end one it
+does not hold, it says there was nothing to end. And skein does not take either answer on trust: it
+looks through the tunnel (`machine::tunnel::up`).
 
-**A record answers a repeat only while the host is still as that run left it** (SKEIN-1493). The id
-is derived from the work, so it says what is asked and not which time: `destroy skein-fleet` is one
-id for ever, and a create with the same arguments is another. Answered from the record
-unconditionally, the second resize of a fleet was told "destroyed" with nobody asked and nothing
-run, and after the window it was "unknown" for good. So before a finished record is used the warden
-looks — `sbx ls` for create and destroy, `sbx ports` for the two port doers (`warden/src/doer.rs`,
-`undone`). The sandbox a destroy removed is still gone: that is a retry, and it is answered. It is
-standing again: the record is about a fleet that no longer exists, so it is retired with a
-`superseded` line in the audit log, and the request is put to a person like a first one. A listing
-that cannot be read is neither answer; nothing is replayed and nothing runs.
+### 8.3 What it does, and what is never removable
 
-The property is therefore **one approval, one execution**, and it does not depend on the caller
-remembering which attempt it is on — which skein could not do across a destroy, because the destroy
-ends it. A caller that crashed after sending a destroy and retries once the fleet has been recreated
-does not get the old "destroyed", and does not get a second destroy either: it gets the approval
-prompt, and the person at the host decides. An operation still in flight is not judged from the
-host: a warden killed inside `sbx` leaves the command running, so it stays "undecided" until
-`DOER_DEADLINE`, and only then can a host that contradicts it send it back to a person.
-
-### 8.3 Capabilities are compiled
-
-Each capability is its own module; a warden that does not need one is built without it. Not gated,
-not configured — absent. A runtime check falls to a bug in the check; absent code falls to nothing.
-
-Only the **doer** is removable. Recipes and checks live in skein, always compiled, never privileged —
-they are needed precisely when the doer is absent.
-
-**Doers and two reporters, and only the doers are removable.** The doers are `create`, `destroy`,
-`publish` and `unpublish` — one Cargo feature each — and the default build ships every one
-(`warden/Cargo.toml`, `warden/src/capability.rs`). `publish` came last (SKEIN-1130), and it is a
-doer like the others: nothing runs until the person types the operation id at the warden's
-terminal. Written as a shape rather than a total for §13's
-reason. The total had already been unified once — `48d2f7c1`, *"one warden count, everywhere"*,
-2026-08-20 — and nine days later `6256aba7` added `unpublish` and made every copy of it wrong at the
-same instant. No gate catches that: `tools/prose-check.py` fails on a symbol the code does not have,
-and every symbol here is real; it is the number that rotted (SKEIN-607).
-
-The other two are neither privileged nor optional, so they are **never compilable-out**:
+**Two reporters and one doer.** The reporters are neither privileged nor optional:
 
 - **the audit sink** (§5): skein's own approval decisions append to the host-side log, because skein
   cannot audit itself.
-- **fleet observation**: `fleet_exists` today is `sbx ls`, which is **host-only** — so in-fleet skein
-  cannot run the check that gates its own first run. That check becomes a `Source: http` call to the
-  warden. It reads; it decides nothing; §8.5's one-outstanding-request rule does not apply to it.
+- **fleet observation**: `sbx ls` is **host-only**, so in-fleet skein cannot run the check that
+  gates its own first run. That check is a `Source: http` call to the warden. It reads; it decides
+  nothing.
 
-This is the exception to §12.10, and it is stated rather than left implicit: a capability that
-*performs* something may be left unbuilt; one that only *reports* may not, or the design loses the
-ability to see and to account for itself. An earlier draft shipped only `create` — but
-resize is destroy + create (§7.3), so a create-only warden cannot resize, which is the commonest
-lifecycle operation after create, and cannot retire a tombstone (§2.6). Making `destroy` optional
-made `resize` optional by accident.
+The doer is the tunnel (`/v1/tunnel`, `/v1/untunnel`), and only while the owner's answer on
+SKEIN-1515 is pending. A hand-run tunnel is not reopened when it drops, and the warden's is.
 
-What compile-time removal is *for* here is a warden built for a machine that should never destroy a
-fleet — a shared or long-lived host. That is a deliberate choice someone makes, not the default.
+**Capabilities were compiled once, and are not now.** The `sbx` doers were each a Cargo feature, so
+a warden could be built without destroy. They went with SKEIN-1515, and the features with them: one
+build, one surface. Recipes and checks live in skein, never privileged.
 
-The capability set is derived from what is linked, not read from config. But skein must not extend
-*trust* on the strength of an advertised list — a malicious endpoint advertises whatever makes skein
-offer a button. Advertisement decides what skein *offers*; it never decides what skein *believes*.
+skein must not extend *trust* on the strength of what the warden says. A reply decides what skein
+*shows*; it never decides what skein *believes*, which is what it sees by looking.
 
 ---
 
@@ -853,31 +818,13 @@ Two more that follow, and neither is an implementation detail:
   will itself execute**, derived from its own parse — never display text the requester supplied.
   Stated the other way round in an earlier draft, which made it an obstacle sold as a boundary.
 
-### 8.5 Flooding
+### 8.5 Flooding — removed
 
-A compromised skein controls *what* is proposed and *when*. Every individual operation is confirmed
-by a person, so the attack that survives is **volume**: enough prompts that somebody approves the
-wrong one, or so many that the real one is buried. One outstanding request at a time, a rate limit,
-and the timeout §11.5 already names.
-
-**A second request is refused and told which operation is in front of the person** — not queued and
-not dropped. Queueing is the flood with extra steps; dropping silently leaves a caller unable to tell
-"busy" from "lost", which is the ambiguity §8.2 exists to remove. The slot is a guard that releases
-on every path out, a panic included: forgetting one turns "one at a time" into "one, ever", and it
-would look like a warden that had simply stopped answering.
-
-**The rate limit counts arrivals, not approvals.** A flood of *refused* proposals is the attack, so
-counting only the ones that got through would count nothing while it was happening.
-
-**The reading endpoints are exempt, and this is the part worth getting right.** Fleet observation is
-the check that gates skein's own first run (§8.3). Rate-limiting it into unavailability would let a
-flood achieve by refusal what it could not achieve by approval — skein unable to start at all. The
-audit sink is exempt for the mirror reason: the account of what just happened has to survive the
-thing it is accounting for.
-
-**The timeout is the approval surface's, not the doorway's**, and it is not built. A prompt nobody
-answers holds the one outstanding slot for ever, which is the same denial by another route; the seat
-lock in the console approver is where it belongs.
+**Deleted with the `sbx` doers (SKEIN-1515).** The doorway allowed one outstanding request and a
+rate limit, against a compromised skein burying the real approval in prompts. A box is
+accident-prone, not hostile (`docs/decisions/repos-are-the-trust-boundary.md`), and with one doer
+left, that could not do anything a person had not approved, the mechanism had nothing to protect.
+The console still serialises its prompts, so two never interleave on one screen.
 
 ### 8.6 Where it listens, and what it is spoken to in
 
@@ -901,12 +848,13 @@ claim about what a kernel does is exactly the kind that reproduces or drifts.
 
 **So why widen at all.** Because the claim is right where it was always right. On a Linux host the
 gateway is a real bridge address, a loopback listener genuinely answers nothing inside the sandbox,
-and fleet create and destroy would have no path at all. Binding the bridge gives that host what
+and skein's reports and looks would have no path at all. Binding the bridge gives that host what
 Docker Desktop hands this one for free, and the derivation finds nothing on a host that has no
 bridge — so one implementation is correct on both.
 
 **Why not `0.0.0.0`.** It is one line, it works everywhere, and it puts port 7879 on whatever network
-the laptop is attached to, with the shared secret as the only thing between a café and `sbx rm -f`.
+the laptop is attached to, with the shared secret as the only thing between a café and the host's
+audit log.
 The bridge is reachable from the sandbox and from nowhere else. The exposure §9.4 names — "reach to
 the warden over the gateway, indistinguishable from skein by address or uid" — is the one this
 deliberately accepts, and R5's secret is what pays for it: it is checked before anything is routed,
@@ -921,8 +869,7 @@ would widen onto somebody's office network the day their VPN changed, which is t
 the bridge over `0.0.0.0` exists to avoid.
 
 **And the secret now exists** (`warden/src/secret.rs`, §9.5 R5). It is checked before anything is
-routed, so the two reporting endpoints are not readable by whoever can open the port and §8.5's
-doorway cannot be spent by a caller who was never going to be approved. It proves possession of a
+routed, so the two reporting endpoints are not readable by whoever can open the port. It proves possession of a
 file and nothing more — **a doer still runs because a person at the host said so** (§8.1), and the
 narrow bind still stands beside it. What it buys is that the bind can widen at 4c without the
 exposure above arriving with it. A warden that cannot read its own copy refuses everything and says
@@ -943,13 +890,11 @@ construction rather than by two length rules agreeing), **`Content-Length` only*
 refused outright), **a duplicate `Content-Length` refused** rather than first-or-last winning, and
 caps on the request line, the headers and the body, all read through a bounded reader.
 
-**A doer that was not built answers 404, not 403.** "This warden cannot" and "this warden will not"
-are different facts, and a client told the wrong one retries the wrong thing.
-
-**`state` and `ok` are two fields on every reply**, because they are two questions: `state` is what
-the *warden* did — ran it, answered from the record, cannot say — and `ok` is what the *operation*
-did. Collapsing them makes a replayed failure indistinguishable from a fresh one, which is the whole
-of §8.2 lost in a rendering decision.
+**An endpoint the warden does not have answers 404, not 403**, and names the ones it does.
+`/v1/create`, `/v1/destroy`, `/v1/publish` and `/v1/unpublish` are among them since SKEIN-1515.
+"This warden cannot" and "this warden will not" are different facts, and a client told the wrong
+one retries the wrong thing. A tunnel reply is `ok` and what was said: 200 when the warden keeps or
+ended it, 409 with the reason when it will not.
 
 ## 9. The trust model
 
@@ -2445,7 +2390,7 @@ the code that stopped telling them.**
 | deleted | why it can go |
 |---|---|
 | the in-sandbox agent and its transport | it exists to survive a host-to-guest hop that no longer happens — **true as written, and it was not until the two jobs the same file had grown moved out**: the Docker watchdog and the machine-pressure counters are now `skein-server`'s, which is the long-lived in-sandbox process the agent used to be (SKEIN-573) |
-| its port publishing, healing loop and backoff | **done** (SKEIN-576). Same reason, and it was also the one thing built around a supposed no-unpublish trap that `sbx ports --unpublish` turns out not to be (§7.4). What replaced it was first an Operation with a printable recipe and no doer, and is now the warden's `publish` doer, asked once per server start (`fleet::ask_warden_to_publish_cockpit_port_at_start`, SKEIN-1130); the Operation lost its last caller with the fleet-create route and was deleted (SKEIN-1835). §9.4's stamp guard, `fleet::door_holds_port`, runs before that ask — it decides whether the warden is asked to publish at all, which is the same hazard with a different hand on it |
+| its port publishing, healing loop and backoff | **done** (SKEIN-576). Same reason, and it was also the one thing built around a supposed no-unpublish trap that `sbx ports --unpublish` turns out not to be (§7.4). What replaced it was first an Operation with a printable recipe and no doer, then the warden's `publish` doer asked once per server start (SKEIN-1130); the Operation lost its last caller with the fleet-create route (SKEIN-1835), and the doer and its ask were deleted with the warden's other doers (SKEIN-1515). The create line's `-p 7878:7878` is the one publish |
 | every `sbx exec` path **and its fallback twin** | **done** (SKEIN-576): a crossing's first hop, `Place::reach` in `src/place/argv.rs`, is empty, because skein is already in the sandbox and `sbx` is host-only. With them went the transport-failure-versus-command-failure distinction that made the pairing necessary — but see below |
 | two placement shapes | one remains |
 | sandbox listing as the truth about boxes | replaced by the box's own anchor (§6) |

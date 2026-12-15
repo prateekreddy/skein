@@ -35,7 +35,8 @@ not deleted: a reversed decision says what replaced it and why.
 |---|---|
 | [move-forward-not-compatible.md](move-forward-not-compatible.md) | no backwards compatibility, as long as the current boxes and repos are carried to the new version |
 | [versions-roll-out-when-idle.md](versions-roll-out-when-idle.md) | agent CLIs and Rust toolchains are known versions; Claude Code rolls out by itself above a floor, a toolchain by the owner's press, applied to a box when it is idle |
-| [warden-or-prompt.md](warden-or-prompt.md) | a privileged host act is done by a warden that can, or the person is prompted |
+| [warden-audits-and-observes.md](warden-audits-and-observes.md) | the warden audits and observes, and keeps a tunnel open; every other host act is one command the person runs, detected by looking |
+| [warden-or-prompt.md](warden-or-prompt.md) | superseded: a privileged host act is done by a warden that can, or the person is prompted |
 | [review-engine-removed.md](review-engine-removed.md) | what left with the merge train and AI review engine, and where to find it |
 | [one-identity.md](one-identity.md) | what skein does on GitHub it does as you, never as a second actor |
 | [https-only.md](https-only.md) | skein speaks only HTTPS to git hosts: SSH refused at add, existing SSH repos moved at start |

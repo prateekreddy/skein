@@ -2,7 +2,7 @@
 name = "skein-warden"
 version = "0.1.0"
 edition = "2021"
-description = "The host service that owns fleet create and destroy"
+description = "The host service that audits and observes, and keeps SSH tunnels open"
 license = "MIT OR Apache-2.0"
 
 # Deliberately not a dependency on `skein`. Architecture §14 gives the warden an empty depends-on
@@ -26,27 +26,3 @@ chrono = "0.4"
 # — libc is the platform, it is already in `Cargo.lock` under everything else here, and the
 # alternative is shelling out to `kill(1)` from the one code path whose whole job is a deadline.
 libc = "0.2"
-
-# One feature per doer, all in the default set. §8.3: only the DOER is removable, and a warden that
-# could not destroy could not resize either — resize is destroy + create (§7.3).
-#
-# `publish` and `unpublish` are doers like the other two and removable like them. Publishing opens
-# a host port into the network namespace every box shares, which is why §9.4 keeps it a prompted
-# act: the warden performs it only after the person types the operation id at its terminal, the
-# same as every other doer, and nothing makes it pre-approvable (SKEIN-1130). A host that should
-# never open a port into its fleet builds without it.
-[features]
-#
-# `tunnel` keeps an `ssh -N -L` open to another of the person's machines (SKEIN-1752), with this
-# host's own keys; both ends of the forward are loopback. A host that should never open SSH to
-# anything builds without it.
-#
-# `untunnel` ends a tunnel `tunnel` keeps, or one a killed warden left running (SKEIN-1794): the
-# mirror of `tunnel`, as `unpublish` is of `publish`, and removable on its own.
-default = ["create", "destroy", "publish", "unpublish", "tunnel", "untunnel"]
-create = []
-destroy = []
-publish = []
-unpublish = []
-tunnel = []
-untunnel = []

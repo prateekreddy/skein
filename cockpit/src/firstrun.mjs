@@ -16,7 +16,7 @@
 //   5 repo      `GET /api/repos`: one that is not archived.
 //   6 box       `GET /api/boxes`: one skein made.
 //
-// The warden is not a step and is never asked about (docs/decisions/warden-or-prompt.md): with
+// The warden is not a step and is never asked about (docs/decisions/warden-audits-and-observes.md): with
 // none, skein shows the person the command instead, so a fleet without one is ready.
 
 export const FIRST_RUN_STEPS = [

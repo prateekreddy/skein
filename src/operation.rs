@@ -21,8 +21,8 @@
 //! **A doer that says who, not a callback.** §2.4 makes the doer optional, and the second operation
 //! expressed this way is what made the field earn its place: publishing the cockpit's port was
 //! *idempotent* and was not driven from here. When the field was written, nothing could drive it.
-//! That operation is gone (SKEIN-1835): the warden's `publish` doer is asked for the port once per
-//! server start without one, and the only operation left, `volume::move_to`, names no doer — so
+//! That operation is gone (SKEIN-1835), and so is the warden's `publish` doer (SKEIN-1515): the
+//! create line publishes the port. The only operation left, `volume::move_to`, names no doer — so
 //! [`Doer::Warden`] is built by this module's tests alone, and `may_drive` is false for every
 //! operation skein makes. Without the field [`Operation::may_drive`] answers "yes" for an operation
 //! nobody is to drive, which is the same shape as driving on `unknown`: a caller asks permission, is
@@ -80,8 +80,8 @@ impl Check {
 /// from automation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Doer {
-    /// A warden with the matching capability, through `crate::warden_client::perform` — which is
-    /// where the approval, the outcome store and the audit already are.
+    /// The host warden, through `crate::warden_client::perform` — which is where the approval and
+    /// the audit are. It does a tunnel and nothing else (SKEIN-1515).
     Warden,
 }
 

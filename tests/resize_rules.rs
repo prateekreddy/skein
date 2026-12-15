@@ -42,7 +42,7 @@ fn logging_warden(log: PathBuf) -> u16 {
                 .append(true)
                 .open(&log)
                 .map(|mut f| writeln!(f, "{first}"));
-            let body = r#"{"state":"ran","ok":true,"said":"done"}"#;
+            let body = r#"{"ok":true,"said":"done"}"#;
             let _ = stream.write_all(
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

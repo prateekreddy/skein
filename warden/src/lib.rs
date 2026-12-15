@@ -1,8 +1,10 @@
-//! The host warden: the small service that owns fleet create and destroy.
+//! The host warden: the small service on the host that audits and observes (SKEIN-1515).
 //!
-//! It exists because **create and destroy both terminate skein** — create because skein does not
-//! exist yet, destroy because it will not afterwards — so fleet lifecycle cannot live inside the
-//! fleet, permanently (architecture §8). That is a boundary rather than a limitation.
+//! It records what skein reports in a log skein cannot rewrite (`audit`), and answers what
+//! sandboxes the host has (`sightings`). It does one thing besides, pending the owner's answer on
+//! SKEIN-1515: it keeps an SSH tunnel open to another of the person's machines (`doer`, `tunnel`).
+//! Fleet create, destroy and the cockpit port's publish are not the warden's: each is one `sbx`
+//! command skein shows the person, and skein sees the result for itself.
 //!
 //! A separate crate, with no dependency on `skein`. §14 gives this module an empty depends-on column
 //! and the note "(separate binary)", and the reason is the whole point of the component: the warden
@@ -10,14 +12,10 @@
 
 pub mod approval;
 pub mod audit;
-pub mod capability;
 pub mod doer;
-pub mod flooding;
-pub mod outcome;
 pub mod secret;
 pub mod serve;
 pub mod sightings;
-#[cfg(any(feature = "tunnel", feature = "untunnel"))]
 pub mod tunnel;
 pub mod wire;
 
@@ -165,7 +163,7 @@ impl AsRef<std::ffi::OsStr> for Scratch {
     }
 }
 
-/// Where the warden's RECORD lives — the audit log and the outcomes beside it — which is
+/// Where the warden's RECORD lives — the audit log and its tunnels' pids — which is
 /// deliberately **not** where its secret lives.
 ///
 /// `$SKEIN_WARDEN_AUDIT` if set and non-empty, else `$SKEIN_WARDEN_HOME` when the operator has
@@ -182,10 +180,6 @@ impl AsRef<std::ffi::OsStr> for Scratch {
 /// `~/.skein-warden` rather than `~/.skein/warden-log`: the volume is what gets mounted, and a
 /// sibling of it is outside by construction wherever the volume is pointed. A path *inside*
 /// `~/.skein` would be back on the volume the day somebody repointed it.
-///
-/// The outcomes go with the log rather than with the secret because they are the same kind of
-/// thing — what happened, written by the approving side — and because nothing of skein's reads
-/// them off disk: it asks the warden over the socket (`src/warden_client.rs`).
 pub fn audit_home() -> std::path::PathBuf {
     if let Some(explicit) = std::env::var_os("SKEIN_WARDEN_AUDIT").filter(|s| !s.is_empty()) {
         return std::path::PathBuf::from(explicit);

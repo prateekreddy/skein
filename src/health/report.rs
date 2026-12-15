@@ -31,10 +31,11 @@ pub enum OnBanner {
 }
 
 /// Why `warden` is [`OnBanner::NotCounted`]: the warden is optional
-/// (`docs/decisions/warden-or-prompt.md`), and a fleet without one is a supported state rather
+/// (`docs/decisions/warden-audits-and-observes.md`), and a fleet without one is a supported state rather
 /// than a broken one — every privileged host act it would perform is shown to the person as the
 /// line to run instead.
-const WARDEN_IS_OPTIONAL: &str = "the warden is optional (docs/decisions/warden-or-prompt.md): \
+const WARDEN_IS_OPTIONAL: &str =
+    "the warden is optional (docs/decisions/warden-audits-and-observes.md): \
      without one, skein shows the person the command a warden would have run, so its absence is \
      not a fault the fleet has — and a banner that is red for a state somebody chose teaches them \
      to read past the next one (SKEIN-913)";
@@ -218,7 +219,7 @@ impl HealthReport {
             // **Not counted since SKEIN-1184**, and this overturns a stated inclusion, so the
             // argument is here. It was counted on the reasoning that fleet create and destroy go
             // only through the warden, so a missing one was skein unable to do something it
-            // offers. The owner's decision says otherwise (warden-or-prompt): with no warden,
+            // offers. The owner's decision says otherwise (warden-audits-and-observes): with no warden,
             // skein shows the person the line, so nothing is unavailable — and a first run that
             // followed the README met a red banner whose fix was compiling Rust on the host.
             ("warden", warden, NotCounted(WARDEN_IS_OPTIONAL)),
@@ -1693,7 +1694,7 @@ mod tests {
 
     /// **A fleet with no warden is not a fault and cannot turn the banner red** (SKEIN-1184).
     ///
-    /// The owner's decision (`docs/decisions/warden-or-prompt.md`) makes the warden optional, and
+    /// The owner's decision (`docs/decisions/warden-audits-and-observes.md`) makes the warden optional, and
     /// the first screen used to disagree twice: the checklist waited on it and the banner went red
     /// over it, with a fix that compiled Rust on the host. This is the banner half; the checklist
     /// half is `tests/ui/onboarding.mjs`, against the real page.

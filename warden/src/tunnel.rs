@@ -1,19 +1,16 @@
 //! SSH tunnels this warden keeps open to the person's other machines (SKEIN-1752,
 //! `docs/designs/jobs-on-another-machine.md`, "SSH as a second way to reach a machine").
 //!
-//! **The one doer that keeps something running.** Every other doer runs `sbx` once and reports
-//! what it said. A tunnel is wanted for as long as two machines work together, so after the person
+//! **The warden's one doer, and it keeps something running** (SKEIN-1515 took the `sbx` doers
+//! away; the tunnel stays pending the owner's answer there). A tunnel is wanted for as long as two machines work together, so after the person
 //! approves it once the warden starts `ssh`, and when that `ssh` ends (the other Mac slept, the
 //! network moved, the link dropped) it starts it again, waiting a little longer each time up to
 //! [`LONGEST_WAIT`]. The table below is this process's memory, so a warden that restarts keeps no
-//! tunnel until skein asks again, and then the person is asked again (`doer::undone` reads
-//! [`kept`], and a record of an approval this process no longer acts on is retired rather than
-//! replayed).
+//! tunnel until skein asks again, and then the person is asked again.
 //!
 //! **And it is ended as its own act** (SKEIN-1794). Forgetting a machine reached through SSH asks
 //! the `untunnel` doer for the same line, and [`close`] stops keeping it and ends its `ssh`. A
-//! separate doer for the reason `unpublish` is one beside `publish`: closing and opening are not
-//! the same act, and a warden may be built with either alone. [`close`] never starts anything.
+//! separate doer because closing and opening are not the same act. [`close`] never starts anything.
 //!
 //! **What a warden that is killed leaves behind.** A warden that exits at its terminal takes its
 //! `ssh` with it: they share its process group, so the Ctrl-C or the hang-up reaches them too. A
@@ -38,10 +35,8 @@
 //! the forward listens on the host's loopback only (`doer::argv_tunnel` refuses any other bind).
 
 use std::collections::HashMap;
-#[cfg(feature = "tunnel")]
 use std::io::Read;
 use std::path::PathBuf;
-#[cfg(feature = "tunnel")]
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -61,11 +56,9 @@ const ENDING: Duration = Duration::from_secs(5);
 
 /// An `ssh` that ran this long before it ended was a working tunnel, so the wait starts again
 /// from [`FIRST_WAIT`].
-#[cfg(feature = "tunnel")]
 const WORKED_FOR: Duration = Duration::from_secs(60);
 
 /// How much of what `ssh` printed is kept to explain a failure.
-#[cfg(feature = "tunnel")]
 const SAID_BYTES: usize = 2048;
 
 /// One tunnel, as this process keeps it.
@@ -75,7 +68,6 @@ struct Kept {
     /// The running `ssh`, 0 between runs.
     pid: AtomicU32,
     /// Times it has been started, the first included.
-    #[cfg_attr(not(feature = "tunnel"), allow(dead_code))]
     starts: AtomicU32,
 }
 
@@ -85,8 +77,8 @@ fn table() -> &'static Mutex<HashMap<u16, Arc<Kept>>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Is this process keeping the tunnel `argv` describes on `port`? What `doer::undone` asks: a
-/// record of an approved tunnel answers a retry only while the tunnel it approved is still kept.
+/// Is this process keeping the tunnel `argv` describes on `port`?
+#[cfg(test)]
 pub fn kept(port: u16, argv: &[String]) -> bool {
     table()
         .lock()
@@ -110,7 +102,6 @@ pub fn kept_line(port: u16) -> Option<Vec<String>> {
 /// `Err` when the first `ssh` ends within [`SETTLE`]: it could not log in or could not hold the
 /// port, and a tunnel that never came up is not kept, because reopening it would only fail again
 /// in a loop the person cannot see. The error carries what `ssh` said, and the way through.
-#[cfg(feature = "tunnel")]
 pub fn keep(port: u16, argv: Vec<String>) -> Result<String, String> {
     {
         let table = table().lock().unwrap_or_else(|e| e.into_inner());
@@ -163,7 +154,6 @@ pub fn keep(port: u16, argv: Vec<String>) -> Result<String, String> {
 }
 
 /// Wait on each `ssh` in turn, and start the next when one ends.
-#[cfg(feature = "tunnel")]
 fn watch(port: u16, kept: Arc<Kept>, first: Child) {
     let mut child = Some(first);
     let mut wait = FIRST_WAIT;
@@ -208,9 +198,8 @@ fn watch(port: u16, kept: Arc<Kept>, first: Child) {
 /// thread that also keeps the pipe drained for as long as it runs. Written down in [`records`]
 /// before it is handed back, so a warden killed from here on leaves a line the next one reads.
 ///
-/// The program is the literal `"ssh"`, for `doer::run`'s reason: `tools/source-check.py` finds the
-/// reach by its spelling.
-#[cfg(feature = "tunnel")]
+/// The program is the literal `"ssh"`, because `tools/source-check.py` finds a reach by its
+/// spelling, and a program name passed in as an argument is a crossing it cannot see.
 fn start(port: u16, argv: &[String]) -> Result<(Child, std::thread::JoinHandle<String>), String> {
     let mut child = Command::new("ssh")
         .args(argv)
@@ -338,7 +327,6 @@ struct Record {
 
 /// Write down that `pid` is `ssh <argv>` holding `port`. Best-effort: a warden that cannot write
 /// it still keeps the tunnel, and only loses the clean-up after a kill.
-#[cfg(feature = "tunnel")]
 fn record(port: u16, pid: u32, argv: &[String]) {
     let dir = records();
     let _ = std::fs::create_dir_all(&dir);
@@ -352,7 +340,6 @@ fn record(port: u16, pid: u32, argv: &[String]) {
 
 /// Remove the record for `port`, if it is still about `pid`: a new `ssh` on the same port may have
 /// been written down since.
-#[cfg(feature = "tunnel")]
 fn forget_record(port: u16, pid: u32) {
     let path = records().join(port.to_string());
     if read_record(&path).is_some_and(|r| r.pid == pid) {
@@ -409,6 +396,16 @@ fn reap(port: u16, want: Option<&[String]>) -> Option<u32> {
         }
     }
     Some(rec.pid)
+}
+
+/// Whether this warden has anything of `argv`'s on `port` to end: a tunnel it keeps as that line,
+/// or an `ssh` a warden before it left running as that line.
+pub fn holds(port: u16, argv: &[String]) -> bool {
+    if kept_line(port).is_some_and(|kept| kept == argv) {
+        return true;
+    }
+    read_record(&records().join(port.to_string()))
+        .is_some_and(|r| r.argv == argv && r.pid != 0 && running_as(r.pid, argv))
 }
 
 /// End every `ssh` a warden before this one left running, and say which: what `main` calls once
@@ -474,7 +471,6 @@ pub(crate) mod tests {
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    #[cfg(feature = "tunnel")]
     fn starts(dir: &std::path::Path) -> usize {
         std::fs::read_to_string(dir.join("ssh-ran"))
             .unwrap_or_default()
@@ -502,7 +498,6 @@ pub(crate) mod tests {
     /// another (the count stays at 1), [`keep`] calling a tunnel open without watching it settle
     /// (the failing `ssh` is reported as kept), or what `ssh` said left out of the refusal.
     #[test]
-    #[cfg(feature = "tunnel")]
     fn a_dropped_tunnel_is_reopened_and_one_that_never_opened_is_not_kept() {
         let _g = crate::env_lock();
         let dir = crate::Scratch::new("skein-warden-tunnel");
@@ -557,7 +552,6 @@ pub(crate) mod tests {
     }
 
     /// Is `pid` a process at all? A child the watcher has waited on is gone, not a zombie.
-    #[cfg(feature = "tunnel")]
     fn alive(pid: i32) -> bool {
         // SAFETY: signal 0 checks for the process and delivers nothing.
         unsafe { libc::kill(pid, 0) == 0 }
@@ -570,7 +564,6 @@ pub(crate) mod tests {
     /// to act on, or `close` ending whatever holds the port without comparing the line (the pid is
     /// dead after the mismatched close).
     #[test]
-    #[cfg(feature = "tunnel")]
     fn closing_a_kept_tunnel_ends_its_ssh_and_nothing_reopens_it() {
         let _g = crate::env_lock();
         let dir = crate::Scratch::new("skein-warden-untunnel");

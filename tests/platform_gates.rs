@@ -306,8 +306,8 @@ fn workspace_members() -> Vec<String> {
 /// A directory without a `main.rs` is not a binary: `tests/common/` is a module every binary
 /// declares, and is read where it is declared rather than here.
 ///
-/// **And every other workspace package's `tests/*.rs`** (SKEIN-1148): `warden/tests/compiled_out.rs`
-/// skips through `common::skip` like any binary here, `cargo test --all` runs it, and
+/// **And every other workspace package's `tests/*.rs`** (SKEIN-1148): such a binary (the warden
+/// package has none since SKEIN-1515) skips through `common::skip` like any binary here, `cargo test --all` runs it, and
 /// `tools/noskip-check.py::attribute` keys its skips by the same file stem. So it is held to
 /// `REQUIREMENTS` by every clause below, and a stem two packages share is refused, because one row
 /// of `REQUIREMENTS` would then be answering for two binaries.
@@ -1991,55 +1991,49 @@ fn noskip_check_fails_a_handed_over_run_on_a_broken_test_and_only_then() {
 
 /// **A skip in the warden package's tests counts like a skip anywhere else** (SKEIN-1148).
 ///
-/// `warden/tests/compiled_out.rs` is a second workspace package's test binary. `cargo test --all`
-/// runs it and `common::skip` refuses there under the switch, but `noskip-check.py::attribute` once
-/// mapped only `src/**` and `tests/…`, so its refusal was "attributed to no single test binary" —
-/// reported, not counted — and CI's `coverage` job, where this gate and not cargo's exit decides
-/// red, passed it on a machine with every tool that binary needs. Handed a run in which that guard
-/// refused, the gate must name the binary: as a failure where `cargo` is present, as a binary this
-/// machine cannot host where it is not.
+/// A test binary of the workspace's other package, `warden/tests/<stem>.rs`, is run by `cargo test
+/// --all`, and `common::skip` refuses there under the switch. `noskip-check.py::attribute` once
+/// mapped only `src/**` and `tests/…`, so such a refusal was "attributed to no single test binary"
+/// — reported, not counted — and CI's `coverage` job, where this gate and not cargo's exit decides
+/// red, passed it. The package has no such binary today: `warden/tests/compiled_out.rs` went with
+/// the compiled-out doers (SKEIN-1515). The log below names one, `outside`, so the mapping is still
+/// held for the day one is added; it declares nothing in `common::REQUIREMENTS`, so any machine can
+/// host it and its skip must fail the gate.
 ///
 /// **What makes it fail:** dropping the `<member>/tests/` case from `attribute` — the refusal goes
-/// back to "belongs to no single test binary" and the gate exits 0. Proved by doing it. Dropping the
-/// `compiled_out` row from `common::REQUIREMENTS` does NOT fail this one (a binary that declares
-/// nothing is always hostable, so the skip is still a failure); clause 1 of
-/// `every_binary_that_skips_declares_what_this_machine_needs` fails on that instead, which is the
-/// proof that `integration_sources` reads `warden/tests/`.
+/// back to "belongs to no single test binary" and the gate exits 0.
 #[test]
 fn noskip_check_counts_a_skip_in_the_warden_packages_tests() {
     let dir = common::Scratch::temp("skein-noskip-warden");
     let mark = "coverage-check: SKEIN_TESTS_NO_SKIP=1 cargo test --all --no-fail-fast\n";
-    let refused = "     Running tests/compiled_out.rs (target/debug/deps/compiled_out-0)\n\n\
+    // The file is named through `{at}` so no line of this source cites a file the tree lacks.
+    let at = "warden/tests/outside.rs";
+    let refused = format!(
+        "     Running tests/outside.rs (target/debug/deps/outside-0)\n\n\
                    running 1 test\n\
-                   test a_warden_built_without_destroy_does_not_have_a_destroy_endpoint ... FAILED\n\n\
+                   test a_warden_test_that_needs_cargo ... FAILED\n\n\
                    failures:\n\n\
-                   ---- a_warden_built_without_destroy_does_not_have_a_destroy_endpoint stdout ----\n\n\
-                   thread 'a_warden_built_without_destroy_does_not_have_a_destroy_endpoint' (4242) \
-                   panicked at warden/tests/compiled_out.rs:93:\n\
-                   SKIPPED at warden/tests/compiled_out.rs:93: no cargo on PATH, so a second warden \
+                   ---- a_warden_test_that_needs_cargo stdout ----\n\n\
+                   thread 'a_warden_test_that_needs_cargo' (4242) \
+                   panicked at {at}:93:\n\
+                   SKIPPED at {at}:93: no cargo on PATH, so a second warden \
                    cannot be built\n\n\n\
-                   failures:\n    a_warden_built_without_destroy_does_not_have_a_destroy_endpoint\n\n\
+                   failures:\n    a_warden_test_that_needs_cargo\n\n\
                    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; \
                    finished in 0.00s\n\n\
-                   error: test failed, to rerun pass `-p skein-warden --test compiled_out`\n";
+                   error: test failed, to rerun pass `-p skein-warden --test outside`\n"
+    );
     let (got, said) = noskip_judges(&dir, "warden.log", &format!("{mark}{refused}"));
     assert!(
         !said.contains("belongs to no single test binary"),
-        "a skip in warden/tests/compiled_out.rs was attributed to no binary, so it is reported and \
+        "a skip in warden/tests/outside.rs was attributed to no binary, so it is reported and \
          never counted:\n{said}"
     );
-    match common::have("cargo") {
-        true => assert!(
-            got == 1 && said.contains("skipped in `compiled_out`"),
-            "this machine has cargo, which is all compiled_out declares, so its skip must fail \
-             the gate; it exited {got} and said:\n{said}"
-        ),
-        false => assert!(
-            got == 0 && said.contains("`compiled_out` is missing"),
-            "without cargo compiled_out cannot be hosted here, so its skip is reported against \
-             that binary; it exited {got} and said:\n{said}"
-        ),
-    }
+    assert!(
+        got == 1 && said.contains("skipped in `outside`"),
+        "`outside` declares nothing, so any machine can host it and its skip must fail the gate; \
+         it exited {got} and said:\n{said}"
+    );
 }
 
 /// **Every `actions/*` step in the workflows is on a major that runs on Node 24** (SKEIN-1275,

@@ -46,8 +46,8 @@ pub struct Console {
     /// the id under the cursor is not the id the answer will be matched against — which is the one
     /// property this surface exists to have.
     ///
-    /// §8.5's one-outstanding-request rule is a different mechanism for a different reason, and it
-    /// is not built yet; this is only the display being coherent.
+    /// This is only the display being coherent; it limits nothing. §8.5's doorway, which did, was
+    /// deleted with the `sbx` doers (SKEIN-1515).
     seat: Mutex<Seat>,
 }
 
@@ -110,7 +110,7 @@ pub fn prompt(request: &Request, what: &str) -> String {
          \x20 sandbox     {}\n\
          \x20 will run    {}\n\
          \n\
-         `will run` is this warden's own parse, environment included, and\n\
+         `will run` is this warden's own parse, and\n\
          it is what it will execute. There is no description on the wire.\n\
          \n\
          Type the operation id to approve. Anything else refuses.\n\
@@ -165,7 +165,6 @@ mod tests {
             operation: "op-7f3a91".into(),
             sandbox: "skein-fleet".into(),
             args: vec!["--memory".into(), "26g".into()],
-            env: Vec::new(),
         }
     }
 

@@ -139,7 +139,7 @@ await check("a fleet with no box opens on the walk, at the machine", async () =>
   const head = await page.locator("#frhead").innerText();
   if (!head.startsWith("0 of 6 done")) throw new Error(`the head reads ${head}`);
   if (!(await visible("#nav-setup"))) throw new Error("the rail has no way back to the walk");
-  // Information, never a question: the warden is optional (docs/decisions/warden-or-prompt.md).
+  // Information, never a question: the warden is optional (docs/decisions/warden-audits-and-observes.md).
   const side = (await page.locator("#setup .frside").innerText()).toLowerCase();
   if (/start the warden|warden or|choose/.test(side)) throw new Error(`the checks ask about the warden: ${side}`);
 });

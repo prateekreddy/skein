@@ -170,12 +170,12 @@ first-run walk (`src/web/next/firstrun.js`) says what is left, and `skein doctor
 **Creating and destroying the sandbox stays yours.** It is the most privileged thing in skein, and
 skein inside the fleet cannot do it at all — there is no skein until the fleet exists. So the create
 above is a line you ran, and a later resize or recreate is a line the cockpit **shows you to run**,
-with what it is for and what declining costs. `skein-warden` is an optional helper on the host: an
-act it knows how to do, such as publishing the cockpit's port, is put to you in its terminal to
-approve instead of as a line to paste. A resize or recreate is always the line. Without a warden
-nothing is blocked — you are simply the one who pastes the line — so the checklist's warden step is
-information, not a gate
-([`docs/decisions/warden-or-prompt.md`](docs/decisions/warden-or-prompt.md)).
+with what it is for and what declining costs, and skein notices when it is done. `skein-warden` is
+an optional helper on the host: it records what skein reports and lists the host's sandboxes, and it
+keeps an SSH tunnel to another of your machines open once you approve it in its terminal. It
+creates, destroys and publishes nothing. Without a warden nothing is blocked, so the checklist's
+warden step is information, not a gate
+([`docs/decisions/warden-audits-and-observes.md`](docs/decisions/warden-audits-and-observes.md)).
 
 ## Web cockpit (the primary surface)
 

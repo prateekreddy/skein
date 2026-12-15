@@ -135,11 +135,10 @@ cockpit's port, its token and its page must stay out of reach of other machines.
   classical X25519.
 - **Authentication.** Every request carries the pair secret. A machine with no record for the
   caller, or a wrong secret, answers nothing.
-- **Reachability [U].** The cockpit's mapping is published to loopback only: the rows the warden's
-  check is written against are `127.0.0.1` and `::1` (`warden/src/doer.rs:1024`), and a publish
-  naming an address is refused (`warden/src/doer.rs:400`). The machine port needs a mapping other
-  Macs reach. That is a host act, so it is the warden's to do with the person prompted
-  (`docs/decisions/warden-or-prompt.md`), or the person's to type (question 2). Two things are
+- **Reachability [U].** The cockpit's mapping is published by the create line, `-p 7878:7878`
+  (`src/fleet/create.rs:28`). The machine port needs a mapping other Macs reach. That is a host
+  act, so it is one command the person runs (`docs/decisions/warden-audits-and-observes.md`;
+  question 2). Two things are
   unverified: whether `sbx ports` can publish beyond loopback, and whether a sandbox's outbound
   traffic reaches another Mac on the network rather than only the internet. A spike on the two
   Macs answers both before anything is built.
@@ -153,10 +152,9 @@ unchanged: TLS with the pinned certificate and the pair secret, so SSH is only t
 trust. The far Mac then needs no port opened beyond loopback, only SSH (Remote Login). This is
 machine-to-machine only; skein still speaks only HTTPS to git hosts
 (`docs/decisions/https-only.md`). A tunnel that drops is reopened by the warden, and until it is
-the peer reads "not heard from since". With no warden, the person is prompted instead (`docs/decisions/warden-or-prompt.md`): the cockpit
+the peer reads "not heard from since". With no warden, the person is prompted instead (`docs/decisions/warden-audits-and-observes.md`): the cockpit
 shows the exact `ssh -N -L …` command for this Mac's terminal, filled in, with a copy button,
-notices the tunnel come up and carries on; a dropped tunnel shows the same command again. The same
-holds for publishing the machine port. **[U]**: that the sandbox reaches a loopback port the warden
+notices the tunnel come up and carries on; a dropped tunnel shows the same command again. **[U]**: that the sandbox reaches a loopback port the warden
 opens on the host, checked by build item 1.
 
 **As built (SKEIN-1752).** The address field takes `ssh://user@host`, `user@host`, `:port` for an

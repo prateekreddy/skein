@@ -21,7 +21,7 @@
 //! * **It is not an approval.** §8.1's rule stands untouched — a doer runs because a person at the
 //!   host said so, and holding the secret does not make anything happen. What it adds is that the
 //!   two *reporting* endpoints stop being world-readable once the bind widens, and that a box cannot
-//!   spend §8.5's doorway to keep skein from ever reaching the person.
+//!   put a tunnel in front of the person at the warden's terminal.
 //! * **It is not a replacement for the narrow bind.** Both, and the bind widens only at 4c.
 //!
 //! # It fails closed, and says which failure it is
