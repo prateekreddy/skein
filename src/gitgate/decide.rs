@@ -42,12 +42,11 @@ pub(super) fn pairs_path() -> std::path::PathBuf {
 /// under the box that asked (SKEIN-940).
 ///
 /// The queue says what was ASKED and this says what was DECIDED, and the two are kept apart because
-/// only one of them is a box's to write. The queue file is bound read-write into the asking box,
-/// so its `state` is that box's word like every other field in it — and it used to be the only
-/// record a denial ever had, and the only thing the cockpit read to decide whether to offer Grant.
-/// A box that wrote `"state": "granted"` into its own ask was shown as answered, with nothing to
-/// press, and its owner was never asked. [`grants_path`] could not stand in for this: it is keyed
-/// by box and repository rather than by request, and it holds approvals only.
+/// only one of them is a box's to write. The envelope is the box's own file, so anything it says
+/// about its state is that box's word like every other field in it. Were a decision read from
+/// there, a box that wrote `"state": "granted"` into its own ask would be shown as answered, with
+/// nothing to press, and its owner never asked. [`grants_path`] could not stand in for this: it is
+/// keyed by box and repository rather than by request, and it holds approvals only.
 ///
 /// Beside [`grants_path`] and for its reason: `$SKEIN_HOME` is the volume on an in-fleet fleet, and
 /// the launcher covers the volume in every box except for that box's own state, bound read-only. The
@@ -1231,7 +1230,7 @@ mod tests {
             "and so does the expiry: a grant meant for a day must not become permanent"
         );
         std::env::remove_var("SKEIN_FLEET_ROOT");
-        // And `$SKEIN_HOME`, which this test did not put back until SKEIN-693: the env lock
+        // And `$SKEIN_HOME` (SKEIN-693): the env lock
         // serialises the tests that take it and restores nothing, so a home left set is the next
         // test's store — this temp directory, read after it has been deleted, by a test that
         // pinned none of its own. REMOVED rather than restored to whatever the process started
@@ -1459,9 +1458,9 @@ mod tests {
     /// **A request is answered once, and a second answer changes nothing** (SKEIN-1034).
     ///
     /// Granted, then denied: the denial is refused, and the grant, its expiry and the recorded
-    /// answer are byte-for-byte what the first answer left. Then granted again, for the fresh-expiry
-    /// half of the bug. Then a request whose answer is on disk and will not parse: refused too, and
-    /// nothing is granted or written.
+    /// answer are byte-for-byte what the first answer left. Then granted again, which is refused
+    /// too rather than re-recording the grant with a fresh expiry. Then a request whose answer is
+    /// on disk and will not parse: refused too, and nothing is granted or written.
     ///
     /// **What would make this fail**: drop the guard in [`decide`] (the denial goes through — first
     /// assertion — and overwrites the record while the grant stays live); or read the guard through
@@ -1548,7 +1547,7 @@ mod tests {
     }
 
     /// **A box withdraws a write it filed by mistake, and the card disappears** (SKEIN-1489,
-    /// SKEIN-1517 slice 8). A push to the wrong remote used to cost the owner a card they could
+    /// SKEIN-1517 slice 8), so a push to the wrong remote does not leave the owner a card they can
     /// only deny. The box files a `withdraw` envelope naming it; the card leaves the Inbox, the
     /// box's inbox reads `withdrawn`, and a press the owner made from the card they had drawn is
     /// refused, naming the withdrawal, with nothing granted.

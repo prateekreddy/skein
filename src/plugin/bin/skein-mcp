@@ -470,7 +470,7 @@ def ci_covered(row):
 def top_disk_all(n):
     """`skein_resources` by disk: what this box is charged for, and its repo's shared cache beside it.
 
-    The checkout's largest directories as before, and from the signal file skein wrote: the box's
+    The checkout's largest directories, and from the signal file skein wrote: the box's
     disk against its allowance, its cleanable items by kind, and the repo's shared download cache on
     a line of its own, which is counted against no box. The repo's CI build output has a line of its
     own too, saying how much of it the repo's cap covers and how much this box is charged.
