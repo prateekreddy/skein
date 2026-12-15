@@ -1187,4 +1187,149 @@ mod tests {
             "Its session has ended: open the box's terminal to start it again."
         );
     }
+
+    /// **A box relaunched after a failed start does not read failed once it is stopped**
+    /// (SKEIN-1916). Seen on the live fleet: a start failed in the morning, the relaunch an attach
+    /// makes brought the box up later, the board ignored the old reason while the box ran, and when
+    /// the owner stopped it on purpose its row read **failed** with the morning's reason.
+    ///
+    /// Three halves, each its own way to break it:
+    /// - the relaunch forgets the failure (fails if `ensure_box_session_telling` stops calling
+    ///   `forget_start_failure`: the reason file is still there);
+    /// - a reason older than the last placement is not believed even when nothing forgot it (fails
+    ///   if `answered_since` always says no: the row reads `failed`);
+    /// - a start that fails after that placement still reads failed (fails if the guard ignores
+    ///   every record: the row reads `stopped`, hiding a real failure).
+    #[test]
+    fn a_box_relaunched_after_a_failed_start_does_not_read_failed_once_stopped() {
+        let _g = env_lock();
+        let home = tempdir();
+        let root = home.join("boxes");
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
+            .set("SKEIN_LS_CMD", "echo '[]'")
+            .set("SKEIN_FLEET_ROOT", &root)
+            .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        fs::write(home.join("sandboxes.json"), "{}").unwrap();
+        let mut config = load_config();
+        config.fleet_sandbox = "skein-fleet".into();
+        save_config(&config).unwrap();
+        let name = crate::util::Name::new("demo-task").unwrap();
+        // Placed long ago, by a boot that is not this one, and nothing listens on its socket: the
+        // box is not running, so an attach relaunches it.
+        fs::create_dir_all(root.join("demo-task")).unwrap();
+        record_place(
+            "demo-task",
+            &PlaceRecord {
+                sandbox: "skein-fleet".into(),
+                ns_pid: 4242,
+                home: "/boxes/demo-task/home".into(),
+                tree: "/boxes/demo-task/tree".into(),
+                sock: root
+                    .join("demo-task/session.sock")
+                    .to_string_lossy()
+                    .into_owned(),
+                generation: "boot-a".into(),
+                ns_start: 900,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // No repository, so the relaunch provisions nothing; allowed, so it is not refused for that.
+        crate::fleet::allow_uncovered(&name, true).unwrap();
+        // This morning's failure, written the way the live one was.
+        crate::sandbox::remember_launch_never_ran("demo-task", 127)
+            .expect("a launch that exited 127 is recorded");
+        let reason = home.join("starts").join("demo-task.err");
+        assert!(
+            reason.exists(),
+            "the failure was not recorded, so nothing is tested"
+        );
+        // Coarse file clocks: the relaunch must be visibly later than the failure.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+
+        let _crossing = crate::place::seam::install(Box::new(|argv: &[String]| {
+            let all = argv.join(" ");
+            let answer = if all.contains("tree=0; sess=0") {
+                "echo 10" // a tree and no session: what sends the relaunch
+            } else if all.contains("box-session") {
+                "echo 'SKEIN_ANCHOR 5001'"
+            } else if all.contains("/proc/5001/stat") {
+                "echo 'SKEIN_BELONGS own 901'; echo 'boot-b 901'"
+            } else {
+                ""
+            };
+            Some(vec![
+                "sh".into(),
+                "-c".into(),
+                format!("cat >/dev/null; {answer}"),
+            ])
+        }));
+        crate::fleet::ensure_box_session(&name).expect("the relaunch works");
+        assert_eq!(
+            shared_record("demo-task").map(|r| r.ns_pid),
+            Some(5001),
+            "the relaunch did not re-record the box, so it is not what this tested"
+        );
+        assert!(
+            !reason.exists(),
+            "the relaunch brought the box up and kept the failure from before it"
+        );
+
+        // The owner stops it: its session is gone (the stamp is another boot's and nothing listens),
+        // so the board reads it as not running, which is when a failure record is read at all.
+        let row = || {
+            load_views()
+                .into_iter()
+                .find(|v| v.name == "demo-task")
+                .expect("the stopped box has a row")
+        };
+        let stopped = row();
+        assert_eq!(
+            (stopped.state == "failed", stopped.failure.clone()),
+            (false, None),
+            "a box stopped on purpose reads failed after a later relaunch ({})",
+            stopped.state
+        );
+
+        // A path that forgets: the same reason, dated before the relaunch's placement. Still not
+        // believed, because a later success answered it.
+        crate::fleet::remember_start_failure("demo-task", "env exited non-zero");
+        let before = crate::place::place_recorded_at("demo-task").unwrap()
+            - std::time::Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&reason)
+            .unwrap()
+            .set_modified(before)
+            .unwrap();
+        let forgot = row();
+        assert_eq!(
+            (forgot.state.as_str() == "failed", forgot.failure.clone()),
+            (false, None),
+            "a failure from before the box's last relaunch was believed"
+        );
+
+        // And a start that failed after it is a real failure, and the row says so.
+        crate::fleet::remember_start_failure("demo-task", "env exited non-zero");
+        let after = crate::place::place_recorded_at("demo-task").unwrap()
+            + std::time::Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(&reason)
+            .unwrap()
+            .set_modified(after)
+            .unwrap();
+        let failed = row();
+        assert_eq!(
+            (failed.state.as_str(), failed.failure.as_deref()),
+            ("failed", Some("env exited non-zero")),
+            "a start that failed after the last success is hidden"
+        );
+
+        drop(pins);
+        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }

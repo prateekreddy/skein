@@ -33,7 +33,11 @@ pub fn start_visiting_box(v: &crate::repos::visiting::Visiting) -> Result<(), St
     // test found it, reading the new box's row straight after the start).
     performing(crate::operation::BoxLifecycle::Start, || {
         start_visiting_box_inner(name)
-    })
+    })?;
+    // As `start_box` does on success (SKEIN-1916): a launch that never ran may have left a reason
+    // for this name, and the box is up now.
+    super::start::forget_start_failure(name);
+    Ok(())
 }
 
 /// [`start_visiting_box`] once the box is known to be a visiting one and this fleet's to start.

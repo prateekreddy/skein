@@ -809,9 +809,29 @@ pub fn start_failure_now(name: &str) -> Option<String> {
     }
     last_start_failure(name).or_else(|| {
         starting_path(name)
-            .is_some_and(|p| p.exists())
+            .is_some_and(|p| p.exists() && !answered_since(name, &p))
             .then(|| START_INTERRUPTED.to_string())
     })
+}
+
+/// **Whether a start record at `path` is older than the box's last success** (SKEIN-1916): its
+/// placement was written after it, and only a start or a relaunch that brought the box up writes
+/// one ([`crate::place::place_recorded_at`]).
+///
+/// The second line, not the first. Every path that brings a box up forgets the failure itself
+/// ([`forget_start_failure`]); this is for the one that is added later and does not. Without it a
+/// box relaunched after a failed start, then stopped on purpose, read **failed** with a reason from
+/// a start that the relaunch had long since answered (seen on the live fleet, 2026-12-15).
+///
+/// A record as new as the placement or newer is still believed: a start that placed the box and then
+/// failed at provisioning writes its reason after the placement, and that failure is real.
+fn answered_since(name: &str, path: &std::path::Path) -> bool {
+    let Some(placed) = crate::place::place_recorded_at(name) else {
+        return false;
+    };
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| at < placed)
 }
 
 /// Every box with a start record — one running, or one that failed — whether or not it was ever
@@ -876,9 +896,14 @@ pub fn last_failed_step(name: &str) -> Option<StartStep> {
         return None;
     }
     if start_failure_path(name).is_some_and(|p| p.exists()) {
+        if last_start_failure(name).is_none() {
+            return None; // answered by a later start or relaunch, so no step either
+        }
         std::fs::read_to_string(failed_step_path(name)?)
             .ok()
             .and_then(|s| StartStep::parse(s.trim()))
+    } else if starting_path(name).is_some_and(|p| answered_since(name, &p)) {
+        None
     } else {
         recorded_step(name)
     }
@@ -983,7 +1008,13 @@ pub fn remember_start_failure(name: &str, why: &str) {
 
 /// Drop the record once the box starts. A stale reason on a working box is worse than none: it
 /// would explain a failure that is over.
-fn forget_start_failure(name: &str) {
+///
+/// **Every path that brings a box up calls this when it succeeds** (SKEIN-1916): [`start_box`],
+/// which `sandbox::restart_box`, `start_arrived_repo` and the update pane's restart all go
+/// through, the relaunch in [`ensure_box_session_telling`], and `start_visiting_box`. The relaunch
+/// did not, and a box it brought up kept the morning's failure until it was stopped, when the row
+/// read **failed** again. [`answered_since`] is what catches the next path that forgets.
+pub(super) fn forget_start_failure(name: &str) {
     for path in [start_failure_path(name), failed_step_path(name)]
         .into_iter()
         .flatten()
@@ -1020,8 +1051,15 @@ const START_FAILURE_CAP: usize = 4000;
 /// for sources whose news is at the end, and swapping to it would be right if the overflow were a
 /// skein sentence. At this size it is not: what reaches 4,000 characters is a blob, and a blob's
 /// front is skein's own framing of it.
+///
+/// And `None` for a reason older than the box's last success ([`answered_since`]): that start has
+/// been answered, by a start or a relaunch that came after it (SKEIN-1916).
 pub fn last_start_failure(name: &str) -> Option<String> {
-    let text = std::fs::read_to_string(start_failure_path(name)?).ok()?;
+    let path = start_failure_path(name)?;
+    if answered_since(name, &path) {
+        return None;
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
     let text = text.trim();
     (!text.is_empty()).then(|| crate::util::clip(text, START_FAILURE_CAP))
 }
@@ -1807,6 +1845,10 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     // cause and the one this exists for, but it is not the only one — a killed server or an OOM'd
     // box reach here identically — and asserting it sends anyone debugging to look for a restart
     // that never happened. The tree, the private HOME and the ceiling are all intact either way.
+    // Up, and recorded: any failed start before this is answered (SKEIN-1916). Here rather than
+    // after the provision below, which can fail with the box running, and whose failure is not a
+    // start's: the old reason is false either way.
+    forget_start_failure(name);
     tell(&format!(
         "{name} had no live session, so it was restarted (its work is untouched)"
     ));
