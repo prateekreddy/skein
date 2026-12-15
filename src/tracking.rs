@@ -2585,6 +2585,58 @@ exit 0
         assert!(helped.stdout.is_empty(), "{helped:?}");
     }
 
+    /// **The server a token box registers is one whose `held` and `why` every box allows**
+    /// (SKEIN-1666). Claude Code lists a server's tools as `mcp__<name>__<tool>`, so a box is
+    /// started with a placed token, the name it registered is read off the `claude` call it made,
+    /// and the two rules are looked for under that name and under the plugin's, in the list and in
+    /// what the kit's merge reads ([`crate::probes::settings_defaults`]).
+    ///
+    /// What would make it fail: `mcp__sync__held` or `mcp__sync__why` leaving
+    /// [`crate::probes::TRACKER_READ_TOOLS`] (a token box asks its person for `held`, and skein's
+    /// mod skips its once-a-session ask); `sync-install.sh` registering the server under another
+    /// name with the list left as it was (the stub matches only `sync`, and says so by name);
+    /// `settings_defaults` writing some other list.
+    #[test]
+    fn the_server_a_token_box_registers_has_its_read_tools_allowed() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let (_store, project, bin, log, boxhome) = token_box(&home, "sync_agent_0fake0test0token0");
+        let out = token_box_start(&home, &project, &bin, &boxhome);
+        assert!(out.status.success(), "{out:?}");
+
+        let calls = fs::read_to_string(&log).unwrap();
+        let names: Vec<&str> = calls
+            .lines()
+            .filter_map(|l| l.strip_prefix("mcp add-json -s user "))
+            .filter_map(|rest| rest.split_whitespace().next())
+            .collect();
+        assert_eq!(
+            names,
+            ["sync"],
+            "the servers a token box registered: {calls}"
+        );
+
+        let allowed = crate::probes::TRACKER_READ_TOOLS;
+        assert_eq!(
+            crate::probes::settings_defaults()["allow"],
+            serde_json::json!(allowed),
+            "the kit's merge reads some other list than the one every box is given"
+        );
+        for server in [names[0], "plugin_sync_sync"] {
+            for tool in ["held", "why"] {
+                let rule = format!("mcp__{server}__{tool}");
+                assert!(
+                    allowed.contains(&rule.as_str()),
+                    "{rule} is not allowed, so a box that has {server} asks its person for \
+                     {tool}: {allowed:?}"
+                );
+            }
+        }
+        assert_eq!(allowed.len(), 4, "held and why, and no other");
+    }
+
     /// A start whose entry is already right reads one file and calls nothing: every box start
     /// runs this, ahead of the stamp gate.
     #[test]

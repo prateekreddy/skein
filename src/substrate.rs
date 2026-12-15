@@ -950,8 +950,7 @@ fn write_decision(path: &std::path::Path, req: &Request) -> Result<(), String> {
 
 /// `src/package-install.sh`: the one package install, which every caller that installs anything
 /// runs — the fleet's substrate at each launch, this request, and the startup kit and
-/// `bootstrap.sh` as byte-for-byte copies, which `fleet::substrate`'s
-/// `every_package_install_runs_the_same_bytes` holds equal.
+/// `bootstrap.sh` as byte-for-byte copies, which `tools/package-install-check.py` holds equal.
 pub(crate) const PACKAGE_INSTALL_SH: &str = include_str!("package-install.sh");
 
 /// The install itself, as a script: [`PACKAGE_INSTALL_SH`], then one call to it.
