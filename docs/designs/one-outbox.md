@@ -128,11 +128,19 @@ One file per envelope, `<id>.json`, written to a temporary name and renamed into
   box, which this one replaces (§4).
 * **`withdraws`**: only on `withdraw`, which has no `body`.
 * **`at`**: the box's own clock, shown to people and trusted for nothing.
-* **`session`**: optional, the agent session that filed it (`CLAUDE_CODE_SESSION_ID`, written by
-  the box's tools and shims; SKEIN-1566). The box's word, and only that box's own answer turns on
-  it: an answer that comes once another session is running in the box, or the box has started
-  another turn since `at`, is marked `late` (`transcript::answered_late`). A value that is not a
-  session id is refused.
+* **`session`**: optional, the agent session that filed it (SKEIN-1566). The box's word, and only
+  that box's own answer turns on it: an answer that comes once another session is running in the
+  box, or the box has started another turn since `at`, is marked `late` (`transcript::answered_late`).
+  A value that is not a session id is refused. It is stamped from the session the box's engine
+  signal names, `<store>/status/<box>.mod.json` (`live_session` in `src/box-session.sh`, which the
+  package and write shims call and skein-mcp asks through `--live-session`), because that signal is
+  what the host judges against, and stamped from anything else the two can disagree (SKEIN-1951).
+  `CLAUDE_CODE_SESSION_ID` was the source first, and it is fixed when a process starts: a `/clear`
+  or a resume moves the conversation to a new session id in the same process with no
+  `session.start` (the engine's `SessionEndInput`), and skein-mcp, started once with the CLI, is not
+  started again, so its asks went on naming the ended session. The plugin's attention module moves
+  the signal to the session bound at the swap and at every later event (`keep`), and permask names
+  the bound session in a permission ask, since the cockpit offers only the signal's session's asks.
 
 skein reads each envelope **once**, through the same reader the drop-boxes use today
 (`boxfile::drop_box_objects`: no link, no FIFO, a regular file, at most 64 KB). It then copies the
