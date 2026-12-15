@@ -542,6 +542,7 @@ fn an_ask_after_a_clear_names_the_new_session_and_only_the_one_before_is_answere
         .arg(src.join("plugin/bin/skein-mcp"))
         .current_dir(&tree)
         .env("SKEIN_BOX", "web-main")
+        .env("SKEIN_HOME", home.path())
         .env("SKEIN_FLEET_ROOT", &fleet)
         .env("SKEIN_STATE", home.join("boxes/web-main"))
         .env("CLAUDE_CODE_SESSION_ID", "s-before")
