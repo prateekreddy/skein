@@ -502,7 +502,7 @@ impl RemoveRefused {
 
 /// What a repo removal did: the registration it took away, the boxes deleted with it, and what
 /// each deletion said went only partly.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemovedRepo {
     pub repo: Repo,
     pub deleted: Vec<String>,
@@ -579,7 +579,7 @@ pub fn refuse_if_archived(id: &str, name: &str) -> Result<(), String> {
 
 /// What archiving a repo did: the record as it now stands, the boxes it stopped, and the ones it
 /// could not.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchivedRepo {
     pub repo: Repo,
     pub stopped: Vec<String>,

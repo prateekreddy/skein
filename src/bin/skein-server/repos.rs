@@ -439,15 +439,22 @@ fn boxes_of_repo(id: &str) -> Vec<String> {
 /// for a name not typed, 409 for a box that could not be deleted.
 pub(super) async fn api_remove_repo(Path(id): Path<String>, body: axum::body::Bytes) -> Response {
     use skein::repos::RemoveRefused;
-    let typed = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
+    let body = serde_json::from_slice::<serde_json::Value>(&body).ok();
+    let typed = body
+        .as_ref()
         .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string));
+    // `{"confirm": "flag"}` is `skein remove`, which asks for `--confirm <repo>` rather than a
+    // typed name, so its refusal names the flag (SKEIN-1519).
+    let how = match body.as_ref().and_then(|v| v["confirm"].as_str()) {
+        Some("flag") => skein::repos::Confirm::Flag,
+        _ => skein::repos::Confirm::Typed,
+    };
     let r = tokio::task::spawn_blocking(move || {
         skein::repos::remove_repo_and_boxes(
             &id,
             &boxes_of_repo(&id),
             typed.as_deref(),
-            skein::repos::Confirm::Typed,
+            how,
             |name: &str| skein::sandbox::destroy_box(&skein::util::Name::checked(name)?),
         )
     })

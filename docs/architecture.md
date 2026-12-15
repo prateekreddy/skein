@@ -2531,24 +2531,38 @@ The `cli` row carries `act` because law §11.4.4 requires every Act to have a CL
 must never require privilege. The **warden is a separate binary** with no dependency on skein's
 modules; an earlier draft gave it no row while §13 required it be built four ways.
 
-### 14.1 The CLI stays standalone, and declared state gets a lock
+### 14.1 The CLI is a client of the server, which it starts when it is down
 
-An earlier draft made the CLI a client of the server. That was wrong twice.
+Decision 6 of the 2026-11 checkpoint, and report 06's P2 (SKEIN-1519). An earlier version of this
+section said the opposite — the CLI stays standalone, and a lock on declared state is enough — for
+two reasons, and both are answered rather than ignored:
 
-**Inverted against the code**: today the *server spawns the CLI* — the cockpit creates a box by running
-`skein start … --attach` as a subprocess, resolving the sibling binary. There is no HTTP client in the
-crate at all.
+**"The server spawns the CLI, and there is no HTTP client in the crate."** The server still runs
+`skein start` (box creation) and `skein send-repo`/`receive-repo` (a move) as children, so those
+verbs stay in-process: a child of the server is the server's own writer. Every other verb that
+writes and has a route asks the route, through `fleet::client`: HTTP/1.1 over loopback with the fleet's API
+token, as `curl` would ask it.
 
-**Circular against §11.6**: first run is `skein doctor` in a terminal *because the cockpit needs a
-fleet that does not exist yet*. A CLI that is a client cannot run before the server, and the server
-cannot run before the fleet.
+**"First run is `skein doctor`, before any server can exist."** It still is, because `doctor` is
+standalone (below). The rest of first run is covered by what the client does when nothing answers:
 
-So the CLI keeps driving the library directly, and the problem the client idea was solving — two
-processes doing unsynchronised read-modify-write on declared state — is solved where it belongs:
+1. **A server is installed but not answering** — never started, crashed, or between builds: the CLI
+   starts it the way the cockpit's supervisor does (`fleet::ensure_fleet_door`: the doorway first,
+   the server behind it), waits a bounded time for it to answer, and otherwise refuses in a
+   sentence naming the server's log. No verb fails merely because the server was not running.
+2. **No server is installed** — `bootstrap.sh` has not finished, `skein cockpit-stop` took the
+   binary away, or skein is run from a source build with no fleet: the verb runs in-process, as it
+   always did. There is no server to be the one writer, so there is no second one.
+3. **The server answering is fenced** (this fleet does not own the volume): it serves no route that
+   writes, so the verb runs in-process under the CLI's own fence checks.
 
-> **Declared state is written under a lock, by whoever holds it.** Not "one writer" as a count. Today
-> `config.json` and `repos.json` are atomic-write but unlocked, so two cockpit tabs saving settings is
-> silent last-write-wins; the mailbox and the sandbox registry already lock, and are the model.
+So in normal use — a fleet whose doorway keeps a server up — state has one writer. The standalone
+verbs are the four that must work whatever the server is doing: `doctor` (reports on the server, so
+cannot need it), `migrate` and `repoint` (the ways off or back onto a volume the server would refuse
+to open), and `attach` (execs a terminal into a box).
+
+The lock this section used to propose instead still matters for the writes the server makes from
+several tabs at once: **declared state is written under a lock, by whoever holds it.**
 
 ### 14.2 What had to be dismantled before any of this became checkable
 

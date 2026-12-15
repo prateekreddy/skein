@@ -444,6 +444,10 @@ depends_on = [
   # `asks` for one path: the box's ask drop-box, removed with the box as the other two queues' are
   # (`disk::box_side_state`, SKEIN-1061).
   "asks",
+  # `apiauth` for one read: the command line asks the cockpit's server to make its changes
+  # (`client`, SKEIN-1519), and authenticates with the fleet's API token as `curl` would. Read only,
+  # never minted here: the server mints it. `apiauth` reaches no fleet code, so the edge adds no knot.
+  "apiauth",
   # `box_rules` for one call: `start_box_inner` copies a repo's repo-wide rules into a new box's
   # owner record before its session starts, so the keeper's first read has them (SKEIN-1645).
   "box_rules",
