@@ -1199,6 +1199,9 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &home);
+        // The registry is each box's reports, under the fleet root (SKEIN-1948).
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         crate::testutil::placed("web-main");
 
         // What a box can write, claiming to be skein.
@@ -1267,6 +1270,8 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
+        // The registry is each box's reports, under the fleet root (SKEIN-1948).
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         let store = home.join("store");
         std::fs::create_dir_all(store.join("mailbox")).unwrap();
         let _ = save_repos(&[Repo {

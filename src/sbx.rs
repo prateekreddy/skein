@@ -799,6 +799,9 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
+        // The registry is each box's reports, under the fleet root (SKEIN-1948).
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         env::set_var("SKEIN_REGISTRY", home.join("sandboxes.json"));
         fs::write(home.join("sandboxes.json"), "{}").unwrap();
         // `sbx ls` knows nothing — the fleet's normal state.
