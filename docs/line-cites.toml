@@ -1090,13 +1090,17 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn docker_program() -> String {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
+["src/fleet/create.rs:28"]
+line = "pub fn create_argv(sandbox: &str, mounts: &[String]) -> Vec<String> {"
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
 ["src/fleet/create.rs:84"]
 line = "pub fn create_line(sandbox: &str) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/create.rs:127"]
 line = "pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {"
-cited_by = ["docs/recovery-survey.md"]
+cited_by = ["docs/decisions/warden-audits-and-observes.md", "docs/recovery-survey.md"]
 
 ["src/fleet/create.rs:135"]
 line = "\"skein is running inside the fleet sandbox, so it cannot {what} it from here: the sandbox \\"
@@ -1113,6 +1117,10 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/fleet/create.rs:253"]
 line = "\"skein: could not write the fleet kit ({e}) — the create line below still names it, and \\"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/fleet/create.rs:288"]
+line = "vec![(\"DOCKER_SANDBOXES_ROOT_SIZE\".to_string(), disk)]"
+cited_by = ["docs/prose-symbols.toml"]
 
 ["src/fleet/create.rs:325"]
 line = "for path in [repo.store.clone()] {"
@@ -1684,6 +1692,14 @@ cited_by = ["docs/modules.toml"]
 line = "match crate::warden_client::perform(&route.act(peer)) {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
+["src/machine/tunnel.rs:363"]
+line = "pub fn close_through("
+cited_by = ["docs/decisions/warden-audits-and-observes.md"]
+
+["src/machine/tunnel.rs:608"]
+line = "fn a_tunnel_another_machine_rides_is_left_and_a_lone_one_is_asked_to_end() {"
+cited_by = ["docs/decisions/warden-audits-and-observes.md"]
+
 ["src/mailbox.rs:673"]
 line = "format!(\"{} request {id}, {outcome}\", a.queue)"
 cited_by = ["docs/designs/one-outbox.md"]
@@ -2215,11 +2231,19 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/warden_client.rs:808"]
 line = "pub struct Prompt {"
-cited_by = ["docs/decisions/install-is-one-sandbox-command.md", "docs/decisions/warden-or-prompt.md"]
+cited_by = ["docs/decisions/install-is-one-sandbox-command.md", "docs/decisions/warden-audits-and-observes.md", "docs/decisions/warden-or-prompt.md"]
 
 ["src/warden_client.rs:838"]
 line = "pub fn perform(act: &Act) -> Performed {"
-cited_by = ["docs/decisions/warden-or-prompt.md"]
+cited_by = ["docs/decisions/warden-audits-and-observes.md", "docs/decisions/warden-or-prompt.md"]
+
+["src/warden_client.rs:843"]
+line = "pub fn perform_through(warden: &Warden, act: &Act) -> Performed {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/warden_client.rs:1145"]
+line = "fn the_fleets_create_and_destroy_are_shown_to_the_person_and_never_sent_to_the_warden() {"
+cited_by = ["docs/decisions/warden-audits-and-observes.md"]
 
 ["src/warden_client.rs:1199"]
 historical = "warden-or-prompt.md is superseded by warden-audits-and-observes.md (SKEIN-1515) and cites the code as it stood then. The rule it quoted was rewritten when the warden lost its sbx doers; `perform` still holds the rule as it is now."
@@ -2231,7 +2255,7 @@ cited_by = ["docs/decisions/warden-or-prompt.md"]
 
 ["src/warden_client.rs:1333"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
-cited_by = ["docs/decisions/warden-or-prompt.md"]
+cited_by = ["docs/decisions/warden-audits-and-observes.md", "docs/decisions/warden-or-prompt.md"]
 
 ["src/web/next/boot.js:28"]
 line = "termsWaiting(\"wait-box\"); // a terminal refused for a box that was not there (box.js)"
@@ -2331,10 +2355,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "Err(e) => eprintln!("
 cited_by = ["docs/recovery-survey.md"]
 
+["warden/src/serve.rs:135"]
+line = "return Response::fault("
+window = "if self.secret.missing() {\u000breturn Response::fault(\u000b503,"
+cited_by = ["docs/recovery-survey.md"]
+
 ["warden/src/serve.rs:145"]
 line = "return Response::fault("
 window = "if !self.secret.matches(&request.secret) {\u000breturn Response::fault(\u000b401,"
 cited_by = ["docs/recovery-survey.md"]
+
+["warden/src/serve.rs:157"]
+line = "match (request.method.as_str(), request.path.as_str()) {"
+cited_by = ["docs/decisions/warden-audits-and-observes.md"]
 
 ["warden/src/serve.rs:165"]
 line = "_ => Response::fault("
@@ -2342,6 +2375,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["warden/src/serve.rs:184"]
 line = "\"the sandboxes could not be listed: {why}. {}\","
+cited_by = ["docs/recovery-survey.md"]
+
+["warden/src/serve.rs:226"]
+line = "\"this warden has no `approved` field, and adding one to the request would \\"
 cited_by = ["docs/recovery-survey.md"]
 
 ["warden/src/serve.rs:399"]
