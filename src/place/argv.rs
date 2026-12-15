@@ -187,7 +187,7 @@ impl Place {
             // the session's are the ones it is about to open. Its own domain and not the
             // session's, since a domain cannot be joined: a crossing and the session cannot
             // signal each other or read each other's `/proc`. A fleet with no skein installed at
-            // [`crate::fleet::skein_cli_path`] crosses unscoped, as its boxes start unscoped.
+            // `fleet::skein_cli_path` crosses unscoped, as its boxes start unscoped.
             Where::Shared { ns_pid, .. } => {
                 let mut argv = Self::path_pin();
                 argv.extend([
@@ -292,7 +292,9 @@ impl Place {
         if crate::util::in_test() && !pinned {
             return "skein_scope=()\n".to_string();
         }
-        let skein = sh_quote(&crate::fleet::skein_cli_path());
+        // `fleet::skein_cli_path`'s spelling, written out here rather than called: `place` reaches
+        // into `fleet` for nothing else, and that edge was removed once (SKEIN-22).
+        let skein = sh_quote(&format!("{}/.skein/skein", crate::util::fleet_root()));
         format!(
             "skein_scope=()\n\
              [ -f {skein} ] && [ -x {skein} ] && skein_scope=({skein} {verb} --quiet --)\n",

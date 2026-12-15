@@ -35,7 +35,8 @@ const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1 << 0;
 /// The first Landlock ABI with `scoped` (Linux 6.12).
 pub const SCOPE_ABI: i64 = 6;
 
-/// `struct landlock_ruleset_attr` as of ABI 6: three `__u64`s, and the size passed says which.
+/// `struct landlock_ruleset_attr` as of ABI 6: three 64-bit fields, and the size passed says
+/// how many the caller knows.
 #[repr(C)]
 struct RulesetAttr {
     handled_access_fs: u64,
