@@ -1415,4 +1415,171 @@ mod linux {
             rig.reset_ownership();
         }
     }
+
+    /// Every box's refs and stashes, and the store, as `fleet` and the volume at `home` hold them.
+    fn work_of(fleet: &Path, home: &Path) -> Vec<String> {
+        let mut work = Vec::new();
+        for tree in ["box-one/tree", "box-two/tree"] {
+            let dir = fleet.join(tree);
+            assert!(dir.join(".git").is_dir(), "{} is gone", dir.display());
+            work.push(git_in(
+                &dir,
+                &["for-each-ref", "--format=%(refname) %(objectname)"],
+            ));
+            work.push(git_in(&dir, &["stash", "list", "--format=%H %gs"]));
+        }
+        let store = home.join("repos/proj/store/data/notes.md");
+        work.push(fs::read_to_string(&store).unwrap_or_else(|e| {
+            panic!("the store at {}: {e}", store.display());
+        }));
+        work
+    }
+
+    /// The one change a step is killed at: partway, never before its first.
+    fn midway(total: u64) -> u64 {
+        (total / 2).max(1)
+    }
+
+    /// SKEIN-1540, the fake-sandbox half of the migration design's milestone 4: one move, start to
+    /// finish, each step killed once partway and then run again, and the finished move rolled back,
+    /// the rollback killed once too. The sandboxes are the rig's two pinned roots.
+    ///
+    /// The tests above kill one verb at many changes, each from a fresh rig. This one strings the
+    /// verbs into the move a person makes, so a step that fails only after the one before it was
+    /// killed and rerun fails here.
+    ///
+    /// Fails if a kill or a rerun changes the source or loses a box's refs, its stashes or the
+    /// store; if a rerun cannot finish its step; if after a kill anything but exactly one fleet may
+    /// run; or if the rollback does not give the old fleet its volume back with nothing changed.
+    #[test]
+    fn a_move_killed_once_at_every_step_finishes_and_rolls_back_to_the_source() {
+        let Some(rig) = rig("every-step") else {
+            return;
+        };
+        let source = rig.source();
+        let work = work_of(&rig.old, &rig.volume);
+        let intact = |when: &str| {
+            rig.assert_source(&source, when);
+            assert_eq!(
+                work_of(&rig.old, &rig.volume),
+                work,
+                "{when}: the source's work"
+            );
+        };
+        let killed = |sandbox: &str, args: &[String], total: u64, step: &str| {
+            let at = midway(total);
+            rig.traced(sandbox, &refs(args), Some(at));
+            let when = format!("{step} killed at change {at} of {total}");
+            intact(&when);
+            when
+        };
+
+        // Plan. It only reads, so there is no change to die at, and one is the failure.
+        let plan = rig.traced(OLD, &["migrate", "plan"], None);
+        assert_eq!(plan.code, 0, "the plan: {}", plan.said);
+        assert_eq!(plan.mutations, 0, "the plan changed a file");
+        intact("after the plan");
+
+        // Send. A cut file is never written over, so the rerun names a new one, as the refusal says.
+        let total = rig.count(OLD, &refs(&Rig::send_args(&rig.out("count.bundle"))));
+        let when = killed(OLD, &Rig::send_args(&rig.out("cut.bundle")), total, "send");
+        assert_eq!(rig.one_fleet(&when), OLD, "{when}");
+        let bundle = rig.bundle("move.bundle");
+        let plain = fs::read(&bundle).unwrap();
+        intact("after send");
+
+        // Seal.
+        let total = rig.count(
+            OLD,
+            &refs(&rig.phrase_args("seal", &bundle, &rig.out("count.sealed"))),
+        );
+        let sealed = rig.out("move.sealed");
+        let args = rig.phrase_args("seal", &bundle, &sealed);
+        let when = killed(OLD, &args, total, "seal");
+        assert_eq!(rig.one_fleet(&when), OLD, "{when}");
+        if !sealed.exists() {
+            rig.must(OLD, &args);
+        }
+
+        // Unseal, on the new sandbox.
+        let total = rig.count(
+            NEW,
+            &refs(&rig.phrase_args("unseal", &sealed, &rig.out("count.opened"))),
+        );
+        let opened = rig.out("move.opened");
+        let args = rig.phrase_args("unseal", &sealed, &opened);
+        let when = killed(NEW, &args, total, "unseal");
+        assert_eq!(rig.one_fleet(&when), OLD, "{when}");
+        if !opened.exists() {
+            rig.must(NEW, &args);
+        }
+        assert!(
+            fs::read(&opened).unwrap() == plain,
+            "unseal changed the bundle"
+        );
+
+        // Receive, rerun into the same directory, which resumes it.
+        let counted = rig.base.join("counted");
+        let total = rig.count(NEW, &refs(&Rig::receive_args(&opened, &counted)));
+        remove(&counted);
+        let into = rig.new.parent().unwrap().to_path_buf();
+        let args = Rig::receive_args(&opened, &into);
+        let when = killed(NEW, &args, total, "receive");
+        assert_eq!(rig.one_fleet(&when), OLD, "{when}");
+        rig.must(NEW, &args);
+        rig.assert_restored(&into);
+        intact("after receive");
+        // As bootstrap leaves a sandbox that is to receive a volume.
+        fs::create_dir_all(rig.new.join(".skein")).unwrap();
+        fs::write(rig.new.join(".skein/receive-mode"), "").unwrap();
+
+        // Activation. Counting it performs it, so ownership goes back to the old fleet after.
+        let old_id = rig.id_of(&rig.old);
+        let activate: Vec<String> = ["fleet-owner", "claim", &old_id]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let total = rig.count(NEW, &refs(&activate));
+        rig.reset_ownership();
+        let when = killed(NEW, &activate, total, "activation");
+        rig.one_fleet(&when);
+        rig.must(NEW, &activate);
+        assert_eq!(rig.one_fleet("after activation"), NEW);
+        rig.assert_arrived(&into);
+        assert_eq!(
+            work_of(&rig.new, &rig.volume),
+            work,
+            "the new fleet's work after activation"
+        );
+        intact("after activation");
+
+        // Rollback of the finished move, counted the same way and the move redone before the kill.
+        let roll_back = |from: &str| -> Vec<String> {
+            ["fleet-owner", "claim", from]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        };
+        let total = rig.count(OLD, &refs(&roll_back(&rig.id_of(&rig.new))));
+        rig.reset_ownership();
+        rig.must(NEW, &activate);
+        let new_id = rig.id_of(&rig.new);
+        assert_eq!(rig.owner().fleet_id, new_id, "the move redone");
+        // Work done on the new fleet after the move stays on the new fleet's disk.
+        write(
+            &rig.new.join("box-one/tree/after-cutover.txt"),
+            "new work\n",
+        );
+        let when = killed(OLD, &roll_back(&new_id), total, "rollback");
+        rig.one_fleet(&when);
+        rig.must(OLD, &roll_back(&new_id));
+        assert_eq!(rig.one_fleet("after rollback"), OLD);
+        assert_eq!(rig.owner().fleet_id, old_id, "after rollback");
+        intact("after rollback");
+        assert_eq!(
+            fs::read_to_string(rig.new.join("box-one/tree/after-cutover.txt")).unwrap(),
+            "new work\n",
+            "the rollback touched the new fleet's work"
+        );
+    }
 }
