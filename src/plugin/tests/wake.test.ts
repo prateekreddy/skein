@@ -349,6 +349,40 @@ test('the note of a restart that stopped background work wakes the session once,
   expect(b.submitted.length).toBe(1)
 })
 
+// What would make it fail: a refusal of what the box filed left to the next prompt (the agent waits
+// on a request nothing will answer), told without skein's reason or without the question it quotes,
+// told twice, or told to another box; the note that a rewrite changes nothing left to the next
+// prompt (SKEIN-1907). Watched: with the `refused` branch removed from `toldAnswer`, only the note
+// was submitted; with `REWRITTEN_KIND` removed from `answer`, only the refusals were.
+test('a refusal of what the box filed, and the note that its rewrite changes nothing, wake the session once', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  const refused = (queue: string, id: string, why: string, question?: string) =>
+    owner({ request: id, queue, state: 'refused', why, ...(question === undefined ? {} : { question }) })
+  b.files.set(`${INBOX}/answer.question.q-1.refused.json`, refused('question', 'q-1', 'an empty question', ' '))
+  b.files.set(`${INBOX}/answer.envelope.q-2.refused.json`, refused('envelope', 'q-2', 'it is not one JSON object'))
+  b.files.set(
+    `${INBOX}/answer.withdraw.x-3.refused.json`,
+    refused('withdraw', 'x-3', 'question q-3 was already answered at 2026-11-02T11:00:00Z, before skein read your withdrawal'),
+  )
+  b.files.set(`${INBOX}/answer.question.q-4.refused.json`, owner({ request: 'q-4', queue: 'question', state: 'refused', why: 'x' }, 'other-box'))
+  const note = 'request q-5: you wrote its file again after skein had read it, and skein reads a request once, so the rewrite changes nothing.'
+  b.files.set(`${INBOX}/106-skein.json`, JSON.stringify({ from: 'skein', to: BOX, kind: 'rewritten', branch: '', body: note }))
+
+  await b.clock.advance(TICK)
+  expect(b.submitted).toEqual([
+    [
+      `skein: ${note}`,
+      'skein: skein refused your request q-2: it is not one JSON object. The owner never saw it.',
+      'skein: skein refused your question q-1, " ": an empty question. The owner never saw it.',
+      'skein: skein refused your withdrawal x-3: question q-3 was already answered at 2026-11-02T11:00:00Z, before skein read your withdrawal.',
+    ].join('\n'),
+  ])
+
+  await b.clock.advance(TICK)
+  expect(b.submitted.length).toBe(1)
+})
+
 // What would make it fail: a message in the shared mailbox told as anything but its sender's own
 // unverified words, so that a box which names itself `skein` and writes an answer reads as the
 // owner, or told and then told again at the next tick. Watched: with `(its own words,
