@@ -369,8 +369,9 @@ await check("an unauthenticated read is refused", async () => {
   if (r.status !== 401) throw new Error(`expected 401, got ${r.status}`);
 });
 await check("and so is an unauthenticated write", async () => {
-  // The exact call in the escalation: approve a write request nobody's owner approved.
-  const r = await fetch(`http://127.0.0.1:${port}/api/fleet/git-grants/anything`, {
+  // The exact call in the escalation: approve a write request nobody's owner approved, now sent
+  // by a ref to the one reply path (SKEIN-1563).
+  const r = await fetch(`http://127.0.0.1:${port}/api/queue/a7k3m`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ approve: true, hours: 0 }),
   });

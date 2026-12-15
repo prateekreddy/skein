@@ -10,7 +10,7 @@ use super::*;
 /// the box's, `state`, `answer` and `decided` included. Here the box has written all three, the way
 /// a box that wanted its question to look answered — or wanted the owner never to be asked — would.
 /// `GET /api/fleet/asks` must still say `waiting`, with no answer, which is what draws the buttons.
-/// Then the owner dismisses it through `POST /api/fleet/asks/:id`, and the same GET says
+/// Then the owner dismisses it by its row's ref (`POST /api/queue/:ref`), and the same GET says
 /// `dismissed`, from the record the host keeps under `$SKEIN_HOME/asks/<box>/`, and the box's inbox
 /// holds the approved line.
 ///
@@ -64,10 +64,10 @@ fn a_box_written_state_is_never_shown_as_an_answer() {
     );
     assert_eq!(ask["box"], "web-main", "{ask}");
 
-    let (code, raw) = http_post(
+    let (code, raw) = answer_by_ref(
         &addr,
-        "/api/fleet/asks/q-7f3a0001",
-        "Content-Type: application/json\r\n",
+        "question",
+        "q-7f3a0001",
         br#"{"box":"web-main","question":"drop the fixtures table?","options":["Drop it","Keep it"],"dismiss":true}"#,
     );
     assert_eq!(code, 200, "{raw}");
@@ -159,10 +159,10 @@ fn an_answer_quotes_the_question_and_says_when_it_is_late() {
     );
     let _kid = Kid(child);
     for id in ["q-7f3a0002", "q-7f3a0003"] {
-        let (code, raw) = http_post(
+        let (code, raw) = answer_by_ref(
             &addr,
-            &format!("/api/fleet/asks/{id}"),
-            "Content-Type: application/json\r\n",
+            "question",
+            id,
             br#"{"box":"web-main","question":"drop the \"fixtures\" table?","options":["Drop it","Keep it"],"answer":"Keep it"}"#,
         );
         assert_eq!(code, 200, "{raw}");
@@ -208,7 +208,7 @@ fn an_answer_quotes_the_question_and_says_when_it_is_late() {
 /// **Every box's disk ask is listed with the host's answer over it, decided ones included**
 /// (SKEIN-1634), through `GET /api/fleet/disk-asks`, which the Inbox reads for "Answered today".
 /// The box's file says `approved`, which is nobody's answer, so the list says `waiting`; once the
-/// owner denies it through `POST /api/boxes/:name/disk-ask`, the list says `denied`, with when.
+/// owner denies it by its row's ref (`POST /api/queue/:ref`), the list says `denied`, with when.
 ///
 /// **What would make it fail**: the route not wired; `diskask::fleet_asks` believing the box's
 /// own `state`; the listing leaving decided asks out (the queue's `open_above` filter applied).
@@ -258,11 +258,11 @@ fn every_disk_ask_is_listed_with_the_owners_answer() {
         "the box's own `state` was listed as the owner's: {ask}"
     );
 
-    let (code, raw) = http_post(
+    let (code, raw) = answer_by_ref(
         &addr,
-        "/api/boxes/web-main/disk-ask",
-        "Content-Type: application/json\r\n",
-        br#"{"id":"d-0000aaaa","mb":20480,"approve":false}"#,
+        "disk",
+        "d-0000aaaa",
+        br#"{"mb":20480,"approve":false}"#,
     );
     assert_eq!(code, 200, "{raw}");
     let ask = listed();
@@ -396,10 +396,10 @@ fn an_answer_naming_a_tracker_item_is_posted_on_it() {
             .stderr(Stdio::null()),
     );
     let _kid = Kid(child);
-    let (code, raw) = http_post(
+    let (code, raw) = answer_by_ref(
         &addr,
-        "/api/fleet/asks/q-7f3a0004",
-        "Content-Type: application/json\r\n",
+        "question",
+        "q-7f3a0004",
         br#"{"box":"web-main","question":"drop the fixtures table?","options":["Drop it","Keep it"],
              "recommended":"Keep it","item":"SKEIN-12","answer":"Keep it"}"#,
     );
@@ -615,12 +615,7 @@ fn a_question_filed_in_the_outbox_reaches_the_owner_once_and_is_answered_as_copi
     );
     let press = serde_json::json!({"box": drawn["box"], "question": drawn["question"],
         "options": drawn["options"], "answer": "Keep it"});
-    let (code, raw) = http_post(
-        &addr,
-        &format!("/api/fleet/asks/{id}"),
-        "Content-Type: application/json\r\n",
-        press.to_string().as_bytes(),
-    );
+    let (code, raw) = answer_by_ref(&addr, "question", &id, press.to_string().as_bytes());
     assert_eq!(code, 200, "{raw}");
     let after = answers();
     assert_eq!(after.len(), 1, "{after:?}");
@@ -703,6 +698,8 @@ fn a_press_on_a_question_the_box_withdrew_is_refused_with_who_and_when() {
             .count()
     };
     assert_eq!(questions(), 1);
+    // Read while the row is there: the press below is on the card the owner was looking at.
+    let shown_ref = ref_of(&addr, "question", "q-13000001");
 
     std::fs::write(
         outbox.join("x-13000001.json"),
@@ -724,7 +721,7 @@ fn a_press_on_a_question_the_box_withdrew_is_refused_with_who_and_when() {
         "options": ["Keep it"], "answer": "Keep it"});
     let (code, raw) = http_post(
         &addr,
-        "/api/fleet/asks/q-13000001",
+        &format!("/api/queue/{shown_ref}"),
         "Content-Type: application/json\r\n",
         press.to_string().as_bytes(),
     );

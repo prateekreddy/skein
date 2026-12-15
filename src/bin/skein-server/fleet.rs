@@ -57,10 +57,7 @@ fn yes() -> bool {
 /// minutes, and a cockpit button that hangs for minutes is one its owner clicks again. The request's
 /// own state is the progress — `approved` while it runs, then `installed` or `failed` — and the
 /// panel polls it like everything else on the board.
-pub(super) async fn api_substrate_decide(
-    Path(id): Path<String>,
-    Json(r): Json<DecideReq>,
-) -> Response {
+pub(super) async fn decide_package(id: String, r: DecideReq) -> Response {
     let decided = {
         let id = id.clone();
         tokio::task::spawn_blocking(move || {

@@ -129,7 +129,8 @@ pub struct Row {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub why: String,
     /// The id of the request a row was drawn from (a question, a package, write access, a disk
-    /// ask): what the Inbox sends its answer back by. Empty on every other row.
+    /// ask): what the Inbox matches the request's record by. Its answer is sent by `ref`, which
+    /// names this id. Empty on every other row.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
     /// When the box asked, as it wrote it: where the Inbox reads "Leading up to this" back from
@@ -148,11 +149,20 @@ pub struct Row {
     /// after. Absent on every other row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<RuleRef>,
+    /// The short ref every answer to this row is sent back by, `POST /api/queue/:ref`
+    /// (`crate::reply`): never given to another row, across restarts too. Empty on a row nobody
+    /// answers (a box, a failed check, CI), and on one whose ref could not be kept.
+    #[serde(rename = "ref", skip_serializing_if = "String::is_empty")]
+    pub r#ref: String,
+    /// The row as one sentence that stands on its own, naming the box and what it asks: what a
+    /// surface with no card to draw (a chat) says. Empty on every row nobody answers.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub says: String,
 }
 
 /// The ask a rule row was drawn from (`box_rules::RuleAsk`). Its Accept and Decline send back
-/// only the ask's id (`POST /api/boxes/:name/rules`): an ask is one record in the box's log that
-/// nothing rewrites, so the id is the whole of what the owner saw.
+/// only the row's ref (`POST /api/queue/:ref`), which names the ask's id: an ask is one record in
+/// the box's log that nothing rewrites, so the id is the whole of what the owner saw.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RuleRef {
     /// `add`, `edit`, `retract` or `merge`.
@@ -170,7 +180,7 @@ pub struct RuleRef {
 /// The permission prompt a row was drawn from (`permask::Prompt`), for the row's three buttons.
 ///
 /// `tool`, `input` and `rules` are echoed back **unchanged** in the answer
-/// (`POST /api/fleet/permissions/:id`): the answer is refused unless they are what the box's ask
+/// (`POST /api/queue/:ref`): the answer is refused unless they are what the box's ask
 /// says now, and the plugin applies it only when they are what the engine is asking about.
 /// `rule_lines` is how the rules read, for "Always allow" to say what it saves; empty means the
 /// engine offered no rule, and the row offers no "always".
@@ -184,7 +194,7 @@ pub struct PermissionRef {
     pub agent: String,
 }
 
-/// The ask a disk row was drawn from, echoed back by its buttons (`diskask::decide`).
+/// The ask a disk row was drawn from: its size is echoed back by its buttons (`diskask::decide`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiskRef {
     pub id: String,
@@ -264,6 +274,8 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
         .filter(|(_, check)| check.is_fault())
         .map(|(name, check)| Row {
             source: Source::Setup,
+            r#ref: String::new(),
+            says: String::new(),
             need: Need::You,
             repo: String::new(),
             name: name.to_string(),
@@ -314,6 +326,8 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
     // A red default branch: read from what the server's GitHub tick kept, so asking costs one small
     // file and no network. CI skein cannot read is no row (`crate::ci`'s module doc says why).
     rows.extend(ci_rows(crate::ci::alerts()));
+    // Every row the owner answers gets the ref its answer is sent back by (`crate::reply`).
+    give_refs(&mut rows);
 
     rows.sort_by(|a, b| {
         a.need
@@ -324,6 +338,42 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
             .then(a.name.cmp(&b.name))
     });
     rows
+}
+
+/// The kinds the owner answers through `POST /api/queue/:ref`, each by its row's ref.
+pub fn answerable(source: Source) -> bool {
+    matches!(
+        source,
+        Source::Question
+            | Source::Package
+            | Source::GitWrite
+            | Source::Disk
+            | Source::Permission
+            | Source::Rule
+    )
+}
+
+/// Give every answerable row its ref (`crate::reply::give_refs`), keyed by its source as the wire
+/// spells it, its box and its request's id.
+fn give_refs(rows: &mut [Row]) {
+    let at: Vec<usize> = (0..rows.len())
+        .filter(|&i| {
+            answerable(rows[i].source) && !rows[i].id.is_empty() && !rows[i].name.is_empty()
+        })
+        .collect();
+    let keys: Vec<crate::reply::Key> = at
+        .iter()
+        .map(|&i| {
+            let kind = serde_json::to_value(rows[i].source)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
+            (kind, rows[i].name.clone(), rows[i].id.clone())
+        })
+        .collect();
+    for (i, r) in at.into_iter().zip(crate::reply::give_refs(&keys)) {
+        rows[i].r#ref = r;
+    }
 }
 
 /// How long the three request queues read for the decision inbox stay good.
@@ -469,6 +519,8 @@ pub(crate) fn unread_rows(unread: Vec<Unread>) -> Vec<Row> {
                 .collect();
             Row {
                 source: Source::Unread,
+                r#ref: String::new(),
+                says: String::new(),
                 need: Need::You,
                 repo: String::new(),
                 name: parts.join("; "),
@@ -504,6 +556,8 @@ pub(crate) fn disk_decisions(asks: Vec<DiskAsk>, repo_of: &HashMap<String, Strin
         .filter(|(a, now, _)| crate::diskask::open_above(a, *now))
         .map(|(a, now, using)| Row {
             source: Source::Disk,
+            r#ref: String::new(),
+            says: crate::reply::says_disk(&a.box_name, a.mb, now.unwrap_or_default()),
             need: Need::You,
             repo: repo_of.get(&a.box_name).cloned().unwrap_or_default(),
             headline: crate::diskask::headline(&a, now.unwrap_or_default(), using),
@@ -536,6 +590,8 @@ pub(crate) fn permission_decisions(
         .into_iter()
         .map(|p| Row {
             source: Source::Permission,
+            r#ref: String::new(),
+            says: crate::reply::says_permission(&p.box_name, &p.headline()),
             need: Need::You,
             repo: repo_of.get(&p.box_name).cloned().unwrap_or_default(),
             headline: p.headline(),
@@ -577,6 +633,8 @@ pub(crate) fn rule_decisions(
             let p = a.proposal;
             Row {
                 source: Source::Rule,
+                r#ref: String::new(),
+                says: crate::reply::says_rule(&a.box_name, &p.change, &p.scope, &p.text, &a.before),
                 need: Need::You,
                 headline: rule_headline(&p.change, &p.scope, &p.text, &a.before, p.ids.len()),
                 repo,
@@ -682,6 +740,8 @@ pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
         .into_iter()
         .map(|a| Row {
             source: Source::Ci,
+            r#ref: String::new(),
+            says: String::new(),
             need: Need::You,
             repo: a.repo,
             name: a.slug,
@@ -709,6 +769,8 @@ pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
 pub(crate) fn box_row(view: &BoxView) -> Row {
     Row {
         source: Source::Box,
+        r#ref: String::new(),
+        says: String::new(),
         need: need_of_box(view),
         repo: view.repo.clone(),
         name: view.name.clone(),
@@ -755,6 +817,8 @@ pub(crate) fn decisions(
             .filter(|a| a.state == "waiting")
             .map(|a| Row {
                 source: Source::Question,
+                r#ref: String::new(),
+                says: crate::reply::says_question(&a.box_name, &a.question),
                 need: Need::You,
                 repo: repo(&a.box_name),
                 headline: a.question,
@@ -784,6 +848,8 @@ pub(crate) fn decisions(
             .filter(|r| r.is_pending() && r.kind != "playwright")
             .map(|r| Row {
                 source: Source::Package,
+                r#ref: String::new(),
+                says: crate::reply::says_package(&r.box_name, &r.kind, &r.packages, &r.also),
                 need: Need::You,
                 repo: repo(&r.box_name),
                 // One card for every box that asked the same (`substrate::merged_cards`).
@@ -796,7 +862,7 @@ pub(crate) fn decisions(
                         r.also.join(", ")
                     ),
                 },
-                state: "pending".into(),
+                state: "waiting".into(),
                 waiting_secs: seconds_since(&r.asked),
                 url: "/#subq".into(),
                 fix: String::new(),
@@ -813,10 +879,12 @@ pub(crate) fn decisions(
     );
     rows.extend(writes.into_iter().filter(|r| r.is_pending()).map(|r| Row {
         source: Source::GitWrite,
+        r#ref: String::new(),
+        says: crate::reply::says_write(&r.box_name, &r.repo),
         need: Need::You,
         repo: repo(&r.box_name),
         headline: r.repo,
-        state: "pending".into(),
+        state: "waiting".into(),
         waiting_secs: seconds_since(&r.asked),
         url: "/#gitq".into(),
         fix: String::new(),
@@ -880,6 +948,8 @@ mod tests {
     fn boxed(name: &str, tier: u8, secs: Option<i64>) -> Row {
         Row {
             source: Source::Box,
+            r#ref: String::new(),
+            says: String::new(),
             need: need_of_box(&BoxView {
                 tier,
                 ..Default::default()

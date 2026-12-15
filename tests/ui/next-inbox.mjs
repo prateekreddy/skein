@@ -416,12 +416,12 @@ console.log("\npermission prompts and the identity question");
 const RULES = [{ type: "addRules", behavior: "allow", destination: "localSettings", rules: [{ toolName: "Bash", ruleContent: "git push:*" }] }];
 const PUSH = {
   source: "permission", need: "you", repo: "alpha", name: BOX, id: "toolu_01push", headline: "git push origin main",
-  state: "waiting", waiting_secs: 40, url: `/#box=${BOX}`, asked: ASKED,
+  state: "waiting", waiting_secs: 40, url: `/#box=${BOX}`, asked: ASKED, ref: "p7shx",
   permission: { tool: "Bash", input: { command: "git push origin main", description: "Push <b>the</b> branch" }, rules: RULES,
     rule_lines: ["allow Bash(git push:*)"], agent: "" },
 };
 const READ = {
-  ...PUSH, id: "toolu_02read", headline: "/etc/shadow", waiting_secs: 20,
+  ...PUSH, id: "toolu_02read", ref: "r3adx", headline: "/etc/shadow", waiting_secs: 20,
   permission: { tool: "Read", input: { file_path: "/etc/shadow" }, rules: [], rule_lines: [], agent: "explore" },
 };
 const IDENTITY = {
@@ -433,14 +433,18 @@ let fakeQueue = [{ source: "box", need: "you", repo: "alpha", name: BOX, headlin
 const answers = [];
 let refuse = "";
 await page.route("**/api/queue", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ waiting: fakeQueue }) }));
-await page.route("**/api/fleet/permissions/*", async route => {
+// Every answer goes to the one reply path, by the row's ref (SKEIN-1563); each section below takes
+// that route over while its rows are the queue, and gives it back after.
+const refOf = req => decodeURIComponent(new URL(req.url()).pathname.split("/").pop());
+const promptAnswered = async route => {
   const req = route.request();
   answers.push({ path: new URL(req.url()).pathname, method: req.method(), body: JSON.parse(req.postData() || "null") });
   if (refuse) return route.fulfill({ status: 400, contentType: "text/plain", body: refuse });
-  const id = decodeURIComponent(new URL(req.url()).pathname.split("/").pop());
-  fakeQueue = fakeQueue.filter(r => r.id !== id);
-  route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id, decided: new Date().toISOString() }) });
-});
+  const was = fakeQueue.find(r => r.ref === refOf(req));
+  fakeQueue = fakeQueue.filter(r => r !== was);
+  route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: was && was.id, decided: new Date().toISOString() }) });
+};
+await page.route("**/api/queue/*", promptAnswered);
 await page.evaluate(() => loadQueue());
 // What would make this fail: `permission` rows dropped (no kind the Inbox knew), the box's own
 // terminal-only row for the same ask kept beside the prompt's, or the identity question drawn as
@@ -479,22 +483,23 @@ await check("a refused answer says the server's reason on the item", async () =>
   if (!(await until(async () => (await detail.locator(".idsaid").count()) === 1))) throw new Error("no refusal shown");
   if (await detail.locator(".idsaid").innerText() !== refuse) throw new Error(`said: ${await detail.locator(".idsaid").innerText()}`);
   const a = answers[answers.length - 1];
-  if (a.path !== "/api/fleet/permissions/toolu_02read" || a.body.decision !== "deny") throw new Error(`sent ${JSON.stringify(a)}`);
+  if (a.path !== `/api/queue/${READ.ref}` || a.body.decision !== "deny") throw new Error(`sent ${JSON.stringify(a)}`);
   refuse = "";
 });
 // What would make this fail: the tool, input or rules rebuilt rather than echoed (the route
-// refuses any that differ from the ask), the box or id in the wrong place, or the answered prompt
-// left in the list.
+// refuses any that differ from the ask), the answer sent by anything but the row's ref, or the
+// answered prompt left in the list.
 await check("Always allow sends back what the prompt showed, and the prompt leaves the list", async () => {
   await page.locator("#inboxlist .qrow").first().click();
   await until(async () => (await detail.locator(".opt").count()) === 3);
   await detail.locator(".opt", { hasText: "Always allow" }).click();
   if (!(await until(() => answers.length === 2))) throw new Error(`${answers.length} answers sent`);
-  const want = { path: "/api/fleet/permissions/toolu_01push", method: "POST",
-    body: { box: BOX, tool: "Bash", input: PUSH.permission.input, rules: RULES, decision: "always" } };
+  const want = { path: `/api/queue/${PUSH.ref}`, method: "POST",
+    body: { tool: "Bash", input: PUSH.permission.input, rules: RULES, decision: "always" } };
   if (JSON.stringify(answers[1]) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(answers[1])}`);
   if (!(await until(async () => (await rows()).length === 2))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
 });
+await page.unroute("**/api/queue/*", promptAnswered);
 
 console.log("\nasks to change a standing rule");
 // SKEIN-1646. A box's ask is filed by the keeper in the box's drop-box (`box_rules::fleet_rule_asks`,
@@ -502,32 +507,32 @@ console.log("\nasks to change a standing rule");
 // are; its shape is the Rust test's (`queue::tests::a_rule_ask_is_one_row_with_the_rule_before_and_after`).
 // So is `/api/fleet/rule-asks`, which lists an answered ask with the owner's answer and its time.
 const EDIT = {
-  source: "rule", need: "you", repo: "alpha", name: BOX, id: "p-0001edit", state: "waiting", waiting_secs: 90,
+  source: "rule", need: "you", repo: "alpha", name: BOX, id: "p-0001edit", ref: "e4dtx", state: "waiting", waiting_secs: 90,
   url: `/#box=${BOX}`, asked: ASKED, headline: "Change a standing rule to: branch from <b>master</b>",
   why: "main was renamed",
   rule: { change: "edit", ids: ["o-1"], before: ["branch from main"], text: "branch from <b>master</b>", scope: "box" },
 };
 const RETRACT = {
-  ...EDIT, id: "p-0002retract", waiting_secs: 60, headline: "Retract a standing rule: never push", why: "",
+  ...EDIT, id: "p-0002retract", ref: "r7trx", waiting_secs: 60, headline: "Retract a standing rule: never push", why: "",
   rule: { change: "retract", ids: ["o-2"], before: ["never push"], text: "", scope: "box" },
 };
 fakeQueue = [EDIT, RETRACT];
 let ruleAsks = [];
 await page.route("**/api/fleet/rule-asks", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(ruleAsks) }));
-await page.route("**/api/boxes/*/rules", async route => {
+const ruleAnswered = async route => {
   const req = route.request();
-  if (req.method() !== "POST") return route.fallback();
   const body = JSON.parse(req.postData() || "null");
   answers.push({ path: new URL(req.url()).pathname, method: req.method(), body });
   if (refuse) return route.fulfill({ status: 409, contentType: "text/plain", body: refuse });
-  const was = fakeQueue.find(r => r.id === body.id);
-  fakeQueue = fakeQueue.filter(r => r.id !== body.id);
+  const was = fakeQueue.find(r => r.ref === refOf(req));
+  fakeQueue = fakeQueue.filter(r => r !== was);
   if (was) {
     ruleAsks = [...ruleAsks, { box: was.name, id: was.id, ...was.rule, reason: was.why, at: was.asked,
       state: body.action === "accept" ? "accepted" : "declined", decided: new Date().toISOString() }];
   }
   route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ rules: [], entries: [], proposals: [], path: "", boxRead: true, note: "" }) });
-});
+};
+await page.route("**/api/queue/*", ruleAnswered);
 await page.evaluate(() => loadQueue());
 // What would make this fail: `rule` rows dropped (no kind the Inbox knew), the rule before or
 // after not shown, the box's markup rendered rather than shown, or the reason left out.
@@ -553,18 +558,18 @@ await check("a refused answer to a rule ask says the server's reason", async () 
   if (!(await until(async () => (await detail.locator(".idsaid").count()) === 1))) throw new Error("no refusal shown");
   if (await detail.locator(".idsaid").innerText() !== refuse) throw new Error(`said: ${await detail.locator(".idsaid").innerText()}`);
   const a = answers[before];
-  const want = { path: `/api/boxes/${BOX}/rules`, method: "POST", body: { action: "decline", id: "p-0001edit" } };
+  const want = { path: `/api/queue/${EDIT.ref}`, method: "POST", body: { action: "decline" } };
   if (JSON.stringify(a) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(a)}`);
   refuse = "";
 });
-// What would make this fail: Accept sent to another route, with another action or without the
-// ask's id, by the key the panel numbers it with; or the accepted ask left in the list.
-await check("Accept, pressed by its key, sends the ask's id to the box's rules and the ask leaves", async () => {
+// What would make this fail: Accept sent anywhere but the reply path by the ask's ref, with another
+// action, by the key the panel numbers it with; or the accepted ask left in the list.
+await check("Accept, pressed by its key, is sent by the ask's ref and the ask leaves", async () => {
   const before = answers.length;
   await page.locator("#inboxlist .qrow").first().click();
   await page.keyboard.press("1");
   if (!(await until(() => answers.length === before + 1))) throw new Error(`${answers.length - before} answers sent`);
-  const want = { path: `/api/boxes/${BOX}/rules`, method: "POST", body: { action: "accept", id: "p-0001edit" } };
+  const want = { path: `/api/queue/${EDIT.ref}`, method: "POST", body: { action: "accept" } };
   if (JSON.stringify(answers[before]) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(answers[before])}`);
   if (!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(["Retract a standing rule: never push"])))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
   if (!(await until(async () => (await detail.locator(".idbefore").innerText().catch(() => "")) === "never push"))) throw new Error(`detail: ${await detail.innerText()}`);
@@ -578,21 +583,28 @@ await check("the accepted rule ask is listed under Answered today, with the rule
   const t = await today.innerText();
   if (!t.includes(BOX) || !t.includes("a standing rule changed to: branch from <b>master</b>")) throw new Error(`today: ${t}`);
 });
+await page.unroute("**/api/queue/*", ruleAnswered);
 
 console.log("\nwrite access nothing can serve");
 // SKEIN-1706. `alpha` lives only on this machine (`source` is a path), so the REAL server refuses
 // any write access for its box by identity (`gitgate::grant_identity`: "belongs to no GitHub
 // repository") and says so on the request (`blocked`, and `refusal` in parts). The request is the
-// box's file, read by the real server; only the queue row is the browser's, as above.
+// box's file, read by the real server; only the queue row is the browser's, as above. Its ref is
+// planted in the real server's refs (`reply::refs_path`), as `reply::give_refs` would have given it,
+// so the answer goes through the real reply path to the real judge.
 const STUCK = "20261211-090000-1";
+const STUCK_REF = "s7ckx";
+fs.writeFileSync(path.join(home, "queue-refs.json"), JSON.stringify({ next: 0, refs: {
+  [STUCK_REF]: { kind: "git-write", box: BOX, id: STUCK, since: new Date().toISOString() },
+} }));
 const stuckDir = path.join(fleet, ".skein", "gitgate", "requests", BOX);
 fs.mkdirSync(stuckDir, { recursive: true });
 fs.writeFileSync(path.join(stuckDir, `${STUCK}.json`), JSON.stringify({
   id: STUCK, box: BOX, repo: "acme/alpha-docs", reason: "publish the API notes", asked: ASKED, state: "pending",
 }));
-const writeRow = id => ({ source: "git-write", need: "you", repo: "alpha", name: BOX, id, headline: "acme/alpha-docs",
+const writeRow = (id, ref) => ({ source: "git-write", need: "you", repo: "alpha", name: BOX, id, ref, headline: "acme/alpha-docs",
   state: "waiting", waiting_secs: 30, url: "", asked: ASKED });
-fakeQueue = [writeRow(STUCK)];
+fakeQueue = [writeRow(STUCK, STUCK_REF)];
 await page.evaluate(() => loadQueue());
 // What would make this fail: a grant offered beside the reason (the route can only refuse it);
 // the host's reason not shown; "add a token" offered for a refusal no token changes; Deny lost.
@@ -610,7 +622,7 @@ await check("a machine-only box's write request says why it cannot be granted, a
 });
 // What would make this fail: Deny not sent, or refused, while the grants are withheld.
 await check("and Deny is recorded by the server", async () => {
-  const sent = page.waitForResponse(r => r.url().includes(`/api/fleet/git-grants/${STUCK}`) && r.request().method() === "POST");
+  const sent = page.waitForResponse(r => r.url().includes(`/api/queue/${STUCK_REF}`) && r.request().method() === "POST");
   await detail.locator(".opt", { hasText: "Deny" }).click();
   const r = await sent;
   const body = JSON.parse(r.request().postData() || "null");
@@ -630,7 +642,7 @@ const noTokenGrants = route => route.fulfill({ status: 200, contentType: "applic
     blocked: `${noTokenSays} Tick acme/alpha-docs on a token of the identity that acts for it, or add one, under Settings → GitHub identities, then grant this.`,
     refusal: { by: "credential", says: noTokenSays } }] }) });
 await page.route("**/api/fleet/git-grants", noTokenGrants);
-fakeQueue = [writeRow(NO_TOKEN)];
+fakeQueue = [writeRow(NO_TOKEN, "n2tkx")];
 await page.evaluate(() => loadQueue());
 // What would make this fail: the link not drawn for a missing token, the old page's Settings path
 // shown instead of this page's step, or the link not opening GitHub identities.
@@ -664,7 +676,7 @@ await check("a read that answers after a newer one does not undo it", async () =
   };
   const lists = holdFirst({ requests: [] });
   await page.route("**/api/fleet/git-grants", lists.handler);
-  const queue = holdFirst({ waiting: [writeRow(STUCK)] });
+  const queue = holdFirst({ waiting: [writeRow(STUCK, STUCK_REF)] });
   await page.route("**/api/queue", queue.handler);
   try {
     await page.evaluate(() => { window.__older = Promise.all([loadInboxLists(), loadQueue()]); });
@@ -688,18 +700,19 @@ console.log("\nwrite access for a pair of repos");
 // this fixture has none of, so its row and `/api/fleet/git-grants` are faked as the prompts are;
 // what the route does with `pair` is `tests/git_write_request.rs`'s and `gitgate::decide`'s tests'.
 const WRITE = {
-  source: "git-write", need: "you", repo: "alpha", name: BOX, id: "20261211-100000-1", headline: "acme/alpha-docs",
+  source: "git-write", need: "you", repo: "alpha", name: BOX, id: "20261211-100000-1", ref: "w7rtx", headline: "acme/alpha-docs",
   state: "waiting", waiting_secs: 30, url: "", asked: ASKED,
 };
 fakeQueue = [WRITE];
 await page.route("**/api/fleet/git-grants", route => route.fulfill({ status: 200, contentType: "application/json",
   body: JSON.stringify({ requests: [{ id: WRITE.id, box: BOX, repo: "acme/alpha-docs", reason: "publish the API notes", asked: ASKED, state: "pending" }] }) }));
-await page.route("**/api/fleet/git-grants/*", async route => {
+const writeAnswered = async route => {
   const req = route.request();
   answers.push({ path: new URL(req.url()).pathname, method: req.method(), body: JSON.parse(req.postData() || "null") });
   fakeQueue = [];
   route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: WRITE.id, state: "granted" }) });
-});
+};
+await page.route("**/api/queue/*", writeAnswered);
 await page.evaluate(() => loadQueue());
 // What would make this fail: the pair choice not offered, offered under another key, or sent
 // without `pair` (the route would grant this box alone) or with an expiry; the granted request
@@ -713,11 +726,12 @@ await check("a write request offers always for this pair of repos, and pressing 
   const before = answers.length;
   await detail.locator(".opt", { hasText: "Always for this pair of repos" }).click();
   if (!(await until(() => answers.length === before + 1))) throw new Error(`${answers.length - before} answers sent`);
-  const want = { path: `/api/fleet/git-grants/${WRITE.id}`, method: "POST",
-    body: { approve: true, hours: 0, pair: true, box: BOX, repo: "acme/alpha-docs" } };
+  const want = { path: `/api/queue/${WRITE.ref}`, method: "POST",
+    body: { approve: true, hours: 0, pair: true, repo: "acme/alpha-docs" } };
   if (JSON.stringify(answers[before]) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(answers[before])}`);
   if (!(await until(async () => (await page.locator(".icalm").count()) === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
 });
+await page.unroute("**/api/queue/*", writeAnswered);
 
 console.log("\nthe fleet's login, and its terminal");
 // The fleet's login is the server's to judge (`fleet::expired_logins`, `fleet::signed_in_runtimes`)

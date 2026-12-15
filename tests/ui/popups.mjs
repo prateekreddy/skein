@@ -153,8 +153,9 @@ await page.routeWebSocket(/\/api\/login\/[^/]+\/terminal/, ws => {
   ws.onMessage(m => loginFrames.push(m));
 });
 // **No write to `/api/fleet/` reaches the server from here** (SKEIN-1290): a fixture server's fleet
-// routes can reach a real fleet's queues, so every non-GET under it is answered by this stand-in.
-await page.route(/\/api\/fleet\//, r => r.request().method() === "GET" ? r.fallback() : r.fulfill({ json: {} }));
+// routes can reach a real fleet's queues, so every non-GET under it is answered by this stand-in,
+// and so is every answer sent by a ref to the one reply path, `/api/queue/:ref` (SKEIN-1563).
+await page.route(/\/api\/(fleet|queue)\//, r => r.request().method() === "GET" ? r.fallback() : r.fulfill({ json: {} }));
 // **The repo page's kinds are answered here, so the server never mirrors the repo** (SKEIN-1855).
 // `GET /api/repos/<id>/kinds` reads the repo's mirror and makes it first if there is none, which is
 // a `git clone --mirror` of the record's `source`. Every open of the Remove popup below opens the
@@ -534,7 +535,7 @@ console.log("\nthe Inbox, refreshed while an answer is being written");
 
 // The queue and the questions are stubbed routes the test adds to, so the refresh happens when the
 // test says. A question's answer is posted to the stand-in above, never the server.
-const waiting = [{ source: "question", name: BOX, id: "q-1", headline: "Which port?", waiting_secs: 30 }];
+const waiting = [{ source: "question", name: BOX, id: "q-1", ref: "q2rfx", headline: "Which port?", waiting_secs: 30 }];
 const asks = [{ id: "q-1", box: BOX, question: "Which port?", asked: "2026-10-22T10:00:00Z", state: "waiting" }];
 await page.route("**/api/queue", r => r.fulfill({ json: { waiting } }));
 await page.route("**/api/fleet/asks", r => r.request().method() === "GET" ? r.fulfill({ json: asks }) : r.fallback());
@@ -548,7 +549,7 @@ await check("a typed answer survives a refresh of the Inbox that brings a new qu
   await reply.waitFor();
   await reply.click();
   await page.keyboard.type("port 8080");
-  waiting.push({ source: "question", name: BOX, id: "q-2", headline: "Keep the old fixtures?", waiting_secs: 5 });
+  waiting.push({ source: "question", name: BOX, id: "q-2", ref: "q3rfx", headline: "Keep the old fixtures?", waiting_secs: 5 });
   asks.push({ id: "q-2", box: BOX, question: "Keep the old fixtures?", options: ["Yes", "No"], asked: "2026-10-22T10:01:00Z", state: "waiting" });
   await page.evaluate(() => loadQueue());
   await page.waitForFunction(() => document.getElementById("inboxlist").textContent.includes("Keep the old fixtures?"));

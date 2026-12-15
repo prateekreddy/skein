@@ -142,6 +142,8 @@ mod tests {
     fn decision_row(source: crate::queue::Source, name: &str, headline: &str) -> crate::queue::Row {
         crate::queue::Row {
             source,
+            r#ref: String::new(),
+            says: String::new(),
             need: crate::queue::Need::You,
             repo: "web".into(),
             name: name.into(),
@@ -162,11 +164,11 @@ mod tests {
     }
 
     /// **A disk ask's card sends back the ask the server drew it from**, on the row the server
-    /// really sends (SKEIN-1425): `Source::Disk` spelled `disk`, and `disk.id` and `disk.mb` on
-    /// the wire where the card's buttons read them.
+    /// really sends (SKEIN-1425): `Source::Disk` spelled `disk`, `disk.mb` and `ref` on the wire
+    /// where the card's buttons read them.
     ///
-    /// What would make it fail: `Source::Disk` renamed on either side, `Row::disk` or its fields
-    /// renamed, or the card not carrying them on both buttons.
+    /// What would make it fail: `Source::Disk` renamed on either side, `Row::disk`, its fields or
+    /// `Row::ref` renamed, or the card not carrying them on both buttons.
     #[test]
     fn a_disk_card_sends_back_the_ask_the_server_drew_it_from() {
         let mut disk = decision_row(
@@ -175,12 +177,13 @@ mod tests {
             "asks for 20 GB disk (now 10 GB, using 12.6 GB)",
         );
         disk.why = "the index is 14G".into();
+        disk.r#ref = "a7k3m".into();
         disk.disk = Some(crate::queue::DiskRef {
             id: "d-0000aaaa".into(),
             mb: 20480,
         });
         // Drawn as an Inbox item and answered from it (SKEIN-1731). Both answers post the ask's
-        // own id and size back to the box's `disk-ask` route.
+        // size back by the row's ref, to the one reply path (SKEIN-1563).
         let Some(sent) = run_bundle(
             &[disk],
             "JSON.stringify(inboxAnswers(inboxItems(rows)[0], null).choices.map(c => c.send))",
@@ -191,8 +194,8 @@ mod tests {
         for approve in ["true", "false"] {
             assert!(
                 sent.contains(&format!(
-                    "{{\"url\":\"/api/boxes/web-main/disk-ask\",\"method\":\"POST\",\
-                     \"body\":{{\"id\":\"d-0000aaaa\",\"mb\":20480,\"approve\":{approve}}}}}"
+                    "{{\"url\":\"/api/queue/a7k3m\",\"method\":\"POST\",\
+                     \"body\":{{\"mb\":20480,\"approve\":{approve}}}}}"
                 )),
                 "/next's Inbox does not send the disk ask back: {sent}"
             );

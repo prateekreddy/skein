@@ -48,6 +48,7 @@ mod health;
 mod memories;
 mod pairing;
 mod remotejob;
+mod reply;
 mod repomove;
 mod repos;
 mod settings;
@@ -66,6 +67,7 @@ use git::*;
 use health::*;
 use memories::*;
 use pairing::*;
+use reply::*;
 use repomove::*;
 use repos::*;
 use settings::*;
@@ -678,20 +680,16 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         )
         .route("/api/machine/doorstep", get(api_machine_doorstep))
         .route("/api/fleet/substrate", get(api_substrate))
-        .route("/api/fleet/substrate/:id", post(api_substrate_decide))
         .route("/api/fleet/browsers", get(api_browsers))
         .route("/api/fleet/versions", get(api_versions))
         .route("/api/fleet/versions/rollout", post(api_versions_rollout))
         .route("/api/fleet/versions/clean", post(api_versions_clean))
-        // A box's questions for its owner, and the answer to one (SKEIN-1061).
+        // A box's questions for its owner (SKEIN-1061); each is answered by its ref, as every row
+        // of the queue is (`POST /api/queue/:ref`).
         .route("/api/fleet/asks", get(api_asks))
-        .route("/api/fleet/asks/:id", post(api_ask_answer))
-        // A Claude Code permission prompt carried out of a box, answered from the Inbox (SKEIN-1592).
-        .route("/api/fleet/permissions/:id", post(api_permission_answer))
         // A box's asks to change a standing rule, as it filed them (SKEIN-1664).
         .route("/api/fleet/rule-asks", get(api_rule_asks))
         .route("/api/fleet/git-grants", get(api_git_grants))
-        .route("/api/fleet/git-grants/:id", post(api_git_grant_decide))
         // One standing grant for a pair of repos withdrawn, the boxes' own grants kept (SKEIN-1702).
         .route("/api/fleet/git-pairs/withdraw", post(api_git_pair_withdraw))
         .route(
@@ -726,7 +724,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/boxes/:name/tracking", post(api_set_box_tracking))
         .route("/api/boxes/:name/identity", post(api_set_box_identity))
         .route("/api/boxes/:name/disk", post(api_set_box_disk))
-        .route("/api/boxes/:name/disk-ask", post(api_decide_disk_ask))
         // Every box's disk ask, decided ones included, for the Inbox's "Answered today" (SKEIN-1634).
         .route("/api/fleet/disk-asks", get(api_disk_asks))
         .route("/api/boxes/:name/settings", get(api_box_settings))
@@ -767,6 +764,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/acts/:id/stream", get(act_stream))
         // Everything waiting on you, boxes and pull requests in one ordering.
         .route("/api/queue", get(api_queue))
+        // The one reply path: any row of it answered by its short ref (SKEIN-1563).
+        .route("/api/queue/:ref", post(api_queue_answer))
         .route("/api/events", get(api_events))
         // Settings -> Update (SKEIN-1037); `restart` POSTs SKEIN-1029's press, GETs the holder.
         .route("/api/update", get(api_update))
