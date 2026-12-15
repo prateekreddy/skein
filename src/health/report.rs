@@ -976,13 +976,13 @@ fn box_faults(
                 format!(
                     "remove the misfiled signal — `ls ~/.skein/repos/*/store/data/{{status,\
                      sessions,tasks}}/{first}.json` and delete the one whose `box` field names a \
-                     different box — then reattach the box, since the attach is what exports \
-                     SKEIN_BOX to its probes"
+                     different box — then restart {first} with Restart on its page, since \
+                     starting its session is what exports SKEIN_BOX to its probes"
                 ),
                 format!(
                     "every signal {first} sends goes on being refused: it looks idle in the \
                      cockpit and its questions never reach the Inbox, until the file is removed \
-                     and the box reattached"
+                     and the box restarted"
                 ),
             ),
         };
@@ -1171,7 +1171,8 @@ mod tests {
                 "hook signals filed under the wrong box's name, so they are refused: lost",
                 "remove the misfiled signal — `ls ~/.skein/repos/*/store/data/{status,sessions,\
                  tasks}/lost.json` and delete the one whose `box` field names a different box — \
-                 then reattach the box, since the attach is what exports SKEIN_BOX to its probes"
+                 then restart lost with Restart on its page, since starting its session is what \
+                 exports SKEIN_BOX to its probes"
             )
         );
 

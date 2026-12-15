@@ -241,9 +241,13 @@ test("access given for a while says how long is left, and a probe and the expiry
   assert.equal(bad.text, "1 repo of 2 cannot be pushed to just now:");
   assert.deepEqual(bad.lines, ["b: no credential"]);
   assert.equal(idnExpiry(null).text, "");
-  const soon = idnExpiry({ token_expiry: { level: "unsatisfied", detail: "work-pat expires in 3 day(s), on 2026-12-13", recipe: "regenerate it" } });
+  const soon = idnExpiry({ token_expiry: { level: "unsatisfied", detail: "work-pat expires in 3 day(s), on 2026-12-13",
+    fix: "regenerate it on github.com, then open Settings → GitHub identities → Read-only token, press Replace token" } });
   assert.equal(soon.tone, "bad");
-  assert.match(soon.text, /^Work-pat expires in 3 day\(s\), on 2026-12-13\. Replace token/);
+  // The check's own recipe, which names where this token is replaced; never one sentence for
+  // every token, which sent the read-only token, $GH_TOKEN and a gh login to a line that is not theirs.
+  assert.equal(soon.text, "Work-pat expires in 3 day(s), on 2026-12-13. Regenerate it on github.com, then open Settings → GitHub identities → Read-only token, press Replace token.");
+  assert.equal(idnExpiry({ token_expiry: { level: "unsatisfied", detail: "gh expires in 1 day(s)" } }).text, "Gh expires in 1 day(s).");
   assert.equal(idnExpiry({ token_expiry: { level: "satisfied", detail: "the nearest deadline is work-pat in 40 day(s), on 2027-01-19" } }).text,
     "Expiry: the nearest deadline is work-pat in 40 day(s), on 2027-01-19.");
 });

@@ -141,7 +141,7 @@ pub(crate) fn with_volume_and_allowances(
         ));
         failing.push(details.last().cloned().unwrap_or_default());
         fixes.push(
-            "clear that box's build output, or raise its allowance in the box's ⚙ Box settings"
+            "clear that box's build output, or raise its Disk share in Settings on the box's page"
                 .to_string(),
         );
         costs.push(

@@ -550,7 +550,7 @@ pub fn shareable_token(id: &str, slug: &str) -> Result<(Secret, String), Refusal
 fn an_identity_with_a_token_for(slug: &str) -> String {
     format!(
         "one of your identities a fine-grained token that covers {slug}, with Contents read and \
-         write, under Settings → GitHub identities, and press Add again"
+         write, under Settings → GitHub identities, and add it again"
     )
 }
 
@@ -2341,7 +2341,7 @@ mod tests {
         let (_lock, _home, mut env) = fresh_home();
         let _hold = crate::github::HoldClear::new();
         let next = "one of your identities a fine-grained token that covers a/two, with Contents \
-                    read and write, under Settings → GitHub identities, and press Add again";
+                    read and write, under Settings → GitHub identities, and add it again";
 
         let gone = shareable_token("no-such-token", "a/two")
             .expect_err("a token that is not stored was shared")

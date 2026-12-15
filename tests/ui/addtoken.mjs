@@ -244,7 +244,7 @@ try {
   // **What would make this fail:** the add taking the stored token without
   // `gitgate::shareable_token`'s check, or repo-add.js drawing a refusal as its status text.
   check("a token GitHub says cannot push to the picked repo is refused on the step, in the server's words",
-    (await step("clone")).includes("the token acme/first uses cannot push to acme/second: it can read acme/second but not push to it. Nothing was saved. Add acme/second to that token's repositories on GitHub, or give one of your identities a fine-grained token that covers acme/second, with Contents read and write, under Settings → GitHub identities, and press Add again"),
+    (await step("clone")).includes("the token acme/first uses cannot push to acme/second: it can read acme/second but not push to it. Nothing was saved. Add acme/second to that token's repositories on GitHub, or give one of your identities a fine-grained token that covers acme/second, with Contents read and write, under Settings → GitHub identities, and add it again"),
     true);
   check("and nothing was cloned, registered or ticked",
     { cloned: host.served.has("second"), repos: await repoIds(), first: (await creds()).find(c => c.id === "acme-first").repos },
@@ -279,7 +279,7 @@ try {
   // the identities page.
   const nextStep = "skein has no token that reaches acme/private, which is how GitHub answers for a private "
     + "repository. Give one of your identities a fine-grained token that covers acme/private, with Contents "
-    + "read and write, under Settings → GitHub identities, and press Add again.";
+    + "read and write, under Settings → GitHub identities, and add it again.";
   check("a pasted private repo no stored token reaches is refused on the step, saying so, and nothing is kept",
     { failed: await failedAt("clone"), said: (await step("clone")).includes(nextStep) || await step("clone"),
       cloned: host.served.has("private"), repos: await repoIds() },
