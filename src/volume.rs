@@ -849,7 +849,7 @@ fn below(value: &str, base: &str) -> Option<String> {
 /// volume that does is one it refuses. Two walks would be two things to keep in step, and the one
 /// that only counted would be the one nobody exercised.
 fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {
-    let file = crate::state::home::repos(&target);
+    let file = crate::state::home::repos(target);
     let Ok(raw) = fs::read_to_string(&file) else {
         return Ok(0);
     };
@@ -972,8 +972,8 @@ mod tests {
         fs::create_dir_all(crate::state::boxes::of_box(home, "web-main")).unwrap();
         fs::create_dir_all(crate::state::declared::of_box(home, "web-main")).unwrap();
         fs::create_dir_all(home.join("repos/web/mirror")).unwrap();
-        fs::write(crate::state::home::config(&home), "{}").unwrap();
-        fs::write(crate::state::home::repos(&home), "[]").unwrap();
+        fs::write(crate::state::home::config(home), "{}").unwrap();
+        fs::write(crate::state::home::repos(home), "[]").unwrap();
         fs::write(
             crate::state::boxes::of_box(home, "web-main").join("conversation.jsonl"),
             "{}",

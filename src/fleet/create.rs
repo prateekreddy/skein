@@ -1414,7 +1414,7 @@ mod tests {
         let root = tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", root.as_ref() as &std::path::Path);
         std::fs::write(
-            crate::state::home::config((home.as_ref() as &std::path::Path)),
+            crate::state::home::config(home.as_ref() as &std::path::Path),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();
@@ -1530,7 +1530,7 @@ mod tests {
         let root = tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", root.as_ref() as &std::path::Path);
         std::fs::write(
-            crate::state::home::config((home.as_ref() as &std::path::Path)),
+            crate::state::home::config(home.as_ref() as &std::path::Path),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();

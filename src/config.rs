@@ -707,7 +707,7 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", dir.as_ref() as &std::path::Path);
-        let path = crate::state::home::config((dir.as_ref() as &std::path::Path));
+        let path = crate::state::home::config(dir.as_ref() as &std::path::Path);
         for written in [
             r#"{"fleet_sandbox":""}"#,
             r#"{"fleet_sandbox":"   "}"#,
