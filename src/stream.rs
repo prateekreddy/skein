@@ -215,7 +215,7 @@ pub fn transition(before: &[BoxView], after: &[BoxView]) -> Tick {
 
 struct Producer {
     say: tokio::sync::broadcast::Sender<Tick>,
-    /// How many ticks have been published, for [`FULL_EVERY`].
+    /// How many ticks have been published, for [`FULL_EVERY`], counted from [`FIRST_TICK`].
     ticks: std::sync::atomic::AtomicU64,
     /// The last full picture, so a client arriving mid-stream gets one without waiting a tick and
     /// without computing its own. `None` until the first publish: an empty board sent before the
@@ -231,11 +231,14 @@ struct Producer {
     marks: Mutex<std::collections::HashMap<&'static str, u64>>,
 }
 
+/// What the producer's tick count reads on its first turn, before its first [`publish`].
+const FIRST_TICK: u64 = 1;
+
 fn producer() -> &'static Producer {
     static IT: OnceLock<Producer> = OnceLock::new();
     IT.get_or_init(|| Producer {
         say: tokio::sync::broadcast::channel(BEHIND).0,
-        ticks: std::sync::atomic::AtomicU64::new(1),
+        ticks: std::sync::atomic::AtomicU64::new(FIRST_TICK),
         latest: Mutex::new(None),
         queue: Mutex::new(None),
         gauges: Mutex::new(None),
@@ -375,10 +378,13 @@ pub const MAILBOX_EVERY: u64 = 2;
 /// meanwhile as already seen: found by `tests/ui/next-mailbox.mjs`, whose box wrote while a cold
 /// producer was on its first, slow turn.
 pub fn mailbox_due() -> bool {
-    producer()
-        .ticks
-        .load(std::sync::atomic::Ordering::Relaxed)
-        .saturating_sub(1)
+    mailbox_due_at(producer().ticks.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// [`mailbox_due`] on the turn whose tick count is `ticks`.
+fn mailbox_due_at(ticks: u64) -> bool {
+    ticks
+        .saturating_sub(FIRST_TICK)
         .is_multiple_of(MAILBOX_EVERY)
 }
 
@@ -695,6 +701,33 @@ mod tests {
             heard.iter().any(|t| matches!(t, Tick::PtyFreed)),
             "a terminal slot was released and the board heard nothing, so a pane waiting for one \
              waits for ever: {heard:?}"
+        );
+    }
+
+    /// **The producer looks at the mailbox on its first turn, then every [`MAILBOX_EVERY`]
+    /// turns** (SKEIN-1523). The first look is the baseline ([`stale_when_moved`] is silent on it),
+    /// so a look taken a turn late counts whatever a box wrote in between as already seen, and the
+    /// page never asks for it: `tests/ui/next-mailbox.mjs` found that, with a box that wrote while
+    /// a cold producer was on its first, slow turn. The turns are counted from [`FIRST_TICK`], the
+    /// count the producer starts at.
+    ///
+    /// What would make it fail: the look gated on `ticks.is_multiple_of(MAILBOX_EVERY)`, as it
+    /// first was (the first turn, tick 1, is skipped), or a cadence other than [`MAILBOX_EVERY`].
+    #[test]
+    fn the_mailbox_is_looked_at_on_the_producer_s_first_turn_and_every_second_after() {
+        let turns: Vec<bool> = (0..3 * MAILBOX_EVERY)
+            .map(|turn| mailbox_due_at(FIRST_TICK + turn))
+            .collect();
+        let want: Vec<bool> = (0..3 * MAILBOX_EVERY)
+            .map(|turn| turn % MAILBOX_EVERY == 0)
+            .collect();
+        assert_eq!(
+            turns, want,
+            "the producer's turns from its first, and whether each looks at the mailbox"
+        );
+        assert!(
+            turns[0],
+            "the first turn takes no look, so its baseline is late"
         );
     }
 
