@@ -515,6 +515,33 @@ test("a package request's outcome and a write request's answer wake the session 
   expect(b.submitted.length).toBe(1)
 })
 
+// What would make it fail: a write request skein refused left to the next prompt, while the agent
+// that filed it waits to push on an answer the owner will never give (one-outbox §2.7, slice 8);
+// told without skein's reason, or twice; its `received`, `withdrawn` or `superseded`, or a grant
+// the box's own withdrawal gave back (`revoked` naming it in `by`), waking it, though each tells
+// it only what it did. Watched: with the `write` arm removed from `toldRefusal`, nothing woke it.
+test('a refused write request wakes the session once, and what the box did itself does not', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  const answer = (id: string, state: string, more: Record<string, unknown> = {}) =>
+    owner({ request: id, queue: 'write', state, ...more })
+  b.files.set(`${INBOX}/answer.write.w-1.received.json`, answer('w-1', 'received'))
+  b.files.set(`${INBOX}/answer.write.w-2.withdrawn.json`, answer('w-2', 'withdrawn', { by: 'x-2' }))
+  b.files.set(`${INBOX}/answer.write.w-3.superseded.json`, answer('w-3', 'superseded', { by: 'w-9' }))
+  b.files.set(`${INBOX}/answer.write.w-4.revoked.json`, answer('w-4', 'revoked', { by: 'x-4' }))
+  b.files.set(
+    `${INBOX}/answer.write.w-5.refused.json`,
+    answer('w-5', 'refused', { why: 'it names no repository: its body has no `repo`' }),
+  )
+
+  await b.clock.advance(TICK)
+  expect(b.submitted).toEqual(['skein: skein refused your write request w-5: it names no repository: its body has no `repo`. The owner never saw it.'])
+  expect(b.files.get(SEEN)).toBe('answer.write.w-5.refused.json\n')
+
+  await b.clock.advance(TICK)
+  expect(b.submitted.length).toBe(1)
+})
+
 // What would make it fail: a message in the shared mailbox told as anything but its sender's own
 // unverified words, so that a box which names itself `skein` and writes an answer reads as the
 // owner, or told and then told again at the next tick. Watched: with `(its own words,
