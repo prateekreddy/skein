@@ -4560,13 +4560,12 @@ mod tests {
     /// for each crossing and each clear the session was told of, and none while the turn is over.
     ///
     /// What would make it fail:
-    /// * *the idle stretch speaks* — the monitor not reading the Stop hook's mark (drop the
-    ///   `is_idle` check from `monitor_pass`): the clear and the new crossing are said to a session
-    ///   whose turn is over.
-    /// * *the clear is never said* — work not taking the mark away (drop `mark_idle(path, False)`
-    ///   from both the prompt and the tool-call hook; either alone still lifts it): the monitor
-    ///   stays quiet for the rest of the session.
-    /// * *one crossing said 120 times* — `tellable` not skipping a crossing already in the
+    /// * *the idle stretch speaks* — a monitor pass in `bin/skein-resources` not reading the Stop
+    ///   hook's mark: the clear and the new crossing are said to a session whose turn is over.
+    /// * *the clear is never said* — work not taking the mark away (neither the prompt hook nor
+    ///   the tool-call hook lifting it; either alone still does): the monitor stays quiet for the
+    ///   rest of the session.
+    /// * *one crossing said 120 times* — the script not skipping a crossing already in the
     ///   session's record: every channel says it every round.
     ///
     /// Watched, each restored from a scratchpad copy and md5-checked: all three failed.
