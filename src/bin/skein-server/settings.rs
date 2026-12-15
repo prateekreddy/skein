@@ -752,16 +752,31 @@ mod tests {
     /// through `declared_read`. So a box's own directory holds one of each, `declared/` holds only
     /// a disk allowance, and the panel is asked.
     ///
-    /// What would make this fail: any of the three read out of `box_state` again.
+    /// The identity in force with none of the box's own is the host's git config, so the test pins
+    /// that config to a fixture and reads the fixture's committer back: a test must never read the
+    /// person's own name and email.
+    ///
+    /// What would make this fail: any of the three read out of `box_state` again, or the committer
+    /// in force taken from anything but the host's git config.
     #[test]
     fn a_boxs_own_directory_is_not_where_its_settings_are_read_from() {
         let _env = super::env_lock();
         let home = super::scratch_dir("r8");
+        let gitconfig = home.join("gitconfig");
+        std::fs::write(
+            &gitconfig,
+            "[user]\n\tname = Fixture Host\n\temail = host@example.invalid\n",
+        )
+        .unwrap();
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", home.join("home"))
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
             .set("SKEIN_LS_CMD", "printf '[]'")
-            .set("SKEIN_WARDEN", "127.0.0.1:1");
+            .set("SKEIN_WARDEN", "127.0.0.1:1")
+            .set("HOME", home.join("person"))
+            .set("GIT_CONFIG_GLOBAL", &gitconfig)
+            .set("GIT_CONFIG_SYSTEM", "/dev/null")
+            .set("GIT_CONFIG_NOSYSTEM", "1");
         let name = skein::util::Name::new("web-main").unwrap();
         let own = std::path::PathBuf::from(skein::fleet::box_state(&name));
         std::fs::create_dir_all(&own).unwrap();
@@ -784,6 +799,12 @@ mod tests {
         assert_eq!(shown["privileged"], false, "{shown}");
         assert_eq!(shown["own_git_name"], "", "{shown}");
         assert_eq!(shown["own_git_email"], "", "{shown}");
+        assert_eq!(shown["effective_git_name"], "Fixture Host", "{shown}");
+        assert_eq!(
+            shown["effective_git_email"], "host@example.invalid",
+            "{shown}"
+        );
+        drop(env);
         let _ = std::fs::remove_dir_all(&home);
     }
 
