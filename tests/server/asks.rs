@@ -455,7 +455,8 @@ fn an_answer_naming_a_tracker_item_is_posted_on_it() {
 /// **What would make it fail**: the tool writing anywhere but the outbox, or not an envelope (no
 /// row, no `received`); the server not running the outbox pass (no `received`); the cockpit
 /// reading the box's file instead of skein's copy (the rewritten question is shown and answered);
-/// the inbox told `received` again on each pass, or `received` left beside the answer.
+/// the inbox told `received` again on each pass, or `received` left beside the answer; the rewrite
+/// not told to the box in one note (SKEIN-1907), or told as an answer that replaces `received`.
 #[test]
 fn a_question_filed_in_the_outbox_reaches_the_owner_once_and_is_answered_as_copied() {
     if !have("python3") {
@@ -514,19 +515,27 @@ fn a_question_filed_in_the_outbox_reaches_the_owner_once_and_is_answered_as_copi
         let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
         serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {raw}"))
     };
-    let answers = || -> Vec<(String, serde_json::Value)> {
+    let messages = || -> Vec<(String, serde_json::Value)> {
         let mut all: Vec<(String, serde_json::Value)> = std::fs::read_dir(&inbox)
             .unwrap()
             .flatten()
             .map(|e| {
                 let m: serde_json::Value =
                     serde_json::from_slice(&std::fs::read(e.path()).unwrap()).unwrap();
-                told(&m);
                 (e.file_name().to_string_lossy().into_owned(), m)
             })
             .collect();
         all.sort_by(|a, b| a.0.cmp(&b.0));
         all
+    };
+    let answers = || -> Vec<(String, serde_json::Value)> {
+        messages()
+            .into_iter()
+            .filter(|(_, m)| m["kind"] == "answer")
+            .inspect(|(_, m)| {
+                told(m);
+            })
+            .collect()
     };
 
     // The box is told `received` by the server's own pass, which nothing here calls.
@@ -578,6 +587,17 @@ fn a_question_filed_in_the_outbox_reaches_the_owner_once_and_is_answered_as_copi
     .unwrap();
     std::thread::sleep(Duration::from_secs(5));
     assert_eq!(answers(), received, "the box was told `received` again");
+    let notes: Vec<serde_json::Value> = messages()
+        .into_iter()
+        .map(|(_, m)| m)
+        .filter(|m| m["kind"] != "answer")
+        .collect();
+    assert_eq!(notes.len(), 1, "the rewrite was not told once: {notes:?}");
+    assert_eq!(
+        notes[0]["body"],
+        skein::asks::rewrite_note(&id),
+        "{notes:?}"
+    );
 
     let (_, raw) = http_get(&addr, "/api/fleet/asks");
     let shown = body_of(&raw);
@@ -606,6 +626,121 @@ fn a_question_filed_in_the_outbox_reaches_the_owner_once_and_is_answered_as_copi
         format!(r#"question {id} "keep the fixtures table?", answered "Keep it""#),
         "{after:?}"
     );
+}
+
+/// **A question the box withdraws leaves `/api/queue`, and a press on its card is refused with
+/// fields the cockpit says it in: who withdrew it, by which envelope, and when** (SKEIN-1517,
+/// slice 4), through the server's own outbox pass and the real routes.
+///
+/// **What would make it fail**: the server's pass not copying the withdrawal (the row stays, the
+/// inbox never reads `withdrawn`); the press answered; the refusal sent as words with no fields
+/// (a 400), so the card cannot say who withdrew it at what time.
+#[test]
+fn a_press_on_a_question_the_box_withdrew_is_refused_with_who_and_when() {
+    let home = token_home("asks-withdrawn");
+    std::fs::write(home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
+    std::fs::write(home.join("repos.json"), "[]").unwrap();
+    let fleet = fleet_root_in(&home);
+    let outbox = fleet.join(".skein/outbox/web-main");
+    std::fs::create_dir_all(&outbox).unwrap();
+    let inbox = home.join("boxes/web-main/inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::write(
+        outbox.join("q-13000001.json"),
+        serde_json::json!({"schema": 1, "id": "q-13000001", "kind": "question",
+            "at": "2026-12-15T10:00:00Z", "body": {"question": "keep it?", "options": ["Keep it"]}})
+        .to_string(),
+    )
+    .unwrap();
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", &fleet)
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_REGISTRY", "")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let state = || -> Option<String> {
+        std::fs::read_dir(&inbox)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                serde_json::from_slice::<serde_json::Value>(&std::fs::read(e.path()).ok()?).ok()
+            })
+            .find(|m| m["answers"]["request"] == "q-13000001")
+            .and_then(|m| m["answers"]["state"].as_str().map(str::to_string))
+    };
+    let until = |want: &str| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while state().as_deref() != Some(want) {
+            assert!(
+                Instant::now() < deadline,
+                "the box was never told {want}: {:?}",
+                state()
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    until("received");
+    let body_of = |raw: &str| -> serde_json::Value {
+        let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {raw}"))
+    };
+    let questions = || -> usize {
+        let (_, raw) = http_get(&addr, "/api/queue");
+        body_of(&raw)["waiting"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| r["source"] == "question")
+            .count()
+    };
+    assert_eq!(questions(), 1);
+
+    std::fs::write(
+        outbox.join("x-13000001.json"),
+        r#"{"schema":1,"id":"x-13000001","kind":"withdraw","at":"2026-12-15T10:03:00Z","withdraws":"q-13000001"}"#,
+    )
+    .unwrap();
+    until("withdrawn");
+    // The queue's lists are kept for `queue::DECISIONS_FRESH`, five seconds.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while questions() != 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the withdrawn question's row stayed"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    let press = serde_json::json!({"box": "web-main", "question": "keep it?",
+        "options": ["Keep it"], "answer": "Keep it"});
+    let (code, raw) = http_post(
+        &addr,
+        "/api/fleet/asks/q-13000001",
+        "Content-Type: application/json\r\n",
+        press.to_string().as_bytes(),
+    );
+    assert_eq!(code, 409, "{raw}");
+    let said = body_of(&raw);
+    assert_eq!(
+        (&said["stale"], &said["box"], &said["by"]),
+        (
+            &serde_json::json!("withdrawn"),
+            &serde_json::json!("web-main"),
+            &serde_json::json!("x-13000001")
+        ),
+        "{said}"
+    );
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(said["at"].as_str().unwrap_or("")).is_ok(),
+        "{said}"
+    );
+    assert_eq!(state().as_deref(), Some("withdrawn"));
 }
 
 /// The sentence an inbox answer says, once its fields are checked to say the same (as
