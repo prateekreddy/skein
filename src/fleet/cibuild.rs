@@ -246,21 +246,22 @@ fn covered_part(holds: u64, total: u64, cap: Option<u64>) -> u64 {
     }
 }
 
-/// The declared directories in box `name` that its repo's cap covers whole, so the box is not
-/// charged for them and they are listed as the repo's. Empty when the box has no repo, declares
-/// nothing, or the repo is over its cap: then each is listed as the box's build output.
-pub fn exempt_ci_dirs(name: &str) -> Vec<CiDir> {
+/// The declared CI directories in box `name`, measured, each with the part of it its repo's cap
+/// covers ([`CiDir::covered`]), and whether that cap covers the repo's whole CI output
+/// ([`RepoCiOutput::exempt`]): then they are charged to no box and listed as the repo's, and
+/// otherwise each is listed as the box's build output. Empty when the box has no repo or its repo
+/// declares nothing.
+pub fn box_ci_dirs(name: &str) -> (Vec<CiDir>, bool) {
     let Some(repo) = repo_for_box(name) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let out = repo_ci_output(&repo.id);
-    if !out.exempt {
-        return Vec::new();
-    }
-    out.dirs
+    let dirs = out
+        .dirs
         .into_iter()
         .filter(|d| d.box_name == name)
-        .collect()
+        .collect();
+    (dirs, out.exempt)
 }
 
 /// Take the part of each box's CI output its repo's cap covers ([`CiDir::covered`]) off what it
@@ -384,7 +385,7 @@ mod tests {
     /// never asked), charging the whole directory over the cap (the box is then charged `before`),
     /// or listing it as the repo's over the cap (its kind is then `repo CI output`, which no ask
     /// counts as room). Watched: with `exempt` computed as `!dirs.is_empty()` alone, `!exempt`
-    /// failed; with `exempt_ci_dirs` listing the directories whatever `exempt` says, the kind
+    /// failed; with the box's declared directories listed whatever `exempt` says, the kind
     /// assertion failed with `Some("repo CI output")`; with `covered_part` returning 0 over the cap,
     /// `over + 1 == before` failed with 6 against 5, and with `charge_ci_builds` taking off
     /// `d.bytes`, with 3 against 5.
@@ -429,6 +430,90 @@ mod tests {
         );
         assert!(!repo_ci_output("synapse").exempt);
         assert_eq!(kind_of("synapse-target-ci"), Some("build output"));
+    }
+
+    /// **Over the cap, the box is told the part of its CI directory the cap covers, and its ask
+    /// is the one it would be without it** (SKEIN-1885). The box holds 1 MiB of its own and 3 MiB
+    /// of CI build under a 1 MiB cap: its CI directory is listed as build output carrying
+    /// `repo_covers`, the 1 MiB the cap covers, which is what came off its charge. Its allowance is
+    /// 1 MiB, so the ask is bounded by what its list can free, and that is the whole directory:
+    /// the same ask with `repo_covers` zeroed on every item.
+    ///
+    /// What would make it fail: `box_cleanables` not filling `repo_covers` (`told its covered
+    /// part`), filling it with the directory's size (`charged the rest`), or an ask that counts
+    /// only what lies beyond the covered part as room (`the ask is unchanged`).
+    #[test]
+    fn over_its_cap_the_box_is_told_its_covered_part_and_the_ask_is_unchanged() {
+        use crate::resource_signal::{CleanItem, CleanList, FleetDisk, Reading};
+        let _lock = env_lock();
+        let dir = tempdir();
+        let (root, _pins) = planted(&dir);
+        let before = charged();
+        set_ci_builds("synapse", &[".cache/synapse-target-ci".into()], Some("1m")).unwrap();
+        let over = charged();
+        let items: Vec<CleanItem> = box_cleanables("synapse-master", &BoxProcesses::default())
+            .unwrap()
+            .into_iter()
+            .map(CleanItem::from)
+            .collect();
+        let item = items
+            .iter()
+            .find(|i| i.path.ends_with("synapse-target-ci"))
+            .unwrap_or_else(|| panic!("the CI directory is not listed: {items:?}"));
+        assert_eq!(item.kind, "build output");
+        assert_eq!(item.repo_covers, MIB, "told its covered part: {item:?}");
+        assert_eq!(
+            over + item.repo_covers / MIB,
+            before,
+            "charged the rest: {item:?}"
+        );
+        assert!(
+            items
+                .iter()
+                .filter(|i| i.path != item.path)
+                .all(|i| i.repo_covers == 0),
+            "{items:?}"
+        );
+
+        let asks = |items: Vec<CleanItem>| {
+            let r = Reading {
+                at: chrono::Utc::now(),
+                disk_mb: Some(over),
+                disk_limit_mb: Some(1),
+                fleet: FleetDisk::NotAsked { over_by: 0 },
+                cgroup: None,
+                clean: Some(CleanList {
+                    at: chrono::Utc::now().to_rfc3339(),
+                    box_root: root.join("synapse-master").display().to_string(),
+                    items,
+                    repo_cache: None,
+                    repo_tools: None,
+                }),
+            };
+            let mut asks = crate::resource_signal::next(None, &r).asks;
+            for a in &mut asks {
+                a.crossing_id.clear();
+                a.since.clear();
+            }
+            asks
+        };
+        let told = asks(items.clone());
+        let zeroed = asks(
+            items
+                .iter()
+                .cloned()
+                .map(|i| CleanItem {
+                    repo_covers: 0,
+                    ..i
+                })
+                .collect(),
+        );
+        let disk = told.iter().find(|a| a.kind == "disk");
+        assert!(
+            disk.is_some_and(|a| a.amount >= item.bytes / MIB),
+            "the ask counts the whole directory as room: {told:?}"
+        );
+        assert_eq!(told, zeroed, "the ask is unchanged");
     }
 
     /// `mib` MiB of CI build in box `name`'s `~/.cache/synapse-target-ci`, in a file of its own

@@ -34,6 +34,16 @@ pub struct Cleanable {
     /// kind, whose clean removes `path` whole.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<String>,
+    /// For a directory its repo declared as CI build output (SKEIN-1885): the part of `bytes` the
+    /// repo's cap covers, [`CiDir::covered`], which is not charged to the box. All of it while the
+    /// repo is under its cap; over it, the box's share of the cap, and `bytes` less this is what
+    /// the box is charged. Zero for everything else. It changes no ask: an ask counts `bytes`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub repo_covers: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// The kind of an item that is part of a cargo build directory, not all of it (SKEIN-1609): the
@@ -152,7 +162,8 @@ pub fn box_cleanables(name: &str, procs: &BoxProcesses) -> Result<Vec<Cleanable>
     // The repo's CI build output, while its cap covers it (SKEIN-1476): listed so the agent sees
     // it, under its own kind, and kept out of the build walk below so it is not listed twice. Over
     // the cap it is not here, and the walk finds it as the box's build output, as before.
-    for d in exempt_ci_dirs(name) {
+    let (ci_dirs, ci_exempt) = box_ci_dirs(name);
+    for d in ci_dirs.iter().filter(|_| ci_exempt) {
         let path = std::path::PathBuf::from(&d.path);
         if !inside_a_checkout_and_kept(&box_dir, &path) {
             found.push((path, CI_OUTPUT_KIND));
@@ -199,6 +210,10 @@ pub fn box_cleanables(name: &str, procs: &BoxProcesses) -> Result<Vec<Cleanable>
         .map(|(path, kind)| Cleanable {
             shown: shown(&box_dir, &path),
             bytes: freed_bytes(&path, Some(dev)),
+            repo_covers: ci_dirs
+                .iter()
+                .find(|d| Path::new(&d.path) == path)
+                .map_or(0, |d| d.covered),
             path: path.display().to_string(),
             kind,
             parts: Vec::new(),
@@ -730,6 +745,7 @@ fn repo_cache_given(
                         kind: "download cache",
                         bytes,
                         parts: Vec::new(),
+                        repo_covers: 0,
                     });
                 }
             }
@@ -1070,6 +1086,7 @@ pub fn box_cleanables_with_parts(
                 kind: OLD_BUILD_COPIES_KIND,
                 bytes,
                 parts: parts.iter().map(|p| p.display().to_string()).collect(),
+                repo_covers: 0,
             });
         }
     }
