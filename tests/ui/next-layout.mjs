@@ -195,14 +195,6 @@ async function cockpit(w, h) {
     }));
   });
   await page.route("**/api/sync", route => route.fulfill(json({ connections: [], ready: true })));
-  // The server's own list of the loops kept outside the registry, and one more whose words are as
-  // long as any could be and one of them does not break: the Fleet page must wrap them.
-  await page.route("**/api/reconcilers/outside", async route => {
-    const body = await (await route.fetch()).json();
-    body.outside.push({ name: "long-words", keeps: `${"unbroken".repeat(30)} and a sentence after it`,
-      why: "not moved onto it yet: ".repeat(12) });
-    route.fulfill(json(body));
-  });
   // The move dialog's measurements and paired machines, so it draws in full: the plan's shape is
   // `volume::carry::MovePlan`, the peers' `next-move.mjs`'s.
   const part = (bytes, size) => ({ bytes, size });
@@ -264,7 +256,17 @@ async function placesAt(page, w) {
   await page.evaluate(() => go("fleet"));
   await page.locator('#fleetmachine [data-machine="edit"]').waitFor();
   await check(`Fleet does not scroll sideways, and its order switch and Name it are on screen (${w})`, async () => {
-    await page.locator('#fleetlist [data-outside="long-words"]').waitFor();
+    // The server's own loops, and one more whose words are as long as any could be and one of them
+    // does not break, kept in every list the stream sends: the Fleet page must wrap them.
+    await page.evaluate(() => {
+      const long = { name: "long-words", keeps: `${"unbroken".repeat(30)} and a sentence after it`,
+        last: "failed", failures: 2, error: "the pass said nothing useful ".repeat(8),
+        last_ended: new Date().toISOString(), why: "a clock of its own, ".repeat(12) };
+      const take = takeReconcilers;
+      takeReconcilers = list => take([...(list || []).filter(r => r.name !== long.name), long]);
+      takeReconcilers(NX.reconcilers);
+    });
+    await page.locator('#fleetlist [data-reconciler="long-words"] [data-why]').waitFor();
     await noSideways(page, ["#fleetlist"]);
     await reachAll(page, ['#fleetby [data-by="state"]', '#fleetby [data-by="repo"]', '#fleetmachine [data-machine="edit"]']);
     await noSideways(page, ["#fleetlist"]);

@@ -31,8 +31,8 @@
 // - fleet.js and rail.js not passing `engineState`: "a failed, starting or quiet box is said as what
 //   it is on the Fleet page" and "… and on the rail, not filed with the stopped boxes".
 //
-// - `renderFleet` not drawing `flOutside`, and boot not calling `loadOutside`: "every loop kept
-//   outside the registry is listed, each with why".
+// - `flReconcilers` not drawing a row's `why`: "every loop on a clock of its own is listed with its
+//   last pass and why".
 // - `renderFleet` not drawing `fleetSandbox`: "a sandbox that is not answering is said over the
 //   boxes"; `fleetSandbox` keeping the stall's "attn" for one that is over: "when it answers again
 //   the notice clears to what happened".
@@ -259,15 +259,15 @@ await check("the heavy jobs say what runs, what waits and when it starts, and wh
   }
 });
 // The server's own list, as its route answers it: what the page must draw, whatever it holds.
-await check("every loop kept outside the registry is listed, each with why", async () => {
-  const want = await page.evaluate(async () => (await readJson("/api/reconcilers/outside")).outside.map(o => o.name));
-  if (want.length < 4) throw new Error(`the server lists ${want.length} loops outside the registry`);
-  const drawn = () => page.locator("#fleetlist [data-outside]").evaluateAll(els => els.map(e => e.dataset.outside));
-  await until(async () => (await drawn()).length === want.length);
-  const got = await drawn();
-  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`drawn ${JSON.stringify(got)}, the server lists ${JSON.stringify(want)}`);
-  const owner = (await page.locator('#fleetlist [data-outside="fleet owner"]').innerText()).replace(/\s+/g, " ");
-  if (!owner.includes("kept outside the registry: it stops this server the moment another machine takes the volume over"))
+await check("every loop on a clock of its own is listed with its last pass and why", async () => {
+  const want = await page.evaluate(async () => (await readJson("/api/reconcilers")).reconcilers.filter(r => r.why).map(r => r.name).sort());
+  if (want.length < 3) throw new Error(`the server lists ${want.length} loops on a clock of their own`);
+  const drawn = async () => (await page.locator("#fleetlist [data-reconciler]:has([data-why])")
+    .evaluateAll(els => els.map(e => e.dataset.reconciler))).sort();
+  if (!(await until(async () => JSON.stringify(await drawn()) === JSON.stringify(want))))
+    throw new Error(`drawn with why ${JSON.stringify(await drawn())}, the server lists ${JSON.stringify(want)}`);
+  const owner = (await page.locator('#fleetlist [data-reconciler="fleet-owner"]').innerText()).replace(/\s+/g, " ");
+  if (!owner.includes("on a clock of its own: it stops this server the moment another machine takes the volume over"))
     throw new Error(`the fleet owner's line says ${JSON.stringify(owner)}`);
 });
 console.log("\nthe sandbox's pulse (SKEIN-1613)");
