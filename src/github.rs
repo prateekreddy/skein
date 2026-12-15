@@ -1931,14 +1931,13 @@ mod tests {
         let err = get_json("/user", &fixture_token());
         std::env::remove_var("SKEIN_GITHUB_API");
         let err = err.expect_err("a 403 is an error");
-        if !crate::testutil::pinned_refusal(
+        // The last check: whether it skipped or held, nothing follows it.
+        let _held = crate::testutil::pinned_refusal(
             &err,
             &["rate limiting skein"],
             &[crate::testutil::NO_CURL],
             "the diagnosis is in the sentence",
-        ) {
-            return;
-        }
+        );
     }
 
     /// A GitHub whose quota is spent: everything answers 403 "rate limit", except `/rate_limit`,
