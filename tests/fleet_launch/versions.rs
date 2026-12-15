@@ -218,7 +218,7 @@ fn start(
     report: &str,
 ) -> (String, u32, String) {
     let mut script = format!(
-        "SKEIN_NPM_PREFIX={} {}",
+        "export SKEIN_NPM_PREFIX={}\n{}",
         prefix.display(),
         session_script(&skein::util::Name::new(name).unwrap(), "skein-agent", agent)
     );
@@ -1212,7 +1212,7 @@ fn start_in_repo(
 ) -> (String, u32, String) {
     let script = with_launch_env(
         &format!(
-            "SKEIN_NPM_PREFIX={} {}",
+            "export SKEIN_NPM_PREFIX={}\n{}",
             prefix.display(),
             session_script(&skein::util::Name::new(name).unwrap(), "skein-agent", agent)
         ),

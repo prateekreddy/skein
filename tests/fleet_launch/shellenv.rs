@@ -24,7 +24,7 @@ use super::*;
 ///   * `sourced`: taking the `--ro-bind-data` cover of `shell_env_file` out of the launcher. A
 ///     bash in the box that names the file itself then sources the planted line.
 ///   * `write`, and the file read back from outside: the same.
-///   * the box's tmux server: putting `BASH_ENV` (or `ENV`) back on `inherited_env`.
+///   * the box's tmux server: putting `BASH_ENV` (or `ENV`) back on `place::INHERITED_ENV`.
 #[test]
 fn a_box_can_neither_write_nor_run_the_sandboxs_shell_environment_file() {
     let _env = env_lock();

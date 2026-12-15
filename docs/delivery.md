@@ -514,8 +514,8 @@ regrows this on day one unless coming up includes announcing the contract to hoo
 own, or refusing to run one that has not read it (SKEIN-322).
 
 **This chain no longer collapses** (SKEIN-329, the owner's option A of 2026-12-14). Inside a box,
-`SANDBOX_VM_ID` is now the box's own name, the same string as `SKEIN_BOX`: the launcher exports it
-beside `SKEIN_BOX`, keeps the sandbox's value off the list a box inherits, and `Place::wrap` gives a
+`SANDBOX_VM_ID` is now the box's own name, the same string as `SKEIN_BOX`: skein sets it beside
+`SKEIN_BOX` on the launcher (`BoxSpec::identity_env`), keeps the sandbox's value off the list a box inherits, and `Place::wrap` gives a
 crossing the same name. So the two hooks above, unedited, write one shard per box. The sandbox's
 value is still what skein-server and every fleet-scope shell see, and the hostname is still the
 sandbox's in every box, so a hook that skips the variable and reads `hostname` still fuses.

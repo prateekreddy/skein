@@ -1,7 +1,7 @@
 //! What a crossing carries into a box: the fixed PATHs on either side of the hop, and the
-//! environment it keeps — the launcher's `inherited_env` list, the names the session decides
-//! per box, every name the session block exports for the box's tools, and the shell that takes
-//! those two from the session's own environment (SKEIN-1085, SKEIN-1095, SKEIN-1354, SKEIN-1371).
+//! environment it keeps — the box's inherited list (`place::INHERITED_ENV`), the names the session
+//! decides per box, every name the session block exports for the box's tools, and the shell that
+//! takes those two from the session's own environment (SKEIN-1085, SKEIN-1095, SKEIN-1354, SKEIN-1371).
 
 /// The PATH every fleet-scope script resolves against — root-owned directories and nothing else.
 ///
@@ -63,65 +63,194 @@ pub fn box_path(home: &str) -> String {
     )
 }
 
-/// The launcher, embedded for what this module reads out of it: its `inherited_env` list, its
-/// `unset`s, and the session block's exports.
+/// The launcher, embedded for what this module reads out of it: its `unset`s, and the session
+/// block's exports.
 const LAUNCHER: &str = include_str!("../box-session.sh");
 
-/// **The names a box receives from the environment of whatever reached into it** — the launcher's
-/// `inherited_env` list, read out of the launcher's own text (SKEIN-1085).
+/// **What a box inherits from whoever started it** (SKEIN-972): the ONE list of environment
+/// variables a box's session receives from the process that ran the launcher, each name with its
+/// reason. Everything else is removed before the launcher runs (`fleet::BoxSpec::render`), so no
+/// line of it can depend on a variable a box does not get.
 ///
-/// A box's session starts through `src/box-session.sh`, which removes every inherited variable not
-/// on that list (SKEIN-972). A crossing is the other way in: `Place::enter` spawns `nsenter` from
-/// skein-server, which carries the server's whole environment into the box's namespace — so the
-/// provisioning script, the attach shell, a model call and every other
-/// crossing used to see `SKEIN_HOME`, `SKEIN_LISTEN_INHERITED_ONLY` and everything else the cockpit
-/// was started with. The contract is the same for both ways in, so the list is the same list.
+/// Why a list and not the whole environment. The launcher is run by `skein-server`, which the
+/// fleet's doorway execs, and a box used to inherit that whole environment. So every variable the
+/// cockpit was started with was part of every box's contract without anybody deciding it was:
+/// `SKEIN_HOME` (the cockpit's home, a host path), and `SKEIN_LISTEN_INHERITED_ONLY`, which the
+/// doorway sets for the cockpit alone and which `apiauth` gives a meaning (SKEIN-962). A deny-list
+/// would name the two that were noticed and pass the next one; this names what a box needs.
 ///
-/// **Why parsed from the launcher rather than written again here.** The owner's decision on
-/// SKEIN-972 was one written list, each name with its reason; a copy in Rust is two lists that
-/// agree until the day somebody edits one. The alternatives were worse on their own terms: asking
-/// the INSTALLED launcher for its list at crossing time (`box-session.sh --inherited-env`) would make
-/// every crossing depend on a fleet-scope script run first, and on whichever revision a sandbox
-/// happens to carry; a third file both read would have to be installed beside the launcher and
-/// kept in step with it. The launcher is already compiled into this binary (`fleet::kit`), so this
-/// reads the same bytes that get installed, at no cost past the first call.
+/// Unaffected by this, on purpose (the owner's decision on SKEIN-972): what skein sets on the
+/// launcher itself (`fleet::BoxSpec::identity_env` and the launcher's inputs), what the launcher
+/// exports (PATH, `SKEIN_GIT_TOKENS`, `NO_PROXY` and the rest), and whatever the box's own login
+/// profile sets inside the namespace.
 ///
-/// Parsed strictly: the block from the line `inherited_env=(` to the line `)`, comments dropped,
-/// every remaining word a shell identifier. Anything else panics, and
-/// `the_crossing_list_is_the_launchers_list` reads it in every test run, so a launcher edit that
-/// breaks the shape fails there rather than in a crossing.
-pub fn inherited_env() -> &'static [String] {
-    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| parse_inherited_env(LAUNCHER))
-}
+/// Measured, not guessed. The sandbox half is the names in the fleet's own environment on
+/// 2026-09-23 — `tmux -S <fleet root>/.skein/private/server.tmux show-environment -g | cut -d= -f1`,
+/// the session the cockpit runs in — kept where something in a box uses them. The skein half is
+/// every variable the launcher and the scripts a box runs (`src/probe/`, `src/kit/`,
+/// `src/git-credential-skein.sh`) read from their environment. Deliberately NOT here, though that
+/// environment has them: `SKEIN_HOME`, `SKEIN_LISTEN_INHERITED_ONLY` and `SKEIN_IN_FLEET` (the
+/// cockpit's; nothing in a box reads them); `WORKSPACE_DIR` (the sandbox's workspace, which is the
+/// cockpit's home; nothing in a box reads it); `WAYLAND_DISPLAY` (its socket is under the `/run`
+/// cover, so a box cannot reach it); `PWD`, `OLDPWD`, `SHLVL` and `_` (the shell's own, remade by
+/// the shell the box starts); `TMUX` and `TMUX_TMPDIR` (the outer session's, which would point the
+/// box's tmux at the wrong server); and `SANDBOX_VM_ID`, whose box value skein sets
+/// (`fleet::BoxSpec::identity_env`).
+///
+/// A CROSSING into a box keeps this same list (SKEIN-1085, [`inherited_env`]), so it is one list
+/// rather than two. It lives here, beside the crossing, and the box's spec reads it.
+/// `tests/fleet_launch/environment.rs::a_box_session_inherits_only_its_allow_list` starts a real
+/// box with a canary in the environment and reads the environment back from inside it.
+pub const INHERITED_ENV: &[&str] = &[
+    // The sandbox user's home and search path. The launcher needs HOME to know what to bind the
+    // box's private home over, and replaces PATH with a fixed one before it runs anything.
+    "HOME",
+    "PATH",
+    // skein -> launcher: set by `render` on the launcher's own command line, in the environment
+    // rather than as positionals so an older launcher ignores them. The launcher unsets the ones a
+    // box has no use for as it reads them.
+    "SKEIN_FLEET_LIMITS",
+    "SKEIN_FLEET_GUARANTEES",
+    "SKEIN_BOX_REPO",
+    "SKEIN_BOX_PRIVILEGED",
+    "SKEIN_FLEET_MOUNTS",
+    "SKEIN_BOX_STORE",
+    "SKEIN_FLEET_NAME",
+    // The master copy of a repo that lives only on this machine, for its own boxes (SKEIN-1660).
+    "SKEIN_BOX_MASTER",
+    "SKEIN_BOX_TELEMETRY",
+    "SKEIN_BOX_VERSIONS",
+    "SKEIN_BOX_KINDS",
+    // The sentence this box says at start when it is not covered (`fleet::BoxSpec::notice`); the
+    // launcher prints it into the box's own pane and onto stderr, which a failed start turns into
+    // its error.
+    "SKEIN_BOX_NOTICE",
+    // A visiting box, and its tools area by name (SKEIN-1742, `repos::visiting`).
+    "SKEIN_BOX_VISITING",
+    "SKEIN_BOX_TOOLS",
+    // Where the agent CLIs' npm prefix is, for the fleet tests, which cannot write the real one.
+    // Unset in production, where it is /usr/local/share/npm-global (SKEIN-1372).
+    "SKEIN_NPM_PREFIX",
+    // Where the fleet's own files are. Unset in production (it defaults to /boxes); a test fixture
+    // sets it, and then the probes and the request helpers inside its boxes must resolve the
+    // fixture's launcher and queues rather than the live fleet's.
+    "SKEIN_FLEET_ROOT",
+    // The runtime directory under a name a test can point elsewhere. Unset in production.
+    "SKEIN_RUNTIME_DIR",
+    // The sandbox's persistent-environment file under a name a test can point elsewhere (it must
+    // not write the real one). Unset in production; the launcher reads it and unsets it, so no box
+    // sees the seam. The cover is at `shell_env_file` in `src/box-session.sh`.
+    "SKEIN_SHELL_ENV_FILE",
+    // The sandbox's egress: every request a box makes goes out through the sandbox proxy, and these
+    // are how each toolchain is told where it is. Without them a box has no network. The scoped
+    // block of the launcher adds the GitHub hosts to NO_PROXY.
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "NODE_USE_ENV_PROXY",
+    "JAVA_TOOL_OPTIONS",
+    // The CA the proxy signs with, so TLS through it verifies: OpenSSL/curl, Python requests, Node.
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "PROXY_CA_CERT_B64",
+    // The sandbox's credential proxy: placeholder keys the proxy swaps for the real one, and the
+    // mode it runs each provider in. The runtimes a box starts authenticate through these; the
+    // launcher drops ANTHROPIC_API_KEY in every box when it holds the placeholder (SKEIN-1813).
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GOOGLE_API_KEY",
+    "MISTRAL_API_KEY",
+    "NEBIUS_API_KEY",
+    "OPENROUTER_API_KEY",
+    "XAI_API_KEY",
+    "SBX_CRED_ANTHROPIC_MODE",
+    "SBX_CRED_OPENAI_MODE",
+    "SBX_CRED_GOOGLE_MODE",
+    "SBX_CRED_MISTRAL_MODE",
+    "SBX_CRED_NEBIUS_MODE",
+    "SBX_CRED_OPENROUTER_MODE",
+    "SBX_CRED_XAI_MODE",
+    // The sandbox's `github` secret. Every box has it removed in the launcher's GitHub block
+    // (SKEIN-1643), and reads its own-repo token from a file on every call instead.
+    "GH_TOKEN",
+    // The sandbox's MCP gateway, which the runtimes' MCP servers are reached through.
+    "MCP_GATEWAY_URL",
+    "MCP_SENTINEL_TOKEN_NAME",
+    // The forwarded ssh-agent and its gateway. Every box has a file bound over the socket in the
+    // launcher's GitHub block (SKEIN-1643); the gateway stays reachable from every box by owner
+    // decision (SKEIN-929, docs/threat-model.md).
+    "SSH_AUTH_SOCK",
+    "SSH_AUTH_SOCK_GATEWAY",
+    // Which sandbox this is. Not SANDBOX_VM_ID: a box's is its own name (`fleet::BoxSpec::identity_env`).
+    "SANDBOX_ID",
+    "SANDBOX_NAME",
+    // The sandbox's layout: npm's global prefix (where the agent CLI is installed, second on every
+    // box's PATH) and the per-user runtime directory the peer network's sockets live in.
+    //
+    // NOT `BASH_ENV`, and not `ENV`, which were here as "the file every non-interactive bash
+    // sources" (SKEIN-1491). In this sandbox that file is `/etc/sandbox-persistent.sh`, owned by
+    // the uid every box runs as, so a box that inherited the name ran whatever any other box had
+    // written there, in every `bash -c` it started. The file itself is covered by the launcher, at
+    // `shell_env_file`, because the sandbox's `/etc/profile.d` names it again for every login shell.
+    "NPM_CONFIG_PREFIX",
+    "XDG_RUNTIME_DIR",
+];
 
-fn parse_inherited_env(script: &str) -> Vec<String> {
-    let mut lines = script.lines().skip_while(|l| l.trim() != "inherited_env=(");
-    assert!(
-        lines.next().is_some(),
-        "src/box-session.sh has no `inherited_env=(` line, so a crossing has no list to keep"
-    );
-    let mut names = Vec::new();
-    let mut closed = false;
-    for line in lines {
-        if line.trim() == ")" {
-            closed = true;
-            break;
-        }
-        let code = line.split('#').next().unwrap_or("");
-        for word in code.split_whitespace() {
-            assert!(
-                is_identifier(word),
-                "{word:?} in the launcher's inherited_env is not a variable name"
-            );
-            names.push(word.to_string());
-        }
-    }
-    assert!(
-        closed,
-        "the launcher's inherited_env list has no closing `)`"
-    );
-    names
+/// **What a visiting box does not inherit** of [`INHERITED_ENV`] (SKEIN-1742,
+/// docs/designs/jobs-on-another-machine.md).
+///
+/// A visiting box runs another machine's job: code from another machine, so another repo's code,
+/// given nothing of this machine's but its namespace, its cgroup, its own tools area and the
+/// sandbox's network (it may fetch crates and packages, as any box can). So none of the credential
+/// proxy's placeholder keys or modes, no MCP gateway, no SSH agent or its gateway, and no GitHub
+/// secret. The rest of what it is not given (no agent login, no peer network, no Docker socket) is
+/// the launcher's, which reads `SKEIN_BOX_VISITING`. `tests/fleet_launch/visiting.rs` starts one
+/// and looks for each of these from inside it.
+///
+/// A crossing into a visiting box carries none of them either: they are among the names a crossing
+/// takes from the box's session (`place::session_decides`), which does not hold them.
+pub const VISITING_REMOVES: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GOOGLE_API_KEY",
+    "MISTRAL_API_KEY",
+    "NEBIUS_API_KEY",
+    "OPENROUTER_API_KEY",
+    "XAI_API_KEY",
+    "GH_TOKEN",
+    "SSH_AUTH_SOCK",
+    "SSH_AUTH_SOCK_GATEWAY",
+    "SBX_CRED_ANTHROPIC_MODE",
+    "SBX_CRED_OPENAI_MODE",
+    "SBX_CRED_GOOGLE_MODE",
+    "SBX_CRED_MISTRAL_MODE",
+    "SBX_CRED_NEBIUS_MODE",
+    "SBX_CRED_OPENROUTER_MODE",
+    "SBX_CRED_XAI_MODE",
+    "MCP_GATEWAY_URL",
+    "MCP_SENTINEL_TOKEN_NAME",
+];
+
+/// **The names a box receives from the environment of whatever reached into it** — the box spec's
+/// list, [`INHERITED_ENV`] (SKEIN-1085, SKEIN-1518).
+///
+/// A box's session starts with every inherited variable not on that list removed in front of the
+/// launcher (SKEIN-972, `fleet::BoxSpec::render`). A crossing is the other way in: `Place::enter`
+/// spawns `nsenter` from skein-server, which carries the server's whole environment into the box's
+/// namespace — so the provisioning script, the attach shell, a model call and every other crossing used to see `SKEIN_HOME`, `SKEIN_LISTEN_INHERITED_ONLY` and
+/// everything else the cockpit was started with. The contract is the same for both ways in, so the
+/// list is the same list: the owner's decision on SKEIN-972 was one written list, each name with
+/// its reason. It used to be read out of the launcher's text; since the spec owns it, both read the
+/// one constant.
+///
+/// The whole list, not a visiting box's shorter one: what a visiting box does not inherit, a
+/// crossing takes from its session ([`session_decides`]), which does not hold it.
+pub fn inherited_env() -> &'static [&'static str] {
+    INHERITED_ENV
 }
 
 fn is_identifier(word: &str) -> bool {
@@ -132,7 +261,7 @@ fn is_identifier(word: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// What a crossing keeps **beyond** the launcher's list, and why each is not on it.
+/// What a crossing keeps **beyond** the box's list, and why each is not on it.
 ///
 /// `TERM` and `COLORTERM` describe a terminal, and a session start has none: the launcher runs
 /// `tmux new-session -d`, and tmux gives every pane its own `TERM`. A crossing can carry one —
@@ -144,23 +273,33 @@ fn is_identifier(word: &str) -> bool {
 const CROSSING_ALSO: &[&str] = &["TERM", "COLORTERM"];
 
 /// The shell, run in front of the `nsenter` hop, that removes every variable not on
-/// [`inherited_env`] or [`CROSSING_ALSO`] — the launcher's own filter, for a crossing.
+/// [`inherited_env`] or [`CROSSING_ALSO`] — the box's own filter, for a crossing.
 ///
 /// In front of the hop and not in [`Place::wrap`](super::Place::wrap) behind it, because behind it
 /// a login shell has already sourced the box's profile, and what a box sets in its own profile is
 /// the box's business (the owner's decision on SKEIN-972). Filtering there would strip it.
-///
-/// Two halves, as in the launcher: `unset` for every exported name, and `env -u` on the `exec` for
-/// the names bash cannot hold as variables (`BASH_FUNC_<name>%%`, anything with a `-`), which bash
-/// passes through to its children untouched. It leaves `skein_odd` for
-/// [`Place::enter`](super::Place::enter)'s `exec`. Names only ever reach an argv — never a value.
 pub(super) fn keep_only_listed() -> String {
-    let keep = inherited_env()
+    let keep: Vec<&str> = inherited_env()
         .iter()
-        .map(String::as_str)
-        .chain(CROSSING_ALSO.iter().copied())
-        .collect::<Vec<_>>()
-        .join(" ");
+        .chain(CROSSING_ALSO.iter())
+        .copied()
+        .collect();
+    keep_only(&keep)
+}
+
+/// The shell that removes every exported variable not named in `keep`, for the `exec` after it.
+///
+/// Two halves: `unset` for every exported name, and `env -u` on the `exec` for the names bash
+/// cannot hold as variables (`BASH_FUNC_<name>%%`, anything with a `-`, such as
+/// `CARGO_BIN_EXE_skein-server`), which bash passes through to its children untouched. It leaves
+/// them in `skein_odd`, for the caller's `exec env "${skein_odd[@]}" …`. Names only ever reach an
+/// argv — never a value: an `env -i NAME=value` would put every kept value, the sandbox's
+/// `GH_TOKEN` and API keys among them, in a command line any process in the sandbox can read.
+///
+/// One function for both ways into a box: a crossing ([`keep_only_listed`]) and a start
+/// (`fleet::BoxSpec::render`, with the spec's own list).
+pub fn keep_only(keep: &[&str]) -> String {
+    let keep = keep.join(" ");
     format!(
         "skein_keep=' {keep} '\n\
          for skein_n in $(compgen -e); do\n\
@@ -183,10 +322,12 @@ pub(super) fn keep_only_listed() -> String {
 /// in its place, and a `fleet`-scoped box keeps the fleet's. `ANTHROPIC_API_KEY` goes from every
 /// box that was handed the sandbox's placeholder (SKEIN-1813), and `SSH_AUTH_SOCK` when it is
 /// scoped. The rest are skein's channels to the launcher (`SKEIN_FLEET_LIMITS` and the like),
-/// which the launcher consumes and no box holds.
+/// which the launcher consumes and no box holds. And what a visiting box does not inherit at all,
+/// [`VISITING_REMOVES`], which the box's spec removes in front of the launcher
+/// rather than the launcher unsetting it (SKEIN-1742, SKEIN-1518).
 ///
-/// **Read out of the launcher rather than listed here**, for the reason [`inherited_env`] is: a
-/// list in Rust is a second copy that agrees until somebody adds an `unset` to the launcher. A name
+/// **Read out of the launcher rather than listed here**: a list in Rust is a second copy that
+/// agrees until somebody adds an `unset` to the launcher. A name
 /// the launcher starts removing is a name a crossing starts taking from the session, with nothing
 /// else to edit. `the_names_the_session_decides_are_the_launchers_unsets` pins what this reads
 /// today.
@@ -198,10 +339,18 @@ pub(super) fn keep_only_listed() -> String {
 /// hop, which is the only place they belong.
 pub fn session_decides() -> &'static [String] {
     static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| parse_session_decides(LAUNCHER, inherited_env()))
+    LIST.get_or_init(|| {
+        let mut names = parse_session_decides(LAUNCHER, inherited_env());
+        for name in VISITING_REMOVES {
+            if !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
+        }
+        names
+    })
 }
 
-fn parse_session_decides(script: &str, inherited: &[String]) -> Vec<String> {
+fn parse_session_decides(script: &str, inherited: &[&str]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for line in script.lines() {
         if line.trim_start().starts_with('#') {
@@ -218,7 +367,7 @@ fn parse_session_decides(script: &str, inherited: &[String]) -> Vec<String> {
                 if arg.is_empty() || arg == "&&" || arg == "||" {
                     break;
                 }
-                if inherited.iter().any(|n| n == arg) && !names.iter().any(|n| n == arg) {
+                if inherited.contains(&arg) && !names.iter().any(|n| n == arg) {
                     names.push(arg.to_string());
                 }
             }
@@ -251,9 +400,8 @@ fn parse_session_decides(script: &str, inherited: &[String]) -> Vec<String> {
 /// it out again from the repo's store would be a second copy of that rule, and the first one to be
 /// wrong about a box whose store was moved after it started.
 ///
-/// **Read out of the launcher rather than listed here**, for the reason [`inherited_env`] is: a
-/// tool the session block starts pointing at the cache is a name every crossing carries, with
-/// nothing else to edit. `the_names_a_crossing_takes_for_the_repo_cache_are_the_session_blocks`
+/// **Read out of the launcher rather than listed here**: a tool the session block starts pointing
+/// at the cache is a name every crossing carries, with nothing else to edit. `the_names_a_crossing_takes_for_the_repo_cache_are_the_session_blocks`
 /// pins what this reads today.
 ///
 /// Refused outright: `PATH`, `HOME`, and every name that the `env`, `nsenter` or `bash` a crossing
@@ -573,51 +721,28 @@ pub(super) fn as_the_session_holds(ns_pid: u32) -> String {
 mod tests {
     use super::*;
 
-    /// **The crossing keeps the launcher's list, read the way bash reads it** (SKEIN-1085).
+    /// **A crossing keeps the box's list, and the cockpit's own names are on neither**
+    /// (SKEIN-1085, SKEIN-972).
     ///
-    /// The list a crossing keeps is parsed out of `src/box-session.sh` rather than written twice, so
-    /// what has to hold is that the parse and bash agree about which names are in the array. The
-    /// expected side is bash's own: the block cut out with the `sed` `docs/threat-model.md` prints
-    /// it with, evaluated, and `"${inherited_env[@]}"` printed back.
-    ///
-    /// What would make it fail: a parser that keeps a word from a comment (`# The sandbox's …`), one
-    /// that stops a line early or drops the last line before `)`, or a launcher edit that moves the
-    /// array into a shape this parser does not read — which panics here rather than in a crossing.
-    /// And the cockpit's own variables on the list, which is the other half of SKEIN-972.
+    /// What would make it fail: a crossing given a list of its own again, or the cockpit's own
+    /// variables put on the box's list or on [`CROSSING_ALSO`].
     #[test]
-    fn the_crossing_list_is_the_launchers_list() {
-        let block = std::process::Command::new("sed")
-            .args(["-n", "/^inherited_env=(/,/^)/p"])
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/src/box-session.sh"))
-            .output()
-            .expect("sed");
-        let block = String::from_utf8_lossy(&block.stdout).into_owned();
-        let bash = std::process::Command::new("bash")
-            .arg("-c")
-            .arg(format!("{block}\nprintf '%s\\n' \"${{inherited_env[@]}}\""))
-            .output()
-            .expect("bash");
-        let by_bash: Vec<String> = String::from_utf8_lossy(&bash.stdout)
-            .lines()
-            .map(str::to_string)
-            .collect();
-        assert!(
-            by_bash.len() > 20 && by_bash.iter().any(|n| n == "HOME"),
-            "bash read no list out of the launcher, so the comparison below would be about \
-             nothing: {by_bash:?}"
-        );
-        assert_eq!(
-            inherited_env(),
-            by_bash.as_slice(),
-            "the names a crossing keeps are not the names the launcher's own array holds"
-        );
+    fn the_crossing_list_is_the_boxs_list() {
+        assert_eq!(inherited_env(), INHERITED_ENV);
+        let shell = keep_only_listed();
+        for name in INHERITED_ENV.iter().chain(CROSSING_ALSO) {
+            assert!(
+                shell.contains(&format!(" {name} ")),
+                "a crossing does not keep {name}"
+            );
+        }
         for cockpit in [
             "SKEIN_HOME",
             "SKEIN_LISTEN_INHERITED_ONLY",
             "SKEIN_IN_FLEET",
         ] {
             assert!(
-                !inherited_env().iter().any(|n| n == cockpit) && !CROSSING_ALSO.contains(&cockpit),
+                !inherited_env().contains(&cockpit) && !CROSSING_ALSO.contains(&cockpit),
                 "{cockpit} is the cockpit's and must not cross into a box"
             );
         }
@@ -767,7 +892,8 @@ mod tests {
         }
     }
 
-    /// **What a crossing takes from the box's session is what the launcher unsets** (SKEIN-1095).
+    /// **What a crossing takes from the box's session is what the launcher unsets, and what a
+    /// visiting box's spec does not let it inherit** (SKEIN-1095, SKEIN-1742).
     ///
     /// Pinned by name, so that a launcher edit which changes the set is seen here and read, rather
     /// than silently changing what every crossing carries. What would make it fail: the parse
@@ -814,8 +940,10 @@ mod tests {
                 "SKEIN_BOX_VISITING",
                 "SKEIN_FLEET_LIMITS",
                 "SKEIN_FLEET_MOUNTS",
-                "SKEIN_MODEL_SCRATCH",
                 "SKEIN_NPM_PREFIX",
+                // The test seam for the sandbox's persistent-environment file, read and unset by
+                // the launcher now that the filter runs in front of it (SKEIN-1518).
+                "SKEIN_SHELL_ENV_FILE",
                 "SSH_AUTH_SOCK",
                 "SSH_AUTH_SOCK_GATEWAY",
                 "XAI_API_KEY",
@@ -824,7 +952,7 @@ mod tests {
              src/box-session.sh unsets"
         );
         let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-        let inherited = list(&["GH_TOKEN", "OPENAI_API_KEY", "PATH", "HOME", "SANDBOX_NAME"]);
+        let inherited = ["GH_TOKEN", "OPENAI_API_KEY", "PATH", "HOME", "SANDBOX_NAME"];
         assert_eq!(
             parse_session_decides(
                 "# unset SANDBOX_NAME in a comment\n\

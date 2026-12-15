@@ -117,8 +117,8 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, String> {
 const HOPS: &str = r#"
 tree="$1"; probe="$2"; home="$3"; guide="$4"; import="$5"; refresh="$6"; kit="$7"; store="$8"
 export HOME="$home" SKEIN_BOX=web-main SANDBOX_VM_ID=skein-fleet CLAUDE_PROJECT_DIR="$tree"
-# The sandbox's own, which the launcher does not let into a box (`inherited_env`); left set, the
-# tracker's scripts would take it for the project.
+# The sandbox's own, which skein does not let into a box (`place::INHERITED_ENV`); left set,
+# the tracker's scripts would take it for the project.
 unset SKEIN_STORE SKEIN_TMUX_SOCK SKEIN_STATE WORKSPACE_DIR
 mkdir -p "$HOME/.tmp"
 printf '%s\n%s\n' '{"type":"user","message":{"role":"user","content":"hi"}}' \

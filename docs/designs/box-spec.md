@@ -16,8 +16,8 @@ drift with every edit; the landmark in the third column is what to search for.
 | A | 55–180 | `export PATH=`, `box_path=` | the launcher's own PATH and the box's | fixed paths, `$HOME` |
 | B | 180–390 | `cgroup_mount=`, `apply_fleet_ceilings` | where the cgroup tree is; the fleet's shared ceilings | `SKEIN_CGROUP_ROOT`, `SKEIN_FLEET_LIMITS`, `SKEIN_FLEET_GUARANTEES` |
 | C | 387–898 | `request_package`, `request_write`, `--ceilings` | box-side request helpers (not part of a start) | the request queues |
-| D | 899–1020 | `inherited_env=(` | which environment variables a box inherits | skein-server's environment |
-| E | 1021–1098 | `box="${1:?`, `visiting=""` | positionals; a visiting box's removals | argv, `SKEIN_BOX_VISITING` |
+| D | 899–912 | `What a box inherits` | nothing now: the spec's filter runs in front of the launcher (slice 3) | none |
+| E | 913–960 | `box="${1:?`, `visiting=""` | positionals; whether the box is visiting (its removals are the spec's, slice 3) | argv, `SKEIN_BOX_VISITING` |
 | F | 1098–1306 | `own_dir`, `pin_dir` | the box's own directories, held by descriptor | box root |
 | G | 1306–2005 | `seed_paths=`, `merge_login`, `skein_telemetry=` | seeded dotfiles, login merge, `.claude.json` and settings writes | sandbox home, `SKEIN_BOX_TELEMETRY` |
 | H | 2005–2165 | `binds=(--bind-fd`, `overlay_paths` | the private home, overlays, read-only paths | box root, `$HOME` |
@@ -29,7 +29,7 @@ drift with every edit; the landmark in the third column is what to search for.
 | N | 3061–3478 | `versions_bound=`, `toolchain=`, `browsers=` | agent CLI, Rust toolchain and browser binds; prints `SKEIN_VERSIONS` | `SKEIN_BOX_VERSIONS`, the depot |
 | O | 3478–4050 | `{ # the GitHub block` | `NO_PROXY`, the `gh` and `git` shims, ssh-agent cover | `SKEIN_BOX_REPO`, `SKEIN_FLEET_NAME` |
 | P | 4050–4385 | `docker_real=` | the Docker shim | none |
-| Q | 4385–4477 | `export SKEIN_BOX=` | the box's identity environment | box name, state, `SKEIN_MODEL_SCRATCH` |
+| Q | 4274–4278 | `Who this box is` | nothing now: the spec sets the identity on the launcher (slice 2) | none |
 | R | 4477–4789 | `tmux_bin=`, `scope_cmd=()`, `exec bwrap` | signal wall, tmux, the anchor; prints `SKEIN_LAUNCHER`, `SKEIN_SIGNALS`, `SKEIN_ANCHOR` | `SKEIN_BOX_PRIVILEGED`, the fleet's `skein` |
 
 ## Order, safest first, and how each is proved
@@ -39,11 +39,21 @@ drift with every edit; the landmark in the third column is what to search for.
    printed lines, their parsers and the `uncovered` flag are gone, and with them SKEIN-1498's
    channel. Proof: `the_cover_a_spec_names_is_the_cover_bwrap_builds` builds all four births under
    real bwrap from the spec's own inputs and checks the word against what the box reaches.
-2. **Identity environment (Q)**. Five exports, all known to skein; rendered from the spec. Proof:
-   `tests/fleet_launch/environment.rs` reads the environment back from inside a real box.
-3. **Inherited environment (D, E's removals)**. The allow-list becomes a spec field rendered as
-   `env -i`, which also removes `place::inherited_env`'s parse of the script's text. Proof: the
-   canary test `a_box_session_inherits_only_its_allow_list`.
+2. **Identity environment (Q)** (done, slice 2). Five exports, all known to skein:
+   `BoxSpec::identity_env` decides them and `render` sets them on the launcher's command line;
+   the scratch path skein used to pass for the launcher to join to `HOME` went with them, since the
+   spec joins the two itself.
+   Proof: `tests/fleet_launch/environment.rs` reads the environment back from inside a real box;
+   `a_spec_decides_the_identity_a_box_is_started_with` at the spec.
+3. **Inherited environment (D, E's removals)** (done, slice 3). The allow-list is
+   `place::INHERITED_ENV` and a visiting box's removals `place::VISITING_REMOVES`; the spec's
+   `inherits` field is rendered as the filter in front of the launcher, the one a crossing runs
+   (`place::keep_only`), and skein's own values are set on the `env` that runs it, after the
+   filter. That is `env -i` with the list kept, but not spelled `env -i NAME=value`: that would put
+   every kept value, the sandbox's `GH_TOKEN` among them, on a command line every box can read.
+   `place::inherited_env` reads the constant instead of parsing the script. Proof: the canary test
+   `a_box_session_inherits_only_its_allow_list`, `tests/fleet_launch/visiting.rs`, and
+   `the_rendered_start_hands_the_launcher_only_the_specs_environment` at the spec.
 4. **Versions (N)**. The spec names the depot entries; the record keeps the spec's, not
    `SKEIN_VERSIONS`. Binds are read-only, so the risk is a missing tool, not a wider reach. Proof:
    `tests/fleet_launch/versions.rs`.
