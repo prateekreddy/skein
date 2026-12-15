@@ -179,16 +179,27 @@ impl Place {
             // carries that box's token or none, never the fleet's (SKEIN-1095; see
             // [`as_the_session_holds`]). After the guard, because it reads the anchor the guard
             // has just proved.
+            //
+            // **And past the hop, the crossing is walled in before it runs anything** (SKEIN-1898):
+            // `skein scope-signals` puts it in a Landlock domain of its own that scopes signals,
+            // as the launcher puts the session in one, and then becomes the command. AFTER
+            // `nsenter`, because a scoped process may not open another domain's namespaces, and
+            // the session's are the ones it is about to open. Its own domain and not the
+            // session's, since a domain cannot be joined: a crossing and the session cannot
+            // signal each other or read each other's `/proc`. A fleet with no skein installed at
+            // [`crate::fleet::skein_cli_path`] crosses unscoped, as its boxes start unscoped.
             Where::Shared { ns_pid, .. } => {
                 let mut argv = Self::path_pin();
                 argv.extend([
                     "bash".to_string(),
                     "-c".into(),
                     format!(
-                        "{}{}{}exec env \"${{skein_odd[@]}}\" SKEIN_IN_BOX=1 {} -- \"$@\"",
+                        "{}{}{}{}exec env \"${{skein_odd[@]}}\" SKEIN_IN_BOX=1 {} -- \
+                         ${{skein_scope[@]+\"${{skein_scope[@]}}\"}} \"$@\"",
                         self.guard(),
                         keep_only_listed(),
                         as_the_session_holds(*ns_pid),
+                        Self::scope(),
                         self.nsenter()
                     ),
                     "bash".into(),
@@ -267,6 +278,28 @@ impl Place {
     }
 
     /// The `nsenter` invocation itself, without the guard in front of it.
+    /// The shell that sets `skein_scope` to the words that wall a crossing's signals in, after
+    /// the hop (SKEIN-1898; [`crate::scope`]): `<skein> scope-signals --quiet --`, or nothing
+    /// when skein is not installed in this fleet. Quiet, because the session has already said
+    /// whether this kernel can scope signals, and a crossing's stderr is the command's.
+    ///
+    /// A test process that has pinned no fleet root gets the empty answer rather than
+    /// [`crate::util::fleet_root`]'s refusal: building a crossing's words reads no fleet, and the
+    /// many tests that only inspect them pin none. A test that runs a crossing pins its root, and
+    /// is scoped exactly when it has put a skein there.
+    fn scope() -> String {
+        let pinned = std::env::var_os("SKEIN_FLEET_ROOT").is_some_and(|v| !v.is_empty());
+        if crate::util::in_test() && !pinned {
+            return "skein_scope=()\n".to_string();
+        }
+        let skein = sh_quote(&crate::fleet::skein_cli_path());
+        format!(
+            "skein_scope=()\n\
+             [ -f {skein} ] && [ -x {skein} ] && skein_scope=({skein} {verb} --quiet --)\n",
+            verb = crate::scope::VERB,
+        )
+    }
+
     fn nsenter(&self) -> String {
         match &self.at {
             Where::SandboxItself => String::new(),
