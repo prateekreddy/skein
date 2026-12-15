@@ -232,6 +232,7 @@ gates() {
     "route-check|yes|python3 tools/route-check.py" \
     "spawn-check|yes|python3 tools/spawn-check.py" \
     "provision-budget-check|yes|python3 tools/provision-budget-check.py" \
+    "page-check|yes|python3 tools/page-check.py" \
     "plugin-script-check|yes|python3 tools/plugin-script-check.py" \
     "package-install-check|yes|python3 tools/package-install-check.py" \
     "secret-check|yes|python3 tools/secret-check.py" \

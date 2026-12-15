@@ -227,6 +227,9 @@ jobs:
       # The kit's own bounds, read from the script, stay under PROVISION_BUDGET, and that under the
       # agent launch's setup wait: a new `timeout` in the kit is a line nobody has written yet.
       - run: tools/gates.sh run provision-budget-check
+      # The cockpit page's text: no handler quotes an interpolation, every bare call is declared,
+      # every window.open is judged by safeHref. Rules about page lines nobody has written yet.
+      - run: tools/gates.sh run page-check
       # No script skein's read-only plugin installs runs anything out of the store, every sibling
       # one runs beside itself is installed with it, and the kit runs them only from the plugin:
       # rules about a script line nobody has written yet (SKEIN-1144, SKEIN-1149).

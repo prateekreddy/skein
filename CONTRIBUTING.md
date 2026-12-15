@@ -268,8 +268,8 @@ holds one more that CI deliberately does not run. Both numbers below are checked
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 46
-tools/gates.sh --list | wc -l                        # → 36
+grep -c '^      - run:' .github/workflows/ci.yml     # → 47
+tools/gates.sh --list | wc -l                        # → 37
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -302,6 +302,7 @@ tools/gates.sh --list | wc -l                        # → 36
 | `plugin-script-check` | no code line of a script skein's read-only plugin installs (`probes::plugin_probe_scripts`, `probes::start_helpers`) or of the kit names the store's `skein/bin` or runs `bash "$store…`; every `$here/<name>.sh` one runs is installed beside it; the kit names its helpers' directory once, as its own directory's turn-state plugin `probe/`, and every one of them as `$skein_probe/<name>` | — |
 | `package-install-check` | `bootstrap.sh` and `src/kit/skein-startup.sh` carry one copy of `src/package-install.sh`, byte for byte; no other line under `src/`, or in `bootstrap.sh`, runs `apt-get install -y` or `npm install -g` behind `sudo` or `timeout` | — |
 | `provision-budget-check` | every bound `src/kit/skein-startup.sh` allows itself (`timeout <n>`, `_skein_bounded <n>`, `-k <n>`, the apt wait's `-lt <n>`), summed, is under `PROVISION_BUDGET`, and that under the setup wait (`PROVISION_BUDGET + SETUP_WAIT_MARGIN`), each read from `src/fleet/start.rs`; a bound it cannot read refuses | — |
+| `page-check` | in `src/web/next.html`: no handler attribute builds a JavaScript string by quoting an interpolation (`'${`), every zero-argument statement call names a function the page or `src/web/vendor/cockpit.js` declares, and every `window.open` opens a literal or a name declared from `safeHref(` | — |
 | `secret-check` | the four secrets rules: one writer for a 0600 credential, no credential on argv, every credential header built from a `Secret`, credential files under `private/`, and every test credential starting `skein-test-` | `WRITERS`, `EXPOSED`, `NOT_CREDENTIALS` and `PLACEMENT` in `tools/secret-check.py` |
 | `claude-md-check` | `CLAUDE.md` and every tracked Markdown file under `.claude/skills/` name no tracker id, project id, registered name or path under the fleet root, and it refuses when git lists no skill; `AGENTS.md` is a symlink to `CLAUDE.md`, and `sync`'s installer leaves it byte-identical | — |
 | `cockpit-tests` | the cockpit's pure functions | — |
