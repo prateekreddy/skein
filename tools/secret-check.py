@@ -163,6 +163,9 @@ EXPOSED = {
     "(SKEIN-1740). The pair secret derived from it never leaves its type",
     "src/machine/pair.rs::mac": "the key of an HMAC computed in this process; the bytes go into "
     "the hash and nowhere else, and only the digest is returned",
+    "src/fleet/client.rs::request": "the fleet's API token as the `Authorization` header of a CLI "
+    "verb's request to its own server over loopback (SKEIN-1519): the header is the credential's "
+    "delivery channel, written to the socket and kept nowhere",
 }
 
 # `path::fn` -> why a credential-shaped header here carries no credential.

@@ -118,9 +118,12 @@ fn server_never_answered(addr: &str, sandbox: &str, why: &str) -> String {
     )
 }
 
-/// The fleet's API token as it is on disk now, or `None` before the server has minted one.
-fn token() -> Option<String> {
-    crate::apiauth::stored()
+/// The fleet's API token as it is on disk now, or `None` before the server has minted one. Read,
+/// never minted: minting is the server's.
+fn token() -> Option<crate::secret::Secret> {
+    crate::secret::read(&crate::apiauth::token_path_in(&skein_home()))
+        .ok()
+        .flatten()
 }
 
 impl Server {
@@ -232,7 +235,8 @@ impl Server {
             len = body.len(),
         );
         if let Some(token) = token() {
-            head.push_str(&format!("Authorization: Bearer {token}\r\n"));
+            // Exposed here and nowhere else: the request is the credential's delivery channel.
+            head.push_str(&format!("Authorization: Bearer {}\r\n", token.expose()));
         }
         if named {
             head.push_str(&format!("{VERB_HEADER}: {}\r\n", self.verb));

@@ -110,9 +110,8 @@ impl Installed {
 /// # What was planted and watched to fail it
 ///
 ///   * `server_for` answering `None` at its top, as if no server were installed: every verb runs in
-///     this process, the server never starts, and the first log assertion fails.
-///   * The verb header left off the request (`named` false in `call`): the server serves the
-///     change and logs nothing, and the same assertion fails.
+///     this process, the server never starts, and the first verb fails for not saying it started
+///     one (try run 49578905830, both runs).
 #[test]
 fn each_verb_that_writes_starts_the_server_and_writes_through_it() {
     if !have("tmux") || !have("python3") {
