@@ -62,6 +62,14 @@ WHAT IS CHECKED, four. A doc comment interrupted by an attribute and then resume
 seam where two items' docs were run together — the shape rule two structurally cannot see. See
 `doc_interrupted`, which also records the generalisation that was measured and rejected.
 
+WHAT IS CHECKED, five. A reference to a section of `docs/architecture.md` that the page has not got:
+the word `architecture` (`architecture.md`, a link to it, `the architecture's`), then a `§` number,
+and every `§` chained after it with `,`, `/`, `and` or `or`. SKEIN-1530 renumbered that page and
+moved its history to `docs/decisions/`, and 170 such references across 73 files went on naming
+sections that had become other sections or none (SKEIN-1934). The page's headings are the list, read
+on every run. A reference preceded by `old` or `previous` is about the page before, and is skipped.
+A bare `§N` is not read: most of the tree's are about the file they sit in. See `bad_sections`.
+
 WHAT IS NOT, and deliberately. Prose that describes something without naming it is untouched;
 this is a spell-check for identifiers, not a fact-checker. It cannot tell you a sentence is
 wrong about a function that still exists — only that the function is gone. Nor can it tell you
@@ -145,6 +153,7 @@ saying to stop asking.
     python3 tools/prose-check.py --update-citations  # rewrite prose-debt.toml's citation list
 """
 
+import bisect
 import json
 import os
 import re
@@ -1805,6 +1814,102 @@ def render(found, qualified, spec, debt):
     return "\n".join(out) + "\n"
 
 
+# --------------------------------------------------------------------------------------------
+# Section references into `docs/architecture.md` (SKEIN-1934)
+
+ARCHITECTURE = os.path.join(ROOT, "docs", "architecture.md")
+# The files this rule does not read: the page itself, whose own `§` numbers are bare and so never
+# match, and this file, whose `self_check` has to hold a reference to a section that does not exist.
+SECTION_EXEMPT = {os.path.abspath(ARCHITECTURE), os.path.abspath(__file__)}
+ARCH_SECTION = r"§\s?(\d+[a-z]?(?:\.\d+)*)"
+_ONE = r"§\s?\d+[a-z]?(?:\.\d+)*"
+_CHAIN = r"(?:\s*(?:,|/|–|and|or)\s*|\s*,\s*and\s*)"
+# `architecture §9.4`, `docs/architecture.md` §2.1, [`architecture.md`](architecture.md) §7, the
+# architecture's §5, and `§2.4 of the architecture`. Upper-case ARCHITECTURE is the repo root's
+# index file, a different document, and the look-behind keeps it out.
+ARCH_REF = re.compile(
+    r"(?<![A-Za-z])[Aa]rchitecture(?:\.md)?[`\]]*(?:\([^)\s]*\))?(?:'s)?[ ,]*"
+    r"(" + _ONE + r"(?:" + _CHAIN + _ONE + r")*)"
+)
+ARCH_REF_AFTER = re.compile(r"(" + _ONE + r") of (?:the )?`?(?:docs/)?architecture\b")
+# A reference wraps onto the next line as often as not, and the next line starts with the comment
+# leader of whatever file it is in.
+LINE_JOIN = re.compile(r"\n[ \t]*(?:/{2,3}!?|#+|\*|--)?[ \t]*")
+ABOUT_THE_OLD_PAGE = re.compile(r"\b(?:old|previous)\s+[`\[]*(?:docs/)?$")
+
+
+def architecture_sections(text=None):
+    """The section numbers `docs/architecture.md` has, read from its `##` and `###` headings."""
+    if text is None:
+        text = open(ARCHITECTURE, encoding="utf-8").read()
+    return set(re.findall(r"^#{2,3} (\d+[a-z]?(?:\.\d+)*)\.? ", text, re.M))
+
+
+def section_refs(text):
+    """[(line, whole, [number, ...])] for each reference into the architecture in `text`."""
+    starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    pieces, origin, at = [], [], 0
+    for m in LINE_JOIN.finditer(text):
+        pieces.append(text[at : m.start()])
+        origin.extend(range(at, m.start()))
+        pieces.append(" ")
+        origin.append(m.start())
+        at = m.end()
+    pieces.append(text[at:])
+    origin.extend(range(at, len(text)))
+    joined = "".join(pieces)
+    out = []
+    for rx in (ARCH_REF, ARCH_REF_AFTER):
+        for m in rx.finditer(joined):
+            if ABOUT_THE_OLD_PAGE.search(joined[max(0, m.start() - 40) : m.start()]):
+                continue
+            line = bisect.bisect_right(starts, origin[m.start()])
+            out.append((line, m.group(0), re.findall(ARCH_SECTION, m.group(1))))
+    return sorted(out)
+
+
+def section_sources():
+    """[(label, text)] for every tracked text file a reference is read from."""
+    listed = tracked_files()
+    if listed is None:
+        listed = [label for label, _, _ in citation_sources()]
+    out = []
+    for rel in sorted(listed):
+        path = os.path.join(ROOT, rel)
+        if os.path.abspath(path) in SECTION_EXEMPT or rel.split("/")[0] in NOT_OURS:
+            continue
+        try:
+            text = open(path, encoding="utf-8").read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if "§" in text:
+            out.append((rel, text))
+    return out
+
+
+def bad_sections(sources=None, sections=None):
+    """{label: [(line, whole, missing)]} for each reference to a section the page has not got."""
+    sources = section_sources() if sources is None else sources
+    sections = architecture_sections() if sections is None else sections
+    found = {}
+    for label, text in sources:
+        for line, whole, numbers in section_refs(text):
+            missing = [n for n in numbers if n not in sections]
+            if missing:
+                found.setdefault(label, []).append((line, whole, missing))
+    return found
+
+
+SELF_CHECK_SECTIONS = {"1", "2", "2.1", "9"}
+SELF_CHECK_SECTION_PROSE = [
+    ("fixture.rs", "// fine (architecture " + "§2.1), and so is `docs/architecture.md` §9.\n"),
+    ("stale.rs", "/// gone: the rule of architecture\n/// " + "§9.4, and §2.1 and §7.5 beside it.\n"),
+    ("chain.md", "kept (architecture §1, " + "§13a); and §2.5 of the architecture is gone too.\n"),
+    ("old.toml", "# held the old architecture.md " + "§14, which is history and is skipped.\n"),
+    ("index.md", "the repo's ARCHITECTURE.md " + "§4 is another document.\n"),
+]
+
+
 # A doc block with a second one glued onto the end of it, and the same text written correctly.
 # Held as a fixture and run on every invocation: this rule's failure mode is to find nothing and
 # be believed, and the allow-list it feeds is one Phase 5 has to trust.
@@ -1988,6 +2093,22 @@ pub fn second_item() {}
 
 
 def self_check():
+    # THE SECTION RULE (SKEIN-1934), against a page of four sections. A reference wrapped across a
+    # comment's line break, one chained after a good one, and one written after its number are each
+    # the shape a real stale reference took; the old page and the root index are the two it must
+    # leave alone.
+    sections = bad_sections(SELF_CHECK_SECTION_PROSE, SELF_CHECK_SECTIONS)
+    want_sections = {
+        "stale.rs": [(1, ["9.4", "7.5"])],
+        "chain.md": [(1, ["13a"]), (1, ["2.5"])],
+    }
+    got_sections = {k: [(n, m) for n, _, m in v] for k, v in sections.items()}
+    if got_sections != want_sections:
+        raise SystemExit(
+            "prose-check: the section rule is broken — against a page of four sections it did not "
+            "find exactly the references to sections the page has not got\n"
+            "  want %r\n  got  %r" % (want_sections, got_sections)
+        )
     # THE SYMBOL RULE, against a tree of one function. The prose beside it names a TRUNCATION of
     # that function's name, which is the whole of SKEIN-610: a name that is only a prefix of a real
     # one used to pass, so a module note could tell a reader to look for a test name that is never
@@ -2331,6 +2452,8 @@ def main():
     interrupted = doc_interruptions()
     dated, excused = [], []
     cited = bad_citations(notes=dated, excused=excused)
+    section_texts = section_sources()
+    sectioned = bad_sections(section_texts)
 
     if "--show" in sys.argv:
         for name in sorted(found):
@@ -2355,6 +2478,11 @@ def main():
         for label, line, text in ambiguous:
             print(f"{label}:{line}  {text}  (names more than one file — not checked)")
         print(f"{len(ambiguous)} citation(s) too ambiguous to check")
+        for label in sorted(sectioned):
+            for line, text, missing in sectioned[label]:
+                print(f"{label}:{line}  {text}  (no §{', §'.join(missing)})")
+        print(f"{sum(len(v) for v in sectioned.values())} architecture section reference(s) to "
+              f"a section the page has not got")
         return 0
 
     spec = load_spec()
@@ -2535,6 +2663,17 @@ def main():
                 f"diff"
             )
     problems.extend(check_citation_debt())
+    # The section rule. No allow-list: the tree is at zero, and a reference to a section that is
+    # gone is fixed in the sentence, where the reader is.
+    for label in sorted(sectioned):
+        for line, text, missing in sectioned[label]:
+            problems.append(
+                f"prose-check: {label}:{line} cites `{text}`, and docs/architecture.md has no "
+                f"§{', §'.join(missing)}\n"
+                f"             rule: SKEIN-1530 renumbered that page and moved its history to "
+                f"docs/decisions/. Its §11 says where each old section went: cite the section "
+                f"that holds the claim now, or the decision record the text moved to (SKEIN-1934)"
+            )
     for p in problems:
         print(p + "\n")
     if problems:
@@ -2555,6 +2694,8 @@ def main():
         f"every `mod::name` whose module this tree has names something that module has "
         f"({len(qualified_spec)} declared, {len(qualified_stale)} stale and scheduled, "
         f"{misqualifications} mention(s)); "
+        f"every `architecture §N` names a section docs/architecture.md has "
+        f"({sum(len(section_refs(x)) for _, x in section_texts)} reference(s)); "
         f"every `file:line` citation names a file that exists and a line inside it "
         f"({rotted} deferred in docs/prose-debt.toml{dated_note(dated)}"
         f"; {len(excused)} declared historical in docs/line-cites.toml)"
