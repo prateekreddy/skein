@@ -119,7 +119,7 @@ tree="$1"; probe="$2"; home="$3"; guide="$4"; import="$5"; refresh="$6"; kit="$7
 export HOME="$home" SKEIN_BOX=web-main SANDBOX_VM_ID=skein-fleet CLAUDE_PROJECT_DIR="$tree"
 # The sandbox's own, which skein does not let into a box (`place::INHERITED_ENV`); left set,
 # the tracker's scripts would take it for the project.
-unset SKEIN_STORE SKEIN_TMUX_SOCK SKEIN_STATE WORKSPACE_DIR
+unset SKEIN_STORE SKEIN_TMUX_SOCK SKEIN_STATE WORKSPACE_DIR SKEIN_BRANCH SKEIN_AGENT
 mkdir -p "$HOME/.tmp"
 printf '%s\n%s\n' '{"type":"user","message":{"role":"user","content":"hi"}}' \
   '{"type":"assistant","message":{"usage":{"input_tokens":9,"output_tokens":3},"content":[{"type":"text","text":"done"}]}}' \
@@ -128,7 +128,7 @@ printf 'something of mine\n' > "$HOME/imported-thing.md"
 cd "$tree" || exit 1
 if [ "$kit" = kit ]; then
   SKEIN_STARTUP_MARKERS="$HOME/.tmp" SKEIN_PROVISION=1 WORKSPACE_DIR="$tree" SKEIN_STORE="$store" \
-    bash "$(dirname "$(dirname "$probe")")/skein-startup.sh" </dev/null >"$HOME/kit.out" 2>&1
+    SKEIN_AGENT=claude bash "$(dirname "$(dirname "$probe")")/skein-startup.sh" </dev/null >"$HOME/kit.out" 2>&1
   echo "kit $?"
   # The kit records the store it was given, as the launcher does; taken away, so the scripts below
   # have only the link, the fallback this run is for.
@@ -162,8 +162,8 @@ const PER_BOX: [&str; 5] = [
 
 /// What the probes and the bootstrap leave in the box's own reports instead, once they have found
 /// the store: the turn state, last words and task (SKEIN-1896), and the heartbeat, the diff badge,
-/// the journal and the registry entry (SKEIN-1948).
-const REPORTS: [&str; 7] = [
+/// the journal and the registry entry (SKEIN-1948), and the boot report (SKEIN-1954).
+const REPORTS: [&str; 8] = [
     "turn.json",
     "session.json",
     "task.json",
@@ -171,6 +171,7 @@ const REPORTS: [&str; 7] = [
     "diff.json",
     "journal.md",
     "registry.json",
+    "boot.json",
 ];
 
 /// `web-main`'s own reports, under the fleet root.
@@ -365,13 +366,6 @@ fn a_box_whose_repo_tracks_claude_never_reports_into_its_checkout() {
 fn every_script_reports_into_the_store_the_kit_linked() {
     let fleet = Fleet::make("storeone-agree");
     let tree = tracked_checkout(&fleet);
-    let launch = fleet.store().join("skein/launch");
-    fs::create_dir_all(&launch).unwrap();
-    fs::write(
-        launch.join("web-main.json"),
-        "{\"agent\":\"claude\",\"branch\":\"\"}\n",
-    )
-    .unwrap();
     let before = snapshot(&tree);
     let Some(said) = run_hops(&fleet, Born::WorkshopUnmatched, true, true) else {
         return;
@@ -401,9 +395,22 @@ fn every_script_reports_into_the_store_the_kit_linked() {
         "the guide refresh did not find the kit's store:\n{said}"
     );
     let boot: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(store.join("skein/boot/web-main.json")).unwrap())
+        serde_json::from_str(&fs::read_to_string(reports(&fleet).join("boot.json")).unwrap())
             .unwrap();
     assert_eq!(boot["claude_link"], "merged", "{boot}");
+    // The hook revision the start recorded is the one skein installed in its read-only plugin, not
+    // anything out of the store (SKEIN-1954).
+    let installed = fs::read_to_string(
+        fleet
+            .fleet_root
+            .join(".skein/plugin-turn-state/probe/probe-revision"),
+    )
+    .unwrap();
+    assert_eq!(
+        boot["probe_revision"].as_str(),
+        Some(installed.trim()),
+        "{boot}"
+    );
     let after = snapshot(&tree);
     let gained: Vec<String> = after
         .keys()
@@ -426,7 +433,7 @@ fn every_script_reports_into_the_store_the_kit_linked() {
 /// between the kit and a boot report is the name.
 ///
 /// **What would make this fail**: the kit's old chain put back (`SKEIN_BOX`, else
-/// `SANDBOX_VM_ID`): it writes `skein/boot/skein-fleet.json`, a report for a box that does not exist.
+/// `SANDBOX_VM_ID`): it writes a boot report for `skein-fleet`, a box that does not exist.
 #[test]
 fn a_kit_that_cannot_name_its_box_reports_under_no_name() {
     if !bwrap_works() {
@@ -475,14 +482,23 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
         "the kit did not find the store the launcher recorded, so the name was never the \
          question:\n{said}"
     );
-    let boot = fleet.store().join("skein/boot");
-    let reports: Vec<String> = fs::read_dir(&boot)
-        .map(|d| {
-            d.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
+    // Wherever a boot report could go: the reports of every box (SKEIN-1954), and the store's old
+    // `skein/boot/`.
+    let reports: Vec<String> = fs::read_dir(fleet.fleet_root.join(".skein/reports"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path().join("boot.json"))
+        .chain(
+            fs::read_dir(fleet.store().join("skein/boot"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path()),
+        )
+        .filter(|p| p.exists())
+        .map(|p| p.display().to_string())
+        .collect();
     assert!(
         reports.is_empty(),
         "a kit with no box name wrote a boot report under some name: {reports:?}\n{said}"

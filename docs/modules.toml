@@ -507,7 +507,10 @@ depends_on = ["secret", "util"]
 # its session loaded and so is past Claude Code's trust and login prompts (SKEIN-1628). The same
 # reader the board uses, so the check and the row cannot disagree about whether the mod reported.
 # Nothing in `signals` depends on `health`.
-depends_on = ["board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "repos", "resource_signal", "runtime", "sbx", "signals", "util", "warden_client"]
+# `reports` and `boxfile` for each box's boot report, its boot lines' source, which is in the box's
+# own reports since SKEIN-1954 and is read like every other file a box writes (no link, FIFO or file
+# over the signal cap).
+depends_on = ["board", "boxfile", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "reports", "repos", "resource_signal", "runtime", "sbx", "signals", "util", "warden_client"]
 
 [current.help]
 # What `skein help` prints, and nothing else: a constant, so no edges. In the library rather than
@@ -674,12 +677,16 @@ depends_on = ["boxfile", "reports", "repos", "sbx", "util"]
 # of repo `web` is keyed `web-api-x` and the name alone hands it to a repo `web-api`. The record is
 # written by `fleet::names` at creation, so the reader is beside the writer; no new edge.
 #
+# `boxfile` for `carry_launch_specs_from` (SKEIN-1954): the one read of a launch spec a store still
+# holds, which a box may have written, before it moves into skein's home.
+#
 # `secret` for the type alone, SKEIN-1231. Adding a repo now carries the token the person chose for
 # it — pasted, or shared from another repo — into the clone that adds it, and that token has to be a
 # `Secret` from the moment it is one: it reaches git only through `Command::env`, the sanctioned
 # channel `tools/secret-check.py` reads for. Carried as a `&str` it would be a credential with a
 # `Debug`. `secret` is a leaf that reaches nothing, so no cycle forms.
 depends_on = [
+  "boxfile",
   "config",
   "fleet",
   "gitgate",
@@ -737,8 +744,9 @@ depends_on = ["config", "diff", "fleet", "kit", "operation", "place", "registry"
 
 [current.sbx]
 # `boxfile` for `branch_at`, which reads `.git` and `HEAD` out of a box's tree, a directory the box
-# writes (SKEIN-1301).
-depends_on = ["boxfile", "fleet", "place", "registry", "util"]
+# writes (SKEIN-1301). No `registry` since SKEIN-1954: `lookup_dir` takes a box's checkout from its
+# placement record and never from the registry entry the box writes.
+depends_on = ["boxfile", "fleet", "place", "util"]
 
 [current.sharedhome]
 # `probes` for box-self.sh (SKEIN-1174): the import runs in a box and asks it which store is the
@@ -749,7 +757,10 @@ depends_on = ["kit", "place", "probes", "repos", "util"]
 [current.signals]
 # `boxfile` for every hook signal read out of the store, which the boxes write (SKEIN-1257).
 # `reports` for where each box's own signals are now (SKEIN-1896), each read through `boxfile`.
-depends_on = ["boxfile", "digest", "registry", "reports", "util"]
+# `probes` for `probe_revision`, the hook revision this build installs, which `probe_is_stale`
+# compares with a box's boot report rather than reading the store's copy a box could rewrite
+# (SKEIN-1954).
+depends_on = ["boxfile", "digest", "probes", "registry", "reports", "util"]
 
 [current.stream]
 # `board` for the shape it carries, and nothing else. §14 lists `stream` beside `api` for the same

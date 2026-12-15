@@ -63,15 +63,16 @@ vmid="$(skein_box_name)" || {
   echo "[skein-bootstrap] no SKEIN_BOX in a shared sandbox: this box cannot say which box it is, so it registers and reports under no name" >&2
   vmid=""
 }
-# Echo the exact installed probe contract from SessionStart. The host compares this with the current
-# store revision and can offer a targeted agent-session restart when a long-running process is old.
-# Skipped without an identity: `probe_is_stale` reads this file BY BOX NAME, so one filed under the
-# sandbox's name answers for no box and would answer for the wrong one if a box ever bore that name.
-boot_dir="$store/skein/boot"
-boot="$boot_dir/$vmid.json"
-revision="$(sed -n '1p' "$store/skein/probe-revision" 2>/dev/null || true)"
-if [ -n "$vmid" ]; then
-  mkdir -p "$boot_dir" 2>/dev/null || true
+# Echo the exact installed probe contract from SessionStart. The host compares this with the
+# revision it installed and can offer a targeted agent-session restart when a long-running process
+# is old (`signals::probe_is_stale`). Both halves are out of every sibling's reach (SKEIN-1954): the
+# revision is read from beside this script, in skein's read-only plugin, and the record goes into
+# this box's own reports, `boot.json`. They were the store's `skein/probe-revision` and
+# `skein/boot/<box>.json`, which every box of the repo can write. Skipped without an identity or
+# without reports: a box with neither has nowhere of its own to say it.
+revision="$(sed -n '1p' "$here/probe-revision" 2>/dev/null || true)"
+if [ -n "$vmid" ] && boot_dir="$(skein_box_reports)"; then
+  boot="$boot_dir/boot.json"
   if command -v jq >/dev/null 2>&1; then
     tmp="$(mktemp "$boot_dir/.boot.XXXXXX" 2>/dev/null || true)"
     if [ -n "$tmp" ]; then
@@ -163,8 +164,9 @@ if [ -n "$vmid" ] && command -v jq >/dev/null 2>&1; then
       flock -w 5 9 || exit 0
       [ -s "$own/registry.json" ] || echo '{}' > "$own/registry.json"
       tmp="$(mktemp "$own/.reg.XXXXXX")" || exit 0
-      if jq --arg b "$branch" --arg d "$root" --arg t "$ts" \
-            '({started:$t} + .) + {branch:$b, dir:$d, lastSeen:$t}' \
+      # No `dir`: where the box's checkout is, skein reads off its placement record (SKEIN-1954).
+      if jq --arg b "$branch" --arg t "$ts" \
+            '({started:$t} + .) + {branch:$b, lastSeen:$t} | del(.dir)' \
             "$own/registry.json" > "$tmp" 2>/dev/null; then mv "$tmp" "$own/registry.json"; else rm -f "$tmp"; fi
     ) 9>"$own/registry.lock" 2>/dev/null || true
   fi

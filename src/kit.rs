@@ -110,7 +110,6 @@ fn store_freshly_created(store: &Path) -> Result<bool, String> {
         "handoffs",
         // narrative signal per box (box-session.sh): the headline / fork-detector / digest source
         "sessions",
-        "skein/launch",
         "skein/bin",
         "memory",
         "skills",
@@ -455,7 +454,6 @@ mod tests {
             "tasks",
             "journals",
             "handoffs",
-            "skein/launch",
             "skein/bin",
             "memory",
             "skills",
@@ -489,7 +487,8 @@ mod tests {
             assert!(store.join(f).is_file(), "missing {f}");
         }
         assert!(store.join("settings.json").is_file());
-        assert!(store.join("skein/probe-revision").is_file());
+        // The hook revision is the plugin's, where no box can rewrite it (SKEIN-1954).
+        assert!(!store.join("skein/probe-revision").exists());
         assert!(store.join("skein/runtimes.tsv").is_file());
         // layout is documented for the user to (optionally) fill
         assert!(store.join("README.md").is_file());
@@ -1191,6 +1190,8 @@ mod tests {
         store: PathBuf,
         tree: PathBuf,
         home: PathBuf,
+        /// The runtime provisioning names, as `fleet::provision_script` hands it over.
+        agent: String,
     }
 
     impl KitBox {
@@ -1217,11 +1218,8 @@ mod tests {
                 crate::testutil::write_executable(path, body);
             }
             ensure_store(&store).unwrap();
-            fs::write(
-                store.join("skein/launch/web-main.json"),
-                format!("{{\"agent\":\"{agent}\",\"branch\":\"\"}}\n"),
-            )
-            .unwrap();
+            // The box's own reports, which the launcher makes, for the boot report.
+            fs::create_dir_all(root.join(".skein/reports/web-main")).unwrap();
             fs::create_dir_all(&tree).unwrap();
             fs::create_dir_all(&home).unwrap();
             let kit = KitBox {
@@ -1230,6 +1228,7 @@ mod tests {
                 store,
                 tree,
                 home,
+                agent: agent.to_string(),
             };
             kit.git(&["init", "-q"]);
             fs::write(kit.tree.join("README.md"), "a repo\n").unwrap();
@@ -1279,6 +1278,8 @@ mod tests {
                 .env("SKEIN_BOX", "web-main")
                 .env("SKEIN_STORE", &self.store)
                 .env("WORKSPACE_DIR", &self.tree)
+                .env("SKEIN_BRANCH", "")
+                .env("SKEIN_AGENT", &self.agent)
                 .env("SKEIN_STARTUP_MARKERS", self.dir.join("markers"))
                 .stdin(std::process::Stdio::null())
                 .output()
@@ -1298,7 +1299,7 @@ mod tests {
 
         fn boot(&self) -> serde_json::Value {
             serde_json::from_str(
-                &fs::read_to_string(self.store.join("skein/boot/web-main.json")).unwrap(),
+                &fs::read_to_string(self.root.join(".skein/reports/web-main/boot.json")).unwrap(),
             )
             .unwrap()
         }
@@ -1317,72 +1318,6 @@ mod tests {
 
     fn have_jq() -> bool {
         Command::new("jq").arg("--version").output().is_ok()
-    }
-
-    impl KitBox {
-        /// The kit, as [`KitBox::start`] runs it, with a launch spec that names a handoff from
-        /// `dir` the way the takeover removed in SKEIN-1511 wrote one, and no `$SKEIN_STATE`. The
-        /// outcome is returned rather than asserted.
-        fn start_with_a_handoff_spec(&self, dir: &str) -> std::process::Output {
-            let branch = self.git(&["rev-parse", "--abbrev-ref", "HEAD"]);
-            fs::write(
-                self.store.join("skein/launch/web-main.json"),
-                serde_json::json!({
-                    "agent": "claude",
-                    "branch": branch.trim(),
-                    "handoff": {"source": "web-old", "dir": dir},
-                })
-                .to_string(),
-            )
-            .unwrap();
-            // Through `box_shell`, because the kit runs the store's scripts in turn and must not
-            // find anything of the machine running the suite (SKEIN-1229).
-            let mut kit = box_shell(&self.dir);
-            kit.arg(self.root.join(".skein/skein-startup.sh"))
-                .env("HOME", &self.home)
-                .env("XDG_CONFIG_HOME", self.home.join(".config"))
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("SKEIN_HOME", self.dir.join("skein-home"))
-                .env("SKEIN_FLEET_ROOT", &self.root)
-                .env("SKEIN_PROVISION", "1")
-                .env("SKEIN_BOX", "web-main")
-                .env("SKEIN_STORE", &self.store)
-                .env("WORKSPACE_DIR", &self.tree)
-                .env("SKEIN_STARTUP_MARKERS", self.dir.join("markers"))
-                .env_remove("SKEIN_STATE")
-                .stdin(std::process::Stdio::null());
-            kit.output().unwrap()
-        }
-    }
-
-    /// **A launch spec that still names a handoff starts the box, and the kit restores nothing**
-    /// (SKEIN-1513). The kit used to restore the snapshot the takeover removed in SKEIN-1511 left
-    /// for a replacement box, and refused to start one whose snapshot was missing. Nothing writes a
-    /// snapshot now, and the two boxes whose spec still named one had no snapshot left, so the
-    /// restore was the only thing stopping them from starting.
-    ///
-    /// What would make it fail: the restore put back (with no `$SKEIN_STATE` it exits 1, "this box
-    /// has a handoff to restore but no host-only state directory", and the start fails).
-    #[test]
-    fn a_launch_spec_that_still_names_a_handoff_starts_the_box_and_restores_nothing() {
-        if !have_jq() {
-            return skip("no jq here, and the kit reads the launch spec with jq");
-        }
-        let _lock = env_lock();
-        let skein_home = tempdir();
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &skein_home);
-        let kit = KitBox::new("claude", None);
-
-        let out = kit.start_with_a_handoff_spec("handoff/r1");
-        assert!(
-            out.status.success(),
-            "a spec naming a handoff must not stop the box starting: {out:?}"
-        );
-        assert!(
-            !kit.tree.join(".git/skein-handoff-restored").exists(),
-            "the kit marked a handoff restored, so it still reads one"
-        );
     }
 
     /// **A repo that tracks `.claude/settings.json` stays clean when a box starts in it, and skein's

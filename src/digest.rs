@@ -51,7 +51,7 @@ mod tests {
 
     #[test]
     fn read_journal_prefers_store_over_host_dir() {
-        // Simulates the clone-mode bug directly: `dir` (the registered box dir) is the HOST's
+        // Simulates the clone-mode bug directly: the placed checkout (`sbx::lookup_dir`) is the HOST's
         // shared working clone, which never has the box's own `.skein/journal.md` — only
         // box-journal.sh's copy in its reports does. read_journal must find it there.
         let _g = env_lock();
@@ -63,20 +63,10 @@ mod tests {
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         let work = dir.join("work");
         fs::create_dir_all(&work).unwrap(); // no .skein/journal.md here — the clone-mode case
-        let reg = dir.join("sandboxes.json");
-        fs::write(&reg, "{}").unwrap();
-        env::set_var("SKEIN_REGISTRY", &reg);
-        env::remove_var("SKEIN_SHARED");
-        use crate::reports::{box_reports_dir, report, JOURNAL, REGISTRY};
+        use crate::reports::{box_reports_dir, report, JOURNAL};
         fs::create_dir_all(box_reports_dir("thing-x")).unwrap();
-        fs::write(
-            report("thing-x", REGISTRY),
-            format!(
-                r#"{{"branch":"x","dir":"{}","lastSeen":""}}"#,
-                work.display()
-            ),
-        )
-        .unwrap();
+        // The box's checkout, as its placement record names it (SKEIN-1954).
+        placed_with_tree("thing-x", &work.to_string_lossy());
         register_store(&dir, &["thing"]);
 
         // Nothing in the reports yet either → None, not a panic.
@@ -105,7 +95,7 @@ mod tests {
             .unwrap()
             .contains("blocked-on: reviewer"));
 
-        // Direct-mode compatibility: with no reported copy, falls back to the host dir directly.
+        // With no reported copy, falls back to the placed checkout's own journal.
         fs::remove_file(report("thing-x", JOURNAL)).unwrap();
         fs::create_dir_all(work.join(".skein")).unwrap();
         fs::write(

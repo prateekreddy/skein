@@ -159,12 +159,15 @@ pub const NOT_REPORTING: &str = "not-reporting";
 
 /// One box's registry entry, its reports' `registry.json`, written by sandbox-bootstrap.sh and
 /// box-status.sh.
+///
+/// No `dir`: an entry once said where the box's checkout was, and that decided which host
+/// directory the Files tab listed and where a journal was read from, so a box could point its own
+/// at any directory skein can read. Where a box's checkout is comes from its placement record,
+/// which skein writes (`sbx::lookup_dir`, SKEIN-1954).
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct Sandbox {
     #[serde(default)]
     pub branch: String,
-    #[serde(default)]
-    pub dir: String,
     #[serde(default, rename = "lastSeen")]
     pub last_seen: String,
     /// The box's turn state, as the reader worked it out — [`crate::signals::turn_state`], filled in
@@ -302,7 +305,7 @@ mod tests {
             ..Default::default()
         };
         save_repos(std::slice::from_ref(&repo)).unwrap();
-        write_launch_spec_for_agent("demo-task", "feat/started", &repo, "claude").unwrap();
+        write_launch_spec_for_agent("demo-task", "feat/started", "claude").unwrap();
 
         assert_eq!(branch_of("demo-task").as_deref(), Some("feat/current"));
         assert_eq!(

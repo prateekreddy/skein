@@ -103,7 +103,7 @@ pub(crate) fn repo_launch_command_as(
     let agent = agent_override
         .map(str::to_string)
         .unwrap_or_else(crate::runtime::fleet_default_runtime);
-    if let Err(e) = write_launch_spec_for_agent(name, &branch, repo, &agent) {
+    if let Err(e) = write_launch_spec_for_agent(name, &branch, &agent) {
         eprintln!("skein: write_launch_spec: {e}");
     }
     // One sandbox hosts every box, so there is no `sbx create` for a box at all. Bringing one up is a
@@ -410,9 +410,10 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 /// The last two are live for the same reason the rest are, and a later box of the same name is
 /// who reads them (SKEIN-761). The `hook-log.jsonl` report is read only for whether it exists
 /// (`signals::hook_health`), so a dead box's heartbeat told a new box's row its hooks were wired
-/// before one had fired. `skein/boot/<name>.json`, which the kit writes at each start, is read
-/// as this box's start (`signals::probe_is_stale`, the store health check), and a destroyed box's
-/// said how a box that no longer exists was provisioned.
+/// before one had fired. The `boot.json` report, which the kit writes at each start, is read
+/// as this box's start (`signals::probe_is_stale`, the health page's boot lines), and a destroyed
+/// box's said how a box that no longer exists was provisioned. Its launch spec, which skein keeps
+/// in its own home (`repos::launch_spec_path`, SKEIN-1954), is this box's branch and runtime.
 ///
 /// The `session.json` report, the last thing the agent said (`box-session.sh`), for the same reason
 /// (SKEIN-1856). `signals::session_signal` reads it as the row's headline and `classify_message`
@@ -447,16 +448,9 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 /// inspect or delete (`src/store/README.md`), not this box's state.
 fn forget_box_files(store: &Path, name: &str) {
     for p in [
-        store
-            .join("skein")
-            .join("boot")
-            .join(format!("{name}.json")),
         // What the screen observer left before SKEIN-1523 removed it.
         store.join("status").join(format!("{name}.pane.json")),
-        store
-            .join("skein")
-            .join("launch")
-            .join(format!("{name}.json")),
+        crate::repos::launch_spec_path(name),
     ] {
         let _ = fs::remove_file(&p);
     }
@@ -478,6 +472,7 @@ fn forget_box_files(store: &Path, name: &str) {
         JOURNAL,
         REGISTRY,
         REGISTRY_LOCK,
+        BOOT,
     ] {
         let _ = fs::remove_file(report(name, file));
     }
@@ -1183,7 +1178,7 @@ pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), 
         None => crate::registry::registry_entry_for_box(name)
             .map(|b| b.branch)
             .filter(|b| !b.is_empty() && b != "?")
-            .or_else(|| crate::repos::launch_spec_branch(&repo, name))
+            .or_else(|| crate::repos::launch_spec_branch(name))
             .unwrap_or_default(),
     };
     Ok((repo, branch))
@@ -1428,10 +1423,7 @@ mod tests {
             "there is no sandbox to create for a box: {cmd}"
         );
         // the launch spec carries the real branch (feat/auth) for the kit to check out — not the slug
-        let spec = store
-            .join("skein")
-            .join("launch")
-            .join("thing-feat-auth.json");
+        let spec = crate::repos::launch_spec_path("thing-feat-auth");
         let txt = fs::read_to_string(&spec).unwrap();
         assert!(txt.contains("\"branch\": \"feat/auth\""), "spec was: {txt}");
         env::remove_var("SKEIN_HOME");
@@ -1555,7 +1547,7 @@ mod tests {
         };
         save_repos(std::slice::from_ref(&repo)).unwrap();
 
-        write_launch_spec_for_agent("web-feat-x", "feat/x", &repo, "claude").unwrap();
+        write_launch_spec_for_agent("web-feat-x", "feat/x", "claude").unwrap();
         let fresh =
             initial_attach_argv_as(&crate::util::Name::new("web-feat-x").unwrap(), "claude")
                 .join(" ");
@@ -1565,9 +1557,8 @@ mod tests {
         );
 
         // A spec the removed takeover wrote, naming the snapshot the box was rebuilt from.
-        let dir = Path::new(&repo.store).join("skein/launch");
         fs::write(
-            dir.join("web-feat-x.json"),
+            crate::repos::launch_spec_path("web-feat-x"),
             r#"{"branch":"feat/x","agent":"claude",
                 "handoff":{"source":"web-feat-x","dir":"handoff/r1"}}"#,
         )
@@ -1815,9 +1806,10 @@ mod tests {
         // per-box runtime files that delisting must also clean up
         let turn = crate::reports::report("thing-x", crate::reports::TURN);
         fs::create_dir_all(turn.parent().unwrap()).unwrap();
-        fs::create_dir_all(dir.join("skein/launch")).unwrap();
+        let spec = crate::repos::launch_spec_path("thing-x");
+        fs::create_dir_all(spec.parent().unwrap()).unwrap();
         fs::write(&turn, "{}").unwrap();
-        fs::write(dir.join("skein/launch/thing-x.json"), "{}").unwrap();
+        fs::write(&spec, "{}").unwrap();
 
         delist_box(&crate::util::Name::new("thing-x").unwrap()).unwrap();
         let after: serde_json::Value =
@@ -1826,7 +1818,7 @@ mod tests {
         assert!(after.get("thing-y").is_some()); // didn't clobber the rest
                                                  // the box's status + launch files are gone, not left stale
         assert!(!turn.exists());
-        assert!(!dir.join("skein/launch/thing-x.json").exists());
+        assert!(!spec.exists());
         let hist = fs::read_to_string(dir.join("history.jsonl")).unwrap();
         assert!(hist.contains("thing-x") && hist.contains("archivedAt"));
         assert!(dir.join(".sandboxes.lock").exists()); // shares the hooks' flock file
@@ -1858,7 +1850,7 @@ mod tests {
         let store = home.join("repo-store").join(".claude");
         // The screen observer's old pane file is still in the store's `status/`.
         fs::create_dir_all(store.join("status")).unwrap();
-        fs::create_dir_all(store.join("skein").join("launch")).unwrap();
+        fs::create_dir_all(home.join("launch")).unwrap();
         save_repos(&[Repo {
             id: "demo".into(),
             source: "s".into(),
@@ -1875,7 +1867,6 @@ mod tests {
             r#"{"demo-task":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
-        fs::create_dir_all(store.join("skein").join("boot")).unwrap();
         let files = |name: &str| {
             use crate::reports::*;
             fs::create_dir_all(box_reports_dir(name)).unwrap();
@@ -1886,10 +1877,8 @@ mod tests {
                 report(name, DIFF),
                 report(name, JOURNAL),
                 report(name, REGISTRY),
-                store
-                    .join("skein")
-                    .join("boot")
-                    .join(format!("{name}.json")),
+                // SKEIN-1954: the boot report is in the box's own reports.
+                report(name, BOOT),
                 // SKEIN-1856: a later box of the same name reads it as its own last words.
                 report(name, SESSION),
                 // SKEIN-1862: a later box of the same name reads it as what it is doing now.
@@ -1899,10 +1888,8 @@ mod tests {
                 report(name, ENGINE),
                 report(name, LAUNCH),
                 report(name, SUBAGENTS),
-                store
-                    .join("skein")
-                    .join("launch")
-                    .join(format!("{name}.json")),
+                // SKEIN-1954: the launch spec is in skein's own home.
+                crate::repos::launch_spec_path(name),
             ]
         };
         for f in files("demo-task") {
@@ -2578,8 +2565,8 @@ mod tests {
         let (web, web_api) = (repo("web"), repo("web-api"));
         crate::repos::save_repos(&[web.clone(), web_api]).unwrap();
         crate::fleet::record_repo("web-api-x", "web").unwrap();
-        crate::repos::write_launch_spec_for_agent("web-api-x", "", &web, "claude").unwrap();
-        let spec = Path::new(&web.store).join("skein/launch/web-api-x.json");
+        crate::repos::write_launch_spec_for_agent("web-api-x", "", "claude").unwrap();
+        let spec = crate::repos::launch_spec_path("web-api-x");
         assert!(spec.exists(), "the fixture never wrote the launch spec");
 
         placed("web-api-x");

@@ -610,7 +610,6 @@ pub fn health_report() -> HealthReport {
             continue;
         }
         for relative in [
-            "skein/probe-revision",
             "skein/runtimes.tsv",
             "skein/bin/box-status.sh",
             "skein/bin/mailbox.sh",
@@ -627,55 +626,60 @@ pub fn health_report() -> HealthReport {
         if !crate::kit::shared_home_dir(store).is_dir() {
             probe_errors.push(format!("{} shared-home directory missing", repo.id));
         }
-        let boot_dir = store.join("skein/boot");
-        if let Ok(entries) = fs::read_dir(boot_dir) {
-            for path in entries.flatten().map(|entry| entry.path()) {
-                let box_name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("box");
-                if fleet_names
-                    .as_ref()
-                    .is_some_and(|names| !names.contains(box_name))
+    }
+    // Each box's boot report, out of its own reports (SKEIN-1954): it was the store's
+    // `skein/boot/<box>.json`, where any box of the repo could write lines about a sibling here.
+    if let Ok(entries) = fs::read_dir(crate::reports::reports_dir()) {
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().and_then(crate::util::Name::new) else {
+                continue;
+            };
+            let box_name = name.as_str();
+            if fleet_names
+                .as_ref()
+                .is_some_and(|names| !names.contains(box_name))
+            {
+                continue;
+            }
+            let path = crate::reports::report(box_name, crate::reports::BOOT);
+            let boot = crate::boxfile::read_text(&path, crate::boxfile::SIGNAL_CAP)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+            let jq_available = boot.as_ref().and_then(|value| value.get("jq")?.as_bool());
+            if jq_available == Some(false) {
+                mailbox_errors.push(format!("{box_name} is missing required jq"));
+            }
+            let tmux_available = boot.as_ref().and_then(|value| value.get("tmux")?.as_bool());
+            if tmux_available == Some(false) {
+                probe_errors.push(format!("{box_name} is missing required tmux"));
+            }
+            if boot
+                .as_ref()
+                .and_then(|value| value.get("shared_home")?.as_str())
+                .is_some_and(|state| state != "linked")
+            {
+                probe_errors.push(format!("{box_name} shared home is unavailable"));
+            }
+            if boot
+                .as_ref()
+                .and_then(|value| value.get("agent_guide")?.as_str())
+                .is_some_and(|state| state != "installed")
+            {
+                probe_errors.push(format!("{box_name} durable agent guidance is unavailable"));
+            }
+            // What Claude Code will ask before it starts (SKEIN-1628), unless the box's mod has
+            // reported since the record was written, which it does only past both prompts.
+            if let Some(boot) = boot.as_ref() {
+                let launch = crate::signals::agent_launch(box_name);
+                let (trust, login) = prompts_of(boot, launch.as_ref());
+                if (trust.is_some() || login.is_some())
+                    && !got_past(&crate::signals::engine_signal(box_name), boot)
                 {
-                    continue;
-                }
-                let boot = fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-                let jq_available = boot.as_ref().and_then(|value| value.get("jq")?.as_bool());
-                if jq_available == Some(false) {
-                    mailbox_errors.push(format!("{box_name} is missing required jq"));
-                }
-                let tmux_available = boot.as_ref().and_then(|value| value.get("tmux")?.as_bool());
-                if tmux_available == Some(false) {
-                    probe_errors.push(format!("{box_name} is missing required tmux"));
-                }
-                if boot
-                    .as_ref()
-                    .and_then(|value| value.get("shared_home")?.as_str())
-                    .is_some_and(|state| state != "linked")
-                {
-                    probe_errors.push(format!("{box_name} shared home is unavailable"));
-                }
-                if boot
-                    .as_ref()
-                    .and_then(|value| value.get("agent_guide")?.as_str())
-                    .is_some_and(|state| state != "installed")
-                {
-                    probe_errors.push(format!("{box_name} durable agent guidance is unavailable"));
-                }
-                // What Claude Code will ask before it starts (SKEIN-1628), unless the box's mod has
-                // reported since the record was written, which it does only past both prompts.
-                if let Some(boot) = boot.as_ref() {
-                    let launch = crate::signals::agent_launch(box_name);
-                    let (trust, login) = prompts_of(boot, launch.as_ref());
-                    if (trust.is_some() || login.is_some())
-                        && !got_past(&crate::signals::engine_signal(box_name), boot)
-                    {
-                        if let Some(trust) = trust {
-                            trust_asking.push((box_name.to_string(), trust));
-                        }
-                        if let Some(login) = login {
-                            login_asking.push((box_name.to_string(), login));
-                        }
+                    if let Some(trust) = trust {
+                        trust_asking.push((box_name.to_string(), trust));
+                    }
+                    if let Some(login) = login {
+                        login_asking.push((box_name.to_string(), login));
                     }
                 }
             }
@@ -1769,7 +1773,7 @@ mod tests {
             ),
             (
                 "probes",
-                probes_line(1, &one("web missing skein/probe-revision")),
+                probes_line(1, &one("web missing skein/runtimes.tsv")),
             ),
             (
                 "mailbox",
