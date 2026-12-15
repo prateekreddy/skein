@@ -19,7 +19,8 @@
 #   skein_top         the old name of `skein_resources` with `by` (SKEIN-1611): the same listing on
 #                     its own, and a line pointing at the new name. It answers for one release.
 #   skein_repo        this box's repo's boxes, each with its worktrees and their branches, lane
-#                     items and state, its jobs and their place in the queue, its CPU and its disk
+#                     items and state, its jobs with their place in the queue and, while one waits,
+#                     roughly when it is likely to start (SKEIN-1891), its CPU and its disk
 #                     against its allowance (SKEIN-1390): `$SKEIN_STATE/signals/repo.json`, as skein
 #                     wrote it. Never another repo's boxes: skein writes into each box the view of
 #                     its own repo only (`resource_signal::repo_view`).
@@ -2363,8 +2364,9 @@ TOOLS = [
         "whether each runs, its CPU and its disk against its allowance, its checkout and worktrees "
         "with each one's branch, the tracker item of a lane skein_lane made, and its state "
         "(job-running, job-waiting, in-use, idle, box-stopped), and its skein-jobs with their "
-        "place in the queue. Written each minute; boxes of other repos are never in it. Whether a "
-        "lane is writing, reviewing or waiting for CI is not in it.",
+        "place in the queue and, for a waiting one, start_secs: roughly how many seconds until it "
+        "is likely to start, when skein can guess. Written each minute; boxes of other repos are "
+        "never in it. Whether a lane is writing, reviewing or waiting for CI is not in it.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
