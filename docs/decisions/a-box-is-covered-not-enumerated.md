@@ -72,14 +72,14 @@ says in as many words that the tree its user works in "is not in the sandbox at 
 stronger than the read-only bind it replaced.
 
 The cover was the second half, and it is built. The launcher is *given* the mount set, tmpfses every
-path in it (`src/box-session.sh:2609`) and binds back only the one store this box is entitled to
-(`src/box-session.sh:2617`) — the inversion §9.5.2 asks for, not an enumeration. So:
+path in it (`src/box-session.sh:2623`) and binds back only the one store this box is entitled to
+(`src/box-session.sh:2631`) — the inversion §9.5.2 asks for, not an enumeration. So:
 
 - **across repos, the file boundary holds for a covered box.** Another repo's store, launch specs
   and status are under a tmpfs. It does not hold for an **uncovered** one: a launcher already
   installed in a running sandbox predates the mount set and passes none, and that is deliberately
   read as "no cover" rather than "cover with nothing bound back", which would take every box's store
-  away (`src/box-session.sh:2584`). A fleet that has not had its boxes restarted onto a current
+  away (`src/box-session.sh:2598`). A fleet that has not had its boxes restarted onto a current
   launcher is still in the old state.
 - **the box → host code-execution path has lost both of its named instances, and its shape
   survives.** The two host-side git calls this section cited ran against a repo's *working checkout*
@@ -199,7 +199,7 @@ leaving them to be discovered.
    repo adopted in place; there is no `work` field on `Repo` and no adopted repo to have one (§6),
    and the argument survives its loss intact, because one arbitrary path is enough to defeat a rule
    written over a root. **Built**: the launcher is *given* the mount set rather than learning it, as
-   `SKEIN_FLEET_MOUNTS` from `mount_manifest` (`src/fleet/start.rs:89`), and each box gets back only its
+   `SKEIN_FLEET_MOUNTS` from `mount_manifest` (`src/fleet/start.rs:87`), and each box gets back only its
    own repo's store. `tmpfs` the whole of the state root and bind
    back the short list a box needs — which is what the launcher's `--tmpfs "$fleet_root_dir"`
    already does for the fleet root (`grep -n 'tmpfs "\$fleet_root_dir"' src/box-session.sh`). Enumerating what to *hide* is the wrong direction and an earlier revision froze that
@@ -515,9 +515,12 @@ leaving them to be discovered.
 **A box's ceiling is reported, because nothing on the host could read it.** The launcher records
 what it managed to apply in `limits.state` under the box's own root — which is *inside the sandbox* —
 so "an uncapped box says so" was true only of a file no surface could open, and a box with no
-ceiling looked exactly like a box with one from the board, `skein doctor` and the API alike. It now
-travels the way the anchor and the launcher revision do: on the launcher's stdout, into the placement
-record, where a board tick reads it for nothing.
+ceiling looked exactly like a box with one from the board, `skein doctor` and the API alike. It was
+moved onto the launcher's stdout, into the placement record, where a board tick reads it for nothing;
+since box-spec slice 5 it is a file again, `limits.state` in the box's host state directory, which a
+covered box has read-only, so no box can write itself `capped` (SKEIN-1942,
+`a_box_that_writes_capped_where_its_ceiling_is_read_is_still_read_as_uncapped`). The workshop box
+skips the cover and could; it is the one box trusted with the fleet anyway.
 
 And the cgroup is made **whether or not there is a ceiling to write into it**. It does two jobs and
 only one of them is optional: it is also the box's identity as a set of processes, which is what

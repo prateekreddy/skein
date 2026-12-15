@@ -383,6 +383,14 @@ pub(super) async fn api_set_settings(Json(patch): Json<serde_json::Value>) -> Re
                 refused = Some(why.clone());
                 return Err(why);
             }
+            // A per-box size that does not parse (SKEIN-1942), which a start would otherwise
+            // have to replace with skein's own share.
+            if let Some(why) =
+                skein::fleet::box_memory_problem(&next.box_memory_max, &next.box_memory_high)
+            {
+                refused = Some(why.clone());
+                return Err(why);
+            }
             *c = next;
             Ok(())
         })
@@ -416,6 +424,49 @@ pub(super) async fn api_set_settings(Json(patch): Json<serde_json::Value>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A per-box memory size that does not parse is refused on save, with the sentence in a 400
+    /// and nothing written; a size is saved** (SKEIN-1942).
+    ///
+    /// What would make it fail: `api_set_settings` not asking `box_memory_problem` (the text is
+    /// saved, answered 200, and a start would have to set it aside).
+    #[test]
+    fn a_per_box_memory_size_that_does_not_parse_is_refused_and_nothing_is_saved() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("1942");
+        let mut env = super::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let post = |body: serde_json::Value| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a tokio runtime for this test's body")
+                .block_on(async {
+                    let response = api_set_settings(Json(body)).await;
+                    let status = response.status();
+                    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                        .await
+                        .unwrap();
+                    (status, String::from_utf8_lossy(&body).to_string())
+                })
+        };
+        for (key, value) in [("box_memory_max", "lots"), ("box_memory_high", "0g")] {
+            let (status, why) = post(serde_json::json!({ key: value }));
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{key}={value}: {why}");
+            assert!(why.contains("is not a size"), "{key}={value}: {why}");
+            let stored = skein::config::load_config();
+            assert_eq!(
+                (
+                    stored.box_memory_max.as_str(),
+                    stored.box_memory_high.as_str()
+                ),
+                ("", ""),
+                "a refused size was written"
+            );
+        }
+        let (status, why) = post(serde_json::json!({ "box_memory_max": "18g" }));
+        assert_eq!(status, StatusCode::OK, "{why}");
+        assert_eq!(skein::config::load_config().box_memory_max, "18g");
+    }
 
     /// **The browser store's limits are refused on save when the cap is over the budget, under
     /// 512 MB, or not a whole size, with the sentence in a 400 and nothing written; a good pair is
@@ -746,29 +797,66 @@ mod tests {
 
     /// No security-deciding setting is read out of the directory a box writes (docs/decisions/a-box-is-covered-not-enumerated.md, R8).
     ///
-    /// A source assertion, because that is what this is about: the failure is not a wrong value, it
-    /// is a *path*, and a path is a string somebody types. Two of these were reading `git-scope` (a
-    /// setting since removed, SKEIN-1643) and `disk` straight from `box_state` — the enforced
-    /// values were always read from `declared/`, so a box could not promote itself, but it could
-    /// tell this panel that its own setting was something else. The next thing anybody does with
-    /// a settings panel is press Save.
+    /// A box writes its own `box_state` directory, so a disk allowance, a workshop flag or an
+    /// identity planted there must not be what the settings panel says the box has: the next thing
+    /// a person does with that panel is press Save. What skein decided is under `declared/`, read
+    /// through `declared_read`. So a box's own directory holds one of each, `declared/` holds only
+    /// a disk allowance, and the panel is asked.
     ///
-    /// `declared_read` is the only way in, and it also warns about a value left at the old path
-    /// rather than believing it.
+    /// The identity in force with none of the box's own is the host's git config, so the test pins
+    /// that config to a fixture and reads the fixture's committer back: a test must never read the
+    /// person's own name and email.
+    ///
+    /// What would make this fail: any of the three read out of `box_state` again, or the committer
+    /// in force taken from anything but the host's git config.
     #[test]
     fn a_boxs_own_directory_is_not_where_its_settings_are_read_from() {
-        let me = server_source();
-        for flag in ["privileged", "disk", "identity"] {
-            let out_of_the_box = format!("box_state(&name)).join(\"{flag}\")");
-            assert!(
-                !me.contains(&out_of_the_box),
-                "`{flag}` is read out of the box's own directory, which the box writes"
-            );
-        }
-        assert!(
-            me.contains("declared_read(&name, \"disk\")"),
-            "the settings panel stopped reading these through `declared_read`"
+        let _env = super::env_lock();
+        let home = super::scratch_dir("r8");
+        let gitconfig = home.join("gitconfig");
+        std::fs::write(
+            &gitconfig,
+            "[user]\n\tname = Fixture Host\n\temail = host@example.invalid\n",
+        )
+        .unwrap();
+        let mut env = super::env_pins();
+        env.set("SKEIN_HOME", home.join("home"))
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_LS_CMD", "printf '[]'")
+            .set("SKEIN_WARDEN", "127.0.0.1:1")
+            .set("HOME", home.join("person"))
+            .set("GIT_CONFIG_GLOBAL", &gitconfig)
+            .set("GIT_CONFIG_SYSTEM", "/dev/null")
+            .set("GIT_CONFIG_NOSYSTEM", "1");
+        let name = skein::util::Name::new("web-main").unwrap();
+        let own = std::path::PathBuf::from(skein::fleet::box_state(&name));
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("disk"), "999g\n").unwrap();
+        std::fs::write(own.join("privileged"), "1\n").unwrap();
+        std::fs::write(own.join("identity"), "Mallory\nmallory@example.invalid\n").unwrap();
+        skein::fleet::set_box_disk_limit(&name, Some("5g")).unwrap();
+
+        let shown: serde_json::Value = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let r = api_box_settings(Path("web-main".to_string())).await;
+                let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                serde_json::from_slice(&bytes).unwrap()
+            });
+        assert_eq!(shown["own_disk"], "5g", "{shown}");
+        assert_eq!(shown["privileged"], false, "{shown}");
+        assert_eq!(shown["own_git_name"], "", "{shown}");
+        assert_eq!(shown["own_git_email"], "", "{shown}");
+        assert_eq!(shown["effective_git_name"], "Fixture Host", "{shown}");
+        assert_eq!(
+            shown["effective_git_email"], "host@example.invalid",
+            "{shown}"
         );
+        drop(env);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// **A box name is checked where a settings request enters, and a bad one touches nothing**

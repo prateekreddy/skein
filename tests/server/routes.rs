@@ -374,6 +374,107 @@ fn slow_fleet_snapshot_does_not_starve_concurrent_requests() {
     let _ = slow.join();
 }
 
+/// **A fleet read that stalls holds up only itself** (SKEIN-1969): the board's snapshot
+/// (`load_views`) runs on the blocking pool, so while one is stuck, a cheap request on the same
+/// server is still answered at once.
+///
+/// The guard `slow_fleet_snapshot_does_not_starve_concurrent_requests` keeps goes with
+/// `$SKEIN_LS_CMD` (SKEIN-1513), the seam that made its snapshot slow. This one stalls a read the
+/// snapshot makes on every call and that does not go through `sbx`: the heavy-work queue,
+/// `$SKEIN_HOME/jobs/queue.json`, read with a plain `read_to_string` (`jobs::read_queue`). Made a
+/// FIFO, that read parks in `open` until something opens it for writing, which this test does when
+/// it has timed the cheap request. Not the liveness sweep, which is the other stall a box can
+/// cause: it is behind a gate that, once warm, serves the remembered answer while it refreshes, and
+/// the server's own start warms it.
+///
+/// One async worker (`TOKIO_WORKER_THREADS=1`), as before, so that an inline read would block the
+/// only thread that could answer the cheap request, every time rather than sometimes.
+///
+/// What would make it fail: `api_boxes` calling `load_views` on the async worker instead of through
+/// `spawn_blocking` (`cheap`), proved by doing it. `stalled` is the test's own precondition: if the
+/// snapshot stops reading the queue, or reads it in a way a FIFO cannot hold, the snapshot was
+/// never slow, and a fast cheap request would prove nothing.
+#[test]
+fn a_stalled_fleet_read_does_not_hold_up_other_requests() {
+    let home = token_home("stall");
+    let (child, addr) = serving(
+        skein_server()
+            .env("TOKIO_WORKER_THREADS", "1")
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            // The warden too, where nothing listens — see the first spawn above.
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+
+    // Made after the server is serving, so its start is not the read that stalls.
+    let queue = home.to_path_buf().join("jobs/queue.json");
+    std::fs::create_dir_all(queue.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&queue);
+    let c = std::ffi::CString::new(queue.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path this function owns, for the length of the call.
+    assert_eq!(
+        unsafe { libc::mkfifo(c.as_ptr(), 0o600) },
+        0,
+        "a FIFO at {}: {}",
+        queue.display(),
+        std::io::Error::last_os_error()
+    );
+    // Lets every read parked on the FIFO go however this test ends, a failed assertion included:
+    // opened read-write, which never waits, it is the writer they wait for, and the path is gone
+    // before it closes, so no read after it can park again.
+    struct Release(PathBuf);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let writer = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.0);
+            let _ = std::fs::remove_file(&self.0);
+            std::thread::sleep(Duration::from_millis(100));
+            drop(writer);
+        }
+    }
+    let release = Release(queue);
+
+    let slow_addr = addr.clone();
+    let slow = std::thread::spawn(move || {
+        let t0 = Instant::now();
+        let (st, _) = http_get(&slow_addr, "/api/boxes");
+        (st, t0.elapsed())
+    });
+    // Long enough for the snapshot to reach the queue.
+    std::thread::sleep(Duration::from_millis(300));
+    // Waited for here rather than inside `http_get`, whose retries would outlast the stall and
+    // fail naming the socket instead of the freeze.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cheap_addr = addr.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(http_get(&cheap_addr, "/vendor/xterm.js").0);
+    });
+    let st = rx
+        .recv_timeout(Duration::from_millis(1000))
+        .unwrap_or_else(|_| {
+            panic!(
+                "cheap: a request was held for over a second while a fleet snapshot was stalled; \
+                 load_views is running on the sole async worker rather than the blocking pool \
+                 (the idle-terminal freeze)"
+            )
+        });
+    assert_eq!(st, 200);
+    std::thread::sleep(Duration::from_millis(1500));
+    drop(release);
+    let (st, took) = slow.join().expect("the snapshot request");
+    assert_eq!(st, 200);
+    assert!(
+        took >= Duration::from_millis(1500),
+        "stalled: the snapshot answered in {took:?}, before its read of the jobs queue was let go, \
+         so it was never stalled and the cheap request's time proves nothing"
+    );
+}
+
 /// Saving settings must never clear a setting the screen does not render.
 ///
 /// Every `Config` field has a serde default, so a partial body deserialized straight into one turns
@@ -581,6 +682,58 @@ fn a_boxs_settings_say_whether_it_is_covered() {
         exposure("adrift-main"),
         "uncovered",
         "a box whose name matches no repository is uncovered"
+    );
+}
+
+/// **A test's server does not serve the identity of whoever runs the suite**.
+///
+/// With nothing of a box's own, the committer the settings pane shows is the host's git config
+/// (`fleet::box_identity`). Here the server is started as a runner's machine would start it: none
+/// of the git config pins `common::skein_server` adds, and a `$HOME` whose `.gitconfig` names
+/// somebody. The answer is no committer at all, because a test process reads the host's identity
+/// from `/dev/null` unless it names a config of its own.
+///
+/// What makes this fail: the test-only blanking in `box_identity_with` removed, which serves
+/// `Runner Person`.
+#[test]
+fn a_test_server_does_not_serve_the_identity_of_whoever_runs_it() {
+    let dir = doorway_stopped(Scratch::temp("skein-runner-it"));
+    std::fs::create_dir_all(dir.join("private")).unwrap();
+    std::fs::write(dir.join("private/api-token"), API_TOKEN).unwrap();
+    let runner = dir.join("runner");
+    std::fs::create_dir_all(&runner).unwrap();
+    std::fs::write(
+        runner.join(".gitconfig"),
+        "[user]\n\tname = Runner Person\n\temail = runner@example.invalid\n",
+    )
+    .unwrap();
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", dir.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&dir))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("HOME", &runner)
+            .env("XDG_CONFIG_HOME", &runner)
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("GIT_CONFIG_SYSTEM")
+            .env_remove("GIT_CONFIG_NOSYSTEM")
+            .env_remove("SKEIN_SHARED")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+
+    let (_, body) = http_get(&addr, "/api/boxes/alpha-main/settings");
+    let v: serde_json::Value =
+        serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("null")).unwrap_or_default();
+    assert_eq!(
+        (
+            v["effective_git_name"].as_str(),
+            v["effective_git_email"].as_str()
+        ),
+        (Some(""), Some("")),
+        "a test's server served the committer of the machine running it: {body}"
     );
 }
 

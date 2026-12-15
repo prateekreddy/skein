@@ -2,14 +2,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loginClosed, loginForCheck, loginItems, loginLive, loginOutcome, loginRestartAlso, loginRestarted, loginRestarts, loginsAndItems } from "../src/login.mjs";
 
-// `/api/health`'s two login fields, spelled the way `HealthReport` serialises them.
-const dead = (extra = {}) => ({ runtime: "claude", expired_at: "2026-08-22T10:00:00Z", ...extra });
+// A dead login's `/api/queue` row, spelled the way `queue::login_row` serialises it (SKEIN-1964).
+const dead = (extra = {}) => ({ source: "login", need: "you", name: "claude", asked: "2026-08-22T10:00:00Z", ...extra });
 const stamp = iso => `<${iso}>`;
 
-// What would make it fail: a dead login left out of the Inbox (the queue has no row for it), one
-// per entry rather than one per runtime, or the runtime not carried for the button to sign into.
+// What would make it fail: a dead login's queue row left out of the Inbox, one item per row rather
+// than one per runtime, another row read as a login, or the runtime not carried for the button to
+// sign into.
 test("each runtime whose fleet login is dead is one Inbox item that offers its login", () => {
-  const items = loginItems({ expired_logins: [dead(), dead({ expired_at: "2026-08-23T10:00:00Z" }), dead({ runtime: "codex" }), { runtime: "" }] }, stamp);
+  const items = loginItems([dead(), dead({ asked: "2026-08-23T10:00:00Z" }), dead({ name: "codex" }), dead({ name: "" }),
+    { source: "setup", name: "claude" }], stamp);
   assert.deepEqual(items.map(i => [i.key, i.source, i.tag, i.check, i.login, i.bad]), [
     ["login/claude", "login", "Sign in", "claude login", "claude", true],
     ["login/codex", "login", "Sign in", "codex login", "codex", true],
@@ -17,14 +19,14 @@ test("each runtime whose fleet login is dead is one Inbox item that offers its l
   assert.equal(items[0].fix, "Log in to claude, below, opens its sign-in in a terminal here, and this goes once it works.");
   assert.match(items[0].stops, /a box that starts or restarts has no working login/);
   assert.deepEqual(loginItems(null), []);
-  assert.deepEqual(loginItems({ expired_logins: [] }), []);
+  assert.deepEqual(loginItems([]), []);
 });
 
 // What would make it fail: the moment printed as the server wrote it, or dropped.
 test("a credential that expired says when, in the reader's zone", () => {
-  const [expired] = loginItems({ expired_logins: [dead()] }, stamp);
+  const [expired] = loginItems([dead()], stamp);
   assert.equal(expired.text, "The fleet's claude login expired <2026-08-22T10:00:00Z>.");
-  const [bare] = loginItems({ expired_logins: [{ runtime: "claude" }] }, stamp);
+  const [bare] = loginItems([dead({ asked: "" })], stamp);
   assert.equal(bare.text, "The fleet's claude login expired.");
 });
 
@@ -44,9 +46,9 @@ test("the agent-login check offers the login only while the fleet holds no worki
 // the agent-login row not carrying the login it offers.
 test("the Inbox lists the dead logins first, then the queue's items in their order", () => {
   const queue = [{ key: "question/a/q-1", source: "question" }, { key: "setup/agent_login/", source: "setup", check: "agent_login" }];
-  const all = loginsAndItems(queue, { logins: [], expired_logins: [dead()] }, stamp);
+  const all = loginsAndItems([dead()], queue, { logins: [] }, stamp);
   assert.deepEqual(all.map(i => [i.key, i.login || ""]), [["login/claude", "claude"], ["question/a/q-1", ""], ["setup/agent_login/", "claude"]]);
-  assert.deepEqual(loginsAndItems(queue, null).map(i => i.key), ["question/a/q-1", "setup/agent_login/"]);
+  assert.deepEqual(loginsAndItems([], queue, null).map(i => i.key), ["question/a/q-1", "setup/agent_login/"]);
 });
 
 // What would make it fail: the coaching line reported as what happened when a login was abandoned
@@ -64,7 +66,7 @@ test("a terminal's outcome is the server's sentence, never its coaching", () => 
 // nothing about what to do next.
 test("whether the sign-in worked is health's answer, and a failed one says what to do next", () => {
   assert.equal(loginLive({ logins: ["claude"], expired_logins: [] }, "claude"), true);
-  assert.equal(loginLive({ logins: ["claude"], expired_logins: [dead()] }, "claude"), false);
+  assert.equal(loginLive({ logins: ["claude"], expired_logins: [{ runtime: "claude", expired_at: "2026-08-22T10:00:00Z" }] }, "claude"), false);
   assert.equal(loginLive({ logins: [], expired_logins: [] }, "claude"), false);
   assert.equal(loginLive(null, "claude"), false);
   assert.deepEqual(loginClosed("claude", "every new box inherits this claude login", true),
@@ -88,9 +90,9 @@ test("once the fleet's login works, the sign-in row offers a restart of each box
   assert.deepEqual(loginRestarts(row, null), []);
   assert.deepEqual(loginRestarts(row, { logins: ["claude"], agent_login: { detail: "web-main has no Claude login" } }), []);
   assert.deepEqual(loginRestarts({ ...row, check: "agent_trust" }, { logins: ["claude"], agent_login: named }), []);
-  const live = loginsAndItems([row], { logins: ["claude"], expired_logins: [], agent_login: named });
+  const live = loginsAndItems([], [row], { logins: ["claude"], expired_logins: [], agent_login: named });
   assert.deepEqual(live.map(i => [i.login || "", i.restarts || []]), [["", ["web-main", "api-fix"]]]);
-  const none = loginsAndItems([row], { logins: [], expired_logins: [], agent_login: named });
+  const none = loginsAndItems([], [row], { logins: [], expired_logins: [], agent_login: named });
   assert.deepEqual(none.map(i => [i.login || "", i.restarts || []]), [["claude", []]]);
 });
 

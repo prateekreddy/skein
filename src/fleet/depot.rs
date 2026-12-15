@@ -1,11 +1,12 @@
 //! The fleet depot: one read-only copy of each version of an artifact, for every box, filled by
 //! skein and by no box (SKEIN-1372, `docs/design/box-environment.md` §6).
 //!
-//! SKEIN-1341 built this shape once for Playwright browsers (`fleet::browsers`). This is the same
-//! mechanism with the browser taken out, so that each further kind of artifact is a [`Kind`]
-//! declaration and a fetch, and nothing else:
+//! SKEIN-1341 built this shape once for Playwright browsers (`fleet::browsers`), and this was the
+//! same mechanism with the browser taken out. The browsers are one of its kinds now (SKEIN-1383),
+//! so each kind of artifact is a [`Kind`] declaration and a fetch, and nothing else:
 //!
-//!   * **The kind's directory**, [`kind_dir`]: `<fleet root>/.skein/depot/<kind>/<entry>`, one
+//!   * **The kind's directory**, [`kind_dir`]: `<fleet root>/.skein/depot/<kind>/<entry>`, or the
+//!     path under `.skein` a kind keeps ([`Kind::at`]: the browsers keep `.skein/browsers`), one
 //!     directory per version. The launcher binds what a box uses read-only, and a covered box sees
 //!     all of `.skein` read-only besides.
 //!   * **The fill**, [`fill_with`]: the kind's fetch runs in a throwaway bwrap namespace
@@ -47,6 +48,15 @@ pub enum Links {
 pub struct Kind {
     /// The directory under `.skein/depot`, and the word the cockpit uses.
     pub name: &'static str,
+    /// Where under `.skein` the kind keeps its entries instead of `depot/<name>`, when it does. The
+    /// Playwright browsers (`fleet::browsers`) are a kind of their own, and keep `.skein/browsers`:
+    /// the store predates the depot, and every box's links and the launcher's bind name that path.
+    pub at: Option<&'static str>,
+    /// One of its entries, with its article, for what a refused fill says: `an agent-cli entry`.
+    pub noun: &'static str,
+    /// Top-level names a fetch leaves beside its entries that are its own bookkeeping, neither
+    /// published nor judged: Playwright's `.links`, its record of which project uses what.
+    pub bookkeeping: &'static [&'static str],
     /// Whether a top-level name is the shape of one of this kind's entries. It becomes a path in
     /// the depot and in every box, so it is checked as strictly as a path component must be.
     pub entry_is_nameable: fn(&str) -> bool,
@@ -66,7 +76,10 @@ pub fn depot_dir() -> String {
 
 /// One kind's directory: its entries, and its staging.
 pub fn kind_dir(kind: &Kind) -> PathBuf {
-    Path::new(&depot_dir()).join(kind.name)
+    match kind.at {
+        Some(at) => Path::new(&fleet_root()).join(".skein").join(at),
+        None => Path::new(&depot_dir()).join(kind.name),
+    }
 }
 
 /// Where a fill stages, **inside the kind's directory**, so the publish is a rename within one
@@ -93,7 +106,7 @@ pub struct Fill {
 /// The script that runs a fill's fetch in a namespace of its own, which sees nothing of the fleet
 /// and writes nothing but `stage`.
 ///
-/// The same namespace `fleet::browsers` fills in (SKEIN-1341), with the fetch, its variables and
+/// The namespace `fleet::browsers` first filled in (SKEIN-1341), with the fetch, its variables and
 /// its read-only extras as arguments. **What is in it**: `/usr`, `/etc` and the merged-usr links
 /// read-only, a fresh `/proc`, `/dev` and `/tmp`, the network, and `stage` read-write at `/stage`.
 /// **What is not**: the fleet root, so no box and no `.skein`; `/run`, so no `docker.sock`; the
@@ -199,15 +212,21 @@ pub fn verify(out: &Path, kind: &Kind) -> Result<Staged, String> {
     for item in names {
         let item = item.map_err(|e| format!("cannot read what was staged: {e}"))?;
         let name = item.file_name().to_string_lossy().into_owned();
+        if kind.bookkeeping.contains(&name.as_str()) {
+            continue;
+        }
         if !(kind.entry_is_nameable)(&name) {
             return Err(format!(
-                "the fetch staged {name:?}, which is not the name of a {} entry",
-                kind.name
+                "the fetch staged {name:?}, which is not {}",
+                kind.noun
             ));
         }
         let entry = out.join(&name);
-        if !std::fs::symlink_metadata(&entry).is_ok_and(|m| m.is_dir()) {
-            return Err(format!("{name} is not a directory"));
+        match std::fs::symlink_metadata(&entry) {
+            Ok(m) if m.is_dir() => {}
+            // An entry's top is never a link, whatever the kind allows inside one.
+            Ok(m) if m.file_type().is_symlink() => return Err(format!("{name} is a link")),
+            _ => return Err(format!("{name} is not a directory")),
         }
         // Each file with more than one link, by (device, inode): its link count, the names the walk
         // has met in this entry, and the first of them, to name it in a refusal.
@@ -286,9 +305,13 @@ pub fn verify(out: &Path, kind: &Kind) -> Result<Staged, String> {
 }
 
 /// Take write permission off every file under `dir`, following nothing, and group and other write
-/// off every directory. Execute bits stay. Directories keep their owner's write bit, for the reason
-/// `fleet::browsers` gives: what makes the depot read-only in a box is the bind, and a directory
-/// without it would make a plain `rm -rf` of the fleet root fail.
+/// off every directory. Execute bits stay: a browser or a CLI is a program.
+///
+/// **Directories keep their owner's write bit, deliberately.** What makes the depot read-only in a
+/// box is the read-only bind, not a mode: every box runs as the uid that owns these files, so a
+/// mode is one `chmod` away for anything that can reach them writable. A directory without its
+/// write bit would cost something real, though: a plain `rm -rf` of the fleet root, which the
+/// sandbox's own teardown and a test fixture's cleanup both are, fails on it.
 pub(crate) fn make_read_only(dir: &Path) -> Result<(), String> {
     let set = |path: &Path, mode: u32| -> Result<(), String> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
@@ -438,13 +461,14 @@ pub fn kind_bytes(kind: &Kind) -> u64 {
 
 /// Why a fill of `kind` cannot start now, or `None` when there is room for one.
 pub fn no_room(kind: &Kind, used: u64) -> Option<String> {
-    (used + kind.fill_cap > kind.budget).then(|| {
+    (used.saturating_add(kind.fill_cap) > kind.budget).then(|| {
         format!(
-            "The fleet's {} store is full: {} MB of {} MB. New versions wait. Remove versions no \
-             box uses to make room.",
+            "The fleet's {} store is full: {} MB of {} MB, with room needed for a {} MB fetch. New \
+             versions wait. Clean versions no box uses to make room.",
             kind.name,
             used >> 20,
-            kind.budget >> 20
+            kind.budget >> 20,
+            kind.fill_cap >> 20
         )
     })
 }
@@ -499,10 +523,10 @@ fn fill_staged(
 }
 
 /// Leftovers of a fill this process did not finish. Only while holding the fill lock, so never
-/// under a fill in progress.
-pub fn sweep_staging(kind: &Kind) {
+/// under a fill in progress. `false` when a fill or a clean holds the lock, and nothing was swept.
+pub fn sweep_staging(kind: &Kind) -> bool {
     let Ok(_one) = FILLING.try_lock() else {
-        return;
+        return false;
     };
     for e in std::fs::read_dir(staging_root(kind))
         .into_iter()
@@ -511,6 +535,7 @@ pub fn sweep_staging(kind: &Kind) {
     {
         let _ = remove_tree(&e.path());
     }
+    true
 }
 
 /// What [`remove_unused`] removed.
@@ -617,6 +642,9 @@ mod tests {
 
     const NO_LINKS: Kind = Kind {
         name: "test-plain",
+        at: None,
+        noun: "a test-plain entry",
+        bookkeeping: &[],
         entry_is_nameable: simple,
         links: Links::Refused,
         fill_cap: 1 << 30,

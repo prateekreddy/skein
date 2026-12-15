@@ -144,7 +144,8 @@ fn statusline_cmd() -> String {
 /// and these), the ones the attach shell and the tracker run, and the status line. Installed into
 /// the turn-state variant's [`PLUGIN_PROBE_DIR`]. A helper left in the store is one a
 /// sibling box can rewrite and this box then runs as it starts.
-/// `every_start_helper_runs_from_the_read_only_plugin` holds every caller to this list.
+/// `every_start_helper_runs_from_the_read_only_plugin` holds every caller skein builds to this
+/// list, and `tools/plugin-script-check.py` the kit's lines.
 fn start_helpers() -> [(&'static str, &'static str); 4] {
     [
         ("sync-install.sh", SYNC_INSTALL_SH),
@@ -255,7 +256,8 @@ pub(crate) const TRACKER_READ_TOOLS: [&str; 4] = [
 /// hook runs, and every script one of those runs in turn. A script left out of
 /// this list and run by one that is in it is a script a sibling box can still rewrite, which is why
 /// the siblings are here: `sandbox-bootstrap.sh` runs `shared-home.sh`, `agent-guide.sh` and
-/// `mailbox.sh` from its own directory, and every one of them sources `box-self.sh` from its own directory (SKEIN-1174). `plugin_probe_scripts_are_every_script_a_hook_runs` holds the list to that.
+/// `mailbox.sh` from its own directory, and every one of them sources `box-self.sh` from its own
+/// directory (SKEIN-1174). `tools/plugin-script-check.py` holds the list to that.
 fn plugin_probe_scripts() -> [(&'static str, &'static str); 12] {
     [
         ("box-self.sh", BOX_SELF_SH),
@@ -273,12 +275,46 @@ fn plugin_probe_scripts() -> [(&'static str, &'static str); 12] {
     ]
 }
 
+/// The file under the plugin's `probe/` that holds [`probe_revision`].
+pub(crate) const PROBE_REVISION: &str = "probe-revision";
+
+/// The file under the plugin's `probe/` that holds [`runtime_manifest`].
+pub(crate) const RUNTIMES_TSV: &str = "runtimes.tsv";
+
+/// One row per [`RUNTIME_ADAPTERS`] entry, tab-separated: id, label, executable, instruction file
+/// and instruction override. The kit reads it to find the selected runtime's instruction file and
+/// which runtimes the box can run; `sandbox-bootstrap.sh` reads it to refresh every runtime's
+/// guidance.
+///
+/// Installed in the plugin as [`RUNTIMES_TSV`], read-only to every box. It was the store's
+/// `skein/runtimes.tsv`, which every box of the repo could rewrite to decide what a sibling's
+/// start did with its runtime (SKEIN-1962).
+pub(crate) fn runtime_manifest() -> String {
+    RUNTIME_ADAPTERS
+        .iter()
+        .map(|runtime| {
+            format!(
+                "{}\t{}\t{}\t{}\t{}\n",
+                runtime.info.id,
+                runtime.info.label,
+                runtime.info.executable,
+                runtime.instruction_file,
+                runtime.instruction_override
+            )
+        })
+        .collect()
+}
+
 /// Content-derived revision for lifecycle *wiring* loaded when an agent starts. Probe scripts live
 /// on the shared mount and update in place, so hashing their bodies made harmless docs/implementation
 /// edits demand agent restarts. Only generated hook configuration belongs here — the store's
 /// settings and the plugin's turn-state hooks, since a box loads each of them only when its agent
 /// starts.
-fn probe_revision() -> String {
+///
+/// Installed in the plugin as [`PROBE_REVISION`], where a box's start reads it, and asked of this
+/// build directly by `signals::probe_is_stale`. It was the store's `skein/probe-revision`, which
+/// every box of the repo could rewrite to make every sibling's row read `stale` (SKEIN-1954).
+pub(crate) fn probe_revision() -> String {
     let mut hash = 0xcbf29ce484222325u64;
     let claude = serde_json::to_vec(&store_settings(&serde_json::json!({}))).unwrap_or_default();
     let plugin = serde_json::to_vec(&turn_state_hooks()).unwrap_or_default();
@@ -289,6 +325,16 @@ fn probe_revision() -> String {
         }
     }
     format!("{hash:016x}")
+}
+
+/// **Once, at start: each box's reports out of every store skein reads** (SKEIN-1896): what these
+/// scripts and the plugin wrote into a store's `status/`, `sessions/` and `tasks/` before each box
+/// had a directory of its own ([`crate::reports::carry_old_reports_from`]); and each launch spec a
+/// store still holds, into skein's own home (SKEIN-1954, [`crate::repos::carry_launch_specs_from`]).
+/// How many moved.
+pub fn carry_old_reports() -> usize {
+    let stores = all_stores();
+    crate::reports::carry_old_reports_from(&stores) + crate::repos::carry_launch_specs_from(&stores)
 }
 
 /// Install skein's turn-state probe into the shared store: write the hook scripts to
@@ -440,31 +486,13 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
     // The shared-folder rules said a third time, until the box guide became their one source
     // (`src/plugin/guide/box-guide.md`, SKEIN-1615). Nothing reads a store's old copy; it goes.
     let _ = fs::remove_file(skein_dir.join("SHARED-HOME.md"));
-    write_atomic(
-        &skein_dir.join("probe-revision"),
-        &skein_dir,
-        format!("{}\n", probe_revision()).as_bytes(),
-    )?;
-    let runtime_manifest = RUNTIME_ADAPTERS
-        .iter()
-        .map(|runtime| {
-            format!(
-                "{}\t{}\t{}\t{}\t{}",
-                runtime.info.id,
-                runtime.info.label,
-                runtime.info.executable,
-                runtime.instruction_file,
-                runtime.instruction_override
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    write_atomic(
-        &skein_dir.join("runtimes.tsv"),
-        &skein_dir,
-        runtime_manifest.as_bytes(),
-    )?;
+    // The hook revision is the plugin's now ([`PROBE_REVISION`], SKEIN-1954), and nothing reads a
+    // store's old copy, which every box of the repo could rewrite; it goes.
+    let _ = fs::remove_file(skein_dir.join("probe-revision"));
+    // The runtime manifest is the plugin's now ([`RUNTIMES_TSV`], SKEIN-1962), and nothing reads a
+    // store's old copy, where any box of the repo could choose which runtime's guidance a sibling's
+    // start wrote and which runtimes its boot report claimed; it goes.
+    let _ = fs::remove_file(skein_dir.join(RUNTIMES_TSV));
 
     Ok(())
 }
@@ -730,6 +758,17 @@ pub fn plugin_install_under(fleet_root: &str) -> Vec<(String, String)> {
         for (file, body) in plugin_probe_scripts() {
             out.push((format!("{dir}/{PLUGIN_PROBE_DIR}/{file}"), body.to_string()));
         }
+        // Beside `sandbox-bootstrap.sh`, and for the kit in the narrow variant: the revision a
+        // start records in its boot report, from where no box can rewrite it (SKEIN-1954).
+        out.push((
+            format!("{dir}/{PLUGIN_PROBE_DIR}/{PROBE_REVISION}"),
+            format!("{}\n", probe_revision()),
+        ));
+        // And the runtime manifest the kit and `sandbox-bootstrap.sh` read (SKEIN-1962).
+        out.push((
+            format!("{dir}/{PLUGIN_PROBE_DIR}/{RUNTIMES_TSV}"),
+            runtime_manifest(),
+        ));
     }
     // What a box runs as it starts (SKEIN-1149): the turn-state variant only,
     // because that is the one [`box_probe_dir`] names.
@@ -1866,11 +1905,17 @@ mod tests {
             // A UserPromptSubmit hook's stdout is injected into the prompt, so it must stay empty.
             assert!(out.stdout.is_empty(), "{box_name} {mode} wrote to stdout");
         };
+        // Each box's own reports, which the launcher makes and the probe never does (SKEIN-1896),
+        // under the fleet root `box_shell` gives the script.
+        let reports = store_tmp.join(".box-script/fleet/.skein/reports");
+        for name in ["alpha", "beta"] {
+            fs::create_dir_all(reports.join(name)).unwrap();
+        }
         report("alpha", "working");
         report("beta", "waiting");
 
         let status = |name: &str| -> serde_json::Value {
-            let p = store.join("status").join(format!("{name}.json"));
+            let p = reports.join(name).join("turn.json");
             serde_json::from_str(
                 &fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
             )
@@ -1879,17 +1924,15 @@ mod tests {
         assert_eq!(status("alpha")["status"], "working");
         assert_eq!(status("beta")["status"], "waiting");
         assert!(
-            !store.join("status").join("skein-fleet.json").exists(),
+            !reports.join("skein-fleet").exists(),
             "a box must never report under the name of the sandbox holding it"
         );
         // The heartbeat is per box too: hook health that pools every box into one log cannot say
-        // WHICH box's probes have gone quiet, which is the only question it is asked.
+        // WHICH box's probes have gone quiet, which is the only question it is asked. In each
+        // box's own reports, where no other box can write it (SKEIN-1948).
         for name in ["alpha", "beta"] {
             assert!(
-                store
-                    .join("hook-log")
-                    .join(format!("{name}.jsonl"))
-                    .exists(),
+                reports.join(name).join("hook-log.jsonl").exists(),
                 "{name} left no heartbeat"
             );
         }
@@ -2110,7 +2153,11 @@ mod tests {
                 if seeded.contains(p) {
                     continue;
                 }
-                let rel = p.strip_prefix(&store).unwrap_or(p).to_string_lossy();
+                let rel = p
+                    .strip_prefix(&store)
+                    .or_else(|_| p.strip_prefix(&fleet_root))
+                    .unwrap_or(p)
+                    .to_string_lossy();
                 assert!(
                     !rel.contains(vm),
                     "{script} filed a signal under the sandbox's name: {rel}"
@@ -2141,13 +2188,22 @@ mod tests {
             }
         };
 
+        // What a probe writes: the store, and since SKEIN-1896 and SKEIN-1948 the box's own reports,
+        // which the launcher makes for `alpha` and nobody else.
+        let reports = fleet_root.join(".skein").join("reports");
+        fs::create_dir_all(reports.join("alpha")).unwrap();
+        let written = || {
+            let mut all = files(&store);
+            all.extend(files(&reports));
+            all
+        };
         for (script, args, stdin) in probes {
             // A fresh pending brief per pass, since box-handoff.sh consumes the one it finds.
             for p in &seeded {
                 fs::write(p, "brief\n").unwrap();
             }
             // 1. The box says who it is. It writes, and under its own name.
-            let before = files(&store);
+            let before = written();
             let out = run(
                 script,
                 args,
@@ -2157,7 +2213,7 @@ mod tests {
                 &fleet_root,
             );
             assert!(out.status.success(), "{script}: {out:?}");
-            let after = files(&store);
+            let after = written();
             assert!(
                 after != before,
                 "{script} wrote nothing at all, so this test is not exercising it"
@@ -2166,10 +2222,10 @@ mod tests {
 
             // 2. A shared sandbox with no SKEIN_BOX: the old chain wrote `skein-fleet.*` here, on
             //    top of whatever already owned that name. Nothing at all is written now.
-            let before = files(&store);
+            let before = written();
             let out = run(script, args, stdin, None, "skein-fleet", &fleet_root);
             assert!(out.status.success(), "{script}: {out:?}");
-            let after = files(&store);
+            let after = written();
             no_sandbox_named(&after, script, "skein-fleet");
             if *script != "sandbox-bootstrap.sh" {
                 // sandbox-bootstrap.sh is the exception and says so in its own comment: most of
@@ -2185,10 +2241,10 @@ mod tests {
 
             // 3. No SKEIN_BOX and no launcher in this sandbox. Fails if box-self.sh's per-VM arm
             //    is put back: the script files under `old-style-box`, the sandbox's name.
-            let before = files(&store);
+            let before = written();
             let out = run(script, args, stdin, None, "old-style-box", &vm_root);
             assert!(out.status.success(), "{script}: {out:?}");
-            let after = files(&store);
+            let after = written();
             no_sandbox_named(&after, script, "old-style-box");
             if *script != "sandbox-bootstrap.sh" {
                 assert_eq!(
@@ -2240,8 +2296,8 @@ mod tests {
         // The signals whose reader can CHECK the filename rather than believe it say so inside the
         // file. Not every probe can: a journal `.md` is opaque bytes with nowhere to put a name,
         // and for it the refusal above is the whole fix.
-        let claims = |kind: &str, name: &str| -> String {
-            let p = store.join(kind).join(format!("{name}.json"));
+        let claims = |file: &str, name: &str| -> String {
+            let p = reports.join(name).join(file);
             let v: serde_json::Value = serde_json::from_str(
                 &fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
             )
@@ -2251,11 +2307,11 @@ mod tests {
                 .unwrap_or_default()
                 .to_string()
         };
-        for kind in ["status", "sessions", "tasks"] {
+        for kind in ["turn.json", "session.json", "task.json"] {
             assert_eq!(
                 claims(kind, "alpha"),
                 "alpha",
-                "{kind}/alpha.json does not say whose it is, so the filename is a claim nothing \
+                "alpha's {kind} does not say whose it is, so the directory is a claim nothing \
                  can check"
             );
         }
@@ -2263,7 +2319,7 @@ mod tests {
         // The reader's half, on the file the probe actually wrote. Read under any other name it is
         // refused rather than believed.
         let status: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(store.join("status").join("alpha.json")).unwrap(),
+            &fs::read_to_string(reports.join("alpha").join("turn.json")).unwrap(),
         )
         .unwrap();
         assert!(crate::signals::signal_is_ours(&status, "alpha"));
@@ -2559,6 +2615,10 @@ mod tests {
         ensure_store(&store).unwrap();
         fs::create_dir_all(tree.join(".claude")).unwrap();
         std::os::unix::fs::symlink(store.join("skein"), tree.join(".claude/skein")).unwrap();
+        // The box's own reports, which the launcher makes, under the fleet root `box_shell` gives
+        // the script: where the badge goes (SKEIN-1948).
+        let reports = home.join(".box-script/fleet/.skein/reports/b1");
+        fs::create_dir_all(&reports).unwrap();
         let out = box_shell(&home)
             .arg(store.join("skein").join("bin").join("box-diff.sh"))
             .env("SKEIN_BOX", "b1")
@@ -2567,17 +2627,16 @@ mod tests {
             .expect("run box-diff.sh");
         assert!(out.status.success());
         let stat: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(store.join("diffs").join("b1.json")).unwrap())
-                .unwrap();
+            serde_json::from_str(&fs::read_to_string(reports.join("diff.json")).unwrap()).unwrap();
         assert_eq!(
             stat["files"], 1,
             "only the box's own file, not develop's two: {stat}"
         );
         // The shortstat is all it writes: the patch and the commit list had no reader (SKEIN-1803).
-        for gone in ["b1.patch", "b1.commits"] {
+        for gone in ["diffs/b1.patch", "diffs/b1.commits", "diffs/b1.json"] {
             assert!(
-                !store.join("diffs").join(gone).exists(),
-                "box-diff.sh still writes {gone}, which nothing reads"
+                !store.join(gone).exists(),
+                "box-diff.sh still writes {gone} into the store, which nothing reads"
             );
         }
     }
@@ -2658,8 +2717,11 @@ mod tests {
                     .expect("bash");
                 assert!(out.status.success(), "{command}: {out:?}");
             };
+            // Into the box's own reports, which the launcher makes (SKEIN-1896).
+            let turn = crate::reports::report("example", crate::reports::TURN);
+            fs::create_dir_all(turn.parent().unwrap()).unwrap();
             let status = || {
-                let text = fs::read_to_string(store.join("status/example.json"))
+                let text = fs::read_to_string(&turn)
                     .unwrap_or_else(|e| panic!("{path}'s hook wrote no state: {e}"));
                 let v: serde_json::Value = serde_json::from_str(&text).expect(&text);
                 v["status"].as_str().unwrap_or_default().to_string()
@@ -2668,7 +2730,7 @@ mod tests {
             assert_eq!(status(), "working", "through {path}");
             run("Stop", r#"box-status.sh" waiting"#);
             assert_eq!(status(), "waiting", "through {path}");
-            fs::remove_file(store.join("status/example.json")).unwrap();
+            fs::remove_file(&turn).unwrap();
         }
     }
 
@@ -2831,67 +2893,18 @@ mod tests {
         assert_eq!(seen, 24 + 24 + 4, "the hooks read are not the whole set");
     }
 
-    /// **A script the plugin installs runs nothing out of the store**, and every sibling it runs
-    /// by its own directory is installed beside it (SKEIN-1144).
-    ///
-    /// Moving the hook's own script is not enough: `sandbox-bootstrap.sh` runs `shared-home.sh`,
-    /// `agent-guide.sh` and `mailbox.sh`, and a helper run from the store is a helper a sibling box
-    /// can rewrite and this box's SessionStart then executes. What would make it fail: any of
-    /// those put back on `$store/skein/bin/…` (a code line names `skein/bin`), or a helper run as
-    /// `$here/<name>` that [`plugin_probe_scripts`] does not install.
-    #[test]
-    fn plugin_probe_scripts_are_every_script_a_hook_runs() {
-        let names: Vec<&str> = plugin_probe_scripts().iter().map(|(n, _)| *n).collect();
-        let mut siblings = 0;
-        for (name, body) in plugin_probe_scripts() {
-            for (n, line) in body.lines().enumerate() {
-                let trimmed = line.trim_start();
-                if trimmed.starts_with('#') {
-                    continue;
-                }
-                let code = line.split(" #").next().unwrap_or(line);
-                assert!(
-                    !code.contains("skein/bin"),
-                    "{name}:{} runs something from the store: {line}",
-                    n + 1
-                );
-                let mut rest = code;
-                while let Some(at) = rest.find("$here/") {
-                    let tail = &rest[at + "$here/".len()..];
-                    let helper: String = tail
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-                        .collect();
-                    if helper.ends_with(".sh") {
-                        assert!(
-                            names.contains(&helper.as_str()),
-                            "{name}:{} runs {helper} beside itself, and the plugin does not \
-                             install it",
-                            n + 1
-                        );
-                        siblings += 1;
-                    }
-                    rest = tail;
-                }
-            }
-        }
-        assert!(
-            siblings >= 3,
-            "sandbox-bootstrap.sh's three helpers were not found, so this checked nothing"
-        );
-    }
-
     /// **Everything a box runs from skein as it starts, rather than from a hook, is a copy skein's
     /// read-only plugin installs under `.skein`**, and nothing runs one out of the store, which
     /// every box of the repo can write (SKEIN-1149).
     ///
-    /// Every caller, read as the shell it is: the kit's provisioning script, the
-    /// attach shell's guide refresh, the tracker's install and refresh, and the
-    /// status line skein sets — fresh, and moved from the store-era default. Each path a caller
-    /// names for one of these helpers is resolved the way the box resolves it
-    /// (`${SKEIN_FLEET_ROOT:-/boxes}` is the fleet root; the kit's `$skein_probe` is its own
-    /// directory's `plugin-turn-state/probe`, and the fleet runs it from `.skein`) and has to be a
-    /// file [`plugin_install_under`] writes there.
+    /// Every caller skein builds the shell of, as it builds it: the attach shell's guide refresh and
+    /// agent guard, the tracker's install and refresh, and the status line skein sets — fresh, and
+    /// moved from the store-era default. Each path a caller names for one of these helpers is
+    /// resolved the way the box resolves it (`${SKEIN_FLEET_ROOT:-/boxes}` is the fleet root) and
+    /// has to be a file [`plugin_install_under`] writes there. The kit is a script of its own, run
+    /// from `.skein` (asserted here); that it names its helpers only from its own directory is a
+    /// rule about its lines, and `tools/plugin-script-check.py` holds it, with the rule that no
+    /// script the plugin installs runs anything out of the store.
     ///
     /// What would make it fail: any caller put back on `$store/skein/bin/…` or on the checkout's
     /// `.claude/skein/bin/…` (the path does not resolve under `.skein`); a helper dropped from
@@ -2911,38 +2924,14 @@ mod tests {
             .map(|(path, _)| path)
             .collect();
 
-        // The kit finds its helpers from where it runs, and the fleet runs it from `.skein`.
-        let kit_probe =
-            r#"skein_probe="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/plugin-turn-state/probe""#;
-        let kit = crate::kit::KIT_STARTUP_SH;
-        assert_eq!(
-            kit.lines()
-                .filter(|l| l.starts_with("skein_probe="))
-                .count(),
-            1,
-            "the kit no longer names its helpers' directory in one place"
-        );
-        assert!(
-            kit.lines().any(|l| l == kit_probe),
-            "the kit's helpers' directory is not its own directory's plugin-turn-state/probe"
-        );
+        // The kit runs its helpers from its own directory (`tools/plugin-script-check.py` holds its
+        // lines to that), so that directory has to be the read-only `.skein`.
         let kit_at = crate::fleet::box_provision_path();
-        let kit_dir = kit_at.rsplit_once('/').expect("a directory").0;
         assert_eq!(
-            kit_dir,
+            kit_at.rsplit_once('/').expect("a directory").0,
             format!("{root}/.skein"),
             "the fleet no longer runs the kit from .skein, so its own directory is not read-only"
         );
-        let kit_probe_dir = format!(
-            "{kit_dir}/{}/{PLUGIN_PROBE_DIR}",
-            crate::runtime::TURN_STATE_PLUGIN
-        );
-        // Its code, without comments.
-        let kit_code: String = kit
-            .lines()
-            .filter(|l| !l.trim_start().starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n");
 
         let status_line = |existing: serde_json::Value| {
             store_settings(&existing)["statusLine"]["command"]
@@ -2952,7 +2941,6 @@ mod tests {
         };
         let mut callers: Vec<(&str, String)> = start_invocations();
         callers.extend([
-            ("the kit", kit_code),
             (
                 "the tracker's forced refresh",
                 crate::tracking::sync_refresh_in_box(true),
@@ -2969,8 +2957,11 @@ mod tests {
             ),
         ]);
 
-        let mut helpers: Vec<&str> = start_helpers().iter().map(|(n, _)| *n).collect();
-        helpers.extend(["shared-home.sh", "agent-guide.sh", "box-self.sh"]);
+        // The start helpers, and the plugin's other scripts, which a caller may run too (the
+        // guide refresh runs `agent-guide.sh`).
+        let starting: Vec<&str> = start_helpers().iter().map(|(n, _)| *n).collect();
+        let mut helpers = starting.clone();
+        helpers.extend(plugin_probe_scripts().iter().map(|(n, _)| *n));
         let mut called = std::collections::BTreeSet::new();
         for (caller, text) in &callers {
             assert!(
@@ -2986,9 +2977,7 @@ mod tests {
                         .rfind(['"', '\'', ' ', '=', ';', '\n'])
                         .map_or(0, |i| i + 1);
                     let named = &text[start..from];
-                    let resolved = named
-                        .replace("${SKEIN_FLEET_ROOT:-/boxes}", root)
-                        .replace("$skein_probe", &kit_probe_dir);
+                    let resolved = named.replace("${SKEIN_FLEET_ROOT:-/boxes}", root);
                     assert!(
                         resolved.starts_with(&format!("{root}/.skein/"))
                             && installed.contains(&resolved),
@@ -3004,56 +2993,12 @@ mod tests {
                 "{caller} names no helper, so this checked nothing"
             );
         }
-        for helper in &helpers {
+        for helper in &starting {
             assert!(
                 called.contains(helper),
                 "nothing runs {helper} any more, so it has no business in start_helpers"
             );
         }
-
-        // And no helper runs anything out of the store in turn.
-        for (name, body) in start_helpers() {
-            for line in body.lines().filter(|l| !l.trim_start().starts_with('#')) {
-                assert!(
-                    !line.contains("$store/skein/bin") && !line.contains("bash \"$store"),
-                    "{name} runs something from the store: {line}"
-                );
-            }
-        }
-    }
-
-    /// **The server a token box registers is one whose `held` and `why` every box allows**
-    /// (SKEIN-1666). `sync-install.sh` names the user-scope server it registers for a box with a
-    /// placed token, and Claude Code lists that server's tools as `mcp__<name>__<tool>`, so the
-    /// name is read out of the script and the two rules are looked for under it, in the list and
-    /// in what the kit's merge reads.
-    ///
-    /// What would make it fail: `mcp__sync__held` or `mcp__sync__why` leaving
-    /// [`TRACKER_READ_TOOLS`] (a token box asks its person for `held`, and skein's mod skips its
-    /// once-a-session ask); the script registering the server under another name with the list
-    /// left as it was; `settings_defaults` writing some other list.
-    #[test]
-    fn the_server_a_token_box_registers_has_its_read_tools_allowed() {
-        let add = "mcp add-json -s user ";
-        let names: Vec<&str> = SYNC_INSTALL_SH
-            .lines()
-            .filter(|l| !l.trim_start().starts_with('#'))
-            .filter_map(|l| l.split_once(add))
-            .filter_map(|(_, rest)| rest.split_whitespace().next())
-            .collect();
-        assert_eq!(names, ["sync"], "the server sync-install.sh registers");
-        let allow = settings_defaults()["allow"].clone();
-        assert_eq!(allow, serde_json::json!(TRACKER_READ_TOOLS));
-        for server in [names[0], "plugin_sync_sync"] {
-            for tool in ["held", "why"] {
-                let rule = format!("mcp__{server}__{tool}");
-                assert!(
-                    TRACKER_READ_TOOLS.contains(&rule.as_str()),
-                    "{rule} is not allowed: {TRACKER_READ_TOOLS:?}"
-                );
-            }
-        }
-        assert_eq!(TRACKER_READ_TOOLS.len(), 4, "held and why, and no other");
     }
 
     /// **A store that sets no `subagentPromptCacheTtl` gets skein's `"1h"`, and one that sets its

@@ -232,16 +232,29 @@ function fixtureTmuxDir(base) {
  * **A fleet that has Claude Code rolled out**, so a box this suite starts goes past
  * `versions::ensure_claude` instead of fetching the floor from npm and testing skein's mod against
  * it (SKEIN-1382): on CI the onboarding suite's first start did exactly that, reached the registry,
- * and failed the test it could not run in a fixture. The entry is an empty directory of the depot,
- * so the launcher binds no command from it and the box runs the fixture's agent, as before. A
- * record the suite wrote itself is left alone.
+ * and failed the test it could not run in a fixture. The entry is laid out as npm lays one out,
+ * the package under `lib/node_modules` and `bin/claude` a relative link into it, because a start
+ * hands over only an entry a box can be given (`versions::cli_is_bindable`, SKEIN-1967): an empty
+ * directory reads as no rollout, and the start goes to fetch one. The box still runs the fixture's
+ * agent. A record the suite wrote itself is left alone.
  */
 function plantClaudeRollout(env) {
   const record = path.join(env.SKEIN_HOME, "versions.json");
   if (fs.existsSync(record)) return;
   const floor = fs.readFileSync(path.join(REPO, "src", "claude-code.version"), "utf8").trim();
   const entry = `claude@${floor}`;
-  fs.mkdirSync(path.join(env.SKEIN_FLEET_ROOT, ".skein", "depot", "agent-cli", entry), { recursive: true });
+  const at = path.join(env.SKEIN_FLEET_ROOT, ".skein", "depot", "agent-cli", entry);
+  const pkg = "@anthropic-ai/claude-code";
+  const program = path.join(at, "lib", "node_modules", pkg, "bin", "claude.exe");
+  fs.mkdirSync(path.dirname(program), { recursive: true });
+  fs.writeFileSync(program, `#!/bin/sh\necho '${floor} (Claude Code)'\n`, { mode: 0o755 });
+  fs.mkdirSync(path.join(at, "bin"), { recursive: true });
+  // Replaced rather than made: a suite that starts a second server on one fleet root, with a fresh
+  // `SKEIN_HOME`, finds the entry already planted, and the link is the one part that cannot be
+  // written over.
+  const link = path.join(at, "bin", "claude");
+  fs.rmSync(link, { force: true });
+  fs.symlinkSync(`../lib/node_modules/${pkg}/bin/claude.exe`, link);
   fs.mkdirSync(env.SKEIN_HOME, { recursive: true });
   fs.writeFileSync(record, JSON.stringify({ current: { claude: { entry, previous: null, at: 0 } } }));
 }
@@ -412,6 +425,13 @@ export async function startServer({ door, env = {}, token = "", cwd = REPO, trie
   // (SKEIN-1637). Before the spread, because `diskask.mjs` pins figures of its own and has to win.
   // Empty means the real `df`, and the line after the spread is what makes that true.
   childEnv.SKEIN_TEST_DISK = ROOMY_TEST_DISK;
+  // **And no git config of the person running the suite.** With nothing of a box's own, the
+  // committer the server shows is the host's git config (`fleet::box_identity`), so a suite's server
+  // would read and serve that person's name and email. CI's runner has none, which is what this
+  // gives every machine. Before the spread, so a suite that needs a committer can name a config.
+  childEnv.GIT_CONFIG_GLOBAL = "/dev/null";
+  childEnv.GIT_CONFIG_SYSTEM = "/dev/null";
+  childEnv.GIT_CONFIG_NOSYSTEM = "1";
   const spawnEnv = { ...childEnv, ...env };
   // `util::test_disk` panics on a value that is not three numbers, rather than falling back to the
   // real `df`. So the empty value a suite passes to ask for the real disk is removed here instead of

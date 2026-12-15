@@ -571,8 +571,9 @@ back from, and no transport to choose (`reach`, `src/place/argv.rs`).
 
 ## How it fits the sbx setup
 
-skein **reads** each repo's store, which that repo's boxes maintain (`sandboxes.json`,
-`mailbox/`), and **drives** `git` and GitHub's API. It owns no state the bootstrap owns. `sbx` is
+skein **reads** each repo's store, which that repo's boxes maintain (`mailbox/`), and each box's own
+reports (`<fleet root>/.skein/reports/<box>/`, its registry entry among them), and **drives** `git`
+and GitHub's API. It owns no state the bootstrap owns. `sbx` is
 host-only, so skein inside the fleet runs none of it; what needs `sbx` is a line it shows a person
 to run.
 
@@ -591,8 +592,9 @@ The subtle case was the 2s fleet-snapshot tick (`load_views` — `sbx ls` + a pe
 idle**" freeze — mid-stream the output flood hid the gap, but at rest a lone keystroke's
 echo waited out the stall. Every `skein::` call in `src/bin/skein-server/` is on `spawn_blocking`
 for this reason; the regression is guarded by
-`slow_fleet_snapshot_does_not_starve_concurrent_requests` in `tests/server/routes.rs` (pins the
-server to one worker, makes `load_views` sleep, and asserts a concurrent request isn't
-blocked). Separately, each accepted connection sets `TCP_NODELAY` (our own accept loop, not
+`a_stalled_fleet_read_does_not_hold_up_other_requests` in `tests/server/routes.rs` (pins the
+server to one worker, makes the jobs queue `load_views` reads a FIFO so the snapshot parks on it,
+and asserts a concurrent request isn't blocked). It replaces a test that made `load_views` sleep
+through the `$SKEIN_LS_CMD` listing, which went with that listing (SKEIN-1513, SKEIN-1969). Separately, each accepted connection sets `TCP_NODELAY` (our own accept loop, not
 `axum::serve`) so Nagle's algorithm can't coalesce single-keystroke packets. Both matter:
 the socket must be fed promptly *and* flushed promptly.

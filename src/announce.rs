@@ -430,10 +430,10 @@ pub fn watch_fleet_disk() -> impl crate::reconcile::Reconciler {
 /// [`watch_fleet_disk`] with the period, the policy and the two measurements as fields — the seam
 /// the timer is tested through.
 ///
-/// The period is here and nowhere else: 300s is untestable by waiting, so a test that could not
-/// choose it could only ever assert the loop was *written*, which is what
-/// [`tests::the_server_is_what_runs_the_announcement`] does and says it cannot do more of. The
-/// fields are private, so the choosing stops at this file's edge.
+/// The period is here and nowhere else: 300s is untestable by waiting, so the timer is tested at a
+/// period the test chooses. That the server runs it, as the `fleet-disk` reconciler, is `tests/server/announce.rs`'s, which
+/// starts the real server on a disk pinned past the line and reads the box's inbox. Private, so the
+/// choosing stops at this file's edge.
 ///
 /// `crate::reconcile::start` runs each pass on the blocking pool and not on the runtime: behind
 /// [`crate::health::disk_health`] is a `du` of the whole fleet root — measured at 383,606 files —
@@ -876,37 +876,6 @@ mod tests {
             inbox(&home, "proj-s6").len(),
             2,
             "the step said Announce and no second message arrived"
-        );
-    }
-
-    /// **Something actually runs it.** (SKEIN-734)
-    ///
-    /// Every other test in this file proves the mechanism: what is announced, to whom, how often,
-    /// and that it stays quiet below the line. All of them passed on the day this module shipped
-    /// with **no caller at all** — the loop was left for a file the lane could not edit, so skein
-    /// carried a complete, tested, unreachable warning system. That is the same failure the module
-    /// exists to fix, one level up: a right answer nobody is told.
-    ///
-    /// So this reads the server's own source, which is where the *start* has to be — the cockpit's
-    /// producer stops when the last tab closes (`crate::stream`), and the day this exists for is
-    /// the day nobody had a tab open.
-    ///
-    /// Sabotage: delete the `tokio::spawn` line from `bin/skein-server/main.rs` and this fails.
-    ///
-    /// **It used to assert `spawn_blocking` here too, and that assertion has moved into the
-    /// test below** (SKEIN-738). The loop's body now lives in this module, where a test can run
-    /// it: whether the announcement is handed to a blocking thread is asserted by watching which
-    /// thread it runs on, which is the property, rather than by finding the word in a file. What is
-    /// left here is the one claim a source read is the right tool for — that something in the
-    /// server starts the loop at all — and it still cannot prove the loop *ticks*, which is what
-    /// the test below is for.
-    #[test]
-    fn the_server_is_what_runs_the_announcement() {
-        let server = crate::testutil::server_source();
-        assert!(
-            server.contains("watch_fleet_disk"),
-            "nothing in skein-server starts the announcement loop, so the fleet fills up in \
-             silence exactly as it did before this module existed"
         );
     }
 

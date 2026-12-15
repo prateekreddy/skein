@@ -20,8 +20,8 @@ five minutes sets `"subagentPromptCacheTtl": "5m"` in its own `.claude/settings.
 then leaves the key out of every box's local file.
 
 Skein installs `jq` during box setup as the single JSON dependency. It does not install Python or a
-second agent CLI. A failed `jq` install is recorded in `skein/boot/<vmid>.json` and shown by the
-cockpit health banner instead of silently pretending signals work.
+second agent CLI. A failed `jq` install is recorded in the box's boot report, `boot.json` in its own
+reports (`<fleet root>/.skein/reports/<box>/`), and shown by the cockpit health banner instead of silently pretending signals work.
 
 **Box-to-box: talk directly, and fall back to the mailbox.** Claude Code's own
 session messaging works across this fleet — `ListAgents` names every live box,
@@ -87,8 +87,9 @@ Managed by skein (don't edit):
     skein/         the probe + machinery scripts + launch specs.
                    skein/imports/ contains audit receipts for explicit shared-home imports.
     mailbox/  status/  tasks/  journals/   per-box runtime. journals/<vmid>.md is a Stop-hook copy
-                   of that box's own .skein/journal.md — the only way the host can see it for a
-                   clone-mode box (its private clone isn't otherwise visible to the host at all).
+                   of that box's own .skein/journal.md, kept as the repo's record of past runs.
+                   skein reads none of it: every box of the repo can write here, so the copy the
+                   board reads is the one in the box's own reports (SKEIN-1948).
     telemetry/     telemetry/<vmid>.jsonl — one line per turn, appended by box-token-usage.sh:
                    {ts, input, output, cache_read, cache_creation, total, duration_secs, tools}:
                    token usage + tool-call counts (e.g. {"Bash":2,"Read":1}) summed from the turn's
@@ -97,7 +98,7 @@ Managed by skein (don't edit):
                    journal.md's free prose) so cost/usage stays reviewable across a box's whole
                    lifetime — feeds the same cross-run learn-loop as journals/diffs. Never deleted
                    when a box is torn down (a --clone's own transcript dies with it; this is the
-                   only durable record).
+                   only durable record). skein reads none of it.
     sessions/      sessions/<vmid>.json — the box's narrative signal (box-session.sh): the last
                    assistant message at Stop, or the prompt it's blocked on at Notification. This
                    is what the cockpit's inbox headline, fork-detector, and session digest read.
@@ -106,25 +107,33 @@ Managed by skein (don't edit):
     tasks/         tasks/<vmid>.json — the box's in-progress TodoWrite item (box-task.sh), what its
                    row says it is doing. Overwritten at each TodoWrite, and removed when the box is
                    destroyed, for the reason sessions/ is.
-    hook-log/      hook-log/<vmid>.jsonl — one heartbeat line per probe firing (appended before any
-                   real work, size-rotated). How the cockpit tells "hooks broken" apart from "box
-                   quiet": a Running box with no heartbeat and no status has dark hooks and gets a
-                   "⚠ no signals" badge.
+    hook-log/      no longer written or read (SKEIN-1948): each box's heartbeat is in its own
+                   reports, <fleet root>/.skein/reports/<box>/, which no other box can write. skein
+                   moves what is left here once, at its start. The same holds for diffs/, the
+                   board's diff badge.
     handoffs/      briefs from the removed takeover (SKEIN-1511), with one-shot pending copies
                    runtime. Native provider transcripts remain separate; replacement boxes receive
                    a bounded context export while the original remains natively resumable.
     skein/handoff-snapshots/ no longer written or read: what wrote it is deleted (SKEIN-1289),
                    and a takeover's snapshot goes into the replacement box's host-only state
                    directory instead (SKEIN-1258). One left on disk is old data, safe to inspect.
-    skein/boot/    skein/boot/<vmid>.json — the kit's boot report: whether the store was found,
-                   how .claude was linked (linked | merged | no-store | failed), what that start
-                   changed in .claude if anything (claude_note), whether shared-home
-                   and durable agent guidance were installed, jq/tmux presence, and branch.
+    skein/runtimes.tsv  no longer written or read (SKEIN-1962): the runtime manifest is skein's
+                   read-only plugin's, beside the helpers that read it. skein deletes a store's
+                   old copy when it provisions the store.
+    skein/boot/, skein/launch/, skein/probe-revision   no longer written or read (SKEIN-1954).
+                   The kit's boot report is in the box's own reports, which no other box can
+                   write; the hook revision is skein's read-only plugin's; the launch spec is in
+                   skein's own home and handed to the kit by provisioning. skein moves what is
+                   left here once, at its start.
     shared-paths.txt, shared-rw/   no longer read or made (SKEIN-1619). They once put
                    gitignored files into every checkout. Ones left in an old store are yours:
                    move what you still want from shared-rw/ to ../shared-home/.
 
-Everything under `journals/`, `diffs/`, and `telemetry/` deliberately **outlives** the box
-that wrote it — skein's box-teardown path only ever cleans up *live* state (turn-status, launch
-spec, hook-log heartbeat, boot report, narrative signal, current task), never these per-box histories. That's what makes them useful for reviewing past runs, not
-just the live one.
+Everything under `journals/` and `telemetry/` deliberately **outlives** the box that wrote it —
+skein's box-teardown path only ever cleans up *live* state (the launch spec in skein's home, and the
+box's own reports, its boot report among them), never these per-box histories. That's what makes them useful for reviewing past runs,
+not just the live one.
+
+`sandboxes.json` is each box's entry as it started, kept for `mailbox.sh` inside a box to know who
+it can mail. skein reads none of it: the registry it shows is each box's own reports'
+`registry.json` (SKEIN-1948).

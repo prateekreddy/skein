@@ -257,12 +257,31 @@ pub(crate) fn register_store(store: &std::path::Path, ids: &[&str]) {
 
 /// **A fleet that has Claude Code rolled out**, so a start under `$SKEIN_HOME` and
 /// `$SKEIN_FLEET_ROOT` goes past `fleet::versions::ensure_claude` without fetching anything
-/// (SKEIN-1382). The entry is a directory of the depot and nothing in it: a launcher binds no
-/// command from it, which is all a test about something else needs.
+/// (SKEIN-1382). The entry is laid out as npm lays one out, the package under `lib/node_modules`
+/// and `bin/claude` a relative link into it, because a start hands over only an entry a box can be
+/// given (`versions::cli_is_bindable`, SKEIN-1967): an empty directory reads as no rollout, and the
+/// start would go and fetch one. The command answers `--version` as the real one does.
 pub(crate) fn plant_claude_rollout() {
     use crate::fleet::{depot, versions};
-    let entry = format!("claude@{}", versions::CLAUDE_CODE_PIN.trim());
-    std::fs::create_dir_all(depot::kind_dir(&versions::AGENT_CLI).join(&entry)).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let pin = versions::CLAUDE_CODE_PIN.trim();
+    let entry = format!("claude@{pin}");
+    let at = depot::kind_dir(&versions::AGENT_CLI).join(&entry);
+    let (cli, _) = versions::cli_entry_parts(&entry).expect("claude is a CLI skein runs");
+    let program = at
+        .join("lib/node_modules")
+        .join(cli.package)
+        .join("bin/claude.exe");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, format!("#!/bin/sh\necho '{pin} (Claude Code)'\n")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(at.join("bin")).unwrap();
+    std::os::unix::fs::symlink(
+        format!("../lib/node_modules/{}/bin/claude.exe", cli.package),
+        at.join("bin").join(cli.command),
+    )
+    .unwrap();
+    assert!(versions::cli_is_bindable(cli, &entry), "{}", at.display());
     let mut r = versions::rollouts();
     r.current.insert(
         "claude".into(),
@@ -545,7 +564,6 @@ pub(crate) fn secs_ago(s: i64) -> String {
 pub(crate) fn sb(last_seen: &str) -> Sandbox {
     Sandbox {
         branch: "b".into(),
-        dir: "/d".into(),
         last_seen: last_seen.into(),
     }
 }
@@ -558,13 +576,19 @@ pub(crate) fn sb(last_seen: &str) -> Sandbox {
 /// too — any name at all, including a sandbox skein never made — so it is gone, and a fixture now
 /// has to say the box exists.
 pub(crate) fn placed(name: &str) {
+    placed_with_tree(name, &format!("/boxes/{name}/tree"));
+}
+
+/// [`placed`], with its checkout at `tree`: where skein reads the box's files from on the host
+/// (`sbx::lookup_dir`, SKEIN-1954).
+pub(crate) fn placed_with_tree(name: &str, tree: &str) {
     record_place(
         name,
         &PlaceRecord {
             sandbox: "skein-fleet".into(),
             ns_pid: std::process::id(), // alive, so the record is followed
             home: format!("/boxes/{name}/home"),
-            tree: format!("/boxes/{name}/tree"),
+            tree: tree.to_string(),
             sock: format!("/boxes/{name}/session.sock"),
             // Stamped, because an unstamped record is not a placed box any more — it is a box whose
             // address skein refuses to use. A fixture that left this off would be testing the
@@ -832,39 +856,6 @@ pub(crate) fn non_interactive_sudo_stub(before: &str) -> String {
          without -n: $*)\" >&2; exit 1; }}\n{}",
         sudo_stub(before)
     )
-}
-
-/// The server binary's source, EVERY file of it, for the library tests that read it as text.
-///
-/// It was one file, and they read it with `include_str!`. It is a directory now (SKEIN-1103), and
-/// most of those reads are a `!contains` — a field that must not come back, a second caller that
-/// must not appear — which a read of one of its files would pass over the others. So the directory
-/// is read rather than a list of it, and a read that finds `main.rs` alone refuses rather than let
-/// a `!contains` pass over too little text. `main.rs` first and the rest by name; the binary's own
-/// tests read it the same way, through its own `server_source`.
-pub(crate) fn server_source() -> &'static str {
-    static SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    SOURCE.get_or_init(|| {
-        let dir =
-            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bin/skein-server"));
-        let mut names: Vec<String> = fs::read_dir(dir)
-            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.ends_with(".rs"))
-            .collect();
-        names.sort_by_key(|n| (n != "main.rs", n.clone()));
-        assert!(
-            names.len() > 1 && names[0] == "main.rs",
-            "read {names:?} out of {} — that is not the server's source, and every source \
-             assertion made over it would be about nothing",
-            dir.display()
-        );
-        names
-            .iter()
-            .map(|n| fs::read_to_string(dir.join(n)).unwrap_or_else(|e| panic!("{n}: {e}")))
-            .collect()
-    })
 }
 
 #[cfg(test)]

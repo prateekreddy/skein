@@ -37,7 +37,8 @@ async function loadInboxLists() {
     readJson("/api/fleet/git-grants").catch(() => null),
     readJson("/api/fleet/rule-asks").catch(() => null),
     readJson("/api/fleet/disk-asks").catch(() => null),
-    // Whose login is dead, which the queue has no row for (cockpit/src/login.mjs).
+    // Whether a login is live and which boxes wait at the sign-in screen (cockpit/src/login.mjs);
+    // a dead login's item is the queue's row.
     readJson("/api/health").catch(() => null),
   ]);
   if (ticket < ibListsDrawn) return;
@@ -53,8 +54,9 @@ async function loadInboxLists() {
   renderInbox();
 }
 
-// The fleet's dead logins first, then the queue's items (`loginsAndItems`, cockpit/src/login.mjs).
-const ibItems = () => loginsAndItems(inboxItems(NX.queue), NX.health, localStamp);
+// The queue's dead logins first, then its other items (`loginsAndItems`, cockpit/src/login.mjs): one
+// read, the one the headline's standing was derived from.
+const ibItems = () => loginsAndItems(NX.queue, inboxItems(NX.queue), NX.health, localStamp);
 const ibSelected = items => items.find(i => i.key === IB.sel) || null;
 // An age on the page carries the two numbers it is made of — `age_secs` as observed, and when the
 // page received it — so `tickAges` can re-draw the words alone, every second, with nothing else
@@ -72,11 +74,17 @@ function tickAges() {
 setInterval(tickAges, 1000);
 const ibNarrow = () => window.matchMedia("(max-width: 900px)").matches;
 
+// The headline and the tab title are the server's standing, never a count of the rows (SKEIN-1961).
+function ibHeadline() {
+  const h = inboxHeadline(NX.standing);
+  document.title = h.count ? `(${h.count}) skein` : "skein";
+  document.getElementById("inboxsub").textContent = h.sub;
+}
+
 function renderInbox() {
   const items = ibItems();
   const n = items.length;
-  document.title = n ? `(${n}) skein` : "skein";
-  document.getElementById("inboxsub").textContent = n ? `${n} need${n === 1 ? "s" : ""} you` : (NX.queueAt ? "nothing waiting" : "");
+  ibHeadline();
   // A request whose record is not in hand has nothing to press, so the lists are read again when
   // the set of requests changes, and at most every 20 seconds besides.
   const ids = items.filter(i => i.id).map(i => i.key).join(" ");

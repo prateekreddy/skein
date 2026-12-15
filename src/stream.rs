@@ -32,6 +32,7 @@
 //! by a watcher added for the purpose.
 
 use crate::board::BoxView;
+use crate::fleet::{ClaudeLimits, FleetResources};
 use crate::queue::{Row, Standing};
 use serde::Serialize;
 use std::sync::{Mutex, OnceLock};
@@ -53,15 +54,18 @@ use std::sync::{Mutex, OnceLock};
 ///   all, so the count does not grow with the fleet, only the event's size does;
 /// - one `queue`, when the Inbox's substance changed, which a turn whose board moved may do;
 /// - one `stale /api/fleet/jobs`, from `jobs::watch_jobs`, on its own two-second tick, when a job
-///   started, ended, moved up or was granted (never for a reading).
+///   started, ended, moved up or was granted (never for a reading);
+/// - one `gauges` every fifth turn ([`GAUGES_EVERY`]), when the machine's figures or the Claude
+///   limits changed, which the cores in use nearly always have.
 ///
 /// And less often: `stale /api/machine/peers` once per look at the paired machines (ten seconds)
 /// and once per hello from a peer this machine has no address for (each on its own ten seconds);
 /// `stale /api/acts/<id>` when a box create ends and `pty-freed` when a terminal closes, each a
 /// person's doing; `stale /api/update` at most every ten minutes; `alive` only on a quiet turn,
-/// never one with a board event. So a busy minute is at most 30 + 30 + 30 + 6 + 6 + a person's few
-/// ≈ 105 events, a busy-but-ordinary one (the board every turn, the Inbox and the jobs every third,
-/// one paired machine) about 30 + 10 + 10 + 6 = 56; eight turns of the first is 24 + 2 + 2 + 2 = 30.
+/// never one with a board event. So a busy minute is at most 30 + 30 + 30 + 6 + 6 + 6 + a person's
+/// few ≈ 111 events, a busy-but-ordinary one (the board every turn, the Inbox and the jobs every
+/// third, one paired machine, the gauges) about 30 + 10 + 10 + 6 + 6 = 62; eight turns of the first
+/// is 24 + 2 + 2 + 2 + 2 = 32.
 /// `a_busy_fleet_s_sixteen_seconds_fit_in_what_a_client_may_fall_behind` drives the emitters through
 /// that minute and holds the figure to it. The cost is memory: thirty-two held events, at most
 /// thirty-two copies of the board for a reader that is not reading.
@@ -127,6 +131,9 @@ pub enum Tick {
         standing: Standing,
         waiting: Vec<Row>,
     },
+    /// The rail's gauges, whole: the machine's figures and the Claude limits, sent when they
+    /// changed and on connect ([`publish_gauges`]).
+    Gauges(Gauges),
     /// This route's answer changed, and the stream does not carry it: ask the route again.
     ///
     /// For state the producer does not read — the jobs list, the update check — and whose loop
@@ -209,6 +216,8 @@ struct Producer {
     latest: Mutex<Option<Vec<BoxView>>>,
     /// The last Inbox sent, for the same reason; `None` until the producer has computed one.
     queue: Mutex<Option<Vec<Row>>>,
+    /// The last gauges sent, for the same reason; `None` until the producer has read them.
+    gauges: Mutex<Option<Gauges>>,
 }
 
 fn producer() -> &'static Producer {
@@ -218,6 +227,7 @@ fn producer() -> &'static Producer {
         ticks: std::sync::atomic::AtomicU64::new(1),
         latest: Mutex::new(None),
         queue: Mutex::new(None),
+        gauges: Mutex::new(None),
     })
 }
 
@@ -286,6 +296,58 @@ pub fn publish_queue(rows: Vec<Row>) -> bool {
     };
     *held = Some(rows);
     let _ = producer.say.send(tick);
+    true
+}
+
+/// What the rail draws beside the board (SKEIN-1523): the fleet sandbox's memory, disk and cores
+/// in use ([`crate::fleet::fleet_resources`]) and the account's Claude limits
+/// ([`crate::fleet::claude_limits`]). Each `None` when nothing has answered, which the rail says as
+/// "no reading".
+///
+/// **On the stream because the page asked for it on a clock**, every ten seconds for the machine
+/// and every thirty for both, from every tab, whether or not anything had moved. Now the one
+/// producer reads them at [`GAUGES_EVERY`] while somebody is watching, and the page is told only
+/// when they changed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Gauges {
+    pub resources: Option<FleetResources>,
+    pub limits: Option<ClaudeLimits>,
+}
+
+/// Read the gauges every this many ticks — ten seconds at [`TICK`], the rail's own poll before it
+/// went.
+///
+/// Not every tick: the cores in use move on nearly every reading, so the gauges would be an event
+/// every two seconds that no person reads that fast. And the machine's memory and disk are behind a
+/// thirty-second gate ([`crate::fleet::fleet_resources`]), so reading them more often would send
+/// nothing new.
+pub const GAUGES_EVERY: u64 = 5;
+
+/// Whether the producer should read the gauges this turn: none read yet, or [`GAUGES_EVERY`] came
+/// round.
+pub fn gauges_due() -> bool {
+    let producer = producer();
+    let never = producer
+        .gauges
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_none();
+    never
+        || producer
+            .ticks
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .is_multiple_of(GAUGES_EVERY)
+}
+
+/// Publish the gauges when they changed. Returns whether anything was sent.
+pub fn publish_gauges(gauges: Gauges) -> bool {
+    let producer = producer();
+    let mut held = producer.gauges.lock().unwrap_or_else(|e| e.into_inner());
+    if held.as_ref() == Some(&gauges) {
+        return false;
+    }
+    *held = Some(gauges.clone());
+    let _ = producer.say.send(Tick::Gauges(gauges));
     true
 }
 
@@ -359,8 +421,8 @@ pub fn latest() -> Vec<BoxView> {
         .unwrap_or_default()
 }
 
-/// Subscribe: what to start from — the board and the Inbox, each once the producer has one — and
-/// the ticks after it.
+/// Subscribe: what to start from — the board, the Inbox and the gauges, each once the producer has
+/// one — and the ticks after it.
 ///
 /// Taken under the board's lock, because taking them separately drops whatever changed in between
 /// — and the row that changed in that window is exactly the one somebody was waiting for. Before
@@ -370,6 +432,7 @@ pub fn subscribe() -> (Vec<Tick>, tokio::sync::broadcast::Receiver<Tick>) {
     let producer = producer();
     let latest = producer.latest.lock().unwrap_or_else(|e| e.into_inner());
     let queue = producer.queue.lock().unwrap_or_else(|e| e.into_inner());
+    let gauges = producer.gauges.lock().unwrap_or_else(|e| e.into_inner());
     let rest = producer.say.subscribe();
     let mut opening = Vec::new();
     if let Some(boxes) = latest.as_ref() {
@@ -382,6 +445,9 @@ pub fn subscribe() -> (Vec<Tick>, tokio::sync::broadcast::Receiver<Tick>) {
             standing: crate::queue::standing(rows),
             waiting: rows.clone(),
         });
+    }
+    if let Some(gauges) = gauges.as_ref() {
+        opening.push(Tick::Gauges(gauges.clone()));
     }
     (opening, rest)
 }
@@ -625,12 +691,13 @@ mod tests {
     /// The minute in [`BEHIND`]'s comment, driven through the real emitters: forty boxes, one of
     /// which says something new every turn; an Inbox row that changes every turn; the jobs list
     /// moving every turn; a look at the paired machines every fifth turn and a hello from one with
-    /// no address every fifth, offset; and two box creates ending. Every eight turns of that must
+    /// no address every fifth, offset; the gauges changing at every reading; and two box creates
+    /// ending. Every eight turns of that must
     /// fit, or a reader that paused for sixteen seconds is told it fell behind on an ordinary
     /// afternoon. Only this test's events are counted, by their box and route names, since the
     /// channel is the process's and the tests beside this one publish on it too.
     ///
-    /// Made to fail by: `BEHIND` back at 8 (the busiest window is thirty); `publish` sending a
+    /// Made to fail by: `BEHIND` back at 8 (the busiest window is thirty-two); `publish` sending a
     /// whole snapshot per box rather than one change for all of them (forty a turn).
     #[test]
     fn a_busy_fleet_s_sixteen_seconds_fit_in_what_a_client_may_fall_behind() {
@@ -646,6 +713,10 @@ mod tests {
                     || route == "/api/machine/peers"
                     || route.starts_with("/api/acts/create-busy-")
             }
+            Tick::Gauges(g) => g
+                .limits
+                .as_ref()
+                .is_some_and(|l| l.from_box == "busy-gauges"),
             _ => false,
         };
         let mut board: Vec<BoxView> = (0..40)
@@ -667,6 +738,9 @@ mod tests {
             if turn == 3 || turn == 7 {
                 stale(&format!("/api/acts/create-busy-{turn}"));
             }
+            if turn % GAUGES_EVERY as usize == 0 {
+                publish_gauges(gauges_reading("busy-gauges", turn as i64));
+            }
             let mut heard = 0;
             loop {
                 match rest.try_recv() {
@@ -684,6 +758,65 @@ mod tests {
              behind, so a page that pauses that long is told it fell behind: {per_turn:?}, {} in \
              the minute",
             per_turn.iter().sum::<usize>()
+        );
+    }
+
+    /// Gauges whose limits name `from_box`, read at `at`.
+    fn gauges_reading(from_box: &str, at: i64) -> Gauges {
+        Gauges {
+            resources: Some(crate::fleet::FleetResources {
+                cpus: 8,
+                cpu_busy: Some(at as f64 / 10.0),
+                ..Default::default()
+            }),
+            limits: Some(crate::fleet::ClaudeLimits {
+                read_at: at,
+                from_box: from_box.into(),
+                five_hour: None,
+                seven_day: None,
+            }),
+        }
+    }
+
+    /// **The rail's gauges reach the page when they change, and a page that opens is handed the
+    /// last ones** (SKEIN-1523): the page no longer asks `/api/fleet/resources` every ten seconds
+    /// or the Claude limits every thirty, so this is the only way a gauge moves.
+    ///
+    /// Made to fail by: `publish_gauges` returning before it sends (none heard); comparing nothing,
+    /// so a reading that did not change is sent again (two heard); `subscribe` leaving the held
+    /// gauges out of the opening (a new page draws "no reading" until the next change).
+    #[test]
+    fn the_gauges_are_sent_when_they_change_and_handed_to_a_page_that_opens() {
+        let _board = board_lock();
+        let (_opening, mut rest) = subscribe();
+        let ours = |rest: &mut tokio::sync::broadcast::Receiver<Tick>| {
+            let mut heard = Vec::new();
+            loop {
+                match rest.try_recv() {
+                    Ok(Tick::Gauges(g))
+                        if g.limits.as_ref().is_some_and(|l| l.from_box == "gauge-box") =>
+                    {
+                        heard.push(g)
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                    Err(_) => return heard,
+                }
+            }
+        };
+        let first = gauges_reading("gauge-box", 1);
+        let moved = gauges_reading("gauge-box", 2);
+        publish_gauges(first.clone());
+        publish_gauges(first.clone());
+        publish_gauges(moved.clone());
+        assert_eq!(
+            ours(&mut rest),
+            vec![first, moved.clone()],
+            "each change once, and a reading that did not change is not news"
+        );
+        let (opening, _later) = subscribe();
+        assert!(
+            opening.contains(&Tick::Gauges(moved)),
+            "a page that opens is handed the gauges last sent: {opening:?}"
         );
     }
 

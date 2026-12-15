@@ -91,13 +91,12 @@ for (const el of document.querySelectorAll(".navi[data-place]")) el.addEventList
 
 // ---------- the gauges at the foot of the rail ----------
 //
-// CPU, memory and disk are the fleet sandbox's, from `/api/fleet/resources` (the current cockpit's
-// `loadResources`). CPU is the cores in use now, the reading the heavy-job queue starts jobs on
-// (`fleetCpuGauge`, cockpit/src/fleet.mjs; SKEIN-1588), so it is asked for every 10 seconds rather
-// than with the rest every 30: the sandbox's own figures sit behind a 30-second gate, and the CPU
-// figure is read in-process on each answer. The two Claude limits are `/api/fleet/claude-limits`,
-// the newest box status line's reading (`limGauge`, cockpit/src/limits.mjs; SKEIN-1631), asked every
-// 30 seconds with the rest, which is how often a status line refreshes; no reading is "not read".
+// CPU, memory and disk are the fleet sandbox's (`FleetResources`). CPU is the cores in use now, the
+// reading the heavy-job queue starts jobs on (`fleetCpuGauge`, cockpit/src/fleet.mjs; SKEIN-1588).
+// The two Claude limits are the newest box status line's reading (`limGauge`,
+// cockpit/src/limits.mjs; SKEIN-1631); no reading is "not read". All five arrive on the event
+// stream's `gauges` (`takeGauges`, boot.js; SKEIN-1523), which the server reads every ten seconds
+// while a page is open and sends when they changed; nothing here asks on a clock.
 const GIB = mib => mib >= 102400 ? Math.round(mib / 1024) : (mib / 1024).toFixed(1);
 function gaugeLine(key, pct, value, hint, cls = "") {
   const p = Math.max(0, Math.min(100, pct || 0));
@@ -124,13 +123,8 @@ function renderGauges() {
   }
   document.getElementById("gauges").innerHTML = rows.join("");
 }
-async function loadGauges() {
-  try { NX.res = await readJson("/api/fleet/resources"); } catch { /* the last figures stay up */ }
-  renderGauges();
-}
-setInterval(loadGauges, 10000);
-// Asked with the machine (`loadMachine`, every 30 seconds). 204 is "no box has seen them", which
-// is null here; a failed ask keeps the last reading up.
+// Asked with the machine (`loadMachine`, when the stream says the page fell behind). 204 is "no box
+// has seen them", which is null here; a failed ask keeps the last reading up.
 async function loadLimits() {
   try {
     const r = await fetch("/api/fleet/claude-limits", { headers: { accept: "application/json" } });

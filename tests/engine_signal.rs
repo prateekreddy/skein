@@ -1,7 +1,7 @@
 //! **The board believes what skein's plugin wrote about a box, and never the box's screen**
 //! (SKEIN-1360, SKEIN-1523).
 //!
-//! skein's mod writes `<store>/status/<box>.mod.json` from inside the agent's Claude Code session
+//! skein's mod writes the box's `mod.json` report (`skein::reports`) from inside the agent's Claude Code session
 //! (`src/plugin/hooks/attention.ts`): the state the engine is in, entered on the event itself, and
 //! a `seen` heartbeat. `signals::turn_state` believes it while `seen` is fresh, reads its silence as
 //! `not-reporting` (or `ended`, when that was its last word) once it is not, and falls back to the
@@ -26,8 +26,15 @@ const NAME: &str = "thing-engine";
 /// directly above the composer, which the grammar removed in SKEIN-1523 read as `working`.
 const BUSY: &str = "● Bash(cargo test)\n  ⎿  Running…\n\n✻ Cogitating… (2m 3s · ↓ 1.2k tokens · esc to interrupt)\n\n────────────────\n❯ \n────────────────\n  ⏵⏵ accept edits on (shift+tab to cycle)";
 
-fn write_mod(status: &Path, signal: serde_json::Value) {
-    fs::write(status.join(format!("{NAME}.mod.json")), signal.to_string()).unwrap();
+/// One of `name`'s own reports (SKEIN-1896), its directory made as the launcher makes it.
+fn own_report(name: &str, file: &str) -> std::path::PathBuf {
+    let path = skein::reports::report(name, file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    path
+}
+
+fn write_mod(signal: serde_json::Value) {
+    fs::write(own_report(NAME, skein::reports::ENGINE), signal.to_string()).unwrap();
 }
 
 /// What the mod writes, as `write` in attention.ts lays it out, `seen` that many seconds ago.
@@ -51,7 +58,8 @@ fn signal(state: &str, seen_ago: i64) -> serde_json::Value {
     })
 }
 
-/// A fleet in `root` with [`NAME`] placed in it, and the directory its signals are read from.
+/// A fleet in `root` with [`NAME`] placed in it, and the store directory the screen observer's
+/// files were in.
 /// The caller holds the environment lock, and `pins` for as long as it reads the board.
 fn fleet_with_the_box(root: &Scratch, pins: &mut common::EnvPins) -> std::path::PathBuf {
     let status = root.join("status");
@@ -61,11 +69,12 @@ fn fleet_with_the_box(root: &Scratch, pins: &mut common::EnvPins) -> std::path::
         .unset("SANDBOX_VM_ID")
         .unset("SKEIN_SELF");
     // The box's repo, whose store is `root`: where its registry row and `status/` are read from.
+    // What the box reports is in its own reports under the fleet root (SKEIN-1896).
     common::register_store(root, &["thing"]);
     let reg = root.join("sandboxes.json");
     fs::write(
         &reg,
-        format!(r#"{{"{NAME}":{{"branch":"main","dir":"/nowhere","lastSeen":"1","status":""}}}}"#),
+        format!(r#"{{"{NAME}":{{"branch":"main","lastSeen":"1","status":""}}}}"#),
     )
     .unwrap();
 
@@ -165,7 +174,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     let now = chrono::Utc::now();
     // The hook edge: `waiting`, from the Stop that ended the last turn a minute ago.
     fs::write(
-        status.join(format!("{NAME}.json")),
+        own_report(NAME, skein::reports::TURN),
         serde_json::json!({
             "status": "waiting",
             "ts": (now - chrono::Duration::minutes(1)).to_rfc3339(),
@@ -189,7 +198,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
 
     // The engine asked the person about a tool call. The screen still says working, and the board
     // flips on the first read after the write.
-    write_mod(&status, signal("permission", 0));
+    write_mod(signal("permission", 0));
     let asked = row();
     assert_eq!(
         (
@@ -206,11 +215,11 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
         "a beating mod is not reported as missing"
     );
 
-    write_mod(&status, signal("question", 5));
+    write_mod(signal("question", 5));
     assert_eq!(row().blocked_kind, "question");
 
     // The turn ended with the answer: waiting on the person, where the screen still says working.
-    write_mod(&status, signal("waiting", 30));
+    write_mod(signal("waiting", 30));
     let waiting = row();
     assert_eq!(
         (waiting.state.as_str(), waiting.status_from.as_str()),
@@ -220,7 +229,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     // The model refused the turn: the person's move, and the row says why.
     let mut refused = signal("refused", 10);
     refused["stop"] = "refusal".into();
-    write_mod(&status, refused);
+    write_mod(refused);
     let row_refused = row();
     assert_eq!(
         (row_refused.state.as_str(), row_refused.status_from.as_str()),
@@ -233,7 +242,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     );
 
     // Compacting: busy, in its own word, where the screen also says working.
-    write_mod(&status, signal("compacting", 0));
+    write_mod(signal("compacting", 0));
     let compacting = row();
     assert_eq!(
         (
@@ -248,7 +257,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     // be killed or hung, so the row says the engine is not reporting, and since when, rather than
     // falling back to the hooks' last word or the registry's `idle` (SKEIN-1580).
     let quiet = signal("permission", 120);
-    write_mod(&status, quiet.clone());
+    write_mod(quiet.clone());
     let stale = row();
     assert_eq!(
         (stale.state.as_str(), stale.status_from.as_str()),
@@ -263,7 +272,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     assert_ne!(stale.tier, 3, "a quiet engine is not a box at work");
 
     // A session that ended stops its heartbeat on purpose: stale, and still ended.
-    write_mod(&status, signal("ended", 600));
+    write_mod(signal("ended", 600));
     let ended = row();
     assert_eq!(
         (ended.state.as_str(), ended.status_from.as_str()),
@@ -280,7 +289,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     // Fresh, but not this box's, or not a shape this build reads: no signal at all.
     let mut other = signal("permission", 0);
     other["box"] = "thing-other".into();
-    write_mod(&status, other);
+    write_mod(other);
     assert_eq!(
         row().status_from,
         "edge",
@@ -288,7 +297,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     );
     let mut newer = signal("permission", 0);
     newer["shape"] = "attention-2".into();
-    write_mod(&status, newer);
+    write_mod(newer);
     assert_eq!(
         row().status_from,
         "edge",
@@ -296,7 +305,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     );
     let mut unnamed = signal("permission", 0);
     unnamed["box"] = "".into();
-    write_mod(&status, unnamed);
+    write_mod(unnamed);
     assert_eq!(
         row().status_from,
         "edge",
@@ -305,7 +314,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
 
     // An older mod's `loaded`: the session started and no turn has run, so the person is at the
     // prompt, whatever the screen beside it shows.
-    write_mod(&status, signal("loaded", 0));
+    write_mod(signal("loaded", 0));
     let loaded = row();
     assert_eq!(
         (loaded.state.as_str(), loaded.status_from.as_str()),
@@ -315,7 +324,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
 
     // A torn read of a file being rewritten is no signal for one tick, not an error.
     fs::write(
-        status.join(format!("{NAME}.mod.json")),
+        own_report(NAME, skein::reports::ENGINE),
         r#"{"box":"thing-en"#,
     )
     .unwrap();
@@ -329,7 +338,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     let write_running = |state: &str, seen_ago: i64| {
         let mut sig = signal(state, seen_ago);
         sig["box"] = RUNNING.into();
-        fs::write(status.join(format!("{RUNNING}.mod.json")), sig.to_string()).unwrap();
+        fs::write(own_report(RUNNING, skein::reports::ENGINE), sig.to_string()).unwrap();
         skein::fleet::forget_fleet_liveness();
     };
     let running_row = || row_of(RUNNING);
@@ -365,7 +374,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
             { "kind": "monitor", "what": "   " },
             { "kind": "shell", "what": "x".repeat(500) },
         ]);
-        fs::write(status.join(format!("{RUNNING}.mod.json")), sig.to_string()).unwrap();
+        fs::write(own_report(RUNNING, skein::reports::ENGINE), sig.to_string()).unwrap();
         skein::fleet::forget_fleet_liveness();
     };
     write_facts(
@@ -438,10 +447,10 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
 
     // No engine signal at all: whatever the edges say, an unattended act does not
     // know, and neither does it for the box whose process nobody can vouch for.
-    fs::remove_file(status.join(format!("{RUNNING}.mod.json"))).unwrap();
+    fs::remove_file(own_report(RUNNING, skein::reports::ENGINE)).unwrap();
     skein::fleet::forget_fleet_liveness();
     assert_eq!(skein::board::engine_state(RUNNING), "unknown");
-    write_mod(&status, signal("waiting", 0));
+    write_mod(signal("waiting", 0));
     assert_eq!(skein::board::engine_state(NAME), "stale");
     assert_eq!(idle(None, &skein::board::engine_state(NAME)), Idle::Unknown);
 }
@@ -521,7 +530,7 @@ fn each_state_the_engine_writes_is_the_rows_whatever_the_screen_says() {
     ];
     let mut wrong = Vec::new();
     for (wrote, seen_ago, state, kind) in states {
-        write_mod(&status, signal(wrote, seen_ago));
+        write_mod(signal(wrote, seen_ago));
         // The screen is sampled again for each, so it is fresh and usable every time it is not read.
         write_pane(
             &status,
@@ -577,7 +586,7 @@ fn the_inbox_and_the_idle_test_read_the_plugin_whatever_the_screen_says() {
     };
 
     // No engine signal: the hooks' `waiting` from a minute ago, and the screen at work now.
-    write_edge(&status, "waiting", 60);
+    write_edge("waiting", 60);
     write_pane(&status, NAME, 0, &format!("_ {NAME}"), 46923, &busy_tail());
     assert_eq!(
         inbox_row(),
@@ -586,7 +595,7 @@ fn the_inbox_and_the_idle_test_read_the_plugin_whatever_the_screen_says() {
     );
 
     // The engine asks permission; the screen shows the trust dialog, which no plugin signal says.
-    write_mod(&status, signal("permission", 0));
+    write_mod(signal("permission", 0));
     write_pane(
         &status,
         NAME,
@@ -612,7 +621,7 @@ fn the_inbox_and_the_idle_test_read_the_plugin_whatever_the_screen_says() {
     let mut sig = signal("waiting", 0);
     sig["box"] = RUNNING.into();
     sig["turn"] = serde_json::json!({ "complete": true, "asks": 0, "subagents": 0 });
-    fs::write(status.join(format!("{RUNNING}.mod.json")), sig.to_string()).unwrap();
+    fs::write(own_report(RUNNING, skein::reports::ENGINE), sig.to_string()).unwrap();
     write_pane(
         &status,
         RUNNING,
@@ -632,7 +641,7 @@ fn the_inbox_and_the_idle_test_read_the_plugin_whatever_the_screen_says() {
         "the idle test must read the engine's finished turn, whatever the screen shows"
     );
     // And with no engine signal at all it does not know, busy screen or not.
-    fs::remove_file(status.join(format!("{RUNNING}.mod.json"))).unwrap();
+    fs::remove_file(own_report(RUNNING, skein::reports::ENGINE)).unwrap();
     skein::fleet::forget_fleet_liveness();
     assert_eq!(
         idle(None, &skein::board::engine_state(RUNNING)),
@@ -662,7 +671,7 @@ fn a_box_at_work_says_what_it_was_asked_from_its_engine_and_never_the_title() {
         if let Some(text) = prompt {
             sig["prompt"] = text.into();
         }
-        write_mod(&status, sig);
+        write_mod(sig);
         write_pane(&status, NAME, 0, &format!("⠂ {TITLE}"), 3, &busy_tail());
         row().task
     };
@@ -676,7 +685,7 @@ fn a_box_at_work_says_what_it_was_asked_from_its_engine_and_never_the_title() {
     // No engine signal, and a hook edge saying the box is at work: no task line, since nothing the
     // plugin wrote names one. Fails if the title is read for a box the engine says nothing about.
     fs::write(
-        status.join(format!("{NAME}.json")),
+        own_report(NAME, skein::reports::TURN),
         serde_json::json!({ "status": "working", "ts": chrono::Utc::now().to_rfc3339(), "box": NAME })
             .to_string(),
     )
@@ -886,7 +895,7 @@ fn the_board_says_mod_not_loaded_only_once_a_session_started_without_it() {
     let _env = common::env_lock();
     let root = Scratch::boxes("skein-mod-loaded");
     let mut pins = env_pins();
-    let status = fleet_with_the_box(&root, &mut pins);
+    fleet_with_the_box(&root, &mut pins);
     const RUNNING: &str = "thing-running";
     place_a_running_box(RUNNING);
     skein::fleet::forget_fleet_liveness();
@@ -894,7 +903,7 @@ fn the_board_says_mod_not_loaded_only_once_a_session_started_without_it() {
     let edge = |state: &str, ago: i64| {
         let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
         fs::write(
-            status.join(format!("{RUNNING}.json")),
+            own_report(RUNNING, skein::reports::TURN),
             serde_json::json!({ "status": state, "ts": at.to_rfc3339(), "box": RUNNING })
                 .to_string(),
         )
@@ -902,7 +911,7 @@ fn the_board_says_mod_not_loaded_only_once_a_session_started_without_it() {
     };
 
     // The agent's process started 300 s ago, and has no session yet.
-    write_launch_of(&status, RUNNING, "claude", "started", None, 300);
+    write_launch_of(RUNNING, "claude", "started", None, 300);
     assert_eq!(
         health(),
         "",
@@ -916,7 +925,7 @@ fn the_board_says_mod_not_loaded_only_once_a_session_started_without_it() {
     // The last session's mod file, beating until before this process started: not this session's.
     let mut old = signal("waiting", 400);
     old["box"] = RUNNING.into();
-    let file = status.join(format!("{RUNNING}.mod.json"));
+    let file = own_report(RUNNING, skein::reports::ENGINE);
     fs::write(&file, old.to_string()).unwrap();
     assert_eq!(
         health(),
@@ -937,21 +946,14 @@ fn the_board_says_mod_not_loaded_only_once_a_session_started_without_it() {
 
 /// What `probe/box-launch.sh` writes for [`NAME`], or for `name`: `event` is `started`, `exited` or
 /// `closed`, `code` the exit status of an exit, written `ago` seconds ago.
-fn write_launch(status: &Path, agent: &str, event: &str, code: Option<i64>, ago: i64) {
-    write_launch_of(status, NAME, agent, event, code, ago)
+fn write_launch(agent: &str, event: &str, code: Option<i64>, ago: i64) {
+    write_launch_of(NAME, agent, event, code, ago)
 }
 
-fn write_launch_of(
-    status: &Path,
-    name: &str,
-    agent: &str,
-    event: &str,
-    code: Option<i64>,
-    ago: i64,
-) {
+fn write_launch_of(name: &str, agent: &str, event: &str, code: Option<i64>, ago: i64) {
     let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
     fs::write(
-        status.join(format!("{name}.agent.json")),
+        own_report(name, skein::reports::LAUNCH),
         serde_json::json!({
             "box": name,
             "from": "launch",
@@ -967,10 +969,10 @@ fn write_launch_of(
 
 /// What `probe/box-launch.sh missing` writes for [`NAME`]: the attach shell looked for `claude` for
 /// 20 s and never found it (SKEIN-1685).
-fn write_missing(status: &Path, ago: i64) {
+fn write_missing(ago: i64) {
     let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
     fs::write(
-        status.join(format!("{NAME}.agent.json")),
+        own_report(NAME, skein::reports::LAUNCH),
         serde_json::json!({
             "box": NAME,
             "from": "launch",
@@ -986,10 +988,10 @@ fn write_missing(status: &Path, ago: i64) {
     .unwrap();
 }
 
-fn write_edge(status: &Path, state: &str, ago: i64) {
+fn write_edge(state: &str, ago: i64) {
     let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
     fs::write(
-        status.join(format!("{NAME}.json")),
+        own_report(NAME, skein::reports::TURN),
         serde_json::json!({ "status": state, "ts": at.to_rfc3339(), "box": NAME }).to_string(),
     )
     .unwrap();
@@ -1007,11 +1009,11 @@ fn a_failed_resume_is_on_the_row_while_the_new_conversation_runs() {
     let root = Scratch::boxes("skein-resume");
     let mut pins = env_pins();
     let status = fleet_with_the_box(&root, &mut pins);
-    write_edge(&status, "working", 60);
+    write_edge("working", 60);
     write_pane(&status, NAME, 0, &format!("_ {NAME}"), 46923, &busy_tail());
     let launch = |event: &str, agent: &str, resume_failed: serde_json::Value| {
         fs::write(
-            status.join(format!("{NAME}.agent.json")),
+            own_report(NAME, skein::reports::LAUNCH),
             serde_json::json!({
                 "box": NAME,
                 "from": "launch",
@@ -1078,7 +1080,7 @@ fn a_failed_resume_is_on_the_row_while_the_new_conversation_runs() {
     // A `--continue` that failed after its first 15 s is the session's own exit, which starts
     // nothing new: the guard keeps the shell and records `exited 1`, and the row says it as any
     // exit. Fails if `launch_line` stops saying a non-zero exit.
-    write_launch(&status, "claude", "exited", Some(1), 0);
+    write_launch("claude", "exited", Some(1), 0);
     let r = row();
     hold(
         "a resumed session that exited 1 later",
@@ -1096,7 +1098,7 @@ fn a_failed_resume_is_on_the_row_while_the_new_conversation_runs() {
 }
 
 /// **An agent process its own shell says is gone is `ended` on the board, with its exit status**
-/// (SKEIN-1678): the launch guard writes `<store>/status/<box>.agent.json` when the agent's command
+/// (SKEIN-1678): the launch guard writes the box's `agent.json` report when the agent's command
 /// returns, and `signals::turn_state` reads it before the engine and the hook edge.
 ///
 /// The screen in almost every case shows a box mid-turn, sampled now, which nothing reads; wherever
@@ -1127,7 +1129,7 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
     };
 
     // The control: a hook edge from a minute ago, the busy screen, and no record. The edge's.
-    write_edge(&status, "working", 60);
+    write_edge("working", 60);
     screen();
     let r = row();
     hold(
@@ -1139,7 +1141,7 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
     // The agent exited 3, after everything a session of it wrote.
     // Fails without `launch_decides` in `turn_state` (the edge's `working`), and without
     // `launch_line` on the row (the headline is not the exit status).
-    write_launch(&status, "claude", "exited", Some(3), 0);
+    write_launch("claude", "exited", Some(3), 0);
     hold(
         "an exit of 3 under a busy screen",
         said(&row()),
@@ -1155,7 +1157,7 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
         "ended from launcher",
     );
     screen();
-    write_launch(&status, "claude", "exited", Some(0), 0);
+    write_launch("claude", "exited", Some(0), 0);
     hold(
         "an exit of 0",
         said(&row()),
@@ -1167,7 +1169,7 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
     // left said so once the shell was gone (SKEIN-1693).
     // Fails without `closed` in `agent_launch` (no record, so the edge's `working`), and without
     // its words in `launch_line` (the headline is not what became of the agent).
-    write_launch(&status, "claude", "closed", None, 0);
+    write_launch("claude", "closed", None, 0);
     hold(
         "a session closed under the agent, under a busy screen",
         said(&row()),
@@ -1178,7 +1180,7 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
     // The CLI was never found: the attach shell said so, and no agent ever ran (SKEIN-1685).
     // Fails without `missing` in `agent_launch` or in `launch_decides` (the edge's `working`),
     // and without its words in `launch_line` (the headline is not what is wrong).
-    write_missing(&status, 0);
+    write_missing(0);
     hold(
         "a CLI never found, under a busy screen",
         said(&row()),
@@ -1198,7 +1200,7 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
     screen();
     // A hook edge after it is a session somebody started by hand once the CLI was installed.
     // Fails if `launch_decides` takes a `missing` record whatever was written after it.
-    write_missing(&status, 120);
+    write_missing(120);
     let r = row();
     hold(
         "a CLI never found two minutes ago, and a hook edge a minute ago",
@@ -1208,7 +1210,7 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
 
     // A `started` record decides nothing: a running process says its own state.
     // Fails if `launch_decides` takes any record for an exit.
-    write_launch(&status, "claude", "started", None, 0);
+    write_launch("claude", "started", None, 0);
     let r = row();
     hold(
         "a record that says the agent is running",
@@ -1218,7 +1220,7 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
 
     // Another runtime's record is not this row's agent.
     // Fails if `launch_decides` does not compare the record's agent with the box's.
-    write_launch(&status, "codex", "exited", Some(3), 0);
+    write_launch("codex", "exited", Some(3), 0);
     let r = row();
     hold(
         "another runtime's exit",
@@ -1231,16 +1233,16 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
     // Fails if `launch_decides` ignores the edge's time. And an edge too old to be believed as
     // `working` is still something written after the exit: fails if it reads `status_edge`, which
     // drops such an edge, in place of the edge as written.
-    write_launch(&status, "claude", "exited", Some(3), 120);
-    write_edge(&status, "working", 60);
+    write_launch("claude", "exited", Some(3), 120);
+    write_edge("working", 60);
     let r = row();
     hold(
         "an exit two minutes ago and a hook edge a minute ago",
         format!("{} from {}", r.state, r.status_from),
         "working from edge",
     );
-    write_launch(&status, "claude", "exited", Some(3), 2 * 3600);
-    write_edge(&status, "working", 3600);
+    write_launch("claude", "exited", Some(3), 2 * 3600);
+    write_edge("working", 3600);
     let r = row();
     hold(
         "an exit two hours ago and a `working` edge an hour ago, too old to be believed",
@@ -1251,8 +1253,8 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
     );
     // `done` is a person's verdict, which nothing here overrules.
     // Fails if `launch_decides` does not leave a `done` edge alone.
-    write_launch(&status, "claude", "exited", Some(3), 0);
-    write_edge(&status, "done", 60);
+    write_launch("claude", "exited", Some(3), 0);
+    write_edge("done", 60);
     fs::remove_file(&pane).unwrap();
     let r = row();
     hold(
@@ -1260,15 +1262,15 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
         format!("{} from {}", r.state, r.status_from),
         "done from edge",
     );
-    write_edge(&status, "working", 60);
+    write_edge("working", 60);
     screen();
 
     // The engine, with the hooks' last word older than the exit, so that it is the engine's time
     // alone that is read. Beating since the exit, it is a later session's, and decides.
     // Fails if `launch_decides` ignores `seen`.
-    write_edge(&status, "working", 600);
-    write_launch(&status, "claude", "exited", Some(3), 120);
-    write_mod(&status, signal("waiting", 0));
+    write_edge("working", 600);
+    write_launch("claude", "exited", Some(3), 120);
+    write_mod(signal("waiting", 0));
     let r = row();
     hold(
         "an exit two minutes ago and an engine beating now",
@@ -1278,14 +1280,14 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
     // Silent since before the exit, it is the process that exited: `ended`, where the engine
     // alone could only say it had stopped reporting.
     // Fails if the record is read after the engine in `turn_state`.
-    write_mod(&status, signal("working", 300));
+    write_mod(signal("working", 300));
     let r = row();
     hold(
         "an engine silent for five minutes whose process exited two minutes ago",
         format!("{} from {}", r.state, r.status_from),
         "ended from launcher",
     );
-    fs::remove_file(status.join(format!("{NAME}.agent.json"))).unwrap();
+    fs::remove_file(own_report(NAME, skein::reports::LAUNCH)).unwrap();
     let r = row();
     hold(
         "the same silent engine with no record (the control for the line above)",
@@ -1296,17 +1298,21 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// **Claude Code's trust and login prompts are failed health checks, from the box's boot record
-/// and with no screen at all** (SKEIN-1628). The kit writes `agent_trust` and `agent_login` into
-/// `<store>/skein/boot/<box>.json` at every start, read off the files Claude Code decides both
-/// prompts from; there is no `<store>/status/<box>.pane.json` anywhere in this fleet. Each check
-/// is a fault naming the box with a fix naming it, the shape the work queue's setup rows are made
-/// from; and once the box's mod has reported after the record, its session is past both prompts
-/// and neither check names it.
+/// **Claude Code's trust and login prompts are failed health checks, with no screen at all**
+/// (SKEIN-1628). The kit writes `agent_trust` into the box's own reports' `boot.json` (SKEIN-1954)
+/// at every start, read off the file Claude Code decides the trust dialog from; the login is read
+/// from the box's own home whenever the report is made (SKEIN-1516); there is no
+/// `<store>/status/<box>.pane.json` anywhere in this fleet. Each check is a fault naming the box
+/// with a fix naming it, the shape the work queue's setup rows are made from; and once the box's
+/// mod has reported after the record, its session is past both prompts and neither check names it.
+///
+/// The record carries `agent_login: absent`, as a kit from before SKEIN-1516 wrote it, and the
+/// fleet then shares a working login into the box's home: the login check follows the home.
 ///
 /// What would make it fail: either check left out of `health_report` or reading the screen (the
-/// first two assertions); `got_past` not consulted, so a box whose session loaded stays a fault
-/// until its next restart (the last).
+/// first two assertions); the login read from the record rather than the home (a box with a
+/// working login still said to have none); `got_past` not consulted, so a box whose session
+/// loaded stays a fault until its next restart (the last).
 #[test]
 fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
     let _env = common::env_lock();
@@ -1325,7 +1331,8 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
     // The box's repo, so its boot record and its mod's signal are read from this store.
     let store = root.join("store");
     let status = store.join("status");
-    fs::create_dir_all(store.join("skein/boot")).unwrap();
+    let boot = skein::reports::report(NAME, skein::reports::BOOT);
+    fs::create_dir_all(boot.parent().unwrap()).unwrap();
     fs::create_dir_all(&status).unwrap();
     skein::repos::save_repos(&[skein::repos::Repo {
         id: "thing".into(),
@@ -1336,7 +1343,7 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
     .unwrap();
     let booted = chrono::Utc::now() - chrono::Duration::seconds(60);
     fs::write(
-        store.join(format!("skein/boot/{NAME}.json")),
+        &boot,
         serde_json::json!({
             "ts": booted.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             "jq": true,
@@ -1347,6 +1354,9 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
         .to_string(),
     )
     .unwrap();
+    // The box's home, under the fleet root `fleet_with_the_box` pinned, with no login in it yet.
+    let home = root.join("boxes").join(NAME).join("home");
+    fs::create_dir_all(home.join(".claude")).unwrap();
 
     let report = skein::health::health_report();
     assert!(
@@ -1375,13 +1385,39 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
         );
     }
 
+    // The fleet shares a working login in, and Claude Code there has onboarded: the record still
+    // says `absent`, and the box is no longer at the sign-in screen's door.
+    let credential = home.join(".claude/.credentials.json");
+    fs::write(
+        &credential,
+        serde_json::json!({"claudeAiOauth": {
+            "accessToken": "a", "refreshToken": "r",
+            "refreshTokenExpiresAt": (chrono::Utc::now() + chrono::Duration::days(30)).timestamp_millis(),
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        home.join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true}"#,
+    )
+    .unwrap();
+    let report = skein::health::health_report();
+    assert!(
+        !report.agent_login.is_fault() && report.agent_trust.is_fault(),
+        "a box whose home holds a working login is said to be at the sign-in screen, from the \
+         word its boot record was written with: {:?}",
+        report.agent_login
+    );
+    fs::remove_file(&credential).unwrap();
+
     // The shell that ran the agent says its environment (SKEIN-1705), after the boot record:
     // `CLAUDE_CODE_SANDBOXED` opens no trust dialog, `CLAUDE_CODE_IGNORE_PERSISTED_TRUST` opens it
     // whatever ~/.claude.json says. Neither touches the login half.
     let launched = |sandboxed: i64, ignore: i64| {
         let at = chrono::Utc::now() - chrono::Duration::seconds(30);
         fs::write(
-            status.join(format!("{NAME}.agent.json")),
+            own_report(NAME, skein::reports::LAUNCH),
             serde_json::json!({
                 "box": NAME, "from": "launch", "agent": "claude", "event": "started",
                 "code": null,
@@ -1415,10 +1451,10 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
         "an agent that ignores persisted trust is not said to be asked why: {:?}",
         report.agent_trust
     );
-    fs::remove_file(status.join(format!("{NAME}.agent.json"))).unwrap();
+    fs::remove_file(own_report(NAME, skein::reports::LAUNCH)).unwrap();
 
     // Its mod reported after the record: the session loaded, so it is past both prompts.
-    write_mod(&status, signal("waiting", 0));
+    write_mod(signal("waiting", 0));
     let report = skein::health::health_report();
     assert!(
         !report.agent_trust.is_fault() && !report.agent_login.is_fault(),
@@ -1447,7 +1483,7 @@ fn a_box_stopped_at_its_usage_limit_says_when_it_resets_without_a_screen() {
     let now = chrono::Utc::now();
     // The hook edge the same turn's StopFailure wrote (box-status.sh, SKEIN-1704).
     fs::write(
-        status.join(format!("{NAME}.json")),
+        own_report(NAME, skein::reports::TURN),
         serde_json::json!({
             "status": "error",
             "detail": "API error: rate limit",
@@ -1470,7 +1506,7 @@ fn a_box_stopped_at_its_usage_limit_says_when_it_resets_without_a_screen() {
         sig
     };
 
-    write_mod(&status, at_limit("error", 100, resets.to_rfc3339()));
+    write_mod(at_limit("error", 100, resets.to_rfc3339()));
     let stopped = row();
     assert!(
         !status.join(format!("{NAME}.pane.json")).exists(),
@@ -1508,7 +1544,7 @@ fn a_box_stopped_at_its_usage_limit_says_when_it_resets_without_a_screen() {
     ]
     .into_iter()
     .filter_map(|(what, sig)| {
-        write_mod(&status, sig);
+        write_mod(sig);
         let r = row();
         (r.state != "error" || r.headline.as_deref() != Some(KEPT))
             .then(|| format!("{what}: {} / {:?}", r.state, r.headline))
@@ -1521,7 +1557,7 @@ fn a_box_stopped_at_its_usage_limit_says_when_it_resets_without_a_screen() {
     );
 
     // A limit long crossed, and a turn since that ended with the answer: the person's move.
-    write_mod(&status, at_limit("waiting", 100, resets.to_rfc3339()));
+    write_mod(at_limit("waiting", 100, resets.to_rfc3339()));
     let after = row();
     assert_eq!(
         (

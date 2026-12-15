@@ -267,6 +267,16 @@ pub(super) async fn api_fleet_resources() -> Response {
     }
 }
 
+/// The Claude 5-hour and weekly limits the newest box status line saw (`fleet::claude_limits`,
+/// SKEIN-1631), or 204 when none has. The event stream carries the same reading (`gauges`); this is
+/// what a page that fell behind it asks.
+pub(super) async fn api_claude_limits() -> Response {
+    match tokio::task::spawn_blocking(skein::fleet::claude_limits).await {
+        Ok(Some(limits)) => Json(limits).into_response(),
+        _ => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
 /// What the fleet sandbox takes, and from what.
 ///
 /// The fleet sandbox is the largest thing skein builds on someone's machine, it is sized by
@@ -315,11 +325,8 @@ pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
 /// in-fleet it is the half that would succeed (SKEIN-467). So this answers with
 /// [`skein::fleet::fleet_lifecycle_refusal`], the same refusal `skein resize` gives.
 ///
-/// It used to go on, past that refusal, to `fleet::resize_fleet`, which copied every box out and
-/// asked the warden for the destroy. The refusal has always answered first since SKEIN-576, so
-/// that body was never reached, and it was deleted (SKEIN-1811). The route stays for the reason
-/// `cockpit_routes` gives: a post can still arrive, and what should meet it is this refusal, not a
-/// 404.
+/// The route stays, declared in `tools/route-check.py` as one no page asks: a post can still
+/// arrive, and what should meet it is this refusal, not a 404.
 ///
 /// **No body is read.** What was asked for changes nothing here, so a page's JSON, a script's or
 /// none at all get the same refusal. They do not get a 415 or a 422 about the shape of a request

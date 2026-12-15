@@ -41,18 +41,15 @@ fn as_chat(addr: &str, method: &str, path: &str, body: &[u8]) -> (u16, String) {
     send(addr, &format!("{method} {path} (chat)"), &raw)
 }
 
-/// A box's write request, waiting.
+/// A box's write request, filed in its outbox and waiting.
 fn write_request(home: &Scratch, id: &str) {
-    let dir = fleet_root_in(home).join(".skein/gitgate/requests/web-main");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join(format!("{id}.json")),
-        format!(
-            r#"{{"id":"{id}","box":"web-main","repo":"acme/docs","reason":"publish",
-                "asked":"2026-12-15T10:00:00Z","state":"pending"}}"#
-        ),
-    )
-    .unwrap();
+    file_in_outbox(
+        home,
+        "web-main",
+        id,
+        "write",
+        serde_json::json!({"repo": "acme/docs", "reason": "publish"}),
+    );
 }
 
 /// **Chat cannot approve write access, is told why and where to approve it instead, and its deny
@@ -107,12 +104,12 @@ fn chat_cannot_approve_write_access_and_its_deny_is_taken() {
 #[test]
 fn chat_answers_a_question() {
     let home = chat_home("floor-question");
-    let queue = fleet_root_in(&home).join(".skein/asks/requests/web-main");
+    let queue = fleet_root_in(&home).join(".skein/outbox/web-main");
     std::fs::create_dir_all(&queue).unwrap();
     std::fs::write(
         queue.join("q-7f3a0101.json"),
-        r#"{"id":"q-7f3a0101","box":"web-main","question":"staging or the stub?",
-            "options":["Staging","The stub"],"asked":"2026-12-15T10:12:00Z"}"#,
+        r#"{"schema":1,"id":"q-7f3a0101","kind":"question","at":"2026-12-15T10:12:00Z",
+            "body":{"question":"staging or the stub?","options":["Staging","The stub"]}}"#,
     )
     .unwrap();
     let (_kid, addr) = serve(&home);
@@ -208,7 +205,7 @@ fn the_cockpit_credential_is_unchanged() {
         .to_string(),
     )
     .unwrap();
-    // The box's repo, whose store is where the engine's signals are read from.
+    // The box's repo and its store. The engine's signal is in the box's own reports (SKEIN-1896).
     let store = home.join("store");
     std::fs::create_dir_all(store.join("status")).unwrap();
     std::fs::write(
@@ -220,7 +217,7 @@ fn the_cockpit_credential_is_unchanged() {
     .unwrap();
     let beat = || {
         std::fs::write(
-            store.join("status/web-main.mod.json"),
+            engine_report(&home, "web-main"),
             serde_json::json!({"box": "web-main", "from": "mod", "shape": "attention-1",
                 "state": "permission", "at": chrono::Utc::now().to_rfc3339(),
                 "seen": chrono::Utc::now().to_rfc3339(), "session": "s1"})

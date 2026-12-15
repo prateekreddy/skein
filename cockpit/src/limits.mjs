@@ -1,10 +1,10 @@
 // The rail's two Claude gauges, the 5-hour and the weekly limit (SKEIN-1631), as data: what each
 // says, worked out here so node can test it, and drawn by `src/web/next/rail.js`.
 //
-// **The reading is `/api/fleet/claude-limits`**: the newest of the boxes' status-line files
-// (`src/bin/skein-server/claude_limits.rs`), in Claude Code's own names — `five_hour` and
-// `seven_day`, each a `used_percentage` and a `resets_at` in epoch seconds — with `read_at` and
-// `from_box`. 204 (passed here as null) means no box has been shown them yet.
+// **The reading is the event stream's `gauges` `limits`, or `/api/fleet/claude-limits`**: the
+// newest of the boxes' status-line files (`src/fleet/claude_limits.rs`), in Claude Code's own
+// names — `five_hour` and `seven_day`, each a `used_percentage` and a `resets_at` in epoch seconds
+// — with `read_at` and `from_box`. Null (204 from the route) means no box has been shown them yet.
 //
 // The drawn rail is ~/shared/skein-notes/product-review/ux/sketch-source/lib.mjs: "42% · 17:20"
 // for the 5-hour window, which resets today, and "61% · Fri" for the week, which resets on a day.

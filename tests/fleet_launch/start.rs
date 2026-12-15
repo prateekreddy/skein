@@ -668,12 +668,16 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         "after a whole-box restart the record does not name the launcher that started it — the \
          box's own profile wrote `forged-by-the-box` over it, or the old record survived"
     );
-    // And what it was given from the depot (SKEIN-1372): nothing is rolled out here, so the map is
-    // empty, but present. What would make this fail: `restart_box`'s start not recording the
-    // spec's versions, which leaves `None`, the answer of a record from before skein kept them.
+    // And what it was given from the depot (SKEIN-1372): the Claude Code `plant_claude_rollout`
+    // rolled out, the one entry a box can be given here. What would make this fail:
+    // `restart_box`'s start not recording the spec's versions, which leaves `None`, the answer of a
+    // record from before skein kept them.
     assert_eq!(
         after.versions,
-        Some(Default::default()),
+        Some(std::collections::BTreeMap::from([(
+            "claude".to_string(),
+            format!("claude@{}", skein::fleet::versions::CLAUDE_CODE_PIN.trim()),
+        )])),
         "a restarted box does not record the versions it was started on"
     );
     fs::remove_file(&profile).unwrap();

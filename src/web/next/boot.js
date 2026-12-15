@@ -49,10 +49,12 @@ async function loadQueue() {
     takeQueue(body);
   } catch { /* the last rows stay up */ }
 }
-// The Inbox from `/api/queue` or from the stream's `queue` event, which carries the same body.
+// The Inbox from `/api/queue` or from the stream's `queue` event, which carries the same body: the
+// rows, and the standing derived from them that the headline says (`inboxHeadline`).
 function takeQueue(body) {
   if (!body || !Array.isArray(body.waiting)) return;
   NX.queue = body.waiting;
+  NX.standing = body.standing && typeof body.standing === "object" ? body.standing : null;
   NX.queueAt = Date.now();
   renderAll();
 }
@@ -77,9 +79,21 @@ async function loadRepos() {
     }
   } catch { /* the rail still lists every repo that has a box */ }
 }
+// The gauges as the routes answer them: only for a page that fell behind the stream (`behind`),
+// which is not sent the `gauges` it missed. The stream's own `gauges` is `takeGauges`.
 async function loadMachine() {
   try { NX.res = await readJson("/api/fleet/resources"); } catch { NX.res = null; }
   await loadLimits();
+  renderGauges();
+  renderRail();
+  renderFleet();
+}
+// The rail's gauges as the stream carries them (`gauges`, src/stream.rs's `Gauges`; SKEIN-1523).
+function takeGauges(tick) {
+  const g = gaugesFrom(tick);
+  if (!g) return;
+  NX.res = g.res;
+  NX.limits = g.limits;
   renderGauges();
   renderRail();
   renderFleet();
@@ -149,11 +163,13 @@ function follow() {
     nxQueueDrawn = nxQueueSent;
     takeQueue(body);
   });
+  events.addEventListener("gauges", e => takeGauges(tick(e)));
   events.addEventListener("stale", e => { for (const ask of staleAsks(NX_STALE, NX_WAITS, (tick(e) || {}).route)) ask(); });
   // Ticks this page missed: everything the stream carries or names is asked again.
   events.addEventListener("behind", () => {
     loadBoxes();
     loadQueue();
+    loadMachine();
     for (const ask of [...Object.values(NX_STALE), ...nxEveryWait()]) ask();
   });
   // A terminal slot came free: a terminal refused for the cap reopens (box.js).
@@ -226,9 +242,8 @@ if (NX.place === "repo" && NX.repo) openRepo(NX.repo);
 else go(NX.place === "box" && !NX.tabs.includes(NX.box) || NX.place === "repo" ? "inbox" : NX.place, NX.box);
 if (NX.place === "memories") openMemories(NX.repo);
 document.getElementById("addrepobtn").addEventListener("click", () => openAddRepo());
-// The board and the Inbox arrive as the stream opens (follow); the jobs are named when they move.
+// The board, the Inbox and the gauges arrive as the stream opens (follow); the jobs are named when
+// they move.
 loadRepos();
-loadMachine();
 loadJobs();
-setInterval(loadMachine, 30000);
 follow();

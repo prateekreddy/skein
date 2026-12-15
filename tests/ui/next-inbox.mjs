@@ -1,5 +1,5 @@
 // The Inbox at /next (SKEIN-1589), in a real browser against a real `skein-server` reading a real
-// drop-box: everything waiting on the owner in the server's order, the selected item beside the
+// outbox: everything waiting on the owner in the server's order, the selected item beside the
 // list with what led up to it and its answers, an answer pressed and recorded, a narrow window
 // opening the item as a panel over the list, and the calm page once nothing waits.
 //
@@ -88,18 +88,17 @@ const listener = net.createServer(c => c.destroy());
 await new Promise(res => listener.listen(path.join(fleet, BOX, "session.sock"), res));
 
 // The question, with markup in its text and in a label, and the package.
-const asked = path.join(fleet, ".skein", "asks", "requests", BOX);
+const asked = path.join(fleet, ".skein", "outbox", BOX);
 fs.mkdirSync(asked, { recursive: true });
-const putAsk = (id, body) => fs.writeFileSync(path.join(asked, `${id}.json`), JSON.stringify({ id, box: BOX, ...body }));
+const putAsk = (id, { asked: at, ...body }) => fs.writeFileSync(path.join(asked, `${id}.json`),
+  JSON.stringify({ schema: 1, id, kind: "question", at, body }));
 putAsk("q-00000001", {
   question: "Should the enclave tests run against <b>staging</b> or the local stub?",
   options: ["Staging", "<i>Local</i> stub"], recommended: "<i>Local</i> stub", item: "SKEIN-42", asked: ASKED,
 });
-const packages = path.join(fleet, ".skein", "substrate", "requests", BOX);
-fs.mkdirSync(packages, { recursive: true });
-fs.writeFileSync(path.join(packages, "p-00000001.json"), JSON.stringify({
-  id: "p-00000001", box: BOX, kind: "apt", packages: ["libvips-dev"], why: "the thumbnail tests need it",
-  asked: iso(now - 7 * min), state: "pending",
+fs.writeFileSync(path.join(asked, "p-00000001.json"), JSON.stringify({
+  schema: 1, id: "p-00000001", kind: "package", at: iso(now - 7 * min),
+  body: { manager: "apt", packages: ["libvips-dev"], why: "the thumbnail tests need it" },
 }));
 // Answered earlier today: the box's file, and the host's record of the answer.
 putAsk("q-00000000", { question: "Keep the old endpoint for one release?", options: ["Yes", "No"], asked: iso(now - 2 * 60 * min) });
@@ -175,6 +174,9 @@ await check("the Inbox lists the question, the package and the fixture's failed 
   const count = await page.locator("#inboxcount").innerText();
   if (count !== "4") throw new Error(`the rail counts ${count}`);
   if (await page.title() !== "(4) skein") throw new Error(`the tab is titled ${await page.title()}`);
+  // The headline is the real server's standing: setup is incomplete, and it counts the same four.
+  const sub = await page.locator("#inboxsub").innerText();
+  if (sub !== "2 failed checks · 4 need you") throw new Error(`the headline reads ${sub}`);
 });
 // What would make this fail: a failed check's diagnosis drawn as the report's bare clause (no full
 // stop), its fix not in the list row, or the fix in the row and in the detail differing — the row
@@ -264,11 +266,18 @@ await check("an age moves on its own with no event, and nothing else is re-drawn
 });
 // The fixture's two failed checks (its placement record is unstamped, and it has no hooks) cannot
 // be answered from here, so from now on the page is shown the queue without them: the rest of the
-// suite is about requests, and the calm page needs a queue with nothing in it.
+// suite is about requests, and the calm page needs a queue with nothing in it. The server's standing
+// counted them as its `faults`, so they are taken out of it too, and what is left is the server's
+// own count of the rest (`queue::Standing`, SKEIN-1961).
 await page.route("**/api/queue", async route => {
   const res = await route.fetch();
   const body = await res.json();
   body.waiting = body.waiting.filter(r => r.source !== "setup");
+  const s = body.standing || {};
+  if (s.standing === "setup-incomplete") {
+    const rest = s.rows - s.faults;
+    body.standing = rest > 0 ? { standing: "needs-you", rows: rest } : { standing: "calm" };
+  }
   await route.fulfill({ response: res, json: body });
 });
 await page.evaluate(() => loadQueue());
@@ -430,7 +439,11 @@ const IDENTITY = {
 let fakeQueue = [{ source: "box", need: "you", repo: "alpha", name: BOX, headline: "Bash: git push", state: "needs-input", blocked: "permission", url: "" }, PUSH, READ, IDENTITY];
 const answers = [];
 let refuse = "";
-await page.route("**/api/queue", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ waiting: fakeQueue }) }));
+// The standing beside the rows, where a section says it (`queue::Standing`); without one the page
+// draws no headline, which is what the sections before the login's assert nothing about.
+let fakeStanding = null;
+await page.route("**/api/queue", route => route.fulfill({ status: 200, contentType: "application/json",
+  body: JSON.stringify(fakeStanding ? { standing: fakeStanding, waiting: fakeQueue } : { waiting: fakeQueue }) }));
 // Every answer goes to the one reply path, by the row's ref (SKEIN-1563); each section below takes
 // that route over while its rows are the queue, and gives it back after.
 const refOf = req => decodeURIComponent(new URL(req.url()).pathname.split("/").pop());
@@ -500,8 +513,8 @@ await check("Always allow sends back what the prompt showed, and the prompt leav
 await page.unroute("**/api/queue/*", promptAnswered);
 
 console.log("\nasks to change a standing rule");
-// SKEIN-1646. A box's ask is filed by the keeper in the box's drop-box (`box_rules::fleet_rule_asks`,
-// SKEIN-1664), which this fixture's box has none of, so its row is faked as the permission prompts
+// SKEIN-1646. A box's ask is filed by the keeper in the box's outbox (`box_rules::fleet_rule_asks`,
+// SKEIN-1664), which this fixture's box files none in, so its row is faked as the permission prompts
 // are; its shape is the Rust test's (`queue::tests::a_rule_ask_is_one_row_with_the_rule_before_and_after`).
 // So is `/api/fleet/rule-asks`, which lists an answered ask with the owner's answer and its time.
 const EDIT = {
@@ -595,10 +608,9 @@ const STUCK_REF = "s7ckx";
 fs.writeFileSync(path.join(home, "queue-refs.json"), JSON.stringify({ next: 0, refs: {
   [STUCK_REF]: { kind: "git-write", box: BOX, id: STUCK, since: new Date().toISOString() },
 } }));
-const stuckDir = path.join(fleet, ".skein", "gitgate", "requests", BOX);
-fs.mkdirSync(stuckDir, { recursive: true });
-fs.writeFileSync(path.join(stuckDir, `${STUCK}.json`), JSON.stringify({
-  id: STUCK, box: BOX, repo: "acme/alpha-docs", reason: "publish the API notes", asked: ASKED, state: "pending",
+fs.writeFileSync(path.join(asked, `${STUCK}.json`), JSON.stringify({
+  schema: 1, id: STUCK, kind: "write", at: ASKED,
+  body: { repo: "acme/alpha-docs", reason: "publish the API notes" },
 }));
 const writeRow = (id, ref) => ({ source: "git-write", need: "you", repo: "alpha", name: BOX, id, ref, headline: "acme/alpha-docs",
   state: "waiting", waiting_secs: 30, url: "", asked: ASKED });
@@ -733,8 +745,10 @@ await page.unroute("**/api/queue/*", writeAnswered);
 
 console.log("\nthe fleet's login, and its terminal");
 // The fleet's login is the server's to judge (`fleet::expired_logins`, `fleet::signed_in_runtimes`)
-// and nothing here can make a real one die, so `/api/health`'s two login fields are taken over;
-// the rest of the report is the real one. The login route's socket is faked in the browser: what
+// and nothing here can make a real one die, so the queue's `login` row (`queue::login_row`) and
+// its standing are the fake queue's, and `/api/health`'s `logins` is taken over; the rest of the
+// report is the real one. Health says nothing of the dead login (no `expired_logins`), so an item
+// drawn from health rather than the queue's row would not be there (SKEIN-1964). The login route's socket is faked in the browser: what
 // the login does is `login_session`'s, and what is under test is what the PAGE does around it.
 // `boxes`, when set, is the `agent_login` check's boxes at the sign-in screen (SKEIN-1760).
 const signIn = { live: false, boxes: null };
@@ -743,7 +757,7 @@ await page.route("**/api/health", async route => {
   const body = await res.json();
   route.fulfill({ response: res, json: { ...body, logins: signIn.live ? ["claude"] : [],
     ...(signIn.boxes ? { agent_login: { ...(body.agent_login || {}), boxes: signIn.boxes } } : {}),
-    expired_logins: signIn.live ? [] : [{ runtime: "claude", expired_at: iso(now - 30 * min) }] } });
+    expired_logins: [] } });
 });
 await page.evaluate(() => {
   window.__realWS = window.__realWS || window.WebSocket;
@@ -763,12 +777,16 @@ const loginEnds = said => page.evaluate(said => {
 }, said);
 const sockets = () => page.evaluate(() => window.__sockets.map(s => s.url));
 const loginOpen = () => page.locator("#loginterm").isVisible();
-fakeQueue = [];
-await page.evaluate(() => loadInboxLists());
+const LOGIN_ROW = { source: "login", need: "you", repo: "", name: "claude", headline: "The fleet's claude login expired.",
+  state: "expired", url: "/#health", fix: "skein login", asked: iso(now - 30 * min) };
+fakeQueue = [LOGIN_ROW];
+fakeStanding = { standing: "needs-you", rows: 1 };
+await page.evaluate(() => Promise.all([loadQueue(), loadInboxLists()]));
+const headline = async () => [await page.locator("#inboxsub").innerText(), await page.title(), (await rows()).length];
 
-// What would make this fail: a dead login left out of the Inbox (the queue has no row for it), the
-// moment printed as the server wrote it, the rail not counting
-// it, or no answer to press.
+// What would make this fail: a dead login's queue row left out of the Inbox, or its item drawn
+// from health (which says nothing of it here), the moment printed as the server wrote it, the
+// rail or the headline not counting it, or no answer to press.
 await check("a dead fleet login is an Inbox item that says when and how, and offers its login", async () => {
   if (!(await until(async () => (await rows()).length === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
   const [text] = await rows();
@@ -776,6 +794,7 @@ await check("a dead fleet login is an Inbox item that says when and how, and off
   const tag = await page.locator("#inboxlist .qrow .tag").innerText();
   if (tag.toLowerCase() !== "sign in") throw new Error(`tag: ${tag}`);
   if ((await page.locator("#inboxcount").innerText()) !== "1") throw new Error(`count: ${await page.locator("#inboxcount").innerText()}`);
+  if (JSON.stringify(await headline()) !== JSON.stringify(["1 needs you", "(1) skein", 1])) throw new Error(`headline: ${JSON.stringify(await headline())}`);
   const opts = (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
   if (JSON.stringify(opts) !== JSON.stringify(["1 Log in to claude"])) throw new Error(`answers: ${JSON.stringify(opts)}`);
   if (!/Log in to claude, below, opens its sign-in in a terminal here/.test(await detail.innerText())) throw new Error("the detail does not say what clears it");
@@ -808,9 +827,13 @@ await check("a sign-in that did not take keeps the item, and says what the serve
 await check("a sign-in that worked takes the item away at once and says so", async () => {
   await detail.locator(".opt", { hasText: "Log in to claude" }).click();
   if (!(await until(loginOpen))) throw new Error("no login terminal is on screen");
+  // The login works: health says so, and the queue's next read has no login row and is calm.
   signIn.live = true;
+  fakeQueue = [];
+  fakeStanding = { standing: "calm" };
   await loginEnds("every new box inherits this claude login, and 1 existing box(es) now hold it: alpha-main");
   if (!(await until(async () => (await page.locator(".icalm").count()) === 1, 3000))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  if (JSON.stringify(await headline()) !== JSON.stringify(["nothing waiting", "skein", 0])) throw new Error(`headline: ${JSON.stringify(await headline())}`);
   const notes = await page.locator("#notices .ntext").allInnerTexts();
   if (!notes.includes("Signed in to claude: every new box inherits this claude login, and 1 existing box(es) now hold it: alpha-main.")) {
     throw new Error(`notices: ${JSON.stringify(notes)}`);
@@ -820,6 +843,7 @@ await check("a sign-in that worked takes the item away at once and says so", asy
 // What would make this fail: the box-at-the-sign-in-screen check offering a login while the fleet
 // holds a working one (its fix is then a restart), or not offering one while it holds none.
 await check("a box at the sign-in screen offers the login only while the fleet holds none", async () => {
+  fakeStanding = null;
   fakeQueue = [{ source: "setup", need: "you", repo: "", name: "agent_login", state: "unsatisfied", url: "/#health",
     headline: "alpha-main has no Claude login, so Claude Code will ask to sign in before starting",
     fix: "Restart, on alpha-main's page or on this row of the Inbox — the fleet holds a working login, and a start hands it to the box" }];

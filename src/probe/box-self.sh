@@ -1,5 +1,5 @@
 # box-self.sh — which box this is, and where its store is: the one answer to each question for
-# every script skein ships into a box (SKEIN-1174). Sourced, never run: it defines three functions
+# every script skein ships into a box (SKEIN-1174). Sourced, never run: it defines four functions
 # and does nothing else, so sourcing it cannot fail a caller or print into a hook's stdout.
 #
 # Installed beside every script that sources it — in both variants of skein's read-only plugin
@@ -8,6 +8,7 @@
 #   skein_box_store <root>   prints this box's store, or prints nothing and returns 1
 #   skein_box_name           prints this box's name, or prints nothing and returns 1
 #   skein_shared_home <store> prints where that store's shared working files are (`$HOME/shared`)
+#   skein_box_reports        prints this box's own reports directory, or prints nothing and returns 1
 #
 # What a caller does on a refusal is its own business — a hook exits quietly, the mailbox says why
 # — but the DECISION is made here and nowhere else.
@@ -153,4 +154,18 @@ skein_shared_home() {
 skein_box_name() {
   [ -n "${SKEIN_BOX:-}" ] || return 1
   printf '%s\n' "${SKEIN_BOX//\//-}"
+}
+
+# Where this box writes what it reports about itself (SKEIN-1896): its turn state, its engine's
+# word, its agent's launch, its last words and its task. `<fleet root>/.skein/reports/<box>/`,
+# which the launcher makes at fleet scope and binds writable into this box alone, over a read-only
+# cover of every other box's (src/box-session.sh, "the outbox and the reports"), so the directory
+# is who reported. Never made here: a box that has none was started before it existed, and every
+# other name under the cover is read-only. A directory, not a link, and writable, or a refusal.
+skein_box_reports() {
+  local name dir
+  name="$(skein_box_name)" || return 1
+  dir="${SKEIN_FLEET_ROOT:-/boxes}/.skein/reports/$name"
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -w "$dir" ] || return 1
+  printf '%s\n' "$dir"
 }

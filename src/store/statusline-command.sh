@@ -93,7 +93,7 @@ week_reset=$(echo "$input" | jq -r '.rate_limits.seven_day.resets_at       // em
 
 # Keep the limits on disk: Claude Code hands them to a status line on stdin and writes
 # them nowhere else. The cockpit rail's limit gauges are this file, read from every box
-# by the server (skein-server's claude_limits; tests/server/limits.rs runs this script
+# by the server (src/fleet/claude_limits.rs; tests/server/limits.rs runs this script
 # and reads the rail back). The display below does not depend on it.
 if [ -d "${HOME:-/tmp}/.claude" ]; then
   printf '{"written_at":%s,"five_pct":%s,"five_reset":%s,"week_pct":%s,"week_reset":%s,"ctx_pct":%s}\n' \

@@ -11,6 +11,7 @@ const NX = {
   archived: [],       // the archived ones among them, which the rail leaves out (SKEIN-1657)
   archivedNotes: {},  // what the rail says after each archived one's name: moved, moving, archived (SKEIN-1778)
   queue: [],          // /api/queue's `waiting` rows
+  standing: null,     // and its `standing`, which the Inbox's headline and the tab title say
   queueAt: 0,         // when they arrived, so their ages keep advancing
   health: null,       // /api/health, for the logins the Inbox lists (inbox.js, cockpit/src/login.mjs)
   boxesAt: 0,

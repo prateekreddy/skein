@@ -30,17 +30,15 @@ fn body_of(raw: &str) -> serde_json::Value {
     serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {raw}"))
 }
 
-/// A box's package request, in its old drop-box.
+/// A box's package request, filed in its outbox.
 fn package_request(home: &Scratch, id: &str, package: &str) {
-    let dir = fleet_root_in(home).join(".skein/substrate/requests/web-main");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join(format!("{id}.json")),
-        serde_json::json!({"id": id, "box": "web-main", "kind": "apt", "packages": [package],
-            "why": "the tests need it", "asked": "2026-12-15T10:00:00Z"})
-        .to_string(),
-    )
-    .unwrap();
+    file_in_outbox(
+        home,
+        "web-main",
+        id,
+        "package",
+        serde_json::json!({"manager": "apt", "packages": [package], "why": "the tests need it"}),
+    );
 }
 
 /// **A package request is denied by its ref**, and the host records the denial for that box and
@@ -95,14 +93,13 @@ fn a_package_request_is_denied_by_its_ref() {
 #[test]
 fn a_write_request_is_denied_by_its_ref() {
     let home = fresh_home("reply-write");
-    let dir = fleet_root_in(&home).join(".skein/gitgate/requests/web-main");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("20261215-100000-2.json"),
-        r#"{"id":"20261215-100000-2","box":"web-main","repo":"acme/docs","reason":"publish",
-            "asked":"2026-12-15T10:00:00Z","state":"pending"}"#,
-    )
-    .unwrap();
+    file_in_outbox(
+        &home,
+        "web-main",
+        "20261215-100000-2",
+        "write",
+        serde_json::json!({"repo": "acme/docs", "reason": "publish"}),
+    );
     let (_kid, addr) = serve(&home);
 
     let (code, raw) = answer_by_ref(
@@ -140,8 +137,8 @@ fn a_permission_prompt_is_answered_by_its_ref() {
         .to_string(),
     )
     .unwrap();
-    // The box's repo, whose store is where the engine's signals are read from: only a permission
-    // prompt needs one.
+    // The box's repo and its store. The engine's signal, which only a permission prompt needs, is in
+    // the box's own reports (SKEIN-1896).
     let store = home.join("store");
     std::fs::create_dir_all(store.join("status")).unwrap();
     std::fs::write(
@@ -153,7 +150,7 @@ fn a_permission_prompt_is_answered_by_its_ref() {
     .unwrap();
     let beat = || {
         std::fs::write(
-            store.join("status/web-main.mod.json"),
+            engine_report(&home, "web-main"),
             serde_json::json!({"box": "web-main", "from": "mod", "shape": "attention-1",
                 "state": "permission", "at": chrono::Utc::now().to_rfc3339(),
                 "seen": chrono::Utc::now().to_rfc3339(), "session": "s1"})
@@ -296,12 +293,12 @@ fn a_ref_is_never_given_twice_across_a_restart() {
 #[test]
 fn two_answers_to_one_question_sent_at_once_one_counts_and_the_other_hears_the_first() {
     let home = fresh_home("reply-race");
-    let queue = fleet_root_in(&home).join(".skein/asks/requests/web-main");
+    let queue = fleet_root_in(&home).join(".skein/outbox/web-main");
     std::fs::create_dir_all(&queue).unwrap();
     std::fs::write(
         queue.join("q-3ace0001.json"),
-        r#"{"id":"q-3ace0001","box":"web-main","question":"staging or the stub?",
-            "options":["Staging","The stub"],"asked":"2026-12-15T10:00:00Z"}"#,
+        r#"{"schema":1,"id":"q-3ace0001","kind":"question","at":"2026-12-15T10:00:00Z",
+            "body":{"question":"staging or the stub?","options":["Staging","The stub"]}}"#,
     )
     .unwrap();
     let (_kid, addr) = serve(&home);
@@ -411,7 +408,7 @@ fn an_answer_quotes_what_it_answers_and_is_late_once_the_session_that_asked_has_
     .unwrap();
     let beat = || {
         std::fs::write(
-            store.join("status/web-main.mod.json"),
+            engine_report(&home, "web-main"),
             serde_json::json!({"box": "web-main", "from": "mod", "shape": "attention-1",
                 "state": "waiting", "at": chrono::Utc::now().to_rfc3339(),
                 "seen": chrono::Utc::now().to_rfc3339(), "session": "s-after"})
@@ -487,11 +484,11 @@ fn an_answer_quotes_what_it_answers_and_is_late_once_the_session_that_asked_has_
 /// and skein-mcp, started once with the CLI, is not started again, so its `CLAUDE_CODE_SESSION_ID`
 /// still names the session the `/clear` ended. The box's engine signal follows the swap (the
 /// plugin's attention module, tested in `src/plugin/tests/attention.test.ts`), and that is what this
-/// test does between the two asks: it rewrites the box's `<store>/status/web-main.mod.json` to the
-/// new session while one skein-mcp process, with the old id in its environment, files a question
-/// before and a question and a package request after. The package request goes through the
-/// launcher's `--request-package`, the path the sudo shim takes. The store is found the way the box
-/// finds it, by box-self.sh from the checkout's `<git dir>/skein-store`.
+/// test does between the two asks: it rewrites the box's engine signal, `mod.json` in its own
+/// reports (SKEIN-1896), to the new session while one skein-mcp process, with the old id in its
+/// environment, files a question before and a question and a package request after. The package
+/// request goes through the launcher's `--request-package`, the path the sudo shim takes. The
+/// reports are found the way the box finds them, by box-self.sh from the box's name.
 ///
 /// **What would make it fail**: either envelope writer stamping `CLAUDE_CODE_SESSION_ID`, as both
 /// did before SKEIN-1951 (the asks after the `/clear` are marked late); `live_session` reading
@@ -537,7 +534,7 @@ fn an_ask_after_a_clear_names_the_new_session_and_only_the_one_before_is_answere
         format!("{}\n", store.display()),
     )
     .unwrap();
-    // The box's repo, whose store is where the server reads the engine's signals.
+    // The box's repo and its store. The engine's signal is in the box's own reports (SKEIN-1896).
     std::fs::write(
         home.join("repos.json"),
         serde_json::json!([{"id": "web", "source": "https://example.com/web.git",
@@ -548,7 +545,7 @@ fn an_ask_after_a_clear_names_the_new_session_and_only_the_one_before_is_answere
     let beat = |session: &str| {
         let now = chrono::Utc::now().to_rfc3339();
         std::fs::write(
-            store.join("status/web-main.mod.json"),
+            engine_report(&home, "web-main"),
             serde_json::json!({"box": "web-main", "from": "mod", "shape": "attention-1",
                 "state": "waiting", "at": now, "seen": now, "session": session})
             .to_string(),

@@ -24,11 +24,6 @@
 //! **What skein did is kept on the host**, in the box's declared state, one record per request
 //! ([`done`]), and the box is told in its read-only inbox: `received`, then `granted` once skein did
 //! it, or `withdrawn`, `superseded` or `refused` ([`recorded_answers`]).
-//!
-//! A box started before slice 7 runs the tool it started with, which asks with one file of each in
-//! its package drop-box, `restart-when-idle` (`versions::restart_request_path`) and `measure-disk`
-//! ([`super::measure_request_path`]), whose presence is the whole ask. [`carry_old_asks`] files each
-//! into the box's outbox as the tool now would.
 
 use crate::outbox::{Copied, Envelope, Refusal, Take};
 use crate::util::Name;
@@ -322,8 +317,7 @@ pub fn restart_asked(name: &Name) -> bool {
     !waiting(name, RESTART).is_empty()
 }
 
-/// **The box was restarted**: every restart ask it has waiting is answered `granted`, and the file
-/// a box started before slice 7 asked with is removed, so it is not carried again.
+/// **The box was restarted**: every restart ask it has waiting is answered `granted`.
 pub fn restarted(name: &Name) {
     let ids: Vec<String> = waiting(name, RESTART)
         .into_iter()
@@ -332,7 +326,6 @@ pub fn restarted(name: &Name) {
     if let Err(e) = grant(name, RESTART, &ids) {
         eprintln!("skein: {name}'s restart ask was not answered: {e}");
     }
-    let _ = std::fs::remove_file(super::versions::restart_request_path(name.as_str()));
 }
 
 /// This box's measure asks that wait, each with when skein copied it: a walk that began at or after
@@ -347,110 +340,14 @@ pub fn measure_asks(name: &Name) -> Vec<(String, chrono::DateTime<chrono::Utc>)>
         .collect()
 }
 
-/// When the file at `path` was last written, in whole seconds, if it is a plain file. A link the
-/// box planted there is not an ask.
-fn asked_at(path: &std::path::Path) -> Option<u64> {
-    let meta = std::fs::symlink_metadata(path)
-        .ok()
-        .filter(|m| m.is_file())?;
-    meta.modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_secs())
-}
-
-/// Whether skein holds request `id` from this box, taken or refused.
-fn held(name: &Name, id: &str) -> bool {
-    let copies = crate::outbox::copies_dir(name.as_str());
-    copies.join(format!("{id}.json")).exists() || copies.join(format!("{id}.refused")).exists()
-}
-
-/// File `envelope` as request `id` of this box, unless skein already holds that id.
-fn file_once(name: &Name, id: &str, envelope: serde_json::Value) -> Result<(), String> {
-    if held(name, id) {
-        return Ok(());
-    }
-    let bytes = serde_json::to_vec(&envelope).map_err(|e| e.to_string())?;
-    crate::outbox::file_for(name, id, &bytes).map(|_| ())
-}
-
-/// The prefix of the id a carried restart ask goes by, and of a carried measure ask's.
-const CARRIED_RESTART: &str = "r-old-";
-const CARRIED_MEASURE: &str = "m-old-";
-
-/// **The one-time move of a running box's restart and measure asks from its package drop-box into
-/// its outbox** (SKEIN-1517, slice 7).
-///
-/// A box started before slice 7 runs the tool it started with, which asks with a file whose
-/// presence is the whole ask. Each is filed into the box's outbox as the envelope the tool now
-/// writes, under an id made from when the file was written, so a file written again is a new ask
-/// and one left alone is filed once:
-///
-/// * `measure-disk` is filed and removed, as skein removed it once it measured.
-/// * `restart-when-idle` is filed and left, because the old tool's `restart: cancel` takes the ask
-///   back by removing it. So once it is gone, a carried ask still waiting is withdrawn, as the tool
-///   now withdraws one. skein removes it when it restarts the box ([`restarted`]).
-pub fn carry_old_asks(name: &Name) {
-    let at = |secs: u64| {
-        chrono::DateTime::<chrono::Utc>::from_timestamp(secs as i64, 0)
-            .map(|t| t.to_rfc3339())
-            .unwrap_or_default()
-    };
-    let measure = super::measure_request_path(name.as_str());
-    if let Some(secs) = asked_at(&measure) {
-        let id = format!("{CARRIED_MEASURE}{secs}");
-        let envelope = serde_json::json!({
-            "schema": crate::outbox::SCHEMA, "id": id, "kind": MEASURE.name, "at": at(secs),
-            "body": {MEASURE.field: MEASURE.value},
-        });
-        match file_once(name, &id, envelope) {
-            Ok(()) => {
-                let _ = std::fs::remove_file(&measure);
-            }
-            Err(e) => eprintln!("skein: {name}'s measure ask stays in its old queue: {e}"),
-        }
-    }
-    let restart = super::versions::restart_request_path(name.as_str());
-    match asked_at(&restart) {
-        Some(secs) => {
-            let id = format!("{CARRIED_RESTART}{secs}");
-            let envelope = serde_json::json!({
-                "schema": crate::outbox::SCHEMA, "id": id, "kind": RESTART.name, "at": at(secs),
-                "body": {RESTART.field: RESTART.value},
-            });
-            if let Err(e) = file_once(name, &id, envelope) {
-                eprintln!("skein: {name}'s restart ask stays in its old queue: {e}");
-            }
-        }
-        None => {
-            for c in waiting(name, RESTART) {
-                let id = c.envelope.id;
-                if !id.starts_with(CARRIED_RESTART) {
-                    continue;
-                }
-                let wid = format!("x-{id}");
-                let envelope = serde_json::json!({
-                    "schema": crate::outbox::SCHEMA, "id": wid, "kind": "withdraw",
-                    "at": chrono::Utc::now().to_rfc3339(), "withdraws": id,
-                });
-                if let Err(e) = file_once(name, &wid, envelope) {
-                    eprintln!("skein: {name}'s restart ask {id} was not withdrawn: {e}");
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::{env_lock, env_pins, tempdir};
 
-    /// skein's outbox pass for this module's kinds alone, as `inbox::copy_box` runs it: the carry
-    /// first, then the copy with this judge.
+    /// skein's outbox pass for this module's kinds alone, as `inbox::copy_box` runs it: the copy
+    /// with this judge.
     fn pass(name: &Name) {
-        carry_old_asks(name);
         crate::outbox::copy_box(name, |env| match reads(name.as_str(), env) {
             true => judge(name.as_str(), env),
             false => Ok(Take::NotMine),
@@ -469,69 +366,6 @@ mod tests {
             .into_iter()
             .find(|(i, _, _)| i == id)
             .map(|(_, r, _)| r.why)
-    }
-
-    /// **A running box's old restart file is carried into its outbox, and removing it, which is
-    /// how the old tool cancels, withdraws the carried ask**; an old measure file is carried once
-    /// and removed (SKEIN-1517, slice 7).
-    ///
-    /// What would make it fail: `carry_old_asks` not called or not filing (no ask waits); the
-    /// restart file removed on carry (the old tool's cancel would then find nothing to remove,
-    /// and a box that cancelled is restarted); no withdrawal filed when the file goes (the ask
-    /// still waits); the measure file left behind (filed again, a new ask every pass).
-    #[test]
-    fn an_old_restart_file_is_carried_and_removing_it_withdraws_the_ask() {
-        let _g = env_lock();
-        let dir = tempdir();
-        let mut pins = env_pins();
-        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
-            .set("SKEIN_HOME", dir.join("home"));
-        let name = Name::new("web-main").unwrap();
-        let old = super::super::versions::restart_request_path("web-main");
-        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
-        std::fs::write(&old, "2026-12-15T10:00:00Z\n").unwrap();
-        let measure = super::super::measure_request_path("web-main");
-        std::fs::write(&measure, "2026-12-15T10:00:00Z\n").unwrap();
-
-        pass(&name);
-        let carried: Vec<String> = waiting(&name, RESTART)
-            .into_iter()
-            .map(|c| c.envelope.id)
-            .collect();
-        assert_eq!(carried.len(), 1, "{carried:?}");
-        assert!(carried[0].starts_with(CARRIED_RESTART), "{carried:?}");
-        assert!(
-            old.exists(),
-            "the old file was removed, so the old tool cannot cancel"
-        );
-        assert_eq!(
-            measure_asks(&name).len(),
-            1,
-            "the measure ask was not carried"
-        );
-        assert!(
-            !measure.exists(),
-            "the old measure file was left to be carried again"
-        );
-        pass(&name);
-        assert!(restart_asked(&name));
-        assert_eq!(
-            measure_asks(&name).len(),
-            1,
-            "the measure ask was carried twice"
-        );
-
-        std::fs::remove_file(&old).unwrap();
-        pass(&name);
-        assert!(
-            !restart_asked(&name),
-            "the old tool's cancel did not withdraw the ask"
-        );
-        let ended = crate::outbox::ended("web-main", &carried[0]).expect("ended");
-        assert_eq!(
-            (ended.state.as_str(), ended.by.as_str()),
-            ("withdrawn", format!("x-{}", carried[0]).as_str())
-        );
     }
 
     /// **One restart ask waits at a time, a withdrawal ends it, a body that is not its kind's is
