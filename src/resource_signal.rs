@@ -2339,6 +2339,9 @@ fn mark_live(list: &mut CleanList, name: &str, procs: &mut Option<crate::fleet::
     }
 }
 
+/// A box's measure asks that wait, each with when skein copied it (`fleet::self_asks::measure_asks`).
+type MeasureAsks = Vec<(String, DateTime<Utc>)>;
+
 /// One tick over the whole fleet: a file for every box that has a state directory.
 ///
 /// The state directories are the list, as they are for the owner's inbox (`mailbox::load_mailbox`):
@@ -2362,7 +2365,7 @@ pub fn write_every_box() -> Result<usize, String> {
         .collect();
     // A box that removed something, or asked, is measured on this tick and not up to five minutes
     // later (SKEIN-1870). First, so the fleet's share below is worked out from the same walk.
-    let asked: Vec<(Name, Vec<(String, DateTime<Utc>)>)> = boxes
+    let asked: Vec<(Name, MeasureAsks)> = boxes
         .iter()
         .map(|(name, _, _)| (name.clone(), crate::fleet::self_asks::measure_asks(name)))
         .filter(|(_, asks)| !asks.is_empty())
