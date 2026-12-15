@@ -75,7 +75,7 @@ impl Fleet {
         self.root.join(".skein/outbox")
     }
 
-    /// The old package drop-boxes, where a box started before it had an outbox still files.
+    /// The old package drop-boxes, where the launcher files for a box with no outbox.
     fn queue(&self) -> PathBuf {
         self.root.join(".skein/substrate/requests")
     }
@@ -460,8 +460,8 @@ fn a_neighbours_request_does_not_swallow_this_boxs_ask() {
     assert!(!said.contains("already asked for"), "{said}");
 }
 
-/// **A box started before it had an outbox files in its old drop-box**, in the shape skein carries
-/// into its outbox (`substrate::carry_old_requests`), and a box with an outbox never does.
+/// **The launcher files a box with no outbox in its old drop-box**, which skein no longer reads, and
+/// a box with an outbox never does.
 ///
 /// What would make it fail: the launcher refusing when there is no outbox (an old box can no
 /// longer ask), or falling back to the old drop-box when the outbox is there but refused.

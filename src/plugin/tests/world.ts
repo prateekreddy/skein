@@ -17,8 +17,6 @@ export const WATCH = `${HOME}/.claude/sync/${SESSION}.watch`
 /** A box skein launched, and the outbox its rule asks are filed in (SKEIN-1664, SKEIN-1517). */
 export const IN_BOX = { SKEIN_BOX: 'web-main', SKEIN_STATE: STATE, SKEIN_FLEET_ROOT: '/fleet' }
 export const OUTBOX = '/fleet/.skein/outbox/web-main'
-/** The old drop-box a box started before it had an outbox files its rule asks in. */
-export const RULE_ASKS = '/fleet/.skein/asks/requests/web-main/rule'
 
 /**
  * One of the session's agents, as `$.agent.list()` gives it. Claude Code 2.1.332 added fields to
@@ -65,7 +63,7 @@ export type World = {
   registered: string[]
   /** Every prompt the plugin submitted. */
   prompts: string[]
-  /** Whether the box has an outbox it can write ([`OUTBOX`]); false for one started before it had one. */
+  /** Whether the box has an outbox it can write ([`OUTBOX`]). */
   outbox: boolean
 }
 
@@ -123,13 +121,6 @@ export function world(on: On, env: Record<string, string> = {}): World {
   })
   on('process.run', (_, e) => {
     w.ran.push([...e.argv])
-    // The keeper's drop-box for its rule asks: made, and emptied first when the script says so.
-    if (e.argv[3] === 'skein-keeper') {
-      const dir = e.argv[4] ?? ''
-      if (String(e.argv[2]).startsWith('rm ')) for (const k of [...w.files.keys()]) if (k.startsWith(`${dir}/`)) w.files.delete(k)
-
-      return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
-    }
     // wake.ts's `markDelivered`: names appended to the turn-boundary hooks' record, one a line.
     if (e.argv[0] === 'sh' && e.argv[3] === 'skein-wake') {
       const seen = e.argv[4] ?? ''
