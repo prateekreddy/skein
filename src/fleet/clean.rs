@@ -331,13 +331,18 @@ fn dev_pair(dev: u64) -> (u64, u64) {
 /// container dockerd put in `CONTAINER_CGROUP/<container id>`, which names no box — makes nothing
 /// live. Boxes share the sandbox's pid namespace, so skein sees every box's pids.
 ///
-/// **What cannot be read is skipped**: a process that ended between the listing and the read, or
-/// one this reader may not look into, is a process that holds nothing.
+/// **A process that ended between the listing and the read holds nothing; one this reader may not
+/// look into is not known to hold nothing** (SKEIN-1899): [`Held::unreadable`] names it, and an
+/// item no process is found using is not cleared while it does. Only a box's own processes and its
+/// jobs' are held to that: skein runs as the boxes' uid, so a box's container, which runs as
+/// another user, is never readable, and is passed over as one that holds nothing.
 #[derive(Debug, Clone, Default)]
 pub struct BoxProcesses {
     proc_root: std::path::PathBuf,
     /// Each box's pids.
     by_box: std::collections::HashMap<String, Vec<String>>,
+    /// The pids among them in one of the box's containers' cgroups, not the box's own.
+    contained: std::collections::HashSet<String>,
     /// The skein-jobs waiting or running, from the queue: what [`Self::holders`] holds an item
     /// for when it contains the job's working directory (SKEIN-1609).
     jobs: Vec<crate::jobs::Job>,
@@ -352,6 +357,7 @@ pub fn box_processes() -> BoxProcesses {
 /// [`BoxProcesses`] over the process table at `proc_root`.
 pub(crate) fn box_processes_under(proc_root: &Path) -> BoxProcesses {
     let mut by_box: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let mut contained = std::collections::HashSet::new();
     for entry in std::fs::read_dir(proc_root).into_iter().flatten().flatten() {
         let Some(pid) = entry
             .file_name()
@@ -361,19 +367,45 @@ pub(crate) fn box_processes_under(proc_root: &Path) -> BoxProcesses {
         else {
             continue;
         };
-        let Some(name) = std::fs::read_to_string(proc_root.join(&pid).join("cgroup"))
-            .ok()
-            .and_then(|t| box_of_cgroup(&t))
-        else {
+        let cgroup =
+            std::fs::read_to_string(proc_root.join(&pid).join("cgroup")).unwrap_or_default();
+        let Some(name) = box_of_cgroup(&cgroup) else {
             continue;
         };
+        if !in_own_box_cgroup(&cgroup) {
+            contained.insert(pid.clone());
+        }
         by_box.entry(name).or_default().push(pid);
     }
     BoxProcesses {
         proc_root: proc_root.to_path_buf(),
         by_box,
+        contained,
         jobs: Vec::new(),
     }
+}
+
+/// Whether a `/proc/<pid>/cgroup` puts its process in a box's own cgroup, `<box>` or one under it
+/// (its leaf, a granted job's), rather than in a container's or in no box's.
+pub(crate) fn in_own_box_cgroup(text: &str) -> bool {
+    let path = text
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .unwrap_or_default()
+        .trim();
+    let containers = format!("{}/", super::CONTAINER_CGROUP);
+    box_of_cgroup(text).is_some() && !path.starts_with(containers.as_str())
+}
+
+/// What a scan of a box's processes found, and the first of them it may not read (SKEIN-1899).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Held {
+    /// What was found, each with the first process found for it, as `cargo (pid 1234)`.
+    pub by: std::collections::BTreeMap<String, String>,
+    /// The first of the box's own processes this reader may not look into, as `sshd (pid 77)`, or
+    /// empty. It may hold or run anything, so nothing missing from `by` is known to be free while
+    /// this is set.
+    pub unreadable: String,
 }
 
 /// The box a `/proc/<pid>/cgroup` puts its process in, by its cgroup v2 line (`0::<path>`), or
@@ -502,15 +534,26 @@ impl BoxProcesses {
     /// environment of everything it starts (`CLAUDE_CODE_SESSION_ID`: its tools' shells, its MCP
     /// servers, its monitors), each with the first process found carrying it, as
     /// `python3 (pid 1234)`. A session's scratchpad directory is named for that id, so a scratchpad
-    /// whose name is here belongs to a session that is running (SKEIN-1814). A process whose
-    /// environment cannot be read says nothing.
-    pub fn sessions(&self, name: &str) -> std::collections::BTreeMap<String, String> {
+    /// whose name is here belongs to a session that is running (SKEIN-1814). A process that ended
+    /// says nothing; one of the box's own whose environment skein may not read is
+    /// [`Held::unreadable`], since it may run any session (SKEIN-1899).
+    pub fn sessions(&self, name: &str) -> Held {
         const KEY: &[u8] = b"CLAUDE_CODE_SESSION_ID=";
-        let mut out = std::collections::BTreeMap::new();
+        let mut held = Held::default();
+        let out = &mut held.by;
         for pid in self.by_box.get(name).map(Vec::as_slice).unwrap_or_default() {
             let at = self.proc_root.join(pid);
-            let Ok(env) = std::fs::read(at.join("environ")) else {
-                continue;
+            let env = match std::fs::read(at.join("environ")) {
+                Ok(env) => env,
+                Err(e) => {
+                    if refused(&e, &at)
+                        && held.unreadable.is_empty()
+                        && !self.contained.contains(pid)
+                    {
+                        held.unreadable = named(&at, pid);
+                    }
+                    continue;
+                }
             };
             for var in env.split(|b| *b == 0) {
                 let Some(id) = var.strip_prefix(KEY) else {
@@ -522,7 +565,7 @@ impl BoxProcesses {
                 }
             }
         }
-        out
+        held
     }
 
     /// Every directory box `name`'s processes put browsers in by a [`BROWSER_DIR_VARS`] variable,
@@ -597,21 +640,18 @@ impl BoxProcesses {
     /// (mount namespace, ancestor) once. An item that is itself a mount point at another name in
     /// the box would be missed; the launcher makes none.
     pub fn in_use(&self, name: &str, items: &[&str]) -> std::collections::BTreeSet<String> {
-        self.holders(name, items).into_keys().collect()
+        self.holders(name, items).by.into_keys().collect()
     }
 
     /// [`Self::in_use`], with what holds each item: the first of the box's processes found using
     /// it, as `cargo (pid 1234)` from its `comm`, or `a process (pid 1234)` when that cannot be
     /// read or is not plain characters (SKEIN-1475). The words `skein-mcp`'s `holders()` gives inside the box.
-    pub fn holders(
-        &self,
-        name: &str,
-        items: &[&str],
-    ) -> std::collections::BTreeMap<String, String> {
+    /// With the first of the box's own processes skein may not read ([`Held::unreadable`]).
+    pub fn holders(&self, name: &str, items: &[&str]) -> Held {
         use std::os::unix::fs::MetadataExt;
-        let mut out = std::collections::BTreeMap::new();
+        let mut held = Held::default();
         let Some(pids) = self.by_box.get(name) else {
-            return out;
+            return held;
         };
         let mut wanted: ByLastName = Default::default();
         for item in items {
@@ -627,9 +667,9 @@ impl BoxProcesses {
             }
         }
         if wanted.is_empty() {
-            return out;
+            return held;
         }
-        out = self.job_holders(name, &wanted);
+        let mut out = self.job_holders(name, &wanted);
         let mut seen: std::collections::HashMap<(String, String), (u64, u64)> = Default::default();
         for pid in pids {
             let at = self.proc_root.join(pid);
@@ -639,7 +679,13 @@ impl BoxProcesses {
                 .map(|l| l.to_string_lossy().into_owned())
                 .unwrap_or_else(|_| format!("pid {pid}"));
             let root = at.join("root");
-            for raw in &process_paths(&at) {
+            let Some(paths) = process_paths(&at) else {
+                if held.unreadable.is_empty() && !self.contained.contains(pid) {
+                    held.unreadable = named(&at, pid);
+                }
+                continue;
+            };
+            for raw in &paths {
                 let spelled = raw.strip_suffix(" (deleted)").unwrap_or(raw);
                 for dir in Path::new(spelled).ancestors() {
                     let Some(candidates) = dir.file_name().and_then(|n| wanted.get(n)) else {
@@ -667,13 +713,14 @@ impl BoxProcesses {
                 }
             }
         }
-        out
+        held.by = out;
+        held
     }
 }
 
 /// A process as the words name it: `cargo (pid 1234)` from its `comm`, or `a process (pid 1234)`
 /// when that cannot be read or is not plain characters. A box names its own processes.
-fn named(at: &Path, pid: &str) -> String {
+pub(crate) fn named(at: &Path, pid: &str) -> String {
     let comm = std::fs::read_to_string(at.join("comm")).unwrap_or_default();
     let c = comm.trim_end_matches('\n');
     let plain = c
@@ -2337,7 +2384,7 @@ mod tests {
             .with_jobs(jobs)
             .holders("web-main", &[&app, &lane, &done, &elsewhere]);
         assert_eq!(
-            held.into_iter().collect::<Vec<_>>(),
+            held.by.into_iter().collect::<Vec<_>>(),
             vec![
                 (
                     app.clone(),
@@ -2413,6 +2460,81 @@ mod tests {
         );
     }
 
+    /// **One of the box's own processes skein may not read is named, not read as holding
+    /// nothing; one that ended, or one of the box's containers, is passed over** (SKEIN-1899).
+    /// Listing pid 4242's `fd` is EACCES (mode 000), as for a process this reader may not look
+    /// into, and so is reading its environment; pid 4244 is listed and then gone (ENOENT); pid
+    /// 5005, a container's, is refused too, and runs as another user, which skein never can read.
+    ///
+    /// What would make it fail: `process_paths` skipping a refused read (`unreadable` empty), a
+    /// refusal for a process that ended (4244 named), or containers held to it (5005 named).
+    /// Watched: with `refused` made `false`, the first assertion failed with `""`.
+    #[test]
+    fn a_box_process_skein_may_not_read_is_named_not_cleared() {
+        use std::os::unix::fs::PermissionsExt;
+        struct Locked(Vec<PathBuf>);
+        impl Drop for Locked {
+            fn drop(&mut self) {
+                for p in &self.0 {
+                    let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755));
+                }
+            }
+        }
+        let f = FakeProc::new();
+        let modules = f.item("tree/web/node_modules");
+        let free = f.item("home/.cache/pip");
+        f.process(
+            4243,
+            IN_BOX,
+            "/usr/bin/node",
+            &format!("{modules}/.bin"),
+            &[],
+        );
+        f.process(4242, IN_BOX, "/usr/sbin/sshd", "/", &[]);
+        f.started(4242, 1, "sshd", &["sshd"]);
+        f.environ(4242, &["HOME=/root"]);
+        f.process(4244, IN_BOX, "/usr/bin/bash", "/", &[]);
+        f.process(
+            5005,
+            "/skein/containers/web-main/abc",
+            "/usr/bin/postgres",
+            "/",
+            &[],
+        );
+        let lock = |p: PathBuf| {
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+            p
+        };
+        let sshd = Locked(vec![
+            lock(f.proc.join("4242/fd")),
+            lock(f.proc.join("4242/environ")),
+        ]);
+        let _container = Locked(vec![lock(f.proc.join("5005/fd"))]);
+        assert!(
+            std::fs::read_dir(f.proc.join("4242/fd")).is_err(),
+            "a directory of mode 000 was listed: this test cannot run as root, which reads anything"
+        );
+        let table = box_processes_under(&f.proc);
+        std::fs::remove_dir_all(f.proc.join("4244")).unwrap();
+
+        let held = table.holders("web-main", &[modules.as_str(), free.as_str()]);
+        assert_eq!(held.unreadable, "sshd (pid 4242)", "{held:?}");
+        assert_eq!(
+            held.by.keys().collect::<Vec<_>>(),
+            vec![&modules],
+            "{held:?}"
+        );
+        assert_eq!(table.sessions("web-main").unreadable, "sshd (pid 4242)");
+
+        // The same table once pid 4242 has ended too: the vanished pids and the container name
+        // nothing.
+        drop(sshd);
+        std::fs::remove_dir_all(f.proc.join("4242")).unwrap();
+        let held = table.holders("web-main", &[modules.as_str(), free.as_str()]);
+        assert_eq!(held.unreadable, "", "{held:?}");
+        assert_eq!(table.sessions("web-main").unreadable, "");
+    }
+
     /// **The sessions a box runs are read from its processes' environments** (SKEIN-1814): every
     /// process the agent's CLI starts carries `CLAUDE_CODE_SESSION_ID`, and a session that
     /// carries it is running, named with the first process found carrying it. Another box's
@@ -2438,7 +2560,7 @@ mod tests {
         f.environ(5151, &["CLAUDE_CODE_SESSION_ID=other-boxs-session"]);
         let got = box_processes_under(&f.proc).sessions("web-main");
         assert_eq!(
-            got.into_iter().collect::<Vec<_>>(),
+            got.by.into_iter().collect::<Vec<_>>(),
             vec![("live-session".to_string(), "python3 (pid 4242)".to_string())]
         );
     }

@@ -2213,6 +2213,115 @@ fn a_refusal_names_the_process_that_holds_the_item() {
     assert!(target.exists(), "the target was removed while in use");
 }
 
+/// Makes `dir` unreadable for as long as it lives (mode 000, so a listing of it is EACCES), and
+/// readable again when dropped, so that the fixture can be removed even after a failed assertion.
+struct Unreadable(std::path::PathBuf);
+
+impl Unreadable {
+    fn make(dir: std::path::PathBuf) -> Unreadable {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let err = fs::read_dir(&dir).expect_err(
+            "a directory of mode 000 was listed: this test cannot run as root, which reads anything",
+        );
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+        Unreadable(dir)
+    }
+}
+
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// The box `web-main` with two processes listed in its cgroup, `bash (pid 1000)` working in
+/// `$HOME`, which holds none of the items, and pid 77, which each test plants or leaves gone.
+fn two_processes(b: &Box_, c: &Cleanable) {
+    c.listed(b, &c.root, (0, 0), Some(stamp_ago(10)));
+    b.put("root/proc/locks", "");
+    b.in_cgroup("/skein/web-main/box");
+    b.put(
+        "root/sys/fs/cgroup/skein/web-main/cgroup.procs",
+        "1000\n77\n",
+    );
+    b.put("root/proc/1000/comm", "bash\n");
+    let at = b.at("root/proc/1000");
+    fs::create_dir_all(at.join("fd")).unwrap();
+    std::os::unix::fs::symlink(c.root.join("home"), at.join("cwd")).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/bash", at.join("exe")).unwrap();
+}
+
+/// **A process of the box whose open files the box may not read is not one that holds nothing**
+/// (SKEIN-1899): `skein_clean` offers nothing it cannot clear, and says which process it could
+/// not read. sshd (pid 77) is still there, and listing its `fd` is EACCES, as it is for a process
+/// the box may not look into: it may hold the cache or the target, so neither is offered, and a
+/// removal of the cache is refused with the same words.
+///
+/// What would make it fail: `holders` skipping a refused read as before, which offers both
+/// items. Watched: with `refused` in skein-mcp made `False`, the first assertion failed on
+/// `safe_now: true`.
+#[test]
+fn a_process_the_box_may_not_read_withholds_what_it_may_hold() {
+    let b = Box_::new("skein-tools-it-clean-unreadable");
+    let c = Cleanable::plant(&b);
+    two_processes(&b, &c);
+    b.put("root/proc/77/comm", "sshd\n");
+    let at = b.at("root/proc/77");
+    fs::create_dir_all(at.join("fd")).unwrap();
+    std::os::unix::fs::symlink("/", at.join("cwd")).unwrap();
+    std::os::unix::fs::symlink("/usr/sbin/sshd", at.join("exe")).unwrap();
+    let _fd = Unreadable::make(at.join("fd"));
+
+    let listing = b.call("web-main", "skein_clean", json!({}));
+    let words = "this box cannot read sshd (pid 77) to tell whether it is using it";
+    for path in [c.root.join("home/.cache/pip"), c.root.join("tree/target")] {
+        let row = listing["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["path"] == path.display().to_string())
+            .cloned()
+            .unwrap_or_else(|| panic!("{path:?} not listed: {listing}"));
+        assert_eq!(row["safe_now"], false, "{row}");
+        assert_eq!(row["why_not"], words, "{row}");
+    }
+    let (got, said) = clean_said(&b, &[c.pip()]);
+    assert_eq!(got["error"], "not-safe-now", "{got}");
+    assert!(said.contains(words), "{said}");
+    assert!(
+        c.root.join("home/.cache/pip/wheels/x.whl").exists(),
+        "the cache was removed though a process that may hold it could not be read"
+    );
+}
+
+/// **A process that ended mid-scan withholds nothing** (SKEIN-1899): pid 77 is in the box's
+/// cgroup list but gone from `/proc` (ENOENT), as a process that exited between the two reads
+/// is, and the cache no process holds is offered and removed.
+///
+/// What would make it fail: a scan that refuses on any failed read rather than on a refused one
+/// for a process still there. Watched: with `refused` in skein-mcp made `True` for every
+/// `OSError`, the cache read `safe_now: false`.
+#[test]
+fn a_process_that_ended_mid_scan_withholds_nothing() {
+    let b = Box_::new("skein-tools-it-clean-vanished");
+    let c = Cleanable::plant(&b);
+    two_processes(&b, &c);
+
+    let listing = b.call("web-main", "skein_clean", json!({}));
+    let row = listing["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["path"] == c.pip())
+        .cloned()
+        .unwrap_or_else(|| panic!("the cache is not listed: {listing}"));
+    assert_eq!(row["safe_now"], true, "{row}");
+    let (got, _) = clean_said(&b, &[c.pip()]);
+    assert_eq!(got["removed"].as_array().map(Vec::len), Some(1), "{got}");
+}
+
 /// A child that holds a file under a directory open (`open`), or works in the directory (`cwd`),
 /// says `ready` once it does, and sleeps.
 const HOLD_OPEN: &str = "import os, sys, time\n\

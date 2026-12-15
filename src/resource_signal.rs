@@ -434,6 +434,10 @@ pub struct RepoToolsList {
     /// version only while this is recent ([`CLEAN_SIBLINGS_FRESH`]) and `open` is false.
     #[serde(default)]
     pub open_checked_at: Option<String>,
+    /// One of a box's own processes skein may not read, as `sshd (pid 77)`, when that is why
+    /// `open_checked_at` is absent (`fleet::Unlooked::Unreadable`, SKEIN-1899). Empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unreadable: String,
 }
 
 /// One unused tool version: `fleet::ToolVersion`, owned, and whether a process has a file in it
@@ -469,12 +473,16 @@ impl From<crate::fleet::ToolVersion> for ToolVersionItem {
 
 /// Mark each listed version of `list` open or not, by what every process on the machine has open
 /// in its repo's tools area (`fleet::open_tool_files`), and stamp when. The process table is read
-/// once a tick for each area, whichever box asks first: `looked` holds the answers by area, `None`
-/// when skein could not look, which clears the stamp so that no box removes on an old answer. A
-/// list with no versions is not looked for.
+/// once a tick for each area, whichever box asks first: `looked` holds the answers by area, an
+/// [`crate::fleet::Unlooked`] when skein could not look or could not read one of a box's own
+/// processes, which clears the stamp so that no box removes on an old answer. A list with no
+/// versions is not looked for.
 pub(crate) fn mark_open(
     list: &mut CleanList,
-    looked: &mut BTreeMap<String, Option<std::collections::BTreeSet<String>>>,
+    looked: &mut BTreeMap<
+        String,
+        Result<std::collections::BTreeSet<String>, crate::fleet::Unlooked>,
+    >,
     at: DateTime<Utc>,
 ) {
     let Some(tools) = list.repo_tools.as_mut() else {
@@ -490,14 +498,20 @@ pub(crate) fn mark_open(
                 .map(|mut by_area| by_area.remove(&tools.path).unwrap_or_default())
         })
         .clone();
+    tools.unreadable = String::new();
     match open {
-        Some(files) => {
+        Ok(files) => {
             for v in tools.versions.iter_mut() {
                 v.open = crate::fleet::version_is_open(&files, &v.rel);
             }
             tools.open_checked_at = Some(stamp(at));
         }
-        None => tools.open_checked_at = None,
+        Err(why) => {
+            tools.open_checked_at = None;
+            if let crate::fleet::Unlooked::Unreadable(who) = why {
+                tools.unreadable = who;
+            }
+        }
     }
 }
 
@@ -526,6 +540,11 @@ pub struct CleanItem {
     /// Added beside `live` rather than in it: `live` is read as a bool by `skein-mcp`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub held_by: String,
+    /// One of the box's own processes skein may not read, as `sshd (pid 77)`, when nothing was
+    /// found using it (`fleet::Held::unreadable`, SKEIN-1899): it may be, so the item is `live`,
+    /// since skein cannot tell. Empty, and absent from the file, otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unreadable: String,
     /// What skein can tell about it, for the agent to judge whether it is stale (SKEIN-1814,
     /// `fleet::tidy::Facts`): no verdict. For build output in a linked worktree, its branch,
     /// where that branch's commits are, and whether the worktree has work not committed or not
@@ -1567,9 +1586,10 @@ mod words {
         }
         let mut facts: Vec<String> = Vec::new();
         if i.live {
-            facts.push(match i.held_by.as_str() {
-                "" => "in use now".to_string(),
-                by => format!("in use now by {by}"),
+            facts.push(match (i.held_by.as_str(), i.unreadable.as_str()) {
+                ("", "") => "in use now".to_string(),
+                ("", who) => format!("may be in use: skein cannot read {who}"),
+                (by, _) => format!("in use now by {by}"),
             });
         }
         if i.kind == "scratchpad" {
@@ -2208,6 +2228,7 @@ pub(crate) fn clean_list(
                         unused_after_days: t.unused_after_days,
                         versions: t.unused.into_iter().map(ToolVersionItem::from).collect(),
                         open_checked_at: None,
+                        unreadable: String::new(),
                     }),
             }
         }
@@ -2282,15 +2303,17 @@ fn mark_live(list: &mut CleanList, name: &str, procs: &mut Option<crate::fleet::
     let built = crate::fleet::live_builds(&builds);
     let paths: Vec<&str> = list.items.iter().map(|i| i.path.as_str()).collect();
     let procs = procs.get_or_insert_with(crate::fleet::box_processes);
-    let used = procs.holders(name, &paths);
+    let held = procs.holders(name, &paths);
+    let used = &held.by;
     let sessions = procs.sessions(name);
     for item in list.items.iter_mut() {
         // A scratchpad is named for its session (SKEIN-1814).
-        item.session_running = item.kind == "scratchpad"
+        let pad = item.kind == "scratchpad";
+        item.session_running = pad
             && Path::new(&item.path)
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| sessions.contains_key(n));
+                .is_some_and(|n| sessions.by.contains_key(n));
         let building = lock_dir(item).is_some_and(|d| built.contains(&d));
         item.live = building || used.contains_key(&item.path);
         // A process found using it is named; a build seen only by its lock is cargo's (SKEIN-1475).
@@ -2299,6 +2322,14 @@ fn mark_live(list: &mut CleanList, name: &str, procs: &mut Option<crate::fleet::
             None if item.live => "a cargo build".to_string(),
             None => String::new(),
         };
+        // Nothing found using it, and a process of the box skein may not read, which may be: not
+        // known to be free, so live, and why (SKEIN-1899).
+        item.unreadable = match (item.live || item.session_running, &held.unreadable) {
+            (false, who) if !who.is_empty() => who.clone(),
+            (false, _) if pad => sessions.unreadable.clone(),
+            _ => String::new(),
+        };
+        item.live |= !item.unreadable.is_empty();
     }
 }
 
@@ -5365,7 +5396,10 @@ mod tests {
         mark_open(&mut list, &mut BTreeMap::new(), at(2));
         assert!(!list.repo_tools.as_ref().unwrap().versions[0].open);
         let mut blind = BTreeMap::new();
-        blind.insert(area.display().to_string(), None);
+        blind.insert(
+            area.display().to_string(),
+            Err(crate::fleet::Unlooked::Unlisted),
+        );
         mark_open(&mut list, &mut blind, at(3));
         assert_eq!(list.repo_tools.unwrap().open_checked_at, None);
     }

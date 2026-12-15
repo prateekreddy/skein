@@ -320,9 +320,25 @@ pub fn repo_tools_at(area: &Path, days: u32, now: i64) -> Option<RepoTools> {
     })
 }
 
+/// Why a look at the process table told nothing about what is open, so that nothing in the areas
+/// may be removed on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unlooked {
+    /// `/proc` itself could not be listed.
+    Unlisted,
+    /// A process in a box's own cgroup that this reader may not look into, as `sshd (pid 77)`: it
+    /// may have any file open (SKEIN-1899).
+    Unreadable(String),
+}
+
 /// Every file a process on this machine has open in one of `areas`, as paths relative to the area,
-/// keyed by the area's path as given, or `None` when `/proc` cannot be listed, so the caller cannot
-/// tell and must not offer a removal. Open is what a process runs (`exe`), works in (`cwd`), holds
+/// keyed by the area's path as given, or [`Unlooked`] when `/proc` cannot be listed or one of a
+/// box's own processes cannot be read, so the caller cannot tell and must not offer a removal.
+/// **Only a box's own processes are held to that** (`<box>` and its jobs, not its containers):
+/// skein runs as the boxes' uid, so the sandbox's own processes and a container's, which run as
+/// other users, are never readable, and a process skein may not read outside every box is passed
+/// over as before. A box that cannot be read by skein is still read from inside at the call
+/// (`skein-mcp`'s `open_here`). Open is what a process runs (`exe`), works in (`cwd`), holds
 /// open (`fd`) or has mapped (`maps`, which is where a running toolchain's shared libraries are).
 ///
 /// A box sees its repo's area at `~/.repo-tools`, so a path a box process has open reads
@@ -331,7 +347,7 @@ pub fn repo_tools_at(area: &Path, days: u32, now: i64) -> Option<RepoTools> {
 /// directory with the area, by device and inode, exactly when the box has that area bound there. A
 /// process outside every box spells the area by its own path, `<fleet root>/.repo-tools/<id>/<rel>`,
 /// and is matched the same way.
-pub fn open_tool_files(areas: &[PathBuf]) -> Option<BTreeMap<String, BTreeSet<String>>> {
+pub fn open_tool_files(areas: &[PathBuf]) -> Result<BTreeMap<String, BTreeSet<String>>, Unlooked> {
     open_tool_files_under(Path::new("/proc"), areas)
 }
 
@@ -339,7 +355,7 @@ pub fn open_tool_files(areas: &[PathBuf]) -> Option<BTreeMap<String, BTreeSet<St
 pub(crate) fn open_tool_files_under(
     proc_root: &Path,
     areas: &[PathBuf],
-) -> Option<BTreeMap<String, BTreeSet<String>>> {
+) -> Result<BTreeMap<String, BTreeSet<String>>, Unlooked> {
     let ids: HashMap<(u64, u64), String> = areas
         .iter()
         .filter_map(|a| {
@@ -350,9 +366,9 @@ pub(crate) fn open_tool_files_under(
         .collect();
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     if ids.is_empty() {
-        return Some(out);
+        return Ok(out);
     }
-    let pids = std::fs::read_dir(proc_root).ok()?;
+    let pids = std::fs::read_dir(proc_root).map_err(|_| Unlooked::Unlisted)?;
     const MARK: &str = "/.repo-tools/";
     for entry in pids.flatten() {
         let Some(pid) = entry
@@ -364,7 +380,13 @@ pub(crate) fn open_tool_files_under(
             continue;
         };
         let at = proc_root.join(&pid);
-        let paths = process_paths(&at);
+        let Some(paths) = process_paths(&at) else {
+            let cgroup = std::fs::read_to_string(at.join("cgroup")).unwrap_or_default();
+            if in_own_box_cgroup(&cgroup) {
+                return Err(Unlooked::Unreadable(named(&at, &pid)));
+            }
+            continue;
+        };
         let mut asked: HashMap<String, Option<(u64, u64)>> = HashMap::new();
         let mut identify = |dir: String| -> Option<String> {
             let key = asked.entry(dir.clone()).or_insert_with(|| {
@@ -392,41 +414,59 @@ pub(crate) fn open_tool_files_under(
             }
         }
     }
-    Some(out)
+    Ok(out)
+}
+
+/// Whether a read under `at` (`/proc/<pid>`) failed because this reader may not look into a
+/// process that is still there (SKEIN-1899): EACCES or EPERM, both `PermissionDenied`, with the pid
+/// present. A process that ended mid-read gives ENOENT or ESRCH instead, and is gone.
+pub(crate) fn refused(e: &std::io::Error, at: &Path) -> bool {
+    e.kind() == std::io::ErrorKind::PermissionDenied && at.exists()
 }
 
 /// Every path the process at `at` (`/proc/<pid>`) runs (`exe`), works in (`cwd`), holds open
-/// (`fd`) or has mapped (`maps`), as the process spells it, in its own mount namespace. What cannot
-/// be read is left out: a process that ended, or one this reader may not look into.
-pub(crate) fn process_paths(at: &Path) -> Vec<String> {
+/// (`fd`) or has mapped (`maps`), as the process spells it, in its own mount namespace. What a
+/// process that ended cannot give is left out; `None` when a read is refused for a process still
+/// there ([`refused`]), which may hold anything, so that no caller reads it as holding nothing
+/// (SKEIN-1899).
+pub(crate) fn process_paths(at: &Path) -> Option<Vec<String>> {
     let mut paths: Vec<String> = Vec::new();
-    for link in ["exe", "cwd"] {
-        if let Ok(p) = std::fs::read_link(at.join(link)) {
-            paths.push(p.to_string_lossy().into_owned());
-        }
+    let link = |p: &Path| match std::fs::read_link(p) {
+        Ok(p) => Some(Some(p.to_string_lossy().into_owned())),
+        Err(e) if refused(&e, at) => None,
+        Err(_) => Some(None),
+    };
+    for name in ["exe", "cwd"] {
+        paths.extend(link(&at.join(name))?);
     }
-    if let Ok(fds) = std::fs::read_dir(at.join("fd")) {
-        for fd in fds.flatten() {
-            if let Ok(p) = std::fs::read_link(fd.path()) {
-                paths.push(p.to_string_lossy().into_owned());
+    match std::fs::read_dir(at.join("fd")) {
+        Ok(fds) => {
+            for fd in fds.flatten() {
+                paths.extend(link(&fd.path())?);
+            }
+        }
+        Err(e) if refused(&e, at) => return None,
+        Err(_) => {}
+    }
+    match std::fs::read_to_string(at.join("maps")) {
+        Err(e) if refused(&e, at) => return None,
+        Err(_) => {}
+        Ok(maps) => {
+            for line in maps.lines() {
+                // address perms offset dev inode path: the path is what follows the fifth field.
+                let mut rest = line;
+                for _ in 0..5 {
+                    rest = rest.trim_start();
+                    rest = rest.find(char::is_whitespace).map_or("", |i| &rest[i..]);
+                }
+                let path = rest.trim_start();
+                if path.starts_with('/') {
+                    paths.push(path.to_string());
+                }
             }
         }
     }
-    if let Ok(maps) = std::fs::read_to_string(at.join("maps")) {
-        for line in maps.lines() {
-            // address perms offset dev inode path: the path is what follows the fifth field.
-            let mut rest = line;
-            for _ in 0..5 {
-                rest = rest.trim_start();
-                rest = rest.find(char::is_whitespace).map_or("", |i| &rest[i..]);
-            }
-            let path = rest.trim_start();
-            if path.starts_with('/') {
-                paths.push(path.to_string());
-            }
-        }
-    }
-    paths
+    Some(paths)
 }
 
 /// Whether any of `open`, paths relative to an area, is the version `rel` or inside it.
