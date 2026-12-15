@@ -79,6 +79,71 @@ pub fn ensure_fleet_kit() -> Result<std::path::PathBuf, String> {
 mod tests {
     use super::*;
 
+    /// **The launcher's two test seams default to the paths production has** (SKEIN-572,
+    /// SKEIN-1491): `$SKEIN_RUNTIME_DIR` to `/run/user/<uid>`, the runtime directory the `/run`
+    /// cover hides, and `$SKEIN_SHELL_ENV_FILE` to `/etc/sandbox-persistent.sh`, the file a box may
+    /// neither write nor run. Each exists so `tests/isolation_bwrap/network.rs` and
+    /// `tests/fleet_launch/shellenv.rs` can plant files of their own and ask a real namespace about
+    /// them, and every one of those tests runs through the seam. So the seam is honest only while,
+    /// unset, it is the path production has: nothing in production sets either.
+    ///
+    /// Each assignment is run as the launcher spells it, with its variable unset, and its value
+    /// read back. What would make it fail: a fallback changed, or the variable made mandatory
+    /// (`${…:?}`), which would leave production covering nothing.
+    #[test]
+    fn the_launchers_test_seams_default_to_the_paths_production_has() {
+        let uid = std::process::Command::new("id").arg("-u").output().unwrap();
+        let uid = String::from_utf8_lossy(&uid.stdout).trim().to_string();
+        for (name, seam, production) in [
+            (
+                "runtime_dir",
+                "SKEIN_RUNTIME_DIR",
+                format!("/run/user/{uid}"),
+            ),
+            (
+                "shell_env_file",
+                "SKEIN_SHELL_ENV_FILE",
+                "/etc/sandbox-persistent.sh".to_string(),
+            ),
+        ] {
+            let assigned: Vec<&str> = BOX_SESSION_SH
+                .lines()
+                .filter(|l| l.starts_with(&format!("{name}=")))
+                .collect();
+            assert_eq!(
+                assigned.len(),
+                1,
+                "where the launcher sets `{name}`: {assigned:?}"
+            );
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(format!("set -u\n{}\nprintf %s \"${name}\"", assigned[0]))
+                .env_remove(seam)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "the launcher cannot set `{name}` without `{seam}`: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                production,
+                "with `{seam}` unset, `{name}` is not the path production has, so the cover and \
+                 every test of it are aimed somewhere production never looks"
+            );
+        }
+    }
+    use crate::testutil::*;
+
+    /// The create attaches the fleet kit, and attaches it where sbx will read it.
+    ///
+    /// Two halves, and the second is the one this file has already got wrong once. sbx's usage is
+    /// `sbx create [flags] AGENT PATH...`, so a flag placed after `shell` is not a flag — it is an
+    /// argument to the shell, and the sandbox is created without it while the command still
+    /// succeeds. `the_create_publishes_the_cockpits_port_and_the_readme_agrees` exists because `-p`
+    /// landed there; a kit landing there would be a fleet that silently never serves after a
+    /// restart, which is precisely the fault it is meant to cure.
     #[test]
     fn the_create_attaches_the_fleet_kit_before_the_agent() {
         let _g = crate::testutil::env_lock();
