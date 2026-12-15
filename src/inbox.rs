@@ -40,10 +40,29 @@ pub fn recorded(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
 /// Under the box's inbox lock, from reading the records to the last write
 /// ([`crate::mailbox::with_inbox_lock`]), so a decision or an install recorded meanwhile is never
 /// written over by an answer read before it.
+///
+/// Waits at most [`LOCK_WAIT`] for the lock, and skips the box for this pass when it is still held
+/// then, so one box whose lock is stuck never stalls the pass for every other box.
 pub fn keep(box_name: &Name) -> (usize, Vec<String>) {
-    crate::mailbox::with_inbox_lock(box_name.as_str(), || Ok(keep_locked(box_name)))
-        .unwrap_or_else(|e| (0, vec![format!("{box_name}: {e}")]))
+    match crate::util::with_lock_within(
+        &crate::mailbox::inbox_lock_path(box_name),
+        LOCK_WAIT,
+        || Ok(keep_locked(box_name)),
+    ) {
+        Ok(Some(kept)) => kept,
+        Ok(None) => (
+            0,
+            vec![format!(
+                "{box_name}: its inbox lock was held for {}s, so this pass skipped it",
+                LOCK_WAIT.as_secs()
+            )],
+        ),
+        Err(e) => (0, vec![format!("{box_name}: {e}")]),
+    }
 }
+
+/// The longest a pass waits for one box's inbox lock. A decision holds it for two small writes.
+pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// [`keep`], with the lock already held.
 fn keep_locked(box_name: &Name) -> (usize, Vec<String>) {
@@ -368,6 +387,61 @@ mod tests {
             carry_old_revocations(),
             0,
             "the revocation was carried twice"
+        );
+    }
+
+    /// **A box whose inbox lock is held does not stall the pass for the other boxes** (SKEIN-1517).
+    /// `web-main`'s lock is held from another descriptor for the whole test; `api-main` has lost
+    /// an answer. The pass gives up on `web-main` after [`LOCK_WAIT`], says so, and puts
+    /// `api-main`'s answer back, all well within a bound.
+    ///
+    /// What would make it fail: the pass waiting on a lock without a bound (it never returns while
+    /// the lock is held); a held lock failing the whole pass rather than the one box.
+    #[test]
+    fn a_held_inbox_lock_skips_its_box_and_the_others_are_served() {
+        use fs2::FileExt;
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        for b in ["web-main", "api-main"] {
+            std::fs::create_dir_all(home.join("boxes").join(b).join("inbox")).unwrap();
+        }
+        let ask = crate::asks::Ask {
+            id: "q-10c40000".into(),
+            box_name: "api-main".into(),
+            question: "keep the table?".into(),
+            options: vec!["Keep it".into()],
+            ..Default::default()
+        };
+        crate::asks::answer(&ask, &crate::asks::Reply::Answer("Keep it".into())).expect("answered");
+        let inbox = home.join("boxes/api-main/inbox");
+        for e in std::fs::read_dir(&inbox).unwrap().flatten() {
+            std::fs::remove_file(e.path()).unwrap();
+        }
+        let held = crate::mailbox::inbox_lock_path(&Name::new("web-main").unwrap());
+        std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+        let holder = std::fs::File::create(&held).unwrap();
+        holder.lock_exclusive().unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(keep_every_box());
+        });
+        let got = rx
+            .recv_timeout(LOCK_WAIT + std::time::Duration::from_secs(3))
+            .expect("one box's held lock stalled the pass for every box");
+        let _ = FileExt::unlock(&holder);
+        let why = got.expect_err("the skipped box was not said");
+        assert!(
+            why.contains("web-main: its inbox lock was held for 2s, so this pass skipped it"),
+            "{why}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&inbox).unwrap().count(),
+            1,
+            "the other box's lost answer was not put back"
         );
     }
 }

@@ -408,6 +408,10 @@ impl Fleet {
             // ordering-based. Whoever widens the bind is trusting this line.
             fs::create_dir_all(volume.join("warden")).unwrap();
             fs::write(volume.join("warden/secret"), "s".repeat(32)).unwrap();
+            // A box's inbox lock (SKEIN-1517): an flock needs only a read-only descriptor, so a
+            // box that could see this file could hold it and hang every decision on that box.
+            fs::create_dir_all(volume.join("locks/inbox")).unwrap();
+            fs::write(volume.join("locks/inbox/web-main.lock"), "").unwrap();
         }
         f
     }
@@ -642,6 +646,7 @@ done
                 volume.join("private/github-pats/acme"),
                 volume.join("private/api-token"),
                 volume.join("warden/secret"),
+                volume.join("locks/inbox/web-main.lock"),
             ]);
         }
         let quoted: Vec<String> = paths

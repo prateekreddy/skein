@@ -30,6 +30,8 @@ fn a_box_on_a_mounted_volume_cannot_read_the_fleets_credentials() {
         volume.join("private/api-token"),
         // The warden's shared secret, which is what will authenticate skein once the bind widens.
         volume.join("warden/secret"),
+        // Not a credential, but a box that can open its inbox lock can hold it (SKEIN-1517).
+        volume.join("locks/inbox/web-main.lock"),
     ] {
         assert_eq!(
             verdict(&report, &secret),

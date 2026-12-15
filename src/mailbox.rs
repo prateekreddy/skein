@@ -499,8 +499,8 @@ pub fn records<T: serde::de::DeserializeOwned>(kind: &str, box_name: &Name) -> V
 /// writing from the record's time never rewrites what the decision wrote a moment earlier.
 ///
 /// Returns whether a file was written. Refuses what [`send_answer`] refuses.
-/// **Run `f` holding this box's inbox lock** (SKEIN-1517): an flock on `.inbox.lock` in the box's
-/// state directory, beside its inbox. Every writer of a record that an inbox answer is derived from
+/// **Run `f` holding this box's inbox lock** (SKEIN-1517): an flock on [`inbox_lock_path`]. Every
+/// writer of a record that an inbox answer is derived from
 /// holds it across the record write and the answer it sends, and `crate::inbox::keep` holds it
 /// across reading the records and writing the answers. Without it a pass could read a record
 /// (`approved`), an install could then write `installed` and its answer, and the pass would write
@@ -511,9 +511,21 @@ pub fn with_inbox_lock<T>(
     f: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     let name = Name::new(box_name).ok_or_else(|| format!("unusable box name {box_name:?}"))?;
-    let inbox = owner_inbox(&name);
-    let dir = inbox.parent().ok_or("no box state directory")?;
-    crate::util::with_lock(&dir.join(".inbox.lock"), f)
+    crate::util::with_lock(&inbox_lock_path(&name), f)
+}
+
+/// Where a box's inbox lock is: `locks/inbox/<box>.lock` under skein's home, **where no box can
+/// reach it**. Not in the box's state directory beside its inbox: that is bound into the box, and
+/// an flock needs only a read-only descriptor, so a box could hold its own lock for ever and hang
+/// every decision on it. skein's home is covered in every box but for each box's own state
+/// (`gitgate::decision_path` rests on the same cover), and the bwrap test
+/// `a_box_on_a_mounted_volume_cannot_read_the_fleets_credentials` lists this path among the ones
+/// a box must not see.
+pub fn inbox_lock_path(name: &Name) -> PathBuf {
+    crate::config::skein_home()
+        .join("locks")
+        .join("inbox")
+        .join(format!("{}.lock", name.as_str()))
 }
 
 /// Whether an answer already in an inbox, `had`, says what `a` says, so it is kept rather than
