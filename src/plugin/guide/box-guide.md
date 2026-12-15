@@ -57,6 +57,8 @@ A wall is skein's, not a fault: do not work around it. Each one, and what to ask
   box of this repo that is not running,
   `${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/mailbox.sh send --to <box>` leaves
   mail it reads at its next turn.
+- `skein_repo` shows this repo's other boxes: their worktrees, jobs, CPU and disk. It is read-only
+  and refreshed every minute.
 
 ## Heavy work
 
