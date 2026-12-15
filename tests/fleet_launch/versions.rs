@@ -1220,14 +1220,19 @@ fn start_in_repo(
     agent: &str,
     report: &str,
 ) -> (String, u32, String) {
+    // The store and the tools area it names together, as the spec decides them from one store.
     let script = with_launch_env(
-        &format!(
-            "export SKEIN_NPM_PREFIX={}\n{}",
-            prefix.display(),
-            session_script(&skein::util::Name::new(name).unwrap(), "skein-agent", agent)
+        &with_launch_env(
+            &format!(
+                "export SKEIN_NPM_PREFIX={}\n{}",
+                prefix.display(),
+                session_script(&skein::util::Name::new(name).unwrap(), "skein-agent", agent)
+            ),
+            "SKEIN_BOX_STORE",
+            &skein::util::sh_quote(store.to_string_lossy().as_ref()),
         ),
-        "SKEIN_BOX_STORE",
-        &skein::util::sh_quote(store.to_string_lossy().as_ref()),
+        "SKEIN_BOX_TOOLS",
+        &skein::util::sh_quote(&skein::fleet::tools_area_id(&store.to_string_lossy())),
     );
     let launched = own_sandbox(FLEET)
         .exec(&script, Duration::from_secs(60))

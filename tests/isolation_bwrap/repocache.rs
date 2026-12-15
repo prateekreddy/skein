@@ -21,10 +21,11 @@ fn lift(from: &str, to: &str, what: &str) -> String {
 }
 
 /// The launcher's repo-tools block, lifted: it makes the repo's area under the fleet root, holds
-/// it open, and binds it at `~/.repo-tools`. Needs `$box`, `$home_at` and `$HOME`.
+/// it open, and binds it at `~/.repo-tools`. Needs `$box`, `$home_at` and `$HOME`, and the area's
+/// repo in `$SKEIN_BOX_TOOLS`, which the spec decides (`fleet::tools_area_id`).
 fn repo_tools_block() -> String {
     lift(
-        r#"repo_tools="" repo_tools_id="" repo_tools_fd="""#,
+        r#"repo_tools="" repo_tools_id="${SKEIN_BOX_TOOLS-}" repo_tools_fd="""#,
         "unset repo_tools_id repo_tools_at repo_tools_dir repo_tools_fd",
         "repo-tools block",
     )
@@ -183,7 +184,7 @@ fn in_repo_box_of_kinds(
          export HOME={home}\n\
          home_at=\"$HOME\"\n\
          export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED=0 \
-         SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store}\n\
+         SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store} SKEIN_BOX_TOOLS={tools_id}\n\
          {iso}\n\
          {tools}\n\
          {kinds_env}\
@@ -198,6 +199,7 @@ fn in_repo_box_of_kinds(
         fleet = q(&f.fleet_root),
         walls = f.walls(name, Born::Covered, &store.to_string_lossy(), ""),
         store = q(&store),
+        tools_id = skein::util::sh_quote(&skein::fleet::tools_area_id(&store.to_string_lossy())),
         iso = isolation_block(),
         tools = repo_tools_block(),
         kinds_env = match kinds {

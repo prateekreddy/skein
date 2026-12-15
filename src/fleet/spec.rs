@@ -50,7 +50,8 @@ pub struct BoxSpec {
     pub versions: std::collections::BTreeMap<String, String>,
     /// The kinds of project the repo is, when they can be told (SKEIN-1373).
     pub kinds: Option<String>,
-    /// A visiting box's tools area, by repo id. Empty for every other box.
+    /// The repo tools area this box gets, by repo id ([`tools_area_id`]): its repo's, or a visiting
+    /// box's repo's. Empty for a box with no area.
     pub tools: String,
     /// `$SKEIN_FLEET_ROOT`, which every box's root and the fleet's `.skein` are under.
     pub fleet_root: String,
@@ -101,25 +102,54 @@ pub struct BornAs {
     pub walls: crate::place::WallsBorn,
 }
 
+/// **Which repo's tools area a box with this store gets** (SKEIN-1431; decided here since
+/// SKEIN-1518, slice 9, where the launcher used to read it back out of `SKEIN_BOX_STORE`): the
+/// `<id>` of a managed store, `<anything>/repos/<id>/store/data` (or `store/.claude`), the shape
+/// `store/shared-home` is read from too. Empty for any other store, which is one kept elsewhere by
+/// the old `skein add --store`: it names no repo id any box shares, so its boxes get no area and keep
+/// their own tools and caches. A path with an empty, `.` or `..` component names nothing.
+pub fn tools_area_id(store: &str) -> String {
+    let Some(rest) = store.strip_prefix('/') else {
+        return String::new();
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || *p == "." || *p == "..")
+    {
+        return String::new();
+    }
+    match parts.as_slice() {
+        [above @ .., "repos", id, "store", "data" | ".claude"] if !above.is_empty() => {
+            id.to_string()
+        }
+        _ => String::new(),
+    }
+}
+
 impl BoxSpec {
     /// The spec skein would start `name` with now. What [`mount_manifest`] has to say about the
     /// box's cover goes to `tell`.
     pub fn for_box(name: &Name, tell: &mut dyn FnMut(&str)) -> BoxSpec {
         let visiting = crate::repos::visiting::for_box(name);
         let inherits = inherits(visiting.is_some());
+        let store = repo_for_box(name).map(|r| r.store).unwrap_or_default();
         BoxSpec {
             // The launcher's own rule, made here: a visiting box is never the workshop box.
             privileged: visiting.is_none() && box_is_privileged(name),
             visiting: visiting.is_some(),
             mounts: mount_manifest(name, tell),
-            store: repo_for_box(name).map(|r| r.store).unwrap_or_default(),
+            tools: Some(tools_area_id(&store))
+                .filter(|id| !id.is_empty())
+                .or_else(|| visiting.as_ref().map(|v| v.repo_id.clone()))
+                .unwrap_or_default(),
+            store,
             master: crate::repos::box_master_copy(name),
             telemetry: crate::config::telemetry_plugin_allowed(),
             repo: crate::gitgate::box_repo_slug(name),
             fleet_name: crate::place::fleet_sandbox(),
             versions: super::versions::wanted_versions(name),
             kinds: box_kinds(name).map(|k| k.join(" ")),
-            tools: visiting.map(|v| v.repo_id).unwrap_or_default(),
             fleet_root: fleet_root(),
             home: std::env::var("HOME").unwrap_or_default(),
             runtime_dir: runtime_dir(),
@@ -336,6 +366,34 @@ fn scratch_under(home: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A box gets its repo's tools area when its store is a managed one, and none otherwise**
+    /// (SKEIN-1431), decided here rather than by the launcher reading `SKEIN_BOX_STORE` back
+    /// (SKEIN-1518, slice 9). Each row is a store and the area it names, the launcher's old
+    /// `case` row for row: both managed shapes, a store kept elsewhere, and the paths that would
+    /// name a different directory than they read as.
+    ///
+    /// What would make this fail: an area for a store kept elsewhere (its boxes would share one
+    /// nobody chose), or one for a path with `..` in it.
+    #[test]
+    fn a_box_gets_its_repos_tools_area_only_from_a_managed_store() {
+        for (store, want) in [
+            ("/host/.skein/repos/web/store/data", "web"),
+            ("/host/.skein/repos/web/store/.claude", "web"),
+            ("/a/b/repos/api.v2/store/data", "api.v2"),
+            ("/host/elsewhere/store/data", ""),
+            ("/repos/web/store/data", ""),
+            ("/host/repos/web/store/other", ""),
+            ("/host/../repos/web/store/data", ""),
+            ("/host/./repos/web/store/data", ""),
+            ("/host//repos/web/store/data", ""),
+            ("host/repos/web/store/data", ""),
+            ("/host/repos/web/x/store/data", ""),
+            ("", ""),
+        ] {
+            assert_eq!(tools_area_id(store), want, "the store {store:?}");
+        }
+    }
     use crate::testutil::*;
 
     fn spec(privileged: bool, mounts: &str) -> BoxSpec {

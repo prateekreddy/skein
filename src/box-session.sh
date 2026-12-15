@@ -2413,22 +2413,14 @@ fi
 # box of the repo sees its tools at one path, which is what a tool that writes its own absolute
 # path into what it installs (a rustup link, a uv tool's venv, an npm bin's shebang) needs.
 #
-# The repo is the store's: `repos/<id>/store/data`, the shape `store/shared-home` is read from
-# above. A store kept elsewhere by the old `skein add --store` names no repo id any box shares, so its boxes
-# get no area and keep their own tools and caches. Both directories are made here, at fleet scope,
+# Which repo's area is skein's to say, in `SKEIN_BOX_TOOLS` (`fleet::tools_area_id`, SKEIN-1518
+# slice 9): the repo of a managed store, or a visiting box's repo; empty for a store kept elsewhere
+# by the old `skein add --store`, whose boxes get no area and keep their own tools and caches. The
+# name is checked again here, since it becomes a path component. Both directories are made here, at fleet scope,
 # and the area is then held open and checked through the descriptor, as the box's own directories
 # are (SKEIN-1287): a real directory owned by this uid, at exactly the path it is named by. Anything
 # else is refused, with a line saying so, rather than bound.
-repo_tools="" repo_tools_id="" repo_tools_fd=""
-case "${SKEIN_BOX_STORE-}" in
-  */./* | */../* | *//*) ;;
-  /*/repos/*/store/data | /*/repos/*/store/.claude)
-    [ "$(basename "$(dirname "${SKEIN_BOX_STORE%/store/*}")")" = repos ] &&
-      repo_tools_id="$(basename "${SKEIN_BOX_STORE%/store/*}")"
-    ;;
-esac
-# A visiting box has no store to read its repo's id out of, so it is named outright (see `visiting`).
-[ -z "$repo_tools_id" ] && [ -n "${visiting-}" ] && repo_tools_id="${SKEIN_BOX_TOOLS-}"
+repo_tools="" repo_tools_id="${SKEIN_BOX_TOOLS-}" repo_tools_fd=""
 unset SKEIN_BOX_TOOLS
 case "$repo_tools_id" in "" | .* | -* | *..* | *[!A-Za-z0-9._-]*) repo_tools_id="" ;; esac
 if [ -n "$repo_tools_id" ] &&

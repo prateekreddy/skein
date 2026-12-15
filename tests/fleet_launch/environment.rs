@@ -2214,16 +2214,21 @@ fn cross_into_a_box_of_a_managed_store(tag: &str, linked: bool) -> CacheCrossing
         .iter()
         .map(|n| format!("printf 'var {n} %s\\n' \"${{{n}-none}}\"; "))
         .collect();
+    // The store and the tools area it names together, as the spec decides them from one store.
     let script = with_launch_env(
-        &session_script(
-            &skein::util::Name::new(&name).unwrap(),
-            "skein-agent",
-            &format!(
-                "{{ {report} }} > /tmp/s.tmp && mv /tmp/s.tmp /tmp/session.report; exec sleep 300"
+        &with_launch_env(
+            &session_script(
+                &skein::util::Name::new(&name).unwrap(),
+                "skein-agent",
+                &format!(
+                    "{{ {report} }} > /tmp/s.tmp && mv /tmp/s.tmp /tmp/session.report; exec sleep 300"
+                ),
             ),
+            "SKEIN_BOX_STORE",
+            &skein::util::sh_quote(store.to_string_lossy().as_ref()),
         ),
-        "SKEIN_BOX_STORE",
-        &skein::util::sh_quote(store.to_string_lossy().as_ref()),
+        "SKEIN_BOX_TOOLS",
+        &skein::util::sh_quote(&skein::fleet::tools_area_id(&store.to_string_lossy())),
     );
     let launched = own_sandbox(FLEET)
         .exec(&script, Duration::from_secs(60))
