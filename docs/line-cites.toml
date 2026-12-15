@@ -126,7 +126,7 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "std::env::var(\"SKEIN_NO_API_AUTH\").ok().as_deref(),"
 cited_by = ["docs/threat-model.md"]
 
-["src/asks.rs:806"]
+["src/asks.rs:808"]
 line = "/// The record is written first and the inbox line second, so a lost line leaves the box reading"
 cited_by = ["docs/designs/one-outbox.md"]
 
