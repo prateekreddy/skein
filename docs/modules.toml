@@ -1025,6 +1025,6 @@ depends_on = ["boxfile", "config", "fleet", "jobs", "machine", "repos", "runtime
 depends_on = ["apiauth", "config", "diskask", "util"]
 
 [current.secret]
-# `state` for one name: `state::access::TOKENS_DIR`, the directory a box's tokens are under, which
+# `state` for one name: `state::access::tokens_dir`, the directory a box's tokens are under, which
 # `write_for_box` refuses any other path than (SKEIN-1975). `state` depends on `util` alone.
 depends_on = ["state"]

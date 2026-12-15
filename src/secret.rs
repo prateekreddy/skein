@@ -232,9 +232,11 @@ pub const PRIVATE: &str = "private";
 /// one that meant a box's token and landed anywhere else is refused here.
 pub fn write_for_box(path: &Path, value: &Secret) -> Result<(), String> {
     // The one directory name a credential skein hands **to a box** is under: `<box state>/git-tokens/`
-    // (`state::access::TOKENS_DIR`), bound read-only into that box alone. Rule 1 keeps it
-    // out of `private/` on purpose — a box has to read it, and `private/` is the half no box reads.
-    if !under(path, crate::state::access::TOKENS_DIR) {
+    // (`state::access::tokens_dir`, whose last component this is), bound read-only into that box
+    // alone. Rule 1 keeps it out of `private/` on purpose — a box has to read it, and `private/`
+    // is the half no box reads.
+    let for_a_box = crate::state::access::tokens_dir(Path::new(""));
+    if !under(path, &for_a_box.to_string_lossy()) {
         return Err(outside(path, "a box's `git-tokens/` directory"));
     }
     place(path, value.expose().as_bytes())

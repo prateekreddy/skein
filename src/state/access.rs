@@ -68,13 +68,10 @@ pub fn update_grants<R>(
     crate::util::update_json(path, change)
 }
 
-/// The name of a box's token directory, inside its state directory: the one directory a
-/// credential skein hands **to a box** is under (`secret::write_for_box` refuses any other).
-pub const TOKENS_DIR: &str = "git-tokens";
-
-/// A box's token directory, inside its state directory.
+/// A box's token directory, inside its state directory: the one directory a credential skein
+/// hands **to a box** is under (`secret::write_for_box` refuses any other, by this name).
 pub fn tokens_dir(box_state: &Path) -> PathBuf {
-    box_state.join(TOKENS_DIR)
+    box_state.join("git-tokens")
 }
 
 /// A repository's token file in a box's token directory.

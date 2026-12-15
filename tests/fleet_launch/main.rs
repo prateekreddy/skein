@@ -26,9 +26,9 @@ mod common;
 use common::{bwrap_works, env_lock, env_pins, have, landlock_scopes, skip, Scratch};
 use skein::config::{load_config, save_config, Config};
 use skein::fleet::{
-    anchor_from_launch, box_root, box_session_path, box_sock, box_state, clone_script,
-    ensure_box_session, fleet_liveness, forget_fleet_liveness, heal_fleet, install_launcher,
-    provision_script, server_tmux_sock_in, session_script, start_box,
+    anchor_from_launch, box_root, box_session_path, box_sock, clone_script, ensure_box_session,
+    fleet_liveness, forget_fleet_liveness, heal_fleet, install_launcher, provision_script,
+    server_tmux_sock_in, session_script, start_box,
 };
 use skein::kit::ensure_store;
 use skein::place::{forget_place, own_sandbox, place_of, record_place, shared_record, PlaceRecord};
@@ -38,6 +38,14 @@ use skein::sandbox::{destroy_box, stop_box};
 use skein::sbx::{fleet_boxes, Liveness};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Box `name`'s host state directory, as a string the way these tests compare and format it:
+/// `state::boxes::of_box` under the pinned skein home.
+fn box_state(name: &skein::util::Name) -> String {
+    skein::state::boxes::of_box(&skein::config::skein_home(), name.as_str())
+        .display()
+        .to_string()
+}
 use std::process::Command;
 use std::time::{Duration, Instant};
 
