@@ -1389,15 +1389,24 @@ mod tests {
 
         for to in ["broadcast", "all-projects", "project:other"] {
             let refused = run("boxA", &["send", "--to", to, "--body", "to many"]);
+            let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+            // Read before the exit code: with no jq the script stops with its own sentence and
+            // exits 0, and "was accepted" would blame the address check for the machine.
+            if !crate::testutil::pinned_refusal(
+                &why,
+                &["nothing was sent", "SendMessage"],
+                &[(
+                    "jq is unavailable",
+                    "this machine has no jq on PATH, and mailbox.sh files mail with it",
+                )],
+                &format!("the refusal of {to} says what to use instead"),
+            ) {
+                return;
+            }
             assert_eq!(
                 refused.status.code(),
                 Some(2),
                 "send --to {to} was accepted"
-            );
-            let why = String::from_utf8_lossy(&refused.stderr).into_owned();
-            assert!(
-                why.contains("nothing was sent") && why.contains("SendMessage"),
-                "the refusal of {to} does not say what to use instead: {why}"
             );
         }
         let unaddressed = run("boxA", &["send", "--body", "to nobody"]);

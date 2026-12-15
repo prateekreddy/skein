@@ -1323,3 +1323,10 @@ pub const TRANSCRIPTS: Tool = Tool {
     name: "transcripts",
     probe: Some(transcripts_named),
 };
+
+// A test that pins one refusal recognises the others its action can give: the library's file,
+// compiled into this binary too, like `box_script` (SKEIN-946).
+#[path = "../../src/testutil/refusal.rs"]
+mod refusal;
+#[allow(unused_imports)]
+pub use refusal::{pinned_refusal, NO_CURL, NO_OPENSSL};

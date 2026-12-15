@@ -1813,10 +1813,14 @@ mod tests {
         let err = get_json_within("/slow", &fixture_token(), Duration::from_secs(2));
         std::env::remove_var("SKEIN_GITHUB_API");
         let err = err.expect_err("an answer that never finishes must fail");
-        assert!(
-            err.contains("still answering"),
-            "an arriving answer is cut off, not called silence: {err}"
-        );
+        if !crate::testutil::pinned_refusal(
+            &err,
+            &["still answering"],
+            &[crate::testutil::NO_CURL],
+            "an arriving answer is cut off, not called silence",
+        ) {
+            return;
+        }
         assert!(
             !err.contains("did not answer"),
             "the one sentence this must not be: {err}"
@@ -1927,10 +1931,14 @@ mod tests {
         let err = get_json("/user", &fixture_token());
         std::env::remove_var("SKEIN_GITHUB_API");
         let err = err.expect_err("a 403 is an error");
-        assert!(
-            err.contains("rate limiting skein"),
-            "the diagnosis is in the sentence: {err}"
-        );
+        if !crate::testutil::pinned_refusal(
+            &err,
+            &["rate limiting skein"],
+            &[crate::testutil::NO_CURL],
+            "the diagnosis is in the sentence",
+        ) {
+            return;
+        }
     }
 
     /// A GitHub whose quota is spent: everything answers 403 "rate limit", except `/rate_limit`,
@@ -1991,10 +1999,16 @@ mod tests {
         let second = get_json("/user", &fixture_token());
         std::env::remove_var("SKEIN_GITHUB_API");
         let first = first.expect_err("a spent quota is an error");
-        assert!(
-            first.contains("rate limiting skein"),
-            "the first call reports the limit: {first}"
-        );
+        // Without curl no hold is engaged, so the second call below refuses the same way: the
+        // return here covers both pins.
+        if !crate::testutil::pinned_refusal(
+            &first,
+            &["rate limiting skein"],
+            &[crate::testutil::NO_CURL],
+            "the first call reports the limit",
+        ) {
+            return;
+        }
         assert_eq!(
             held().map(|h| (h.until, h.because)),
             Some((reset, Because::QuotaSpent)),
@@ -2133,10 +2147,16 @@ mod tests {
         std::env::remove_var("SKEIN_GITHUB_API");
 
         let first = first.expect_err("a secondary rate limit is an error");
-        assert!(
-            first.contains("rate limiting skein"),
-            "the first call reports the limit: {first}"
-        );
+        // Without curl no hold is engaged, so the second call below refuses the same way: the
+        // return here covers both pins.
+        if !crate::testutil::pinned_refusal(
+            &first,
+            &["rate limiting skein"],
+            &[crate::testutil::NO_CURL],
+            "the first call reports the secondary limit",
+        ) {
+            return;
+        }
         let hold = held().expect("a secondary limit still engages the hold — SKEIN-208 stands");
         assert_eq!(
             hold.because,
@@ -2361,6 +2381,14 @@ mod tests {
         let answered = get_json("/user", &fixture_token());
         std::env::remove_var("SKEIN_GITHUB_API");
         let why = answered.expect_err("a connection that never survives is an error");
+        if !crate::testutil::pinned_refusal(
+            &why,
+            &["connection to GitHub died"],
+            &[crate::testutil::NO_CURL],
+            "a connection that never survives is named",
+        ) {
+            return;
+        }
         assert!(
             connection_died(&why) && why.contains("connection to GitHub died"),
             "the reason stopped naming what happened: {why}"
