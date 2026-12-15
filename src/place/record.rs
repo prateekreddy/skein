@@ -55,12 +55,12 @@ pub struct PlaceRecord {
     /// What the launcher said about this box's memory ceiling — `capped <limits>`, or `uncapped`
     /// with the reason it could not be.
     ///
-    /// Recorded for the same reason [`Self::launcher`] is, and it is the same shape of hole: the
-    /// launcher writes `limits.state` into the box's own root, which is *inside the sandbox*, so
-    /// nothing on the host has ever been able to read it. A box with no ceiling therefore looked
-    /// exactly like a box with one, on every surface skein has — while being the box that can take
-    /// the whole fleet down with a runaway build, which is what the launcher's own comment says the
-    /// ceiling is there to stop.
+    /// Recorded because, before it was, a box with no ceiling looked exactly like a box with one
+    /// on every surface skein has — while being the box that can take the whole fleet down with a
+    /// runaway build, which is what the launcher's own comment says the ceiling is there to stop.
+    /// A start copies it from the `limits.state` the launcher leaves in the box's host state
+    /// directory ([`crate::fleet::ceiling_said`], SKEIN-1518 slice 5), which a covered box cannot
+    /// write.
     ///
     /// Empty where no launcher answered. Read as *unknown*, never as *capped*.
     #[serde(default)]
@@ -88,8 +88,8 @@ pub struct PlaceRecord {
     #[serde(default)]
     pub telemetry: Option<bool>,
     /// Whether this box's session was put behind the signal wall at start (SKEIN-1901, the wall is
-    /// SKEIN-1898): `scoped`, `unscoped <why>`, or `workshop` — `fleet::signals_from_launch` of
-    /// what the launcher and its helper said. An unscoped box can signal skein and every other
+    /// SKEIN-1898): `scoped`, `unscoped <why>`, or `workshop` — `fleet::signals_said`, what the
+    /// launcher and its helper left in the box's host state. An unscoped box can signal skein and every other
     /// box, and the launcher's sentence about it went to a stderr nobody reads (SKEIN-846), so this
     /// is the one place it is kept. `None` is a launcher too old to say, read as neither answer.
     #[serde(default)]

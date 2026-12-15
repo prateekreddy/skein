@@ -119,7 +119,7 @@ fn a_box_session_inherits_only_its_allow_list() {
         .unwrap_or_default();
     let limits = fs::read_to_string(format!(
         "{}/limits.state",
-        box_root(&skein::util::Name::new(name).unwrap())
+        box_state(&skein::util::Name::new(name).unwrap())
     ))
     .unwrap_or_default();
     // Ended before asserting, so a failure leaves no box running; `Scratch` would stop it too.
@@ -335,7 +335,7 @@ fn a_hook_sharding_by_sandbox_vm_id_writes_one_shard_per_box() {
         anchor_gone(*anchor);
         let limits = fs::read_to_string(format!(
             "{}/limits.state",
-            box_root(&skein::util::Name::new(name).unwrap())
+            box_state(&skein::util::Name::new(name).unwrap())
         ))
         .unwrap_or_default();
         if limits.starts_with("capped ") {
@@ -492,7 +492,7 @@ fn a_crossing_into_a_box_carries_only_its_allow_list() {
         .unwrap_or_default();
     let limits = fs::read_to_string(format!(
         "{}/limits.state",
-        box_root(&skein::util::Name::new(name).unwrap())
+        box_state(&skein::util::Name::new(name).unwrap())
     ))
     .unwrap_or_default();
     forget_place(name);
@@ -754,7 +754,7 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
         let session = fs::read_to_string(&session_path).unwrap_or_default();
         let limits = fs::read_to_string(format!(
             "{}/limits.state",
-            box_root(&skein::util::Name::new(name).unwrap())
+            box_state(&skein::util::Name::new(name).unwrap())
         ))
         .unwrap_or_default();
         forget_place(name);
@@ -983,7 +983,7 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
 
     let limits = fs::read_to_string(format!(
         "{}/limits.state",
-        box_root(&skein::util::Name::new(name).unwrap())
+        box_state(&skein::util::Name::new(name).unwrap())
     ))
     .unwrap_or_default();
     forget_place(name);
@@ -1171,7 +1171,7 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
 
     let limits = fs::read_to_string(format!(
         "{}/limits.state",
-        box_root(&skein::util::Name::new(name).unwrap())
+        box_state(&skein::util::Name::new(name).unwrap())
     ))
     .unwrap_or_default();
     forget_place(name);
@@ -1328,7 +1328,7 @@ fn session_and_crossing_report_state_and_scratch(
 
     let limits = fs::read_to_string(format!(
         "{}/limits.state",
-        box_root(&skein::util::Name::new(name).unwrap())
+        box_state(&skein::util::Name::new(name).unwrap())
     ))
     .unwrap_or_default();
     forget_place(name);
@@ -1931,7 +1931,7 @@ fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
         let report = fs::read_to_string(&report_path).unwrap_or_default();
         let limits = fs::read_to_string(format!(
             "{}/limits.state",
-            box_root(&skein::util::Name::new(name).unwrap())
+            box_state(&skein::util::Name::new(name).unwrap())
         ))
         .unwrap_or_default();
         let _ = Command::new("tmux")
@@ -2106,7 +2106,7 @@ fn cargo_install_in_a_box_lands_on_its_path() {
         let report = fs::read_to_string(&report_path).unwrap_or_default();
         let limits = fs::read_to_string(format!(
             "{}/limits.state",
-            box_root(&skein::util::Name::new(name).unwrap())
+            box_state(&skein::util::Name::new(name).unwrap())
         ))
         .unwrap_or_default();
         let _ = Command::new("tmux")
@@ -2305,7 +2305,7 @@ fn cross_into_a_box_of_a_managed_store(tag: &str, linked: bool) -> CacheCrossing
     let session = fs::read_to_string(&session_path).unwrap_or_default();
     let limits = fs::read_to_string(format!(
         "{}/limits.state",
-        box_root(&skein::util::Name::new(&name).unwrap())
+        box_state(&skein::util::Name::new(&name).unwrap())
     ))
     .unwrap_or_default();
     forget_place(&name);
@@ -2646,7 +2646,7 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
         .unwrap_or_default();
     let limits = fs::read_to_string(format!(
         "{}/limits.state",
-        box_root(&skein::util::Name::new(name).unwrap())
+        box_state(&skein::util::Name::new(name).unwrap())
     ))
     .unwrap_or_default();
     forget_place(name);
@@ -2895,7 +2895,7 @@ fn no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives() {
 
         let limits = fs::read_to_string(format!(
             "{}/limits.state",
-            box_root(&skein::util::Name::new(name).unwrap())
+            box_state(&skein::util::Name::new(name).unwrap())
         ))
         .unwrap_or_default();
         forget_place(name);

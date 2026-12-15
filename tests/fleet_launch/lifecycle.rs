@@ -383,7 +383,7 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     let cgroup_of_anchor = sh(&format!("cat /proc/{anchor}/cgroup 2>/dev/null"));
     let state = fs::read_to_string(format!(
         "{}/limits.state",
-        box_root(&skein::util::Name::new(BOX).unwrap())
+        box_state(&skein::util::Name::new(BOX).unwrap())
     ))
     .unwrap_or_default();
     let in_its_cgroup = cgroup_of_anchor.contains(&format!("/skein/{BOX}"));

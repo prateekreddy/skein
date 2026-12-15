@@ -218,12 +218,24 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
 
     // And what bounds it. The value depends on the machine — a scratch fleet with no cgroup
     // delegation reports `uncapped no-cgroup-delegation` and that is the honest answer — so what is
-    // asserted is that the box **said something**, which is the whole of the defect. Nothing on the
-    // host can read `limits.state`; it is written inside the sandbox, so a box that reported nothing
-    // is a box whose ceiling is unknowable, and it used to look exactly like a bounded one.
+    // asserted is that the box **said something**, which is the whole of the defect: a box that
+    // reported nothing is a box whose ceiling is unknowable, and it used to look exactly like a
+    // bounded one. And that what was recorded is what the launcher left in the box's host state,
+    // the one copy a covered box cannot rewrite, now that no `SKEIN_LIMITS` line carries it
+    // (SKEIN-1518, slice 5).
     assert!(
         !placed.ceiling.is_empty(),
         "the box did not say what bounds its memory, so an uncapped one is invisible again"
+    );
+    assert_eq!(
+        placed.ceiling,
+        fs::read_to_string(format!(
+            "{}/limits.state",
+            box_state(&skein::util::Name::new(name).unwrap())
+        ))
+        .unwrap_or_default()
+        .trim(),
+        "the record's ceiling is not the one the launcher left in the box's host state"
     );
     assert!(
         skein::fleet::is_capped(&placed.ceiling) || placed.ceiling.starts_with("uncapped "),

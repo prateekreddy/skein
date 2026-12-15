@@ -285,7 +285,7 @@ fn a_process_a_crossing_starts_is_in_its_boxs_cgroup_held_by_the_scan_and_ended_
     let (anchor, boxed) = start_and_place(&root, &name, &home);
     let leaf = format!("/skein/{NAME}/box");
     let limits =
-        fs::read_to_string(format!("{}/limits.state", box_root(&name))).unwrap_or_default();
+        fs::read_to_string(format!("{}/limits.state", box_state(&name))).unwrap_or_default();
     assert_eq!(
         cgroup_of(anchor),
         leaf,

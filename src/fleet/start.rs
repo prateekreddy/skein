@@ -1357,9 +1357,11 @@ fn start_box_inner(
         .as_deref()
         .map(launcher_from_launch)
         .unwrap_or_default();
+    // The launcher's result, read where it left it; empty on the adoption branch for the same
+    // reason, since the file there is a previous launch's answer.
     let ceiling = launched
-        .as_deref()
-        .map(limits_from_launch)
+        .as_ref()
+        .map(|_| ceiling_said(name))
         .unwrap_or_default();
     // The kit the box last finished provisioning with, until the provision below finishes
     // (SKEIN-1923): a restart keeps its last record's, a first start has none.
@@ -1382,7 +1384,7 @@ fn start_box_inner(
             scoped: born.as_ref().map(|b| b.scoped),
             exposure: born.as_ref().map(|b| b.exposure.spelled().to_string()),
             telemetry: born.as_ref().map(|b| b.telemetry),
-            signals: launched.as_deref().and_then(signals_from_launch),
+            signals: launched.as_ref().and_then(|_| signals_said(name)),
             versions: born.as_ref().map(|b| b.versions.clone()),
             // Not the kit the provision below runs (SKEIN-1327): that is written only once it has
             // run ([`record_provisioned_kit`], SKEIN-1923).
@@ -1908,11 +1910,11 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
                     // so the record's old cover is as dead as its old pid, and carrying it over would
                     // leave a just-restarted box still asking to be restarted.
                     launcher: launcher_from_launch(&out),
-                    ceiling: limits_from_launch(&out),
+                    ceiling: ceiling_said(name),
                     scoped: Some(born.scoped),
                     exposure: Some(born.exposure.spelled().to_string()),
                     telemetry: Some(born.telemetry),
-                    signals: signals_from_launch(&out),
+                    signals: signals_said(name),
                     versions: Some(born.versions.clone()),
                     // The kit it last finished provisioning with, until the provision below
                     // finishes (SKEIN-1923); a box with no repository is not provisioned, so it
@@ -2056,11 +2058,13 @@ mod tests {
     use crate::testutil::*;
 
     /// **A start hands an uncapped box's warning back to its caller, and nothing for a capped one**
-    /// (SKEIN-1937): the launcher's `limits.state`, read through the crossing, is what decides.
+    /// (SKEIN-1937): the launcher's `limits.state`, read from the box's host state directory
+    /// (SKEIN-1518, slice 5), is what decides.
     ///
     /// What would make this fail: the warning printed to the start's stderr again rather than
-    /// handed back, which through the server is its log and reaches nobody; or a capped box given
-    /// one.
+    /// handed back, which through the server is its log and reaches nobody; a capped box given
+    /// one; or the file read from anywhere but `box_state`, the one directory a covered box cannot
+    /// write, which leaves this one unread and the uncapped box silent.
     #[test]
     fn a_start_hands_an_uncapped_boxs_warning_back_and_nothing_for_a_capped_one() {
         let _g = env_lock();
@@ -2070,20 +2074,50 @@ mod tests {
         pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
             .set("SKEIN_FLEET_ROOT", fleet.as_ref() as &std::path::Path);
         let name = crate::util::Name::new("web-main").unwrap();
-        let state = std::sync::Arc::new(std::sync::Mutex::new("uncapped no-limit-computed"));
-        let said = state.clone();
-        let _crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
-            argv.iter().any(|a| a.contains("limits.state")).then(|| {
-                let line = *said.lock().unwrap();
-                vec!["sh".into(), "-c".into(), format!("echo {line}")]
-            })
-        }));
+        let state = std::path::PathBuf::from(box_state(&name));
+        std::fs::create_dir_all(&state).unwrap();
+        let said = state.join("limits.state");
+        std::fs::write(&said, "uncapped no-limit-computed\n").unwrap();
         assert_eq!(
             for_the_person(&name),
             vec![uncapped_warning("web-main", "no-limit-computed")]
         );
-        *state.lock().unwrap() = "capped 4G";
+        std::fs::write(&said, "capped max=4G\n").unwrap();
         assert_eq!(for_the_person(&name), Vec::<String>::new());
+    }
+
+    /// **What the record keeps of a box's ceiling is what the launcher left in its host state, or
+    /// nothing** (SKEIN-1518, slice 5): the `SKEIN_LIMITS` line and its parser are gone, and the
+    /// file is the one answer.
+    ///
+    /// What would make this fail: [`ceiling_said`] reading the box's root, which the box writes
+    /// (the planted `capped` there is then what it says), or a missing file read as anything but
+    /// empty, which a board would show as a known ceiling.
+    #[test]
+    fn the_ceiling_a_start_records_is_the_one_the_launcher_left_in_host_state() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
+            .set("SKEIN_FLEET_ROOT", fleet.as_ref() as &std::path::Path);
+        let name = crate::util::Name::new("web-main").unwrap();
+        let root = std::path::PathBuf::from(box_root(&name));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("limits.state"), "capped max=64G\n").unwrap();
+        assert_eq!(
+            ceiling_said(&name),
+            "",
+            "a box with nothing in its host state was read as having said something"
+        );
+        let state = std::path::PathBuf::from(box_state(&name));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("limits.state"),
+            "uncapped could-not-join-cgroup\n",
+        )
+        .unwrap();
+        assert_eq!(ceiling_said(&name), "uncapped could-not-join-cgroup");
     }
 
     /// **What a start says when it goes on without something says what to do next, or that

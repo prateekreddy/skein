@@ -1,6 +1,6 @@
-//! A box that starts outside the signal wall is a visible fact (SKEIN-1901): the start reads
-//! `SKEIN_SIGNALS` off the launcher's stdout, keeps it in the box's placement record, and the board
-//! and `skein doctor` say it. The workshop box, outside the wall by design, is said as that.
+//! A box that starts outside the signal wall is a visible fact (SKEIN-1901): the start reads the
+//! `signals.state` the launcher leaves in the box's host state, keeps it in the box's placement
+//! record, and the board and `skein doctor` say it. The workshop box, outside the wall by design, is said as that.
 
 use super::*;
 
@@ -124,12 +124,12 @@ fn start_and_read(
 }
 
 /// **A box started with no skein where the launcher looks for it says so on the board and in
-/// `skein doctor`** — kept in its placement record, from the launcher's `SKEIN_SIGNALS unscoped
-/// no-skein`.
+/// `skein doctor`** — kept in its placement record, from the launcher's `unscoped no-skein` in
+/// `signals.state`.
 ///
-/// **What would make it fail**: the launcher not printing the line (the record says nothing), the
-/// start not keeping it (`signals_from_launch` dropped from the record), the board not carrying
-/// it, or doctor not reading it or reading it as fine.
+/// **What would make it fail**: the launcher not writing the file, or writing it under the box's
+/// root (the record says nothing), the start not keeping it (`signals_said` dropped from the
+/// record), the board not carrying it, or doctor not reading it or reading it as fine.
 #[test]
 fn a_box_started_without_skein_is_unscoped_on_the_board_and_in_doctor() {
     let _env = env_lock();

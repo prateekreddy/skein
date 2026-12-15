@@ -591,10 +591,10 @@ pub struct BoxView {
     /// What bounds this box's memory — `capped <limits>`, `uncapped <reason>`, or empty for a box
     /// that is not running or whose launcher never said.
     ///
-    /// On the row because it was nowhere else. The launcher records it in `limits.state` under the
-    /// box's own root, which is inside the sandbox, so no surface skein has could read it — and an
-    /// uncapped box looks identical to a capped one right up until a build in it takes the sandbox
-    /// with it. `box-session.sh`'s own comment is the argument: the ceiling "keeps one box's
+    /// On the row because it was nowhere else: an uncapped box looks identical to a capped one
+    /// right up until a build in it takes the sandbox with it. The launcher leaves it in
+    /// `limits.state` in the box's host state directory, and a start copies it into the placement
+    /// record ([`crate::fleet::ceiling_said`]), which the board reads for nothing. `box-session.sh`'s own comment is the argument: the ceiling "keeps one box's
     /// runaway build from killing every other box in the sandbox."
     ///
     /// Three ways to be uncapped and they are not one problem. *no-limit-computed* is skein's own

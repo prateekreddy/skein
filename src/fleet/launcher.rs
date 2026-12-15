@@ -255,46 +255,33 @@ fn stamped_launcher() -> String {
     BOX_SESSION_SH.replace(LAUNCHER_REVISION_MARK, &launcher_revision())
 }
 
-/// What the launcher said about this box's ceiling: `capped <limits>`, or `uncapped <reason>`.
+/// What the launcher left in `file` in `name`'s host state directory at its last start, trimmed,
+/// or empty when there is nothing there to read.
 ///
-/// Reported rather than read, because there is nothing on the host to read. The launcher writes
-/// `limits.state` into the box's own root, which is inside the sandbox — so "nothing reads that
-/// file" was true for as long as it existed, and an uncapped box looked exactly like a capped one
-/// from every surface skein has. It travels the way the anchor and the launcher revision do: over
-/// the channel skein already has open, into the placement record, where a board tick reads it for
-/// nothing.
-///
-/// Empty where no launcher answered — a record from before this, a launcher too old to print it, or
-/// the adoption path. Read as *unknown*, not as *capped*: the whole point is that a box with no
-/// ceiling is invisible, and defaulting to the reassuring answer would rebuild that.
-///
-/// **The first line, not the last**, for the reason [`launcher_from_launch`] gives (SKEIN-1492).
-/// The launcher prints its own line before the box's namespace exists, so the first one is the
-/// launcher's; a later `SKEIN_LIMITS capped …` is one the box can print, and read last-wins it
-/// would let a box with no ceiling be reported as having one.
-pub fn limits_from_launch(out: &str) -> String {
-    out.lines()
-        .filter_map(|l| l.trim().strip_prefix("SKEIN_LIMITS "))
-        .next()
-        .map(|state| state.trim().to_string())
+/// A start-time result the launcher could not know before it ran, kept where a box cannot rewrite
+/// it (SKEIN-1518, slice 5): every box writes its root, so a file there is one a box could
+/// make say anything, while a covered box has [`box_state`] read-only. The path is the same on
+/// the host and in the sandbox, so this is a read, not a crossing. Looked for twice, 10 ms apart,
+/// because the launcher renames the file into place on the virtiofs share, where a file being
+/// replaced can briefly fail to open (SKEIN-1553).
+pub(super) fn launcher_left(name: &Name, file: &str) -> String {
+    let path = std::path::Path::new(&box_state(name)).join(file);
+    std::fs::read_to_string(&path)
+        .or_else(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            std::fs::read_to_string(&path)
+        })
+        .map(|said| said.trim().to_string())
         .unwrap_or_default()
 }
 
-/// One start-time decision the launcher reported as `<key> <value>` — **the first line, not the
-/// last**, for the reason [`launcher_from_launch`] gives: a line after the launcher's own is one
-/// the box's `~/.bash_profile` can print. Empty is the same as unsaid.
-fn first_said(out: &str, key: &str) -> Option<String> {
-    out.lines()
-        .filter_map(|l| l.trim().strip_prefix(key)?.strip_prefix(' '))
-        .next()
-        .map(|said| said.trim().to_string())
-        .filter(|said| !said.is_empty())
-}
-
-/// Whether this box's session is behind the signal wall (SKEIN-1901): `scoped`, `unscoped <why>`
-/// or `workshop`, as [`crate::scope::FACT`] says it, or `None` when nothing said.
-pub fn signals_from_launch(out: &str) -> Option<String> {
-    first_said(out, crate::scope::FACT)
+/// Whether `name`'s session was put behind the signal wall at its last start (SKEIN-1901):
+/// `scoped`, `unscoped <why>` or `workshop`, from the `signals.state` the launcher leaves in the
+/// box's host state ([`launcher_left`]), or `None` when it said nothing — a helper too old to
+/// answer, or no file. It used to be printed as a `SKEIN_SIGNALS` line and parsed back out of the
+/// start's output (SKEIN-1518, slice 5).
+pub fn signals_said(name: &Name) -> Option<String> {
+    Some(launcher_left(name, "signals.state")).filter(|said| !said.is_empty())
 }
 
 /// What a running box's row says of the signal wall when its record holds no `SKEIN_SIGNALS`
@@ -1072,19 +1059,41 @@ mod tests {
         );
     }
 
-    /// **What the launcher says it decided is read off its first line** (SKEIN-1331), for the
-    /// reason [`launcher_from_launch`] gives: a later line is one the box's own login profile can print.
-    /// What would make this fail: reading the last line, or reading silence as an answer.
+    /// **Whether a box is behind the signal wall is what the launcher left in its host state, or
+    /// nothing** (SKEIN-1901; SKEIN-1518, slice 5): the `SKEIN_SIGNALS` line and its parser are
+    /// gone, and `signals.state` in [`box_state`] is the one answer.
+    ///
+    /// What would make this fail: [`signals_said`] reading the box's root, which the box writes
+    /// (the planted `scoped` there is then what it says), an empty file read as an answer, or the
+    /// reason after `unscoped` lost.
     #[test]
-    fn a_launchers_start_time_decisions_are_its_first_word_on_each() {
-        let silent = "SKEIN_ANCHOR 42\nSKEIN_SIGNALSX scoped\n";
-        // SKEIN-1901: the box's later line cannot take an unscoped start back.
-        let unscoped = "SKEIN_SIGNALS unscoped no-skein\nSKEIN_ANCHOR 42\nSKEIN_SIGNALS scoped\n";
+    fn whether_a_box_is_behind_the_signal_wall_is_what_the_launcher_left_in_host_state() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
+            .set("SKEIN_FLEET_ROOT", fleet.as_ref() as &std::path::Path);
+        let name = Name::new("web-main").unwrap();
+        let root = std::path::PathBuf::from(box_root(&name));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("signals.state"), "scoped\n").unwrap();
         assert_eq!(
-            signals_from_launch(unscoped).as_deref(),
-            Some("unscoped no-skein")
+            signals_said(&name),
+            None,
+            "a box with nothing in its host state was read as having said something"
         );
-        assert_eq!(signals_from_launch(silent), None);
+        let state = std::path::PathBuf::from(box_state(&name));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("signals.state"), "\n").unwrap();
+        assert_eq!(signals_said(&name), None, "an empty answer was read as one");
+        std::fs::write(state.join("signals.state"), "unscoped no-skein\n").unwrap();
+        assert_eq!(signals_said(&name).as_deref(), Some("unscoped no-skein"));
+    }
+
+    /// Why a box's signals are not walled in, from the word the launcher left.
+    #[test]
+    fn the_reason_a_box_is_unscoped_is_the_word_after_unscoped() {
         assert_eq!(signals_unscoped("unscoped no-skein"), Some("no-skein"));
         assert_eq!(signals_unscoped("unscoped"), Some("reason not recorded"));
         assert_eq!(signals_unscoped("scoped"), None);
@@ -1106,23 +1115,5 @@ mod tests {
                 "{silent:?} was read as a box with a ceiling"
             );
         }
-        assert_eq!(
-            limits_from_launch("SKEIN_ANCHOR 42\nSKEIN_LIMITS capped max=1G\n"),
-            "capped max=1G"
-        );
-        // The launcher's line is printed before the box exists, so it is the first; one after it
-        // is the box's. Fails if `limits_from_launch` takes the last line (SKEIN-1492).
-        assert_eq!(
-            limits_from_launch(
-                "SKEIN_LIMITS uncapped no-cgroup-delegation\nSKEIN_LIMITS capped max=1G\n"
-            ),
-            "uncapped no-cgroup-delegation",
-            "a box that printed its own SKEIN_LIMITS line was reported as having a ceiling"
-        );
-        assert_eq!(
-            limits_from_launch("SKEIN_ANCHOR 42\n"),
-            "",
-            "a launcher too old to report was read as having reported something"
-        );
     }
 }

@@ -281,7 +281,6 @@ fn a_link_where_the_launcher_writes_is_replaced_and_what_it_led_to_is_untouched(
 
     let mut files: Vec<(&str, Option<u32>)> = vec![
         ("no-ssh-agent", None),
-        ("limits.state", None),
         ("home/.gitconfig", None),
         ("tree/.git/skein-store", None),
     ];

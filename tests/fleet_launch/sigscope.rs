@@ -159,12 +159,13 @@ fn a_scoped_box_keeps_its_signals_in_and_its_tmux_working() {
         )
         .expect("start the box");
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
-    // And says so on the channel skein keeps (SKEIN-1901): the launcher's line, from the helper's
-    // answer to `--check`, since only the helper knows what the kernel offers.
+    // And says so where skein reads it (SKEIN-1901; SKEIN-1518, slice 5): `signals.state` in the
+    // box's host state, from the helper's answer to `--check`, since only the helper knows what
+    // the kernel offers.
     assert_eq!(
-        skein::fleet::signals_from_launch(&launched).as_deref(),
+        skein::fleet::signals_said(&name).as_deref(),
         Some("scoped"),
-        "the start of a box behind the signal wall did not say so on its stdout: {launched}"
+        "the start of a box behind the signal wall did not say so in its host state: {launched}"
     );
     let box_tmp = Path::new(&box_root(&name)).join("tmp");
 

@@ -480,18 +480,29 @@ pub fn box_floor_budget() -> u64 {
     skein_high.saturating_sub(one_box_max)
 }
 
-/// Why a box has no memory ceiling, or `None` when it has one.
+/// What the launcher said about `name`'s ceiling at its last start: `capped <limits>`, or
+/// `uncapped <reason>`, or empty when it said nothing that can be read.
 ///
-/// Read from the file `box-session.sh` leaves behind rather than from its stderr: skein keeps a
-/// command's stdout and discards stderr on success, so a warning about a box that started *fine*
-/// would be dropped exactly when nothing looked wrong. The fact outlives the launch that produced
-/// it, which is what lets anything later — a doctor check, a row on the board — still ask.
+/// The spec decides the ceiling ([`BoxSpec::limits`]); whether the launcher's write took is the
+/// one half skein cannot know before the start, so it is a result the launcher leaves in
+/// `limits.state` (SKEIN-1518, slice 5). It used to be printed as a `SKEIN_LIMITS` line too, and
+/// parsed back out of the start's output; the file is the one answer now.
+///
+/// In the box's **host state directory**, not its root, so a box cannot rewrite it to read as
+/// capped; [`launcher_left`] says why and how it is read.
+///
+/// Empty, never `capped`, when the file is missing: an unknown ceiling is not a reassuring one.
+pub fn ceiling_said(name: &Name) -> String {
+    launcher_left(name, "limits.state")
+}
+
+/// Why a box has no memory ceiling, or `None` when it has one or nothing said.
+///
+/// Read from the file `box-session.sh` leaves behind ([`ceiling_said`]) rather than from its
+/// stderr: skein keeps a command's stdout and discards stderr on success, so a warning about a box
+/// that started *fine* would be dropped exactly when nothing looked wrong.
 pub fn uncapped_reason(name: &Name) -> Option<String> {
-    let sandbox = fleet_sandbox();
-    let path = format!("{}/limits.state", box_root(name));
-    let state = own_sandbox(&sandbox)
-        .exec(&format!("cat {}", sh_quote(&path)), Duration::from_secs(15))
-        .ok()?;
+    let state = ceiling_said(name);
     let mut parts = state.split_whitespace();
     match parts.next()? {
         "uncapped" => Some(parts.next().unwrap_or("reason not recorded").to_string()),
@@ -1737,7 +1748,7 @@ mod tests {
         let body: Vec<&str> = BOX_SESSION_SH
             .lines()
             .skip_while(|l| !l.starts_with("cgroup_root=\"$cgroup_mount/skein\""))
-            .take_while(|l| !l.starts_with("printf \"SKEIN_LIMITS"))
+            .take_while(|l| !l.starts_with("open_new \"$state\" limits.state"))
             .collect();
         assert!(
             body.len() > 20,
@@ -1752,7 +1763,7 @@ mod tests {
              root={root}/boxroot\n\
              limits={limits}\n\
              {block}\n\
-             printf 'SKEIN_LIMITS %s\\n' \"$limits_state\"\n",
+             printf '%s\\n' \"$limits_state\"\n",
             sudo = SUDO_DISPATCHES_ON_THE_COMMAND,
             root = root.display(),
             limits = crate::util::sh_quote(limits),
@@ -1785,7 +1796,7 @@ mod tests {
             "a ceiling was invented for a box skein computed none for"
         );
         assert_eq!(
-            said, "SKEIN_LIMITS uncapped no-limit-computed",
+            said, "uncapped no-limit-computed",
             "the box is contained but unbounded, and it did not say so"
         );
     }
@@ -1804,7 +1815,7 @@ mod tests {
         assert_eq!(read("memory.max"), "1G");
         assert_eq!(read("memory.high"), "800M");
         assert_eq!(read("pids.max"), "512");
-        assert_eq!(said, "SKEIN_LIMITS capped max=1G,high=800M,pids=512");
+        assert_eq!(said, "capped max=1G,high=800M,pids=512");
     }
 
     /// **The box's own processes join a leaf under its cgroup, not the cgroup itself**, so a heavy
@@ -1848,7 +1859,7 @@ mod tests {
         // The fixture's files are overwritten by each `echo`, so the last controller handed on is
         // what is left: the point is that the writes went to the box's cgroup.
         assert_eq!(read("cgroup.subtree_control"), "+memory");
-        assert_eq!(said, "SKEIN_LIMITS capped max=1G,high=800M,pids=512");
+        assert_eq!(said, "capped max=1G,high=800M,pids=512");
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1886,7 +1897,7 @@ mod tests {
         let block: Vec<&str> = BOX_SESSION_SH
             .lines()
             .skip_while(|l| !l.starts_with("cgroup_root=\"$cgroup_mount/skein\""))
-            .take_while(|l| !l.starts_with("printf \"SKEIN_LIMITS"))
+            .take_while(|l| !l.starts_with("open_new \"$state\" limits.state"))
             .collect();
         assert!(
             block.len() > 20,
@@ -1906,7 +1917,7 @@ mod tests {
              fleet_limits='skein=1000M/900M,skein/containers=600M/500M,docker=max/max'\n\
              SKEIN_FLEET_GUARANTEES='docker=256M,boxes=512M'\n\
              {block}\n\
-             printf 'SKEIN_LIMITS %s\\n' \"$limits_state\"\n",
+             printf '%s\\n' \"$limits_state\"\n",
             sudo = SUDO_RECORDS,
             ensure = launcher_function("ensure_container_cgroup"),
             ceilings = launcher_function("apply_fleet_ceilings"),
@@ -1976,7 +1987,7 @@ mod tests {
             strays.is_empty(),
             "the launcher handed sudo cgroup paths outside the root it was given: {strays:?}\n{log}"
         );
-        assert_eq!(said, "SKEIN_LIMITS capped max=1G,high=800M,pids=512");
+        assert_eq!(said, "capped max=1G,high=800M,pids=512");
     }
 
     /// **The CPU controller is handed down to the cgroup whose weight is set, and the weight is
@@ -2064,7 +2075,7 @@ mod tests {
             log, "",
             "a launcher told no cgroup root still ran sudo on cgroups: {log}"
         );
-        assert_eq!(said, "SKEIN_LIMITS uncapped no-cgroup-root");
+        assert_eq!(said, "uncapped no-cgroup-root");
         assert!(stderr.contains("no cgroup root was named"), "{stderr}");
 
         // `--ceilings`, which runs `apply_fleet_ceilings` alone, with `cgroup_mount` as the top of
