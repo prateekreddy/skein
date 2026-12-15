@@ -18,13 +18,17 @@
 //     and outlives a restart (`src/box-session.sh`). `fold` replays the box's first and the
 //     owner's last, as `src/box_rules.rs` does: a rule the owner has touched is the owner's, and
 //     the box changes it only by asking (`propose`), which the owner answers in the cockpit.
-//   - each ask is also filed where the host reads it without entering the box (SKEIN-1664):
-//     `<fleet root>/.skein/asks/requests/<box>/rule/<id>.json`, in the box's own drop-box, which
-//     the launcher binds read-write into this box alone, as permask.ts files a permission prompt.
-//     The directory says which box asked. The host answers in the owner's record, as before, and
-//     decides from that record whether an ask still waits, so a file here only says what was asked.
-//     The interactive session's start files the box's asks again from its own log: the waiting
-//     ones, and those answered in the last day, which the Inbox lists under "Answered today".
+//   - each ask is also filed where the host reads it without entering the box (SKEIN-1664): a
+//     `rule` envelope, `<fleet root>/.skein/outbox/<box>/<id>.json`, in the outbox the launcher
+//     binds read-write into this box alone (outbox.ts, SKEIN-1517), as permask.ts files a permission
+//     prompt. The directory says which box asked. skein copies it once; the host answers in the
+//     owner's record, as before, and decides from that record whether an ask still waits, so an
+//     envelope only says what was asked. The interactive session's start files any of the box's
+//     asks its outbox lacks: the waiting ones, and those answered in the last day, which the Inbox
+//     lists under "Answered today". One already there is left as it is, since skein reads an
+//     envelope once. A box started before it had an outbox files into its old drop-box,
+//     `<fleet root>/.skein/asks/requests/<box>/rule/<id>.json`, as before, and skein carries that
+//     into the outbox (`box_rules::carry_old_asks`).
 //
 // The standing rules are also said as a session starts (SKEIN-1506), in the words the compaction
 // uses for them, through `classic.SessionStart`'s context: a fresh session otherwise worked without
@@ -33,6 +37,7 @@
 
 import type { EngineInterface, On, SessionStartInput } from 'claude-code'
 
+import { fileEnvelope, ownOutbox } from './outbox'
 import { heldNow, name } from './tracker'
 
 type Engine = EngineInterface
@@ -405,14 +410,37 @@ async function appendOwn($: Engine, records: RuleRecord[]): Promise<void> {
   await $.fs.write(path, `${before === '' || before.endsWith('\n') ? before : `${before}\n`}${lines}\n`)
 }
 
-/** This box's drop-box for its rule asks, or null outside a box skein launched. */
-async function askDir($: Engine): Promise<string | null> {
+/**
+ * Where this box files its rule asks, or null outside a box skein launched: its outbox, or the old
+ * drop-box of a box started before it had one.
+ */
+async function askDir($: Engine): Promise<{ dir: string; outbox: boolean } | null> {
   const box = (await $.env.get('SKEIN_BOX')) ?? ''
   const state = (await $.env.get('SKEIN_STATE')) ?? ''
   const fleet = (await $.env.get('SKEIN_FLEET_ROOT')) || '/boxes'
   if (!BOX_NAME.test(box) || box.includes('..') || state === '') return null
+  const outbox = await ownOutbox($)
+  if (outbox !== null) return { dir: outbox, outbox: true }
 
-  return `${fleet}/.skein/asks/requests/${box}/rule`
+  return { dir: `${fleet}/.skein/asks/requests/${box}/rule`, outbox: false }
+}
+
+/** The `rule` envelope one ask is filed as in the outbox: the old drop-box's file, less what the envelope says itself. */
+function askEnvelope(r: RuleRecord, now: Rules): { id: string } & Record<string, unknown> {
+  const body = JSON.parse(filedAsk(r, now)) as Record<string, unknown>
+  const head = { schema: 1, id: String(body.id), kind: 'rule', at: body.at }
+  delete body.shape
+  delete body.id
+  delete body.at
+
+  return { ...head, body }
+}
+
+/** File one ask in the outbox, unless it is there already: skein reads an envelope once. */
+async function fileInOutbox($: Engine, dir: string, r: RuleRecord, now: Rules): Promise<void> {
+  const id = r.id ?? ''
+  if ((await readText($, `${dir}/${id}.json`)) !== '') return
+  await fileEnvelope($, dir, askEnvelope(r, now))
 }
 
 /** The ask as the host reads it: what was asked, and the text each rule it names has in this box. */
@@ -441,8 +469,10 @@ function filedAsk(r: RuleRecord, now: Rules): string {
  * the ask is still in the box's log, the Rules tab still shows it, and the next start files it.
  */
 async function fileAsk($: Engine, r: RuleRecord, now: Rules): Promise<void> {
-  const dir = await askDir($)
-  if (dir === null) return
+  const where = await askDir($)
+  if (where === null) return
+  if (where.outbox) return fileInOutbox($, where.dir, r, now)
+  const dir = where.dir
   try {
     const ran = await $.process.run(['bash', '-c', 'mkdir -p -- "$1"', 'skein-keeper', dir])
     if (ran.exitCode !== 0) return
@@ -453,13 +483,14 @@ async function fileAsk($: Engine, r: RuleRecord, now: Rules): Promise<void> {
 }
 
 /**
- * At a session's start: the drop-box made to hold the box's asks as its own log has them, the
- * waiting ones and those the owner answered in the last [`ANSWERED_KEPT_MS`]. Whatever else was
- * there goes, so an ask the box no longer has is not offered.
+ * At a session's start: the box's asks filed as its own log has them, the waiting ones and those
+ * the owner answered in the last [`ANSWERED_KEPT_MS`]. In the outbox, each one it lacks; in the old
+ * drop-box, which is emptied first, every one, so an ask the box no longer has is not offered.
  */
 async function fileAsks($: Engine): Promise<void> {
-  const dir = await askDir($)
-  if (dir === null) return
+  const where = await askDir($)
+  if (where === null) return
+  const dir = where.dir
   const own = parseLog(await readText($, await ownPath($)))
   const owner = parseLog(await readText($, await ownerPath($)))
   const now = fold(own, owner)
@@ -475,14 +506,17 @@ async function fileAsks($: Engine): Promise<void> {
       })
       .map(p => p.id),
   )
-  const ran = await $.process.run(['bash', '-c', 'rm -rf -- "$1" && mkdir -p -- "$1"', 'skein-keeper', dir])
-  if (ran.exitCode !== 0) return
+  if (!where.outbox) {
+    const ran = await $.process.run(['bash', '-c', 'rm -rf -- "$1" && mkdir -p -- "$1"', 'skein-keeper', dir])
+    if (ran.exitCode !== 0) return
+  }
   const seen = new Set<string>()
   for (const r of own) {
     const id = r.id ?? ''
     if (r.op !== 'propose' || !kept.has(id) || seen.has(id)) continue
     seen.add(id)
-    await $.fs.write(`${dir}/${id}.json`, filedAsk(r, now))
+    if (where.outbox) await fileInOutbox($, dir, r, now)
+    else await $.fs.write(`${dir}/${id}.json`, filedAsk(r, now))
   }
 }
 

@@ -409,6 +409,8 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
         include_str!("plugin/hooks/attention.ts"),
     ),
     ("hooks/permask.ts", include_str!("plugin/hooks/permask.ts")),
+    // How permask.ts and keeper.ts file an envelope into the box's outbox (SKEIN-1517).
+    ("hooks/outbox.ts", include_str!("plugin/hooks/outbox.ts")),
     ("hooks/band.tsx", include_str!("plugin/hooks/band.tsx")),
     ("hooks/keeper.ts", include_str!("plugin/hooks/keeper.ts")),
     ("hooks/guide.ts", include_str!("plugin/hooks/guide.ts")),

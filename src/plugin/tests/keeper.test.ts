@@ -5,7 +5,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On, SessionMessage } from 'claude-code'
 
-import { agent, claimed, IN_BOX, OWN_RULES, OWNER_RULES, RULE_ASKS, RULES, STATE, start, WATCH, world } from './world'
+import { agent, claimed, IN_BOX, OUTBOX, OWN_RULES, OWNER_RULES, RULE_ASKS, RULES, STATE, start, WATCH, world } from './world'
 import type { World } from './world'
 
 const CLAIM = 'mcp__plugin_sync_sync__claim'
@@ -321,18 +321,20 @@ test('/skein-rule-review asks the agent to review the rules, with every active o
   expect(w.prompts[0]).toContain('- never push to main (o-1, set by the owner)')
 })
 
-/** Every rule ask filed in the box's drop-box, by id. */
-function filed(w: World): Map<string, Record<string, unknown>> {
+/** Every rule ask filed in the box's outbox, or in `dir`, by file name; a name being written is not filed. */
+function filed(w: World, dir = OUTBOX): Map<string, Record<string, unknown>> {
   const out = new Map<string, Record<string, unknown>>()
-  for (const [k, v] of w.files) if (k.startsWith(`${RULE_ASKS}/`)) out.set(k.slice(RULE_ASKS.length + 1), JSON.parse(v) as Record<string, unknown>)
+  for (const [k, v] of w.files) {
+    if (k.startsWith(`${dir}/`) && !k.startsWith(`${dir}/.`)) out.set(k.slice(dir.length + 1), JSON.parse(v) as Record<string, unknown>)
+  }
 
   return out
 }
 
-// SKEIN-1664. Watched: with `fileAsk` not called from `changeRule`, nothing was filed for the
-// retract; with `filedAsk` writing no `before`, the merge's before was missing; with the file
-// named other than by the ask's id, `filed` had no `${id}.json`.
-test("an ask of the owner is filed in the box's drop-box, with the rules it names as they read here", async ($, on) => {
+// SKEIN-1664, SKEIN-1517. Watched: with `fileAsk` not called from `changeRule`, nothing was filed
+// for the retract; with `filedAsk` writing no `before`, the merge's before was missing; with the
+// file named other than by the ask's id, `filed` had no `${id}.json`.
+test("an ask of the owner is filed in the box's outbox, with the rules it names as they read here", async ($, on) => {
   const w = world(on, IN_BOX)
   mock.clock(on, { now: NOW })
   w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', text: 'never push on Fridays', at: 't0' }))
@@ -352,17 +354,20 @@ test("an ask of the owner is filed in the box's drop-box, with the rules it name
   expect([...got.keys()].sort()).toEqual(asks.map(r => `${String(r.id)}.json`).sort())
   const [retract, merge, add] = asks.map(r => got.get(`${String(r.id)}.json`))
   expect(retract).toEqual({
-    shape: 'rule-ask-1',
+    schema: 1,
     id: asks[0]?.id,
-    change: 'retract',
-    ids: ['o-1'],
-    text: '',
-    scope: 'box',
-    reason: 'we ship on Fridays now',
+    kind: 'rule',
     at: new Date(NOW).toISOString(),
-    before: [{ id: 'o-1', text: 'never push on Fridays' }],
+    body: {
+      change: 'retract',
+      ids: ['o-1'],
+      text: '',
+      scope: 'box',
+      reason: 'we ship on Fridays now',
+      before: [{ id: 'o-1', text: 'never push on Fridays' }],
+    },
   })
-  expect(merge).toMatchObject({
+  expect(merge?.body).toMatchObject({
     change: 'merge',
     text: 'small lanes, any day',
     before: [
@@ -370,14 +375,40 @@ test("an ask of the owner is filed in the box's drop-box, with the rules it name
       { id: 'o-1', text: 'never push on Fridays' },
     ],
   })
-  expect(add).toMatchObject({ change: 'add', scope: 'repo', text: 'run clippy before pushing', ids: [], before: [] })
+  expect(add?.body).toMatchObject({ change: 'add', scope: 'repo', text: 'run clippy before pushing', ids: [], before: [] })
+})
+
+// SKEIN-1664, SKEIN-1517. Watched: with the start's refile keeping every ask, p-old (answered two
+// days ago) was filed; with it keeping only the waiting ones, p-today was missing; with an ask
+// already in the outbox written again, p-wait's envelope changed, which skein would tell the box
+// changes nothing.
+test("a session's start files the asks the outbox lacks: the waiting ones and those answered in the last day", async ($, on) => {
+  const w = world(on, IN_BOX)
+  mock.clock(on, { now: NOW })
+  const ask = (id: string) => line({ op: 'propose', id, change: 'retract', ids: ['o-1'], reason: 'why', at: '2026-10-25T00:00:00Z' })
+  w.files.set(OWN_RULES, ask('p-wait') + ask('p-today') + ask('p-old'))
+  w.files.set(
+    OWNER_RULES,
+    line({ op: 'add', id: 'o-1', text: 'never push on Fridays', at: '2026-10-01T00:00:00Z' }) +
+      line({ op: 'decline', proposal: 'p-today', at: '2026-10-30T08:00:00Z' }) +
+      line({ op: 'decline', proposal: 'p-old', at: '2026-10-28T08:00:00Z' }),
+  )
+  const already = JSON.stringify({ schema: 1, id: 'p-wait', kind: 'rule', at: 't', body: { change: 'retract', ids: ['o-1'] } })
+  w.files.set(`${OUTBOX}/p-wait.json`, already)
+
+  await start($)
+
+  expect([...filed(w).keys()].sort()).toEqual(['p-today.json', 'p-wait.json'])
+  expect(w.files.get(`${OUTBOX}/p-wait.json`)).toBe(already)
+  expect(filed(w).get('p-today.json')).toMatchObject({ id: 'p-today', kind: 'rule', body: { before: [{ id: 'o-1', text: 'never push on Fridays' }] } })
 })
 
 // SKEIN-1664. Watched: with the start's refile keeping every ask, p-old (answered two days ago)
 // stayed filed; with it keeping only the waiting ones, p-today was gone; with the drop-box not
 // emptied first, the stray file stayed.
-test("a session's start files the box's asks again: the waiting ones and those answered in the last day", async ($, on) => {
+test("a box started before it had an outbox files its asks in its old drop-box, again at each start", async ($, on) => {
   const w = world(on, IN_BOX)
+  w.outbox = false
   mock.clock(on, { now: NOW })
   const ask = (id: string) => line({ op: 'propose', id, change: 'retract', ids: ['o-1'], reason: 'why', at: '2026-10-25T00:00:00Z' })
   w.files.set(OWN_RULES, ask('p-wait') + ask('p-today') + ask('p-old'))
@@ -391,8 +422,13 @@ test("a session's start files the box's asks again: the waiting ones and those a
 
   await start($)
 
-  expect([...filed(w).keys()].sort()).toEqual(['p-today.json', 'p-wait.json'])
-  expect(filed(w).get('p-wait.json')).toMatchObject({ id: 'p-wait', before: [{ id: 'o-1', text: 'never push on Fridays' }] })
+  expect([...filed(w, RULE_ASKS).keys()].sort()).toEqual(['p-today.json', 'p-wait.json'])
+  expect(filed(w, RULE_ASKS).get('p-wait.json')).toMatchObject({
+    shape: 'rule-ask-1',
+    id: 'p-wait',
+    before: [{ id: 'o-1', text: 'never push on Fridays' }],
+  })
+  expect(filed(w).size).toBe(0)
 })
 
 // Watched: with `askDir` ignoring a missing SKEIN_BOX, the ask was filed under `requests//rule`.

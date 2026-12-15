@@ -1,10 +1,12 @@
 // A permission prompt carried out to the cockpit's Inbox and answered from there (SKEIN-1592),
-// through the whole module: the ask is filed in the box's own drop-box, the owner's answer is read
-// from the host-written state directory, and only an answer to this very ask is applied.
+// through the whole module: the ask is filed as an envelope in the box's own outbox (SKEIN-1517), the
+// owner's answer is read from the host-written state directory, only an answer to this very ask is
+// applied, and an ask settled any other way is withdrawn with an envelope, never deleted.
 //
 // Nothing sits beneath the plugin under test: each `on` here stands for the engine and the box's
 // filesystem. The owner is `answers`: given the ask as it was filed, what they answered, or null
-// while they have not answered yet. An ask whose file is gone ends the wait, as the script's does.
+// while they have not answered yet. An ask whose withdrawal is filed, or whose file is gone, ends the
+// wait, as the script's does.
 // `meanwhile` is what else happens while the hook waits the first time (the call coming back, the
 // turn ending), run inside that wait as the engine would run it beside the hook.
 
@@ -15,6 +17,7 @@ import type { On, PermissionRequestDecision } from 'claude-code'
 const BOX = 'web-main'
 const STATE = '/home/agent/.skein/boxes/web-main'
 const FLEET = '/fleet'
+const OUTBOX = `${FLEET}/.skein/outbox/${BOX}`
 const ASKS = `${FLEET}/.skein/asks/requests/${BOX}/permission`
 const ANSWERS = `${STATE}/permission`
 
@@ -28,22 +31,42 @@ type Filed = Record<string, unknown>
 
 type Box = {
   files: Map<string, string>
-  /** Every ask filed, as written. */
+  /** Every ask filed, as written: an envelope in the outbox, or the old drop-box's file. */
   filed: Filed[]
+  /** The ids of the asks a withdrawal was filed for, in order. */
+  withdrawn: string[]
   /** Every file removed. */
   removed: string[]
-  /** Whether the ask's file was gone the moment `meanwhile` had happened, while the hook waited. */
+  /** Whether the ask was settled the moment `meanwhile` had happened, while the hook waited. */
   goneMeanwhile: boolean | null
   ran: string[][]
 }
 
+/** The ask as the owner is shown it: an envelope's body with its id, or the old file as it is. */
+function shown(text: string): Filed {
+  const f = JSON.parse(text) as Filed
+  return typeof f.body === 'object' && f.body !== null ? { ...(f.body as Filed), id: f.id } : f
+}
+
+/**
+ * `outbox` false is a box started before it had an outbox: the launcher bound none it can write,
+ * and the old drop-box is where it files.
+ */
 function engine(
   on: On,
   answers: (filed: Filed) => Record<string, unknown> | null,
   meanwhile?: () => Promise<unknown>,
+  outbox = true,
 ): Box {
   let then = meanwhile
-  const box: Box = { files: new Map(), filed: [], removed: [], ran: [], goneMeanwhile: null }
+  const box: Box = { files: new Map(), filed: [], withdrawn: [], removed: [], ran: [], goneMeanwhile: null }
+  const record = (path: string, text: string) => {
+    if (path.startsWith(`${ASKS}/`)) box.filed.push(JSON.parse(text) as Filed)
+    if (!path.startsWith(`${OUTBOX}/`) || path.startsWith(`${OUTBOX}/.`)) return
+    const env = JSON.parse(text) as Filed
+    if (env.kind === 'withdraw') box.withdrawn.push(String(env.withdraws))
+    else box.filed.push(env)
+  }
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'session-1' }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
@@ -57,8 +80,12 @@ function engine(
   })
   on('fs.write', (_, e) => {
     box.files.set(e.path, e.text)
-    if (e.path.startsWith(`${ASKS}/`)) box.filed.push(JSON.parse(e.text) as Filed)
+    record(e.path, e.text)
     return { value: undefined }
+  })
+  on('fs.list', (_, e) => {
+    const names = [...box.files.keys()].filter(p => p.startsWith(`${e.path}/`)).map(p => p.slice(e.path.length + 1))
+    return { value: names.map(name => ({ name, kind: 'file' as const, size: 100, mtimeMs: 0, isLink: false })) }
   })
   on('process.run', async (_, e) => {
     const argv = [...e.argv]
@@ -72,18 +99,32 @@ function engine(
       box.files.delete(path)
       return done(0)
     }
-    // The wait: `$1` the answer, `$2` the ask's own file.
+    // outbox.ts: whether the outbox can be written, and an envelope renamed into place.
+    if (argv[0] === 'bash' && argv[3] === 'skein-outbox') {
+      if (argv[2]?.startsWith('mv ')) {
+        const [from, to] = [argv[4] ?? '', argv[5] ?? '']
+        const text = box.files.get(from)
+        if (text === undefined) return done(1)
+        box.files.delete(from)
+        box.files.set(to, text)
+        record(to, text)
+        return done(0)
+      }
+      return done(outbox && argv[4] === OUTBOX ? 0 : 1)
+    }
+    // The wait: `$1` the answer, `$2` the ask's own file, `$4` its withdrawal.
     if (argv[0] === 'bash' && argv[3] === 'skein-permask' && argv[2]?.includes('while')) {
-      const [answer, file] = [argv[4] ?? '', argv[5] ?? '']
+      const [answer, file, withdrawal] = [argv[4] ?? '', argv[5] ?? '', argv[7] ?? '']
+      const settled = () => !box.files.has(file) || (withdrawal !== '' && box.files.has(withdrawal))
       const ask = box.files.get(file)
-      if (ask === undefined) return done(3)
-      const said = answers(JSON.parse(ask) as Filed)
+      if (ask === undefined || settled()) return done(3)
+      const said = answers(shown(ask))
       if (said === null) {
         const happen = then
         then = undefined
         if (happen === undefined) throw new Error('the owner never answers and nothing else happens')
         await happen()
-        box.goneMeanwhile = !box.files.has(file)
+        box.goneMeanwhile = settled()
         return done(box.goneMeanwhile ? 3 : 2)
       }
       box.files.set(answer, JSON.stringify(said))
@@ -125,19 +166,19 @@ test('an ask is filed under the call it is about, and the owner\'s allow answers
   expect(answered.decision).toEqual({ behavior: 'allow' })
   expect(box.filed).toEqual([
     {
-      shape: 'permask-1',
+      schema: 1,
       id: 'toolu_1',
-      session: 'session-1',
-      tool: 'Bash',
-      input: INPUT,
-      rules: RULES,
-      agent: '',
-      asked: '2026-12-10T12:00:00.000Z',
+      kind: 'permission',
+      at: '2026-12-10T12:00:00.000Z',
+      body: { session: 'session-1', tool: 'Bash', input: INPUT, rules: RULES, agent: '' },
     },
   ])
-  // Waited on where only the host writes, and the ask removed once answered.
+  expect(box.files.has(`${OUTBOX}/toolu_1.json`)).toBe(true)
+  // Waited on where only the host writes. The owner's answer settled it, so nothing is withdrawn,
+  // and nothing in the outbox is ever deleted.
   expect(box.ran.some(argv => argv[4] === `${ANSWERS}/toolu_1.json`)).toBe(true)
-  expect(box.removed).toContain(`${ASKS}/toolu_1.json`)
+  expect(box.withdrawn).toEqual([])
+  expect(box.removed).toEqual([])
 })
 
 test('allow always saves the rules the engine suggested, and deny tells the model who said no', async ($, on) => {
@@ -176,9 +217,13 @@ test('the call returning, answered in the terminal, takes the ask out of the Inb
   await $.turn.start({ text: 'hi', turnId: 't1' })
 
   expect((await ask($)).decision).toBeUndefined()
-  // Settled by the event, while the hook was still waiting, and not by the hook giving up.
+  // Settled by the event, while the hook was still waiting, and not by the hook giving up: by a
+  // withdrawal, once, and the ask's own envelope left where skein reads it.
   expect(box.goneMeanwhile).toBe(true)
-  expect(box.removed).toContain(`${ASKS}/toolu_1.json`)
+  expect(box.withdrawn).toEqual(['toolu_1'])
+  expect(box.files.get(`${OUTBOX}/x-toolu_1.json`)).toBeDefined()
+  expect(box.removed).toEqual([])
+  expect(box.files.has(`${OUTBOX}/toolu_1.json`)).toBe(true)
 })
 
 test('a turn that ends with the ask open takes it out of the Inbox', async ($, on) => {
@@ -191,7 +236,48 @@ test('a turn that ends with the ask open takes it out of the Inbox', async ($, o
   expect((await ask($)).decision).toBeUndefined()
   // Settled by the event, while the hook was still waiting, and not by the hook giving up.
   expect(box.goneMeanwhile).toBe(true)
+  expect(box.withdrawn).toEqual(['toolu_1'])
+  expect(box.removed).toEqual([])
+})
+
+test("a session's start withdraws what an earlier session left unsettled, and nothing answered or withdrawn", async ($, on) => {
+  const box = engine(on, () => null)
+  const env = (id: string) => JSON.stringify({ schema: 1, id, kind: 'permission', at: 't', body: { session: 'old', tool: 'Bash' } })
+  box.files.set(`${OUTBOX}/toolu_open.json`, env('toolu_open'))
+  box.files.set(`${OUTBOX}/toolu_done.json`, env('toolu_done'))
+  box.files.set(`${ANSWERS}/toolu_done.json`, '{}')
+  box.files.set(`${OUTBOX}/toolu_gone.json`, env('toolu_gone'))
+  box.files.set(`${OUTBOX}/x-toolu_gone.json`, JSON.stringify({ schema: 1, id: 'x-toolu_gone', kind: 'withdraw', withdraws: 'toolu_gone' }))
+  box.files.set(`${OUTBOX}/q-1.json`, JSON.stringify({ schema: 1, id: 'q-1', kind: 'question', body: {} }))
+
+  await $.session.start(START)
+
+  expect(box.withdrawn).toEqual(['toolu_open'])
+  expect(box.removed).toEqual([])
+})
+
+test('a box started before it had an outbox files into its old drop-box and settles by removing the file', async ($, on) => {
+  const box = engine(on, () => null, () => $.tool.call({ tool: 'Bash', command: INPUT.command, tool_use_id: 'toolu_1' }), false)
+  on('tool.call', () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }))
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+
+  expect((await ask($)).decision).toBeUndefined()
+  expect(box.filed).toEqual([
+    {
+      shape: 'permask-1',
+      id: 'toolu_1',
+      session: 'session-1',
+      tool: 'Bash',
+      input: INPUT,
+      rules: RULES,
+      agent: '',
+      asked: '2026-12-10T12:00:00.000Z',
+    },
+  ])
+  expect(box.goneMeanwhile).toBe(true)
   expect(box.removed).toContain(`${ASKS}/toolu_1.json`)
+  expect(box.withdrawn).toEqual([])
 })
 
 test('a session that is not interactive carries nothing out', async ($, on) => {
