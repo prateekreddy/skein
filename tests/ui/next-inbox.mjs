@@ -54,7 +54,6 @@ fs.mkdirSync(path.join(home, "places"), { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 // The tracker: repo `alpha` claims work through connection `t`, a gateway on this machine that
 // answers a mint, a tool call and a revocation, and keeps what it was asked (SKEIN-1375).
 const PROJECT = "5b00388b-e528-4770-94f5-c0e9dccfcfb5";
@@ -129,7 +128,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
     SKEIN_LS_CMD: `${sbx} ls --json`,
     PATH: `${bin}:${process.env.PATH}`,
     // Set and empty, so a server started inside a box does not add that box to the fixture's fleet.

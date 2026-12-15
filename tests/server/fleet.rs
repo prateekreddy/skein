@@ -35,8 +35,6 @@ fn a_server_heals_the_fleet_root_it_was_given_and_refuses_when_given_none() {
             .env("SKEIN_FLEET_ROOT", &root)
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -64,7 +62,6 @@ fn a_server_heals_the_fleet_root_it_was_given_and_refuses_when_given_none() {
         )
         .env("SKEIN_HOME", bare.path())
         .env_remove("SKEIN_FLEET_ROOT")
-        .env_remove("SKEIN_SHARED")
         .output()
         .expect("the server binary ran");
     assert!(
@@ -114,8 +111,6 @@ fn a_start_whose_fleet_repair_failed_serves_and_is_not_taken_for_ready() {
             .env("SKEIN_FLEET_ROOT", &root)
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -197,8 +192,6 @@ fn the_doorway_supervisor_stops_when_the_teardown_runs_and_not_when_the_fixture_
             .env("SKEIN_FLEET_ROOT", &root)
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -487,7 +480,6 @@ fn an_uploaded_body_is_on_the_crossings_stdin_and_not_in_its_cmdline() {
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
             .env("HOME", &served_from)
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );

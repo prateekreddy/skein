@@ -298,7 +298,7 @@ fn probe_revision() -> String {
 /// these (SKEIN-1144), and the kit runs the plugin's too (SKEIN-1149); the store's copies are for
 /// the agent's own use.
 ///
-/// Refreshes *every* store skein reads — each managed repo's plus `store_dir()` — so multi-repo
+/// Refreshes *every* store skein reads — each managed repo's — so multi-repo
 /// fleets all report turn-state. Best-effort: errors are collected, not fatal.
 pub fn ensure_probe_all() -> Result<(), String> {
     let mut errs = Vec::new();

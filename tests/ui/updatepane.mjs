@@ -37,7 +37,6 @@ function makeFixture() {
   fs.writeFileSync(path.join(root, "home", "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(root, "home", "config.json"), JSON.stringify({}));
   fs.writeFileSync(path.join(root, "home", "repos.json"), "[]");
-  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   return { root };
 }
 
@@ -73,7 +72,6 @@ await startServer({
   door,
   token: API_TOKEN,
   env: {
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_HOME: path.join(fx.root, "home"),
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
     // Without these two the pane's `/api/update` asks the real, unauthenticated api.github.com

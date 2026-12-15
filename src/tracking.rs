@@ -3162,8 +3162,6 @@ exit 0
         // under test is only what destroy asks the gateway.
         crate::testutil::placed("gone");
         let _crossing = crate::place::seam::doing_nothing();
-        env.set("SKEIN_REGISTRY", dir.join("sandboxes.json"));
-        fs::write(dir.join("sandboxes.json"), "{}").unwrap();
 
         destroy_box(&crate::util::Name::new("gone").unwrap()).unwrap();
         let request = seen.join().unwrap();
@@ -3454,8 +3452,6 @@ exit 0
         crate::testutil::placed("gone");
         record_minted("gone", "vanished").unwrap();
         let _crossing = crate::place::seam::doing_nothing();
-        env.set("SKEIN_REGISTRY", dir.join("sandboxes.json"));
-        fs::write(dir.join("sandboxes.json"), "{}").unwrap();
 
         let warning = destroy_box(&crate::util::Name::new("gone").unwrap()).unwrap();
         let warning = warning.expect("a token nothing could revoke was not reported");

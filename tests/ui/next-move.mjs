@@ -85,7 +85,6 @@ const { check, report } = ledger();
 const env = home => ({
   SKEIN_HOME: home,
   SKEIN_FLEET_ROOT: fleet,
-  SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
   SKEIN_LS_CMD: `${sbx} ls --json`,
   SKEIN_ATTACH_CMD: "exec cat",
   SKEIN_SHELL_CMD: "exec cat",
@@ -94,7 +93,6 @@ const env = home => ({
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
 });
-fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 const doors = { from: await openDoor(), to: await openDoor() };
 const logs = {};
 for (const which of ["from", "to"]) {

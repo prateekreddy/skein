@@ -50,7 +50,6 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "config.json"), "{}");
   fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   // A placement record is what makes this a fleet box whose record skein reads off the host.
   fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({
     sandbox: "skein-fleet", ns_pid: 0, ns_start: 1, generation: "test-boot", home: "",
@@ -94,7 +93,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_LS_CMD: `${fx.sbx} ls --json`,
     PATH: `${fx.bin}:${process.env.PATH}`,
   },

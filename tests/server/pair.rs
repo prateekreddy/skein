@@ -31,7 +31,6 @@ fn machine_asking(
         // A look at each paired machine every second rather than ten (`machine::look`), so a test
         // sees one without waiting the design's cadence.
         .env("SKEIN_MACHINE_LOOK", "1")
-        .env_remove("SKEIN_SHARED")
         .env_remove("SKEIN_MACHINE_ADDR")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -1114,7 +1113,6 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
     cmd.env("SKEIN_HOME", max_home.path())
         .env("SKEIN_FLEET_ROOT", fleet_root_in(&max_home))
         .env("SKEIN_WARDEN", format!("{mac}:{warden_port}"))
-        .env_remove("SKEIN_SHARED")
         .env_remove("SKEIN_MACHINE_ADDR")
         .stdout(Stdio::null())
         .stderr(Stdio::null());

@@ -868,7 +868,6 @@ fn door(v: &Volume, root: &Path) -> Door {
         .env("SKEIN_HOME", &v.home)
         .env("SKEIN_FLEET_ROOT", root)
         .env("SKEIN_SERVER_PORT", port.to_string())
-        .env("SKEIN_REGISTRY", v.base.join("sandboxes.json"))
         .env("SKEIN_GITHUB_API", "http://127.0.0.1:1")
         .env("GH_TOKEN", "skein-test-fence-gh")
         .env("TMUX_TMPDIR", &v.base)
@@ -933,7 +932,6 @@ fn fenced_fixture(tag: &str, with_token: bool) -> (Volume, PathBuf, PathBuf) {
     let v = volume(tag);
     fs::write(v.home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
     fs::write(v.home.join("repos.json"), "[]").unwrap();
-    fs::write(v.base.join("sandboxes.json"), "{}").unwrap();
     if with_token {
         fs::create_dir_all(v.home.join("private")).unwrap();
         fs::write(v.home.join("private/api-token"), TOKEN).unwrap();

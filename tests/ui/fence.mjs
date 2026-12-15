@@ -33,7 +33,6 @@ fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));
 fs.writeFileSync(path.join(home, "repos.json"), "[]");
-fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 
 /** Record `id` as the owner at `epoch`, as a claim and a record, the way `fence::flip` does. */
 function ownedBy(id, epoch) {
@@ -67,7 +66,6 @@ async function suite() {
   const started = await startServer({
     door, token: API_TOKEN, ready: "/api/fleet/owner", // a fenced server answers 409 to /api/boxes
     env: {
-      SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
       SKEIN_HOME: home,
       SKEIN_FLEET_ROOT: fleet,
       SKEIN_SERVER_PORT: String(port),

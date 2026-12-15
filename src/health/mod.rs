@@ -9,7 +9,6 @@
 //! `testkit.rs`.
 
 use crate::board::load_views;
-use crate::registry::load_registry;
 use crate::repos::load_repos;
 use crate::runtime::*;
 use crate::sbx::{fleet_boxes, fleet_degraded};

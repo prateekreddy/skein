@@ -39,7 +39,7 @@ fn main() {
     // would write one is in another process — so it says which side of `Place::spawning`'s guard it
     // is on instead (SKEIN-530). Held for the whole run.
     let _real = skein::place::seam::real_crossings();
-    // Pick up a local .env so $SKEIN_REGISTRY etc. needn't be typed each run (real env vars still
+    // Pick up a local .env so $SKEIN_ADDR etc. needn't be typed each run (real env vars still
     // win; a malformed file is reported, not silently half-applied). See skein::util::load_dotenv.
     skein::util::load_dotenv();
     let args: Vec<String> = env::args().skip(1).collect();
@@ -1116,23 +1116,6 @@ fn cmd_doctor() -> Result<(), String> {
         false => OK,
     };
     println!("{mark} fleet owner   {DIM}{owner}{RESET}");
-    // The health report's own line, so the two cannot disagree (SKEIN-752): an unreadable
-    // registry is a fault only when something names one, and then the fix says what to unset.
-    let registry = skein::health::registry_health();
-    match registry.is_fault() {
-        false => println!("{OK} registry      {DIM}{}{RESET}", registry.detail),
-        true => {
-            println!("{BAD} registry      {}", registry.detail);
-            way_out(
-                &format!(
-                    "from {} — {}",
-                    skein::registry::registry_origin(),
-                    registry.fix
-                ),
-                &registry.if_declined,
-            );
-        }
-    }
     let addr = env::var("SKEIN_ADDR")
         .ok()
         .filter(|s| !s.is_empty())

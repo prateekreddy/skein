@@ -109,7 +109,6 @@ fs.mkdirSync(path.join(home, "places"), { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 // The identities the server knows, so a machine-only repo can be given one (SKEIN-1605). The page
 // is shown the same two by the faked `git-grants` below.
 fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({ identities: [{ id: "work", name: "work" }, { id: "bot", name: "bot" }] }));
@@ -184,7 +183,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
     SKEIN_LS_CMD: `${sbx} ls --json`,
     SKEIN_ATTACH_CMD: "exec cat",
     SKEIN_SHELL_CMD: "exec cat",

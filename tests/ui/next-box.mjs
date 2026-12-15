@@ -63,7 +63,6 @@ fs.mkdirSync(path.join(home, "places"), { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify(["alpha"].map(id => ({
   id, source: `/src/${id}`, work: path.join(root, "work", id), store: path.join(root, "store", id),
   agent: "claude", check: "", plane_project: "", sync_connection: "", review_queue: false,
@@ -89,7 +88,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
     SKEIN_LS_CMD: `${sbx} ls --json`,
     SKEIN_ATTACH_CMD: `printf '${AGENT_READY}\\r\\n'; exec cat`,
     SKEIN_SHELL_CMD: `printf '${SHELL_READY}\\r\\n'; exec cat`,

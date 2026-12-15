@@ -236,6 +236,25 @@ pub(crate) fn no_warden() -> EnvPins {
     pins
 }
 
+/// **`store`, registered as the store of one repo per id in `ids`**, in the `repos.json` of the
+/// `$SKEIN_HOME` the caller has pinned, and created. A box named `<id>` or `<id>-…` then reads its
+/// signals, registry entry and mail from `store`, because a box's store is its repo's and nothing
+/// else's (SKEIN-1950). The replacement for pointing `$SKEIN_REGISTRY` at a fixture: that named a
+/// store every box with no repo fell back to, and that store is gone.
+pub(crate) fn register_store(store: &std::path::Path, ids: &[&str]) {
+    std::fs::create_dir_all(store).unwrap();
+    let repos: Vec<crate::repos::Repo> = ids
+        .iter()
+        .map(|id| crate::repos::Repo {
+            id: (*id).into(),
+            source: format!("https://example.com/{id}.git"),
+            store: store.to_string_lossy().into_owned(),
+            ..Default::default()
+        })
+        .collect();
+    crate::repos::save_repos(&repos).unwrap();
+}
+
 /// **A fleet that has Claude Code rolled out**, so a start under `$SKEIN_HOME` and
 /// `$SKEIN_FLEET_ROOT` goes past `fleet::versions::ensure_claude` without fetching anything
 /// (SKEIN-1382). The entry is a directory of the depot and nothing in it: a launcher binds no

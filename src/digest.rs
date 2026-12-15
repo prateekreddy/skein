@@ -68,8 +68,7 @@ mod tests {
             ),
         )
         .unwrap();
-        env::set_var("SKEIN_REGISTRY", &reg);
-        env::remove_var("SKEIN_SHARED");
+        register_store(&dir, &["thing"]);
 
         // Nothing in the store yet either → None, not a panic.
         assert_eq!(read_journal("thing-x"), None);
@@ -97,7 +96,6 @@ mod tests {
             .unwrap()
             .contains("blocked-on: nothing"));
 
-        env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
     }
 }

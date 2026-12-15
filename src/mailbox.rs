@@ -1212,7 +1212,7 @@ mod tests {
             r#"{"web-main":{"at":"x"},"other-box":{"at":"x"}}"#,
         )
         .unwrap();
-        env.set("SKEIN_REGISTRY", store.join("sandboxes.json"));
+        crate::testutil::register_store(&store, &["web", "other"]);
         // The control: a broadcast here does reach both boxes.
         super::send_message("broadcast", "note", "control").unwrap();
         assert!(home.join("boxes/other-box/inbox").exists());
@@ -1938,10 +1938,6 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        env.set(
-            "SKEIN_REGISTRY",
-            home.join("no-such-dir").join("sandboxes.json"),
-        );
         let store_a = home.join("repos").join("a").join("store").join(".claude");
         fs::create_dir_all(store_a.join("mailbox")).unwrap();
         save_repos(&[Repo {

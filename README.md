@@ -187,9 +187,6 @@ warden step is information, not a gate
 at every sandbox start, so the cockpit is up before you type anything. The raw command is the host
 route, against a checkout you have [built](#build) yourself.)*
 
-*(`SKEIN_REGISTRY=…` is the pre-`skein add` single-repo path; see [Registry
-resolution](docs/operating.md#registry-resolution-first-match-wins). Managed repos need none of it.)*
-
 
 A self-contained dark page (no build step) that live-updates over SSE. The fleet is an **attention
 inbox**: boxes sort "who needs you first" (a decision-blocked box, then a turn that ended on a

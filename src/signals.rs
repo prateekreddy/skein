@@ -1178,8 +1178,7 @@ mod tests {
             r#"{"ts":"2026-06-28T00:00:00Z","kind":"stop","lastMessage":"hi"}"#,
         )
         .unwrap();
-        env::set_var("SKEIN_REGISTRY", &reg);
-        env::remove_var("SKEIN_SHARED");
+        register_store(&dir, &["thing"]);
 
         let s = session_signal("thing-x").expect("signal present");
         assert_eq!(s.kind, "stop");
@@ -1187,7 +1186,6 @@ mod tests {
         assert!(session_signal("thing-missing").is_none());
         assert!(session_signal("../escape").is_none());
 
-        env::remove_var("SKEIN_REGISTRY");
         std::env::remove_var("SKEIN_HOME");
     }
 
@@ -1209,8 +1207,7 @@ mod tests {
             ),
         )
         .unwrap();
-        env::set_var("SKEIN_REGISTRY", &reg);
-        env::remove_var("SKEIN_SHARED");
+        register_store(&dir, &["thing"]);
 
         // journal-only fallback: the `next …` clause of the last line, stopping at the blocked-on part.
         fs::write(
@@ -1242,7 +1239,6 @@ mod tests {
 
         assert!(current_task("../escape").is_none()); // name guard
 
-        env::remove_var("SKEIN_REGISTRY");
         std::env::remove_var("SKEIN_HOME");
     }
 
@@ -1255,9 +1251,8 @@ mod tests {
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &dir)
-            .set("SKEIN_FLEET_ROOT", dir.join("fleet"))
-            .set("SKEIN_REGISTRY", dir.join("sandboxes.json"))
-            .unset("SKEIN_SHARED");
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        register_store(&dir, &["fifo"]);
         fs::write(
             dir.join("sandboxes.json"),
             r#"{"fifo-box":{"branch":"b","dir":"/nope","lastSeen":"","status":""}}"#,

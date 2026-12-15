@@ -171,8 +171,6 @@ fn nothing_the_server_starts_inherits_the_socket_activation_variables() {
     // Never 7878: the port `heal_fleet` would open a door on, were the stand-in to let it run.
     .env("SKEIN_SERVER_PORT", free_port().to_string())
     .env("SKEIN_WARDEN", "127.0.0.1:1")
-    .env("SKEIN_REGISTRY", "")
-    .env_remove("SKEIN_SHARED")
     .env_remove(skein::apiauth::IN_BOX)
     .env("LISTEN_FDS", "1")
     .env_remove("LISTEN_PID")

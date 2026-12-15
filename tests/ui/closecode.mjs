@@ -72,7 +72,6 @@ fs.mkdirSync(path.join(fx, "fleet"), { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), "{}");
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-fs.writeFileSync(path.join(fx, "sandboxes.json"), "{}");
 // The stand-in for sbx: the terminal route asks the fleet for the box's directory on its way past,
 // and without this that question reaches whatever `sbx` the machine happens to have.
 const bin = path.join(fx, "bin");
@@ -88,7 +87,6 @@ await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: path.join(fx, "fleet"),
-    SKEIN_REGISTRY: path.join(fx, "sandboxes.json"),
     SKEIN_LS_CMD: `${sbx} ls --json`,
     SKEIN_LAUNCH_CMD: LAUNCH_CMD,
     PATH: `${bin}:${process.env.PATH}`,

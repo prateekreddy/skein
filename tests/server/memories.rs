@@ -38,7 +38,6 @@ fn a_memory_change_is_recorded_with_no_cockpit_open() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );

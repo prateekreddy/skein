@@ -647,8 +647,6 @@ fn box_terminal_says(home: &Path, name: &str) -> String {
         .env_remove("LISTEN_PID")
         .env(skein::doorway::INHERITED_ONLY, "1")
         .env_remove(skein::apiauth::IN_BOX)
-        .env("SKEIN_REGISTRY", "")
-        .env_remove("SKEIN_SHARED")
         .env("SKEIN_ATTACH_CMD", "true")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

@@ -108,7 +108,6 @@ fn a_saved_box_is_a_download_that_clones_and_holds_its_unpushed_branch() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
