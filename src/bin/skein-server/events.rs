@@ -137,16 +137,17 @@ fn start_producing() {
                     GAUGING.store(false, std::sync::atomic::Ordering::SeqCst);
                 });
             }
-            // The reconcilers' last runs, read from the registry in memory (SKEIN-1523).
-            if skein::stream::reconcilers_due() {
-                skein::stream::publish_reconcilers(skein::reconcile::registry().view());
-            }
             // The boxes' mailbox, which the boxes write themselves: a fingerprint of its files,
             // stat only, and `stale /api/mailbox` when it moved, for a page whose reader is open.
+            // Before the reconcilers, so a page that has heard this turn's has its baseline too.
             if skein::stream::mailbox_due() {
                 if let Ok(mark) = tokio::task::spawn_blocking(skein::mailbox::mark).await {
                     skein::stream::stale_when_moved("/api/mailbox", mark);
                 }
+            }
+            // The reconcilers' last runs, read from the registry in memory (SKEIN-1523).
+            if skein::stream::reconcilers_due() {
+                skein::stream::publish_reconcilers(skein::reconcile::registry().view());
             }
             skein::stream::publish(views, queue_sent);
         }

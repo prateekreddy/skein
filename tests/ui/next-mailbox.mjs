@@ -144,6 +144,10 @@ await check("nothing on it sends: no field, no Send, and no request but reads", 
   if (asked.some(m => m !== "GET")) throw new Error(`the page sent ${JSON.stringify(asked)} to the mailbox`);
 });
 await check("a message a box posts while it is open appears without asking", async () => {
+  // The stream's producer looks at the mailbox from its first turn, before it sends the loops
+  // skein runs (src/bin/skein-server/events.rs); a box that writes before that first look is
+  // taken in as already there. So the loops arriving is the producer having looked.
+  if (!(await until(() => page.evaluate(() => Array.isArray(NX.reconcilers)), 20000))) throw new Error("the stream never sent the loops skein runs");
   post(path.join(store, "mailbox"), "m4", { from: "alpha-1", to: "alpha-2", kind: "note", body: "rebased", ts: "2026-12-10T12:00:00Z" });
   if (!(await until(async () => (await bodies())[0] === "rebased", 9000))) throw new Error(`the list is ${JSON.stringify(await bodies())}`);
 });

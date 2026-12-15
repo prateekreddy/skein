@@ -369,11 +369,16 @@ pub fn publish_gauges(gauges: Gauges) -> bool {
 /// no read; the read is the page's, and only when the look says something moved.
 pub const MAILBOX_EVERY: u64 = 2;
 
-/// Whether the producer should look at the mailbox this turn.
+/// Whether the producer should look at the mailbox this turn: its first turn, and every
+/// [`MAILBOX_EVERY`] after. **The first**, because the first look is the baseline the next is
+/// compared with ([`stale_when_moved`]), and one taken a turn late takes in whatever a box wrote
+/// meanwhile as already seen: found by `tests/ui/next-mailbox.mjs`, whose box wrote while a cold
+/// producer was on its first, slow turn.
 pub fn mailbox_due() -> bool {
     producer()
         .ticks
         .load(std::sync::atomic::Ordering::Relaxed)
+        .saturating_sub(1)
         .is_multiple_of(MAILBOX_EVERY)
 }
 
