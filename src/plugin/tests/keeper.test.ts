@@ -11,6 +11,8 @@ import type { World } from './world'
 const CLAIM = 'mcp__plugin_sync_sync__claim'
 const NOW = Date.parse('2026-10-30T12:00:00Z')
 const SUMMARY: SessionMessage = { role: 'user', text: 'The conversation so far, summarized.', toolUses: [] }
+/** The kept message's first line, as `KEPT_HEADING` in hooks/keeper.ts has it. */
+const KEPT_HEADING = 'skein: what this box must not forget, read again as the conversation was compacted.'
 const HISTORY = { trigger: 'manual' as const, messages: [{ role: 'user' as const, text: 'a long conversation', toolUses: [] }] }
 
 /** The engine's compaction beneath the plugin: the whole conversation becomes one summary. */
@@ -83,6 +85,48 @@ test('a session that claimed before skein heard it is told to call held first', 
   expect(done.messages?.at(-1)?.text).toContain(
     'This session has claimed tracker items. Call held first to see what you still hold',
   )
+})
+
+// A long session compacting again and again, the engine keeping the last messages after its
+// summary as it may: after every compaction the conversation holds the kept message once
+// (SKEIN-1527). One box's transcript carried it about 2,900 times.
+//
+// What would make it fail: an earlier kept message the engine carried over left in place beside
+// the new one. Watched: with the `carried` filter dropped from the `session.compact` hook, every
+// compaction from the second on ended with the kept message twice (two is all a two-message tail
+// can carry; a longer tail carries more), and the empty case kept the stale one.
+test('however often a session compacts, it ends with the kept message once', async ($, on) => {
+  const w = world(on, { SKEIN_STATE: STATE })
+  mock.clock(on, { now: NOW })
+  // The engine's compaction: its summary, and the last two messages of what it compacted, kept.
+  on('session.compact', (_, e) => ({ messages: [SUMMARY, ...e.messages.slice(-2)] }))
+  w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', text: 'never push to main', at: 't1' }))
+
+  await start($)
+  let messages: SessionMessage[] = HISTORY.messages
+  const counts: number[] = []
+  for (let i = 0; i < 40; i++) {
+    const done = await $.session.compact({ trigger: 'auto', messages })
+    messages = [...(done.messages ?? []), { role: 'user', text: `turn ${i}`, toolUses: [] }]
+    counts.push(messages.filter(m => m.text.startsWith(KEPT_HEADING)).length)
+  }
+
+  expect(counts).toEqual(Array(40).fill(1))
+  expect(messages.at(-2)?.text).toContain('- never push to main (o-1, set by the owner)')
+})
+
+// The same with nothing left to keep: an earlier kept message carried over is dropped, not left to
+// say what no longer stands. What would make it fail: the hook returning the engine's result as it
+// came when `keep` has nothing.
+test('a kept message carried over is dropped when nothing is left to keep', async ($, on) => {
+  world(on)
+  const stale: SessionMessage = { role: 'user', text: `${KEPT_HEADING}\n\nTracker items you hold: - SKEIN-7`, toolUses: [] }
+  on('session.compact', () => ({ messages: [SUMMARY, stale] }))
+
+  await start($)
+  const done = await $.session.compact(HISTORY)
+
+  expect(done.messages).toEqual([SUMMARY])
 })
 
 test('with nothing to keep, the compaction is left as the engine made it', async ($, on) => {

@@ -148,13 +148,20 @@ export function register(on: On): void {
 
   // Every compaction but a `precompute`, which installs nothing: its result is kept for the
   // compaction that comes, and this hook runs again there.
+  //
+  // One kept message after a compaction, never more (SKEIN-1527). The engine's result is its
+  // summary and the messages it kept, and a kept message from an earlier compaction can be among
+  // them, so appending each time could leave two, then three. One box's transcript carried the
+  // block about 2,900 times (the SKEIN-1490 interviews). So any earlier one is dropped: the new one
+  // says what stands now, which is all the earlier one said that is still true.
   on('session.compact', { trigger: ['manual', 'auto', 'plugin'] }, async ($, e, next) => {
     const done = await next(e)
     if (done.skip !== undefined) return done
+    const carried = done.messages.filter(m => !m.text.startsWith(KEPT_HEADING))
     const kept = await keep($, e.agentId)
-    if (kept === null) return done
+    if (kept === null) return carried.length === done.messages.length ? done : { ...done, messages: carried }
 
-    return { ...done, messages: [...done.messages, { role: 'user', text: kept, toolUses: [] }] }
+    return { ...done, messages: [...carried, { role: 'user', text: kept, toolUses: [] }] }
   })
 }
 
