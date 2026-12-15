@@ -36,11 +36,11 @@ day are the ones who never turned it on (`src/warden_client.rs:1199-1206`).
 
 **Enforced at.**
 
-- `src/warden_client.rs:836` — `perform`, the rule, which every privileged caller goes through:
+- `src/warden_client.rs:838` — `perform`, the rule, which every privileged caller goes through:
   `src/machine/tunnel.rs:317`. The resize's destroy was another until it was deleted, never having
   been reachable past its refusal (SKEIN-1811), and the fleet create another until its route,
   which nothing posted to, was deleted (SKEIN-1826).
-- `src/warden_client.rs:806` — `Prompt`, whose three fields are the three parts.
-- `src/warden_client.rs:1331` — the test that every act's prompt carries all three, and renders the
+- `src/warden_client.rs:808` — `Prompt`, whose three fields are the three parts.
+- `src/warden_client.rs:1333` — the test that every act's prompt carries all three, and renders the
   cost of declining where it can be seen.
-- `docs/architecture.md:633` — §8, the warden's design.
+- `docs/architecture.md:632` — §8, the warden's design.
