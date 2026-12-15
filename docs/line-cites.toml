@@ -1318,7 +1318,7 @@ cited_by = ["docs/prose-symbols.toml"]
 line = "pub(super) fn mount_manifest(name: &str, tell: &mut dyn FnMut(&str)) -> String {"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md"]
 
-["src/fleet/start.rs:347"]
+["src/fleet/start.rs:352"]
 line = "format!(\"box {name} was not placed, so this start stopped: run `skein start {name}` again\")"
 window = "let boxed = place_of(name).ok_or_else(|| {\u000bformat!(\"box {name} was not placed, so this start stopped: run `skein start {name}` again\")\u000b})?;"
 cited_by = ["docs/recovery-survey.md"]
@@ -1349,7 +1349,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "None => adopt_anchor(&sandbox, name)?,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1410"]
+["src/fleet/start.rs:1415"]
 line = "format!(\"box {name} was not placed, so this start stopped: run `skein start {name}` again\")"
 window = "let boxed = place_of(name).ok_or_else(|| {\u000bformat!(\"box {name} was not placed, so this start stopped: run `skein start {name}` again\")\u000b})?;"
 cited_by = ["docs/recovery-survey.md"]
