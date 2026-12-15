@@ -888,6 +888,15 @@ async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>,
             "  bound off-loopback — reachable from the network; rely on the tailnet/ACLs as the auth boundary"
         );
     }
+    // Before the accept loop, so anything that has seen an answer can read what this start's
+    // fleet repair came to (`health::record_start`).
+    if let Err(e) = skein::health::record_start(&addr) {
+        eprintln!(
+            "skein-server: could not write {} in skein's home ({e}); the server runs, and whether \
+             this start repaired the fleet is in the health report",
+            skein::health::START_RECORD
+        );
+    }
 
     // Our own accept loop instead of `axum::serve`, solely so we can set TCP_NODELAY per
     // connection. The terminal sends one keystroke per packet; with Nagle's algorithm on, those
