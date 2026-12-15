@@ -396,4 +396,5 @@ test("a running box whose last start did not finish says so, and Restart is the 
   assert.equal(head({ ...box, failure: "" }).detail, "");
   assert.equal(boxRestartPlan({ ...box, failure: "" }, groupOf).whole, false);
   assert.match(head({ ...box, state: "failed" }).word, /failed to start/);
+  assert.equal(boxRestartPlan({ ...box, state: "failed" }, groupOf).whole, false);
 });
