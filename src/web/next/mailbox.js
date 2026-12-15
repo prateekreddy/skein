@@ -3,7 +3,9 @@
 // The messages boxes hand each other, and the ones skein delivered, as `GET /api/mailbox` lists
 // them: newest first, across every repo's store and every box's own inbox (src/mailbox.rs). Off the
 // main path: a dialog opened from the palette, read while it is open and every five seconds after,
-// since nothing pushes mail to the page. Nothing is sent from here — the current cockpit's send and
+// since nothing pushes mail to the page: boxes write their messages, and the "seen by" marks, into
+// the store themselves, so no write of skein's could name `/api/mailbox` on the event stream, and
+// noticing them would take a watcher on every repo's store kept for one dialog (SKEIN-1938). Nothing is sent from here — the current cockpit's send and
 // broadcast are not carried over (docs/designs/cockpit-swap.md, step 1 item 7).
 //
 // What each row says is cockpit/src/mailbox.mjs's; this draws it. `sender` is the server's: "you"

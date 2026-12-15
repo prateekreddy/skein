@@ -38,3 +38,12 @@ export function streamRetryIn(tries) {
   const n = Math.max(0, Math.floor(Number(tries) || 0));
   return STREAM_RETRY_MS[Math.min(n, STREAM_RETRY_MS.length - 1)];
 }
+
+// What a `stale` event naming `route` asks again: the page's own ask for it from `table` (route →
+// ask, the routes every page shows) and every wait on it from `waits` (a Map, route → a set of
+// asks, the routes an open dialog is waiting on, such as one act's). Nothing for a route neither
+// names, or for a tick that named no route.
+export function staleAsks(table, waits, route) {
+  if (typeof route !== "string") return [];
+  return [Object.hasOwn(table, route) ? table[route] : null, ...(waits.get(route) || [])].filter(f => typeof f === "function");
+}

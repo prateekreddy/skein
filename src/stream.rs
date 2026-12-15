@@ -36,12 +36,36 @@ use crate::queue::{Row, Standing};
 use serde::Serialize;
 use std::sync::{Mutex, OnceLock};
 
-/// How many ticks a client may fall behind before it is told it has.
+/// How many events a client may fall behind before it is told it has: eight turns of the producer,
+/// sixteen seconds, of a busy fleet.
 ///
 /// Small on purpose. A client that is eight ticks behind is not reading, and holding more for it
 /// costs the producer memory to serve a board that is already sixteen seconds stale — the honest
 /// answer at that point is a fresh snapshot, not a backlog.
-pub const BEHIND: usize = 8;
+///
+/// **Counted in events, not ticks, and it was 8 while the board was all the channel carried.**
+/// Since SKEIN-1523 one turn can carry more than one, so 8 was about five seconds of a busy fleet,
+/// and a page that paused for a garbage collection was told `behind` and asked everything again.
+/// Derived from the emitters, since the live fleet is not to be measured (SKEIN-1938). On a busy
+/// fleet, per two-second turn, at most:
+///
+/// - one board event, `changed` (or `snapshot`), however many boxes moved: one tick carries them
+///   all, so the count does not grow with the fleet, only the event's size does;
+/// - one `queue`, when the Inbox's substance changed, which a turn whose board moved may do;
+/// - one `stale /api/fleet/jobs`, from `jobs::watch_jobs`, on its own two-second tick, when a job
+///   started, ended, moved up or was granted (never for a reading).
+///
+/// And less often: `stale /api/machine/peers` once per look at the paired machines (ten seconds)
+/// and once per hello from a peer this machine has no address for (each on its own ten seconds);
+/// `stale /api/acts/<id>` when a box create ends and `pty-freed` when a terminal closes, each a
+/// person's doing; `stale /api/update` at most every ten minutes; `alive` only on a quiet turn,
+/// never one with a board event. So a busy minute is at most 30 + 30 + 30 + 6 + 6 + a person's few
+/// ≈ 105 events, a busy-but-ordinary one (the board every turn, the Inbox and the jobs every third,
+/// one paired machine) about 30 + 10 + 10 + 6 = 56; eight turns of the first is 24 + 2 + 2 + 2 = 30.
+/// `a_busy_fleet_s_sixteen_seconds_fit_in_what_a_client_may_fall_behind` drives the emitters through
+/// that minute and holds the figure to it. The cost is memory: thirty-two held events, at most
+/// thirty-two copies of the board for a reader that is not reading.
+pub const BEHIND: usize = 32;
 
 /// Send the whole picture every this many ticks, whatever changed.
 ///
@@ -371,6 +395,14 @@ pub fn listeners() -> usize {
 mod tests {
     use super::*;
 
+    /// Held by each test that publishes a board. The board last published is the process's, so
+    /// one such test's board published between another's turns is a change in the other's: the
+    /// quiet fleet stops being quiet.
+    fn board_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn view(name: &str, state: &str) -> BoxView {
         BoxView {
             name: name.into(),
@@ -500,6 +532,7 @@ mod tests {
     /// path may drop.
     #[test]
     fn a_quiet_fleet_still_says_it_is_there_and_says_nothing_about_the_fleet() {
+        let _board = board_lock();
         let (_snapshot, mut rest) = subscribe();
         let same = vec![view("a", "live")];
         // The first publish is a real change — the box was not there a moment ago — so it is the
@@ -581,6 +614,73 @@ mod tests {
         assert_eq!(
             queues[0][0].state, "waiting",
             "the Inbox sent is the new one: {queues:?}"
+        );
+    }
+
+    /// **Sixteen seconds of a busy fleet fit in what a client may fall behind** (SKEIN-1938).
+    ///
+    /// The minute in [`BEHIND`]'s comment, driven through the real emitters: forty boxes, one of
+    /// which says something new every turn; an Inbox row that changes every turn; the jobs list
+    /// moving every turn; a look at the paired machines every fifth turn and a hello from one with
+    /// no address every fifth, offset; and two box creates ending. Every eight turns of that must
+    /// fit, or a reader that paused for sixteen seconds is told it fell behind on an ordinary
+    /// afternoon. Only this test's events are counted, by their box and route names, since the
+    /// channel is the process's and the tests beside this one publish on it too.
+    ///
+    /// Made to fail by: `BEHIND` back at 8 (the busiest window is thirty); `publish` sending a
+    /// whole snapshot per box rather than one change for all of them (forty a turn).
+    #[test]
+    fn a_busy_fleet_s_sixteen_seconds_fit_in_what_a_client_may_fall_behind() {
+        let _board = board_lock();
+        let (_opening, mut rest) = subscribe();
+        let ours = |tick: &Tick| match tick {
+            Tick::Changed { boxes, .. } | Tick::Snapshot { boxes } => {
+                boxes.iter().any(|b| b.name.starts_with("busy-"))
+            }
+            Tick::Queue { waiting, .. } => waiting.iter().any(|r| r.name.starts_with("busy-")),
+            Tick::Stale { route } => {
+                route == "/api/fleet/jobs"
+                    || route == "/api/machine/peers"
+                    || route.starts_with("/api/acts/create-busy-")
+            }
+            _ => false,
+        };
+        let mut board: Vec<BoxView> = (0..40)
+            .map(|n| view(&format!("busy-{n}"), "working"))
+            .collect();
+        let mut per_turn = Vec::new();
+        for turn in 0..30usize {
+            board[turn % 40].headline = Some(format!("step {turn}"));
+            let state = if turn % 2 == 0 { "waiting" } else { "working" };
+            let sent = publish_queue(vec![crate::queue::box_row(&view("busy-q", state))]);
+            publish(board.clone(), sent);
+            stale("/api/fleet/jobs");
+            if turn % 5 == 0 {
+                stale("/api/machine/peers");
+            }
+            if turn % 5 == 2 {
+                stale("/api/machine/peers");
+            }
+            if turn == 3 || turn == 7 {
+                stale(&format!("/api/acts/create-busy-{turn}"));
+            }
+            let mut heard = 0;
+            loop {
+                match rest.try_recv() {
+                    Ok(tick) => heard += usize::from(ours(&tick)),
+                    Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+            per_turn.push(heard);
+        }
+        let busiest = per_turn.windows(8).map(|w| w.iter().sum::<usize>()).max();
+        assert!(
+            busiest.is_some_and(|n| n <= BEHIND),
+            "sixteen seconds of a busy fleet were {busiest:?} events and a client may fall {BEHIND} \
+             behind, so a page that pauses that long is told it fell behind: {per_turn:?}, {} in \
+             the minute",
+            per_turn.iter().sum::<usize>()
         );
     }
 

@@ -70,17 +70,19 @@ function fsTakePeers(answer) {
   FS.peers = v.peers; FS.forgottenBy = v.forgottenBy; FS.freshFor = v.freshFor; FS.protocol = v.protocol;
 }
 
-// The peers' statuses, asked again while Fleet is on screen, and only their block redrawn, so a
-// field being typed in elsewhere on the page keeps its focus and its text.
-setInterval(async () => {
+// The peers' statuses, asked again when the event stream names `/api/machine/peers` (SKEIN-1938):
+// the server does at each look at the paired machines, which is what moves a row's "seen 12 s ago",
+// when a machine asks this one, and when a pairing is made or forgotten from either side. It used to
+// be asked every ten seconds. Only while Fleet is on screen, and only their block redrawn, so a field
+// being typed in elsewhere on the page keeps its focus and its text.
+async function fsPeersAgain() {
   if (!fsEl || fsEl.hidden || !FS.settings || FS.forget.busy) return;
-  if (!FS.peers.length && !FS.forgottenBy.length) return;
   const v = await readJson("/api/machine/peers").catch(() => null);
   if (!v || fsEl.hidden) return;
   fsTakePeers(v);
   const el = document.getElementById("fspeers");
   if (el) el.innerHTML = fsPeersInner();
-}, 10000);
+}
 
 function fsControl(r) {
   if (r.kind === "switch") {
@@ -347,6 +349,10 @@ function fsJoinNeedsTunnel(status, text, body) {
   return true;
 }
 
+// Asked every two seconds while a tunnel is down or a join waits on one: whether it is up is a
+// handshake at its near end (`machine::tunnel::up`), and the person opens it by running a line in
+// their own terminal, so nothing skein runs writes the change and nothing could name it on the event
+// stream (SKEIN-1938). It stops once every tunnel is up and no join waits, or Fleet is left.
 function fsTunnelWatch() {
   if (FT.timer) return;
   FT.timer = setInterval(fsTunnelTick, 2000);

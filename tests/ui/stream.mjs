@@ -13,6 +13,9 @@
 // - the heartbeat asks for nothing; `behind` asks everything the stream would have said;
 // - a `changed` with no board to apply it to asks for the board;
 // - `pty-freed` reopens a terminal refused for the cap (box.js's `termsWaiting`);
+// - the Fleet page's paired machines are asked on `stale /api/machine/peers`, and the add dialog's
+//   act on `stale /api/acts/<id>`, on `behind` and on a stream opened again, never on a timer
+//   (`fsPeersAgain`, repo-add.js's `arActEnded`, `nxStaleWait`; SKEIN-1938);
 // - the pip says live on open and reconnecting on an error, and the stream is opened again on a
 //   backoff that an open resets.
 //
@@ -32,7 +35,7 @@
 //
 //   node tests/ui/stream.mjs
 import { grab, harness, nextPage } from "./lift.mjs";
-import { boardAfter, streamRetryIn } from "../../cockpit/src/stream.mjs";
+import { boardAfter, staleAsks, streamRetryIn } from "../../cockpit/src/stream.mjs";
 
 const t = harness();
 
@@ -54,7 +57,9 @@ function page() {
   el.live.classList = { add: c => { if (c === "on") el.live.on = true; }, remove: c => { if (c === "on") el.live.on = false; } };
   const timers = [];
   const clock = { now: 1_000_000 };
-  const asked = { fetches: [], boxes: 0, queue: 0, jobs: 0, update: 0, drawn: 0, waiting: [] };
+  const asked = { fetches: [], boxes: 0, queue: 0, jobs: 0, update: 0, peers: 0, drawn: 0, waiting: [], acts: [] };
+  // The add dialog's act, as `GET /api/acts/<id>` answers it: running until a test ends it.
+  const act = { state: "running" };
   const NX = { boxes: [], boxesAt: 0, queue: [], queueAt: 0, tabs: [] };
   const body = `
     let NX_KNOWN_BOXES = null;
@@ -64,9 +69,13 @@ function page() {
     ${grab("takeBoxes", nextPage)}
     ${grab("takeQueue", nextPage)}
     ${grab("NX_STALE", nextPage)}
+    ${grab("NX_WAITS", nextPage)}
+    ${grab("nxStaleWait", nextPage)}
+    ${grab("nxEveryWait", nextPage)}
+    ${grab("arActEnded", nextPage)}
     ${grab("follow", nextPage)}
     follow();
-    return { get listed() { return NX_LISTED; }, get tries() { return nxFollowTries; } };
+    return { get listed() { return NX_LISTED; }, get tries() { return nxFollowTries; }, arActEnded, waits: NX_WAITS };
   `;
   const stubs = {
     EventSource: FakeEventSource,
@@ -84,6 +93,10 @@ function page() {
     loadJobs: () => { asked.jobs++; },
     updShown: () => true,
     loadUpdate: () => { asked.update++; },
+    fsPeersAgain: () => { asked.peers++; },
+    staleAsks,
+    AR: { open: true },
+    arJson: async url => { asked.acts.push(url); return { status: 200, v: { ...act } }; },
     personsBoxes: list => list.filter(b => !b.visiting),
     goneTabs: () => [],
     closeBox: () => {},
@@ -101,7 +114,7 @@ function page() {
       if (!x.done && x.ms <= ms) x.fn(); else if (!x.done) timers.push({ ...x, ms: x.ms - ms });
     }
   };
-  return { streams, el, asked, NX, clock, timers, state, tick, last: () => streams[streams.length - 1] };
+  return { streams, el, asked, act, NX, clock, timers, state, tick, last: () => streams[streams.length - 1] };
 }
 
 const box = (name, state, age) => ({ name, state, age_secs: age });
@@ -166,5 +179,42 @@ t.check("a second failure in a row waits longer", [q.streams.length, q.timers.ma
 q.tick(1000);
 q.last().onopen();
 t.check("an open stream starts the backoff over", q.state.tries, 0);
+
+// The polls the dialogs kept until SKEIN-1938, each now a `stale` the server sends where the
+// answer is written: a paired machine looked at, and a box create's act ended.
+const fs = page();
+fs.last().fire("stale", { event: "stale", route: "/api/machine/peers" });
+t.check("the paired machines are asked again when the stream names them", fs.asked.peers, 1);
+fs.tick(60_000);
+t.check("and not on a timer", [fs.asked.peers, fs.timers.length], [1, 0]);
+
+const settle = () => new Promise(res => setImmediate(res));
+const ar = page();
+let ended = null;
+ar.state.arActEnded("create-web-x").then(look => { ended = look; });
+await settle();
+t.check("the add dialog asks the create's act once", ar.asked.acts, ["/api/acts/create-web-x"]);
+ar.tick(60_000);
+await settle();
+t.check("and not again on a timer while it runs", [ar.asked.acts.length, ar.timers.length, ended], [1, 0, null]);
+ar.last().fire("stale", { event: "stale", route: "/api/acts/create-web-other" });
+ar.last().fire("stale", { event: "stale", route: "/api/fleet/jobs" });
+await settle();
+t.check("another act, or another route, named stale is not its act", ar.asked.acts.length, 1);
+ar.last().fire("stale", { event: "stale", route: "/api/acts/create-web-x" });
+await settle();
+t.check("its act named stale is asked again", ar.asked.acts.length, 2);
+ar.last().fire("behind");
+await settle();
+t.check("ticks missed ask it again too", ar.asked.acts.length, 3);
+// The stream drops and opens again: an end sent while it was down is not sent again.
+ar.last().onerror();
+ar.tick(1000);
+ar.act.state = "ended"; ar.act.code = 0;
+ar.last().onopen();
+await settle();
+t.check("a stream opened again asks it again, and the end it finds is the answer",
+  [ar.asked.acts.length, ended && ended.code], [4, 0]);
+t.check("and nothing is left waiting", ar.state.waits.size, 0);
 
 t.done();

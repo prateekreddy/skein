@@ -222,6 +222,11 @@ async function repoMoveStart() {
   renderRepoMove();
   repoMovePoll();
 }
+// Asked every second while a move runs, and kept so (SKEIN-1938): what the dialog shows of it is
+// `written`, the size of the file a child process is writing or of the bundle sent so far, which the
+// route reads off the disk or a counter when asked. It grows with every write and nothing tells the
+// server so, so there is no write site to name it on the event stream; a stage change would be one,
+// but would not move "Written so far".
 function repoMovePoll() {
   clearInterval(MV.poll);
   const id = MV.id;

@@ -4,8 +4,9 @@
 // new one there (`POST /api/github/repos`), or paste a URL. Then the existing add,
 // `POST /api/repos`, with the identity and the stored token that reached it reused by id, and the
 // first box made with the existing create, `POST /api/boxes/<box>/create`, followed to its end through
-// its act (`GET /api/acts/<id>`). Each step is drawn as it happens (cockpit/src/addrepo.mjs's
-// `addRepoSteps`); a step that fails says why, and Carry on carries on from that step, so a repo
+// its act (`GET /api/acts/<id>`, asked again when the event stream names it, `arActEnded`). Each
+// step is drawn as it happens (cockpit/src/addrepo.mjs's `addRepoSteps`); a step that fails says
+// why, and Carry on carries on from that step, so a repo
 // already added is not cloned twice.
 //
 // Or a repo that lives only on this machine (SKEIN-1660): named here, started empty, from a folder
@@ -270,20 +271,16 @@ async function runAddRepo() {
     }
     AR.at = "agent"; renderAddRepo();
     // The create's act: followed until it ends. Its exit code is the answer; its last line, the why.
-    for (;;) {
-      let look;
-      try { look = (await arJson(`/api/acts/${encodeURIComponent(AR.act)}`)).v; }
-      catch (e) { arFail("agent", `skein stopped answering about the start (${e.message}). The box may still be starting: open it from the rail.`); return; }
-      if (look.state === "ended") {
-        if (look.code === 0) break;
-        const last = String(look.output || "").trim().split("\n").filter(Boolean).pop() || `it ended with code ${look.code}`;
-        AR.act = "";
-        AR.done = AR.done.filter(d => d !== "box");
-        arFail("agent", `The box did not start: ${last}`);
-        return;
-      }
-      await new Promise(res => setTimeout(res, 1000));
-      if (!AR.open) return;
+    let look;
+    try { look = await arActEnded(AR.act); }
+    catch (e) { arFail("agent", `skein stopped answering about the start (${e.message}). The box may still be starting: open it from the rail.`); return; }
+    if (!look) return;
+    if (look.code !== 0) {
+      const last = String(look.output || "").trim().split("\n").filter(Boolean).pop() || `it ended with code ${look.code}`;
+      AR.act = "";
+      AR.done = AR.done.filter(d => d !== "box");
+      arFail("agent", `The box did not start: ${last}`);
+      return;
     }
     AR.done.push("agent"); AR.at = "";
     AR.busy = false;
@@ -295,6 +292,21 @@ async function runAddRepo() {
   } finally {
     AR.busy = false;
     renderAddRepo();
+  }
+}
+
+// Act `id` once it has ended, or null if the dialog closed first. Asked again when the stream says
+// it ended (`stale /api/acts/<id>`, SKEIN-1938), where it was asked every second; the wait is made
+// before the ask, so an end between the two is still heard, and a stream that opens again asks too.
+async function arActEnded(id) {
+  for (;;) {
+    const route = `/api/acts/${encodeURIComponent(id)}`;
+    const moved = nxStaleWait(route);
+    let look;
+    try { look = (await arJson(route)).v; } catch (e) { moved.drop(); throw e; }
+    if (look.state === "ended") { moved.drop(); return look; }
+    await moved;
+    if (!AR.open) return null;
   }
 }
 
