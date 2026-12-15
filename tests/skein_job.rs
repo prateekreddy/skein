@@ -1927,3 +1927,72 @@ fn a_bumped_job_says_its_new_place_and_runs_before_the_boxs_earlier_one() {
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(fs::read_to_string(&order).unwrap(), "c\nb\n");
 }
+
+/// **`skein-job run --first` files its job ahead of this box's jobs already waiting, and it runs
+/// before them** (SKEIN-1891): the bump `skein-job bump` asks, left by the wrapper itself.
+///
+/// One core, held by a `sleep`. `j-b` files and waits; `j-c` files with `--first`. The queue must
+/// record `j-c` as bumped, and once the owner stops the holder the order file reads `c` then `b`.
+/// What would make it fail: `--first` not leaving the ask (the sabotage that was run: `j-c` is
+/// never bumped and the wait for it fails), or the flag refused as an unknown option (the wrapper
+/// prints its usage and exits 2 without filing anything).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_run_first_goes_ahead_of_the_boxs_waiting_ones() {
+    let fleet = Fleet::new(
+        "skein-job-first",
+        "web-main",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        1,
+    );
+    let holder = fleet
+        .wrapper()
+        .args(["run", "--id", "j-hold", "--cores", "1", "--", "sleep", "60"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    job_in(&fleet, "granted");
+    let order = fleet.dir.path().join("order");
+    let waiter = |id: &str, word: &str, first: bool| {
+        let script = format!("echo {word} >> {}", order.display());
+        let mut c = fleet.wrapper();
+        // A lock of its own, or it waits behind the holder before it reaches the queue.
+        c.env(
+            "SKEIN_JOB_LOCK",
+            fleet.dir.path().join(format!("{id}.lock")),
+        )
+        .args(["run", "--id", id, "--cores", "1"]);
+        if first {
+            c.arg("--first");
+        }
+        c.args(["--", "sh", "-c", &script])
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    };
+    let b = waiter("j-b", "b", false);
+    eventually(Duration::from_secs(20), "j-b never waited", || {
+        fleet
+            .queue()
+            .jobs
+            .into_iter()
+            .find(|j| j.id == "j-b" && j.state == "waiting")
+    });
+    let c = waiter("j-c", "c", true);
+    eventually(Duration::from_secs(20), "j-c was never bumped", || {
+        fleet
+            .queue()
+            .jobs
+            .into_iter()
+            .find(|j| j.id == "j-c" && j.state == "waiting" && !j.bumped.is_empty())
+    });
+
+    skein::jobs::ask_owner_stop(&fleet.places, "web-main", "j-hold").unwrap();
+    let (code, err) = ended(holder, Duration::from_secs(20));
+    assert_eq!(code, Some(137), "{err}");
+    let (code, err) = ended(c, Duration::from_secs(20));
+    assert_eq!(code, Some(0), "{err}");
+    let (code, err) = ended(b, Duration::from_secs(20));
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(fs::read_to_string(&order).unwrap(), "c\nb\n");
+}
