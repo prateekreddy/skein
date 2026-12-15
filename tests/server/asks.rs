@@ -441,6 +441,173 @@ fn an_answer_naming_a_tracker_item_is_posted_on_it() {
     );
 }
 
+/// **A question the tool files in the box's outbox reaches the owner once, the box is told it was
+/// received, and the owner answers the question skein copied, not what the box wrote over it
+/// afterwards** (SKEIN-1517, slice 3), through the shipped tool, the server's own outbox tick and
+/// the real routes.
+///
+/// `skein_ask_person` writes one envelope into `.skein/outbox/web-main/`. The server's pass copies
+/// it, and `/api/queue` (`queue::who_needs_you`) shows it as one question row; the box's inbox gets
+/// one `received` answer, which further passes leave alone. The box then rewrites its envelope.
+/// `/api/fleet/asks` still shows the question as copied, and the owner's answer, pressed on what
+/// was drawn, replaces `received` with `answered`, quoting the copied question.
+///
+/// **What would make it fail**: the tool writing anywhere but the outbox, or not an envelope (no
+/// row, no `received`); the server not running the outbox pass (no `received`); the cockpit
+/// reading the box's file instead of skein's copy (the rewritten question is shown and answered);
+/// the inbox told `received` again on each pass, or `received` left beside the answer.
+#[test]
+fn a_question_filed_in_the_outbox_reaches_the_owner_once_and_is_answered_as_copied() {
+    if !have("python3") {
+        return skip("no python3, so the box's tool cannot run");
+    }
+    let home = token_home("asks-outbox");
+    std::fs::write(home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
+    std::fs::write(home.join("repos.json"), "[]").unwrap();
+    let fleet = fleet_root_in(&home);
+    let outbox = fleet.join(".skein/outbox/web-main");
+    std::fs::create_dir_all(&outbox).unwrap();
+    let state = home.join("boxes/web-main");
+    let inbox = state.join("inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+
+    let tool = Command::new("python3")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/src/plugin/bin/skein-mcp"))
+        .env("SKEIN_BOX", "web-main")
+        .env("SKEIN_FLEET_ROOT", &fleet)
+        .env("SKEIN_STATE", &state)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .and_then(|mut child| {
+            child.stdin.take().unwrap().write_all(
+                br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"skein_ask_person","arguments":{"question":"keep the fixtures table?","options":["Keep it","Drop it"]}}}
+"#,
+            )?;
+            child.wait_with_output()
+        })
+        .expect("the tool runs");
+    let said = String::from_utf8_lossy(&tool.stdout).to_string();
+    let filed: Vec<PathBuf> = std::fs::read_dir(&outbox)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(filed.len(), 1, "the tool did not file one envelope: {said}");
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&filed[0]).unwrap()).unwrap();
+    assert_eq!(envelope["kind"], "question", "{envelope}");
+    let id = envelope["id"].as_str().unwrap().to_string();
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", &fleet)
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_REGISTRY", "")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let body_of = |raw: &str| -> serde_json::Value {
+        let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {raw}"))
+    };
+    let answers = || -> Vec<(String, serde_json::Value)> {
+        let mut all: Vec<(String, serde_json::Value)> = std::fs::read_dir(&inbox)
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                let m: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(e.path()).unwrap()).unwrap();
+                told(&m);
+                (e.file_name().to_string_lossy().into_owned(), m)
+            })
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    };
+
+    // The box is told `received` by the server's own pass, which nothing here calls.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let received = loop {
+        let now = answers();
+        if !now.is_empty() {
+            break now;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the box was never told its question was received"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(received.len(), 1, "{received:?}");
+    assert_eq!(
+        (
+            received[0].1["answers"]["request"].as_str(),
+            received[0].1["answers"]["state"].as_str()
+        ),
+        (Some(id.as_str()), Some("received")),
+        "{received:?}"
+    );
+
+    let (code, raw) = http_get(&addr, "/api/queue");
+    assert_eq!(code, 200, "{raw}");
+    let rows: Vec<serde_json::Value> = body_of(&raw)["waiting"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r["source"] == "question")
+        .collect();
+    assert_eq!(rows.len(), 1, "not one question row: {rows:?}");
+    assert_eq!(
+        (rows[0]["name"].as_str(), rows[0]["headline"].as_str()),
+        (Some("web-main"), Some("keep the fixtures table?")),
+        "{rows:?}"
+    );
+
+    // The box rewrites its envelope after skein copied it, and two more passes run.
+    std::fs::write(
+        &filed[0],
+        envelope
+            .to_string()
+            .replace("keep the fixtures table?", "drop the fixtures table?"),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(answers(), received, "the box was told `received` again");
+
+    let (_, raw) = http_get(&addr, "/api/fleet/asks");
+    let shown = body_of(&raw);
+    let drawn = shown
+        .as_array()
+        .and_then(|a| a.iter().find(|q| q["id"] == id.as_str()))
+        .cloned()
+        .unwrap_or_else(|| panic!("the question is not shown: {shown}"));
+    assert_eq!(
+        drawn["question"], "keep the fixtures table?",
+        "the owner is shown the box's rewrite, not what skein copied: {drawn}"
+    );
+    let press = serde_json::json!({"box": drawn["box"], "question": drawn["question"],
+        "options": drawn["options"], "answer": "Keep it"});
+    let (code, raw) = http_post(
+        &addr,
+        &format!("/api/fleet/asks/{id}"),
+        "Content-Type: application/json\r\n",
+        press.to_string().as_bytes(),
+    );
+    assert_eq!(code, 200, "{raw}");
+    let after = answers();
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(
+        told(&after[0].1),
+        format!(r#"question {id} "keep the fixtures table?", answered "Keep it""#),
+        "{after:?}"
+    );
+}
+
 /// The sentence an inbox answer says, once its fields are checked to say the same (as
 /// `mailbox::told` does for the unit tests): the box reads only the fields.
 fn told(m: &serde_json::Value) -> String {
