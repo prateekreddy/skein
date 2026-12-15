@@ -700,11 +700,16 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
         no_host_credential(&home, &mut env);
         env.unset("GIT_SSH_COMMAND").unset("GIT_SSH");
+        // No config of the machine's, so the rewrite to HTTPS can only be skein's own. Handed to
+        // the fetch, never set for the process, where every other test's `git` would read it too
+        // (SKEIN-1865).
         let gitconfig = home.join("gitconfig");
         fs::write(&gitconfig, "").unwrap();
-        env.set("GIT_CONFIG_GLOBAL", &gitconfig)
-            .set("GIT_CONFIG_NOSYSTEM", "1")
-            .set("HTTPS_PROXY", "http://127.0.0.1:1")
+        let git_env: &[(&str, &Path)] = &[
+            ("GIT_CONFIG_GLOBAL", &gitconfig),
+            ("GIT_CONFIG_SYSTEM", Path::new("/dev/null")),
+        ];
+        env.set("HTTPS_PROXY", "http://127.0.0.1:1")
             .set("https_proxy", "http://127.0.0.1:1")
             .unset("NO_PROXY")
             .unset("no_proxy");
@@ -738,7 +743,7 @@ mod tests {
             fs::create_dir_all(&mirror).unwrap();
             crate::repos::testkit::git(&mirror, &["init", "--bare", "-q"]);
             crate::repos::testkit::git(&mirror, &["remote", "add", "origin", remote]);
-            fetch_mirror(&repo).expect_err("nothing here can be fetched")
+            fetch_mirror_with(&repo, git_env).expect_err("nothing here can be fetched")
         };
 
         let why = fetch("thing", "git@github.com:acme/thing.git");
