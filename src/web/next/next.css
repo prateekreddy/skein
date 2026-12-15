@@ -247,6 +247,10 @@
   .fcmd { font-family:var(--mono); font-size:12px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .fwhere { font-size:11px; color:var(--dim); white-space:nowrap; }
   .fjl { font-size:12px; color:var(--text-2); }
+  /* A loop's line says what it keeps and why in sentences, which wrap: on one line they pushed the
+     column, and the page with it, sideways (next-layout.mjs). */
+  .frecon .fjc { flex-wrap:wrap; row-gap:1px; }
+  .frecon .fwhere, .frecon .fjl { white-space:normal; min-width:0; overflow-wrap:anywhere; }
   .ffirst { color:var(--waiting); }
   .fend.pass { color:var(--done); }
   .fend.fail { color:var(--attn); font-weight:600; }
