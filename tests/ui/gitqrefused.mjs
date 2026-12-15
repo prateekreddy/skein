@@ -38,7 +38,6 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
     { id: "web", source: "https://github.com/acme/web.git", store: "/nonexistent", agent: "claude", identity: "me" },
   ]));
-  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   // A stored token for the repository asked for, as `gitgate::store_repo_token` writes one, so the
   // row is grantable: with no token and no App the host draws Grant disabled (`token_blocker`).
   fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({
@@ -64,7 +63,6 @@ const { log } = await startServer({
   door,
   token: API_TOKEN,
   env: {
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: fx.fleet,
     // /next reads the fleet's health and first run's GitHub step, which ask GitHub; nothing listens

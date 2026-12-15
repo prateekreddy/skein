@@ -76,7 +76,6 @@ function install(server) {
 const github = await stub(({ url, send }) =>
   /^\/repos\/[^/]+\/[^/]+\/commits\/[^/]+$/.test(url) && send(200, { sha: "deadbeef".repeat(5) }));
 const envFor = (fx, port) => ({
-  SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
   SKEIN_HOME: fx.home,
   SKEIN_FLEET_ROOT: fx.fleet,
   SKEIN_GITHUB_API: github.url,
@@ -84,7 +83,6 @@ const envFor = (fx, port) => ({
   // The port the doorway's stamp is compared against — `fleet::server_sandbox_port`.
   SKEIN_SERVER_PORT: String(port),
 });
-fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 
 const { check, value, report } = ledger();
 const browser = await chromium.launch();

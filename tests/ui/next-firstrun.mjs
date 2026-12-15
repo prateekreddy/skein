@@ -53,7 +53,6 @@ fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({ identities
 fs.writeFileSync(path.join(home, "repos.json"), "[]");
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 // Owned by this fleet under the sandbox's hostname, as an install leaves it: bootstrap.sh adopts the
 // volume before the cockpit is ever opened, so the name is asked after the first claim. Written in
 // the claim's own form (src/fence.rs): the fleet's id, and the volume's claim of epoch 1.
@@ -95,7 +94,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
     SKEIN_LS_CMD: "echo []",
     SKEIN_SELF: "",
     SKEIN_GITHUB_API: `http://127.0.0.1:${github.address().port}`,

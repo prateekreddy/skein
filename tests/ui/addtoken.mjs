@@ -68,7 +68,6 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));
   fs.writeFileSync(path.join(home, "repos.json"), "[]");
-  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   // The identity `me`, holding one stored token, ticked for `acme/first`: the token the add
   // dialog lists acme's other repositories with, and reuses for the one picked.
   fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({
@@ -164,7 +163,6 @@ const { log } = await startServer({
   door,
   token: API_TOKEN,
   env: {
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: fx.fleet,
     SKEIN_GITHUB_API: api.url,

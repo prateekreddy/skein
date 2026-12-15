@@ -32,7 +32,6 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));
   fs.writeFileSync(path.join(home, "repos.json"), "[]");
-  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   // The box's ask, where `diskask` reads it: its own package drop-box, one file by one name.
   const dropBox = path.join(fleet, ".skein", "substrate", "requests", BOX);
   fs.mkdirSync(dropBox, { recursive: true });
@@ -51,7 +50,6 @@ const { log } = await startServer({
   door,
   token: API_TOKEN,
   env: {
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: fx.fleet,
     // The disk every reading answers with, instead of `df` on the fixture's directories — which

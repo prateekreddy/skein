@@ -65,7 +65,10 @@ async function makeFixture() {
   fs.symlinkSync(path.join(ws, "docs"), path.join(ws, "linked"));  // a symlink to a directory
   const bare = path.join(root, "bare-clone");
   fs.mkdirSync(bare, { recursive: true });
-  fs.writeFileSync(path.join(root, "sandboxes.json"), JSON.stringify({
+  // In the repo's store, the only place a registry row is read from (SKEIN-1950). `STOPPED` is in
+  // no repo, and its row is still found there: the board reads every repo's store for it.
+  fs.mkdirSync(path.join(root, "store"), { recursive: true });
+  fs.writeFileSync(path.join(root, "store", "sandboxes.json"), JSON.stringify({
     [BOX]: { branch: "main", dir: ws, lastSeen: new Date().toISOString(), status: "" },
     [STOPPED]: { branch: "master", dir: bare, lastSeen: new Date().toISOString(), status: "" },
   }));
@@ -161,7 +164,6 @@ const { log } = await startServer({
   door,
   token: apiToken(),
   env: {
-    SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_LS_CMD: `${fx.sbx} ls --json`,   // verbatim through `sh -c` — the args matter
     SKEIN_HOME: path.join(fx.root, "home"),   // keep probe/kit installs out of the real store
     // The fixture's own fleet root. `fleet_liveness` scans `<root>/<box>/session.sock` and asks

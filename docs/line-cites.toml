@@ -695,13 +695,13 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(skein::runtime::runtime_refusal(runtime));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:2331"]
-line = "skein::fleet::ensure_box_session(name)?;"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/bin/skein.rs:2320"]
 line = "return Err(skein::runtime::runtime_refusal(&agent));"
 window = "if !skein::runtime::valid_runtime(&agent) {\u000breturn Err(skein::runtime::runtime_refusal(&agent));\u000b}"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein.rs:2331"]
+line = "skein::fleet::ensure_box_session(name)?;"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/board.rs:3"]
@@ -2283,7 +2283,7 @@ cited_by = ["docs/env-lock.toml"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/ui/updatepane.mjs:189"]
+["tests/ui/updatepane.mjs:187"]
 line = "// `89cf36b`, so the bug fails this on a clean checkout and a dirty one alike."
 cited_by = ["docs/citations.toml"]
 

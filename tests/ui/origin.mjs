@@ -52,7 +52,6 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
   fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   // Placed, so `absent_box_reason` lets the control's attach through; unstamped, so
   // `ensure_box_session` leaves it alone (as in panecover.mjs).
   fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
@@ -72,7 +71,6 @@ const attaches = () => (fs.existsSync(fx.attaches) ? fs.readFileSync(fx.attaches
 const env = {
   SKEIN_HOME: fx.home,
   SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
-  SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
   SKEIN_LS_CMD: `${fx.sbx} ls --json`,
   SKEIN_ATTACH_CMD: ATTACH_CMD,
   PATH: `${fx.bin}:${process.env.PATH}`,
