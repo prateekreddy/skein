@@ -29,6 +29,11 @@
 //! [`Request`], which has no field for a priority, a position or a grant, so whatever a box writes
 //! under those names is never read. The order is the order skein first saw the jobs in.
 //!
+//! **A box may move its own waiting job ahead of its own others** (`skein-job bump <id>`, which
+//! leaves `<id>.bump` beside the job's file): a bump. Its jobs share out again the places they
+//! already held, so no other box's job changes place ([`in_line`]). Moving another box's job,
+//! even one of the same repo, is not a box's to ask.
+//!
 //! **A job is granted cores, not a slot** (SKEIN-1420). It asks for some (`--cores`, at most
 //! [`Limits::max_cores_per_job`]), and [`schedule`] starts it when the cores running jobs are
 //! measured to use plus its ask fit the machine, the cores granted in all stay under
@@ -51,7 +56,8 @@
 //! file, and gives them back on the next tick anyway. Every duration is measured on the host's
 //! clock.
 //!
-//! Not yet: bumping, priority asks, the owner reordering from the cockpit, an ETA, MCP tools.
+//! Not yet: a box moving another box's job of its repo, the owner reordering from the cockpit,
+//! MCP tools.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -314,6 +320,11 @@ pub struct Job {
     /// What crossed and where it runs, once it is `sent`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent: Option<remote::Sent>,
+    /// When skein, by the host's clock, last took up its box's ask to move it ahead of the box's
+    /// other waiting jobs (`<id>.bump`, [`take_bumps`]). Empty for a job never bumped. It orders
+    /// the box's own jobs among themselves and nothing else ([`in_line`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bumped: String,
 }
 
 /// What a finished job used, from its own cgroup.
@@ -999,29 +1010,111 @@ fn cores_by_repo(queue: &Queue) -> BTreeMap<String, u32> {
 
 /// The order waiting jobs go in, as it stands: every job of this machine's own before any visiting
 /// one ([`Job::visiting`]); then the job of the repo holding the fewest cores first, and among
-/// equals the one skein saw first. Indices into `queue.jobs`. Also each box's place in the queue in
-/// its repo's view (`resource_signal::repo_view`, SKEIN-1390), so the two cannot disagree.
+/// equals the one skein saw first, with a box's bumped jobs before its others ([`in_line`]).
+/// Indices into `queue.jobs`. Also each box's place in the queue in its repo's view
+/// (`resource_signal::repo_view`, SKEIN-1390), so the two cannot disagree.
 pub(crate) fn waiting_order(queue: &Queue) -> Vec<usize> {
     let per_repo = cores_by_repo(queue);
+    let line = in_line(queue);
     let mut order: Vec<usize> = (0..queue.jobs.len())
         .filter(|&i| queue.jobs[i].state == "waiting")
         .collect();
-    order.sort_by_key(|&i| rank(queue, &per_repo, i));
+    order.sort_by_key(|&i| rank(queue, &per_repo, &line, i));
     order
 }
 
 /// Where waiting job `i` goes: [`waiting_order`]'s key, and the one [`schedule`] picks by. A job
 /// holding newer jobs back for its memory ([`Job::memory_hold`], from the last pass) goes before
 /// every other job of its kind, local or visiting: aging, read from skein's own clock and the
-/// memory reading, never from anything a box wrote.
-fn rank(queue: &Queue, per_repo: &BTreeMap<String, u32>, i: usize) -> (bool, bool, u32, usize) {
+/// memory reading, never from anything a box wrote. The last key is its place in line, `line[i]`
+/// ([`in_line`]), which is `i` for every job no bump has moved.
+fn rank(
+    queue: &Queue,
+    per_repo: &BTreeMap<String, u32>,
+    line: &[usize],
+    i: usize,
+) -> (bool, bool, u32, usize) {
     let job = &queue.jobs[i];
     (
         job.visiting(),
         !job.memory_hold,
         per_repo.get(&job.repo).copied().unwrap_or(0),
-        i,
+        line[i],
     )
+}
+
+/// Each job's place in line, by index into `queue.jobs`: the first-come key [`rank`] ends with.
+///
+/// **A bump moves a job ahead of its own box's waiting jobs and of no other box's** (SKEIN-1388:
+/// "a coordinator box can bump its own repo's jobs"). The waiting jobs of one box, taken apart by
+/// [`Job::memory_hold`] since that key comes before this one, keep between them exactly the places
+/// they had, and only share those places out again: the bumped first, the latest bump first, then
+/// the rest as skein first saw them. So every other box's job sits between the same jobs as before
+/// and its place in the queue does not move. A job that is not waiting keeps its own index.
+pub(crate) fn in_line(queue: &Queue) -> Vec<usize> {
+    let mut line: Vec<usize> = (0..queue.jobs.len()).collect();
+    let mut groups: BTreeMap<(&str, bool), Vec<usize>> = BTreeMap::new();
+    for (i, job) in queue.jobs.iter().enumerate() {
+        if job.state == "waiting" {
+            groups
+                .entry((job.box_name.as_str(), job.memory_hold))
+                .or_default()
+                .push(i);
+        }
+    }
+    for places in groups.into_values() {
+        let mut who = places.clone();
+        who.sort_by_key(|&i| {
+            let bumped = parse_stamp(&queue.jobs[i].bumped);
+            (bumped.is_none(), std::cmp::Reverse(bumped), i)
+        });
+        for (place, i) in places.into_iter().zip(who) {
+            line[i] = place;
+        }
+    }
+    line
+}
+
+/// Take up each box's asks to move one of its waiting jobs ahead of its others: a file named
+/// `<id>.bump` in its own drop-box, written by `skein-job bump <id>`. The file's contents are never
+/// read, only that the entry is there: so neither a link nor a FIFO can make skein read anything.
+/// Each one is removed once seen, so the same job can be asked for again later, and a job that is
+/// not waiting, or not this box's, is not moved. The directory is the identity, as for the job
+/// files: a box can name only its own jobs, since it can write only its own drop-box.
+pub fn take_bumps(requests: &Path, queue: &mut Queue, now: DateTime<Utc>) {
+    let Ok(boxes) = std::fs::read_dir(requests) else {
+        return;
+    };
+    for entry in boxes.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !crate::util::valid_name(&name) || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(entry.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let Some(id) = file
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(".bump"))
+                .filter(|id| id_is_nameable(id))
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            if let Some(job) = queue
+                .jobs
+                .iter_mut()
+                .find(|j| j.box_name == name && j.id == id && j.state == "waiting")
+            {
+                job.bumped = stamp(now);
+            }
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
 }
 
 fn cores_word(n: u32) -> String {
@@ -1186,6 +1279,7 @@ pub fn schedule(
                 holds_for_memory(job, have, mem_running, now) || (held && have > job.memory_need())
             });
     }
+    let line = in_line(queue);
     let mut left = waiting_order(queue);
     // The first job that did not fit, which holds what it waits for against every job after it:
     // its repo, and for one held for its memory, what the jobs it holds back are told.
@@ -1194,7 +1288,7 @@ pub fn schedule(
         let pick = left
             .iter()
             .enumerate()
-            .min_by_key(|&(_, &i)| rank(queue, &per_repo, i))
+            .min_by_key(|&(_, &i)| rank(queue, &per_repo, &line, i))
             .map(|(at, _)| at)
             .unwrap_or(0);
         let job = &mut queue.jobs[left.remove(pick)];
@@ -1553,6 +1647,8 @@ pub fn tick(
     };
     let was_running = granted(&queue);
     merge(&mut queue, &requests, &alive, repo_of, now);
+    // A box's asks to move one of its own waiting jobs ahead of its others (SKEIN-1388).
+    take_bumps(&places.requests, &mut queue, now);
     // The owner's stops, read from the host and never from a box's file (SKEIN-1422).
     let stops = read_stops(&stops_dir(places));
     apply_owner_stops(&mut queue, &stops, now);
@@ -2579,6 +2675,105 @@ mod tests {
         assert_eq!(pushy.jobs[0].position, Some(2), "{pushy:#?}");
         assert_eq!(pushy.jobs[0].granted_cores, 0, "{pushy:#?}");
         assert_eq!(pushy.jobs[0].reason, "another repo's job goes first");
+    }
+
+    /// **A box's bump moves its own job ahead of its own others, the latest bump first, and moves
+    /// no other box's job.**
+    ///
+    /// Two boxes of one repo, so the repo rule ranks them equal and only first-come orders them.
+    /// `web-main` holds both cores; then it files `j-a`, `web-lane` files `j-other`, `web-main`
+    /// files `j-b` and `j-c`, and `web-lane` files `j-other2`, in that order, a tick apart.
+    /// `web-main` bumps `j-c`: the line is `j-c, j-other, j-a, j-b, j-other2`, and `j-other` is
+    /// second as it was. It then bumps `j-b`, which goes first. A bump `web-main` writes naming
+    /// `web-lane`'s later job `j-other2`, which would put it ahead of `j-other` were it read, and
+    /// one naming its own running job, move nothing. Every bump file is gone once read. When the cores come free, the job granted
+    /// is the bumped one, so the scheduler orders by it and not only the views.
+    ///
+    /// What would make it fail, each run as a sabotage: [`rank`] ending with `i` rather than
+    /// `line[i]` (no bump moves anything); [`in_line`] grouping by repo rather than box (`j-other`
+    /// is pushed back to third); the `Reverse` taken out (the first bump stays ahead of the
+    /// second); [`take_bumps`] matching the id in any box (`j-other2` goes ahead of `j-other`); its
+    /// `remove_file` taken out (the files stay).
+    #[test]
+    fn a_bump_moves_a_boxs_own_job_ahead_of_its_others_and_no_other_boxs() {
+        let f = Fleet::new(&["web-main", "web-lane"]);
+        let repos = [("web-main", "web"), ("web-lane", "web")];
+        let limits = Limits {
+            oversubscribe: 1.0,
+            ..machine(2)
+        };
+        let bump = |b: &str, id: &str| {
+            std::fs::write(f.places.requests.join(b).join(format!("{id}.bump")), "").unwrap();
+        };
+        let line = |q: &Queue| -> Vec<String> {
+            waiting_order(q)
+                .iter()
+                .map(|&i| q.jobs[i].id.clone())
+                .collect()
+        };
+        f.submit("web-main", "j-run", 100, serde_json::json!({}));
+        assert_eq!(state_of(&f.tick(0, limits, &repos), "j-run"), "granted");
+        f.submit("web-main", "j-a", 101, serde_json::json!({}));
+        f.tick(2, limits, &repos);
+        f.submit("web-lane", "j-other", 102, serde_json::json!({}));
+        f.tick(4, limits, &repos);
+        f.submit("web-main", "j-b", 103, serde_json::json!({}));
+        f.tick(6, limits, &repos);
+        f.submit("web-main", "j-c", 104, serde_json::json!({}));
+        f.tick(8, limits, &repos);
+        f.submit("web-lane", "j-other2", 105, serde_json::json!({}));
+        let q = f.tick(9, limits, &repos);
+        assert_eq!(
+            line(&q),
+            ["j-a", "j-other", "j-b", "j-c", "j-other2"],
+            "before any bump"
+        );
+
+        bump("web-main", "j-c");
+        let q = f.tick(10, limits, &repos);
+        assert_eq!(
+            line(&q),
+            ["j-c", "j-other", "j-a", "j-b", "j-other2"],
+            "after bumping j-c"
+        );
+        assert_eq!(f.view("web-lane").jobs[0].position, Some(2));
+
+        bump("web-main", "j-b");
+        // Another box's job, and the box's own running one: neither moves.
+        bump("web-main", "j-other2");
+        bump("web-main", "j-run");
+        let q = f.tick(12, limits, &repos);
+        assert_eq!(
+            line(&q),
+            ["j-b", "j-other", "j-c", "j-a", "j-other2"],
+            "after bumping j-b"
+        );
+        assert_eq!(state_of(&q, "j-run"), "granted");
+        let places: BTreeMap<String, Option<usize>> = f
+            .view("web-main")
+            .jobs
+            .iter()
+            .map(|j| (j.id.clone(), j.position))
+            .collect();
+        assert_eq!(places["j-b"], Some(1), "{places:?}");
+        assert_eq!(places["j-c"], Some(3), "{places:?}");
+        assert_eq!(places["j-a"], Some(4), "{places:?}");
+        let lane = f.view("web-lane");
+        assert_eq!(lane.jobs[0].position, Some(2), "{lane:#?}");
+        assert_eq!(lane.jobs[1].position, Some(5), "{lane:#?}");
+        let left: Vec<_> = std::fs::read_dir(f.places.requests.join("web-main"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".bump"))
+            .collect();
+        assert!(left.is_empty(), "bump files left: {left:?}");
+
+        // The cores come free: the bumped job is the one granted.
+        f.live("web-main", 100, false);
+        let q = f.tick(14, limits, &repos);
+        assert_eq!(state_of(&q, "j-b"), "granted", "{q:#?}");
+        assert_eq!(state_of(&q, "j-other"), "waiting", "{q:#?}");
     }
 
     /// **A wrapper that dies frees its cores, though it never wrote that it was done.**
