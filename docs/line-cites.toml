@@ -1238,11 +1238,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"{}\", docker_not_pointed(&sandbox, &e));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/heal.rs:81"]
+["src/fleet/heal.rs:92"]
 line = "\"skein: the cockpit's door is not open in {sandbox} ({e}); a box in this fleet can bind \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/heal.rs:95"]
+["src/fleet/heal.rs:106"]
 line = "\"skein: could not point dockerd at the workload cgroup ({e}); containers in {sandbox} stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1589,7 +1589,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let check = HealthCheck::unsatisfied(detail, fix, costs.join(\"; and \"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/repair.rs:26"]
+["src/health/repair.rs:27"]
 line = "pub fn record_fleet_heal(outcome: &Result<(), String>) {"
 distant = "`record_fleet_heal`, the line that hands `heal_fleet`'s outcome to the `repairs` check; the module doc naming the check is at the top of the file (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]

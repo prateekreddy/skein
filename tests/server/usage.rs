@@ -334,6 +334,14 @@ fn a_usage_reading_is_re_read_when_the_hour_is_up_and_when_the_caller_asks() {
 /// So this is the assertion that a plain load with no cache is answered with the numbers, not with
 /// an empty state. The change that breaks it is exactly the alternative design: return early when
 /// `usage::cached()` is `None`, and scan on a detached task.
+///
+/// **The route has to be the one that reads** (SKEIN-1905). `warm_usage` is started before the
+/// port is served and ticks at once, storing a reading of its own — so a first request could find
+/// one already there and be answered from it, and the test passed with the route's cold path never
+/// run. So the host is made cold again after that tick: its reading and digests are
+/// removed, and a second transcript is added that the tick never saw. The tick's next run is an
+/// hour away, so a plain load that answers with two transcripts can only have been read by the
+/// route itself.
 #[test]
 fn the_first_usage_load_on_a_host_that_has_never_counted_takes_the_reading() {
     let home = usage_home("usage-cold");
@@ -347,14 +355,23 @@ fn the_first_usage_load_on_a_host_that_has_never_counted_takes_the_reading() {
     let (child, addr) = usage_server(&home);
     let _kid = Kid(child);
 
+    // The start-up tick's reading, taken away: the digests are written before the reading, so
+    // once the reading is there both are, and nothing else writes either until a request does.
+    the_start_up_reading_is_stored(&home);
+    for stored in ["usage.json", "usage-digests.json"] {
+        std::fs::remove_file(home.join(stored))
+            .unwrap_or_else(|e| panic!("the start-up reading left no {stored} to take away ({e})"));
+    }
+    add_transcript(&home, "two", "2026-09-02", USAGE_T2);
+
     // A plain load. No `?refresh=1` anywhere in this test.
     let first = usage_json(&addr, "/api/usage");
     assert_eq!(
-        first["transcripts_read"], 1,
-        "the first plain load did not read the fleet, so the pane's first ever open shows no \
-         figure and nothing will ever fetch again: {first}"
+        first["transcripts_read"], 2,
+        "the first plain load on a host with nothing stored did not read the fleet itself, so \
+         the pane's first ever open shows no figure and nothing will ever fetch again: {first}"
     );
-    assert_eq!(first["totals"]["tokens"], USAGE_TOKENS_1);
+    assert_eq!(first["totals"]["tokens"], USAGE_TOKENS_2);
     assert!(
         first["totals"]["cost"].as_f64().unwrap_or(0.0) > 0.0,
         "the cold read produced no cost: {first}"

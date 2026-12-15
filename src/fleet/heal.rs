@@ -67,10 +67,21 @@ pub fn heal_fleet() -> Result<(), String> {
     // The same call the cockpit's "apply now" makes, and for the same reason it is handed back to
     // the launcher rather than written from here: these numbers are a share of the *configured*
     // fleet size, and only the sandbox knows what it really got (see `fleet_limits`).
+    //
+    // The error names the launcher it ran and the cgroup tree it writes, because the launcher's
+    // own words may name neither (SKEIN-1905).
     own_sandbox(&sandbox)
         .exec(&ceilings_command(), Duration::from_secs(30))
         .map(|_| ())
-        .map_err(|e| format!("reapplying the shared ceilings in {sandbox}: {e}"))
+        .map_err(|e| {
+            format!(
+                "reapplying the shared ceilings in {sandbox}: the launcher at {} should write them \
+                 under the cgroup tree {} when run with --ceilings, and it failed: {}",
+                box_session_path(),
+                crate::util::cgroup_root(),
+                e.trim()
+            )
+        })
 }
 
 /// The fleet's door would not open, at a server start or a box start (SKEIN-752). Both of those

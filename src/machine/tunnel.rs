@@ -47,7 +47,7 @@ pub const DEFAULT_SSH_PORT: u16 = 22;
 /// the cockpit's 7878 and the machine port's 7879 and below the ephemeral range, and not measured
 /// against anything.
 pub const FIRST_LOCAL: u16 = 41000;
-const LOCALS: u16 = 2000;
+pub const LOCALS: u16 = 2000;
 
 /// The options every tunnel line carries, after `-N -L <forward> -p <port>`. The warden accepts a
 /// line with exactly these (`warden/src/doer.rs`, `TUNNEL_OPTIONS`); the two crates agree by a
