@@ -4,7 +4,7 @@
 //! one was compiled in that lane's own worktree, read off the paths in its debug info. It once read
 //! `…/.worktrees/rb-boxspec14` followed by an unrelated `src` literal as a second worktree,
 //! `rb-boxspec14src`, and refused the lane's own binary as built over by another lane. These run the
-//! script's `--whose` against a real git checkout with two real worktrees and a planted file.
+//! script's `--whose` against a real git checkout with three real worktrees and a planted file.
 //!
 //! **What would make them fail**: the name's boundary dropped from `whose` (`rb-lane` then `src:`
 //! reads as the real worktree `rb-lanesrc`); the worktree check dropped (`rb-lanesrcx`, glued but
