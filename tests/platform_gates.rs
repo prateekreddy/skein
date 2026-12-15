@@ -150,6 +150,10 @@ const GATED: &[(&str, &str)] = &[
         "without_a_job_cgroup_the_owners_stop_kills_a_child_the_job_sent_away_with_setsid",
         "finds the job's processes by `/proc/<pid>/environ` and runs util-linux `setsid -f`, which only Linux has",
     ),
+    (
+        "a_closed_listener_refuses_while_a_forked_child_holds_a_copy",
+        "forks a child that never execs and relies on Linux refusing a connect to a listener shut down for reading; macOS may answer `ENOTCONN` to that shutdown",
+    ),
 ];
 
 /// Every `.rs` file under `dir`, at any depth, sorted.

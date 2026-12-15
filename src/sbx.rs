@@ -928,7 +928,7 @@ mod tests {
         // And the reverse, so this is a fix rather than a suppression: when the box's session really
         // is gone, the board still says so. The socket file outlives the server, which is precisely
         // the husk-shaped case this test is about — one layer down.
-        drop(listening);
+        crate::testutil::close_listener(listening);
         assert_eq!(state_of(), "stale");
 
         forget_place("demo-task");
