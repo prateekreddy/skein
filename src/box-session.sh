@@ -2283,13 +2283,12 @@ else
   # box's runaway build from killing every other box in the sandbox.
   echo "skein: no cgroup delegation in this sandbox; $box runs WITHOUT a memory ceiling, so a runaway build in it can take the whole fleet down" >&2
 fi
-# Recorded in the box, and reported to skein. The file is the box's own copy and nothing on the host
-# can read it — `$root` is inside the sandbox — which is why "nothing read it" was true for as long
-# as it existed. The report goes out the way the anchor and the launcher revision do: over the
-# channel skein already opened, into the placement record, where the board reads it for free.
-# Renamed over its target like every write under `$root` (SKEIN-1255).
-open_new "$root" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && land_new =rw || drop_new
-printf "SKEIN_LIMITS %s\n" "$limits_state"
+# Recorded in the box's host state directory, where skein reads it (`fleet::limits::ceiling_said`,
+# SKEIN-1518 slice 5): the one half of the ceiling skein cannot decide in advance, whether the
+# write took. Not under `$root`, which every box writes, so a box cannot make itself read as capped;
+# `$state` is bound into a covered box read-only, and its path is the same on the host. Renamed
+# over its target like every file this launcher writes (SKEIN-1255).
+open_new "$state" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && land_new =rw || drop_new
 
 # No box is handed the sandbox's placeholder Anthropic key (SKEIN-1813).
 #

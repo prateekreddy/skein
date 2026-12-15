@@ -22,7 +22,7 @@ drift with every edit; the landmark in the third column is what to search for.
 | G | 1306–2005 | `seed_paths=`, `merge_login`, `skein_telemetry=` | seeded dotfiles, login merge, `.claude.json` and settings writes | sandbox home, `SKEIN_BOX_TELEMETRY` |
 | H | 2005–2165 | `binds=(--bind-fd`, `overlay_paths` | the private home, overlays, read-only paths | box root, `$HOME` |
 | I | 2165–2318 | `sudo_real=`, `start_id=` | the sudo shim; a live session kept; the start id | none |
-| J | 2318–2421 | `cgroup_root=` | the box's cgroup and ceiling; prints `SKEIN_LIMITS` | `<limits>` positional |
+| J | 2318–2421 | `cgroup_root=` | the box's cgroup and ceiling; writes whether it took to `limits.state` in `$state` (slice 5) | `<limits>` positional |
 | K | 2421–2458 | `proxy-managed`, drop-boxes, outbox | placeholder key dropped; the box's request drop-boxes | none |
 | L | 2458–3057 | `if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]` | **the walls**: mount cover, fleet root, state, `private/`, repo caches and tools, `/run`, peer network, shell env file | `SKEIN_BOX_PRIVILEGED`, `SKEIN_FLEET_MOUNTS`, `SKEIN_BOX_STORE`, `SKEIN_BOX_MASTER`, `SKEIN_BOX_KINDS` |
 | M | 3057–3061 | `announce="${SKEIN_BOX_NOTICE-}"` | nothing now: prints the spec's notice (slice 1) | `SKEIN_BOX_NOTICE` |
@@ -65,10 +65,18 @@ drift with every edit; the landmark in the third column is what to search for.
    under real bwrap, its in-box reads unchanged and its record checks reading the spec;
    `a_spec_names_the_depot_entries_its_box_is_given` at the spec, which publishes entries into a
    pinned depot and builds the spec with `for_box`.
-5. **Limits (B, J)**. The spec carries ceilings as numbers; the launcher (or skein through the
-   sandbox) writes the cgroup. The one fact skein cannot know in advance, whether the write took,
-   stays a result in `limits.state` rather than a printed line. Proof: `src/fleet/limits.rs`'s
-   launcher tests and `tests/fleet_launch/crosscg.rs`.
+5. **Limits (B, J)** (done, slice 5). The spec carries the ceilings (`BoxSpec::limits`,
+   `fleet_limits`, `guarantees`, `cgroup_root`) and the launcher writes the cgroup, because only a
+   shell that is about to become the box can put itself in it. The one fact skein cannot know in
+   advance, whether the write took, is a result in `limits.state` rather than a printed line: the
+   `SKEIN_LIMITS` line and `limits_from_launch` are gone, and `fleet::ceiling_said` reads the file.
+   It moved from the box's root to its host state directory, `$state`, for the reason the line
+   was read first-wins: every box writes its root, so a file there is one a box could rewrite to
+   read as capped, while a covered box has `$state` read-only. `$state` is the same path on the
+   host, so the read is not a crossing. Proof: `src/fleet/limits.rs`'s launcher tests, which run
+   the block up to that write; `the_ceiling_a_start_records_is_the_one_the_launcher_left_in_host_state`
+   at the read; and `tests/fleet_launch/start.rs`, under real bwrap, which requires the record's
+   ceiling to be the file's.
 6. **Home and login (F, G, H)** (not moved, slice 6: read and declined). File writes into
    descriptors pinned against links (SKEIN-1254); moved only with the pinning, never as path
    writes. Asked of each part, what the spec could own:

@@ -1343,9 +1343,9 @@ fn cmd_doctor() -> Result<(), String> {
     // whether a given box is inside it. A box that never joined a cgroup is outside every number
     // printed above, and it is the box whose runaway build ends the sandbox.
     //
-    // Free: the answer is in each box's placement record, which the board already reads. There is
-    // nothing on the host to read instead — `limits.state` lives in the box's own root, inside the
-    // sandbox — which is why nothing reported this until the launcher started saying it out loud.
+    // Free: the answer is in each box's placement record, which the board already reads, copied
+    // there by the start from the `limits.state` the launcher leaves in the box's host state
+    // directory (`fleet::ceiling_said`).
     {
         let uncapped = skein::health::uncapped_boxes();
         if uncapped.is_empty() {

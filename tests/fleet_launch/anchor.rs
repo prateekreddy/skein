@@ -8,7 +8,7 @@ use skein::fleet::stamp_anchor;
 fn end_box(name: &str, anchor: Option<u32>) {
     let limits = fs::read_to_string(format!(
         "{}/limits.state",
-        box_root(&skein::util::Name::new(name).unwrap())
+        box_state(&skein::util::Name::new(name).unwrap())
     ))
     .unwrap_or_default();
     let _ = Command::new("tmux")

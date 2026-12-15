@@ -77,8 +77,8 @@ fn start_visiting_box_inner(name: &Name) -> Result<(), String> {
                 .map(launcher_from_launch)
                 .unwrap_or_default(),
             ceiling: launched
-                .as_deref()
-                .map(limits_from_launch)
+                .as_ref()
+                .map(|_| ceiling_said(name))
                 .unwrap_or_default(),
             scoped: born.as_ref().map(|b| b.scoped),
             exposure: born.as_ref().map(|b| b.exposure.spelled().to_string()),
