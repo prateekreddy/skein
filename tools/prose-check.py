@@ -68,7 +68,15 @@ and every `§` chained after it with `,`, `/`, `and` or `or`. SKEIN-1530 renumbe
 moved its history to `docs/decisions/`, and 170 such references across 73 files went on naming
 sections that had become other sections or none (SKEIN-1934). The page's headings are the list, read
 on every run. A reference preceded by `old` or `previous` is about the page before, and is skipped.
-A bare `§N` is not read: most of the tree's are about the file they sit in. See `bad_sections`.
+See `bad_sections`.
+
+WHAT IS CHECKED, six. A `§N` outside Markdown that names no document: in a code comment, a string,
+a TOML note. 260 of them, in 100 files, still used the numbers the architecture had before
+SKEIN-1530 and so pointed at the wrong section or none, and nothing could find them, because a bare
+number names nothing to check (SKEIN-1958). So the number names its document right beside it:
+`architecture §2.3`, `docs/designs/one-outbox.md` §4, §6 of `docs/delivery.md`, RFC 6455 §5.1, and
+a chain (`§8.1, §8.4`) shares the first one's. Markdown is not read: a bare `§` there is a section
+of the page it is on. See `bare_sections`.
 
 WHAT IS NOT, and deliberately. Prose that describes something without naming it is untouched;
 this is a spell-check for identifiers, not a fact-checker. It cannot tell you a sentence is
@@ -1845,8 +1853,9 @@ def architecture_sections(text=None):
     return set(re.findall(r"^#{2,3} (\d+[a-z]?(?:\.\d+)*)\.? ", text, re.M))
 
 
-def section_refs(text):
-    """[(line, whole, [number, ...])] for each reference into the architecture in `text`."""
+def joined_lines(text):
+    """`text` with each line break and the comment leader after it folded to one space, the offset
+    in `text` of each character of that, and where each line of `text` starts."""
     starts = [0] + [m.end() for m in re.finditer("\n", text)]
     pieces, origin, at = [], [], 0
     for m in LINE_JOIN.finditer(text):
@@ -1857,7 +1866,12 @@ def section_refs(text):
         at = m.end()
     pieces.append(text[at:])
     origin.extend(range(at, len(text)))
-    joined = "".join(pieces)
+    return "".join(pieces), origin, starts
+
+
+def section_refs(text):
+    """[(line, whole, [number, ...])] for each reference into the architecture in `text`."""
+    joined, origin, starts = joined_lines(text)
     out = []
     for rx in (ARCH_REF, ARCH_REF_AFTER):
         for m in rx.finditer(joined):
@@ -1900,6 +1914,43 @@ def bad_sections(sources=None, sections=None):
     return found
 
 
+# A `§` outside Markdown says which document it is a section of (SKEIN-1958). The document is a
+# Markdown file (`docs/designs/one-outbox.md` §4, box-plugin.md §2.1, §4 of `docs/delivery.md`), an
+# RFC or a tracker item, written right beside the number or the chain it starts; or it is the
+# architecture, which `ARCH_REF` reads. The two ledgers in `TOML_PROSE_EXEMPT` are not read either:
+# they quote other files' lines as they are.
+DOC_NAME = r"(?:[\w./-]*\w\.md|RFC \d+|SKEIN-\d+)"
+_REFS = r"(" + _ONE + r"(?:" + _CHAIN + _ONE + r")*)"
+DOC_REF = re.compile(DOC_NAME + r"[`\]]*(?:\([^)\s]*\))?(?:'s)?[ ]*" + _REFS)
+DOC_REF_AFTER = re.compile(_REFS + r",? of (?:the )?[`\[]*" + DOC_NAME)
+ANY_SECTION = re.compile(_ONE)
+
+
+def is_code(rel):
+    """Whether `rel` is a file the bare-`§` rule reads: anything tracked but Markdown and ledgers."""
+    return not rel.endswith(".md") and os.path.basename(rel) not in TOML_PROSE_EXEMPT
+
+
+def bare_sections(sources=None):
+    """{label: [(line, text)]} for each `§N` in code that names no document (SKEIN-1958)."""
+    sources = section_sources() if sources is None else sources
+    found = {}
+    for label, text in sources:
+        if not is_code(label):
+            continue
+        joined, origin, starts = joined_lines(text)
+        named = set()
+        for rx in (ARCH_REF, ARCH_REF_AFTER, DOC_REF, DOC_REF_AFTER):
+            for m in rx.finditer(joined):
+                named.update(range(m.start(1), m.end(1)))
+        for m in ANY_SECTION.finditer(joined):
+            if m.start() in named:
+                continue
+            line = bisect.bisect_right(starts, origin[m.start()])
+            found.setdefault(label, []).append((line, joined[max(0, m.start() - 40) : m.end()]))
+    return found
+
+
 SELF_CHECK_SECTIONS = {"1", "2", "2.1", "9"}
 SELF_CHECK_SECTION_PROSE = [
     ("fixture.rs", "// fine (architecture " + "§2.1), and so is `docs/architecture.md` §9.\n"),
@@ -1907,6 +1958,12 @@ SELF_CHECK_SECTION_PROSE = [
     ("chain.md", "kept (architecture §1, " + "§13a); and §2.5 of the architecture is gone too.\n"),
     ("old.toml", "# held the old architecture.md " + "§14, which is history and is skipped.\n"),
     ("index.md", "the repo's ARCHITECTURE.md " + "§4 is another document.\n"),
+]
+SELF_CHECK_BARE_PROSE = [
+    ("named.rs", "// (`docs/designs/one-outbox.md` " + "§4, §2.2) and §6 of\n// `docs/delivery.md`.\n"),
+    ("rfc.rs", "/// unmasked (RFC 6455 " + "§5.1), and architecture §2.3's Source.\n"),
+    ("bare.rs", "/// the rule of " + "§9.5 R8, and of the design's §2.2.\n"),
+    ("page.md", "a section of this page, " + "§3, is not read.\n"),
 ]
 
 
@@ -2108,6 +2165,17 @@ def self_check():
             "prose-check: the section rule is broken — against a page of four sections it did not "
             "find exactly the references to sections the page has not got\n"
             "  want %r\n  got  %r" % (want_sections, got_sections)
+        )
+    # THE BARE-SECTION RULE (SKEIN-1958): a document named before the number, after it across a
+    # line break, an RFC, and a chain are named; a number with none beside it is not, and a
+    # Markdown page's own numbers are never read.
+    bare = bare_sections(SELF_CHECK_BARE_PROSE)
+    want_bare = {"bare.rs": [1, 1]}
+    got_bare = {k: [n for n, _ in v] for k, v in bare.items()}
+    if got_bare != want_bare:
+        raise SystemExit(
+            "prose-check: the bare-section rule is broken — it did not find exactly the two `§` "
+            "that name no document\n  want %r\n  got  %r" % (want_bare, got_bare)
         )
     # THE SYMBOL RULE, against a tree of one function. The prose beside it names a TRUNCATION of
     # that function's name, which is the whole of SKEIN-610: a name that is only a prefix of a real
@@ -2454,6 +2522,7 @@ def main():
     cited = bad_citations(notes=dated, excused=excused)
     section_texts = section_sources()
     sectioned = bad_sections(section_texts)
+    unnamed = bare_sections(section_texts)
 
     if "--show" in sys.argv:
         for name in sorted(found):
@@ -2483,6 +2552,10 @@ def main():
                 print(f"{label}:{line}  {text}  (no §{', §'.join(missing)})")
         print(f"{sum(len(v) for v in sectioned.values())} architecture section reference(s) to "
               f"a section the page has not got")
+        for label in sorted(unnamed):
+            for line, text in unnamed[label]:
+                print(f"{label}:{line}  …{text}  (names no document)")
+        print(f"{sum(len(v) for v in unnamed.values())} section reference(s) naming no document")
         return 0
 
     spec = load_spec()
@@ -2671,8 +2744,19 @@ def main():
                 f"prose-check: {label}:{line} cites `{text}`, and docs/architecture.md has no "
                 f"§{', §'.join(missing)}\n"
                 f"             rule: SKEIN-1530 renumbered that page and moved its history to "
-                f"docs/decisions/. Its §11 says where each old section went: cite the section "
-                f"that holds the claim now, or the decision record the text moved to (SKEIN-1934)"
+                f"docs/decisions/, and each record there names the old sections it keeps: cite "
+                f"the section that holds the claim now, or the record the text moved to under "
+                f"its old number (SKEIN-1934)"
+            )
+    # The bare-section rule. No allow-list either: the tree is at zero.
+    for label in sorted(unnamed):
+        for line, text in unnamed[label]:
+            problems.append(
+                f"prose-check: {label}:{line} cites a section, `…{text}`, and names no document\n"
+                f"             rule: a § outside Markdown names its document beside it — "
+                f"`architecture §2.3`, `docs/designs/one-outbox.md` §4, RFC 6455 §5.1. A bare number "
+                f"kept pointing at the architecture's old sections after SKEIN-1530 renumbered "
+                f"them, and nothing could tell (SKEIN-1958)"
             )
     for p in problems:
         print(p + "\n")
@@ -2696,6 +2780,8 @@ def main():
         f"{misqualifications} mention(s)); "
         f"every `architecture §N` names a section docs/architecture.md has "
         f"({sum(len(section_refs(x)) for _, x in section_texts)} reference(s)); "
+        f"every `§N` outside Markdown names its document "
+        f"({sum(len(ANY_SECTION.findall(x)) for l, x in section_texts if is_code(l))} reference(s)); "
         f"every `file:line` citation names a file that exists and a line inside it "
         f"({rotted} deferred in docs/prose-debt.toml{dated_note(dated)}"
         f"; {len(excused)} declared historical in docs/line-cites.toml)"
