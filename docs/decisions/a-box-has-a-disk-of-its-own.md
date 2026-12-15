@@ -36,13 +36,13 @@ microVM, and every box is a bwrap namespace inside that container.
 | kernel | Linux 7.0.14, arm64, 16k pages | `uname -a` |
 | what `/boxes` is | the container's overlayfs root. Its upper layer is on `/dev/vdb`, ext4, 120 GiB, currently 92% used (9.2 GB free) | `findmnt -T /boxes`, `/proc/partitions`, `/sys/fs/ext4/vdb`, `df` |
 | quotas on that ext4 | mounted with `noquota` | `/proc/fs/ext4/vdb/options` |
-| quota support in the kernel at all | **none.** `sys_quotactl` is only a weak stub, there is no `dquot_*` code, and `/proc/sys/fs/quota` does not exist | `grep quotactl /proc/kallsyms` shows `W __arm64_sys_quotactl` |
+| quota support in the kernel at all | **none.** the kernel's quotactl system call is only a weak stub, there is no `dquot_*` code, and `/proc/sys/fs/quota` does not exist | `grep quotactl /proc/kallsyms` shows `W __arm64_sys_quotactl` |
 | XFS project quotas | XFS is built in, but with no quota code (no `xfs_qm_*` symbols) | `/proc/kallsyms` |
 | btrfs (subvolume qgroups) | not in the kernel | `/proc/filesystems` |
-| loop devices | the driver is built in (`loop_configure`, `lo_fallocate`); `max_loop=8` devices are pre-made; `/dev/loop-control` is char 10:237 | `/sys/block/loop*`, `/sys/module/loop/parameters`, `/proc/misc` |
-| freeing space through a loop device | possible: the loop driver's `lo_fallocate` and overlayfs's `ovl_fallocate` both exist, so a discard inside an image can punch a hole in the image file on vdb. vdb itself is mounted with `discard` | `/proc/kallsyms`, `/proc/fs/ext4/vdb/options` |
+| loop devices | the driver is built in (its configure and fallocate functions are in the kernel's symbol table); `max_loop=8` devices are pre-made; `/dev/loop-control` is char 10:237 | `/sys/block/loop*`, `/sys/module/loop/parameters`, `/proc/misc` |
+| freeing space through a loop device | possible: the loop driver and overlayfs both have a fallocate function in the kernel, so a discard inside an image can punch a hole in the image file on vdb. vdb itself is mounted with `discard` | `/proc/kallsyms`, `/proc/fs/ext4/vdb/options` |
 | FUSE | built in (`fuse`, `fuseblk`), but `/dev/fuse` does not exist in the container's `/dev` | `/proc/filesystems`, `ls /dev` |
-| tools | `mkfs.ext4`, `mke2fs`, `losetup` and `mount` are installed in the sandbox. `fuse2fs`, `xfs_quota`, `setquota` and `btrfs` are not | `which` |
+| tools | `mkfs.ext4`, `mke2fs`, `losetup` and `mount` are installed in the sandbox. `fuse2fs`, the XFS quota tool, `setquota` and `btrfs` are not | `which` |
 | sandbox root | the fleet container runs in the initial user namespace with every capability in its bounding set (`CapBnd 000001ffffffffff`), no seccomp, and `sudo -n` works for the launcher (`box-session.sh` already uses it for cgroups at every box start; `docs/inventory.md` §1.2) | `/proc/1/status`, `/proc/1/uid_map` |
 | the container's `/dev` | a minimal 64 MB tmpfs: `null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx`. **No loop nodes, no `loop-control`, no `fuse`** | `ls /dev` |
 | Docker | the fleet's dockerd keeps its data on a separate disk, `/dev/vdd`, 80 GiB, ext4, `noquota` | `findmnt`, `/proc/fs/ext4/vdd/options` |
@@ -51,7 +51,7 @@ microVM, and every box is a bwrap namespace inside that container.
 not work in one:
 
 - **Whether the container's device cgroup lets sandbox root use loop devices.** Sandbox root has
-  `CAP_MKNOD` and `CAP_SYS_ADMIN`, so it can create `/dev/loop-control` and mount. But Docker
+  CAP_MKNOD and CAP_SYS_ADMIN, so it can create `/dev/loop-control` and mount. But Docker
   attaches a device filter to a container that is not `--privileged`, and a minimal `/dev` suggests
   this one is not. If loop devices (block major 7) are denied, attaching an image fails with
   "Operation not permitted". Only a probe run as sandbox root can tell, and that touches the live
@@ -82,7 +82,7 @@ works on this fleet as it stands.
 ## 2. Today's disk machinery, traced
 
 The item asks for one list of what is on disk and one remover. Measured on `rebuild/disklimit`
-(from master `9db48141`), callers counted with `grep -rnw <name> src tests`.
+(branched from master on 2026-12-15), callers counted with `grep -rnw <name> src tests`.
 
 ### 2.1 Lists: eleven, built in four places
 
@@ -100,10 +100,10 @@ The item asks for one list of what is on disk and one remover. Measured on `rebu
 | resize backups | `resize_backups` | the same | no, prints a command |
 | Docker volumes nothing uses | `docker_volumes` | the same | no, prints a command |
 
-There were also two different searches for cargo build directories: `cargo_build_dirs` in
-`disk.rs`, which follows links and walks four levels from the box root, and `build_dirs` in
-`clean.rs`, which never follows a link, stays on one device, and walks five levels under `home`,
-`tree` and `vartmp`. So the same directory could be on one list and not the other. Worse, a box's
+There were also two different searches for cargo build directories: one in `disk.rs`, which
+followed links and walked four levels from the box root, and `build_dirs` in `clean.rs`, which
+never follows a link, stays on one device, and walks five levels under `home`, `tree` and
+`vartmp`. So the same directory could be on one list and not the other. Worse, a box's
 link to a directory outside the box was followed. `stale_build_advice` then printed a `find …
 -delete` over a directory that was not the box's. This lane merges the two (section 7).
 
@@ -337,7 +337,7 @@ still there. Each test is proved by breaking that one refusal and watching it fa
 ## 7. The step taken now: one search for build directories
 
 `orphaned_builds` and `stale_builds` now find cargo targets with `build_dirs`, the clean list's
-search: no link followed, one device. They no longer use their own `cargo_build_dirs`, which is
+search: no link followed, one device. Their own search, which followed links, is
 deleted. Every candidate needs this, because one list needs one search. It also closes a real
 fault: a box's link to a directory outside the box made the doctor print `find <outside> … -delete`
 under that box's name. The test is
@@ -382,7 +382,7 @@ switch on and off, and a note does not need to carry a figure.
   and sandbox root), a fixture box filling its image gets ENOSPC, while a second box writes 1 GB
   and the substrate's free space does not move. The limits plus the reserve are no larger than
   vdb, which the code refuses to break.
-- **The disk nags stop.** The per-box hold, the hourly repeat (`DISK_EVERY`), the fleet-level
+- **The disk nags stop.** The per-box hold, the hourly repeat in `skein-resources`, the fleet-level
   "biggest box" note and the over-share asks are deleted, not silenced. What is left is the 90% tell
   and the ballast tell, each once per crossing. A week of transcripts from the synapse boxes shows
   no disk text beyond those.
