@@ -188,18 +188,22 @@ impl Place {
             // session's, since a domain cannot be joined: a crossing and the session cannot
             // signal each other or read each other's `/proc`. A fleet with no skein installed at
             // `fleet::skein_cli_path` crosses unscoped, as its boxes start unscoped.
+            //
+            // **And before the hop, it joins the box's cgroup** (SKEIN-1902; [`Self::join`]), so
+            // the order is: cgroup, namespaces, signal scope, command.
             Where::Shared { ns_pid, .. } => {
                 let mut argv = Self::path_pin();
                 argv.extend([
                     "bash".to_string(),
                     "-c".into(),
                     format!(
-                        "{}{}{}{}exec env \"${{skein_odd[@]}}\" SKEIN_IN_BOX=1 {} -- \
+                        "{}{}{}{}{}exec env \"${{skein_odd[@]}}\" SKEIN_IN_BOX=1 {} -- \
                          ${{skein_scope[@]+\"${{skein_scope[@]}}\"}} \"$@\"",
                         self.guard(),
                         keep_only_listed(),
                         as_the_session_holds(*ns_pid),
                         Self::scope(),
+                        self.join(),
                         self.nsenter()
                     ),
                     "bash".into(),
@@ -275,6 +279,56 @@ impl Place {
                 ),
             ]
         })
+    }
+
+    /// The shell that moves the crossing into the box's cgroup before it crosses (SKEIN-1902).
+    ///
+    /// **`nsenter` enters a box's namespaces and not its cgroup**, and the cgroup is what the
+    /// box is as a set of processes: its memory ceiling and floor, its CPU weight, the in-use scan
+    /// (`fleet::BoxProcesses`, which names a process's box by `/proc/<pid>/cgroup`) and the
+    /// `cgroup.kill` a stop writes. So everything skein started in a box from outside — a resume
+    /// agent and its builds, the pane observer, a git hook — ran beside the box rather than in it,
+    /// unbounded, unseen by the scan, and ended at stop only by the namespace sweep.
+    ///
+    /// It writes its own pid, `$$`, which every word after it keeps: `env`, `nsenter` and the
+    /// scope each `exec`, so the command the caller appends runs as this same process and
+    /// everything it starts is born in the box's cgroup. The box's processes live in its leaf,
+    /// `<box>/box` (`jobs::cgroup::BOX_LEAF`), when the launcher made one, and in `<box>` itself
+    /// when it did not, so that is the order it looks in.
+    ///
+    /// **Here, at fleet scope, before the hop**, for the reason the launcher writes the session's:
+    /// past `nsenter` the crossing is in the box's user namespace, where `sudo` has nothing to
+    /// escalate to. The box cgroups are root's, so the write is tried directly first (a tree a test
+    /// owns) and then through `sudo -n`, as `jobs::cgroup` writes them.
+    ///
+    /// **Nothing to join is not a refusal.** A box with no cgroup (`uncapped no-cgroup-root`,
+    /// `no-cgroup-delegation`) has none for a crossing either, and its `limits.state` already says
+    /// so; a write the sandbox refuses leaves the crossing where it was, as it always was, rather
+    /// than failing a command over its accounting. Quiet, because a crossing's stderr is the
+    /// command's.
+    ///
+    /// The path is spelled here rather than called from `fleet::box_cgroup`, as [`Self::scope`]
+    /// spells the skein path: `place` reaches into `fleet` for nothing (SKEIN-22). A test process
+    /// that has pinned no cgroup root joins nothing, for the reason [`Self::scope`] gives.
+    fn join(&self) -> String {
+        let pinned = std::env::var_os("SKEIN_TEST_CGROUP_ROOT").is_some_and(|v| !v.is_empty());
+        if crate::util::in_test() && !pinned {
+            return String::new();
+        }
+        let cg = sh_quote(&format!(
+            "{}/skein/{}",
+            crate::util::cgroup_root(),
+            self.name
+        ));
+        format!(
+            "skein_cg={cg}\n\
+             [ -d \"$skein_cg/box\" ] && skein_cg=\"$skein_cg/box\"\n\
+             if [ -f \"$skein_cg/cgroup.procs\" ]; then\n\
+             \x20 {{ echo $$ > \"$skein_cg/cgroup.procs\"; }} 2>/dev/null \\\n\
+             \x20   || sudo -n sh -c 'echo \"$1\" > \"$2\"' _ $$ \"$skein_cg/cgroup.procs\" \
+             >/dev/null 2>&1 || :\n\
+             fi\n"
+        )
     }
 
     /// The `nsenter` invocation itself, without the guard in front of it.
