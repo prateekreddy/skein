@@ -938,5 +938,6 @@ depends_on = ["boxfile", "config", "fleet", "jobs", "machine", "repos", "runtime
 # that keeps a ref from being given twice. `config` for skein's home, where the refs are kept.
 # `util` for the locked read-change-write of that file. `diskask` for `gb`, so a disk row's
 # sentence says sizes the way its headline does. It knows no row: the queue hands it keys, so the
-# queue depends on it and not the other way round.
-depends_on = ["config", "diskask", "util"]
+# queue depends on it and not the other way round. `apiauth` for `Surface`: each kind's floor is
+# the lowest surface allowed to answer it, and the surface is the credential's (SKEIN-1565).
+depends_on = ["apiauth", "config", "diskask", "util"]
