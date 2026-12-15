@@ -19,9 +19,11 @@ that were not there — `gitgate -> apiauth` because both used the word `token`.
    "(separate binary)" — it is what a compromised skein has to get past, so a shared library would be
    a shared blast radius. That boundary is enforced by nothing except nobody having written the
    dependency, so this checks the manifest and the source both.
-4. **The destination table is consistent with itself.** `[destination.*]` is architecture.md §14.
-   Every dependency it names must be a module it declares, and the graph must be acyclic. §14 is a
-   design nobody can run yet; this is the only way it can be wrong out loud rather than quietly.
+4. **A destination table, if one is written, is consistent with itself.** `[destination.*]` held
+   the old architecture.md §14, a design nobody could run yet. It was removed when that document
+   was rewritten to describe only what exists (docs/decisions/five-nouns-replace-the-primitives.md),
+   and an empty table passes. Should one return, every dependency it names must be a module it
+   declares, and the graph must be acyclic.
 
 Two deliberate exclusions. **Test code is not an architectural dependency** — a fixture reaching
 across modules says nothing about the design — so every `#[cfg(test)]` item is cut before reading,

@@ -11,7 +11,7 @@ of them; every other document that mentions them points here:
 | document | what it is |
 |---|---|
 | [`docs/inventory.md`](docs/inventory.md) | **what skein actually does**, derived from the code — start here if you want the truth about today |
-| [`docs/architecture.md`](docs/architecture.md) | **the destination design** — five primitives, and every feature written as a composition of them |
+| [`docs/architecture.md`](docs/architecture.md) | **what skein is built from** — five nouns (state, request, signal, act, reconciler), as the code on `master` has them; why, and what it used to be, is in `docs/decisions/` |
 | [`docs/delivery.md`](docs/delivery.md) | **the sequence** — order, migration, and the landmines |
 
 There was a fourth, the acceptance gate that audited the old cockpit page's capabilities; the owner
@@ -95,8 +95,9 @@ page's predecessor was not, is **derive, do not assert** — stated once, at the
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 If you are about to add a paragraph here explaining how some part of skein works — that paragraph
-belongs in `docs/architecture.md` if it is about the destination, or `docs/inventory.md` if it is
-about the code as it stands, and both of those will make you cite something. Adding it here is how
+belongs in `docs/architecture.md` if it is about what skein is built from, or `docs/inventory.md`
+if it is a measurement of the code, and both of those will make you cite something. A design that is
+not yet code belongs in neither: it waits in its tracker item. Adding it here is how
 this file got the way it was.
 
 ## The old content

@@ -77,17 +77,17 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return { title: \"skein does not serve this page's address\","
 cited_by = ["docs/recovery-survey.md"]
 
-["docs/architecture.md:612"]
-line = "## 8. The host warden"
-cited_by = ["docs/decisions/warden-or-prompt.md"]
-
-["docs/architecture.md:682"]
-line = "### 8.3 Capabilities are compiled"
-cited_by = ["docs/decisions/warden-or-prompt.md"]
-
-["docs/architecture.md:1821"]
+["docs/decisions/a-box-is-covered-not-enumerated.md:465"]
 line = "everything above it.** `fleet::install_docker_config` points the sandbox's dockerd at the workload"
 cited_by = ["docs/threat-model.md"]
+
+["docs/decisions/the-warden-is-a-separate-host-service.md:173"]
+line = "### 8. The host warden"
+cited_by = ["docs/decisions/warden-or-prompt.md"]
+
+["docs/decisions/the-warden-is-a-separate-host-service.md:243"]
+line = "#### 8.3 Capabilities are compiled"
+cited_by = ["docs/decisions/warden-or-prompt.md"]
 
 ["docs/inventory.md:24"]
 line = "| publish a port | `sbx ports --publish`; withdraw it with `sbx ports --unpublish` (`sbx ports --help`). An earlier revision of this row said **no unpublish exists**, quoting a nine-verb list recalled from memory — it is false, and the port-burning dance it justified in `ensure_fleet_agent_port` was built on it |"
@@ -98,9 +98,13 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:608"]
+["docs/modules.toml:518"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
+
+["src/act.rs:75"]
+line = "pub enum Act {"
+cited_by = ["docs/architecture.md"]
 
 ["src/announce.rs:594"]
 line = "#[cfg(test)]"
@@ -857,15 +861,15 @@ cited_by = ["docs/threat-model.md"]
 
 ["src/box-session.sh:2696"]
 line = "# Absent variable ⇒ no cover, deliberately. A launcher already installed in a running sandbox"
-cited_by = ["docs/architecture.md"]
+cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md"]
 
 ["src/box-session.sh:2721"]
 line = "binds+=(--tmpfs \"$fleet_mount\")"
-cited_by = ["docs/architecture.md", "docs/decisions/shared-home-outside-claude.md", "docs/threat-model.md"]
+cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/shared-home-outside-claude.md", "docs/threat-model.md"]
 
 ["src/box-session.sh:2729"]
 line = "binds+=(--bind \"$SKEIN_BOX_STORE\" \"$SKEIN_BOX_STORE\")"
-cited_by = ["docs/architecture.md", "docs/decisions/shared-home-outside-claude.md"]
+cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/shared-home-outside-claude.md"]
 
 ["src/box-session.sh:2738"]
 line = "box_shared_home=\"${SKEIN_BOX_STORE%/*}/shared-home\""
@@ -983,7 +987,7 @@ cited_by = ["docs/prose-symbols.toml"]
 
 ["src/doorway.rs:64"]
 line = "pub const INHERITED_ONLY: &str = \"SKEIN_LISTEN_INHERITED_ONLY\";"
-cited_by = ["docs/architecture.md"]
+cited_by = ["docs/decisions/the-cockpit-port-is-never-free.md"]
 
 ["src/doorway.rs:80"]
 line = "pub fn descriptor(fds: Option<&str>, pid: Option<&str>, me: u32) -> Result<Option<RawFd>, String> {"
@@ -1123,7 +1127,7 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/create.rs:325"]
 line = "for path in [repo.store.clone()] {"
-cited_by = ["docs/architecture.md"]
+cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md"]
 
 ["src/fleet/create.rs:600"]
 line = "pub fn fleet_exists(sandbox: &str) -> bool {"
@@ -1333,7 +1337,7 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/start.rs:198"]
 line = "fn mount_manifest(name: &str, tell: &mut dyn FnMut(&str)) -> String {"
-cited_by = ["docs/architecture.md"]
+cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md"]
 
 ["src/fleet/start.rs:458"]
 line = "format!(\"box {name} was not placed, so this start stopped: run `skein start {name}` again\")"
@@ -1703,6 +1707,10 @@ cited_by = ["docs/designs/one-outbox.md"]
 line = "history: home.join(\"memory-history\").join(repo),"
 cited_by = ["docs/designs/move-a-repo.md"]
 
+["src/outbox.rs:38"]
+line = "pub const KINDS: &[&str] = &["
+cited_by = ["docs/architecture.md"]
+
 ["src/place/argv.rs:200"]
 line = "\"{}{}{}{}{}exec env \\\"${{skein_odd[@]}}\\\" SKEIN_IN_BOX=1 {} -- \\"
 cited_by = ["docs/threat-model.md"]
@@ -1867,7 +1875,7 @@ cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 ["src/repos/mirror.rs:319"]
 line = "/// A repo's files, read out of its **mirror** rather than off somebody's disk."
 distant = "the doc comment that opens `repos::Tree`'s item; the `pub struct Tree` it documents is at :312, past the comment's own fourteen lines (SKEIN-1131)"
-cited_by = ["docs/architecture.md"]
+cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/the-volume-is-the-only-thing-that-persists.md"]
 
 ["src/repos/mirror.rs:375"]
 line = "\"the mirror at {path} has no readable HEAD — an empty repository, or a mirror that \\"
@@ -1904,6 +1912,10 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/runtime.rs:167"]
 line = "format!(\"unsupported runtime {id:?}; available: {available}\")"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/sandbox.rs:164"]
+line = "fn skein_cli() -> SkeinCli {"
+cited_by = ["docs/architecture.md"]
 
 ["src/sandbox.rs:234"]
 line = "crate::fleet::remember_start_failure(name, &why);"
@@ -1963,11 +1975,19 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/server-doorway.py:242"]
 line = "env[\"SKEIN_LISTEN_INHERITED_ONLY\"] = \"1\""
+cited_by = ["docs/decisions/the-cockpit-port-is-never-free.md"]
+
+["src/signals.rs:145"]
+line = "pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {"
 cited_by = ["docs/architecture.md"]
 
 ["src/signals.rs:359"]
 line = "LaunchEvent::Exited(0) => format!("
 cited_by = ["docs/recovery-survey.md"]
+
+["src/state/access.rs:168"]
+line = "pub fn derive(repo: &str, record: &Record, now: DateTime<Utc>) -> Shown {"
+cited_by = ["docs/architecture.md"]
 
 ["src/store/sandbox-bootstrap.sh:177"]
 line = "if [ -n \"$wanted\" ] && [ \"$wanted\" != \"$(cat \"$marker\" 2>/dev/null || true)\" ] \\"
@@ -2067,6 +2087,10 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/util.rs:1822"]
 line = "\"invalid box name {name:?}: a box name is at most 128 letters, digits, `.`, `_` and `-`, \\"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/volume.rs:183"]
+line = "pub fn schema_of(home: &Path) -> Option<u32> {"
+cited_by = ["docs/architecture.md"]
 
 ["src/volume.rs:229"]
 line = "if let Some(target) = moved_to() {"
