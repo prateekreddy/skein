@@ -18,7 +18,8 @@
 //! **One restart ask at a time**: a new one replaces the one still waiting, named or not
 //! ([`crate::outbox::Take::Supersedes`]), and a waiting one is taken back with a `withdraw`
 //! envelope, which is what `restart: cancel` files. A measure ask cannot be taken back, since it
-//! costs the box nothing; the tool files none while one waits.
+//! costs the box nothing; the tool files none while one waits. Nor can one replace another: skein
+//! refuses a measure ask's `supersedes`, since its next walk answers every one waiting (SKEIN-1927).
 //!
 //! **What skein did is kept on the host**, in the box's declared state, one record per request
 //! ([`done`]), and the box is told in its read-only inbox: `received`, then `granted` once skein did
@@ -142,8 +143,10 @@ pub fn reads(box_name: &str, env: &Envelope) -> bool {
 /// lock (`inbox::copy_box` dispatches here).
 ///
 /// A request is taken when its body is its kind's. A restart ask replaces the one still waiting,
-/// whatever its `supersedes` names; a measure ask ends only the waiting one it names. A
-/// `supersedes` that names no request of the same kind skein holds from this box is refused. A
+/// whatever its `supersedes` names, and one whose `supersedes` names no restart request skein holds
+/// from this box is refused. A measure ask with any `supersedes` is refused (SKEIN-1927): only one
+/// waits at a time, the measure queue has no `superseded` answer to tell the one it named, and that
+/// one would be left `received` for ever. A
 /// withdrawal of a restart ask is taken while it waits, and refused, naming what became of it,
 /// once skein restarted the box or the ask was ended; a withdrawal of a measure ask is refused.
 pub fn judge(box_name: &str, env: &Envelope) -> Result<Take, Refusal> {
@@ -199,6 +202,16 @@ pub fn judge(box_name: &str, env: &Envelope) -> Result<Take, Refusal> {
         return Err(Refusal {
             queue: kind.name.into(),
             why,
+        });
+    }
+    if let (Some(old), false) = (&env.supersedes, kind.one_at_a_time) {
+        return Err(Refusal {
+            queue: kind.name.into(),
+            why: format!(
+                "it supersedes {old}, but a {0} request replaces nothing: skein's next look \
+                 answers every {0} request waiting then, so the one already waiting is enough",
+                kind.name
+            ),
         });
     }
     if let Some(old) = &env.supersedes {
@@ -599,5 +612,37 @@ mod tests {
             let want = (want.0.to_string(), want.1.to_string(), want.2.to_string());
             assert!(answers.contains(&want), "{want:?} not in {answers:?}");
         }
+    }
+
+    /// **A measure ask that names one to supersede is refused, and the one it named still waits
+    /// for skein's walk** (SKEIN-1927).
+    ///
+    /// The judge took it as ending what it named, but the measure queue has no `superseded`
+    /// answer, so `write_answer` refused that one and the named ask stayed `received` while
+    /// nothing would ever answer it. What would make it fail: the judge taking a measure ask's
+    /// `supersedes` (no refusal, and the named ask ended or answered `superseded`).
+    #[test]
+    fn a_measure_ask_that_supersedes_another_is_refused_and_the_other_still_waits() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
+            .set("SKEIN_HOME", dir.join("home"));
+        let name = Name::new("web-main").unwrap();
+        file(&name, "m-1", "measure", serde_json::json!({"what": "disk"}));
+        pass(&name);
+        let envelope = serde_json::json!({"schema": 1, "id": "m-2", "kind": "measure",
+            "at": "2026-12-15T10:00:00Z", "body": {"what": "disk"}, "supersedes": "m-1"});
+        crate::outbox::file_for(&name, "m-2", envelope.to_string().as_bytes()).unwrap();
+        pass(&name);
+
+        let why = refusal(&name, "m-2").expect("a measure ask's supersedes was taken");
+        assert!(why.contains("replaces nothing"), "{why}");
+        assert_eq!(
+            crate::outbox::ended("web-main", "m-1").map(|e| e.state),
+            None
+        );
+        let asks: Vec<String> = measure_asks(&name).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(asks, ["m-1"], "the named ask no longer waits for the walk");
     }
 }
