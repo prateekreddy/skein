@@ -1661,7 +1661,7 @@ mod tests {
 
         let asked = fs::read_to_string(dir.join("docker.log")).unwrap_or_default();
         for call in [
-            "ps -aq --filter label=skein.box=thing-x",
+            "ps -q --filter label=skein.box=thing-x",
             "ps --filter label=skein.box --format {{.Names}}",
             "ps --format {{.Names}}",
         ] {
