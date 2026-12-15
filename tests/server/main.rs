@@ -32,6 +32,7 @@ mod pair;
 mod requests;
 mod routes;
 mod save;
+mod terminal;
 mod usage;
 
 use fixture::*;
