@@ -991,6 +991,29 @@ fn build_dirs(
     }
 }
 
+/// The cargo target directories under `dir`, found by [`build_dirs`]: never through a link and
+/// never off the device `dev`. `fleet::orphaned_builds` and `fleet::stale_builds` search with
+/// this, so a build directory is found by one rule wherever it is reported. Their own search
+/// followed links, so a box's link to a directory outside the box put that directory in a
+/// `find … -delete` printed under the box's name.
+pub(super) fn cargo_targets(
+    dir: &std::path::Path,
+    dev: u64,
+    depth: usize,
+) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    build_dirs(dir, dev, depth, &[], &mut found);
+    found
+        .into_iter()
+        .filter(|(path, by_name)| {
+            !by_name
+                && std::fs::symlink_metadata(path.join(CARGO_TARGET_MARKER))
+                    .is_ok_and(|m| m.is_file())
+        })
+        .map(|(path, _)| path)
+        .collect()
+}
+
 /// Whether `dir` is the packages of a Node install, `<prefix>/lib/node_modules` beside a
 /// `<prefix>/bin` (SKEIN-1609): Node's own, wherever it was unpacked (`~/opt/node-*`,
 /// `~/.nvm/versions/node/*`, `~/.local`), and npm's global prefix, where `npm install -g` puts the

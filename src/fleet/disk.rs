@@ -648,30 +648,6 @@ pub struct OrphanedBuild {
     pub of: usize,
 }
 
-/// Every directory under `dir` that carries [`CARGO_TARGET_MARKER`], not descending into one once
-/// found — a target directory's own subdirectories are its contents, not more target directories.
-///
-/// Bounded at `depth` because a box holds whole checkouts of other people's repositories and this
-/// walk is on the path of a disk check, not of a build.
-fn cargo_build_dirs(dir: &std::path::Path, depth: usize, found: &mut Vec<std::path::PathBuf>) {
-    if depth == 0 {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for kid in entries.flatten() {
-        let path = kid.path();
-        if !path.is_dir() {
-            continue;
-        }
-        match path.join(CARGO_TARGET_MARKER).exists() {
-            true => found.push(path),
-            false => cargo_build_dirs(&path, depth - 1, found),
-        }
-    }
-}
-
 /// The source trees a build directory's `.d` files name, and how many references each one has.
 ///
 /// A `.d` file is `make` syntax — `<output>: <source> <source> …` — and the sources cargo writes
@@ -760,8 +736,9 @@ pub fn orphaned_builds() -> Result<Vec<OrphanedBuild>, String> {
             continue; // a placement record for a box whose tree is not here
         }
         let on_disk = std::fs::metadata(&box_dir).map(|m| m.dev()).ok();
-        let mut builds = Vec::new();
-        cargo_build_dirs(&box_dir, 4, &mut builds);
+        // Bounded at four levels: a box holds whole checkouts of other people's repositories, and
+        // this walk is on the path of a disk check, not of a build.
+        let builds = on_disk.map_or_else(Vec::new, |dev| cargo_targets(&box_dir, dev, 4));
         for build in builds {
             let sources = build_sources(&build, &box_dir);
             let of: usize = sources.values().sum();
@@ -939,8 +916,9 @@ pub fn stale_builds(older_than_days: u32) -> Result<Vec<StaleBuild>, String> {
             continue; // a placement record for a box whose tree is not here
         }
         let on_disk = std::fs::metadata(&box_dir).map(|m| m.dev()).ok();
-        let mut builds = Vec::new();
-        cargo_build_dirs(&box_dir, 4, &mut builds);
+        // Bounded at four levels: a box holds whole checkouts of other people's repositories, and
+        // this walk is on the path of a disk check, not of a build.
+        let builds = on_disk.map_or_else(Vec::new, |dev| cargo_targets(&box_dir, dev, 4));
         for build in builds {
             let (bytes, files, oldest_days) = untouched_for(&build, on_disk, older_than_days);
             if files == 0 {
@@ -2152,7 +2130,7 @@ mod tests {
 
     /// A cargo build directory inside a live box, built from `tree` under that box.
     ///
-    /// The marker file is what makes it a build directory as far as [`cargo_build_dirs`] is
+    /// The marker file is what makes it a build directory as far as [`cargo_targets`] is
     /// concerned, and the `.d` file is written the way cargo writes one — `make` syntax, outputs
     /// before the colon, absolute source paths after it. Both halves are the fixture because both
     /// halves are the derivation.
@@ -2458,6 +2436,62 @@ mod tests {
         assert!(
             found[0].of >= found[0].bytes,
             "the directory is reported as smaller than the part of it being offered: {found:?}"
+        );
+    }
+
+    /// A build directory reached through a link out of the box is neither stale nor orphaned
+    /// output of that box, and the doctor never prints a command that deletes it.
+    ///
+    /// The box holds a link, `tree/elsewhere`, to a directory outside the fleet that holds a cargo
+    /// target nothing has written in twelve days, built from a tree of the box that is gone. Beside
+    /// it, inside the box, is a real target of the same age, so the silence about the linked one is
+    /// asserted next to a call that does name something (SKEIN-647).
+    ///
+    /// **What would make this fail**: searching as `disk.rs` did before [`cargo_targets`], with
+    /// `Path::is_dir` and the marker tested through the link. Watched, one sweep at a time: with
+    /// that search put back in `stale_builds`, the first assertion failed naming
+    /// `tree/elsewhere/target-out`; put back in `orphaned_builds`, the second did.
+    #[test]
+    fn a_build_reached_through_a_link_out_of_the_box_is_not_offered() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-main"], &[]);
+        let box_dir = root.join("web-main");
+        std::fs::create_dir_all(box_dir.join("tree/src")).unwrap();
+        plant_build(&box_dir, "target-private", "tree", 9);
+        age_by(&box_dir.join("target-private"), 12);
+
+        let outside = (dir.as_ref() as &std::path::Path).join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        plant_build(&outside, "target-out", "gone", 9);
+        // Its sources name a tree inside the box that is not on disk, which is what makes a build
+        // directory the box's orphan, so the orphan sweep would name it if it searched through the
+        // link (`build_sources` counts only sources under the box).
+        let sources = (0..9)
+            .map(|i| format!("{}/src/f{i}.rs", box_dir.join("gone").display()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        std::fs::write(
+            outside.join("target-out/debug/deps/thing-0123456789abcdef.d"),
+            format!("/target/debug/deps/libthing.rlib: {sources}\n"),
+        )
+        .unwrap();
+        age_by(&outside.join("target-out"), 12);
+        std::os::unix::fs::symlink(&outside, box_dir.join("tree/elsewhere")).unwrap();
+
+        let stale = stale_builds(5).expect("a fleet with a box is answerable");
+        assert_eq!(
+            stale.iter().map(|s| s.path.as_str()).collect::<Vec<_>>(),
+            vec![box_dir.join("target-private").display().to_string()],
+            "the stale sweep named a build directory outside the box, reached through the box's \
+             own link, and would print a `find … -delete` over it under this box's name: {stale:?}"
+        );
+        let orphaned = orphaned_builds().expect("a fleet with a box is answerable");
+        assert!(
+            orphaned.iter().all(|o| !o.path.contains("elsewhere")),
+            "the orphan sweep named a build directory outside the box, reached through the box's \
+             own link: {orphaned:?}"
         );
     }
 
