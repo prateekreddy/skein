@@ -136,6 +136,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?'; }
 # A write's `revoked` is either (SKEIN-1517, slice 8): the owner's Revoke is mail, and a grant the
 # box gave back by withdrawing it is not. skein tells the two apart by `by`, which names the box's
 # withdrawal on the second alone (`gitgate::revoke_as`).
+# A measure ask's `granted` is not mail either (SKEIN-1927): `skein_clean` files a measure ask after
+# every removal, so as mail each clean held up the agent's next stop once. Nothing waits on it, and
+# the agent reads when its disk was measured as `disk.measured_at` in `skein_resources`.
 for_me_unseen='
   (.from // "") != $v
   and (.to // "") == $v
@@ -146,6 +149,7 @@ owner_for_me='
   and ((.answers.queue? // "") != "permission")
   and ((.answers.state? // "") as $s | $s != "received" and $s != "withdrawn" and $s != "superseded")
   and (((.answers.state? // "") == "revoked" and (.answers.by? // "") != "") | not)
+  and (((.answers.queue? // "") == "measure" and (.answers.state? // "") == "granted") | not)
 '
 # An address no reader delivers: the three that were retired, and none at all.
 retired_address='

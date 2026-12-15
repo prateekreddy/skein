@@ -306,7 +306,8 @@ An answer reaches the agent by three paths. **Mail** is what the turn-boundary h
 `mailbox.sh inbox` as a prompt is submitted and `mailbox.sh stop-check` as a turn stops, which
 holds the stop until the agent has read it. **The wake** (`wake.ts`) starts a turn in an idle
 session. **The level** is what the agent reads when it looks: `skein_requests` for questions,
-disk, package and write requests, and the compaction keeper's lists (`keeper.ts`) for rule asks.
+disk, package and write requests, the compaction keeper's lists (`keeper.ts`) for rule asks, and
+`skein_resources`'s `disk.measured_at` for what became of a measure ask.
 Every answer is in the level. Two rules choose the rest (SKEIN-1914, SKEIN-1918):
 
 * **An answer is mail when it tells the agent something it cannot know until it is told**: the
@@ -314,7 +315,8 @@ Every answer is in the level. Two rules choose the rest (SKEIN-1914, SKEIN-1918)
   skein has what it filed, and `withdrawn` and `superseded` are what its own withdrawal or newer
   ask made. As mail, each held up the agent's next stop for words that ask nothing of it.
   `mailbox.sh` leaves those three states out of `owner_for_me`, which `inbox`, `stop-check` and
-  `unread` all read, and a write's `revoked` that names the box's own withdrawal in `by`.
+  `unread` all read, and a write's `revoked` that names the box's own withdrawal in `by`, and a
+  measure ask's `granted` (below).
 * **An answer wakes an idle agent only when the agent may be waiting on it with nothing else to
   do.** Mail that does not wake reaches the agent at its next prompt or stop. The wake marks what
   it tells delivered in the hooks' record, `~/.skein-mail-seen`, so the two never tell one answer
@@ -329,7 +331,7 @@ Every answer is in the level. Two rules choose the rest (SKEIN-1914, SKEIN-1918)
 | `package` | `granted`, `installed`, `not-installed`, `denied`, `refused` | `installed`, `not-installed`, `denied`, `refused` | `received`, `withdrawn`, `superseded` |
 | `write` | `granted`, `denied`, `refused`, the owner's `revoked` | `granted`, `denied`, `refused` | `received`, `withdrawn`, `superseded`, a `revoked` the box's withdrawal made |
 | `restart` | `granted`, `refused` | none | `received`, `withdrawn`, `superseded` |
-| `measure` | `granted`, `refused` | none | `received` |
+| `measure` | `refused` | none | `received`, `granted` |
 | `withdraw`, `envelope` | `refused` | `refused` | none |
 
 Why each kind is where it is:
@@ -406,14 +408,20 @@ Why each kind is where it is:
   name (`Request::problem`), or whose `supersedes` names no package request of the box's, and draws
   no card for it, so the agent waiting for the package would otherwise wait on an answer the owner
   never sees. A refused withdrawal of a package request is told in the `withdraw` queue, which wakes.
-* **A restart or measure ask's answers are mail and wake nothing** (slice 7, SKEIN-1925). Neither
-  is the owner's to answer: skein carries each out, and `skein_resources` returns at once,
-  saying the restart comes once the turn ends and that `disk.measured_at` says when the disk was
-  measured. `received`, and a restart's `withdrawn` and `superseded`, tell the agent only what it
-  did, so they are left to the level by the general rule, as for every kind; a measure ask cannot
-  be withdrawn, and the tool files none while one waits, so it never makes either. `granted` is mail: it tells the agent what skein did,
-  which it cannot know until told, a restart reopening its conversation with nothing sent to it.
-  `refused` is mail, being skein's refusal. Neither wakes, because nothing waits on either. A
+* **A restart ask's answers are mail and wake nothing, and a measure ask's `granted` is left to
+  the level** (slice 7, SKEIN-1925, SKEIN-1927). Neither is the owner's to answer: skein carries
+  each out, and `skein_resources` returns at once, saying the restart comes once the turn ends and
+  that `disk.measured_at` says when the disk was measured. `received`, and a restart's `withdrawn`
+  and `superseded`, tell the agent only what it did, so they are left to the level by the general
+  rule, as for every kind; a measure ask cannot be withdrawn, the tool files none while one waits,
+  and skein refuses one whose `supersedes` names another (`self_asks::judge`, SKEIN-1927), so it
+  never makes either. A restart's `granted` is mail: it tells the agent what skein did, which it
+  cannot know until told, a restart reopening its conversation with nothing sent to it. A measure
+  ask's `granted` is not (SKEIN-1927): `skein_clean` files a measure ask after every removal, so as
+  mail each clean held up the agent's next stop once, for an answer nothing waits on. The agent
+  reads when its disk was measured as `disk.measured_at` in `skein_resources`, so `owner_for_me`
+  leaves this one answer out by a clause of its own. `refused` is mail for both, being skein's
+  refusal. None wakes, because nothing waits on any. A
   restart ask is only a hurry: the restart rule moves a box behind on a version once it has sat
   idle for the grace whether or not it asked (`versions::restart_onto_rollouts`), so a refused ask
   costs the grace and nothing more, and a wake would start a turn in the very idle box that the
@@ -573,7 +581,7 @@ Built, for restart and measure: the judge `fleet::self_asks::judge`, dispatched 
 files a `withdraw` of the one waiting; it files a `measure` envelope, `{"what": "disk"}`, and so
 does `skein_clean` after it removes something. Neither is filed while one waits. One restart ask
 waits at a time (`outbox::Take::Supersedes`); a measure ask cannot be withdrawn, since it costs the
-box nothing. The restart rule reads skein's copies (`versions::restart_requested`), so an ask is
+box nothing, nor supersede another, since the next walk answers every one waiting (SKEIN-1927). The restart rule reads skein's copies (`versions::restart_requested`), so an ask is
 honoured only when the box is truly idle, as before, and a restart answers every waiting ask
 (`self_asks::restarted`). The resource signal's tick walks the disk at once for a waiting measure
 ask and answers it once a walk that began after skein copied it is in the file. What skein did is
