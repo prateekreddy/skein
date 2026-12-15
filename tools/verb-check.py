@@ -17,8 +17,9 @@ repository, which is what the gates in `tools/` hold (CONTRIBUTING.md, "Comments
 
 The verbs are read from the CLI's dispatch in `src/bin/skein.rs`: a quoted lower-case word on a line
 with a `=>`, before it. Crude on purpose, since a stricter parse of Rust would be a second thing to
-keep in step with the first. Plus the one verb `main` answers before its dispatch,
-`skein::scope::VERB` (SKEIN-1898), read from its constant while `main` still compares with it.
+keep in step with the first. Plus the verbs `main` answers before its dispatch, each read from its
+constant while `main` still compares with it: `skein::scope::VERB` (SKEIN-1898) and
+`skein::fleet::boxstart::VERB` (SKEIN-1518).
 
 Usage:
     python3 tools/verb-check.py      # non-zero, and every line that names a verb skein lacks
@@ -43,10 +44,11 @@ def verbs():
     for line in cli.splitlines():
         if "=>" in line:
             found.update(WORD.findall(line.split("=>", 1)[0]))
-    if "== Some(skein::scope::VERB)" in cli:
-        m = re.search(r'^\s*pub const VERB: &str = "([a-z-]+)";', read("src/scope.rs"), re.M)
-        if m:
-            found.add(m.group(1))
+    for path, module in (("src/scope.rs", "scope"), ("src/fleet/boxstart.rs", "fleet::boxstart")):
+        if f"== Some(skein::{module}::VERB)" in cli:
+            m = re.search(r'^\s*pub const VERB: &str = "([a-z-]+)";', read(path), re.M)
+            if m:
+                found.add(m.group(1))
     return found
 
 

@@ -135,12 +135,29 @@ WRITERS = {
         "the box's sync env file, written inside the box over stdin: `umask 077` so it is born "
         "0600, and a chmod for a file that already existed",
     ),
-    "src/box-session.sh": (
-        3,
-        "`merge_login`'s Python (one), run by the launcher inside the sandbox — the same writer as "
-        "LOGIN_MERGE_PY at box start. The other two are the default mode two Python blocks give "
-        "`.claude.json` when they have to create it: an onboarding flag and a trust flag, written "
-        "with the mode the file already has",
+    "src/fleet/boxstart.rs::write_new": (
+        1,
+        "`skein box-start`'s one writer into a box's home, run in the sandbox at a box's start "
+        "(SKEIN-1518): a new file made 0600 with O_CREAT|O_EXCL|O_NOFOLLOW in a directory held "
+        "without following links, then given its mode and renamed over the name. `crate::secret` "
+        "writes by path, and a path below a box's root is what a box can swap (SKEIN-1287)",
+    ),
+    "src/fleet/boxstart.rs::merge_login": (
+        1,
+        "the login's merge into a box's (or, in the vacuum case, the sandbox's) credentials file, "
+        "through `write_new`, at 0600 as Claude Code keeps it. Was `merge_login`'s Python in the "
+        "launcher",
+    ),
+    "src/fleet/boxstart.rs::seed_account": (
+        1,
+        "a new box's `.claude.json` holding the `oauthAccount` its login belongs to, through "
+        "`write_new`, private as the launcher's Python made it",
+    ),
+    "src/fleet/boxstart.rs::edit_json": (
+        2,
+        "the mode `.claude.json` and `settings.json` are given when the onboarding, trust, "
+        "`crossSessionInbound` or telemetry edit has to create them, as the launcher's Python "
+        "blocks did; through `write_new`",
     ),
 }
 
