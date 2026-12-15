@@ -98,9 +98,10 @@ pub const CHECK_LABELS: [CheckLabel; HealthReport::CHECK_COUNT] = [
 /// The label for the check serde writes as `key`, from [`CHECK_LABELS`] — for a surface that
 /// prints one check at a time rather than the whole report, which is `skein doctor`.
 ///
-/// Empty for a key that is not a check, and a test holds every caller in the CLI to real keys
-/// (`every_check_has_one_label_and_every_surface_reads_it`), because a label that printed nothing
-/// is the quiet version of the drift this exists to stop.
+/// Empty for a key that is not a check, and a test runs `skein doctor` and finds each of its
+/// checks under its label (`doctor_names_its_health_checks_by_the_reports_labels` in
+/// `tests/migrate_fence.rs`), because a label that printed nothing is the quiet version of the
+/// drift this exists to stop.
 pub fn label(key: &str) -> &'static str {
     CHECK_LABELS
         .iter()

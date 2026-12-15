@@ -411,6 +411,64 @@ fn a_fenced_fleet_can_still_run_the_repair_commands() {
     assert!(doctor.contains(&id_of(&a)), "{doctor}");
 }
 
+/// **`skein doctor` names each health check it prints by the label the cockpit shows for it**, so
+/// the word a person reads in the banner is the word they find in doctor.
+///
+/// Doctor prints checks one at a time, each asking `health::label` for its name, and `label`
+/// answers an unknown key with nothing: a key misspelt in doctor prints a mark and a blank where
+/// the check's name should be. This runs doctor on a fleet that owns its volume and reads its lines.
+///
+/// Fails if any of doctor's five report checks asks `label` for a key the report does not have, or
+/// prints a name of its own instead of the report's.
+#[test]
+fn doctor_names_its_health_checks_by_the_reports_labels() {
+    let v = volume("doctor-labels");
+    let a = v.fleet("fleet-a");
+    assert!(passes(&v, &a));
+    let out = Command::new(env!("CARGO_BIN_EXE_skein"))
+        .arg("doctor")
+        .env("SKEIN_HOME", &v.home)
+        .env("SKEIN_FLEET_ROOT", &a)
+        .env("SKEIN_WARDEN", common::NO_WARDEN)
+        .env("SKEIN_GITHUB_API", common::NO_GITHUB)
+        .env("SKEIN_TEST_DOCKER", common::NO_DOCKER)
+        .env("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
+        .env_remove("SKEIN_BOX")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .current_dir(&v.base)
+        .output()
+        .unwrap();
+    let text = said(&out);
+    // The colour codes out, so a line reads as it does on a terminal: a mark, then the name.
+    let plain = text
+        .split('\x1b')
+        .enumerate()
+        .map(|(i, part)| match i {
+            0 => part,
+            _ => part.split_once('m').map_or(part, |(_, rest)| rest),
+        })
+        .collect::<String>();
+    let names: Vec<&str> = plain
+        .lines()
+        .filter_map(|l| {
+            let mut words = l.splitn(2, ' ');
+            let mark = words.next()?;
+            ["✓", "✗", "!"].contains(&mark).then_some(words.next()?)
+        })
+        .collect();
+    for key in ["warden", "gitgate", "token_expiry", "disk", "cover"] {
+        let label = skein::health::label(key);
+        assert!(!label.is_empty(), "the report has no check called {key}");
+        assert!(
+            names
+                .iter()
+                .any(|n| n.starts_with(&format!("{label:<13} "))),
+            "doctor printed no line named {label:?}, the report's label for {key}: {plain}"
+        );
+    }
+}
+
 /// Fails if a lost id strands the owner, or if the claim is not checked against the real owner.
 #[test]
 fn a_fleet_that_lost_its_id_recovers_with_the_line_it_is_given() {
