@@ -16,8 +16,7 @@ import type { EngineInterface } from 'claude-code'
 const BOX_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
 /**
- * This box's outbox, or null: outside a box skein launched, or in a box started before its outbox
- * existed, which has none it can write. The plugin never makes it: every outbox but this box's own
+ * This box's outbox, or null: outside a box skein launched, or where it has none it can write. The plugin never makes it: every outbox but this box's own
  * is under a read-only cover here.
  */
 export async function ownOutbox($: EngineInterface): Promise<string | null> {

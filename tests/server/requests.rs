@@ -487,23 +487,26 @@ fn the_grants_route_derives_granted_from_what_is_placed() {
         .unwrap();
 
     // One answered request per repository, and one whose grant is gone from the record.
-    let queue = fleet_root_in(&home).join(".skein/gitgate/requests/web-main");
+    let outbox = fleet_root_in(&home).join(".skein/outbox/web-main");
     let decided = home.join("gitgate/web-main");
-    std::fs::create_dir_all(&queue).unwrap();
+    std::fs::create_dir_all(&outbox).unwrap();
     std::fs::create_dir_all(&decided).unwrap();
     for (n, repo) in ["placed", "missing", "stale", "ended", "gone"]
         .iter()
         .enumerate()
     {
         let id = format!("20261123-10000{n}-1");
+        let envelope = serde_json::json!({
+            "schema": 1, "id": id, "kind": "write", "at": "2026-11-23T10:00:00Z",
+            "body": {"repo": format!("acme/{repo}"), "reason": ""},
+        });
+        std::fs::write(outbox.join(format!("{id}.json")), envelope.to_string()).unwrap();
         let row = serde_json::json!({
             "id": id, "box": "web-main", "repo": format!("acme/{repo}"),
             "asked": "2026-11-23T10:00:00Z", "state": "granted",
             "decided": "2026-11-23T10:01:00Z",
-        })
-        .to_string();
-        std::fs::write(queue.join(format!("{id}.json")), &row).unwrap();
-        std::fs::write(decided.join(format!("{id}.json")), &row).unwrap();
+        });
+        std::fs::write(decided.join(format!("{id}.json")), row.to_string()).unwrap();
     }
 
     let (child, addr) = serving(

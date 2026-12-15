@@ -1,0 +1,97 @@
+# The body of the `gh` shim every box is given in place of `gh` (SKEIN-1518, slice 7): it sets
+# `GH_TOKEN` for each call from the box's placed tokens, by the git credential helper's lookup for
+# the repository the call is about. Why, and what it is not, is said where the launcher binds it
+# (`box-session.sh`, the GitHub block).
+#
+# Not a script on its own. The launcher writes each box's shim as `#!/bin/sh`, then the three
+# values that are the box's own, then this file, read from beside the launcher:
+#
+#   skein_gh         the real `gh`, bound into the box at `<box root>/bin/gh.real`
+#   skein_gh_helper  the fleet's git credential helper, `.skein/git-credential-skein`
+#   skein_gh_own     the box's own repository as owner/name, empty for one not on GitHub
+#
+# `skein_gh` stays the second line: a box started from inside another box reads it there to find
+# the binary behind the outer box's shim (SKEIN-1342). Static, so the same bytes serve every box;
+# `fleet::launcher_revision` hashes it with the launcher.
+
+# A GH_TOKEN set on purpose (skein exports none in a scoped box): use it unchanged.
+[ -n "${GH_TOKEN-}" ] && exec "$skein_gh" "$@"
+# The repository this call is about, as gh would choose it; the box's own when nothing says.
+skein_gh_repo="${GH_REPO-}"
+if [ -z "$skein_gh_repo" ]; then
+  skein_gh_prev=''
+  for skein_gh_arg in "$@"; do
+    case "$skein_gh_prev" in -R | --repo) skein_gh_repo="$skein_gh_arg"; break ;; esac
+    case "$skein_gh_arg" in
+      --) break ;;
+      --repo=*) skein_gh_repo="${skein_gh_arg#--repo=}"; break ;;
+      -R?*) skein_gh_repo="${skein_gh_arg#-R}"; break ;;
+    esac
+    skein_gh_prev="$skein_gh_arg"
+  done
+fi
+if [ -z "$skein_gh_repo" ] && [ "${1-}" = api ]; then
+  for skein_gh_arg in "$@"; do
+    case "$skein_gh_arg" in
+      # `{owner}/{repo}` is gh's own placeholder for the current directory's repository.
+      repos/\{* | /repos/\{*) break ;;
+      repos/*/* | /repos/*/*)
+        skein_gh_arg="${skein_gh_arg#/}"; skein_gh_arg="${skein_gh_arg#repos/}"
+        skein_gh_repo="${skein_gh_arg%%[/?#]*}/$(printf '%s' "${skein_gh_arg#*/}" | sed 's#[/?#].*##')"
+        break ;;
+    esac
+  done
+fi
+# Nothing named one: the call is about this directory's repository, or about none (`gh api user`).
+skein_gh_unnamed=''
+[ -z "$skein_gh_repo" ] && skein_gh_unnamed=1
+# Then the checkout, as gh itself picks among its remotes: the one `gh repo set-default` marked
+# (`remote.<name>.gh-resolved` is `base`), then `upstream`, then `origin`.
+if [ -z "$skein_gh_repo" ]; then
+  skein_gh_arg=$(git config --get-regexp '^remote\..*\.gh-resolved$' 2>/dev/null \
+    | sed -n 's/^remote\.\(.*\)\.gh-resolved base$/\1/p' | head -n 1)
+  [ -n "$skein_gh_arg" ] && skein_gh_repo=$(git remote get-url "$skein_gh_arg" 2>/dev/null)
+fi
+[ -z "$skein_gh_repo" ] && skein_gh_repo=$(git remote get-url upstream 2>/dev/null)
+[ -z "$skein_gh_repo" ] && skein_gh_repo=$(git remote get-url origin 2>/dev/null)
+[ -z "$skein_gh_repo" ] && skein_gh_repo="$skein_gh_own"
+# Down to owner/name: a URL, an scp-style remote, or HOST/OWNER/REPO. Another host has no token.
+case "$skein_gh_repo" in
+  https://github.com/* | http://github.com/*) skein_gh_repo="${skein_gh_repo#*://github.com/}" ;;
+  ssh://git@github.com/*) skein_gh_repo="${skein_gh_repo#ssh://git@github.com/}" ;;
+  git@github.com:*) skein_gh_repo="${skein_gh_repo#git@github.com:}" ;;
+  github.com/*) skein_gh_repo="${skein_gh_repo#github.com/}" ;;
+  *://* | *@*:* | */*/*) skein_gh_repo='' ;;
+esac
+skein_gh_repo="${skein_gh_repo%.git}"
+GH_TOKEN=''
+case "$skein_gh_repo" in
+  */*)
+    [ -x "$skein_gh_helper" ] && GH_TOKEN=$(printf 'protocol=https\nhost=github.com\npath=%s.git\n\n' \
+      "$skein_gh_repo" | "$skein_gh_helper" get 2>/dev/null | sed -n 's/^password=//p') ;;
+esac
+# A call that named no repository, in a box whose own repository is not on GitHub (a machine-only
+# one) and a directory with no GitHub remote, is about no repository, so there is nothing to look
+# up by. Its token is what this box's identity reads with (SKEIN-1737): the read-only token, else
+# the App's read token when it is installed for one owner only. A box given no identity holds
+# neither, so it still has none.
+if [ -z "$GH_TOKEN" ] && [ -n "$skein_gh_unnamed" ] && [ -z "$skein_gh_repo" ] \
+  && [ -z "$skein_gh_own" ] && [ -n "${SKEIN_GIT_TOKENS-}" ]; then
+  GH_TOKEN=$(cat "$SKEIN_GIT_TOKENS/read/_any" 2>/dev/null)
+  if [ -z "$GH_TOKEN" ]; then
+    skein_gh_one=''
+    for skein_gh_arg in "$SKEIN_GIT_TOKENS"/read/*; do
+      [ -f "$skein_gh_arg" ] || continue
+      [ -n "$skein_gh_one" ] && { skein_gh_one=''; break; }
+      skein_gh_one="$skein_gh_arg"
+    done
+    [ -n "$skein_gh_one" ] && GH_TOKEN=$(cat "$skein_gh_one" 2>/dev/null)
+  fi
+fi
+unset skein_gh_repo skein_gh_prev skein_gh_arg skein_gh_unnamed skein_gh_one
+if [ -n "$GH_TOKEN" ]; then
+  export GH_TOKEN
+else
+  unset GH_TOKEN
+fi
+exec "$skein_gh" "$@"

@@ -407,57 +407,75 @@ pub fn announce_fleet_disk(policy: &Policy) -> Result<Outcome, String> {
 ///
 /// A `const` reached by one caller in this module rather than an argument to [`watch_fleet_disk`],
 /// so there is no signature anywhere a caller could pass a different number through by accident —
-/// the period is injectable exactly once, into the private [`watch_disk`] below, which nothing
-/// outside this file can name.
+/// the period is injectable exactly once, into the private fields of [`FleetDisk`], which nothing
+/// outside this file can set.
 const LOOK_EVERY: Duration = Duration::from_secs(300);
 
-/// The loop the server runs. Never returns.
+/// The reconciler the server registers (`crate::reconcile`, SKEIN-1516): one look now, and one
+/// every [`LOOK_EVERY`] after the last ended.
 ///
-/// **Its own loop rather than work hung off a cockpit connection**: `crate::stream` starts its
-/// producer at the first client and stops at the last — "a server nobody is watching does no work
-/// at all" — and the day this exists for is the day the fleet reached 88% with nobody watching. A
-/// warning that only renders when somebody has the cockpit open is not a warning.
-pub async fn watch_fleet_disk() {
-    watch_disk(
-        LOOK_EVERY,
-        Policy::default(),
-        crate::health::disk_health,
-        crate::health::disk_demand,
-    )
-    .await
+/// **Its own reconciler rather than work hung off a cockpit connection**: `crate::stream` starts
+/// its producer at the first client and stops at the last — "a server nobody is watching does no
+/// work at all" — and the day this exists for is the day the fleet reached 88% with nobody
+/// watching. A warning that only renders when somebody has the cockpit open is not a warning.
+pub fn watch_fleet_disk() -> impl crate::reconcile::Reconciler {
+    FleetDisk {
+        every: LOOK_EVERY,
+        policy: Policy::default(),
+        measure: crate::health::disk_health,
+        demand: crate::health::disk_demand,
+    }
 }
 
-/// [`watch_fleet_disk`] with the period, the policy and the two measurements as arguments — the
-/// seam the timer is tested through.
+/// [`watch_fleet_disk`] with the period, the policy and the two measurements as fields — the seam
+/// the timer is tested through.
 ///
 /// The period is here and nowhere else: 300s is untestable by waiting, so the timer is tested at a
-/// period the test chooses. That the server runs the loop is `tests/server/announce.rs`'s, which
+/// period the test chooses. That the server runs it, as the `fleet-disk` reconciler, is `tests/server/announce.rs`'s, which
 /// starts the real server on a disk pinned past the line and reads the box's inbox. Private, so the
 /// choosing stops at this file's edge.
 ///
-/// **`spawn_blocking` and not a bare await**: behind [`crate::health::disk_health`] is a `du` of the
-/// whole fleet root — measured at 383,606 files — and running that on a runtime thread would stall
-/// every cockpit connection the server is holding.
+/// `crate::reconcile::start` runs each pass on the blocking pool and not on the runtime: behind
+/// [`crate::health::disk_health`] is a `du` of the whole fleet root — measured at 383,606 files —
+/// and running that on a runtime thread would stall every cockpit connection the server is
+/// holding.
 ///
-/// A failed announcement is printed and the loop goes round again. There is nothing else to do with
-/// it: the record is only written after a delivery, so the crossing is still a crossing on the next
-/// tick, and a loop that exited here would take the warning with it.
-async fn watch_disk<M, D>(every: Duration, policy: Policy, measure: M, demand: D)
+/// A failed announcement is the pass's error, recorded and said once per reason, and the next pass
+/// runs at its time. There is nothing else to do with it: the record is only written after a
+/// delivery, so the crossing is still a crossing on the next pass.
+pub struct FleetDisk<M, D> {
+    every: Duration,
+    policy: Policy,
+    measure: M,
+    demand: D,
+}
+
+impl<M, D> crate::reconcile::Reconciler for FleetDisk<M, D>
 where
-    M: Fn() -> HealthCheck + Clone + Send + 'static,
-    D: Fn() -> DiskDemand + Clone + Send + 'static,
+    M: Fn() -> HealthCheck + Send + Sync + 'static,
+    D: Fn() -> DiskDemand + Send + Sync + 'static,
 {
-    let mut tick = tokio::time::interval(every);
-    loop {
-        tick.tick().await;
-        let (policy, measure, demand) = (policy.clone(), measure.clone(), demand.clone());
-        let said =
-            tokio::task::spawn_blocking(move || announce_disk(&measure(), &policy, demand)).await;
-        match said {
-            Ok(Err(e)) => eprintln!("skein: disk announcement: {e}"),
-            Err(e) => eprintln!("skein: disk announcement did not run: {e}"),
-            Ok(Ok(_)) => {}
-        }
+    fn name(&self) -> &'static str {
+        "fleet-disk"
+    }
+    fn keeps(&self) -> &'static str {
+        "every box told once when the fleet's disk crosses a line"
+    }
+    fn every(&self) -> Duration {
+        self.every
+    }
+    fn first(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        let done = announce_disk(&(self.measure)(), &self.policy, &self.demand)?;
+        Ok(match done.to().as_slice() {
+            [] => Vec::new(),
+            to => vec![format!(
+                "the fleet's disk was announced to {}",
+                to.join(", ")
+            )],
+        })
     }
 }
 
@@ -869,8 +887,10 @@ mod tests {
     /// up from where it was fixed. What is under test here is only the seam: the timer, the
     /// blocking hand-off, and the call. The deciding half it drives is already covered above.
     ///
-    /// **The period is 20ms and production's is 300s**, which is the whole reason [`watch_disk`]
-    /// takes one. Real time rather than a paused clock: `spawn_blocking` leaves the runtime with
+    /// **The period is 20ms and production's is 300s**, which is the whole reason [`FleetDisk`]
+    /// carries one. It runs as the server runs it, through `crate::reconcile::start`, on a registry
+    /// of the test's own, so the registry's row for it is asserted too: every pass recorded, and
+    /// the last one `ok`. Real time rather than a paused clock: `spawn_blocking` leaves the runtime with
     /// nothing to poll while the announcement is in flight, so an auto-advancing clock could run
     /// the ticks out from under the work they started.
     ///
@@ -882,13 +902,13 @@ mod tests {
     ///
     /// The sabotage each assertion was named against and proved by, in order:
     ///
-    /// * *it looked again* — replace [`watch_disk`]'s `loop` with a single tick.
-    /// * *the crossing was delivered* — drop the [`announce_disk`] call from the loop's body.
+    /// * *it looked again* — make `crate::reconcile::start` run one pass and return.
+    /// * *the crossing was delivered* — drop the [`announce_disk`] call from [`FleetDisk`]'s pass.
     /// * *and only once* — drop the `!said.over` guard from [`step`]'s `Level::Unsatisfied` arm, so
     ///   every over-the-line reading announces. Note what this one also proves: a fixture whose
     ///   timer only ever fired once would still deliver one message and pass.
-    /// * *off the runtime's own thread* — call `announce_disk` directly instead of handing it to
-    ///   `spawn_blocking`.
+    /// * *off the runtime's own thread* — run the pass in `crate::reconcile::start` directly
+    ///   instead of handing it to `spawn_blocking`.
     /// * *against a fixture fleet* — delete the `$SKEIN_FLEET_ROOT` pin, and
     ///   [`crate::util::fleet_root`] refuses rather than answering `/boxes`, which is the owner's
     ///   live fleet.
@@ -910,6 +930,8 @@ mod tests {
             crate::util::fleet_root()
         );
 
+        // A registry of this test's own: the server's is a process-wide one.
+        let registry: &'static crate::reconcile::Registry = Box::leak(Box::default());
         // The thread the runtime itself is driven on, captured before it is driven.
         let runtime_thread = std::thread::current().id();
         let looks = Arc::new(AtomicUsize::new(0));
@@ -931,19 +953,22 @@ mod tests {
             .build()
             .expect("a tokio runtime for this test's body")
             .block_on(async {
-                let watching = tokio::spawn(watch_disk(
-                    Duration::from_millis(20),
-                    Policy::default(),
-                    measure,
-                    demand,
-                ));
+                crate::reconcile::start(
+                    registry,
+                    FleetDisk {
+                        every: Duration::from_millis(20),
+                        policy: Policy::default(),
+                        measure,
+                        demand,
+                    },
+                )
+                .expect("the one reconciler on this registry");
                 // Bounded, so a loop that never comes round fails the assertion below rather than
                 // hanging the suite for ever.
                 let deadline = std::time::Instant::now() + Duration::from_secs(10);
                 while looks.load(Ordering::SeqCst) < 3 && std::time::Instant::now() < deadline {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-                watching.abort();
             });
 
         assert!(
@@ -956,6 +981,12 @@ mod tests {
             !on_the_runtime_thread.load(Ordering::SeqCst),
             "the announcement ran on the runtime's own thread, and behind it is a du of the whole \
              fleet root — every cockpit connection the server holds would stall on it"
+        );
+        let row = &registry.view()[0];
+        assert_eq!(row.name, "fleet-disk");
+        assert!(
+            row.runs >= 3 && row.last == Some("ok"),
+            "the registry did not record the passes it ran: {row:?}"
         );
         let delivered = inbox(&home, "proj-s6");
         assert!(

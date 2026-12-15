@@ -94,6 +94,19 @@ test("Claude Code offers no Roll out, a Rust toolchain that passed does, and Rem
   assert.equal(updVersionView(null).components.length, 0);
 });
 
+test("a rollout the store no longer holds is said missing, never as what new boxes start on (SKEIN-1516)", () => {
+  // Fails if the line reads `missing` as `current`, or if a component whose only word is a missing
+  // rollout is not drawn at all.
+  const view = updVersionView({ components: [
+    { component: "claude", kind: "agent-cli", status: "missing", current: null, missing: "claude@2.1.301", floor: "2.1.300", automatic: true, entries: [] },
+    { component: "rust", kind: "rust-toolchain", status: "missing", current: null, missing: "1.98.0", automatic: false, entries: [] },
+  ] });
+  assert.deepEqual(view.components.map(c => c.line), [
+    "claude@2.1.301 is rolled out, but the fleet's store no longer holds it, so no box can be given it. The next box to start fetches claude 2.1.300, tests skein's mod against it and rolls it out first.",
+    "1.98.0 is rolled out, but the fleet's store no longer holds it, so no box can be given it. Boxes use the toolchain the sandbox was set up with until a toolchain is rolled out again.",
+  ]);
+});
+
 test("each version's state is said in words", () => {
   assert.equal(updVersionStatus({ current: true }), "current");
   assert.equal(updVersionStatus({ previous: true }), "kept for rollback");

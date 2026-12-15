@@ -72,26 +72,44 @@ pub(super) fn box_locks_left_in_tmp(since: std::time::SystemTime, own_tmp: &Path
 /// this test runs — a copy would keep passing against the version it was written from.
 ///
 /// **From the drop-box loop, which runs before the cover and for every box** (SKEIN-1463), to the
-/// cover's own `fi`. The loop makes each box's `requests/<box>/` and the cover binds what it made,
-/// so a lift starting at the `if` would run the binds over directories nothing made, and could not
-/// see whether the workshop box gets its drop-boxes at all.
+/// end of the walls the launcher applies (SKEIN-1518, slice 8). The loop makes each box's
+/// `requests/<box>/` and the walls bind what it made, so a lift starting at the walls would bind
+/// over directories nothing made, and could not see whether the workshop box gets its drop-boxes
+/// at all. The walls themselves are skein's, handed over in `SKEIN_BOX_WALLS`: [`Fleet::walls`].
 pub(super) fn isolation_block() -> String {
     let src = fs::read_to_string(script("box-session.sh")).unwrap();
     let lines: Vec<&str> = src.lines().collect();
     let from = lines
         .iter()
-        .position(|l| *l == "drop_boxes=()")
+        .position(|l| *l == "for asking in jobs ports claims; do")
         .expect("the drop-box loop moved");
-    let cover = from
+    let to = from
         + lines[from..]
             .iter()
-            .position(|l| l.starts_with(r#"if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then"#))
-            .expect("the isolation block moved");
-    let to = lines[cover..]
+            .position(|l| *l == "unset SKEIN_BOX_WALLS")
+            .expect("the walls the launcher applies moved");
+    lines[from..=to].join("\n")
+}
+
+/// The walls the launcher applies and nothing before them: from its refusal of a box with no walls
+/// to the line that unsets them (SKEIN-1518, slice 8). For a test that hands the launcher only
+/// some walls of its own, rendered with `skein::fleet::render_walls`.
+pub(super) fn walls_applier() -> String {
+    let src = fs::read_to_string(script("box-session.sh")).unwrap();
+    let lines: Vec<&str> = src.lines().collect();
+    let from = lines
         .iter()
-        .position(|l| *l == "fi")
-        .map(|i| cover + i)
-        .expect("the isolation block has no end");
+        .position(|l| {
+            l.starts_with(
+                r#"if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ] && [ -z "${SKEIN_BOX_WALLS-}" ]"#,
+            )
+        })
+        .expect("the walls the launcher applies moved");
+    let to = from
+        + lines[from..]
+            .iter()
+            .position(|l| *l == "unset SKEIN_BOX_WALLS")
+            .expect("the walls the launcher applies have no end");
     lines[from..=to].join("\n")
 }
 
@@ -187,9 +205,9 @@ pub(super) enum Born {
     Covered,
     /// `SKEIN_BOX_PRIVILEGED=1`: the workshop box, exempt from the whole block on purpose.
     Workshop,
-    /// Not privileged, and `fleet::mount_manifest` matched no repository — so `SKEIN_FLEET_MOUNTS`
-    /// and `SKEIN_BOX_STORE` arrive EMPTY and the two loops written over the manifest iterate
-    /// nothing. Uncovered by accident (SKEIN-836).
+    /// Not privileged, and `fleet::mount_manifest` matched no repository — so the manifest
+    /// and `SKEIN_BOX_STORE` are EMPTY and the two covers written over the manifest
+    /// (`fleet::walls::cover`) cover nothing. Uncovered by accident (SKEIN-836).
     Unmatched,
     /// Both at once, and a real state rather than a contrivance: nothing stops the workshop switch
     /// being thrown on a box whose name matches no repository. It exists so the banner can be asked
@@ -390,8 +408,8 @@ impl Fleet {
     ///
     /// **Empty for [`Born::Unmatched`], and that is the whole of the condition under test**:
     /// `fleet::mount_manifest` returns `String::new()` for a box it cannot match to a repository,
-    /// so `SKEIN_FLEET_MOUNTS` arrives empty and every cover written over the manifest silently
-    /// iterates nothing. Reproduced here rather than asserted about, because the question is what
+    /// so the spec's manifest is empty and every cover written over it silently covers
+    /// nothing. Reproduced here rather than asserted about, because the question is what
     /// the box can then reach.
     pub(super) fn mounts(&self, born: Born) -> String {
         if !born.matched() {
@@ -418,6 +436,37 @@ impl Fleet {
             mounts: self.mounts(born),
             ..Default::default()
         }
+    }
+
+    /// **The walls skein hands the launcher for box `name` of this fleet**, born `born`, as
+    /// `BoxSpec::render` hands them over in `SKEIN_BOX_WALLS`: the spec built from this fleet's
+    /// paths, `store` and `master`, and its walls rendered. Quoted for the shell.
+    pub(super) fn walls(&self, name: &str, born: Born, store: &str, master: &str) -> String {
+        self.walls_with(name, born, store, master, "", "")
+    }
+
+    /// [`Fleet::walls`], with the sandbox's `HOME` and runtime directory named, so the `/run`
+    /// cover and the peer network are among them (slice 8b).
+    pub(super) fn walls_with(
+        &self,
+        name: &str,
+        born: Born,
+        store: &str,
+        master: &str,
+        home: &str,
+        runtime_dir: &str,
+    ) -> String {
+        let spec = skein::fleet::BoxSpec {
+            home: home.to_string(),
+            runtime_dir: runtime_dir.to_string(),
+            fleet_root: self.fleet_root.to_string_lossy().into_owned(),
+            root: self.fleet_root.join(name).to_string_lossy().into_owned(),
+            state: self.state_parent.join(name).to_string_lossy().into_owned(),
+            store: store.to_string(),
+            master: master.to_string(),
+            ..self.spec(born)
+        };
+        skein::util::sh_quote(&skein::fleet::render_walls(&spec.walls(name)))
     }
 
     /// Empty for the same box and from the same `None`: `session_script` computes
@@ -566,7 +615,7 @@ impl Fleet {
              root={root}\n\
              state={state}\n\
              export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED={priv} \
-             SKEIN_FLEET_MOUNTS={mounts} SKEIN_BOX_STORE={store} TMPDIR={tmp}\n\
+             SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store} TMPDIR={tmp}\n\
              {block}\n\
              tree=\"$root/tree\"\n\
              {store_record}\n\
@@ -579,7 +628,7 @@ impl Fleet {
             state = skein::util::sh_quote(self.state_parent.join("web-main").to_string_lossy().as_ref()),
             fleet = skein::util::sh_quote(self.fleet_root.to_string_lossy().as_ref()),
             priv = born.privileged(),
-            mounts = skein::util::sh_quote(&self.mounts(born)),
+            walls = self.walls("web-main", born, &self.store_env(born), ""),
             store = skein::util::sh_quote(&self.store_env(born)),
             probe = skein::util::sh_quote(probe),
             args = quoted.join(" "),
@@ -688,7 +737,7 @@ done
              root={root}\n\
              state={state}\n\
              export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED={priv} \
-             SKEIN_FLEET_MOUNTS={mounts} SKEIN_BOX_STORE={store}\n\
+             SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store}\n\
              {block}\n\
              exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} -- /bin/sh -c {probe} skein-probe {paths}\n",
             // What the launcher has already put in `binds` by the time the isolation block runs:
@@ -701,7 +750,7 @@ done
             state = skein::util::sh_quote(self.state_parent.join("web-main").to_string_lossy().as_ref()),
             fleet = skein::util::sh_quote(self.fleet_root.to_string_lossy().as_ref()),
             priv = if spec.privileged { "1" } else { "0" },
-            mounts = skein::util::sh_quote(&spec.mounts),
+            walls = self.walls("web-main", born, &self.store_env(born), ""),
             store = skein::util::sh_quote(&self.store_env(born)),
             probe = skein::util::sh_quote(probe),
             paths = quoted.join(" "),

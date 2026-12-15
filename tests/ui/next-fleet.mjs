@@ -17,8 +17,9 @@
 // - `renderGauges` drawing `load1` in place of `cpu_busy`: "the rail's CPU gauge is the cores in
 //   use now" and "with no recent reading it says so rather than draw an idle machine".
 // - `renderGauges` drawing the limits from a fixed "not read" (the rail before SKEIN-1631): "the
-//   limits are the newest box status line's, with when each resets"; and `claude_limits::newest`
-//   keeping the first box it lists rather than the newest: the same check, which then reads 90%.
+//   limits are the newest box status line's, with when each resets"; and `newest` in
+//   src/fleet/claude_limits.rs keeping the first box it lists rather than the newest: the same
+//   check, which then reads 90%.
 // - Stop posting the box's name where the job's id goes: "Stop asks the queue to stop that job".
 // - The Move to front click handler returning before its fetch: "Move to front asks the queue to
 //   move that job ahead of every other, and it then reads as moved" (SKEIN-1890).
@@ -42,7 +43,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
+import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
@@ -149,6 +150,9 @@ await page.route("**/api/fleet/jobs/*/*/front", route => {
     : j.box === box && j.id === id ? { ...j, fronted: true, position: 1 } : { ...j, position: at++ });
   route.fulfill(json({ moved: true }));
 });
+// The board and the gauges are drawn from the event stream, so it answers with the routes above
+// rather than the real producer, whose gauges would draw this machine over the faked one.
+await streamFromRoutes(page);
 const base = `http://127.0.0.1:${door.port}`;
 const until = async (f, ms = 8000) => {
   for (const end = Date.now() + ms; Date.now() < end;) { if (await f()) return true; await page.waitForTimeout(100); }
@@ -169,10 +173,10 @@ await check("the rail's CPU gauge is the cores in use now", async () => {
 });
 await check("with no recent reading it says so rather than draw an idle machine", async () => {
   resources = { ...resources, cpu_busy: undefined, load1: 7.5 };
-  await page.evaluate(() => loadGauges());
+  await page.evaluate(() => loadMachine());
   if (!(await until(async () => (await cpuGauge()).includes("no reading")))) throw new Error(`the gauge says ${JSON.stringify(await cpuGauge())}`);
   resources = { ...resources, cpu_busy: 2.5 };
-  await page.evaluate(() => loadGauges());
+  await page.evaluate(() => loadMachine());
 });
 
 console.log("\nthe rail's Claude limits");

@@ -1,4 +1,6 @@
-//! The Claude 5-hour and weekly limits, for the rail's last two gauges (SKEIN-1631).
+//! The Claude 5-hour and weekly limits, for the rail's last two gauges (SKEIN-1631). Read here,
+//! in the library, because the event stream carries them beside the machine's figures
+//! (`crate::stream::Gauges`, SKEIN-1523); `/api/fleet/claude-limits` answers the same reading.
 //!
 //! **Where the figures come from.** Claude Code hands them to a status line on stdin
 //! (`rate_limits.five_hour` and `rate_limits.seven_day`, each a `used_percentage` and a
@@ -11,13 +13,13 @@
 //! the limits and is passed over rather than allowed to hide an older reading that does.
 //!
 //! **Every one of these files is the box's to write.** So each step of the path is opened as a
-//! [`skein::boxfile::Dir`] (`O_NOFOLLOW`) and the file through it with a small cap, as
+//! [`crate::boxfile::Dir`] (`O_NOFOLLOW`) and the file through it with a small cap, as
 //! `boxfile` says why; a reading dated in the future is refused, because a box that wrote one
 //! would otherwise be the newest reading for as long as it liked. What a box can still do is lie
 //! about the figures in its own file, and the page says which box a reading came from.
 
 use super::*;
-use skein::boxfile;
+use crate::boxfile;
 
 /// The file is one line of six numbers. 4 KiB is room for any real one.
 const CAP: u64 = 4 << 10;
@@ -28,40 +30,38 @@ const SKEW_SECS: i64 = 300;
 
 /// One window as Claude Code reports it, in its own field names.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub(super) struct Window {
+pub struct LimitWindow {
     pub used_percentage: f64,
     pub resets_at: i64,
 }
 
 /// The fleet's newest reading of both limits.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub(super) struct ClaudeLimits {
+pub struct ClaudeLimits {
     /// When the status line wrote it, in epoch seconds.
     pub read_at: i64,
     /// The box whose status line it was.
     pub from_box: String,
-    pub five_hour: Option<Window>,
-    pub seven_day: Option<Window>,
+    pub five_hour: Option<LimitWindow>,
+    pub seven_day: Option<LimitWindow>,
 }
 
-/// The latest 5-hour and weekly figures any box has seen, or 204 when none has.
-pub(super) async fn api_claude_limits() -> Response {
-    let now = chrono::Utc::now().timestamp();
-    let root = skein::fleet::fleet_root();
-    match tokio::task::spawn_blocking(move || newest(std::path::Path::new(&root), now)).await {
-        Ok(Some(limits)) => Json(limits).into_response(),
-        _ => StatusCode::NO_CONTENT.into_response(),
-    }
+/// The latest 5-hour and weekly figures any box has seen, or `None` when none has.
+pub fn claude_limits() -> Option<ClaudeLimits> {
+    newest(
+        std::path::Path::new(&fleet_root()),
+        chrono::Utc::now().timestamp(),
+    )
 }
 
 /// One window out of the status line's file: both numbers there, or none of it.
-fn window(v: &serde_json::Value, pct: &str, reset: &str) -> Option<Window> {
+fn window(v: &serde_json::Value, pct: &str, reset: &str) -> Option<LimitWindow> {
     let used = v
         .get(pct)?
         .as_f64()
         .filter(|p| p.is_finite() && *p >= 0.0)?;
     let resets_at = v.get(reset)?.as_f64().filter(|r| r.is_finite())? as i64;
-    Some(Window {
+    Some(LimitWindow {
         used_percentage: used,
         resets_at,
     })
@@ -100,7 +100,7 @@ fn newest(root: &std::path::Path, now: i64) -> Option<ClaudeLimits> {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if !skein::util::valid_name(&name) {
+        if !crate::util::valid_name(&name) {
             continue;
         }
         let Some(reading) = read_box(&fleet, &name).and_then(|t| parse(&t, &name, now)) else {
@@ -141,7 +141,7 @@ mod tests {
     /// `tests/server/limits.rs`, which runs it.
     #[test]
     fn the_newest_box_that_saw_the_limits_is_the_fleets_reading() {
-        let root = scratch_dir("claude-limits-newest");
+        let root = crate::testutil::tempdir();
         plant(&root, "alpha", &line(NOW - 600, "10", "20"));
         plant(&root, "beta", &line(NOW - 60, "42.5", "61"));
         plant(&root, "gamma", &line(NOW - 10, "null", "null"));
@@ -151,7 +151,7 @@ mod tests {
         assert_eq!(got.read_at, NOW - 60);
         assert_eq!(
             got.five_hour,
-            Some(Window {
+            Some(LimitWindow {
                 used_percentage: 42.5,
                 resets_at: NOW + 3600
             })
@@ -168,8 +168,7 @@ mod tests {
         let only_week = parse(&line(NOW, "null", "55"), "delta", NOW).unwrap();
         assert_eq!(only_week.five_hour, None);
         assert!(only_week.seven_day.is_some());
-        assert_eq!(newest(&scratch_dir("claude-limits-empty"), NOW), None);
-        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(newest(&crate::testutil::tempdir(), NOW), None);
     }
 
     /// A box cannot choose what is read or pin itself as the newest. Fails if a link is followed at
@@ -177,7 +176,7 @@ mod tests {
     /// reading dated far ahead is believed (it would win over the real one indefinitely).
     #[test]
     fn a_box_cannot_point_the_reading_elsewhere_or_date_it_ahead() {
-        let root = scratch_dir("claude-limits-hostile");
+        let root = crate::testutil::tempdir();
         let decoy = root.join("decoy");
         std::fs::create_dir_all(&decoy).unwrap();
         std::fs::write(decoy.join("rate-limits.json"), line(NOW - 1, "99", "99")).unwrap();
@@ -206,7 +205,7 @@ mod tests {
         plant(&root, "ahead", &line(NOW + 86400, "1", "1"));
 
         let (tx, rx) = std::sync::mpsc::channel();
-        let at = root.clone();
+        let at = root.to_path_buf();
         std::thread::spawn(move || {
             let _ = tx.send(newest(&at, NOW));
         });
@@ -220,6 +219,5 @@ mod tests {
         let got = got.expect("the honest box's reading");
         assert_eq!(got.from_box, "honest");
         assert_eq!(got.five_hour.unwrap().used_percentage, 30.0);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

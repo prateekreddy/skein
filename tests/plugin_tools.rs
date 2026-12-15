@@ -120,6 +120,36 @@ impl Box_ {
         fs::write(p, body).unwrap();
     }
 
+    /// A `package` request, filed as the launcher files one.
+    fn package(&self, box_name: &str, id: &str, at: &str, manager: &str, packages: &[&str]) {
+        self.file(
+            box_name,
+            json!({"schema": 1, "id": id, "kind": "package", "at": at,
+                   "body": {"manager": manager, "packages": packages, "why": ""}}),
+        );
+    }
+
+    /// A `write` request, filed as the launcher files one.
+    fn write_request(&self, box_name: &str, id: &str, at: &str, repo: &str) {
+        self.file(
+            box_name,
+            json!({"schema": 1, "id": id, "kind": "write", "at": at,
+                   "body": {"repo": repo, "reason": "a fix"}}),
+        );
+    }
+
+    /// File `envelope` in `box_name`'s outbox under its own `id`, as the box's tools file one.
+    fn file(&self, box_name: &str, envelope: Value) {
+        let id = envelope["id"]
+            .as_str()
+            .expect("an envelope names its id")
+            .to_string();
+        self.put(
+            &format!("fleet/.skein/outbox/{box_name}/{id}.json"),
+            &envelope.to_string(),
+        );
+    }
+
     /// Say which cgroup this process is in, as the kernel would.
     fn in_cgroup(&self, rel: &str) {
         self.put("root/proc/self/cgroup", &format!("0::{rel}\n"));
@@ -406,15 +436,19 @@ fn top_says_which_processes_have_no_parent_and_how_old_they_are() {
 #[test]
 fn a_box_written_granted_is_never_an_answer() {
     let b = Box_::new("skein-tools-it-requests");
-    b.put(
-        "fleet/.skein/substrate/requests/example/20260924-101200-7.json",
-        r#"{"id":"20260924-101200-7","box":"example","kind":"apt","packages":["libnss3"],
-            "asked":"2026-09-24T10:12:00Z","state":"granted","decided":"2026-09-24T10:13:00Z"}"#,
+    b.file(
+        "example",
+        json!({"schema": 1, "id": "20260924-101200-7", "kind": "package",
+               "at": "2026-09-24T10:12:00Z", "state": "granted", "decided": "2026-09-24T10:13:00Z",
+               "body": {"manager": "apt", "packages": ["libnss3"], "state": "granted",
+                        "decided": "2026-09-24T10:13:00Z"}}),
     );
-    b.put(
-        "fleet/.skein/gitgate/requests/example/20260924-101500-9.json",
-        r#"{"id":"20260924-101500-9","box":"example","repo":"thing/example","reason":"a fix",
-            "asked":"2026-09-24T10:15:00Z","state":"granted","decided":"2026-09-24T10:16:00Z"}"#,
+    b.file(
+        "example",
+        json!({"schema": 1, "id": "20260924-101500-9", "kind": "write",
+               "at": "2026-09-24T10:15:00Z", "state": "granted", "decided": "2026-09-24T10:16:00Z",
+               "body": {"repo": "thing/example", "reason": "a fix", "state": "granted",
+                        "decided": "2026-09-24T10:16:00Z"}}),
     );
     // Not answers: a note of another kind carrying an answer's fields; an answer naming a longer
     // id; and a PACKAGE answer naming the write request's id.
@@ -499,11 +533,12 @@ fn a_box_written_granted_is_never_an_answer() {
 fn an_answer_is_read_from_its_fields_and_never_from_its_sentence() {
     let b = Box_::new("skein-tools-it-fields");
     for (n, id) in [(1, "20261215-100000-1"), (2, "20261215-100000-2")] {
-        b.put(
-            &format!("fleet/.skein/substrate/requests/example/{id}.json"),
-            &json!({"id": id, "box": "example", "kind": "apt", "packages": ["libnss3"],
-                    "asked": format!("2026-12-15T10:00:0{n}Z")})
-            .to_string(),
+        b.package(
+            "example",
+            id,
+            &format!("2026-12-15T10:00:0{n}Z"),
+            "apt",
+            &["libnss3"],
         );
     }
     let mut fields_only = answer_value(
@@ -560,17 +595,14 @@ fn an_install_and_a_revoke_are_answers_skein_requests_reports() {
         ("20260924-130000-1", "libnss3"),
         ("20260924-130000-2", "libgbm1"),
     ] {
-        b.put(
-            &format!("fleet/.skein/substrate/requests/example/{id}.json"),
-            &format!(
-                r#"{{"id":"{id}","box":"example","kind":"apt","packages":["{pkg}"],"asked":"2026-09-24T13:00:0{}Z"}}"#,
-                &id[id.len() - 1..]
-            ),
-        );
+        let at = format!("2026-09-24T13:00:0{}Z", &id[id.len() - 1..]);
+        b.package("example", id, &at, "apt", &[pkg]);
     }
-    b.put(
-        "fleet/.skein/gitgate/requests/example/20260924-130000-3.json",
-        r#"{"id":"20260924-130000-3","box":"example","repo":"thing/example","reason":"a fix","asked":"2026-09-24T13:00:03Z"}"#,
+    b.write_request(
+        "example",
+        "20260924-130000-3",
+        "2026-09-24T13:00:03Z",
+        "thing/example",
     );
     let answer = |n: u32, queue: &str, id: &str, state: &str, why: Option<&str>, ts: &str| {
         b.put(
@@ -704,12 +736,11 @@ fn a_filled_browser_request_says_how_to_link_it_now() {
             "installed",
         ),
     ] {
-        b.put(
-            &format!("fleet/.skein/substrate/requests/example/{id}.json"),
-            &format!(
-                r#"{{"id":"{id}","box":"example","kind":"{kind}","packages":["{pkg}"],"state":"{state}","asked":"2026-10-30T10:00:0{}Z"}}"#,
-                &id[id.len() - 1..]
-            ),
+        b.file(
+            "example",
+            json!({"schema": 1, "id": id, "kind": "package",
+                   "at": format!("2026-10-30T10:00:0{}Z", &id[id.len() - 1..]),
+                   "body": {"manager": kind, "packages": [pkg], "why": "", "state": state}}),
         );
     }
     for (n, id, state, why) in [
@@ -771,15 +802,17 @@ fn a_decision_is_the_answer_skein_requests_reports() {
     let mut env = common::env_pins();
     env.set("SKEIN_HOME", b.at("home"));
     env.set("SKEIN_FLEET_ROOT", b.at("fleet"));
-    b.put(
-        "fleet/.skein/substrate/requests/example/20260924-101200-7.json",
-        r#"{"id":"20260924-101200-7","box":"example","kind":"apt","packages":["libnss3"],
-            "asked":"2026-09-24T10:12:00Z","state":"granted"}"#,
+    b.file(
+        "example",
+        json!({"schema": 1, "id": "20260924-101200-7", "kind": "package",
+               "at": "2026-09-24T10:12:00Z", "state": "granted",
+               "body": {"manager": "apt", "packages": ["libnss3"], "why": "", "state": "granted"}}),
     );
-    b.put(
-        "fleet/.skein/gitgate/requests/example/20260924-101500-9.json",
-        r#"{"id":"20260924-101500-9","box":"example","repo":"thing/example","reason":"a fix",
-            "asked":"2026-09-24T10:15:00Z","state":"granted"}"#,
+    b.file(
+        "example",
+        json!({"schema": 1, "id": "20260924-101500-9", "kind": "write",
+               "at": "2026-09-24T10:15:00Z", "state": "granted",
+               "body": {"repo": "thing/example", "reason": "a fix", "state": "granted"}}),
     );
     let package = skein::substrate::Request {
         id: "20260924-101200-7".into(),
@@ -809,8 +842,7 @@ fn a_decision_is_the_answer_skein_requests_reports() {
     // A stored token for the repository, so the write has something to place: with none and no
     // GitHub App, `gitgate::decide` refuses to grant it.
     skein::gitgate::store_repo_token("thing/example", "skein-test-pat").expect("a stored token");
-    // The press copies the box's request first: a box started before its outbox existed filed it
-    // in its old drop-box, and skein carries it into its outbox (SKEIN-1517, slices 7 and 8).
+    // The press copies the box's outbox first, and decides on skein's copy (SKEIN-1517).
     skein::substrate::decide(&package, false, false).expect("decided");
     skein::gitgate::decide(&write, true, Some(24)).expect("decided");
 
@@ -831,10 +863,11 @@ fn a_decision_is_the_answer_skein_requests_reports() {
 #[test]
 fn a_granted_write_with_no_token_placed_is_not_reported_as_granted() {
     let b = Box_::new("skein-tools-it-write-access");
-    b.put(
-        "fleet/.skein/gitgate/requests/example/20260924-101500-9.json",
-        r#"{"id":"20260924-101500-9","box":"example","repo":"thing/example","reason":"a fix",
-            "asked":"2026-09-24T10:15:00Z","state":"granted"}"#,
+    b.file(
+        "example",
+        json!({"schema": 1, "id": "20260924-101500-9", "kind": "write",
+               "at": "2026-09-24T10:15:00Z", "state": "granted",
+               "body": {"repo": "thing/example", "reason": "a fix", "state": "granted"}}),
     );
     b.put(
         "state/inbox/1-skein.json",
@@ -887,21 +920,20 @@ fn a_granted_write_with_no_token_placed_is_not_reported_as_granted() {
     );
 }
 
-/// **Only this box's queue is read.** A neighbour's request, in the queue root every box can
-/// read, is not listed as this box's.
+/// **Only this box's outbox is read.** A neighbour's request is not listed as this box's.
 ///
-/// What would make it fail: globbing `requests/*/` rather than `requests/<box>/`, or a box name
-/// with a traversal (`..`) being joined into the path.
+/// What would make it fail: globbing `outbox/*/` rather than `outbox/<box>/`, or a box name with a
+/// traversal (`..`) being joined into the path.
 #[test]
 fn requests_lists_only_this_boxs_own() {
     let b = Box_::new("skein-tools-it-own");
-    b.put(
-        "fleet/.skein/substrate/requests/example/a.json",
-        r#"{"id":"a","kind":"npm","packages":["left-pad"],"asked":"2026-09-24T10:00:00Z"}"#,
-    );
-    b.put(
-        "fleet/.skein/substrate/requests/neighbour/b.json",
-        r#"{"id":"b","kind":"npm","packages":["right-pad"],"asked":"2026-09-24T10:00:00Z"}"#,
+    b.package("example", "a", "2026-09-24T10:00:00Z", "npm", &["left-pad"]);
+    b.package(
+        "neighbour",
+        "b",
+        "2026-09-24T10:00:00Z",
+        "npm",
+        &["right-pad"],
     );
     let got = b.call("example", "skein_requests", json!({}));
     let ids: Vec<&str> = got["requests"]
@@ -911,7 +943,7 @@ fn requests_lists_only_this_boxs_own() {
         .map(|r| r["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, vec!["a"], "{got}");
-    let got = b.call("../requests/neighbour", "skein_requests", json!({}));
+    let got = b.call("../outbox/neighbour", "skein_requests", json!({}));
     assert_eq!(got["requests"], json!([]), "{got}");
     assert_eq!(got["error"], "no-box-name", "{got}");
 }
@@ -1149,7 +1181,7 @@ fn it_imports_nothing_that_reaches_the_network() {
 #[test]
 fn the_sixth_waiting_question_is_refused_in_the_approved_words() {
     let b = Box_::new("skein-tools-it-askcap");
-    fs::create_dir_all(b.at("fleet/.skein/asks/requests/example")).unwrap();
+    fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
     let mut ids = Vec::new();
     for n in 0..5 {
         let (got, said) = b.call_said(
@@ -1175,10 +1207,7 @@ fn the_sixth_waiting_question_is_refused_in_the_approved_words() {
         std::thread::sleep(std::time::Duration::from_millis(1100));
     }
     // A box that writes `answered` into its own file frees nothing.
-    let first = b.at(&format!(
-        "fleet/.skein/asks/requests/example/{}.json",
-        ids[0]
-    ));
+    let first = b.at(&format!("fleet/.skein/outbox/example/{}.json", ids[0]));
     let mut forged: Value = serde_json::from_str(&fs::read_to_string(&first).unwrap()).unwrap();
     forged["state"] = json!("answered");
     fs::write(&first, forged.to_string()).unwrap();
@@ -1200,7 +1229,7 @@ fn the_sixth_waiting_question_is_refused_in_the_approved_words() {
             ids.join(", ")
         )
     );
-    let files = fs::read_dir(b.at("fleet/.skein/asks/requests/example"))
+    let files = fs::read_dir(b.at("fleet/.skein/outbox/example"))
         .unwrap()
         .count();
     assert_eq!(files, 5, "a refused ask still left a file");
@@ -1222,7 +1251,7 @@ fn the_sixth_waiting_question_is_refused_in_the_approved_words() {
 #[test]
 fn a_question_over_two_kilobytes_is_refused() {
     let b = Box_::new("skein-tools-it-asksize");
-    fs::create_dir_all(b.at("fleet/.skein/asks/requests/example")).unwrap();
+    fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
     let (got, said) = b.call_said(
         "example",
         "skein_ask_person",
@@ -1234,7 +1263,7 @@ fn a_question_over_two_kilobytes_is_refused() {
         "skein: a question is at most 2 KB and this one is 2.1 KB. Shorten it and ask again."
     );
     assert_eq!(
-        fs::read_dir(b.at("fleet/.skein/asks/requests/example"))
+        fs::read_dir(b.at("fleet/.skein/outbox/example"))
             .unwrap()
             .count(),
         0
@@ -1250,7 +1279,7 @@ fn a_question_over_two_kilobytes_is_refused() {
 #[test]
 fn a_question_carries_its_recommendation_and_item() {
     let b = Box_::new("skein-tools-it-askrec");
-    let dir = b.at("fleet/.skein/asks/requests/example");
+    let dir = b.at("fleet/.skein/outbox/example");
     fs::create_dir_all(&dir).unwrap();
     let opts = json!(["Drop it", "Keep it"]);
     let (got, said) = b.call_said(
@@ -1288,7 +1317,7 @@ fn a_question_carries_its_recommendation_and_item() {
     let filed: Value =
         serde_json::from_str(&fs::read_to_string(dir.join(format!("{id}.json"))).unwrap()).unwrap();
     assert_eq!(
-        (&filed["recommended"], &filed["item"]),
+        (&filed["body"]["recommended"], &filed["body"]["item"]),
         (&json!("Keep it"), &json!("SKEIN-12")),
         "{filed}"
     );
@@ -1304,12 +1333,12 @@ fn a_question_carries_its_recommendation_and_item() {
 fn a_question_is_answered_only_from_the_inbox() {
     let b = Box_::new("skein-tools-it-askanswer");
     for (id, at) in [("q-1", "10:00"), ("q-2", "10:01"), ("q-3", "10:02")] {
-        b.put(
-            &format!("fleet/.skein/asks/requests/example/{id}.json"),
-            &json!({"id": id, "question": "keep it?", "options": ["Drop it", "Keep it"],
-                    "asked": format!("2026-09-24T{at}:00Z"),
-                    "state": "answered", "answer": "Drop it"})
-            .to_string(),
+        b.file(
+            "example",
+            json!({"schema": 1, "id": id, "kind": "question", "at": format!("2026-09-24T{at}:00Z"),
+                   "state": "answered", "answer": "Drop it",
+                   "body": {"question": "keep it?", "options": ["Drop it", "Keep it"],
+                            "state": "answered", "answer": "Drop it"}}),
         );
     }
     b.answered(1, &question_json("q-1", Some("Keep it")));
@@ -1680,19 +1709,16 @@ fn a_withdrawal_of_a_question_skein_refused_is_refused_with_its_why() {
     assert_eq!(left, ["q-1.json"], "a withdrawal was written");
 }
 
-/// **`skein_requests` reads a request's id as skein does: an outbox envelope's from its file name,
-/// and a request in an old drop-box from its `id` field only where skein reads that field; and it
-/// says a refused withdrawal beside the request it named without mistaking the withdrawal's why
+/// **`skein_requests` reads a request's id as skein does: an outbox envelope's from its file name;
+/// and it says a refused withdrawal beside the request it named without mistaking the withdrawal's why
 /// for the request's** (SKEIN-1910).
 ///
 /// Planted: the withdrawals `x-late.json` and `x-early.json`, whose text says other ids, refused by
 /// skein under their file names, of `q-4`, which the owner answered, and of `q-5`, which nobody
-/// has; an old drop-box question whose `id` is a number, which skein moves under its file's name;
-/// and a package request with no `id`, which skein drops.
+/// has.
 ///
 /// What would make it fail: a withdrawal read by its `id` field (no `withdrawal` beside q-4 or
-/// q-5); the withdrawal's why read as q-4's answer, or q-5's (which ended the call); the number
-/// read as the id `7`; the package request listed under its file's name.
+/// q-5); the withdrawal's why read as q-4's answer, or q-5's (which ended the call).
 #[test]
 fn a_request_id_is_read_as_skein_reads_it() {
     let b = Box_::new("skein-tools-it-ids");
@@ -1734,14 +1760,6 @@ fn a_request_id_is_read_as_skein_reads_it() {
             &stamp_ago(30),
         ),
     );
-    b.put(
-        "fleet/.skein/asks/requests/example/q-old.json",
-        &json!({"id": 7, "question": "still there?", "asked": "2026-12-15T09:00:00Z"}).to_string(),
-    );
-    b.put(
-        "fleet/.skein/substrate/requests/example/p-noid.json",
-        &json!({"kind": "apt", "packages": ["jq"], "asked": "2026-12-15T09:30:00Z"}).to_string(),
-    );
 
     let got = b.call("example", "skein_requests", json!({}));
     let mut rows: Vec<Value> = got["requests"]
@@ -1766,7 +1784,6 @@ fn a_request_id_is_read_as_skein_reads_it() {
                    {"id": "x-late", "state": "refused", "why": late}]),
             json!(["question", "q-5", "waiting", null,
                    {"id": "x-early", "state": "refused", "why": unknown}]),
-            json!(["question", "q-old", "waiting", null, null]),
         ],
         "{got}"
     );
@@ -1950,11 +1967,10 @@ fn the_answer_skein_delivers_is_the_one_skein_requests_reads() {
     let question = r#"keep "it", answered "no"?"#;
     let mut asks = Vec::new();
     for (id, at) in [("q-1", "10:00"), ("q-2", "10:06")] {
-        let ask = json!({"id": id, "box": "example", "question": question,
-                         "options": ["Keep it"], "asked": format!("2026-09-24T{at}:00Z")});
-        b.put(
-            &format!("fleet/.skein/asks/requests/example/{id}.json"),
-            &ask.to_string(),
+        b.file(
+            "example",
+            json!({"schema": 1, "id": id, "kind": "question", "at": format!("2026-09-24T{at}:00Z"),
+                   "body": {"question": question, "options": ["Keep it"]}}),
         );
         asks.push(skein::asks::Ask {
             id: id.into(),
@@ -2100,7 +2116,7 @@ fn a_package_request_without_a_why_is_refused() {
         "fleet/.skein/box-session.sh",
         include_str!("../src/box-session.sh"),
     );
-    fs::create_dir_all(b.at("fleet/.skein/substrate/requests/example")).unwrap();
+    fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
     for (what, args) in [
         (
             "missing",
@@ -2123,7 +2139,7 @@ fn a_package_request_without_a_why_is_refused() {
         assert_eq!(got["error"], "why-must-be-text", "{what}: {got}");
     }
     assert_eq!(
-        fs::read_dir(b.at("fleet/.skein/substrate/requests/example"))
+        fs::read_dir(b.at("fleet/.skein/outbox/example"))
             .unwrap()
             .count(),
         0,
@@ -4147,16 +4163,13 @@ fn both_doors_of_clean_give_the_contracts_answer() {
 #[test]
 fn the_command_line_requests_is_the_same_tool() {
     let b = Box_::new("skein-tools-it-requests-cli");
-    b.put(
-        "fleet/.skein/substrate/requests/web-main/7.json",
-        &json!({"id":"7","kind":"apt","packages":["jq"],"asked":"2026-09-24T10:00:00Z","state":"granted"})
-            .to_string(),
+    b.file(
+        "web-main",
+        json!({"schema": 1, "id": "7", "kind": "package", "at": "2026-09-24T10:00:00Z",
+               "state": "granted",
+               "body": {"manager": "apt", "packages": ["jq"], "why": "", "state": "granted"}}),
     );
-    b.put(
-        "fleet/.skein/gitgate/requests/web-main/8.json",
-        &json!({"id":"8","repo":"acme/site","reason":"docs","asked":"2026-09-24T10:01:00Z"})
-            .to_string(),
-    );
+    b.write_request("web-main", "8", "2026-09-24T10:01:00Z", "acme/site");
     b.answered(
         1,
         &answer_json("write", "8", "granted", None, "2026-09-24T11:00:00Z"),
@@ -4202,12 +4215,11 @@ fn said_in(b: &Box_, state: &std::path::Path, tool: &str, args: Value) -> (Value
     (json, content[1]["text"].as_str().unwrap_or("").to_string())
 }
 
-/// A box whose state directory is skein's own (`$SKEIN_HOME/boxes/example`), with its package
-/// drop-box and its outbox made as the launcher makes them and a signal file saying it holds 12.6G
+/// A box whose state directory is skein's own (`$SKEIN_HOME/boxes/example`), with its outbox made
+/// as the launcher makes it and a signal file saying it holds 12.6G
 /// of a 10G share.
 fn disk_box(prefix: &str) -> (Box_, std::path::PathBuf) {
     let b = Box_::new(prefix);
-    fs::create_dir_all(b.at("fleet/.skein/substrate/requests/example")).unwrap();
     fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
     let state = b.at("home/boxes/example");
     b.put(
@@ -4420,11 +4432,6 @@ fn a_restart_ask_is_an_envelope_cancel_withdraws_it_and_a_restart_answers_it() {
         (json!("restart"), json!({"when": "idle"})),
         "{filed}"
     );
-    assert!(
-        !b.at("fleet/.skein/substrate/requests/example/restart-when-idle")
-            .exists(),
-        "a box with an outbox asked in its old drop-box"
-    );
     assert!(!skein::fleet::versions::restart_requested("example"));
     skein::inbox::copy_box(&name).expect("copied");
     assert!(
@@ -4536,11 +4543,6 @@ fn a_disk_ask_approved_raises_the_allowance_and_the_box_is_told() {
         ),
         (Some("disk"), Some("20g"), Some(first_id.as_str())),
         "{filed}"
-    );
-    assert!(
-        !b.at("fleet/.skein/substrate/requests/example/disk-allowance")
-            .exists(),
-        "a box with an outbox asked in its old drop-box"
     );
 
     // The outbox tick's pass, which judges every kind, copies both asks; the Inbox draws the one
@@ -4750,11 +4752,6 @@ fn a_bad_disk_ask_is_refused_at_the_tool() {
         assert_eq!(got["error"], error, "{args} {got}");
         assert_eq!(said, says, "{args}");
     }
-    assert!(
-        !b.at("fleet/.skein/substrate/requests/example/disk-allowance")
-            .exists(),
-        "a refused ask was filed"
-    );
     assert_eq!(
         fs::read_dir(b.at("fleet/.skein/outbox/example"))
             .unwrap()
@@ -4765,35 +4762,24 @@ fn a_bad_disk_ask_is_refused_at_the_tool() {
 }
 
 /// **A box's own `state` in its disk ask is never the answer**: `approved` or `denied` written
-/// into its envelope, or into the file a box started before its outbox asks in, with nothing in
-/// the inbox, reads as waiting.
+/// into its envelope, with nothing in the inbox, reads as waiting.
 ///
 /// What would make it fail: `requests` reading the disk ask's state from its file rather than
 /// from the answer over the inbox.
 #[test]
 fn a_disk_ask_the_box_says_is_decided_still_waits() {
-    for (claimed, old) in [("approved", false), ("denied", false), ("approved", true)] {
+    for claimed in ["approved", "denied"] {
         let (b, state) = disk_box("skein-tools-it-diskforged");
         let ask = json!({"id": "d-0000abab", "size": "20g", "why": "w", "state": claimed,
                          "asked": "2026-10-31T10:00:00Z"});
-        match old {
-            true => b.put(
-                "fleet/.skein/substrate/requests/example/disk-allowance",
-                &ask.to_string(),
-            ),
-            false => b.put(
-                "fleet/.skein/outbox/example/d-0000abab.json",
-                &json!({"schema": 1, "id": "d-0000abab", "kind": "disk", "state": claimed,
-                        "at": "2026-10-31T10:00:00Z", "body": ask})
-                .to_string(),
-            ),
-        }
+        b.file(
+            "example",
+            json!({"schema": 1, "id": "d-0000abab", "kind": "disk", "state": claimed,
+                   "at": "2026-10-31T10:00:00Z", "body": ask}),
+        );
         let (got, _) = said_in(&b, &state, "skein_requests", json!({}));
         assert_eq!(got["requests"][0]["queue"], "disk", "{got}");
-        assert_eq!(
-            got["requests"][0]["state"], "waiting",
-            "{claimed} (old: {old}): {got}"
-        );
+        assert_eq!(got["requests"][0]["state"], "waiting", "{claimed}: {got}");
     }
 }
 
@@ -4821,11 +4807,11 @@ fn five_lost_answers_come_back_and_a_sixth_question_goes_through() {
     );
     for n in 0..5 {
         let id = format!("q-{n}");
-        let ask = json!({"id": id, "box": "example", "question": format!("question {n}?"),
-                         "options": ["Keep it"], "asked": format!("2026-09-24T10:0{n}:00Z")});
-        b.put(
-            &format!("fleet/.skein/asks/requests/example/{id}.json"),
-            &ask.to_string(),
+        b.file(
+            "example",
+            json!({"schema": 1, "id": id, "kind": "question",
+                   "at": format!("2026-09-24T10:0{n}:00Z"),
+                   "body": {"question": format!("question {n}?"), "options": ["Keep it"]}}),
         );
         let ask = skein::asks::Ask {
             id,
@@ -4863,4 +4849,96 @@ fn five_lost_answers_come_back_and_a_sixth_question_goes_through() {
         got["state"], "waiting",
         "the sixth question was refused after the answers came back: {got}"
     );
+}
+
+/// **A package answer lost from a box's inbox does not strand the ask: one pass puts it back, and
+/// the same ask files again** (SKEIN-1517, §2.5 of `docs/designs/one-outbox.md`).
+///
+/// The box asks for a package through the shipped tool and the real launcher, skein copies it, and
+/// the owner denies it. Then the answer is deleted from the box's inbox, so the launcher, which
+/// reads only the inbox, takes the ask as still open and files nothing new: the loss alone has
+/// stranded it, which is the failure. One pass of `inbox::keep_every_box` writes the denial back
+/// from skein's record, and the same ask is filed again as a new request.
+///
+/// What would make it fail: the pass returning before it writes, or not reading the package
+/// records (the third ask is swallowed as "already asked"); an answer written back in a shape the
+/// launcher does not read as closing the ask (the same).
+#[test]
+fn a_lost_package_answer_comes_back_and_the_same_ask_files_again() {
+    if !have("jq") {
+        return skip("no jq, so the launcher cannot file a package request");
+    }
+    let _lock = common::env_lock();
+    let b = Box_::new("skein-tools-it-lostpkg");
+    let mut env = common::env_pins();
+    env.set("SKEIN_HOME", b.at("home"));
+    env.set("SKEIN_FLEET_ROOT", b.at("fleet"));
+    b.put(
+        "fleet/.skein/box-session.sh",
+        include_str!("../src/box-session.sh"),
+    );
+    fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
+    fs::create_dir_all(b.at("home/boxes/example/inbox")).unwrap();
+    let state = b.at("home/boxes/example");
+    let ask = || {
+        b.call_in(
+            &state,
+            "example",
+            "skein_request_package",
+            json!({"manager": "apt", "packages": ["libnss3"], "why": "chromium needs it"}),
+        )
+    };
+    let first = ask();
+    let id = first["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{first}"))
+        .to_string();
+    let name = skein::util::Name::new("example").unwrap();
+    skein::inbox::copy_box(&name).expect("copied");
+    let denied = skein::substrate::Request {
+        id: id.clone(),
+        box_name: "example".into(),
+        kind: "apt".into(),
+        packages: vec!["libnss3".into()],
+        state: "pending".into(),
+        ..Default::default()
+    };
+    skein::substrate::decide(&denied, false, false).expect("denied");
+    let inbox = b.at("home/boxes/example/inbox");
+    let answers = || -> Vec<std::path::PathBuf> {
+        fs::read_dir(&inbox)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.to_string_lossy()
+                    .contains(&format!("answer.package.{id}."))
+            })
+            .collect()
+    };
+    assert!(
+        answers()
+            .iter()
+            .any(|p| p.to_string_lossy().ends_with(".denied.json")),
+        "the denial was not delivered: {:?}",
+        answers()
+    );
+    for a in answers() {
+        fs::remove_file(a).unwrap();
+    }
+
+    let stranded = ask();
+    assert_eq!(
+        stranded["id"], id,
+        "with its answer lost, the ask should read as still open: {stranded}"
+    );
+
+    skein::inbox::keep_every_box().expect("kept");
+    let again = ask();
+    let new = again["id"].as_str().unwrap_or_else(|| panic!("{again}"));
+    assert_ne!(
+        new, id,
+        "after the pass the same ask was still swallowed as already asked: {again}"
+    );
+    assert_eq!(again["state"], "waiting", "{again}");
 }

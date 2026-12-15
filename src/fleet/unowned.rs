@@ -14,7 +14,7 @@
 //! with the command that shows what is in it and the one that would end it, both for a person to
 //! run.
 //!
-//! One pass every [`RECONCILE_EVERY`], on the server's own loop ([`watch_unowned`]). The health
+//! One pass every [`RECONCILE_EVERY`], on the server's `unowned` reconciler ([`reconcile_unowned`]). The health
 //! report only reads what the last pass found ([`unowned_report`]), because it is polled and a
 //! polled endpoint must not spawn `docker`.
 
@@ -618,19 +618,13 @@ fn live_pass(rmdir: Rmdir) -> Option<UnownedRow> {
     reconcile_under(&root, Path::new("/proc"), &mut real_docker, rmdir)
 }
 
-/// The server's loop: one pass now and one every [`RECONCILE_EVERY`]. A sandbox with no
+/// One pass, as the server's `unowned` reconciler runs it now and every [`RECONCILE_EVERY`]
+/// (`crate::reconcile`, SKEIN-1516), its row kept for [`unowned_report`]. A sandbox with no
 /// `/sys/fs/cgroup/skein` has no boxes' cgroups and no fleet to reconcile, so the pass does nothing
 /// there and the row stays absent.
-pub async fn watch_unowned() {
-    let mut tick = tokio::time::interval(RECONCILE_EVERY);
-    loop {
-        tick.tick().await;
-        let pass = tokio::task::spawn_blocking(|| live_pass(&mut real_rmdir)).await;
-        match pass {
-            Ok(Some(row)) => *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(row),
-            Ok(None) => {}
-            Err(e) => eprintln!("skein: watch_unowned: {e}"),
-        }
+pub fn reconcile_unowned() {
+    if let Some(row) = live_pass(&mut real_rmdir) {
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(row);
     }
 }
 

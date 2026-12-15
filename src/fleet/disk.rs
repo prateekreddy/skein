@@ -77,19 +77,6 @@ pub type DiskMeasured = (
     std::collections::HashMap<String, u64>,
 );
 
-/// Where a box started before slice 7 of `docs/designs/one-outbox.md` asks skein to measure its
-/// disk again, rather than wait for the five-minute walk (SKEIN-1870): one file, `measure-disk`, in
-/// its own package drop-box, whose presence is all it says. A box asks with a `measure` envelope in
-/// its outbox now (`self_asks::MEASURE`), and `self_asks::carry_old_asks` files this file's ask
-/// there.
-///
-/// What a box can do with the ask is make skein walk the fleet's disk on the next tick instead of
-/// within five minutes, at most once a tick however often it asks: the walk a box that removes a
-/// listed item already starts (`resource_signal`'s `measure_afresh`).
-pub fn measure_request_path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(&crate::substrate::box_requests_dir(name)).join("measure-disk")
-}
-
 /// One walk of the fleet, the ask behind [`DISK_GATE`].
 fn walk_the_fleet() -> Option<DiskMeasured> {
     // In-fleet the fleet root is a local path, so the `du` is a walk and the `sbx exec`
@@ -512,10 +499,10 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 ///   box's name read `privileged` and came up as the workshop box — every isolation bind skipped
 ///   and the fleet agent's token readable — because a file four directories away still said `1`.
 ///   It goes first so a drop-box that will not delete cannot leave it behind.
-/// * the substrate, gitgate, asks, jobs, ports and claims **drop-boxes**, `requests/<box>/`, made by
-///   the launcher outside the box's mount namespace at every start (`src/box-session.sh`, the `for
-///   asking in substrate gitgate asks jobs ports claims` loop) and bound read-write into that box
-///   alone. Addressed through [`crate::substrate::box_requests_dir`],
+/// * the jobs, ports and claims **drop-boxes**, `requests/<box>/`, made by the launcher outside the
+///   box's mount namespace at every start (`src/box-session.sh`, the `for asking in jobs ports
+///   claims` loop) and bound read-write into that box alone, and the substrate, gitgate and asks
+///   drop-boxes a box started before its outbox was given. Addressed through [`crate::substrate::box_requests_dir`],
 ///   [`crate::gitgate::box_requests_dir`], [`crate::asks::box_requests_dir`],
 ///   [`crate::jobs::box_requests_dir`], [`crate::ports::box_requests_dir`] and
 ///   [`crate::claims::box_requests_dir`] rather than spelled again here, so there is one path per
@@ -3060,11 +3047,15 @@ mod tests {
         /// exists to delete.
         const FILES: &[&str] = &[
             "box-session.sh",
+            "docker-shim.sh",
             "fleet-size",
+            "gh-shim.sh",
             "git-credential-skein",
+            "git-shim.sh",
             "receive-mode",
             "release-state",
             "review-github.token",
+            "rustup-shim.sh",
             "server-doorway.py",
             "server.door",
             "server.tmux",
@@ -3074,6 +3065,7 @@ mod tests {
             "skein-server",
             "skein-startup.sh",
             "start-door.sh",
+            "sudo-shim.sh",
         ];
 
         // The name that follows an anchor, up to the next character a filename cannot hold. A
@@ -3115,10 +3107,7 @@ mod tests {
         for (file, anchors) in [
             (
                 "src/box-session.sh",
-                &[
-                    "${SKEIN_FLEET_ROOT:-/boxes}/.skein/",
-                    "$fleet_root_dir/.skein/",
-                ][..],
+                &["${SKEIN_FLEET_ROOT:-/boxes}/.skein/"][..],
             ),
             (
                 "bootstrap.sh",

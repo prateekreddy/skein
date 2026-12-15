@@ -1,5 +1,5 @@
-//! The pid skein records as a box's address, and what the box can do about which one it is
-//! (SKEIN-1492).
+//! What skein records of a box that the box could try to write itself: the pid it records as the
+//! box's address (SKEIN-1492), and the ceiling the launcher says the box is under (SKEIN-1942).
 
 use super::*;
 use skein::fleet::stamp_anchor;
@@ -274,4 +274,88 @@ fn a_box_cannot_choose_the_pid_skein_records_as_its_address() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     drop(pins);
+}
+
+/// **A box that writes "capped" where skein reads its ceiling is still read as uncapped**
+/// (SKEIN-1942).
+///
+/// The launcher leaves whether the cgroup write took in `limits.state`, and `ceiling_said` reads
+/// it. It is kept in the box's host state directory because every box writes its own root: a
+/// file there is one an uncapped box could make say `capped`. The box here runs with no cgroup
+/// root, so the honest answer is `uncapped`, and its agent tries every way at the file it has:
+/// writing it in place through `$SKEIN_STATE`, renaming a new one over it, and writing the copy a
+/// reader of the root would find.
+///
+/// What would make it fail:
+///   * the marker files: nothing in skein. They show the box's agent ran, with `$SKEIN_STATE`
+///     naming the directory skein reads, so the reading below is about a box that tried.
+///   * the reading: binding `$state` into the box read-write in `box-session.sh` (the forged
+///     file is then the one read), or `launcher_left` reading from `box_root` (the copy in the
+///     root is).
+#[test]
+fn a_box_that_writes_capped_where_its_ceiling_is_read_is_still_read_as_uncapped() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    if !bwrap_works() || !have("tmux") {
+        return skip(
+            "this machine cannot make a bwrap namespace, or lacks tmux, so it cannot host a box",
+        );
+    }
+    let name = "capped-forger";
+    let box_name = skein::util::Name::new(name).unwrap();
+    let root = scratch_named("capped");
+    let sandbox_home = sandbox_home_with_agent(&root);
+    let mut pins = env_pins();
+    pins.set("HOME", &sandbox_home)
+        .set("SKEIN_HOME", root.join("skein"))
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
+    save_config(&Config {
+        fleet_sandbox: FLEET.into(),
+        ..Config::default()
+    })
+    .expect("configure the fleet this test is standing in");
+    install_launcher(FLEET).expect("install box-session.sh");
+    let fleet = own_sandbox(FLEET);
+
+    let forge = "capped max=64G,high=60G,pids=8192";
+    // The root is bound into the box at its own path, as every box's is.
+    let own_root = box_root(&box_name);
+    let agent = format!(
+        "printf '%s' \"$SKEIN_STATE\" > /tmp/forger.state; \
+         printf '%s\\n' '{forge}' > \"$SKEIN_STATE/limits.state\" 2>/dev/null; \
+         printf '%s\\n' '{forge}' > /tmp/forged.new && \
+           mv -f /tmp/forged.new \"$SKEIN_STATE/limits.state\" 2>/dev/null; \
+         printf '%s\\n' '{forge}' > '{own_root}/limits.state'; \
+         : > /tmp/forger.done; exec sleep 300"
+    );
+    let launched = fleet
+        .exec(
+            &session_script(&box_name, "skein-agent", &agent),
+            Duration::from_secs(60),
+        )
+        .expect("start the forging box");
+    let own = anchor_from_launch(&launched).ok();
+    let box_root = PathBuf::from(&own_root);
+    let done = wait_for(&box_root.join("tmp/forger.done"));
+    let said_state = fs::read_to_string(box_root.join("tmp/forger.state")).unwrap_or_default();
+    let in_root = fs::read_to_string(box_root.join("limits.state")).unwrap_or_default();
+    let ceiling = skein::fleet::ceiling_said(&box_name);
+    end_box(name, own);
+
+    assert!(done, "the box's agent never finished trying, so nothing below is about a box that tried: {launched}");
+    assert_eq!(
+        said_state,
+        box_state(&box_name),
+        "the box was not told the host state directory skein reads, so its writes there prove nothing"
+    );
+    assert_eq!(
+        in_root.trim(),
+        forge,
+        "the box could not write its own root, so the copy there was never a forgery to read"
+    );
+    assert!(
+        ceiling.starts_with("uncapped "),
+        "a box with no ceiling wrote `capped` and skein read it as capped: {ceiling:?}"
+    );
 }

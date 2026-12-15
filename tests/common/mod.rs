@@ -283,6 +283,10 @@ pub const CURL: Tool = Tool {
     name: "curl",
     probe: None,
 };
+pub const DOCKER: Tool = Tool {
+    name: "docker",
+    probe: None,
+};
 pub const DU: Tool = Tool {
     name: "du",
     probe: None,
@@ -364,13 +368,17 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // written down nowhere, which is the same gap SKEIN-765 closed for `tmux` in `server`.
     // `gh` because the launcher binds a shim over it, and the test that proves a running box's `gh`
     // reads its replaced token runs the real one behind that shim (SKEIN-1240).
-    // `jq` because the browser request pass reads the package queue through it (SKEIN-1341).
+    // `jq` because the launcher reads the box's own outbox through it, to keep one browser
+    // request waiting per box (SKEIN-1341).
     // `flock` because the shim's install lock is one, and the test that serialises two auto-installs
     // (`versions.rs`, SKEIN-1431) skips without it.
     // `cgroups` because a crossing's process is shown to be in its box's real cgroup, held by the
     // in-use scan and ended by the box's `cgroup.kill` (`crosscg.rs`, SKEIN-1902).
     // `landlock-scope` because the signal wall on a real box is measured only where the kernel can
     // scope signals (`sigscope.rs`, SKEIN-1898).
+    // `docker` because the launcher gives a box its docker shim only where there is a docker to
+    // bind behind it, and the test that runs the shim a box gets skips without one
+    // (`dockershim.rs`, SKEIN-1518).
     (
         "fleet_launch",
         &[
@@ -384,6 +392,7 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
             SCRIPT,
             CGROUPS,
             LANDLOCK_SCOPE,
+            DOCKER,
         ],
     ),
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),

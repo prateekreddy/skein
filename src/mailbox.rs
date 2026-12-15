@@ -198,13 +198,15 @@ pub const STATES: &[(&str, &[&str])] = &[
         ],
     ),
     // A box's ask for a bigger disk allowance, filed in its outbox (`crate::diskask`, SKEIN-1517
-    // slice 6): `superseded` when a new ask replaced it while it waited, one at a time.
+    // slice 6): `superseded` when a new ask replaced it while it waited, one at a time, and
+    // `covered` when its allowance was raised some other way than its button (SKEIN-1516).
     (
         "disk",
         &[
             "received",
             "approved",
             "denied",
+            "covered",
             "withdrawn",
             "superseded",
             "refused",

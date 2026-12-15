@@ -267,6 +267,16 @@ pub(super) async fn api_fleet_resources() -> Response {
     }
 }
 
+/// The Claude 5-hour and weekly limits the newest box status line saw (`fleet::claude_limits`,
+/// SKEIN-1631), or 204 when none has. The event stream carries the same reading (`gauges`); this is
+/// what a page that fell behind it asks.
+pub(super) async fn api_claude_limits() -> Response {
+    match tokio::task::spawn_blocking(skein::fleet::claude_limits).await {
+        Ok(Some(limits)) => Json(limits).into_response(),
+        _ => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
 /// What the fleet sandbox takes, and from what.
 ///
 /// The fleet sandbox is the largest thing skein builds on someone's machine, it is sized by

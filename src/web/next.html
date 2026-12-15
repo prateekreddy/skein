@@ -1270,13 +1270,12 @@ for (const el of document.querySelectorAll(".navi[data-place]")) el.addEventList
 
 // ---------- the gauges at the foot of the rail ----------
 //
-// CPU, memory and disk are the fleet sandbox's, from `/api/fleet/resources` (the current cockpit's
-// `loadResources`). CPU is the cores in use now, the reading the heavy-job queue starts jobs on
-// (`fleetCpuGauge`, cockpit/src/fleet.mjs; SKEIN-1588), so it is asked for every 10 seconds rather
-// than with the rest every 30: the sandbox's own figures sit behind a 30-second gate, and the CPU
-// figure is read in-process on each answer. The two Claude limits are `/api/fleet/claude-limits`,
-// the newest box status line's reading (`limGauge`, cockpit/src/limits.mjs; SKEIN-1631), asked every
-// 30 seconds with the rest, which is how often a status line refreshes; no reading is "not read".
+// CPU, memory and disk are the fleet sandbox's (`FleetResources`). CPU is the cores in use now, the
+// reading the heavy-job queue starts jobs on (`fleetCpuGauge`, cockpit/src/fleet.mjs; SKEIN-1588).
+// The two Claude limits are the newest box status line's reading (`limGauge`,
+// cockpit/src/limits.mjs; SKEIN-1631); no reading is "not read". All five arrive on the event
+// stream's `gauges` (`takeGauges`, boot.js; SKEIN-1523), which the server reads every ten seconds
+// while a page is open and sends when they changed; nothing here asks on a clock.
 const GIB = mib => mib >= 102400 ? Math.round(mib / 1024) : (mib / 1024).toFixed(1);
 function gaugeLine(key, pct, value, hint, cls = "") {
   const p = Math.max(0, Math.min(100, pct || 0));
@@ -1303,13 +1302,8 @@ function renderGauges() {
   }
   document.getElementById("gauges").innerHTML = rows.join("");
 }
-async function loadGauges() {
-  try { NX.res = await readJson("/api/fleet/resources"); } catch { /* the last figures stay up */ }
-  renderGauges();
-}
-setInterval(loadGauges, 10000);
-// Asked with the machine (`loadMachine`, every 30 seconds). 204 is "no box has seen them", which
-// is null here; a failed ask keeps the last reading up.
+// Asked with the machine (`loadMachine`, when the stream says the page fell behind). 204 is "no box
+// has seen them", which is null here; a failed ask keeps the last reading up.
 async function loadLimits() {
   try {
     const r = await fetch("/api/fleet/claude-limits", { headers: { accept: "application/json" } });
@@ -8115,9 +8109,21 @@ async function loadRepos() {
     }
   } catch { /* the rail still lists every repo that has a box */ }
 }
+// The gauges as the routes answer them: only for a page that fell behind the stream (`behind`),
+// which is not sent the `gauges` it missed. The stream's own `gauges` is `takeGauges`.
 async function loadMachine() {
   try { NX.res = await readJson("/api/fleet/resources"); } catch { NX.res = null; }
   await loadLimits();
+  renderGauges();
+  renderRail();
+  renderFleet();
+}
+// The rail's gauges as the stream carries them (`gauges`, src/stream.rs's `Gauges`; SKEIN-1523).
+function takeGauges(tick) {
+  const g = gaugesFrom(tick);
+  if (!g) return;
+  NX.res = g.res;
+  NX.limits = g.limits;
   renderGauges();
   renderRail();
   renderFleet();
@@ -8187,11 +8193,13 @@ function follow() {
     nxQueueDrawn = nxQueueSent;
     takeQueue(body);
   });
+  events.addEventListener("gauges", e => takeGauges(tick(e)));
   events.addEventListener("stale", e => { for (const ask of staleAsks(NX_STALE, NX_WAITS, (tick(e) || {}).route)) ask(); });
   // Ticks this page missed: everything the stream carries or names is asked again.
   events.addEventListener("behind", () => {
     loadBoxes();
     loadQueue();
+    loadMachine();
     for (const ask of [...Object.values(NX_STALE), ...nxEveryWait()]) ask();
   });
   // A terminal slot came free: a terminal refused for the cap reopens (box.js).
@@ -8264,11 +8272,10 @@ if (NX.place === "repo" && NX.repo) openRepo(NX.repo);
 else go(NX.place === "box" && !NX.tabs.includes(NX.box) || NX.place === "repo" ? "inbox" : NX.place, NX.box);
 if (NX.place === "memories") openMemories(NX.repo);
 document.getElementById("addrepobtn").addEventListener("click", () => openAddRepo());
-// The board and the Inbox arrive as the stream opens (follow); the jobs are named when they move.
+// The board, the Inbox and the gauges arrive as the stream opens (follow); the jobs are named when
+// they move.
 loadRepos();
-loadMachine();
 loadJobs();
-setInterval(loadMachine, 30000);
 follow();
 </script>
 </body>

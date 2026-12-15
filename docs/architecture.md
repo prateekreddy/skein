@@ -57,11 +57,13 @@ State comes in four kinds, and each has its own rule:
 
 `src/state/` is where facts about a box are being gathered one noun at a time, with paths passed in
 rather than read from the environment. Each noun keeps what was decided, what should hold and what
-is observed, and derives the one status people see from the three. It holds two so far. A box's git
+is observed, and derives the one status people see from the three. A box's git
 write access (`src/state/access.rs`): "granted" is never stored, and `access::derive`
 (`src/state/access.rs:168`) says it only for a token that is in the box and unexpired. A box's disk
 allowance (`src/state/disk.rs`): an ask reads "approved" only while the allowance in force covers
-what was asked.
+what was asked. A box's status (`src/state/box_status.rs`): the word a board row shows is
+derived from the box's turn state, whether its process is up, its start records and its registry
+entry's age, in one function, and stored nowhere.
 
 ### 2.2 Request
 
@@ -127,23 +129,36 @@ finds, so starting twice is not doing it twice.
 
 ### 2.5 Reconciler
 
-A reconciler compares what is with what should be, and closes the gap. skein has no registry of them:
-each is a loop `skein-server` starts in `src/bin/skein-server/main.rs`.
+A reconciler compares what is with what should be, and closes the gap. `reconcile::Reconciler` is
+one: a name, what it keeps, the wait between passes, and one pass, which returns what it closed or
+why it could not. `reconcile::start` runs each on a task of its own and records every pass in the
+server's `reconcile::Registry`: last start and end, `ok` or `failed`, the reason, what was closed,
+and failures in a row. A pass that errs or panics is recorded and the next one runs; nothing a pass
+does ends its loop. `GET /api/reconcilers` lists every registered reconciler with that status, so an
+unattended job's last run and result are in one place rather than in the server's log
+(`src/bin/skein-server/reconcilers.rs`). Every unattended loop is on it but four, which
+`src/bin/skein-server/main.rs` starts itself, each for a reason the trait cannot carry: the
+`fence::beat` thread ends the process when the volume is taken over; `dockerd::watch_forever`
+blocks for minutes on an OS thread of its own; `jobs::watch_jobs` times its look while it runs, so
+a sandbox that stops answering is said before the pass ends; and the inbox and outbox watchers.
 
 | loop | keeps |
 |---|---|
 | `inbox::watch_outboxes` | every outbox copied, each new request answered `received` or `refused` |
 | `inbox::watch_inboxes` | every inbox holding every answer skein's records hold |
-| `substrate::watch_grants` | every granted package installed |
-| `fleet::heal_logins`, each minute | a working agent login in every place that has none |
-| the token refresher, every twenty minutes | each running box's GitHub write token ahead of its expiry, and each stored token's reach and expiry |
-| `gitgate::answer_by_pairs`, every thirty seconds | a write request a standing pair grant covers, granted |
-| `fleet::browsers::serve`, every thirty seconds | a box's browser request fetched or refused |
+| `grants` (`substrate::install_granted`) | every granted package installed |
+| `logins` (`fleet::heal_logins`), each minute | a working agent login in every place that has none |
+| `tokens`, every twenty minutes | each running box's GitHub write token ahead of its expiry, and each stored token's reach and expiry |
+| `pairs` (`gitgate::answer_by_pairs`), every thirty seconds | a write request a standing pair grant covers, granted |
+| `browsers` (`fleet::browsers::serve`), every thirty seconds | a box's browser request fetched or refused |
+| `disk-asks` (`diskask::settle_covered`), each minute | no disk ask left waiting once the allowance covers it |
+| `revocations`, `moves`, `uploads`, every five minutes | a revocation retried, a finished move's sealed file and an abandoned upload removed |
 | `jobs::watch_jobs` | the fleet's heavy-work queue |
-| `announce::watch_fleet_disk`, `resource_signal::watch_box_resources` | the fleet's disk and each box's resource file |
-| `fleet::watch_unowned` | containers no box owns reported, empty cgroups removed |
-| `fleet::tidy::watch_facts`, `fleet::watch_tool_caches` | what each box's git says about its clean items; tool caches pruned |
-| the version and memory loops | new agent CLI and toolchain versions tested and rolled out to idle boxes; each repo's memory committed |
+| `fleet-disk` (`announce::watch_fleet_disk`), `box-resources` | the fleet's disk and each box's resource file |
+| `unowned` (`fleet::reconcile_unowned`) | containers no box owns reported, empty cgroups removed |
+| `tidy-facts`, `tool-caches` | what each box's git says about its clean items; tool caches pruned |
+| `usage`, hourly | the fleet's usage and each box's own spend |
+| `versions`, `rollout-restarts`, `memories` | new agent CLI and toolchain versions tested and rolled out to idle boxes; each repo's memory committed |
 | `fence::beat`, every five seconds | this server still the owner of the volume, or stopped |
 | `dockerd::watch_forever` | the sandbox's Docker daemon alive |
 

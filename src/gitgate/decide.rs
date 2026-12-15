@@ -11,23 +11,14 @@ pub fn gitgate_dir() -> String {
     format!("{}/.skein/gitgate", crate::fleet::fleet_root())
 }
 
-/// The old queue root, where a box started before its write requests moved into its outbox
-/// (SKEIN-1517, slice 8) still files them: `requests/<box>/<id>.json`, one directory per box, made
-/// by that box's launcher and bound read-write into it alone. skein carries each request found
-/// there into the box's outbox ([`carry_old_requests`]) and reads it from there.
-///
-/// **This queue is where getting it wrong costs the most**, and that is why the path and never a
-/// field says which box asked. [`decide`] builds the grant from the request's box as well as its
-/// repo, and [`refresh_tokens`] writes the minted installation token into the box the grant names,
-/// so a box able to file under another box's name could have a live GitHub write token placed in a
-/// box of its choosing, off one approval a person read as somebody else's ask.
+/// The root of the write drop-boxes boxes filed in before the outbox. skein reads none of them, and
+/// no box started now is given one.
 fn requests_dir() -> String {
     format!("{}/requests", gitgate_dir())
 }
 
-/// One box's old drop-box in that queue, for the same reason as
-/// [`crate::substrate::box_requests_dir`]: the directory outlives the box that asked through it,
-/// and whatever removes it has to address it by the spelling that reads it (SKEIN-736).
+/// One box's old write drop-box, for the same reason as [`crate::substrate::box_requests_dir`]:
+/// what one left behind is swept when its box departs, by the spelling that names it (SKEIN-736).
 pub(crate) fn box_requests_dir(box_name: &str) -> String {
     format!("{}/{box_name}", requests_dir())
 }
@@ -312,12 +303,11 @@ pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> 
     }
 }
 
-/// Copy what is new in every outbox, write requests and their withdrawals alone, first carrying
-/// what a box started before slice 8 filed the old way. Every other envelope is left for the pass
+/// Copy what is new in every outbox, write requests and their withdrawals alone. Every other envelope is left for the pass
 /// that judges every kind (`inbox::copy_box`); this one is for the readers that want a request
 /// filed since skein's last pass now: the cockpit's list and the owner's press.
 pub fn copy_every_box() {
-    for name in crate::outbox::filing_boxes(&[requests_dir()]) {
+    for name in crate::outbox::filing_boxes() {
         if let Err(e) = copy_box(&name) {
             eprintln!("skein: {name}'s write requests were not read: {e}");
         }
@@ -325,86 +315,12 @@ pub fn copy_every_box() {
 }
 
 fn copy_box(name: &crate::util::Name) -> Result<usize, String> {
-    carry_old_requests(name);
     let n = name.as_str();
     crate::outbox::copy_box(name, |env| match reads(n, env) {
         true => judge(n, env),
         false => Ok(crate::outbox::Take::NotMine),
     })
     .map(|p| p.copied)
-}
-
-/// **The one-time move of a box's write requests from its old drop-box into its outbox**
-/// (SKEIN-1517, slice 8).
-///
-/// A box started before its outbox took writes has the launcher it started with, which files in
-/// `requests/<box>/` and collapses a repeated ask against its own files there. So each
-/// `<id>.json` found there is written into the box's outbox, as the envelope the launcher now
-/// writes and under the same id, once skein holds no copy by that id; and the old file is
-/// **left** until the owner answered the request or the box ended it. While it waits, it is what
-/// the old launcher's "already asked" reads, so a push retried in a loop is one card; once it is
-/// answered it goes, so the old launcher can ask again, as SKEIN-1495 asks. Read through `boxfile`,
-/// so a link, a FIFO or an oversized file is never read.
-pub fn carry_old_requests(box_name: &crate::util::Name) {
-    let old = std::path::PathBuf::from(box_requests_dir(box_name.as_str()));
-    let (read, _) = crate::boxfile::drop_box_dir(&old, crate::boxfile::DROP_BOX_CAP);
-    let name = box_name.as_str();
-    for (file, text) in read {
-        let stem = file.strip_suffix(".json").unwrap_or(&file).to_string();
-        let Some((id, bytes)) = envelope_of_old(&stem, &text) else {
-            continue;
-        };
-        let held = crate::outbox::copies_dir(name)
-            .join(format!("{id}.json"))
-            .exists()
-            || crate::outbox::copies_dir(name)
-                .join(format!("{id}.refused"))
-                .exists();
-        if !held {
-            if let Err(e) = crate::outbox::file_for(box_name, &id, &bytes) {
-                eprintln!("skein: write request {id} of {box_name} stays in its old queue: {e}");
-            }
-            continue;
-        }
-        let answered = !matches!(decision_or_why(name, &id), Ok(None))
-            || crate::outbox::ended(name, &id).is_some()
-            || crate::outbox::copies_dir(name)
-                .join(format!("{id}.refused"))
-                .exists();
-        if answered {
-            let _ = std::fs::remove_file(old.join(&file));
-        }
-    }
-}
-
-/// The envelope a request in the old drop-box's shape is, with the id it goes by: its own `id`
-/// field, which the owner's answer is kept under, or else the file's name. A field the old file
-/// left out is the empty value the old reader took it as.
-fn envelope_of_old(stem: &str, text: &str) -> Option<(String, Vec<u8>)> {
-    let old: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text).ok()?;
-    let id = old
-        .get("id")
-        .and_then(serde_json::Value::as_str)
-        .filter(|id| id_is_nameable(id))
-        .unwrap_or(stem)
-        .to_string();
-    if !id_is_nameable(&id) {
-        return None;
-    }
-    let field = |k: &str| {
-        old.get(k)
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string()
-    };
-    let envelope = serde_json::json!({
-        "schema": crate::outbox::SCHEMA,
-        "id": id,
-        "kind": KIND,
-        "at": field("asked"),
-        "body": { "repo": field("repo"), "reason": field("reason") },
-    });
-    Some((id, serde_json::to_vec(&envelope).ok()?))
 }
 
 // ───────────────────────────── the queue ─────────────────────────────
@@ -1277,7 +1193,7 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &home);
-        // `decide` addresses the box's copy of the request through `requests_dir()`, which reads
+        // `decide` copies the box's outbox, under `$SKEIN_FLEET_ROOT`, which reads
         // `$SKEIN_FLEET_ROOT` — unset, that is `/boxes`, a live fleet on any machine running
         // skein. The grant is written on the host under `$SKEIN_HOME`, so nothing asserted here
         // carries the root: the fixture only has to keep the read off somebody's infrastructure.
@@ -1326,21 +1242,17 @@ mod tests {
     }
 
     /// **Who a request is from is the outbox it is in, and on this queue that is which box a token
-    /// lands in** (SKEIN-1517, slice 8). And a request a box started before slice 8 filed in its
-    /// old drop-box is carried into its outbox, read from there, and its old file left until it is
-    /// answered, so that box's own launcher goes on collapsing a retried push into one card.
+    /// lands in** (SKEIN-1517, slice 8).
     ///
     /// [`decide`] builds the grant from the request's box as well as its repo, and
     /// [`refresh_tokens`] writes the minted installation token into the box the grant names. An
-    /// envelope has no `box` field at all; the old request here claims another box in its file,
-    /// and must come back attributed to the drop-box it was found in.
+    /// envelope has no `box` field at all; the second request here claims another box, and a
+    /// grant, in its file, and must come back as the waiting request of the outbox it was found in.
     ///
-    /// What would make it fail: `queued` reading a box from anything but the outbox its copy came
-    /// from; [`carry_old_requests`] not carrying (the old request is missing) or removing the old
-    /// file while the request waits (the launcher of a box started before would file again on
-    /// every push), or never removing it once answered (that launcher could never ask again).
+    /// What would make it fail: `queued` reading a box, or a state, from anything but the outbox
+    /// its copy came from and skein's own record.
     #[test]
-    fn the_box_a_request_is_from_is_the_outbox_it_is_in_and_an_old_one_is_carried() {
+    fn the_box_a_request_is_from_is_the_outbox_it_is_in() {
         let (_lock, home, mut env) = fresh_home();
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         filed(&Request {
@@ -1350,11 +1262,10 @@ mod tests {
             asked: "2026-01-01T00:00:00Z".into(),
             ..Default::default()
         });
-        let old = std::path::PathBuf::from(box_requests_dir("api"));
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(
-            old.join("20260102-000000-1.json"),
-            r#"{"id":"20260102-000000-1","box":"web-main","repo":"o/s","reason":"x","asked":"2026-01-02T00:00:00Z","state":"granted"}"#,
+        crate::outbox::file_for(
+            &crate::util::Name::new("api").unwrap(),
+            "20260102-000000-1",
+            br#"{"schema":1,"id":"20260102-000000-1","kind":"write","at":"2026-01-02T00:00:00Z","box":"web-main","state":"granted","body":{"repo":"o/s","reason":"x"}}"#,
         )
         .unwrap();
 
@@ -1371,20 +1282,9 @@ mod tests {
         assert_eq!(
             by("20260102-000000-1").box_name,
             "api",
-            "the old request said `web-main` and was found in `api`'s drop-box"
+            "the envelope said `web-main` and was found in `api`'s outbox"
         );
         assert_eq!(by("20260102-000000-1").state, "pending", "{got:?}");
-        assert!(
-            old.join("20260102-000000-1.json").exists(),
-            "a waiting request's old file went, so its box's launcher files again on every push"
-        );
-
-        decide(&by("20260102-000000-1"), false, None).expect("denied");
-        copy_every_box();
-        assert!(
-            !old.join("20260102-000000-1.json").exists(),
-            "an answered request's old file stays, so its box's launcher can never ask again"
-        );
         assert_eq!(by("w-a").problem(), None);
     }
 

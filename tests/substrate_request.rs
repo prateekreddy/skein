@@ -75,7 +75,8 @@ impl Fleet {
         self.root.join(".skein/outbox")
     }
 
-    /// The old package drop-boxes, where a box started before it had an outbox still files.
+    /// The old package drop-boxes, which nothing files into any more (SKEIN-1517). Made writable
+    /// by the tests that prove nothing falls back to them.
     fn queue(&self) -> PathBuf {
         self.root.join(".skein/substrate/requests")
     }
@@ -266,8 +267,7 @@ fn a_box_cannot_file_a_request_in_another_boxs_name() {
     let attempts = [
         f.ask("api", &["apt-get", "install", "ripgrep"]),
         f.ask_as("", Some("api"), &["apt-get", "install", "fd-find"]),
-        // A name no box has, so there is no outbox at all — under bwrap the old drop-box root is
-        // read-only and one cannot be made there either.
+        // A name no box has, so there is no outbox at all, which is refused.
         f.ask("no-such-box", &["apt-get", "install", "jq"]),
     ];
     let _ = fs::remove_dir_all(f.queue().join("no-such-box"));
@@ -284,15 +284,15 @@ fn a_box_cannot_file_a_request_in_another_boxs_name() {
         f.loose()
     );
     for (n, (code, said)) in attempts.iter().enumerate() {
-        // The first two must fail; the third names a directory that does not exist, and only the
-        // real read-only mount stops that one, so it is asserted only not to have impersonated.
-        if n < 2 {
-            assert_eq!(*code, 4, "attempt {n} was not refused: {said}");
-            assert!(
-                said.contains("could not be recorded"),
-                "attempt {n}: {said}"
-            );
-        }
+        assert_eq!(*code, 4, "attempt {n} was not refused: {said}");
+        assert!(
+            said.contains(if n < 2 {
+                "could not be recorded"
+            } else {
+                "has no outbox"
+            }),
+            "attempt {n}: {said}"
+        );
     }
 }
 
@@ -460,29 +460,34 @@ fn a_neighbours_request_does_not_swallow_this_boxs_ask() {
     assert!(!said.contains("already asked for"), "{said}");
 }
 
-/// **A box started before it had an outbox files in its old drop-box**, in the shape skein carries
-/// into its outbox (`substrate::carry_old_requests`), and a box with an outbox never does.
+/// **A box started before it had an outbox is refused, and told why** (SKEIN-1517).
 ///
-/// What would make it fail: the launcher refusing when there is no outbox (an old box can no
-/// longer ask), or falling back to the old drop-box when the outbox is there but refused.
+/// skein reads requests from the outbox alone, so the old drop-box is a place a request waits
+/// forever. The refusal is "could not file" (4), which the shims turn into advice that still reaches
+/// the owner, and it names the way out. The old drop-box root is left **writable**, so a launcher
+/// that still fell back to it would file there and fail this.
+///
+/// What would make it fail: the launcher falling back to the old drop-box, or refusing without the
+/// reason.
 #[test]
-fn a_box_with_no_outbox_files_in_its_old_drop_box() {
+fn a_box_with_no_outbox_is_refused_and_told_why() {
     if !have("jq") {
         return skip("jq is not installed");
     }
     let f = Fleet::new("oldbox");
     fs::remove_dir_all(f.outbox().join("web-main")).unwrap();
+    fs::create_dir_all(f.queue()).unwrap();
     let (code, said) = f.ask("web-main", &["apt-get", "install", "ripgrep"]);
-    assert_eq!(code, 0, "{said}");
-    let old = Fleet::json_in(&f.queue().join("web-main"));
-    assert_eq!(old.len(), 1, "{said}");
-    assert_eq!(old[0]["kind"], "apt");
-    assert_eq!(old[0]["packages"], serde_json::json!(["ripgrep"]));
-    assert!(old[0].get("state").is_none(), "{old:?}");
-    let (code, said) = f.ask("web-main", &["apt-get", "install", "ripgrep"]);
-    assert_eq!(code, 0, "{said}");
-    assert!(said.contains("already asked for"), "{said}");
-    assert_eq!(Fleet::json_in(&f.queue().join("web-main")).len(), 1);
+    assert_eq!(code, 4, "{said}");
+    assert!(
+        said.contains("web-main has no outbox") && said.contains("Restarting the box"),
+        "the refusal does not say why, or what ends it: {said}"
+    );
+    assert!(
+        f.loose().is_empty() && f.queued().is_empty(),
+        "a box with no outbox filed somewhere skein does not read: {:?}",
+        f.loose()
+    );
 }
 
 #[test]
@@ -610,8 +615,10 @@ fn generated_shim(f: &Fleet) -> PathBuf {
     let made = Command::new("bash")
         .arg("-c")
         .arg(format!(
-            "set -uo pipefail; binds=(); root={}; box=web-main; {held}\n{block}",
-            box_root.display()
+            "set -uo pipefail; binds=(); root={}; box=web-main; launcher_dir={}; {held}\n{block}",
+            box_root.display(),
+            // As the launcher's top sets it: where the shim's body is read from (SKEIN-1518).
+            launcher.parent().unwrap().display(),
         ))
         .env("SKEIN_FLEET_ROOT", &f.root)
         .env_remove("SKEIN_BOX")
@@ -700,14 +707,12 @@ fn the_shim_a_box_gets_can_actually_reach_the_queue() {
     );
     assert_eq!(f.queued().len(), 1, "a non-install must not file anything");
 
-    // And an install whose request cannot be filed (SKEIN-1697): the box's outbox and its old
-    // drop-box are each a file where a directory belongs, which `mkdir -p` refuses whoever runs it.
-    // `skein_request_package` files through the same `--request-package`, so the shim must send the
-    // agent to `skein_ask_person`, and never to "whoever runs this fleet".
+    // And an install whose request cannot be filed (SKEIN-1697): the box's outbox is a file where
+    // a directory belongs, which no one can write into, whoever runs it. `skein_request_package`
+    // files through the same `--request-package`, so the shim must send the agent to
+    // `skein_ask_person`, and never to "whoever runs this fleet".
     fs::remove_dir_all(f.outbox().join("web-main")).unwrap();
     fs::write(f.outbox().join("web-main"), "not a directory").unwrap();
-    fs::create_dir_all(f.queue()).unwrap();
-    fs::write(f.queue().join("web-main"), "not a directory").unwrap();
     let unfiled = Command::new("sh")
         .arg(&shim)
         .args(["apt-get", "install", "-y", "ripgrep"])
@@ -833,7 +838,7 @@ fn what_a_box_writes_is_what_the_host_reads() {
 /// The existing tests in this file cannot catch it: they point the fleet root at a writable temp
 /// directory with no bwrap namespace, which is exactly the condition under which the bug does not
 /// happen. So this one makes the box's outbox read-only, which is what a box sees when its bind is
-/// missing, and the launcher must not fall back to the old drop-box past it.
+/// missing, and the launcher must not file anywhere past it.
 #[test]
 fn a_queue_a_box_cannot_write_does_not_claim_a_request_was_filed() {
     if !have("jq") {
@@ -858,23 +863,33 @@ fn a_queue_a_box_cannot_write_does_not_claim_a_request_was_filed() {
         "a request was written into an outbox that is supposed to be unwritable, or past it"
     );
 
-    // And the shim's own text, which is where the defect was visible. It must not send anybody
-    // back round the loop by telling them to run the install again.
-    let shim =
-        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh"))
-            .unwrap();
-    let advice = shim
-        .split_once("WHYNOFILE")
-        .expect("the could-not-file advice is gone")
-        .1;
-    let advice = advice.split_once("WHYNOFILE").expect("unterminated").0;
+    // And what the shim a box gets says, which is where the defect was visible: the written shim,
+    // run as an agent typing `sudo` runs it, against the same unwritable outbox. It must not send
+    // anybody back round the loop by telling them to run the install again.
+    let shim = generated_shim(&f);
+    fs::set_permissions(&outbox, fs::Permissions::from_mode(0o555)).unwrap();
+    let ran = Command::new("sh")
+        .arg(&shim)
+        .args(["apt-get", "install", "-y", "ripgrep"])
+        .env("SKEIN_FLEET_ROOT", &f.root)
+        .env_remove("SKEIN_BOX")
+        .output()
+        .expect("sh to run the shim");
+    let _ = fs::set_permissions(&outbox, fs::Permissions::from_mode(0o755));
+    let advice = String::from_utf8_lossy(&ran.stderr).into_owned();
+    assert_eq!(ran.status.code(), Some(1), "{advice}");
     assert!(
         advice.contains("could NOT file") && advice.contains("will not file one either"),
         "the advice for a failed filing must say it failed: {advice}"
     );
     assert!(
         !advice.contains("Ask for it by running the install you wanted"),
-        "the advice for a failed filing tells the agent to run the command that just failed"
+        "the advice for a failed filing tells the agent to run the command that just failed: \
+         {advice}"
+    );
+    assert!(
+        f.queued().is_empty() && f.loose().is_empty(),
+        "the shim filed past an unwritable outbox"
     );
 }
 

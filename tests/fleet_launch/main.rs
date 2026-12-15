@@ -55,12 +55,15 @@ fn sh(script: &str) -> String {
 /// **A fleet that has Claude Code rolled out**, under the pinned `$SKEIN_HOME` and
 /// `$SKEIN_FLEET_ROOT`, so a start goes past `versions::ensure_claude` without fetching anything
 /// onto this machine (SKEIN-1382; the substrate's npm install it replaced did that once). The entry
-/// is an empty directory of the depot: the launcher binds no command from it, and the box runs the
+/// is the fixture prefix `versions::stage_cli` publishes, laid out as npm lays one out, because a
+/// start hands over only an entry a box can be given (`versions::cli_is_bindable`, SKEIN-1967): an
+/// empty directory reads as no rollout, and the start would go and fetch one. The box runs the
 /// fixture's agent, which is all a test about something else needs.
 fn plant_claude_rollout() {
-    use skein::fleet::{depot, versions};
-    let entry = format!("claude@{}", versions::CLAUDE_CODE_PIN.trim());
-    fs::create_dir_all(depot::kind_dir(&versions::AGENT_CLI).join(&entry)).unwrap();
+    use skein::fleet::versions;
+    let home = skein::config::skein_home();
+    fs::create_dir_all(&home).unwrap();
+    let entry = self::versions::stage_cli(&home, "claude", versions::CLAUDE_CODE_PIN.trim());
     let mut r = versions::rollouts();
     r.current.insert(
         "claude".into(),
@@ -70,8 +73,6 @@ fn plant_claude_rollout() {
             at: 0,
         },
     );
-    let home = skein::config::skein_home();
-    fs::create_dir_all(&home).unwrap();
     fs::write(home.join("versions.json"), serde_json::to_vec(&r).unwrap()).unwrap();
 }
 
@@ -94,6 +95,7 @@ fn write_remote(root: &Path) -> String {
 mod anchor;
 mod browsers;
 mod crosscg;
+mod dockershim;
 mod environment;
 mod fixture;
 mod lifecycle;

@@ -240,10 +240,10 @@ fn the_workshop_box_sees_what_an_ordinary_box_cannot() {
 /// **A box skein could not match to a repository is uncovered, and it is uncovered exactly this
 /// far** (SKEIN-836).
 ///
-/// `fleet::mount_manifest` returns an empty manifest for such a box, so `SKEIN_FLEET_MOUNTS`
-/// arrives empty and the two covers written *over the manifest* — the SKEIN-219 ancestor cover and
-/// the per-mount cover — iterate nothing. Everything the launcher spells from paths skein chose
-/// still runs, because none of it is inside that guard.
+/// `fleet::mount_manifest` returns an empty manifest for such a box, so the two covers written
+/// *over the manifest* (`fleet::walls::cover`) — the SKEIN-219 ancestor cover and the per-mount
+/// cover — cover nothing. Every wall spelled from paths skein chose is still there, because none
+/// of it depends on the manifest.
 ///
 /// Both halves are asserted because only one of them is believable on its own:
 ///
@@ -256,9 +256,9 @@ fn the_workshop_box_sees_what_an_ordinary_box_cannot() {
 ///     the other boxes' checkouts and state are still gone, and `private/` is still covered. A
 ///     warning that overstates is one a reader learns to discount.
 ///
-/// **What would make this fail.** Moving `binds+=(--tmpfs "$fleet_root_dir")` or the state-parent
-/// cover inside the `[ -n "${SKEIN_FLEET_MOUNTS-}" ]` guard breaks the limit half — the other box's
-/// checkout comes back. Hoisting the ancestor cover out of that guard breaks the exposure half —
+/// **What would make this fail.** Moving the fleet root's tmpfs or the state-parent cover behind
+/// `fleet::walls::cover`'s empty-manifest return breaks the limit half — the other box's checkout
+/// comes back. Covering every mount even with no manifest breaks the exposure half —
 /// the credentials go, and the assertions that the covered box cannot see them stop proving that
 /// the cover is what hid them.
 #[test]

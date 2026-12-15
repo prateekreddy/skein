@@ -83,11 +83,11 @@ for (const name of BOXES) {
   await new Promise(res => srv.listen(path.join(fleet, name, "session.sock"), res));
   listeners.push(srv);
 }
-const asked = path.join(fleet, ".skein", "asks", "requests", BOXES[0]);
+const asked = path.join(fleet, ".skein", "outbox", BOXES[0]);
 fs.mkdirSync(asked, { recursive: true });
 fs.writeFileSync(path.join(asked, "q-00000001.json"), JSON.stringify({
-  id: "q-00000001", box: BOXES[0], question: "Should the enclave tests run against staging or the local stub?",
-  options: ["Staging", "Local stub"], asked: new Date(Date.now() - 10 * 60000).toISOString(),
+  schema: 1, id: "q-00000001", kind: "question", at: new Date(Date.now() - 10 * 60000).toISOString(),
+  body: { question: "Should the enclave tests run against staging or the local stub?", options: ["Staging", "Local stub"] },
 }));
 
 const { check, report } = ledger();

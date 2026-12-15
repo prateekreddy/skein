@@ -112,11 +112,33 @@ impl Swap {
             // Its companion, pinned too, though nothing here reads it: an unpinned one is the
             // real `~/.skein` for anything that ever does.
             .env("SKEIN_HOME", self.dir.join("skein"))
-            .env("SKEIN_RUNTIME_DIR", self.dir.join("run/user"))
             .env("SKEIN_BOX_REPO", "skein-test/repo")
             .env("SKEIN_BOX_PRIVILEGED", "0")
-            .env("SKEIN_BOX_STORE", self.dir.join("store"));
+            .env("SKEIN_BOX_STORE", self.dir.join("store"))
+            // The walls skein hands every box that is not the workshop box (SKEIN-1518, slice 8),
+            // from this fixture's paths; no manifest, as `session_script` passed none here before.
+            .env("SKEIN_BOX_WALLS", self.walls());
         cmd
+    }
+
+    /// The walls `BoxSpec::render` would hand this box, rendered from its spec.
+    fn walls(&self) -> String {
+        let spec = skein::fleet::BoxSpec {
+            fleet_root: self.fleet().to_string_lossy().into_owned(),
+            root: self.root().to_string_lossy().into_owned(),
+            state: self
+                .dir
+                .join("state")
+                .join(&self.name)
+                .to_string_lossy()
+                .into_owned(),
+            store: self.dir.join("store").to_string_lossy().into_owned(),
+            home: self.sandbox_home().to_string_lossy().into_owned(),
+            runtime_dir: self.dir.join("run/user").to_string_lossy().into_owned(),
+            shell_env_file: skein::fleet::SHELL_ENV_FILE.to_string(),
+            ..Default::default()
+        };
+        skein::fleet::render_walls(&spec.walls(&self.name))
     }
 
     /// End a box this fixture started, and wait for its namespace to go.

@@ -38,7 +38,6 @@ use skein::cockpit::NEXT;
 
 mod asks;
 mod boxes;
-mod claude_limits;
 mod door;
 mod events;
 mod fenced;
@@ -47,6 +46,7 @@ mod git;
 mod health;
 mod memories;
 mod pairing;
+mod reconcilers;
 mod remotejob;
 mod reply;
 mod repomove;
@@ -59,7 +59,6 @@ mod versions;
 
 use asks::*;
 use boxes::*;
-use claude_limits::*;
 use door::*;
 use events::*;
 use fleet::*;
@@ -67,6 +66,7 @@ use git::*;
 use health::*;
 use memories::*;
 use pairing::*;
+use reconcilers::*;
 use reply::*;
 use repomove::*;
 use repos::*;
@@ -164,7 +164,9 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // below writes to the volume, and a process that has exited writes nothing. Behind the
     // doorway it is started again at once and comes up as the fenced cockpit above, which says
     // that this machine stepped back. The same beat is what tells the other machine's take-over
-    // page when this one was last heard from. Its own thread, since a pass reads the volume.
+    // page when this one was last heard from. Its own thread, since a pass reads the volume, and
+    // not a reconciler on the registry: its pass ends the process, which a pass that is recorded
+    // and run again must never do, and a busy runtime must not be able to delay it.
     {
         let home = home.clone();
         let started = std::thread::Builder::new()
@@ -293,142 +295,23 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .spawn(skein::dockerd::watch_forever)
         .map(|_| ())
         .unwrap_or_else(|e| eprintln!("{}", watchdog_not_started(&e)));
-    // **One login anywhere, everywhere.**
-    //
-    // Claude invalidates sessions often, and every invalidation used to cost one interactive login
-    // PER BOX — reported as six or seven a day on a fleet of a dozen. The launcher's rule only lets
-    // a box's login heal the fleet's when the fleet "holds no login at all", and an invalidated
-    // credential still counted as holding one, so nothing could ever heal anything.
-    //
-    // It also only ran at box session start, which is why this is a tick rather than a hook: a login
-    // typed inside a running box has to reach the others without restarting them.
-    //
-    // A minute, for the same reason as the transport repair above: it is a repair, not a probe. The
-    // common case is a single script in the sandbox that reads a dozen small files and writes none.
-    tokio::spawn(async {
-        let mut tick = tokio::time::interval(Duration::from_secs(60));
-        loop {
-            tick.tick().await;
-            match tokio::task::spawn_blocking(skein::fleet::heal_logins).await {
-                // Silent when there was nothing to do, which is nearly always. A line only when a
-                // credential actually moved, because that is a thing somebody may want to know
-                // happened without having asked for it.
-                Ok(Ok(healed)) if !healed.is_empty() => eprintln!(
-                    "skein: a working login reached {} place(s) that had none",
-                    healed.len()
-                ),
-                _ => {}
-            }
-        }
-    });
-    // **A token a tracking change could not revoke, tried again** (SKEIN-1333, the owner's
-    // decision of 2026-10-26: save and warn). The person was told when they made the change; this
-    // is the "skein will try again" half. Five minutes: nothing is waiting on it, and a tracker
-    // that was down is usually back by then. A failure says nothing and blocks nothing.
-    tokio::spawn(async {
-        let mut tick = tokio::time::interval(Duration::from_secs(300));
-        loop {
-            tick.tick().await;
-            if let Ok(done) =
-                tokio::task::spawn_blocking(skein::tracking::retry_pending_revocations).await
-            {
-                for what in done {
-                    eprintln!("skein: {what}");
-                }
-            }
-            // On the same tick: a sealed file of a move that arrived, or was called off, from a
-            // command run beside this server or a repo removed since (SKEIN-1806).
-            if let Ok(gone) = tokio::task::spawn_blocking(skein::volume::sweep_moves).await {
-                for name in gone {
-                    eprintln!("skein: removed {name} from the moves folder: its move is over");
-                }
-            }
-            // On the same tick: a folder uploaded for a repo that was never added is removed a
-            // day after its last file (SKEIN-1673). It says what it removed.
-            if let Ok(gone) = tokio::task::spawn_blocking(skein::repos::sweep_folder_uploads).await
-            {
-                for what in gone {
-                    eprintln!("skein: {what}");
-                }
-            }
-        }
-    });
-    // **A box's browser request, answered without the owner** (SKEIN-1341, the owner's decision of
-    // 2026-10-29). A request names a browser and a Playwright version; skein fetches it into the
-    // fleet's read-only store from Playwright's own download, or refuses it with the reason. Its
-    // own loop, so it is answered with nobody at the cockpit. A pass waits for the fill it starts,
-    // minutes for a browser, and the next pass starts thirty seconds after it ends.
-    tokio::spawn(async {
-        loop {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            let pass = tokio::task::spawn_blocking(|| {
-                skein::fleet::browsers::serve(&skein::place::fleet_sandbox())
-            })
-            .await;
-            for what in pass.unwrap_or_default() {
-                eprintln!("skein: {what}");
-            }
-        }
-    });
-    // **A write request a standing pair grant covers, answered without the owner** (SKEIN-1634):
-    // the owner said "always for this pair of repos" once, and a box of that repository asking for
-    // the same one is granted it on this loop, told so, and given its token at once rather than at
-    // the next twenty-minute refresh. Thirty seconds, as the browser requests above: a box that
-    // asked is waiting on it, and a pass with no pairs on record reads one small file.
-    tokio::spawn(async {
-        loop {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            let pass = tokio::task::spawn_blocking(|| {
-                let granted = skein::gitgate::answer_by_pairs();
-                if !granted.is_empty() {
-                    skein::queue::forget_decisions();
-                }
-                for (box_name, _) in &granted {
-                    for problem in skein::gitgate::refresh_tokens(box_name) {
-                        eprintln!("skein: git token for {box_name}: {problem}");
-                    }
-                }
-                granted
-            })
-            .await;
-            for (_, what) in pass.unwrap_or_default() {
-                eprintln!("skein: {what}");
-            }
-        }
-    });
+    // The loops on `skein::reconcile`'s registry, each listed by `/api/reconcilers` with its last
+    // run and result (SKEIN-1516): every unattended loop but the four `reconcilers.rs` names, which
+    // are started here.
+    start_reconcilers();
     // **The warden, said at boot.** Optional (SKEIN-1184, `docs/decisions/warden-audits-and-observes.md`):
     // without one skein shows the person the command instead, so this is one line saying which
     // route this fleet is on — the health check's own sentence — and never a reason not to start.
     if skein::warden_client::sighting().is_none() {
         eprintln!("skein: {}", skein::health::warden_report().detail);
     }
-    // The fleet's disk, said out loud rather than waited to be asked about (SKEIN-728, SKEIN-734).
-    //
-    // **Its own loop, not piggybacked on the per-connection event stream**: a warning that only
-    // renders when somebody has the cockpit open is not a warning. `stream.rs` starts its producer
-    // at the first client and stops at the last — "a server nobody is watching does no work at
-    // all" — and the day this exists for is the day the fleet reached 88% with nobody watching.
-    //
-    // The loop is `announce::watch_fleet_disk`; its period, its blocking hand-off and its error
-    // handling are there and tested there. `tests/server/announce.rs` starts this server on a disk
-    // pinned past the line and reads the note this spawn delivers.
-    tokio::spawn(skein::announce::watch_fleet_disk());
-    // Each box's resource signal file, which the box plugin's hooks read (SKEIN-1054).
-    tokio::spawn(skein::resource_signal::watch_box_resources());
     // Each box's inbox, given back any answer skein's records hold and it lacks (SKEIN-1517).
     tokio::spawn(skein::inbox::watch_inboxes());
-    // Each granted package that nothing has installed, installed: one granted just before this
-    // server last stopped is otherwise never installed (SKEIN-1894).
-    tokio::spawn(skein::substrate::watch_grants());
     // Each box's outbox, copied as it is filed, and each new request answered `received` or
     // `refused` (SKEIN-1517).
     tokio::spawn(skein::inbox::watch_outboxes());
-    // Each running box's tools prune their own caches once a day: pnpm's store, uv's (SKEIN-1432).
-    tokio::spawn(skein::fleet::watch_tool_caches());
-    // What each box's own git and gh say about its clean items (a branch, merged or not, work not
-    // committed or pushed), asked off the resource tick (SKEIN-1814).
-    tokio::spawn(skein::fleet::tidy::watch_facts());
-    // The fleet's heavy-work queue (SKEIN-1388): every 2 s, apart from the minute above.
+    // The fleet's heavy-work queue (SKEIN-1388): every 2 s. Not a reconciler: its look is timed
+    // while it runs (`jobs::pulse::timed`), so a sandbox that stops answering is said mid-pass.
     tokio::spawn(skein::jobs::watch_jobs(
         skein::remotejob::dispatcher(),
         // The cockpit asks the jobs list again when the queue moved, rather than every 30 s.
@@ -440,73 +323,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // Each paired machine's status, every ten seconds (SKEIN-1741), with or without a machine port
     // of this machine's own: a machine that only joined still looks at the ones it joined.
     start_machine_look(skein::config::skein_home());
-    // The fleet's usage once an hour, and each box's own spend from it (SKEIN-1384).
-    tokio::spawn(health::warm_usage());
-    // The fleet's agent CLI and Rust toolchain versions (SKEIN-1372): new ones fetched and tested
-    // on skein's own clock, and boxes behind a rollout restarted onto it once they are idle.
-    tokio::spawn(watch_versions());
-    tokio::spawn(watch_rollout_restarts());
-    // Each repo's memory files, committed to their history as boxes change them, whether or not a
-    // cockpit is open (SKEIN-1672).
-    tokio::spawn(watch_memories());
-    // Containers and cgroups no box owns: report the containers, remove the empty cgroups.
-    tokio::spawn(skein::fleet::watch_unowned());
-    // Keep every running box's GitHub write token ahead of its expiry.
-    //
-    // An App installation token lives one hour, so this refreshes on a wide margin rather than close
-    // to the edge: a token that lapses does not fail loudly, it silently demotes the box to the
-    // read-only credential and the next push comes back 403 with nothing to explain it. Twenty
-    // minutes gives two clear misses before that happens.
-    //
-    // It is also the only thing that *withdraws* a token — expiry and revocation both take effect
-    // here — so it runs whether or not a browser has the cockpit open, and does nothing at all
-    // until a GitHub App is configured.
-    tokio::spawn(async {
-        let mut tick = tokio::time::interval(Duration::from_secs(20 * 60));
-        loop {
-            tick.tick().await;
-            let _ = tokio::task::spawn_blocking(|| {
-                // The board's own list, so a destroyed box is not minted for and a box skein cannot
-                // currently see is simply skipped this round rather than losing its token. Skein's
-                // boxes only: a sandbox skein did not place has none of this mounted, so a token
-                // minted for it is written to a host directory nothing will ever read. The same
-                // loop a stored or forgotten token runs (SKEIN-1278).
-                for problem in refresh_every_box() {
-                    eprintln!("skein: git token for {problem}");
-                }
-                // A token saved while GitHub could not be asked is asked about here, and its card
-                // cleared or told what GitHub said (SKEIN-1239). Nothing is asked when none is.
-                for said in skein::gitgate::recheck_unchecked() {
-                    eprintln!("skein: {said}");
-                }
-                // And one GitHub turned down is asked again, one request each and less often the
-                // longer it goes on refusing, so authorising it for an organisation's single
-                // sign-on on GitHub clears its line without the token being pasted again
-                // (SKEIN-1688). After the check above, so a token it has just turned down waits a
-                // tick.
-                for said in skein::gitgate::recheck_turned_down() {
-                    eprintln!("skein: {said}");
-                }
-                // And every stored token is asked what else it can push to, so a token made for
-                // "All repositories", or widened on GitHub since, is shown on its card as one.
-                for said in skein::gitgate::recheck_reach() {
-                    eprintln!("skein: {said}");
-                }
-                // And when it expires, kept on its entry as GitHub said it, so its line on the
-                // identities page counts the days down without asking (SKEIN-1669).
-                for said in skein::gitgate::recheck_expiry() {
-                    eprintln!("skein: {said}");
-                }
-                // And CI on each repository's default branch: a red commit becomes one Inbox row
-                // naming its jobs, and a later passing one clears it (SKEIN-1554). This tick rather
-                // than a timer of its own, because it is the one that already asks GitHub.
-                for said in skein::ci::watch_pass() {
-                    eprintln!("skein: {said}");
-                }
-            })
-            .await;
-        }
-    });
     // Bind is loopback-only by default; $SKEIN_ADDR overrides it — e.g. `SKEIN_ADDR=0.0.0.0:7878`
     // to listen on every interface (reachable at the box's tailnet IP/hostname), or a specific host
     // like `SKEIN_ADDR=<tailnet-ip>:7878`. The terminal's origin guard already trusts `*.ts.net` and
@@ -626,6 +442,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/substrate", get(api_substrate))
         .route("/api/fleet/browsers", get(api_browsers))
         .route("/api/fleet/versions", get(api_versions))
+        // Every unattended loop on the reconciler registry, with its last run and result.
+        .route("/api/reconcilers", get(api_reconcilers))
         .route("/api/fleet/versions/rollout", post(api_versions_rollout))
         .route("/api/fleet/versions/clean", post(api_versions_clean))
         // A box's questions for its owner (SKEIN-1061); each is answered by its ref, as every row
