@@ -121,6 +121,17 @@ fn main() {
                 ),
                 Some("send") => cmd_migrate_send(&rest[1..]),
                 Some("receive") => cmd_migrate_receive(&rest[1..]),
+                Some("rollback") => match &rest[1..] {
+                    [fleet] => {
+                        skein::volume::migrate_rollback(fleet).map(|report| println!("{report}"))
+                    }
+                    _ => Err(
+                        "usage: skein migrate rollback <fleet-id>   (run on the fleet a move \
+                         arrived at; to move the volume into a directory named rollback, write \
+                         ./rollback)"
+                            .into(),
+                    ),
+                },
                 Some("seal") => skein::volume::migrate_seal_command(&rest[1..])
                     .map(|report| println!("{report}")),
                 Some("unseal") => skein::volume::migrate_unseal_command(&rest[1..])
@@ -254,6 +265,9 @@ usage:
                         back up this whole skein to one new file (only reads the fleet)
   skein migrate receive <file> --into <empty-dir>
                         restore a backup into an empty directory; rerun to resume
+  skein migrate rollback <fleet-id>
+                        on the fleet a move arrived at: set aside the work done here since, as
+                        a backup on the volume, and give the volume back to that fleet
   skein send-repo <repo-id> <file> [--with-caches] [--leave-out-build-output] [--skip-unreadable]
                   [--seal [--passphrase-fd <n>] | --for-machine <name>]
                         stop one repo for a move and pack it, with its boxes, rules and

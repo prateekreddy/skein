@@ -434,6 +434,8 @@ pub fn migrate_receive(file: &str, into: &str) -> Result<String, String> {
         &mut finished,
     ) {
         Ok(outcome) => {
+            // What arrived, for a rollback to tell the work done after it from the work that came.
+            super::rollback::record_arrival(into, &manifest.created)?;
             receipt.complete = true;
             save_receipt(into, &receipt)?;
             Ok(format!(

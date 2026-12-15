@@ -1,8 +1,10 @@
 //! A whole-skein move, rehearsed with the real `skein` binary, and killed.
 //!
 //! There is no move command yet, so this runs the sequence the existing verbs make: `migrate plan`,
-//! `send`, `seal`, `unseal`, `receive`, then `fleet-owner claim` on the new fleet, and the old fleet
-//! claiming the volume back as the rollback. Both fleets share one volume, as they do on one Mac.
+//! `send`, `seal`, `unseal`, `receive`, then `fleet-owner claim` on the new fleet. The rollback is
+//! `migrate rollback` on the new fleet, which sets its later work aside and gives the volume back,
+//! or, for a new fleet that cannot run it, the old fleet claiming the volume back. Both fleets
+//! share one volume, as they do on one Mac.
 //!
 //! **Kills are exact and production code has no hook for them.** A small `ptrace` tracer runs the
 //! verb and sends SIGKILL at the entry of its Nth system call that changes a file, so the call it
@@ -725,7 +727,10 @@ mod linux {
         }
 
         fn source(&self) -> Source {
-            let volume = print_of(&self.volume, &ownership_record);
+            // A rollback's bundle is the one other thing it writes there, and its test reads it.
+            let volume = print_of(&self.volume, &|rel| {
+                ownership_record(rel) || rel.starts_with("rollback")
+            });
             let mut volume = volume;
             // The volume's own directory is where the record is renamed into.
             volume.get_mut(Path::new("")).unwrap().2 = 0;
@@ -1450,7 +1455,9 @@ mod linux {
     ///
     /// Fails if a kill or a rerun changes the source or loses a box's refs, its stashes or the
     /// store; if a rerun cannot finish its step; if after a kill anything but exactly one fleet may
-    /// run; or if the rollback does not give the old fleet its volume back with nothing changed.
+    /// run; if the rollback does not give the old fleet its volume back with nothing changed; or
+    /// if it does not first set the work done on the new fleet since the move aside, where the old
+    /// fleet reads it back: the changed box whole, the store, and nothing else (SKEIN-1931).
     #[test]
     fn a_move_killed_once_at_every_step_finishes_and_rolls_back_to_the_source() {
         let Some(rig) = rig("every-step") else {
@@ -1553,33 +1560,115 @@ mod linux {
         );
         intact("after activation");
 
-        // Rollback of the finished move, counted the same way and the move redone before the kill.
-        let roll_back = |from: &str| -> Vec<String> {
-            ["fleet-owner", "claim", from]
-                .iter()
-                .map(|s| s.to_string())
-                .collect()
+        // Work on the new fleet after the move: a commit and a stash in one box, a file left
+        // uncommitted, and a note in the store. The other box is left alone.
+        let tree = rig.new.join("box-one/tree");
+        write(&tree.join("after-cutover.txt"), "new work\n");
+        git_in(&tree, &["add", "after-cutover.txt"]);
+        git_in(&tree, &["commit", "-qm", "after cutover"]);
+        write(&tree.join("src.txt"), "stashed after cutover\n");
+        git_in(&tree, &["stash", "push", "-q", "-m", "after cutover"]);
+        write(&tree.join("uncommitted-after.txt"), "not committed\n");
+        let note = rig.volume.join("repos/proj/store/data/notes.md");
+        write(&note, "store\nafter cutover\n");
+        let new_work = work_of(&rig.new, &rig.volume);
+        assert_ne!(new_work, work, "the new fleet's work did not move");
+
+        // Rollback, run on the new fleet: it sets that work aside on the volume, then gives the
+        // volume back. Counted the same way, and the move redone before the kill.
+        let source = rig.source();
+        let work = work_of(&rig.old, &rig.volume);
+        let unmoved = |when: &str| {
+            rig.assert_source(&source, when);
+            assert_eq!(
+                work_of(&rig.old, &rig.volume),
+                work,
+                "{when}: the old fleet's work"
+            );
+            assert_eq!(
+                work_of(&rig.new, &rig.volume),
+                new_work,
+                "{when}: the new fleet's work"
+            );
         };
-        let total = rig.count(OLD, &refs(&roll_back(&rig.id_of(&rig.new))));
+        let roll_back: Vec<String> = ["migrate", "rollback", &old_id]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let total = rig.count(NEW, &refs(&roll_back));
+        remove(&rig.volume.join("rollback"));
         rig.reset_ownership();
         rig.must(NEW, &activate);
         let new_id = rig.id_of(&rig.new);
         assert_eq!(rig.owner().fleet_id, new_id, "the move redone");
-        // Work done on the new fleet after the move stays on the new fleet's disk.
-        write(
-            &rig.new.join("box-one/tree/after-cutover.txt"),
-            "new work\n",
+        let bundle = rig.volume.join(format!(
+            "rollback/{new_id}-epoch-{}.bundle",
+            rig.owner().epoch
+        ));
+        let at = midway(total);
+        rig.traced(NEW, &refs(&roll_back), Some(at));
+        let when = format!("rollback killed at change {at} of {total}");
+        unmoved(&when);
+        // The kill fell in the new step, the bundle: begun beside its name, and not given back.
+        let part = bundle.with_file_name(format!(
+            ".{}.part",
+            bundle.file_name().unwrap().to_string_lossy()
+        ));
+        assert!(
+            part.exists() && !bundle.exists(),
+            "{when}: not killed while the bundle was written"
         );
-        let when = killed(OLD, &roll_back(&new_id), total, "rollback");
-        rig.one_fleet(&when);
-        rig.must(OLD, &roll_back(&new_id));
+        assert_eq!(rig.one_fleet(&when), NEW, "{when}");
+
+        let said = rig.must(NEW, &roll_back);
         assert_eq!(rig.one_fleet("after rollback"), OLD);
         assert_eq!(rig.owner().fleet_id, old_id, "after rollback");
-        intact("after rollback");
-        assert_eq!(
-            fs::read_to_string(rig.new.join("box-one/tree/after-cutover.txt")).unwrap(),
-            "new work\n",
-            "the rollback touched the new fleet's work"
+        unmoved("after rollback");
+        // The person is told where the work is and how to bring it back.
+        let shown = bundle.display().to_string();
+        assert!(
+            said.contains(&format!("skein migrate receive {shown} --into")),
+            "the rollback did not say how to bring the work back: {said}"
         );
+        assert!(!part.exists(), "the rerun left its partial bundle");
+
+        // The old fleet reads it back: the box that changed, whole, and the store; not the box
+        // that did not change, and no credential.
+        assert!(
+            !contains(&fs::read(&bundle).unwrap(), SENTINEL.as_bytes()),
+            "a credential was set aside"
+        );
+        let back = rig.base.join("brought-back");
+        rig.must(OLD, &Rig::receive_args(&bundle, &back));
+        let copy = back.join("fleet/box-one/tree");
+        for args in [
+            &["for-each-ref", "--format=%(refname) %(objectname)"][..],
+            &["stash", "list", "--format=%H %gs"][..],
+        ] {
+            assert_eq!(
+                git_in(&copy, args),
+                git_in(&tree, args),
+                "the set-aside box: git {args:?}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(copy.join("uncommitted-after.txt")).unwrap(),
+            "not committed\n"
+        );
+        assert_eq!(
+            fs::read_to_string(back.join("home/repos/proj/store/data/notes.md")).unwrap(),
+            "store\nafter cutover\n",
+            "the set-aside store"
+        );
+        assert!(
+            !back.join("fleet/box-two").exists(),
+            "a box that did not change was set aside"
+        );
+
+        // A rerun once it is done changes nothing, and says where the work is.
+        let again = rig.must(NEW, &roll_back);
+        assert!(again.contains(&shown), "{again}");
+        assert_eq!(rig.owner().fleet_id, old_id, "after a second rollback");
+        unmoved("after a second rollback");
     }
 }

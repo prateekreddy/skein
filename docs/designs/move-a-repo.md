@@ -159,7 +159,7 @@ where things land:
   link removes the file it was sent however the import ends, so its import keeps nothing
   (SKEIN-1833);
 - the store's absolute path in that row is rewritten, since the Macs can have different home
-  paths. The local volume move rewrites it this way (`src/volume.rs:770`); the whole-skein receive
+  paths. The local volume move rewrites it this way (`src/volume.rs:772`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
   chosen as adding a repo chooses one (`src/gitgate/identities.rs:772`), asked only when two
@@ -168,7 +168,7 @@ where things land:
 Box checkouts land at the same path they had, because a box's root is the fleet root and its key
 (`src/fleet/paths.rs:109`), and the fleet root is `/boxes` on every install **[U]**: it is read from
 the environment (`src/util.rs:104`), so the import checks the two agree and refuses if not. That is what keeps a box's git worktrees working; a restore into
-another directory cannot promise it (`src/volume/receive.rs:445`).
+another directory cannot promise it (`src/volume/receive.rs:447`).
 
 **Architecture.** When the target's architecture differs, build output and caches are left out at
 the source, and the dialog says so before you press. By file the source cannot know the target, so

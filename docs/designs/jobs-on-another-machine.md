@@ -46,7 +46,7 @@ page allows it."
 1. On mini-01: Fleet, **Add a machine**, then **Let another machine pair with this one**. The
    page shows a pairing code, good for 10 minutes, and asks for the address other Macs reach this
    one at: an IP address, or a name if your network resolves one. The sandbox cannot see the Mac's name
-   (`src/fence.rs:266` reads the sandbox's own hostname).
+   (`src/fence.rs:295` reads the sandbox's own hostname).
 2. On m3-max: Fleet, **Add a machine**, then **Pair with another machine**. Type mini-01's address and
    the code. Both cockpits then show the other's row.
 
@@ -103,8 +103,8 @@ Pairing leaves each machine with a record per peer: its fleet id (the identity `
 already gives a fleet), the name you gave it, its address, its certificate's fingerprint, and a
 pair secret. The record is declared state on the volume under the mount cover, as `api-token` is
 (`src/apiauth.rs:48`), and never in a box. A whole-skein move must not carry it, any more than it
-carries the warden's pairing secret (`src/volume.rs:714`): under `private/`, only what
-`src/volume.rs:726` names travels (SKEIN-1152). The peer pairs again.
+carries the warden's pairing secret (`src/volume.rs:716`): under `private/`, only what
+`src/volume.rs:728` names travels (SKEIN-1152). The peer pairs again.
 
 Each machine that takes jobs answers on a second port, the **machine port**, which serves only the
 machine routes and never the cockpit's. Its own port, because every box shares the sandbox's
