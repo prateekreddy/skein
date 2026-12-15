@@ -1332,6 +1332,71 @@ fn a_question_is_answered_only_from_the_inbox() {
     );
 }
 
+/// **A question in the box's outbox is listed from its envelope: `received` reads as still waiting,
+/// and `refused` reads as refused with skein's reason** (SKEIN-1517), so the box can tell a question
+/// skein has from one it turned away, and what to change.
+///
+/// What would make it fail: `skein_requests` not reading the outbox (no rows); `received` reported
+/// as an answer (the band and the keeper count only `waiting`); `refused` read as waiting, or its
+/// reason dropped or put where an owner's answer goes.
+#[test]
+fn an_outbox_question_reads_received_as_waiting_and_refused_with_its_reason() {
+    let b = Box_::new("skein-tools-it-outbox");
+    for (id, at) in [("q-1", "10:00"), ("q-2", "10:01")] {
+        b.put(
+            &format!("fleet/.skein/outbox/example/{id}.json"),
+            &json!({"schema": 1, "id": id, "kind": "question", "at": format!("2026-12-15T{at}:00Z"),
+                    "body": {"question": "keep it?", "options": ["Keep it"]}})
+            .to_string(),
+        );
+    }
+    b.answered(
+        1,
+        &answer_json("question", "q-1", "received", None, "2026-12-15T10:00:02Z"),
+    );
+    b.answered(
+        2,
+        &answer_json(
+            "question",
+            "q-2",
+            "refused",
+            Some("an empty question"),
+            "2026-12-15T10:01:02Z",
+        ),
+    );
+    let got = b.call("example", "skein_requests", json!({}));
+    let rows: Vec<Value> = got["requests"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{got}"))
+        .iter()
+        .map(|r| {
+            json!([
+                r["id"],
+                r["state"],
+                r["received"],
+                r["why"],
+                r["answered"],
+                r["question"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            json!(["q-1", "waiting", true, null, null, "keep it?"]),
+            json!([
+                "q-2",
+                "refused",
+                null,
+                "an empty question",
+                null,
+                "keep it?"
+            ]),
+        ],
+        "{got}"
+    );
+}
+
 /// **The line skein delivers for an answer is the one `skein_requests` reads**: skein's own
 /// `asks::answer`, quoting a question with a `"` and `", answered "` in it, into the box's inbox,
 /// and the tool reading back the owner's answer whole, and `late` for the box that had started
