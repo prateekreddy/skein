@@ -271,7 +271,10 @@ gives today's lines. "Refusals" is the count on the action's path.
 | `tests/migrate_fence.rs` | `only_the_owner_can_start_a_box` ×2 | `start_box fenced` | ~20 | none | **a-fixed** |
 | `tests/migrate_fence.rs` | `a_named_machine_is_the_name_another_fleet_is_shown` | `name_machine` | 5 | none | **a-fixed** |
 | `tests/migrate_fence.rs` | `a_fleet_giving_its_volume_back_starts_no_box` | `start_box held` | ~20 | none before pin: the owner check passes on the fixture's own fleet | **a-fixed** |
+| `tests/migrate_fence.rs` | `a_fleet_stopped_for_a_move_starts_no_box_until_the_volume_comes_back` | `start_box held` | ~20 | none before pin: the owner check passes on the fixture's own fleet | **a-fixed** |
+| `tests/migrate_fence.rs` | `a_cutover_from_a_source_that_did_not_stop_is_refused_unless_it_is_gone` | `skein fleet-owner claim` | 8 | none: the fixture's fleets are plain directories | **a-fixed** |
 | `tests/migrate_rehearsal.rs` | `a_rollback_stops_the_new_fleet_and_a_write_before_the_flip_is_not_lost` | `skein migrate rollback` | ~20 | `write_bundle`'s room for the bundle on the volume (df), pinned by roomy_disk in debug | **a-fixed** |
+| `tests/migrate_rehearsal.rs` | `a_cutover_takes_only_a_stopped_source_so_a_write_after_the_backup_is_not_lost` ×2 | `skein fleet-owner claim` | 8 | none: the claim reads only the volume and the new fleet's `.skein` | **a-fixed** |
 | `tests/move_repo.rs` | `a_taken_repo_id_or_box_key_is_refused_before_anything_lands` ×2 | `skein receive-repo` | ~30 | none before pin | **a-fixed** |
 | `tests/move_repo.rs` | `an_import_onto_a_machine_set_to_hold_no_repos_is_refused` | `skein receive-repo` | ~30 | none | **a-fixed** |
 | `tests/move_repo.rs` | `a_different_fleet_root_is_refused` | `skein receive-repo` | ~30 | none | **a-fixed** |

@@ -1,7 +1,8 @@
 //! A whole-skein move, rehearsed with the real `skein` binary, and killed.
 //!
 //! There is no move command yet, so this runs the sequence the existing verbs make: `migrate plan`,
-//! `send`, `seal`, `unseal`, `receive`, then `fleet-owner claim` on the new fleet. The rollback is
+//! `send --stop`, `seal`, `unseal`, `receive`, then `fleet-owner claim` on the new fleet, which is
+//! the cutover and takes only the backup the old fleet wrote with its boxes stopped (SKEIN-1946). The rollback is
 //! `migrate rollback` on the new fleet, which sets its later work aside and gives the volume back,
 //! or, for a new fleet that cannot run it, the old fleet claiming the volume back. Both fleets
 //! share one volume, as they do on one Mac.
