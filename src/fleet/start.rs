@@ -546,7 +546,15 @@ pub fn start_box(
     // What it settles is `BoxLifecycle::Start`'s declaration, the box's liveness and its disk: a
     // tree that was not there is there now.
     let out = performing(crate::operation::BoxLifecycle::Start, || {
-        start_box_inner(name, repo, branch, agent_command, purpose, &starting)
+        start_box_inner(
+            name,
+            repo,
+            branch,
+            agent_command,
+            purpose,
+            &starting,
+            crate::repos::fetch_mirror,
+        )
     });
     // Kept, because the person who needs it is not looking at this terminal. Creating a box from the
     // cockpit runs `skein start` in a PTY; when it fails, that terminal closes, the browser
@@ -1274,6 +1282,7 @@ fn start_box_inner(
     agent_command: &str,
     purpose: crate::place::Purpose,
     starting: &Starting,
+    fetch: fn(&Repo) -> Result<(), String>,
 ) -> Result<(), String> {
     refuse_a_repurpose(name, purpose)?;
     // Before the sandbox, the clone and the launcher: an uncovered box is refused on what skein
@@ -1301,7 +1310,7 @@ fn start_box_inner(
     // The mirror's refresh starts NOW and is waited for at the mirror step (SKEIN-407): it is a
     // host-side `git fetch` of up to 300 seconds, and bringing the fleet into line is sandbox
     // crossings of its own minute or more, and the two share nothing. See [`MirrorRefresh`].
-    let refresh = MirrorRefresh::begin(repo, crate::repos::fetch_mirror);
+    let refresh = MirrorRefresh::begin(repo, fetch);
     // The fleet first: this refreshes the launcher, the in-sandbox agent and the docker config
     // before anything starts a box under them. On a sandbox that is asleep or busy it is where the
     // first minute goes, and it used to go there in silence.
@@ -2146,7 +2155,6 @@ pub fn cache_kinds(name: &Name) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fleet::testkit::*;
     use crate::testutil::*;
 
     /// **What a start says when it goes on without something says what to do next, or that
@@ -2607,72 +2615,83 @@ mod tests {
     }
 
     /// **The mirror refresh and the fleet step overlap, so a start costs the longer of the two
-    /// rather than their sum** (SKEIN-407) — measured, with stand-ins of known length for both.
+    /// rather than their sum** (SKEIN-407), driven through [`start_box_inner`] against a crossing
+    /// that does nothing.
     ///
-    /// The fetch stands in for a 1.5 s `git fetch` and the fleet step for 1.0 s of sandbox
-    /// crossings. Run as they were (fetch after the fleet step) the pair takes about 2.5 s; begun
-    /// as [`start_box_inner`] now begins them, about 1.5 s. Both are printed, and the bound
-    /// asserted is well clear of either.
-    ///
-    /// Which order [`start_box_inner`] runs them in is asserted on its source, because running it
-    /// needs a fleet: the refresh must begin before `ensure_fleet_steps`, and be waited for after.
+    /// The fetch stood in for here does not finish until the fleet step has crossed into the
+    /// sandbox, or ten seconds pass. So it sees that crossing only if the refresh was begun before
+    /// the fleet step, on a thread of its own, and is not waited for until after it.
     ///
     /// **What would make this fail**: [`MirrorRefresh::begin`] running the fetch where it is called
-    /// instead of on a thread, or `start_box_inner` beginning it after the fleet step. Watched,
-    /// both: the first took the serial pair's time, 2.50 s; the second fired the order assertion.
+    /// instead of on a thread; `start_box_inner` beginning the refresh after `ensure_fleet_steps`,
+    /// or waiting for it before.
     #[test]
     fn the_mirror_refresh_and_the_fleet_step_overlap() {
-        fn a_slow_fetch(_: &Repo) -> Result<(), String> {
-            std::thread::sleep(std::time::Duration::from_millis(1500));
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        static FLEET_STEPS: AtomicUsize = AtomicUsize::new(0);
+        static OVERLAPPED: AtomicBool = AtomicBool::new(false);
+        fn a_fetch_that_waits_for_the_fleet_step(_: &Repo) -> Result<(), String> {
+            let before = FLEET_STEPS.load(Ordering::SeqCst);
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < until {
+                if FLEET_STEPS.load(Ordering::SeqCst) > before {
+                    OVERLAPPED.store(true, Ordering::SeqCst);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
             Ok(())
         }
-        let the_fleet_step = || std::thread::sleep(std::time::Duration::from_millis(1000));
         let _g = env_lock();
-        let home = tempdir();
-        let mut pins = env_pins();
-        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        let _warden = no_warden();
+        let dir = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", &fleet)
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        crate::config::save_config(&crate::config::Config {
+            fleet_sandbox: "skein-fleet".into(),
+            ..Default::default()
+        })
+        .unwrap();
         let repo = Repo {
-            id: "bridge".into(),
+            id: "thing".into(),
+            source: dir.join("no-such-remote").to_string_lossy().into(),
+            store: dir.join("store/.claude").to_string_lossy().into(),
             ..Default::default()
         };
-        let starting = Starting::begin("web-main");
-
-        let before = std::time::Instant::now();
-        the_fleet_step();
-        assert!(refresh_mirror(&repo, a_slow_fetch).is_ok());
-        let serial = before.elapsed();
-
-        let after = std::time::Instant::now();
-        let refresh = MirrorRefresh::begin(&repo, a_slow_fetch);
-        the_fleet_step();
-        refresh.wait("web-main", &starting).unwrap();
-        let overlapped = after.elapsed();
-
-        eprintln!(
-            "SKEIN-407 timing: fetch 1.5 s + fleet step 1.0 s — in sequence {:.2} s, overlapped \
-             {:.2} s",
-            serial.as_secs_f64(),
-            overlapped.as_secs_f64()
+        crate::repos::save_repos(std::slice::from_ref(&repo)).unwrap();
+        // The substrate's script is the fleet step's: counted as it crosses.
+        let _crossing = crate::place::seam::install(Box::new(|argv: &[String]| {
+            if argv.iter().any(|a| a.contains("SKEIN_RUNTIME_PACKAGES=")) {
+                FLEET_STEPS.fetch_add(1, Ordering::SeqCst);
+            }
+            Some(vec![
+                "sh".into(),
+                "-c".into(),
+                "cat >/dev/null; echo ok".into(),
+            ])
+        }));
+        OVERLAPPED.store(false, Ordering::SeqCst);
+        let name = crate::util::Name::new("thing-x").unwrap();
+        let _ = start_box_inner(
+            &name,
+            &repo,
+            "feat/x",
+            "exec bash -l",
+            crate::place::Purpose::Manual,
+            &Starting::begin(&name),
+            a_fetch_that_waits_for_the_fleet_step,
         );
         assert!(
-            overlapped < std::time::Duration::from_millis(2100),
-            "the refresh did not run beside the fleet step: {overlapped:?} overlapped against \
-             {serial:?} in sequence"
-        );
-
-        let body = code_of(fn_body(include_str!("start.rs"), "fn start_box_inner("));
-        let at = |needle: &str| {
-            body.find(needle)
-                .unwrap_or_else(|| panic!("start_box_inner no longer has {needle}:\n{body}"))
-        };
-        assert!(
-            at("MirrorRefresh::begin(") < at("ensure_fleet_steps("),
-            "start_box_inner begins the mirror refresh after the fleet step, so a start pays for \
-             both in sequence again"
+            FLEET_STEPS.load(Ordering::SeqCst) > 0,
+            "the fleet step never crossed, so this proves nothing about the refresh beside it"
         );
         assert!(
-            at("ensure_fleet_steps(") < at("base_after_refresh("),
-            "start_box_inner waits for the refresh before the fleet step has run"
+            OVERLAPPED.load(Ordering::SeqCst),
+            "the mirror refresh did not run while the fleet step crossed, so a start pays for both \
+             in sequence"
         );
     }
 
@@ -3609,41 +3628,58 @@ mod tests {
 
     /// **The third surface of the same wall points at the same way through** (SKEIN-707).
     ///
-    /// A box whose repo's store the sandbox cannot see is refused by [`start_box_inner`], and that
-    /// refusal used to end "Rebuild the sandbox with the mounts it needs: `skein resize <memory>`
-    /// … It carries every existing box across", above a line forbidding `sbx rm`. Every clause of
-    /// that was wrong by then: `skein resize` refuses through [`fleet_lifecycle_refusal`] before it
-    /// reaches any work, the phases that carried boxes across are deleted (SKEIN-679), and the
-    /// command it warned against is the first half of the only thing that works. One person, one
-    /// wall, three surfaces — and this was the surface still giving the old answer, found in a
-    /// test's stdout rather than by anybody reading it.
+    /// A box whose repo's store the sandbox cannot see is refused by [`start_box_inner`], and the
+    /// way out it gives is [`fleet_lifecycle_refusal`]'s, the one the cockpit's rebuild and the
+    /// CLI's resize print, and no other. Driven through [`start_box`] against a crossing that does
+    /// nothing and answers the store's probe with no: the refusal must end with that message, and
+    /// the diagnosis in front of it name no command of its own.
     ///
-    /// **Read out of the source**, because reaching this arm for real means a configured fleet and
-    /// a `Place::exec` that answers — and what is being asserted is which *message* the arm
-    /// composes, which is a property of what the function is allowed to contain.
-    ///
-    /// **What would make this fail**: putting `skein resize` back as the instruction, or writing a
-    /// second way out here instead of delegating to the refusal the other two surfaces print.
-    /// Proved — restoring the old three lines fired the first assertion.
+    /// **What would make this fail**: the refusal writing its own way out, a `skein resize` or a
+    /// "do not `sbx rm`" beside the message, or not delegating to [`fleet_lifecycle_refusal`].
     #[test]
     fn the_store_mount_refusal_points_at_the_host_rather_than_at_a_resize_that_refuses() {
-        let body = code_of(fn_body(include_str!("start.rs"), "fn start_box_inner("));
+        let _g = env_lock();
+        let _warden = no_warden();
+        let dir = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", &fleet)
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        crate::config::save_config(&crate::config::Config {
+            fleet_sandbox: "skein-fleet".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let repo = Repo {
+            id: "thing".into(),
+            source: dir.join("no-such-remote").to_string_lossy().into(),
+            store: dir.join("store/.claude").to_string_lossy().into(),
+            ..Default::default()
+        };
+        crate::repos::save_repos(std::slice::from_ref(&repo)).unwrap();
+        let _crossing = crate::place::seam::install(Box::new(|argv: &[String]| {
+            let answer = match argv.iter().any(|a| a.contains("test -d ")) {
+                true => "cat >/dev/null; echo no",
+                false => "cat >/dev/null; echo ok",
+            };
+            Some(vec!["sh".into(), "-c".into(), answer.into()])
+        }));
+        let refused = start_box(
+            &crate::util::Name::new("thing-x").unwrap(),
+            &repo,
+            "feat/x",
+            "exec bash -l",
+            crate::place::Purpose::Manual,
+        )
+        .expect_err("a box whose store the sandbox cannot see was started");
+        let how = fleet_lifecycle_refusal("rebuild", true);
+        let said = refused
+            .strip_suffix(&how)
+            .unwrap_or_else(|| panic!("the refusal does not end with the way out the other two surfaces print:\n{refused}"));
         assert!(
-            !body.contains("`skein resize"),
-            "a box refused for a missing mount is told to run `skein resize`, which refuses \
-             (SKEIN-679) and no longer carries anything across:\n{body}"
-        );
-        assert!(
-            body.contains("fleet_lifecycle_refusal("),
-            "this refusal writes its own way out instead of printing the one the cockpit and the \
-             CLI print — three messages about one wall is how the stale one survived:\n{body}"
-        );
-        // And it must not argue with the message it just printed. The refusal hands over
-        // `sbx rm -f` as step one, with what it costs and the save to take first; a "Do NOT
-        // `sbx rm`" beside it steers somebody off the only act that works.
-        assert!(
-            !body.contains("sbx rm"),
-            "the refusal forbids the command the message beside it instructs:\n{body}"
+            said.contains("cannot see") && !said.contains('`'),
+            "the diagnosis in front of the way out names a command of its own:\n{said}"
         );
     }
 
