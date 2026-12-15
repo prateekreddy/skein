@@ -29,8 +29,11 @@ there is nothing in it to go stale.
 Two standing rules, each stated once, and this is a pointer to each:
 
 1. **Derive, do not assert** — at the top of [`CONTRIBUTING.md`](CONTRIBUTING.md).
-2. **A feature that cannot be written as a composition of the five primitives means the primitive
-   set is wrong** — at the top of [`docs/architecture.md`](docs/architecture.md).
+2. **skein is built from five nouns — state, request, signal, act and reconciler — and a feature
+   that cannot be written with them means the set is wrong** — at the top of
+   [`docs/architecture.md`](docs/architecture.md). Around the agents, structure is kept only for
+   accidents, resources, credentials and the person's attention; otherwise the agent has control —
+   [`docs/decisions/less-structure-around-the-agent.md`](docs/decisions/less-structure-around-the-agent.md).
 
 ## Before you change anything
 

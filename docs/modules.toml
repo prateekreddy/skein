@@ -1,105 +1,14 @@
 # What each module may depend on. Read by `tools/module-check.py`, which fails the build on an edge
 # that is not here.
 #
-# Two graphs, because the rewrite has two. `[destination.*]` is architecture.md §14 — the design,
-# which nothing implements yet, checked only against itself. `[current.*]` is what `src/` has today,
-# generated from the code and then reviewed, so that adding a dependency is a line in a diff rather
-# than an import nobody looked at.
+# One graph: `[current.*]` is what `src/` has today, generated from the code and then reviewed, so
+# that adding a dependency is a line in a diff rather than an import nobody looked at. A second,
+# `[destination.*]`, held the future module table of the old architecture.md §14. It went with that
+# document's rewrite around what exists (docs/decisions/five-nouns-replace-the-primitives.md, whose
+# history keeps the table).
 #
-# The point of the allow-list is not that today's edges are right. Most of them are not: eighteen of
-# the twenty-six modules are one mutually dependent knot, which is the condition §14 exists to end.
-# The point is that the knot cannot quietly get bigger.
-
-# ─────────────────────────── the destination: architecture.md §14 ───────────────────────────
-#
-# `owns` is abbreviated; the table in §14 is the text. What is load-bearing here is `depends_on`,
-# because two of §14's rules are statements about it and nothing else:
-#
-#   - `state` and `source` depend on nothing.
-#   - `source` never depends on `operation` — reaching a subject must never require privilege.
-#
-# Both are enforced by those rows being empty, and by the whole graph being acyclic.
-
-[destination.state]
-owns = "the volume: declared, requested, artifact, recorded — and the rule each carries"
-depends_on = []
-
-[destination.source]
-owns = "enter, socket, file, http"
-depends_on = []
-
-[destination.signal]
-owns = "kinds, freshness, budgets, cadence, gates, fusion"
-depends_on = ["source", "state"]
-
-[destination.operation]
-owns = "desired, tri-state check, recipe, doer, DAG, leases"
-depends_on = ["state", "signal"]
-
-[destination.act]
-owns = "streaming interactions; emits edges; reports outcomes"
-depends_on = ["source", "signal", "state"]
-
-[destination.warden-client]
-owns = "protocol, operation ids"
-depends_on = ["operation"]
-
-[destination.warden]
-owns = "the host service: capabilities, approval surface, outcome store, audit log"
-# Deliberately empty, and not an oversight: the warden is a separate binary with no dependency on
-# skein's modules. §14 says so in the row itself.
-depends_on = []
-
-[destination.box]
-owns = "box identity and lifecycle"
-depends_on = ["state", "operation", "act", "source", "signal"]
-
-[destination.fleet]
-owns = "fleet lifecycle — create, destroy, resize as their composition"
-depends_on = ["operation", "warden-client", "state"]
-
-[destination.grant]
-owns = "who may do what, and with which credential"
-depends_on = ["state", "source", "warden-client"]
-
-[destination.mailbox]
-owns = "cross-box and cross-project messaging, and its provenance"
-depends_on = ["state"]
-
-[destination.github]
-owns = "HTTP client, review queue, CODEOWNERS, contract signals, summary cache and its throttle"
-depends_on = ["state", "source"]
-
-[destination.probes]
-owns = "the in-box probe scripts and hook merging; the probe/binary compatibility contract"
-depends_on = ["state", "source"]
-
-[destination.api]
-owns = "HTTP transport, auth, routes, the WebSocket"
-# §14 used to write this row as "everything below", which is the only row of the table that could
-# not be read mechanically: taken literally — the rows printed below it — it made `api` depend on
-# `cli` and on `cockpit`, and `cockpit` already depends on `api`. Writing this list out is what
-# forced the question, and §14 now names the modules instead.
-depends_on = [
-  "state", "source", "signal", "operation", "act", "warden-client",
-  "box", "fleet", "grant", "mailbox", "github", "probes", "stream",
-]
-
-[destination.stream]
-owns = "the single event producer and its fan-out, and transitions"
-depends_on = ["signal", "state"]
-
-[destination.cockpit]
-owns = "the page, its build, and the component library"
-depends_on = ["api"]  # over the wire only
-
-[destination.migrate]
-owns = "the one-shot: snapshot, carry, rewrite hooks, refuse"
-depends_on = ["state", "operation", "box"]
-
-[destination.cli]
-owns = "skein"
-depends_on = ["state", "operation", "act", "signal", "box", "fleet", "warden-client"]
+# The point of the allow-list is not that today's edges are right. Many of them are not, and the
+# cycles below are recorded so that the knot cannot quietly get bigger.
 
 # ──────────────────────────────── the cycles that exist today ────────────────────────────────
 #
@@ -120,8 +29,9 @@ split, and the mutual references were function calls inside one file until then.
 `probes::ensure_probe_in` while `probes` calls `kit::ensure_store`; `registry` reads `repos` to find
 a box's store while `repos` reads the registry to find its boxes.
 
-This is the condition architecture.md §14 exists to end, and it ends by extraction into the
-destination modules rather than by untangling these. Recorded here so it cannot silently grow.
+Recorded here so it cannot silently grow. (The old architecture.md §14 planned to end it by
+extraction into a destination module set; that plan left the document with its rewrite, and its
+history is in docs/decisions/five-nouns-replace-the-primitives.md.)
 
 The `place -> fleet` reference that used to be named here is gone (SKEIN-22), and the knot did not
 change size — `place` is still in it through `config -> runtime -> repos -> place`. Worth knowing

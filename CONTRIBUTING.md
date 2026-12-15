@@ -750,8 +750,11 @@ What it looks for, and why it derives that rather than carrying a list, is in
 
 For anything larger than a bug fix, **open an issue first**. The design here is argued in four
 documents that are meant to be read together, and the second standing rule of the project — a
-feature that is not a composition of the five primitives means the primitive set is wrong — is
-stated at the top of [`docs/architecture.md`](docs/architecture.md), above the primitives it is about.
+feature that cannot be written with the five nouns (state, request, signal, act and reconciler)
+means the set is wrong — is stated at the top of [`docs/architecture.md`](docs/architecture.md),
+above the nouns it is about. Beside it stands the principle that structure around the agents is
+kept only for accidents, resources, credentials and the person's attention
+([`docs/decisions/less-structure-around-the-agent.md`](docs/decisions/less-structure-around-the-agent.md)).
 That is a conversation worth having before the code, not after.
 
 Found a security issue? Do not open a pull request for it. [`SECURITY.md`](SECURITY.md) says where
