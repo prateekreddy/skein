@@ -27,7 +27,7 @@ drift with every edit; the landmark in the third column is what to search for.
 | L | 2458–3057 | `if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]` | **the walls**: mount cover, fleet root, state, `private/`, repo caches and tools, `/run`, peer network, shell env file | `SKEIN_BOX_PRIVILEGED`, `SKEIN_FLEET_MOUNTS`, `SKEIN_BOX_STORE`, `SKEIN_BOX_MASTER`, `SKEIN_BOX_KINDS` |
 | M | 3057–3061 | `announce="${SKEIN_BOX_NOTICE-}"` | nothing now: prints the spec's notice (slice 1) | `SKEIN_BOX_NOTICE` |
 | N | 2948–3348 | `box_version()`, `toolchain=`, `browsers=` | agent CLI, Rust toolchain and browser binds of the entries the spec names (slice 4) | `SKEIN_BOX_VERSIONS`, the depot |
-| O | 3478–4050 | `{ # the GitHub block` | `NO_PROXY`, the `gh` and `git` shims, ssh-agent cover | `SKEIN_BOX_REPO`, `SKEIN_FLEET_NAME` |
+| O | 3405–3656 | `{ # the GitHub block` | `NO_PROXY`, ssh-agent cover, gitconfig; writes the box's values in front of `src/gh-shim.sh` and `src/git-shim.sh` (slice 7) | `SKEIN_BOX_REPO`, `SKEIN_FLEET_NAME` |
 | P | 3935–3953 | `docker_real=` | the Docker shim: binds the real `docker` and writes the box's three values in front of `src/docker-shim.sh` (slice 7) | none |
 | Q | 4274–4278 | `Who this box is` | nothing now: the spec sets the identity on the launcher (slice 2) | none |
 | R | 4477–4789 | `tmux_bin=`, `scope_cmd=()`, `exec bwrap` | signal wall, tmux, the anchor; writes `signals.state` in `$state` (slice 5); prints `SKEIN_LAUNCHER`, `SKEIN_ANCHOR` | `SKEIN_BOX_PRIVILEGED`, the fleet's `skein` |
@@ -134,8 +134,20 @@ drift with every edit; the landmark in the third column is what to search for.
    `fleet::containers`, which now run `DOCKER_SHIM_SH` itself, and
    `the_docker_a_box_runs_is_the_shim_built_from_the_installed_body` in
    `tests/fleet_launch/dockershim.rs`, which starts a real box from the installed copies and has
-   its `docker system prune` refused in the box's name. The sudo shim and the cover (I) and the
-   GitHub block (O) remain.
+   its `docker system prune` refused in the box's name.
+
+   *The `gh` and `git` shims of the GitHub block (O) are done*, the same way: their bodies are
+   `src/gh-shim.sh` and `src/git-shim.sh` (`GH_SHIM_SH`, `GIT_SHIM_SH`), installed beside the
+   launcher and read from `launcher_dir`, with the box's values written in front as before
+   (`skein_gh` still the second line, which a box started from a box reads, SKEIN-1342). What the
+   block still does in the launcher is decided per start and is not a script for the box:
+   `NO_PROXY`, `GH_TOKEN` unset, the ssh-agent cover, and the gitconfig edit through pinned
+   descriptors. `launcher_revision` hashes `launcher_parts()`, the launcher and all three bodies,
+   and `a_change_to_a_shim_body_moves_the_launcher_revision` holds each body to it. Proof:
+   `tests/git_write_request.rs` and `tests/isolation_bwrap/sshagent.rs`, which lift the block
+   with the `launcher_dir` the launcher's top sets, and the gh token test in
+   `tests/fleet_launch/environment.rs`, which runs `gh-shim.sh`. The sudo shim and its cover (I)
+   remain.
 8. **The walls (L)**. Last and largest: the spec's mounts become a typed list of bind operations,
    rendered to bwrap arguments in the order the cover needs (ancestors before entitlements).
    Proof: the whole `tests/isolation_bwrap/` suite, unchanged, against the rendered argv.
