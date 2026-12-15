@@ -30,6 +30,7 @@ mod fleet;
 mod memories;
 mod movestream;
 mod pair;
+mod reply;
 mod requests;
 mod routes;
 mod save;

@@ -175,11 +175,8 @@ pub(super) struct DiskReq {
 
 /// Approve or deny one box's ask for a bigger disk allowance, from its row in the decision inbox
 /// (`skein::diskask`, SKEIN-1425). Approve is [`api_set_box_disk`]'s own setting, so it is live
-/// the same way.
-pub(super) async fn api_decide_disk_ask(
-    Path(name): Path<String>,
-    Json(r): Json<DiskAskReq>,
-) -> Response {
+/// the same way. Reached through `POST /api/queue/:ref` (`reply.rs`), which names the box.
+pub(super) async fn decide_disk(name: String, r: DiskAskReq) -> Response {
     let rendered = skein::diskask::Ask {
         id: r.id,
         box_name: name,
@@ -889,15 +886,6 @@ mod tests {
                 }),
             ),
             (
-                "decide disk ask",
-                Box::new(move || {
-                    let r = body(
-                        serde_json::json!({ "id": "d-00000001", "mb": 20480, "approve": true }),
-                    );
-                    Box::pin(api_decide_disk_ask(name(), r))
-                }),
-            ),
-            (
                 "wire up tracking",
                 Box::new(move || Box::pin(api_sync_provision(name()))),
             ),
@@ -916,7 +904,7 @@ mod tests {
                 }),
             ),
         ];
-        assert_eq!(routes.len(), 8, "every per-box settings route is driven");
+        assert_eq!(routes.len(), 7, "every per-box settings route is driven");
         for (route, call) in routes {
             let (got, said) = read(block(call()));
             assert_eq!(

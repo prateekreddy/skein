@@ -2664,7 +2664,11 @@ function idnExpiry(health) {
 // (`queue::who_needs_you`, one comparator); this only chooses which rows are the owner's to answer
 // and says, for each, what the answers are and what each one sends. The page draws and sends.
 //
-// **What an answer sends is what the page showed.** Every answer route takes the fields the card
+// **One reply path.** Every answer goes to `POST /api/queue/:ref`, by the short ref the server gave
+// the row (SKEIN-1563): the ref names the box and the request, and nothing in the body can point
+// the answer anywhere else.
+//
+// **What an answer sends is what the page showed.** The reply path takes the fields the card
 // was drawn from and decides on those, not on a re-read, because a box can rewrite its request
 // between the render and the press. So a request's answers are built from its own record — the
 // question's text and options, the package list, the repository — as `/api/fleet/asks`,
@@ -2747,6 +2751,8 @@ function inboxItems(rows) {
       stops: r.if_declined || "",
       blocked: r.blocked || "",
       id: r.id || (r.disk && r.disk.id) || "",
+      // The short ref every answer to it is sent back by (`POST /api/queue/:ref`, src/reply.rs).
+      ref: typeof r.ref === "string" ? r.ref : "",
       asked: r.asked || "",
       secs: r.waiting_secs === undefined ? null : r.waiting_secs,
       disk: r.disk || null,
@@ -2858,6 +2864,9 @@ function inboxAnswerSaid(box, posted) {
     : { ok: false, text: `Sent to ${box}, but not posted on ${posted.item}: ${String(posted.why || "the tracker did not say why").replace(/[.\s]+$/, "")}.` };
 }
 
+// The kinds answered by their ref (`skein::reply::answerable`).
+const INBOX_BY_REF = new Set(["question", "package", "git-write", "disk", "permission", "rule"]);
+
 // What follows each grant of write access: hours to the route, where 0 means no expiry, and
 // `pair` for every box of this box's repo that asks for the same one (`gitgate::decide_for_pair`).
 const INBOX_WRITE_GRANTS = [
@@ -2868,7 +2877,7 @@ const INBOX_WRITE_GRANTS = [
 ];
 
 // The answers an item offers, numbered as the keys that press them: each is
-// `{ label, note, send: { url, body } }`, `{ label, open: <box> }` for one only the box's
+// `{ label, note, send: { url, method, body } }`, `{ label, open: <box> }` for one only the box's
 // terminal can take, or `{ label, login: <runtime> }` for one only the agent's sign-in can, or `{ label, restart: <box> }` for a box to restart. `reply` says whether the item also takes a line typed in the owner's own
 // words, and `dismiss` is the quiet answer that is not one of the numbered ones.
 function inboxAnswers(item, record) {
@@ -2888,12 +2897,16 @@ function inboxAnswers(item, record) {
   if (Array.isArray(item.restarts) && item.restarts.length) {
     return { ...none, choices: item.restarts.map(name => ({ label: `Restart ${name}`, note: "It is handed the fleet's login as it starts again", restart: name })) };
   }
+  // Every answer below is sent to the one reply path, by the row's ref: the ref names the box and
+  // the request, and the body is what the card showed and what was chosen (src/reply.rs). A row
+  // the server gave no ref has nothing it could be answered by, so it offers no answer.
+  const answer = body => ({ url: `/api/queue/${enc(item.ref)}`, method: "POST", body });
+  if (INBOX_BY_REF.has(item.source) && !item.ref) return none;
   if (item.source === "permission") {
     const p = item.permission;
     if (!p || !item.id) return none;
     // Echoed back unchanged: the route refuses the answer unless they are what the ask says now.
-    const send = decision => ({ url: `/api/fleet/permissions/${enc(item.id)}`, method: "POST",
-      body: { box: item.box, tool: p.tool, input: p.input, rules: p.rules, decision } });
+    const send = decision => answer({ tool: p.tool, input: p.input, rules: p.rules, decision });
     const saves = Array.isArray(p.rule_lines) ? p.rule_lines.filter(Boolean) : [];
     return { ...none, choices: [
       { label: "Allow", note: "It runs, this once", send: send("allow") },
@@ -2906,7 +2919,7 @@ function inboxAnswers(item, record) {
     if (!item.rule || !item.id || !item.box) return none;
     // The ask's id is all either answer sends: an ask is one record in the box's log that nothing
     // rewrites, so the id names exactly what the panel showed.
-    const send = action => ({ url: `/api/boxes/${enc(item.box)}/rules`, method: "POST", body: { action, id: item.id } });
+    const send = action => answer({ action });
     const r = inboxRule(item);
     const does = r.repoWide ? "Every box of its repo keeps the rule from now on"
       : r.change === "retract" ? "The rule is retracted, and no longer kept"
@@ -2919,8 +2932,7 @@ function inboxAnswers(item, record) {
   }
   if (item.source === "disk") {
     if (!item.disk || !item.disk.id || !item.disk.mb) return none;
-    const send = approve => ({ url: `/api/boxes/${enc(item.box)}/disk-ask`, method: "POST",
-      body: { id: item.disk.id, mb: Number(item.disk.mb), approve } });
+    const send = approve => answer({ mb: Number(item.disk.mb), approve });
     return { ...none, choices: [
       { label: "Approve", note: `Raise its allowance to ${inboxGb(item.disk.mb)}`, send: send(true) },
       { label: "Deny", note: "Its allowance stays as it is", send: send(false) },
@@ -2929,9 +2941,9 @@ function inboxAnswers(item, record) {
   if (!record) return none;
   if (item.source === "question") {
     const q = inboxQuestion(record);
-    const shown = { box: record.box, question: record.question || "", options: record.options || [],
+    const shown = { question: record.question || "", options: record.options || [],
       recommended: q.recommended, item: q.item };
-    const send = body => ({ url: `/api/fleet/asks/${enc(record.id)}`, method: "POST", body: { ...shown, ...body } });
+    const send = body => answer({ ...shown, ...body });
     // The box's recommendation first and marked; the rest in the box's order. Only the order
     // drawn changes: what is sent is the options as the box wrote them.
     const order = q.recommended ? [q.recommended, ...shown.options.filter(o => o !== q.recommended)] : shown.options;
@@ -2945,9 +2957,8 @@ function inboxAnswers(item, record) {
     };
   }
   if (item.source === "package") {
-    const shown = { box: record.box, kind: record.kind || "", packages: record.packages || [] };
-    const send = (approve, remember) => ({ url: `/api/fleet/substrate/${enc(record.id)}`, method: "POST",
-      body: { approve, remember, ...shown } });
+    const shown = { kind: record.kind || "", packages: record.packages || [] };
+    const send = (approve, remember) => answer({ approve, remember, ...shown });
     return { ...none, choices: [
       { label: "Approve", note: "Installed for every box, and again after a rebuild", send: send(true, true) },
       { label: "Approve once", note: "Installed now; a rebuilt sandbox comes back without it", send: send(true, false) },
@@ -2956,9 +2967,8 @@ function inboxAnswers(item, record) {
     ] };
   }
   if (item.source === "git-write") {
-    const shown = { box: record.box, repo: record.repo || "" };
-    const send = (approve, hours, pair = false) => ({ url: `/api/fleet/git-grants/${enc(record.id)}`, method: "POST",
-      body: { approve, hours, ...(pair ? { pair } : {}), ...shown } });
+    const shown = { repo: record.repo || "" };
+    const send = (approve, hours, pair = false) => answer({ approve, hours, ...(pair ? { pair } : {}), ...shown });
     // A grant the host says it cannot serve is not offered: the route can only refuse it
     // (`inboxWriteBlocked` says why, and what to do).
     const grants = inboxWriteBlocked(item, record) ? [] : INBOX_WRITE_GRANTS;

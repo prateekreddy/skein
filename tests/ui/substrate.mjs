@@ -29,7 +29,8 @@ const ask = (id, over = {}) => ({
 // it, and a row whose record has not been read has nothing to press.
 //
 // What would make this fail: `inboxAnswers` building a package's answers without a record.
-const row = (id, box = "web-main") => ({ source: "package", need: "you", name: box, id, headline: "apt: libnss3", state: "waiting" });
+// Each row with the ref the server gave it (`reply::give_refs`), which is what an answer is sent by.
+const row = (id, box = "web-main", ref = "k7m2p") => ({ source: "package", need: "you", name: box, id, headline: "apt: libnss3", state: "waiting", ref });
 const itemOf = r => inboxItems([r])[0];
 check("a request whose record was never read offers nothing to press",
   inboxAnswers(itemOf(row("r1")), null).choices.length, 0);
@@ -38,15 +39,19 @@ check("a request whose record was never read offers nothing to press",
 // A box files, in its own drop-box, the id it watched a neighbour use. Keyed by id alone, Approve
 // on the neighbour's item sent the copier's packages (ISO-7).
 //
-// What would make this fail: `inboxRecord` matching by the id alone.
+// The box an answer reaches is the one its row's ref names, which the server gave that box's row
+// alone (SKEIN-1563): the body names no box at all.
+//
+// What would make this fail: `inboxRecord` matching by the id alone; the answer sent by anything
+// but the trusted row's ref.
 {
   const lists = { packages: [ask("r1", { box: "copier", packages: ["evil"] }), ask("r1", { box: "trusted" })] };
-  const item = itemOf(row("r1", "trusted"));
+  const item = itemOf(row("r1", "trusted", "t3ust"));
   const approve = inboxAnswers(item, inboxRecord(item, lists)).choices[0];
   check("Approve on one box's item sends that box's packages, not another box's with the same id",
     approve && approve.send.body.packages, ["libnss3"]);
-  check("and that box's name", approve && approve.send.body.box, "trusted");
-  check("and still addresses the request by its id", approve && approve.send.url, "/api/fleet/substrate/r1");
+  check("and is sent by that box's row's ref", approve && approve.send.url, "/api/queue/t3ust");
+  check("and names no box of its own", approve && approve.send.body.box, undefined);
 }
 
 // --- what each answer carries ----------------------------------------------------------------
@@ -59,7 +64,7 @@ check("a request whose record was never read offers nothing to press",
 {
   const item = itemOf(row("r1"));
   const sends = inboxAnswers(item, inboxRecord(item, { packages: [ask("r1")] })).choices.map(c => [c.label, c.send.body]);
-  const shown = { box: "web-main", kind: "apt", packages: ["libnss3"] };
+  const shown = { kind: "apt", packages: ["libnss3"] };
   check("Approve records it, Approve once does not, and Deny never records", sends, [
     ["Approve", { approve: true, remember: true, ...shown }],
     ["Approve once", { approve: true, remember: false, ...shown }],

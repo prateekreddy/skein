@@ -432,11 +432,8 @@ pub(super) struct GrantReq {
     pair: bool,
 }
 
-/// Approve or deny one write request.
-pub(super) async fn api_git_grant_decide(
-    Path(id): Path<String>,
-    Json(r): Json<GrantReq>,
-) -> Response {
+/// Approve or deny one write request. Reached through `POST /api/queue/:ref` (`reply.rs`).
+pub(super) async fn decide_write(id: String, r: GrantReq) -> Response {
     let hours = match r.hours {
         None => Some(skein::gitgate::DEFAULT_GRANT_HOURS),
         Some(0) => None,

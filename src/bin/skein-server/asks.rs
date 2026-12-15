@@ -1,7 +1,6 @@
-//! The questions panel's two routes: every box's questions, and the owner's answer to one
-//! (`skein::asks`, SKEIN-1061), and the answer to a permission prompt (`skein::permask`).
+//! Every box's questions (`skein::asks`, SKEIN-1061), and the owner's answer to one and to a
+//! permission prompt (`skein::permask`), which `POST /api/queue/:ref` hands here (`reply.rs`).
 
-use axum::extract::Path;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -17,7 +16,7 @@ pub(super) async fn api_asks() -> Json<Vec<skein::asks::Ask>> {
 
 #[derive(serde::Deserialize)]
 pub(super) struct AnswerReq {
-    /// **What the page showed**, echoed back — `api_git_grant_decide`'s reason: the file is the
+    /// **What the page showed**, echoed back — `decide_write`'s reason: the file is the
     /// box's and can change between the render and the press.
     #[serde(rename = "box", default)]
     box_name: String,
@@ -38,8 +37,9 @@ pub(super) struct AnswerReq {
     dismiss: bool,
 }
 
-/// Answer or dismiss one question, once.
-pub(super) async fn api_ask_answer(Path(id): Path<String>, Json(r): Json<AnswerReq>) -> Response {
+/// Answer or dismiss one question, once. Reached through `POST /api/queue/:ref` (`reply.rs`),
+/// which names the question and its box.
+pub(super) async fn answer_question(id: String, r: AnswerReq) -> Response {
     let reply = match (r.dismiss, r.answer) {
         (true, None) => skein::asks::Reply::Dismiss,
         (false, Some(a)) => skein::asks::Reply::Answer(a),
@@ -128,11 +128,9 @@ pub(super) struct PermissionAnswerReq {
 }
 
 /// Answer one permission prompt, once (`skein::permask`, SKEIN-1592). The terminal may have
-/// answered it first, and then this is refused with the reason.
-pub(super) async fn api_permission_answer(
-    Path(id): Path<String>,
-    Json(r): Json<PermissionAnswerReq>,
-) -> Response {
+/// answered it first, and then this is refused with the reason. Reached through
+/// `POST /api/queue/:ref` (`reply.rs`).
+pub(super) async fn answer_permission(id: String, r: PermissionAnswerReq) -> Response {
     let rendered = skein::permask::Prompt {
         id,
         box_name: r.box_name,

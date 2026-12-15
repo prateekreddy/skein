@@ -199,7 +199,9 @@ depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", 
 # `ci` for the twenty-minute GitHub tick, which reads CI on each repo's default branch (SKEIN-1554).
 # `operation` for one name: the create follower settles `BoxLifecycle::Start` in this server when
 # the child `skein start` ends, because a gate is one process's memory (SKEIN-1887, SKEIN-1893).
-depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "permask", "place", "probes", "queue", "remotejob", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+# `reply` for `POST /api/queue/:ref`, the one route every owner decision is answered by: the ref is
+# looked up there, and noted answered once its kind's judge records it (SKEIN-1563).
+depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "permask", "place", "probes", "queue", "remotejob", "reply", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -593,7 +595,9 @@ depends_on = ["kit", "registry", "repos", "runtime", "tracking", "util"]
 # `ci` for a red default branch, and CI skein cannot read: rows of their own (SKEIN-1554), read
 # through `ci::alerts` off the file the server's GitHub tick keeps. `ci` returns its own alerts and
 # this makes them rows, so `ci` does not depend on the queue.
-depends_on = ["asks", "board", "box_rules", "ci", "diskask", "gitgate", "health", "permask", "place", "substrate"]
+# `reply` for each answerable row's short ref and its `says` sentence (SKEIN-1563): the queue hands
+# it the rows' keys, so `reply` does not depend on the queue.
+depends_on = ["asks", "board", "box_rules", "ci", "diskask", "gitgate", "health", "permask", "place", "reply", "substrate"]
 
 [current.registry]
 depends_on = ["mailbox", "repos", "sbx", "util"]
@@ -918,3 +922,11 @@ depends_on = ["boxfile", "config", "fleet", "repos", "util"]
 # `util` for `Name`: the box's checkout path and its destroy take a checked box name (SKEIN-1841),
 # minted here from the job's and the visiting record's box, refused in `box_name_refusal`'s words.
 depends_on = ["boxfile", "config", "fleet", "jobs", "machine", "repos", "runtime", "sandbox", "util", "volume"]
+
+[current.reply]
+# The one reply path's refs (SKEIN-1563): which short ref names which request, and the counter
+# that keeps a ref from being given twice. `config` for skein's home, where the refs are kept.
+# `util` for the locked read-change-write of that file. `diskask` for `gb`, so a disk row's
+# sentence says sizes the way its headline does. It knows no row: the queue hands it keys, so the
+# queue depends on it and not the other way round.
+depends_on = ["config", "diskask", "util"]

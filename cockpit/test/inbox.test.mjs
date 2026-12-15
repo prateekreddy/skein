@@ -6,10 +6,13 @@ import {
   INBOX_STILL_MS, inboxChanged, inboxStale, inboxSuccessor,
 } from "../src/inbox.mjs";
 
-// Rows spelled the way `queue::Row` serialises them.
+// Rows spelled the way `queue::Row` serialises them, each with the ref the server gives a row the
+// owner answers (`reply::give_refs`); a row nobody answers carries it too, and it is not read.
+const REF = "a7k3m";
+const BY_REF = `/api/queue/${REF}`;
 const row = (source, extra = {}) => ({
   source, need: "you", repo: "web", name: "web-main", headline: "keep the table?",
-  state: "waiting", waiting_secs: 60, url: "", ...extra,
+  state: "waiting", waiting_secs: 60, url: "", ref: REF, ...extra,
 });
 
 // What would make it fail: a pull request kept (the review queue is out of the Inbox), a box that
@@ -119,14 +122,14 @@ test("a question's answers send back the question as the page showed it", () => 
   const [item] = inboxItems([row("question", { id: "q 1" })]);
   const record = { id: "q 1", box: "web-main", question: "Staging or <b>stub</b>?", options: ["Staging", "Local stub"] };
   const a = inboxAnswers(item, record);
-  const shown = { box: "web-main", question: "Staging or <b>stub</b>?", options: ["Staging", "Local stub"], recommended: "", item: "" };
+  const shown = { question: "Staging or <b>stub</b>?", options: ["Staging", "Local stub"], recommended: "", item: "" };
   assert.deepEqual(a.choices.map(c => c.send), [
-    { url: "/api/fleet/asks/q%201", method: "POST", body: { ...shown, answer: "Staging" } },
-    { url: "/api/fleet/asks/q%201", method: "POST", body: { ...shown, answer: "Local stub" } },
+    { url: BY_REF, method: "POST", body: { ...shown, answer: "Staging" } },
+    { url: BY_REF, method: "POST", body: { ...shown, answer: "Local stub" } },
   ]);
   assert.deepEqual(a.dismiss.send.body, { ...shown, dismiss: true });
   assert.deepEqual(inboxReply(a, "  staging, but only once  "), {
-    url: "/api/fleet/asks/q%201", method: "POST", body: { ...shown, answer: "staging, but only once" },
+    url: BY_REF, method: "POST", body: { ...shown, answer: "staging, but only once" },
   });
   assert.equal(inboxReply(a, "   "), null);
 });
@@ -142,7 +145,7 @@ test("a question's recommendation is first and marked, and its item goes with th
   const a = inboxAnswers(item, record);
   assert.deepEqual(a.choices.map(c => [c.label, c.note, c.recommended]),
     [["Local stub", "Recommended", true], ["Staging", "", false], ["Both", "", false]]);
-  assert.deepEqual(a.choices[0].send.body, { box: "web-main", question: "Which?", options: ["Staging", "Local stub", "Both"],
+  assert.deepEqual(a.choices[0].send.body, { question: "Which?", options: ["Staging", "Local stub", "Both"],
     recommended: "Local stub", item: "SKEIN-12", answer: "Local stub" });
 
   const odd = inboxAnswers(item, { ...record, recommended: "Neither", item: "SKEIN-12; rm" });
@@ -174,7 +177,7 @@ test("a request whose record has not been read has nothing to press", () => {
 test("a package's three answers, and a denial never records", () => {
   const [item] = inboxItems([row("package", { id: "p-1", headline: "apt: libnss3" })]);
   const a = inboxAnswers(item, { id: "p-1", box: "web-main", kind: "apt", packages: ["libnss3", "libvips"] });
-  const shown = { box: "web-main", kind: "apt", packages: ["libnss3", "libvips"] };
+  const shown = { kind: "apt", packages: ["libnss3", "libvips"] };
   assert.deepEqual(a.choices.map(c => [c.label, c.send.body]), [
     ["Approve", { approve: true, remember: true, ...shown }],
     ["Approve once", { approve: true, remember: false, ...shown }],
@@ -193,8 +196,8 @@ test("write access is granted for an hour, a day, with no expiry or for the pair
     ["For 1 hour", true, 1, undefined], ["For a day", true, 24, undefined], ["With no expiry", true, 0, undefined],
     ["Always for this pair of repos", true, 0, true], ["Deny", false, 24, undefined],
   ]);
-  assert.equal(a.choices[0].send.url, "/api/fleet/git-grants/w-1");
-  assert.deepEqual(a.choices[3].send.body, { approve: true, hours: 0, pair: true, box: "web-main", repo: "acme/docs" });
+  assert.equal(a.choices[0].send.url, BY_REF);
+  assert.deepEqual(a.choices[3].send.body, { approve: true, hours: 0, pair: true, repo: "acme/docs" });
 });
 
 // A request the host says nothing can serve (`blocked`, and `refusal` in parts, SKEIN-1706).
@@ -258,8 +261,8 @@ test("a disk ask is answered from the ask on its row, and a box's dialog only in
   ]);
   const a = inboxAnswers(disk, null);
   assert.deepEqual(a.choices.map(c => [c.send.url, c.send.body]), [
-    ["/api/boxes/web-main/disk-ask", { id: "d-1", mb: 20480, approve: true }],
-    ["/api/boxes/web-main/disk-ask", { id: "d-1", mb: 20480, approve: false }],
+    [BY_REF, { mb: 20480, approve: true }],
+    [BY_REF, { mb: 20480, approve: false }],
   ]);
   assert.match(a.choices[0].note, /20 GB/);
   assert.deepEqual(inboxAnswers(box, null).choices.map(c => c.open), ["web-main"]);
@@ -413,8 +416,8 @@ test("a permission prompt is answered with what it showed, and always only when 
   assert.match(a.choices[1].note, /allow Bash\(git push:\*\)/);
   for (const [i, decision] of [[0, "allow"], [1, "always"], [2, "deny"]]) {
     assert.deepEqual(a.choices[i].send, {
-      url: "/api/fleet/permissions/toolu_01", method: "POST",
-      body: { box: "web-two", tool: "Bash", input: { command: "git push origin main", description: "push" }, rules: RULES, decision },
+      url: BY_REF, method: "POST",
+      body: { tool: "Bash", input: { command: "git push origin main", description: "push" }, rules: RULES, decision },
     });
   }
   const none = inboxItems([prompt({ permission: { tool: "Read", input: { file_path: "/etc/hosts" }, rules: [], rule_lines: [], agent: "explore" } })])[0];
@@ -466,17 +469,49 @@ test("a box's ask to change a standing rule is one item, with the rule before an
   assert.equal(inboxRule(inboxItems([prompt()])[0]), null);
 });
 
-// What would make it fail: Accept or Decline sent anywhere but the box's rules route, with another
-// action, without the ask's id, or for another box; or a repo-wide add not saying it reaches every
-// box of the repo.
-test("a rule ask is accepted or declined by its id, on its box's rules", () => {
+// What would make it fail: Accept or Decline sent anywhere but the reply path by the row's ref, or
+// with another action; or a repo-wide add not saying it reaches every box of the repo.
+test("a rule ask is accepted or declined by its ref", () => {
   const a = inboxAnswers(inboxItems([ruleAsk()])[0], null);
   assert.deepEqual(a.choices.map(c => c.label), ["Accept", "Decline"]);
   for (const [i, action] of [[0, "accept"], [1, "decline"]]) {
-    assert.deepEqual(a.choices[i].send, { url: "/api/boxes/web-two/rules", method: "POST", body: { action, id: "p-1" } });
+    assert.deepEqual(a.choices[i].send, { url: BY_REF, method: "POST", body: { action } });
   }
   const repo = inboxItems([ruleAsk({ rule: { change: "add", ids: [], before: [], text: "run clippy", scope: "repo" } })])[0];
   assert.match(inboxAnswers(repo, null).choices[0].note, /every box of its repo/i);
+});
+
+// SKEIN-1563: every kind the owner answers goes to the one reply path, by the ref its row carries,
+// and nowhere else. What would make it fail: any kind still sending to its own route, or by the
+// request's id rather than the ref; the ref not percent-encoded into the path; a row the server
+// gave no ref offering an answer it could only send nowhere.
+test("every kind is answered through the one reply path, by its row's ref", () => {
+  const records = {
+    "question": { id: "q-1", box: "web-main", question: "Which?", options: ["A", "B"] },
+    "package": { id: "p-1", box: "web-main", kind: "apt", packages: ["libnss3"] },
+    "git-write": { id: "w-1", box: "web-main", repo: "acme/docs" },
+  };
+  const rows = [
+    row("question", { id: "q-1", ref: "q2 x" }),
+    row("package", { id: "p-1", ref: "q2 x" }),
+    row("git-write", { id: "w-1", ref: "q2 x" }),
+    row("disk", { id: "d-1", disk: { id: "d-1", mb: 20480 }, ref: "q2 x" }),
+    prompt({ ref: "q2 x" }),
+    ruleAsk({ ref: "q2 x" }),
+  ];
+  const items = inboxItems(rows);
+  assert.deepEqual(items.map(i => i.source), ["question", "package", "git-write", "disk", "permission", "rule"]);
+  for (const item of items) {
+    const a = inboxAnswers(item, records[item.source] || null);
+    const sends = [...a.choices.map(c => c.send), ...(a.dismiss ? [a.dismiss.send] : [])];
+    assert.ok(sends.length >= 2, `${item.source} offers answers`);
+    for (const send of sends) {
+      assert.deepEqual([send.url, send.method], ["/api/queue/q2%20x", "POST"], `${item.source} sent elsewhere`);
+      assert.equal(send.body.box, undefined, `${item.source} names a box the ref already names`);
+    }
+    const bare = inboxItems([{ ...rows[items.indexOf(item)], ref: undefined }])[0];
+    assert.deepEqual(inboxAnswers(bare, records[item.source] || null).choices, [], `${item.source} with no ref`);
+  }
 });
 
 // What would make it fail: an item that only the agent's sign-in can clear offering nothing to

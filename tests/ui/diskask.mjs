@@ -110,8 +110,8 @@ try {
   check("its answers are Approve and Deny",
     (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim()), ["1 Approve", "2 Deny"]);
 
-  // **What would make this fail:** the press not reaching `/api/boxes/:name/disk-ask`, the server
-  // not going through `set_box_disk_limit`, or the Inbox not redrawn once it has
+  // **What would make this fail:** the press not reaching the reply path (`/api/queue/:ref`), the
+  // server not going through `set_box_disk_limit`, or the Inbox not redrawn once it has
   // (`queue::forget_decisions` not called, so the cached row would linger for its window).
   await detail.locator(".opt", { hasText: "Approve" }).click();
   check("once approved the Inbox has nothing waiting",

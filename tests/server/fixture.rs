@@ -807,3 +807,43 @@ impl Drop for Kid {
         let _ = self.0.wait();
     }
 }
+
+/// The ref `/api/queue` gave the row of `source` drawn from request `id`: what every answer to it
+/// is sent by (`POST /api/queue/:ref`, SKEIN-1563). Asked again until the row is there, because
+/// the queue's lists are kept for `queue::DECISIONS_FRESH` and a server's first pass can be slow.
+pub(super) fn ref_of(addr: &str, source: &str, id: &str) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let (code, raw) = http_get(addr, "/api/queue");
+        let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        let found = serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|q| {
+                q["waiting"].as_array().and_then(|rows| {
+                    rows.iter()
+                        .find(|r| r["source"] == source && r["id"] == id)
+                        .and_then(|r| r["ref"].as_str().map(str::to_string))
+                })
+            });
+        if let Some(r) = found {
+            return r;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no {source} row for {id} with a ref in /api/queue (HTTP {code}): {raw}"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// One answer, by the ref of the row of `source` drawn from request `id`, through the one reply
+/// path the cockpit answers every kind by.
+pub(super) fn answer_by_ref(addr: &str, source: &str, id: &str, body: &[u8]) -> (u16, String) {
+    let r = ref_of(addr, source, id);
+    http_post(
+        addr,
+        &format!("/api/queue/{r}"),
+        "Content-Type: application/json\r\n",
+        body,
+    )
+}

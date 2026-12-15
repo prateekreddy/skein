@@ -27,20 +27,21 @@ const ask = (id, over = {}) => ({
 // An id is `<time>-<pid>`, chosen by the box that filed it, and every box can read every other
 // box's queue — so a box can file the id it watched a neighbour use. Matched by id alone, Grant on
 // the trusted box's request sent the copier's name, and the token was minted into the copier
-// (ISO-7). The Inbox matches a row to its record by box and id together.
+// (ISO-7). The Inbox matches a row to its record by box and id together, and sends the answer by
+// the ref the server gave that box's row (SKEIN-1563), so the body names no box at all.
 //
 // What would make this fail: `inboxAnswers` building a grant without the record; `inboxRecord`
-// matching by the id alone; a choice sending other hours than it says, the pair choice without
-// `pair`, or Deny as anything but a denial.
+// matching by the id alone; an answer sent by anything but the row's ref; a choice sending other
+// hours than it says, the pair choice without `pair`, or Deny as anything but a denial.
 {
-  const row = (id, box) => ({ source: "git-write", need: "you", name: box, id, headline: "acme/thing", state: "waiting" });
+  const row = (id, box) => ({ source: "git-write", need: "you", name: box, id, headline: "acme/thing", state: "waiting", ref: "t3ust" });
   const item = inboxItems([row("r1", "trusted")])[0];
   check("a request whose record was never read offers nothing to press", inboxAnswers(item, null).choices.length, 0);
   const lists = { writes: [ask("r1", { box: "copier", repo: "acme/other" }), ask("r1", { box: "trusted" })] };
   const sends = inboxAnswers(item, inboxRecord(item, lists)).choices.map(c => [c.label, c.send.url, c.send.body]);
-  const shown = { box: "trusted", repo: "acme/thing" };
-  const url = "/api/fleet/git-grants/r1";
-  check("each answer sends that box and its repository, not another box's request with the same id", sends, [
+  const shown = { repo: "acme/thing" };
+  const url = "/api/queue/t3ust";
+  check("each answer sends that box's repository by its row's ref, not another box's request with the same id", sends, [
     ["For 1 hour", url, { approve: true, hours: 1, ...shown }],
     ["For a day", url, { approve: true, hours: 24, ...shown }],
     ["With no expiry", url, { approve: true, hours: 0, ...shown }],
@@ -58,7 +59,7 @@ const ask = (id, over = {}) => ({
 // denial; the sentence not given; grants withheld from a request that carries no reason.
 {
   const why = "No write token can be made for acme/thing: no GitHub App is set up, and no stored token covers it.";
-  const row = { source: "git-write", need: "you", name: "web-main", id: "a", headline: "acme/thing", state: "waiting" };
+  const row = { source: "git-write", need: "you", name: "web-main", id: "a", headline: "acme/thing", state: "waiting", ref: "k7m2p" };
   const item = inboxItems([row])[0];
   const blocked = ask("a", { blocked: `${why} Tick acme/thing on a token of the identity that acts for it, or add one, under Settings → GitHub identities, then grant this.`,
     refusal: { by: "credential", says: why } });
