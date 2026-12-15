@@ -664,7 +664,7 @@ mod tests {
     /// could not fail: it passed with [`compose`] ignoring its [`Ask`] entirely, which is the one
     /// implementation it exists to reject.
     fn inbox(home: &std::path::Path, name: &str) -> Vec<String> {
-        let dir = home.join("boxes").join(name).join("inbox");
+        let dir = crate::state::boxes::of_box(&home, name).join("inbox");
         let mut files: Vec<_> = match std::fs::read_dir(&dir) {
             Ok(d) => d.flatten().map(|e| e.path()).collect(),
             Err(_) => return Vec::new(),

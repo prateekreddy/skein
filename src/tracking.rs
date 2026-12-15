@@ -406,12 +406,7 @@ fn inherited_connection(name: &str) -> Option<SyncConnection> {
 /// a connection the box no longer uses could never be revoked: destroy sent its DELETE to the new
 /// gateway, and a box set to "not tracked" kept a token that still claimed work.
 fn box_minted_path(name: &str) -> Option<PathBuf> {
-    valid_name(name).then(|| {
-        skein_home()
-            .join("boxes")
-            .join(name)
-            .join("tracking-minted")
-    })
+    valid_name(name).then(|| crate::state::boxes::tracking_minted(&skein_home(), name))
 }
 
 /// The id of the connection that minted the token this box holds, when skein minted one.
@@ -438,7 +433,7 @@ fn forget_minted(name: &str) {
 /// Every box holding a token minted at `connection`, by name and sorted — what a connection must
 /// not be forgotten under, because its Plane token is the only thing that can revoke theirs.
 pub fn boxes_holding_tokens_from(connection: &str) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(skein_home().join("boxes")) else {
+    let Ok(entries) = fs::read_dir(crate::state::boxes::root(&skein_home())) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries
@@ -638,7 +633,7 @@ pub struct TokensRetired {
 /// ([`retire_minted`]) and named in a warning. `Err` only when one could not even be queued.
 pub fn retire_tokens_for_repo_change(repo: &str, after: &str) -> Result<TokensRetired, String> {
     let after = after.trim();
-    let mut boxes: Vec<(String, String)> = fs::read_dir(skein_home().join("boxes"))
+    let mut boxes: Vec<(String, String)> = fs::read_dir(crate::state::boxes::root(&skein_home()))
         .map(|entries| {
             entries
                 .flatten()
@@ -698,10 +693,7 @@ pub fn retire_tokens_for_repo_change(repo: &str, after: &str) -> Result<TokensRe
 /// It cannot be an "is this a real box" check instead: the choice is recorded *before* the box is
 /// launched, so at write time there is nothing to look up.
 fn box_tracking_path(name: &Name) -> PathBuf {
-    skein_home()
-        .join("boxes")
-        .join(name.as_str())
-        .join("tracking")
+    crate::state::boxes::tracking(&skein_home(), name.as_str())
 }
 
 /// The box's own choice: `Some(id)` to claim through that connection, `Some("")` to claim through
@@ -3666,7 +3658,9 @@ exit 0
         set_box_tracking(&crate::util::Name::new("web-main").unwrap(), Some("solo"))
             .expect("an ordinary name records a choice");
         assert!(
-            dir.join("boxes/web-main/tracking").exists(),
+            crate::state::boxes::of_box(&dir, "web-main")
+                .join("tracking")
+                .exists(),
             "the ordinary write left no file, which would make every refusal below vacuous"
         );
         assert_eq!(

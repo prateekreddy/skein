@@ -48,6 +48,13 @@ impl Grant {
     }
 }
 
+/// The grants file, `git-grants.json`, on the host beside `repos.json`: never in the fleet root,
+/// which dies with the sandbox, so a rebuild does not have every box asking again for access its
+/// owner already approved.
+pub fn grants_path(home: &Path) -> PathBuf {
+    home.join("git-grants.json")
+}
+
 /// Every grant in the file at `path`: empty when there is no file, an error when it cannot be read.
 pub fn read_grants(path: &Path) -> Result<Vec<Grant>, String> {
     crate::util::read_json_or_why::<Vec<Grant>>(path).map(Option::unwrap_or_default)

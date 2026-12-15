@@ -652,7 +652,7 @@ mod tests {
         // library's, for the reason its doc gives, and a third copy is how copies drift.
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
-        let file = home.join("boxes/probe-a/tracking");
+        let file = skein::state::boxes::tracking(&home, "probe-a");
 
         let post = |connection: &str| {
             let r = TrackingReq {

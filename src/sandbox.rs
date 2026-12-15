@@ -1690,7 +1690,7 @@ mod tests {
         let mut pins = crate::testutil::env_pins();
         recording_docker(&dir, &mut pins);
         pins.set("SKEIN_TEST_CGROUP_ROOT", dir.join("cgroup"));
-        env::set_var("SKEIN_FLEET_ROOT", dir.join("boxes"));
+        env::set_var("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
         let cg = dir.join("cgroup/skein/thing-x");
         fs::create_dir_all(&cg).unwrap();
         fs::write(cg.join("cgroup.kill"), "").unwrap();
@@ -1739,7 +1739,7 @@ mod tests {
         let mut pins = crate::testutil::env_pins();
         recording_docker(&dir, &mut pins);
         pins.set("SKEIN_TEST_CGROUP_ROOT", dir.join("cgroup"));
-        env::set_var("SKEIN_FLEET_ROOT", dir.join("boxes"));
+        env::set_var("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&dir));
         let cg = dir.join("cgroup/skein/thing-x");
         for child in ["box", "job-j-1"] {
             fs::create_dir_all(cg.join(child)).unwrap();
@@ -2746,7 +2746,7 @@ mod tests {
         let _g = env_lock();
         let dir = tempdir();
         env::set_var("SKEIN_HOME", &dir);
-        let root = dir.join("boxes");
+        let root = crate::testutil::fleet_root_beside(&dir);
         env::set_var("SKEIN_FLEET_ROOT", &root);
         fs::create_dir_all(root.join("thing-x")).unwrap();
         let sock = root.join("thing-x/session.sock");

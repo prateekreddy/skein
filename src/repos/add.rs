@@ -1020,7 +1020,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         no_host_credential(&home, &mut env);
         let github = private_github(&home, &mut env);
 
@@ -1096,7 +1099,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         no_host_credential(&home, &mut env);
         let github = private_github(&home, &mut env);
 
@@ -1193,7 +1199,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         no_host_credential(&home, &mut env);
         let github = private_github(&home, &mut env);
         let first = crate::gitgate::store_repo_token("acme/first", LET_IN).unwrap();
@@ -1278,7 +1287,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         no_host_credential(&home, &mut env);
         let github = private_github(&home, &mut env);
         let identities = |which: &[(&str, &str)]| {

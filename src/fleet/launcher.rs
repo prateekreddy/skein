@@ -848,7 +848,10 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let files = kit_files();
         assert_eq!(files[0].0, "skein-startup.sh");
         let older: Vec<String> = files
@@ -898,7 +901,10 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let files = kit_files();
         let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
         for expected in [
@@ -1049,7 +1055,10 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let born_uncovered = crate::place::PlaceRecord {
             launcher: launcher_revision(),
             exposure: Some("uncovered".into()),

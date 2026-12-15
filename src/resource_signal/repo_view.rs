@@ -987,7 +987,7 @@ mod tests {
         // Each box: a state directory where the tick finds it, and a checkout in the fleet.
         let boxes = ["web-a", "web-b", "web-c", "api-a"];
         for b in boxes {
-            std::fs::create_dir_all(home.join("boxes").join(b)).unwrap();
+            std::fs::create_dir_all(crate::state::boxes::of_box(&home, b)).unwrap();
             let git = f.box_dir(b).join("tree/.git");
             std::fs::create_dir_all(&git).unwrap();
             std::fs::write(git.join("HEAD"), "ref: refs/heads/master\n").unwrap();
@@ -1015,7 +1015,7 @@ mod tests {
             n
         };
         let view = |b: &str| -> (RepoView, String) {
-            let text = std::fs::read_to_string(view_path(&home.join("boxes").join(b)))
+            let text = std::fs::read_to_string(view_path(&crate::state::boxes::of_box(&home, b)))
                 .unwrap_or_else(|e| panic!("{b} has no view: {e}"));
             (serde_json::from_str(&text).unwrap(), text)
         };

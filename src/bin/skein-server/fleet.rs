@@ -473,6 +473,7 @@ mod tests {
         warden.set_nonblocking(true).unwrap();
         let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", home.join("skein"))
+            // state-paths: the fleet root, beside the skein home at `skein/`
             .set("SKEIN_FLEET_ROOT", home.join("boxes"))
             .set(
                 "SKEIN_WARDEN",

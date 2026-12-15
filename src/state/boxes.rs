@@ -1,0 +1,118 @@
+//! Each box's host-side state directory, `boxes/<box>/` under the skein home, and what lives in it.
+//! The launcher binds the directory read-only into its box, at `$SKEIN_STATE`, and binds the
+//! agent's conversations back read-write at their own path, so what is here is what skein tells a
+//! box and what a box's agent wrote. What skein *decides* about a box is not here but in
+//! `state::declared`, which no box can reach at all.
+//!
+//! One function per path, each given the home. The caller has checked the box's name: a name is
+//! one path component, so nothing here can climb out of `boxes/`.
+
+use std::path::{Path, PathBuf};
+
+/// Every box's state directory: `boxes/`.
+pub fn root(home: &Path) -> PathBuf {
+    home.join("boxes")
+}
+
+/// Box `name`'s state directory: `boxes/<name>/`.
+pub fn of_box(home: &Path, name: &str) -> PathBuf {
+    root(home).join(name)
+}
+
+/// The box's inbox, which skein writes its answers into: `boxes/<name>/inbox/`.
+pub fn inbox(home: &Path, name: &str) -> PathBuf {
+    of_box(home, name).join("inbox")
+}
+
+/// The box's agent conversations, bound back read-write into the box:
+/// `boxes/<name>/claude-projects/`.
+pub fn projects(home: &Path, name: &str) -> PathBuf {
+    of_box(home, name).join("claude-projects")
+}
+
+/// The owner's record of the box's standing rules, which the box reads as
+/// `$SKEIN_STATE/rules.jsonl`.
+pub fn rules(home: &Path, name: &str) -> PathBuf {
+    of_box(home, name).join("rules.jsonl")
+}
+
+/// The owner's answers to the box's permission prompts, one file each:
+/// `boxes/<name>/permission/`.
+pub fn permission(home: &Path, name: &str) -> PathBuf {
+    of_box(home, name).join("permission")
+}
+
+/// Which work-tracking connection the box was set to: `boxes/<name>/tracking`.
+pub fn tracking(home: &Path, name: &str) -> PathBuf {
+    of_box(home, name).join("tracking")
+}
+
+/// Where the box's work-tracking token was minted, so it is revoked there:
+/// `boxes/<name>/tracking-minted`.
+pub fn tracking_minted(home: &Path, name: &str) -> PathBuf {
+    of_box(home, name).join("tracking-minted")
+}
+
+/// The repository the box was made for, by its id: `boxes/<name>/repo-id`.
+pub fn repo_id(home: &Path, name: &str) -> PathBuf {
+    of_box(home, name).join("repo-id")
+}
+
+/// The box's git tokens, one file per repository (`state::access` names the files):
+/// `boxes/<name>/git-tokens/`.
+pub fn git_tokens(home: &Path, name: &str) -> PathBuf {
+    crate::state::access::tokens_dir(&of_box(home, name))
+}
+
+/// The box's resource signal, which its plugin's hooks read: `boxes/<name>/signals/resources.json`.
+pub fn resource_signal(home: &Path, name: &str) -> PathBuf {
+    signal_in(&of_box(home, name))
+}
+
+/// [`resource_signal`] for a state directory already in hand.
+pub fn signal_in(state: &Path) -> PathBuf {
+    state.join("signals").join("resources.json")
+}
+
+/// The box's own spend, beside its resource signal: `boxes/<name>/signals/usage.json`.
+pub fn usage_in(state: &Path) -> PathBuf {
+    signal_in(state).with_file_name("usage.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **Every part of a box's state is under that box's directory, at the name its readers
+    /// expect.** The plugin and the kit read these names from inside the box (`$SKEIN_STATE/inbox`,
+    /// `rules.jsonl`, `permission/`, `signals/resources.json`), so a rename here is a box that
+    /// reads nothing.
+    ///
+    /// What would make it fail: any of the names changed, or a part placed outside the box's own
+    /// directory.
+    #[test]
+    fn each_part_of_a_box_is_under_its_own_directory() {
+        let home = Path::new("/h");
+        let at = |p: PathBuf| p.strip_prefix("/h/boxes/web-main").unwrap().to_path_buf();
+        assert_eq!(root(home), Path::new("/h/boxes"));
+        assert_eq!(at(inbox(home, "web-main")), Path::new("inbox"));
+        assert_eq!(at(projects(home, "web-main")), Path::new("claude-projects"));
+        assert_eq!(at(rules(home, "web-main")), Path::new("rules.jsonl"));
+        assert_eq!(at(permission(home, "web-main")), Path::new("permission"));
+        assert_eq!(at(tracking(home, "web-main")), Path::new("tracking"));
+        assert_eq!(
+            at(tracking_minted(home, "web-main")),
+            Path::new("tracking-minted")
+        );
+        assert_eq!(at(repo_id(home, "web-main")), Path::new("repo-id"));
+        assert_eq!(at(git_tokens(home, "web-main")), Path::new("git-tokens"));
+        assert_eq!(
+            at(resource_signal(home, "web-main")),
+            Path::new("signals/resources.json")
+        );
+        assert_eq!(
+            usage_in(&of_box(home, "web-main")),
+            Path::new("/h/boxes/web-main/signals/usage.json")
+        );
+    }
+}

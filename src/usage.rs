@@ -1335,7 +1335,8 @@ fn box_roots() -> Vec<(String, PathBuf)> {
         let Some(checked) = crate::util::Name::new(&name) else {
             continue;
         };
-        let projects = PathBuf::from(crate::fleet::box_state(&checked)).join("claude-projects");
+        let projects =
+            crate::state::boxes::projects(&crate::config::skein_home(), checked.as_str());
         if projects.is_dir() {
             out.push((name, projects));
         }

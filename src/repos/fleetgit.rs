@@ -422,7 +422,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         no_host_credential(&home, &mut env);
         let log = recording_git(&home, &mut env);
 
@@ -498,7 +501,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         no_host_credential(&home, &mut env);
 
         fs::create_dir_all(home.join("private/github-pats")).unwrap();
@@ -585,7 +591,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         no_host_credential(&home, &mut env);
         env.set("GH_TOKEN", "skein-test-env");
         crate::secret::make_dir(read_credential_path().parent().unwrap()).unwrap();
@@ -626,7 +635,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         no_host_credential(&home, &mut env);
         crate::secret::make_dir(read_credential_path().parent().unwrap()).unwrap();
         crate::secret::write(
@@ -693,7 +705,10 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         no_host_credential(&home, &mut env);
         env.unset("GIT_SSH_COMMAND").unset("GIT_SSH");
         // No config of the machine's, so the rewrite to HTTPS can only be skein's own. Handed to

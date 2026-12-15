@@ -311,7 +311,7 @@ fn read_host_transcript(
 
 /// Where a fleet box's records are on the host: its bound-in `~/.claude/projects`.
 fn box_records(name: &Name) -> std::path::PathBuf {
-    std::path::PathBuf::from(crate::fleet::box_state(name)).join("claude-projects")
+    crate::state::boxes::projects(&crate::config::skein_home(), name.as_str())
 }
 
 /// A record's session id: its file name without `.jsonl`.

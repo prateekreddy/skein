@@ -855,7 +855,7 @@ mod tests {
         // The box's own turn state, as its hooks write it. It used to be a `status` in the
         // registry row, which nothing writes and the board no longer reads. In the box's own
         // reports, under the fleet root pinned below (SKEIN-1896).
-        let reports = home.join("boxes/.skein/reports/demo-task");
+        let reports = crate::testutil::fleet_root_beside(&home).join(".skein/reports/demo-task");
         fs::create_dir_all(&reports).unwrap();
         fs::write(
             reports.join("turn.json"),
@@ -880,7 +880,7 @@ mod tests {
         // (SKEIN-530). The sweep's actual question for a box whose anchor is from another boot is
         // whether something accepts on its socket, so this answers it by binding one — and the two
         // states below are a live listener and the stale socket file it leaves behind.
-        let root = home.join("boxes");
+        let root = crate::testutil::fleet_root_beside(&home);
         env::set_var("SKEIN_FLEET_ROOT", &root);
         fs::create_dir_all(root.join("demo-task")).unwrap();
         let sock = root.join("demo-task/session.sock");

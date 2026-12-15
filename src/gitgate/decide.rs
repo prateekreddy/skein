@@ -29,7 +29,7 @@ pub(crate) fn box_requests_dir(box_name: &str) -> String {
 /// vanished on rebuild would have every box asking again for access its owner already approved.
 /// The queue is in the sandbox because boxes write it; the record is not, because only the host does.
 pub(super) fn grants_path() -> std::path::PathBuf {
-    crate::config::skein_home().join("git-grants.json")
+    crate::state::access::grants_path(&crate::config::skein_home())
 }
 
 /// The standing grants for a pair of repositories ([`PairGrant`]), on the host beside
@@ -109,7 +109,7 @@ pub fn token_file(box_name: &crate::util::Name, slug: &str) -> String {
 
 /// A box's token directory, which [`crate::state::access`] is handed rather than working out.
 pub(super) fn box_tokens_dir(box_name: &crate::util::Name) -> std::path::PathBuf {
-    crate::state::access::tokens_dir(std::path::Path::new(&crate::fleet::box_state(box_name)))
+    crate::state::boxes::git_tokens(&crate::config::skein_home(), box_name.as_str())
 }
 
 /// Where the host says why a box holds no token for a repository it was granted: `why/<slug>` in
@@ -819,8 +819,8 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/other-box/inbox")).unwrap();
-        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "other-box")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "web-main")).unwrap();
         tokens_for(&["acme/web"]);
         web_main_has_an_identity();
 
@@ -881,8 +881,8 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/other-box/inbox")).unwrap();
-        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "other-box")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "web-main")).unwrap();
         tokens_for(&["acme/web", "acme/other"]);
         web_main_has_an_identity();
 
@@ -1073,7 +1073,7 @@ mod tests {
 
     fn inbox_messages(home: &std::path::Path) -> Vec<(String, serde_json::Value)> {
         let mut out: Vec<(String, String, serde_json::Value)> = Vec::new();
-        let Ok(boxes) = std::fs::read_dir(home.join("boxes")) else {
+        let Ok(boxes) = std::fs::read_dir(crate::state::boxes::root(home)) else {
             return Vec::new();
         };
         for b in boxes.flatten() {

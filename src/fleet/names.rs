@@ -61,16 +61,16 @@ pub fn short_name_of<'a>(key: &'a str, repo_id: &str) -> Option<&'a str> {
 /// The declared flag that holds the repo a box was made in.
 const REPO_FLAG: &str = "repo";
 
-/// The copy of the same answer in the box's state directory, which outlives a destroy.
-///
-/// **A different file name from [`REPO_FLAG`], and that is load-bearing**: [`declared_read`] warns,
-/// once per box, about a flag it finds at the OLD path in the state directory, because four
-/// security-deciding answers used to live there. This copy is not one of those — it is read only
-/// by the cost reader, for boxes that no longer exist — and under the same name, any
-/// `declared_read` of the repo flag would report it as an abandoned setting. [`recorded_repo`]
-/// reads the declared copy directly today, so the separate name is what keeps that true if it
-/// ever goes back through `declared_read`.
-const REPO_STATE_FILE: &str = "repo-id";
+// The copy of the same answer in the box's state directory, which outlives a destroy, is
+// `state::boxes::repo_id`, `repo-id`.
+//
+// **A different file name from [`REPO_FLAG`], and that is load-bearing**: [`declared_read`] warns,
+// once per box, about a flag it finds at the OLD path in the state directory, because four
+// security-deciding answers used to live there. This copy is not one of those — it is read only
+// by the cost reader, for boxes that no longer exist — and under the same name, any
+// `declared_read` of the repo flag would report it as an abandoned setting. [`recorded_repo`]
+// reads the declared copy directly today, so the separate name is what keeps that true if it
+// ever goes back through `declared_read`.
 
 /// Record the repo a box was made in.
 ///
@@ -91,7 +91,13 @@ pub fn record_repo(key: &str, repo_id: &str) -> Result<(), String> {
     let state = std::path::PathBuf::from(box_state(&name));
     if let Err(why) = std::fs::create_dir_all(&state)
         .map_err(|e| e.to_string())
-        .and_then(|()| write_atomic(&state.join(REPO_STATE_FILE), &state, repo_id.as_bytes()))
+        .and_then(|()| {
+            write_atomic(
+                &crate::state::boxes::repo_id(&skein_home(), name.as_str()),
+                &state,
+                repo_id.as_bytes(),
+            )
+        })
     {
         eprintln!(
             "skein: {key} is recorded as a box of {repo_id}, but the copy its cost is attributed by \
@@ -123,7 +129,7 @@ pub fn recorded_repo(key: &str) -> Option<String> {
 pub fn made_in_repo(key: &str) -> Option<String> {
     recorded_repo(key).or_else(|| {
         let name = Name::new(key)?;
-        std::fs::read_to_string(std::path::Path::new(&box_state(&name)).join(REPO_STATE_FILE))
+        std::fs::read_to_string(crate::state::boxes::repo_id(&skein_home(), name.as_str()))
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
