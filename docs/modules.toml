@@ -459,6 +459,10 @@ depends_on = [
   # (`disk::box_side_state`), and `.skein/jobs` known as skein's own (SKEIN-1388).
   "jobs",
   "kit",
+  # `mailbox` for a box's restart and measure asks (`self_asks`, SKEIN-1517 slice 7): what skein
+  # did with one is told in the box's read-only inbox, the one writer of which is `mailbox`, under
+  # its inbox lock. Both modules are already in the knot, so the edge does not grow it.
+  "mailbox",
   # `operation` for the box lifecycle: starting a box is an Operation (§3), and `start_box`, the
   # relaunch in `ensure_box_session` and its orphan stop settle what `BoxLifecycle` declares through
   # `performing`, rather than a list written at each call (SKEIN-1893). One direction only:
@@ -623,8 +627,9 @@ depends_on = ["config", "fence", "place", "secret", "util", "warden_client"]
 depends_on = ["boxfile", "config", "fleet", "registry", "util"]
 
 [current.inbox]
-# Each box's inbox kept equal to skein's records (SKEIN-1517). `asks`, `substrate`, `gitgate` and
-# `diskask` for each kind's `recorded_answers`, read off its own records; `mailbox` for
+# Each box's inbox kept equal to skein's records (SKEIN-1517). `asks`, `substrate`, `gitgate`,
+# `diskask` and `fleet` (its `self_asks`, the restart and measure asks) for each kind's
+# `recorded_answers`, read off its own records; `mailbox` for
 # `write_answer`, the one writer of an inbox answer; `fleet` for the boxes' state root; `util` for
 # a box's name. A leaf: only the server's spawn depends on it. `outbox` for the refusals it keeps
 # beside its copies, which this pass tells the box like any answer, and for how often the outbox
@@ -639,7 +644,8 @@ depends_on = ["asks", "box_rules", "diskask", "fleet", "gitgate", "mailbox", "ou
 # reason when they cannot be read. It knows envelopes and no kind, and depends on nothing in the
 # knot: `boxfile` to read what a box wrote, `config` for skein's home, where the copies are, and
 # `util` for the fleet root, a box's name and the lock. Each kind judges its own envelopes
-# (`asks`, `permask`, `box_rules`, `diskask`; `inbox::copy_box` dispatches to them all), so a kind
+# (`asks`, `permask`, `box_rules`, `diskask`, `substrate`, `fleet::self_asks`; `inbox::copy_box`
+# dispatches to them all), so a kind
 # depends on this module and never the other way.
 depends_on = ["boxfile", "config", "util"]
 
