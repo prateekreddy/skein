@@ -2299,11 +2299,17 @@ mod tests {
         let why = shareable_token(&id, "a/two")
             .expect_err("a token that cannot push was offered for sharing")
             .why;
-        assert!(
-            why.contains("the token a/one uses cannot push to a/two")
-                && why.contains("Nothing was saved"),
-            "{why}"
-        );
+        if !crate::testutil::pinned_refusal(
+            &why,
+            &[
+                "the token a/one uses cannot push to a/two",
+                "Nothing was saved",
+            ],
+            &[crate::testutil::NO_CURL],
+            "a token GitHub says cannot push is not shared",
+        ) {
+            return;
+        }
         assert!(
             !why.contains("skein-test-shared"),
             "the refusal carries the token: {why}"
@@ -2562,10 +2568,14 @@ mod tests {
             "a 403 was reported as a live token that cannot push — the answer that discards a \
              working credential",
         );
-        assert!(
-            why.contains("403") && why.contains("Must have admin rights"),
-            "a refusal has to arrive as GitHub's own sentence, or nobody can act on it: {why}"
-        );
+        if !crate::testutil::pinned_refusal(
+            &why,
+            &["403", "Must have admin rights"],
+            &[crate::testutil::NO_CURL],
+            "a refusal has to arrive as GitHub's own sentence, or nobody can act on it",
+        ) {
+            return;
+        }
 
         let expired = stub_github(401, r#"{"message":"Bad credentials"}"#);
         std::env::set_var("SKEIN_GITHUB_API", &expired);

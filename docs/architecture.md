@@ -1228,9 +1228,10 @@ which needs a requirement rather than an inference:
   assumption the bearer token retired. **Sanitising box-authored content is part of the boundary**,
   not a rendering detail.
 
-Relative to host-side skein, co-residence gives a box: the ability to signal or kill skein (shared
-PID namespace, same uid; measured, and the per-box user namespace does not stop it: SKEIN-964,
-the threat model's row on signals); network reach to skein's own API; reach to the warden over the gateway,
+Relative to host-side skein, co-residence gives a box: the ability to signal or kill skein on a
+kernel without Landlock signal scoping (shared PID namespace, same uid; the per-box user namespace
+does not stop it, SKEIN-964; a Landlock domain per session and per crossing does, where the kernel
+has one, SKEIN-1898; the threat model's row on signals); network reach to skein's own API; reach to the warden over the gateway,
 indistinguishable from skein by address or uid; and credentials inside the blast radius.
 
 ### 9.5 Requirements

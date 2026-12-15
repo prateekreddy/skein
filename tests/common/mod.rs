@@ -246,6 +246,12 @@ pub const TMUX: Tool = Tool {
     name: "tmux",
     probe: None,
 };
+/// util-linux's `script`, which gives a command a terminal: the signal-wall test in `fleet_launch`
+/// attaches to a box's tmux through a crossing, and a tmux client will not attach without one.
+pub const SCRIPT: Tool = Tool {
+    name: "script",
+    probe: None,
+};
 
 /// What each test binary needs on the machine, beyond a Rust toolchain.
 ///
@@ -287,7 +293,12 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // `jq` because the browser request pass reads the package queue through it (SKEIN-1341).
     // `flock` because the shim's install lock is one, and the test that serialises two auto-installs
     // (`versions.rs`, SKEIN-1431) skips without it.
-    ("fleet_launch", &[BWRAP, TMUX, GIT, GH, PYTHON3, JQ, FLOCK]),
+    // `cgroups` because a crossing's process is shown to be in its box's real cgroup, held by the
+    // in-use scan and ended by the box's `cgroup.kill` (`crosscg.rs`, SKEIN-1902).
+    (
+        "fleet_launch",
+        &[BWRAP, TMUX, GIT, GH, PYTHON3, JQ, FLOCK, SCRIPT, CGROUPS],
+    ),
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),
     // `curl` because the git shim's reachability probe IS a curl call: the two tests that drive the
     // blocked-egress hint guard on it, and without it here a machine with no curl skips them while
@@ -1323,3 +1334,10 @@ pub const TRANSCRIPTS: Tool = Tool {
     name: "transcripts",
     probe: Some(transcripts_named),
 };
+
+// A test that pins one refusal recognises the others its action can give: the library's file,
+// compiled into this binary too, like `box_script` (SKEIN-946).
+#[path = "../../src/testutil/refusal.rs"]
+mod refusal;
+#[allow(unused_imports)]
+pub use refusal::{pinned_refusal, NO_CURL, NO_OPENSSL};

@@ -150,6 +150,10 @@ const GATED: &[(&str, &str)] = &[
         "without_a_job_cgroup_the_owners_stop_kills_a_child_the_job_sent_away_with_setsid",
         "finds the job's processes by `/proc/<pid>/environ` and runs util-linux `setsid -f`, which only Linux has",
     ),
+    (
+        "a_closed_listener_refuses_while_a_forked_child_holds_a_copy",
+        "forks a child that never execs and relies on Linux refusing a connect to a listener shut down for reading; macOS may answer `ENOTCONN` to that shutdown",
+    ),
 ];
 
 /// Every `.rs` file under `dir`, at any depth, sorted.
@@ -1254,12 +1258,17 @@ fn lib_tests() -> Vec<LibTest> {
 /// Both spellings the tree uses are accepted, `crate::testutil::skip(` and a bare `skip(` under a
 /// glob import, by asking only that the character before it is not a `.` and not part of a longer
 /// identifier.
+///
+/// `pinned_refusal(` counts as a call: its only way of returning `false` is through `skip`, so a
+/// `return` on its answer is a skip the switch can refuse (`src/testutil/refusal.rs`, SKEIN-946).
 fn calls_skip(body: &[String]) -> bool {
     body.iter().any(|line| {
-        line.match_indices("skip(").any(|(at, _)| {
-            at == 0
-                || !matches!(line.as_bytes()[at - 1], b'.' | b'_')
-                    && !line.as_bytes()[at - 1].is_ascii_alphanumeric()
+        ["skip(", "pinned_refusal("].iter().any(|call| {
+            line.match_indices(call).any(|(at, _)| {
+                at == 0
+                    || !matches!(line.as_bytes()[at - 1], b'.' | b'_')
+                        && !line.as_bytes()[at - 1].is_ascii_alphanumeric()
+            })
         })
     })
 }
@@ -1538,6 +1547,10 @@ fn the_library_and_the_suite_ask_for_no_skips_with_the_same_variable() {
 /// two-space-indented `name:` under `jobs:`, a package is a word after `apt-get install` up to the
 /// end of that command, and a gate is the word after a `- run: tools/gates.sh run` — the same shape
 /// `tools/gates.sh --check` reads the workflow's gates in.
+///
+/// A step that `uses:` a local composite action (`./.github/actions/<name>`) contributes that
+/// action's `action.yml`, read the same way, to its job: the suite's machine is set up by one such
+/// action for every job that runs the suite (SKEIN-1904), and its apt line is that job's apt line.
 struct CiJob {
     apt: std::collections::BTreeSet<String>,
     gates: std::collections::BTreeSet<String>,
@@ -1576,22 +1589,43 @@ fn ci_jobs() -> std::collections::BTreeMap<String, CiJob> {
         let Some(job) = out.get_mut(job.as_deref().unwrap_or_default()) else {
             continue;
         };
-        if let Some(gate) = line.trim().strip_prefix("- run: tools/gates.sh run ") {
-            job.gates.insert(gate.trim().to_string());
-        }
-        let Some(rest) = line.split("apt-get install").nth(1) else {
+        if let Some(action) = line.trim().strip_prefix("- uses: ./.github/actions/") {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(".github/actions")
+                .join(action.trim())
+                .join("action.yml");
+            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+                panic!(
+                    "ci.yml uses {}, which could not be read: {e}",
+                    path.display()
+                )
+            });
+            for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+                ci_step_line(job, line);
+            }
             continue;
-        };
-        for word in rest.split_whitespace() {
-            if word == "&&" || word == "||" || word.starts_with(';') {
-                break;
-            }
-            if !word.starts_with('-') {
-                job.apt.insert(word.to_string());
-            }
         }
+        ci_step_line(job, line);
     }
     out
+}
+
+/// One line of a job's steps, read for a gate it runs and the packages it installs.
+fn ci_step_line(job: &mut CiJob, line: &str) {
+    if let Some(gate) = line.trim().strip_prefix("- run: tools/gates.sh run ") {
+        job.gates.insert(gate.trim().to_string());
+    }
+    let Some(rest) = line.split("apt-get install").nth(1) else {
+        return;
+    };
+    for word in rest.split_whitespace() {
+        if word == "&&" || word == "||" || word.starts_with(';') {
+            break;
+        }
+        if !word.starts_with('-') {
+            job.apt.insert(word.to_string());
+        }
+    }
 }
 
 /// **Every job that runs the suite installs at least what the `coverage` job does** (SKEIN-1094).
@@ -1948,15 +1982,25 @@ fn every_github_action_the_workflows_use_runs_on_node_24() {
         ("actions/setup-node", 5),
         ("actions/upload-artifact", 6),
     ];
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    let github = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github");
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(github.join("workflows"))
+        .expect("the workflows directory")
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("yml"))
+        .collect();
+    // And the local composite actions the workflows call, whose `uses:` run in those same jobs
+    // (SKEIN-1904): the suite's machine moved its `setup-node` and `cache` steps into one.
+    if let Ok(actions) = std::fs::read_dir(github.join("actions")) {
+        files.extend(actions.map(|e| e.unwrap().path().join("action.yml")));
+    }
     let mut seen = 0;
     let mut wrong = Vec::new();
-    for entry in std::fs::read_dir(&dir).expect("the workflows directory") {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|e| e.to_str()) != Some("yml") {
-            continue;
-        }
-        let file = path.file_name().unwrap().to_string_lossy().to_string();
+    for path in files {
+        let file = path
+            .strip_prefix(&github)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .to_string();
         for (n, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
             let Some(at) = line.find("uses: actions/") else {
                 continue;
@@ -1984,7 +2028,7 @@ fn every_github_action_the_workflows_use_runs_on_node_24() {
     }
     assert!(
         seen >= 5,
-        "found only {seen} `uses: actions/…` lines in .github/workflows, so this reads the wrong files"
+        "found only {seen} `uses: actions/…` lines in .github, so this reads the wrong files"
     );
     assert!(
         wrong.is_empty(),

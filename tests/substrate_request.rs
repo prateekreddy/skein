@@ -557,10 +557,19 @@ fn the_shim_a_box_gets_can_actually_reach_the_queue() {
         Some(1),
         "the command must still fail — nothing has been installed: {said}"
     );
-    assert!(
-        said.contains("pending approval"),
-        "the shim did not reach the launcher: {said}"
-    );
+    // The launcher resolves jq on the PATH it fixes for itself, not the one `have("jq")` asked, so
+    // a jq installed elsewhere passes the guard and is still missing where it is used.
+    if !common::pinned_refusal(
+        &said,
+        &["pending approval"],
+        &[(
+            "jq is missing here",
+            "jq is not on the PATH the launcher fixes for itself",
+        )],
+        "the shim reaches the launcher",
+    ) {
+        return;
+    }
     let q = f.queued();
     assert_eq!(
         q.len(),

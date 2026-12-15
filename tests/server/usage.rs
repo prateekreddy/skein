@@ -110,6 +110,29 @@ fn usage_server(home: &Scratch) -> (Child, String) {
     )
 }
 
+/// Block until the server's start-up reading of the fleet is stored (SKEIN-795).
+///
+/// `warm_usage` (in `src/bin/skein-server/health.rs`) ticks once as the server starts and re-reads
+/// whatever is older than a minute. It queues behind a request's read on the same lock, so under
+/// load it can run *after* a test has [`backdate`]d the cache: it then finds a reading half an hour
+/// old, re-reads every transcript and overwrites the cache, and the test's next plain load looks
+/// like the route re-read the fleet. Seen once in 125 loaded runs as "a plain page load re-read the
+/// fleet" with `age_secs: 0`. The server answering says nothing about that tick, so a test that
+/// moves the cache's clock waits for it first: before any request of its own, `usage.json` can only
+/// have been written by that tick, and it is renamed into place whole.
+fn the_start_up_reading_is_stored(home: &Path) {
+    let path = home.join("usage.json");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the server has not stored its start-up usage reading at {} after 20s",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Move the stored reading's timestamp back by `secs`, leaving the tally itself untouched.
 ///
 /// **Both fields, and that is the whole reason this is a function.** `usage.json` carries the
@@ -177,6 +200,7 @@ fn the_usage_route_serves_the_cached_reading_and_reports_its_real_age() {
     let home = usage_home("usage-cached");
     let (child, addr) = usage_server(&home);
     let _kid = Kid(child);
+    the_start_up_reading_is_stored(&home);
 
     // One forced read, which is the only thing in this test that opens a transcript.
     let first = usage_json(&addr, "/api/usage?refresh=1");
@@ -249,6 +273,7 @@ fn a_usage_reading_is_re_read_when_the_hour_is_up_and_when_the_caller_asks() {
     let home = usage_home("usage-reread");
     let (child, addr) = usage_server(&home);
     let _kid = Kid(child);
+    the_start_up_reading_is_stored(&home);
 
     let first = usage_json(&addr, "/api/usage?refresh=1");
     assert_eq!(first["totals"]["tokens"], USAGE_TOKENS_1);
@@ -309,6 +334,14 @@ fn a_usage_reading_is_re_read_when_the_hour_is_up_and_when_the_caller_asks() {
 /// So this is the assertion that a plain load with no cache is answered with the numbers, not with
 /// an empty state. The change that breaks it is exactly the alternative design: return early when
 /// `usage::cached()` is `None`, and scan on a detached task.
+///
+/// **The route has to be the one that reads** (SKEIN-1905). `warm_usage` is started before the
+/// port is served and ticks at once, storing a reading of its own — so a first request could find
+/// one already there and be answered from it, and the test passed with the route's cold path never
+/// run. So the host is made cold again after that tick: its reading and digests are
+/// removed, and a second transcript is added that the tick never saw. The tick's next run is an
+/// hour away, so a plain load that answers with two transcripts can only have been read by the
+/// route itself.
 #[test]
 fn the_first_usage_load_on_a_host_that_has_never_counted_takes_the_reading() {
     let home = usage_home("usage-cold");
@@ -322,14 +355,23 @@ fn the_first_usage_load_on_a_host_that_has_never_counted_takes_the_reading() {
     let (child, addr) = usage_server(&home);
     let _kid = Kid(child);
 
+    // The start-up tick's reading, taken away: the digests are written before the reading, so
+    // once the reading is there both are, and nothing else writes either until a request does.
+    the_start_up_reading_is_stored(&home);
+    for stored in ["usage.json", "usage-digests.json"] {
+        std::fs::remove_file(home.join(stored))
+            .unwrap_or_else(|e| panic!("the start-up reading left no {stored} to take away ({e})"));
+    }
+    add_transcript(&home, "two", "2026-09-02", USAGE_T2);
+
     // A plain load. No `?refresh=1` anywhere in this test.
     let first = usage_json(&addr, "/api/usage");
     assert_eq!(
-        first["transcripts_read"], 1,
-        "the first plain load did not read the fleet, so the pane's first ever open shows no \
-         figure and nothing will ever fetch again: {first}"
+        first["transcripts_read"], 2,
+        "the first plain load on a host with nothing stored did not read the fleet itself, so \
+         the pane's first ever open shows no figure and nothing will ever fetch again: {first}"
     );
-    assert_eq!(first["totals"]["tokens"], USAGE_TOKENS_1);
+    assert_eq!(first["totals"]["tokens"], USAGE_TOKENS_2);
     assert!(
         first["totals"]["cost"].as_f64().unwrap_or(0.0) > 0.0,
         "the cold read produced no cost: {first}"

@@ -65,6 +65,7 @@ pub mod resource_signal;
 pub mod runtime;
 pub mod sandbox;
 pub mod sbx;
+pub mod scope;
 pub mod secret;
 pub mod sharedhome;
 pub mod signal;

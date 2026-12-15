@@ -464,6 +464,9 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     tokio::spawn(skein::resource_signal::watch_box_resources());
     // Each box's inbox, given back any answer skein's records hold and it lacks (SKEIN-1517).
     tokio::spawn(skein::inbox::watch_inboxes());
+    // Each granted package that nothing has installed, installed: one granted just before this
+    // server last stopped is otherwise never installed (SKEIN-1894).
+    tokio::spawn(skein::substrate::watch_grants());
     // Each box's outbox, copied as it is filed, and each new request answered `received` or
     // `refused` (SKEIN-1517).
     tokio::spawn(skein::inbox::watch_outboxes());
@@ -886,6 +889,15 @@ async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>,
     if !matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]") {
         println!(
             "  bound off-loopback — reachable from the network; rely on the tailnet/ACLs as the auth boundary"
+        );
+    }
+    // Before the accept loop, so anything that has seen an answer can read what this start's
+    // fleet repair came to (`health::record_start`).
+    if let Err(e) = skein::health::record_start(&addr) {
+        eprintln!(
+            "skein-server: could not write {} in skein's home ({e}); the server runs, and whether \
+             this start repaired the fleet is in the health report",
+            skein::health::START_RECORD
         );
     }
 

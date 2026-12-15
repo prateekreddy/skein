@@ -434,6 +434,10 @@ pub struct RepoToolsList {
     /// version only while this is recent ([`CLEAN_SIBLINGS_FRESH`]) and `open` is false.
     #[serde(default)]
     pub open_checked_at: Option<String>,
+    /// One of a box's own processes skein may not read, as `sshd (pid 77)`, when that is why
+    /// `open_checked_at` is absent (`fleet::Unlooked::Unreadable`, SKEIN-1899). Empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unreadable: String,
 }
 
 /// One unused tool version: `fleet::ToolVersion`, owned, and whether a process has a file in it
@@ -469,12 +473,16 @@ impl From<crate::fleet::ToolVersion> for ToolVersionItem {
 
 /// Mark each listed version of `list` open or not, by what every process on the machine has open
 /// in its repo's tools area (`fleet::open_tool_files`), and stamp when. The process table is read
-/// once a tick for each area, whichever box asks first: `looked` holds the answers by area, `None`
-/// when skein could not look, which clears the stamp so that no box removes on an old answer. A
-/// list with no versions is not looked for.
+/// once a tick for each area, whichever box asks first: `looked` holds the answers by area, an
+/// [`crate::fleet::Unlooked`] when skein could not look or could not read one of a box's own
+/// processes, which clears the stamp so that no box removes on an old answer. A list with no
+/// versions is not looked for.
 pub(crate) fn mark_open(
     list: &mut CleanList,
-    looked: &mut BTreeMap<String, Option<std::collections::BTreeSet<String>>>,
+    looked: &mut BTreeMap<
+        String,
+        Result<std::collections::BTreeSet<String>, crate::fleet::Unlooked>,
+    >,
     at: DateTime<Utc>,
 ) {
     let Some(tools) = list.repo_tools.as_mut() else {
@@ -490,14 +498,20 @@ pub(crate) fn mark_open(
                 .map(|mut by_area| by_area.remove(&tools.path).unwrap_or_default())
         })
         .clone();
+    tools.unreadable = String::new();
     match open {
-        Some(files) => {
+        Ok(files) => {
             for v in tools.versions.iter_mut() {
                 v.open = crate::fleet::version_is_open(&files, &v.rel);
             }
             tools.open_checked_at = Some(stamp(at));
         }
-        None => tools.open_checked_at = None,
+        Err(why) => {
+            tools.open_checked_at = None;
+            if let crate::fleet::Unlooked::Unreadable(who) = why {
+                tools.unreadable = who;
+            }
+        }
     }
 }
 
@@ -526,6 +540,11 @@ pub struct CleanItem {
     /// Added beside `live` rather than in it: `live` is read as a bool by `skein-mcp`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub held_by: String,
+    /// One of the box's own processes skein may not read, as `sshd (pid 77)`, when nothing was
+    /// found using it (`fleet::Held::unreadable`, SKEIN-1899): it may be, so the item is `live`,
+    /// since skein cannot tell. Empty, and absent from the file, otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unreadable: String,
     /// What skein can tell about it, for the agent to judge whether it is stale (SKEIN-1814,
     /// `fleet::tidy::Facts`): no verdict. For build output in a linked worktree, its branch,
     /// where that branch's commits are, and whether the worktree has work not committed or not
@@ -1088,16 +1107,22 @@ fn freed_note(prev: Option<&Signals>, r: &Reading, out: &Signals) -> Option<Note
 fn with_facts(name: &Name, items: Vec<crate::fleet::Cleanable>) -> Vec<CleanItem> {
     use crate::fleet::tidy;
     let box_dir = PathBuf::from(crate::fleet::box_root(name));
-    let moved = crate::repos::repo_for_box(name)
-        .is_some_and(|repo| crate::fleet::repo_tools_dir(&repo.id).is_dir());
+    // The kinds whose caches the launcher moved into the repo's tools area: none without an area,
+    // else the kinds it was handed for the box (SKEIN-1897). A node repo's cargo cache is in use.
+    let moved = match crate::repos::repo_for_box(name)
+        .is_some_and(|repo| crate::fleet::repo_tools_dir(&repo.id).is_dir())
+    {
+        true => crate::fleet::cache_kinds(name),
+        false => Vec::new(),
+    };
     let pairs: Vec<(&str, &str)> = items.iter().map(|c| (c.path.as_str(), c.kind)).collect();
-    let mut facts = tidy::facts(&box_dir, &pairs, moved, None, &mut Default::default(), 0);
+    let mut facts = tidy::facts(&box_dir, &pairs, &moved, None, &mut Default::default(), 0);
     for (path, asked) in tidy::found(name) {
         if let Some(f) = facts.remove(&path) {
             facts.insert(path, f.with_git(&asked));
         }
     }
-    tidy::want(name, &box_dir, &pairs, moved);
+    tidy::want(name, &box_dir, &pairs, &moved);
     let at = |s: i64| {
         DateTime::from_timestamp(s, 0)
             .map(stamp)
@@ -1567,9 +1592,10 @@ mod words {
         }
         let mut facts: Vec<String> = Vec::new();
         if i.live {
-            facts.push(match i.held_by.as_str() {
-                "" => "in use now".to_string(),
-                by => format!("in use now by {by}"),
+            facts.push(match (i.held_by.as_str(), i.unreadable.as_str()) {
+                ("", "") => "in use now".to_string(),
+                ("", who) => format!("may be in use: skein cannot read {who}"),
+                (by, _) => format!("in use now by {by}"),
             });
         }
         if i.kind == "scratchpad" {
@@ -2208,6 +2234,7 @@ pub(crate) fn clean_list(
                         unused_after_days: t.unused_after_days,
                         versions: t.unused.into_iter().map(ToolVersionItem::from).collect(),
                         open_checked_at: None,
+                        unreadable: String::new(),
                     }),
             }
         }
@@ -2282,15 +2309,17 @@ fn mark_live(list: &mut CleanList, name: &str, procs: &mut Option<crate::fleet::
     let built = crate::fleet::live_builds(&builds);
     let paths: Vec<&str> = list.items.iter().map(|i| i.path.as_str()).collect();
     let procs = procs.get_or_insert_with(crate::fleet::box_processes);
-    let used = procs.holders(name, &paths);
+    let held = procs.holders(name, &paths);
+    let used = &held.by;
     let sessions = procs.sessions(name);
     for item in list.items.iter_mut() {
         // A scratchpad is named for its session (SKEIN-1814).
-        item.session_running = item.kind == "scratchpad"
+        let pad = item.kind == "scratchpad";
+        item.session_running = pad
             && Path::new(&item.path)
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| sessions.contains_key(n));
+                .is_some_and(|n| sessions.by.contains_key(n));
         let building = lock_dir(item).is_some_and(|d| built.contains(&d));
         item.live = building || used.contains_key(&item.path);
         // A process found using it is named; a build seen only by its lock is cargo's (SKEIN-1475).
@@ -2299,6 +2328,14 @@ fn mark_live(list: &mut CleanList, name: &str, procs: &mut Option<crate::fleet::
             None if item.live => "a cargo build".to_string(),
             None => String::new(),
         };
+        // Nothing found using it, and a process of the box skein may not read, which may be: not
+        // known to be free, so live, and why (SKEIN-1899).
+        item.unreadable = match (item.live || item.session_running, &held.unreadable) {
+            (false, who) if !who.is_empty() => who.clone(),
+            (false, _) if pad => sessions.unreadable.clone(),
+            _ => String::new(),
+        };
+        item.live |= !item.unreadable.is_empty();
     }
 }
 
@@ -5189,6 +5226,56 @@ mod tests {
         pins
     }
 
+    /// **In a node repo with a tools area, the box's npm cache is listed as moved and its cargo
+    /// cache as its own** (SKEIN-1897). The launcher points `npm_config_cache` into the area for a
+    /// node repo and leaves `CARGO_HOME` the box's `~/.cargo` unless the repo is rust too, so the
+    /// cargo registry here is the one the box uses, and calling it moved would have it cleaned.
+    ///
+    /// What would make it fail: `moved` read as "the repo has an area" whatever its kinds (the
+    /// registry says moved); the kinds not read from the box's checkout (the npm cache says
+    /// nothing); `.npm/_cacache` given another kind in `MOVED_TO_REPO_TOOLS`.
+    #[test]
+    fn a_node_repos_cargo_cache_is_listed_as_live_and_its_npm_cache_as_moved() {
+        let _lock = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let _pins = repo_fleet(dir.as_ref());
+        let base: &Path = dir.as_ref();
+        let root = base.join("fleet");
+        let home = root.join("web-main").join("home");
+        let put = |p: PathBuf| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, vec![7u8; 16 * 1024]).unwrap();
+        };
+        put(home.join(".cargo/registry/cache/x"));
+        put(home.join(".npm/_cacache/content/x"));
+        put(root.join("web-main/tree/package.json"));
+        std::fs::create_dir_all(crate::fleet::repo_tools_dir("web")).unwrap();
+        let list = clean_list(
+            &crate::util::Name::new("web-main").unwrap(),
+            None,
+            &[("web-main".to_string(), true)].into_iter().collect(),
+            at(0),
+            &mut BTreeMap::new(),
+            &mut BTreeMap::new(),
+            &mut Some(crate::fleet::BoxProcesses::default()),
+        )
+        .expect("a box with a directory is listed");
+        let fact = |shown: &str| {
+            list.items
+                .iter()
+                .find(|i| i.shown == shown)
+                .unwrap_or_else(|| panic!("{shown} is not listed: {:?}", list.items))
+                .fact
+                .clone()
+        };
+        assert_eq!(
+            fact("~/.cargo/registry"),
+            "",
+            "a node repo's cargo cache, which the box still uses, is called moved"
+        );
+        assert_eq!(fact("~/.npm/_cacache"), crate::fleet::tidy::MOVED_FACT);
+    }
+
     /// **The fact the repo cache's clean turns on is read every tick, and "when it was last true"
     /// does not move while another box of the repo runs or cannot be told about** (SKEIN-1356).
     ///
@@ -5355,17 +5442,27 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        mark_open(&mut list, &mut BTreeMap::new(), at(1));
+        // The holder's table, not the machine's (`fleet::proc_table_of`).
+        let scan = |pids: &[u32], name: &str| {
+            let table = crate::fleet::proc_table_of(&base.join(name), pids);
+            let looked = crate::fleet::open_tool_files_under(&table, std::slice::from_ref(&area))
+                .map(|mut by| by.remove(&area.display().to_string()).unwrap_or_default());
+            BTreeMap::from([(area.display().to_string(), looked)])
+        };
+        mark_open(&mut list, &mut scan(&[holder.id()], "held"), at(1));
         holder.kill().ok();
         holder.wait().ok();
         let tools = list.repo_tools.clone().unwrap();
         assert!(tools.versions[0].open, "{tools:?}");
         assert_eq!(tools.open_checked_at, Some(stamp(at(1))));
 
-        mark_open(&mut list, &mut BTreeMap::new(), at(2));
+        mark_open(&mut list, &mut scan(&[], "free"), at(2));
         assert!(!list.repo_tools.as_ref().unwrap().versions[0].open);
         let mut blind = BTreeMap::new();
-        blind.insert(area.display().to_string(), None);
+        blind.insert(
+            area.display().to_string(),
+            Err(crate::fleet::Unlooked::Unlisted),
+        );
         mark_open(&mut list, &mut blind, at(3));
         assert_eq!(list.repo_tools.unwrap().open_checked_at, None);
     }

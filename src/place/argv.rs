@@ -179,16 +179,31 @@ impl Place {
             // carries that box's token or none, never the fleet's (SKEIN-1095; see
             // [`as_the_session_holds`]). After the guard, because it reads the anchor the guard
             // has just proved.
+            //
+            // **And past the hop, the crossing is walled in before it runs anything** (SKEIN-1898):
+            // `skein scope-signals` puts it in a Landlock domain of its own that scopes signals,
+            // as the launcher puts the session in one, and then becomes the command. AFTER
+            // `nsenter`, because a scoped process may not open another domain's namespaces, and
+            // the session's are the ones it is about to open. Its own domain and not the
+            // session's, since a domain cannot be joined: a crossing and the session cannot
+            // signal each other or read each other's `/proc`. A fleet with no skein installed at
+            // `fleet::skein_cli_path` crosses unscoped, as its boxes start unscoped.
+            //
+            // **And before the hop, it joins the box's cgroup** (SKEIN-1902; [`Self::join`]), so
+            // the order is: cgroup, namespaces, signal scope, command.
             Where::Shared { ns_pid, .. } => {
                 let mut argv = Self::path_pin();
                 argv.extend([
                     "bash".to_string(),
                     "-c".into(),
                     format!(
-                        "{}{}{}exec env \"${{skein_odd[@]}}\" SKEIN_IN_BOX=1 {} -- \"$@\"",
+                        "{}{}{}{}{}exec env \"${{skein_odd[@]}}\" SKEIN_IN_BOX=1 {} -- \
+                         ${{skein_scope[@]+\"${{skein_scope[@]}}\"}} \"$@\"",
                         self.guard(),
                         keep_only_listed(),
                         as_the_session_holds(*ns_pid),
+                        Self::scope(),
+                        self.join(),
                         self.nsenter()
                     ),
                     "bash".into(),
@@ -266,7 +281,81 @@ impl Place {
         })
     }
 
+    /// The shell that moves the crossing into the box's cgroup before it crosses (SKEIN-1902).
+    ///
+    /// **`nsenter` enters a box's namespaces and not its cgroup**, and the cgroup is what the
+    /// box is as a set of processes: its memory ceiling and floor, its CPU weight, the in-use scan
+    /// (`fleet::BoxProcesses`, which names a process's box by `/proc/<pid>/cgroup`) and the
+    /// `cgroup.kill` a stop writes. So everything skein started in a box from outside — a resume
+    /// agent and its builds, the pane observer, a git hook — ran beside the box rather than in it,
+    /// unbounded, unseen by the scan, and ended at stop only by the namespace sweep.
+    ///
+    /// It writes its own pid, `$$`, which every word after it keeps: `env`, `nsenter` and the
+    /// scope each `exec`, so the command the caller appends runs as this same process and
+    /// everything it starts is born in the box's cgroup. The box's processes live in its leaf,
+    /// `<box>/box` (`jobs::cgroup::BOX_LEAF`), when the launcher made one, and in `<box>` itself
+    /// when it did not, so that is the order it looks in.
+    ///
+    /// **Here, at fleet scope, before the hop**, for the reason the launcher writes the session's:
+    /// past `nsenter` the crossing is in the box's user namespace, where `sudo` has nothing to
+    /// escalate to. The box cgroups are root's, so the write is tried directly first (a tree a test
+    /// owns) and then through `sudo -n`, as `jobs::cgroup` writes them.
+    ///
+    /// **Nothing to join is not a refusal.** A box with no cgroup (`uncapped no-cgroup-root`,
+    /// `no-cgroup-delegation`) has none for a crossing either, and its `limits.state` already says
+    /// so; a write the sandbox refuses leaves the crossing where it was, as it always was, rather
+    /// than failing a command over its accounting. Quiet, because a crossing's stderr is the
+    /// command's.
+    ///
+    /// The path is spelled here rather than called from `fleet::box_cgroup`, as [`Self::scope`]
+    /// spells the skein path: `place` reaches into `fleet` for nothing (SKEIN-22). A test process
+    /// that has pinned no cgroup root joins nothing, for the reason [`Self::scope`] gives.
+    fn join(&self) -> String {
+        let pinned = std::env::var_os("SKEIN_TEST_CGROUP_ROOT").is_some_and(|v| !v.is_empty());
+        if crate::util::in_test() && !pinned {
+            return String::new();
+        }
+        let cg = sh_quote(&format!(
+            "{}/skein/{}",
+            crate::util::cgroup_root(),
+            self.name
+        ));
+        format!(
+            "skein_cg={cg}\n\
+             [ -d \"$skein_cg/box\" ] && skein_cg=\"$skein_cg/box\"\n\
+             if [ -f \"$skein_cg/cgroup.procs\" ]; then\n\
+             \x20 {{ echo $$ > \"$skein_cg/cgroup.procs\"; }} 2>/dev/null \\\n\
+             \x20   || sudo -n sh -c 'echo \"$1\" > \"$2\"' _ $$ \"$skein_cg/cgroup.procs\" \
+             >/dev/null 2>&1 || :\n\
+             fi\n"
+        )
+    }
+
     /// The `nsenter` invocation itself, without the guard in front of it.
+    /// The shell that sets `skein_scope` to the words that wall a crossing's signals in, after
+    /// the hop (SKEIN-1898; [`crate::scope`]): `<skein> scope-signals --quiet --`, or nothing
+    /// when skein is not installed in this fleet. Quiet, because the session has already said
+    /// whether this kernel can scope signals, and a crossing's stderr is the command's.
+    ///
+    /// A test process that has pinned no fleet root gets the empty answer rather than
+    /// [`crate::util::fleet_root`]'s refusal: building a crossing's words reads no fleet, and the
+    /// many tests that only inspect them pin none. A test that runs a crossing pins its root, and
+    /// is scoped exactly when it has put a skein there.
+    fn scope() -> String {
+        let pinned = std::env::var_os("SKEIN_FLEET_ROOT").is_some_and(|v| !v.is_empty());
+        if crate::util::in_test() && !pinned {
+            return "skein_scope=()\n".to_string();
+        }
+        // `fleet::skein_cli_path`'s spelling, written out here rather than called: `place` reaches
+        // into `fleet` for nothing else, and that edge was removed once (SKEIN-22).
+        let skein = sh_quote(&format!("{}/.skein/skein", crate::util::fleet_root()));
+        format!(
+            "skein_scope=()\n\
+             [ -f {skein} ] && [ -x {skein} ] && skein_scope=({skein} {verb} --quiet --)\n",
+            verb = crate::scope::VERB,
+        )
+    }
+
     fn nsenter(&self) -> String {
         match &self.at {
             Where::SandboxItself => String::new(),

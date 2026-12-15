@@ -728,10 +728,68 @@ def build_running(path, locks):
     return False
 
 
+def refused(err, base):
+    """Whether `err`, from a read under `base` (`/proc/<pid>`), is a refusal for a process that is
+    still there (SKEIN-1899): EACCES or EPERM, which Python raises as `PermissionError`, with the
+    pid present. A process that ended mid-read gives ENOENT or ESRCH instead, and is gone. A
+    process this box may not look into may hold anything, so it is never read as holding nothing."""
+    return isinstance(err, PermissionError) and os.path.exists(base)
+
+
+def process_paths(base):
+    """Every path the process at `base` (`/proc/<pid>`) runs (`exe`), works in (`cwd`), holds open
+    (`fd`) or has mapped (`maps`), as it spells them, as skein reads them (`fleet::process_paths`),
+    with " (deleted)" taken off. None when a read was refused for a process still there: then
+    what it holds cannot be told. What a process that ended cannot give is left out."""
+    named = []
+    for link in ("exe", "cwd"):
+        try:
+            named.append(os.readlink(os.path.join(base, link)))
+        except OSError as e:
+            if refused(e, base):
+                return None
+    try:
+        fds = os.listdir(os.path.join(base, "fd"))
+    except OSError as e:
+        if refused(e, base):
+            return None
+        fds = []
+    for fd in fds:
+        try:
+            named.append(os.readlink(os.path.join(base, "fd", fd)))
+        except OSError as e:
+            if refused(e, base):
+                return None
+    # A file mapped and closed, as a native module or a shared library is: the path is what
+    # follows the fifth field.
+    try:
+        for line in read_text(os.path.join(base, "maps")).splitlines():
+            bits = line.split(None, 5)
+            if len(bits) == 6 and bits[5].startswith("/"):
+                named.append(bits[5])
+    except OSError as e:
+        if refused(e, base):
+            return None
+    return [n[: -len(" (deleted)")] if n.endswith(" (deleted)") else n for n in named]
+
+
+def process_words(base, pid):
+    """A process as the words name it: `cargo (pid 1234)` from its `comm`, or `a process (pid
+    1234)` when that cannot be read."""
+    try:
+        comm = read_text(os.path.join(base, "comm")).strip()
+    except OSError:
+        comm = ""
+    return "%s (pid %d)" % (comm or "a process", pid)
+
+
 def holders(paths):
     """Which of `paths`, directories as this box sees them, one of this box's own processes runs
-    from, works in or holds a file in open now, as {path: "cargo (pid 1234)"}: the first such
-    process found. Empty when the box's processes cannot be listed.
+    from, works in or holds a file in open now, as ({path: "cargo (pid 1234)"}, unreadable): the
+    first such process found, and the first of the box's processes this box may not read, as
+    `sshd (pid 77)`, or None. Such a process may hold any of `paths` (SKEIN-1899), so a path no
+    process is found holding is cleared only while `unreadable` is None. Empty and None when the
+    box's processes cannot be listed.
 
     The process's own words for the paths, read through `/proc/<pid>` here inside the box, so its
     spelling is the box's, which `in_box` gives the listed paths too. Read for every item nothing
@@ -741,81 +799,58 @@ def holders(paths):
     cgroup = own_cgroup()
     pids = own_pids(cgroup) if cgroup is not None else None
     out = {}
+    unreadable = None
     for pid in pids or []:
         wanted = [p for p in paths if p not in out]
         if not wanted:
             break
         base = real("/proc/%d" % pid)
-        named = []
-        for link in ("exe", "cwd"):
-            try:
-                named.append(os.readlink(os.path.join(base, link)))
-            except OSError:
-                pass
-        try:
-            fds = os.listdir(os.path.join(base, "fd"))
-        except OSError:
-            fds = []
-        for fd in fds:
-            try:
-                named.append(os.readlink(os.path.join(base, "fd", fd)))
-            except OSError:
-                pass
-        # A file mapped and closed, as a native module or a shared library is, as skein reads it
-        # (`fleet::process_paths`): the path is what follows the fifth field.
-        try:
-            for line in read_text(os.path.join(base, "maps")).splitlines():
-                bits = line.split(None, 5)
-                if len(bits) == 6 and bits[5].startswith("/"):
-                    named.append(bits[5])
-        except OSError:
-            pass
+        named = process_paths(base)
+        if named is None:
+            if unreadable is None:
+                unreadable = process_words(base, pid)
+            continue
         hit = None
         for name in named:
-            if name.endswith(" (deleted)"):
-                name = name[: -len(" (deleted)")]
             hit = next((p for p in wanted if name == p or under(name, p)), None)
             if hit is not None:
                 break
         if hit is None:
             continue
-        try:
-            comm = read_text(os.path.join(base, "comm")).strip()
-        except OSError:
-            comm = ""
-        out[hit] = "%s (pid %d)" % (comm or "a process", pid)
-    return out
+        out[hit] = process_words(base, pid)
+    return out, unreadable
 
 
 def running_sessions():
     """The sessions this box's processes run now, as {session id: "python3 (pid 1234)"}: the
     `CLAUDE_CODE_SESSION_ID` the agent's CLI puts in the environment of everything it starts (its
-    tools' shells, its MCP servers, this one among them), and the first process found carrying it.
-    None when the box's processes cannot be listed: then skein's word stands."""
+    tools' shells, its MCP servers, this one among them), and the first process found carrying it;
+    with the first of the box's processes whose environment this box may not read, as `sshd (pid
+    77)`, or None, since it may run any session (SKEIN-1899). None when the box's processes cannot
+    be listed: then skein's word stands."""
     cgroup = own_cgroup()
     pids = own_pids(cgroup) if cgroup is not None else None
     if pids is None:
         return None
     key = b"CLAUDE_CODE_SESSION_ID="
     out = {}
+    unreadable = None
     for pid in pids:
         base = real("/proc/%d" % pid)
         try:
             with open(os.path.join(base, "environ"), "rb") as f:
                 env = f.read()
-        except OSError:
+        except OSError as e:
+            if refused(e, base) and unreadable is None:
+                unreadable = process_words(base, pid)
             continue
         for var in env.split(b"\0"):
             if not var.startswith(key):
                 continue
             sid = var[len(key):].decode("utf-8", "replace")
             if sid and sid not in out:
-                try:
-                    comm = read_text(os.path.join(base, "comm")).strip()
-                except OSError:
-                    comm = ""
-                out[sid] = "%s (pid %d)" % (comm or "a process", pid)
-    return out
+                out[sid] = process_words(base, pid)
+    return out, unreadable
 
 
 def jobs_busy(locks):
@@ -933,6 +968,10 @@ def clean_rows(sig):
         elif lock_dir is not None and locks is not None and build_running(lock_dir, locks):
             why = "a build is running in it now"
             held.append(len(rows))
+        elif it.get("live") is True and held_by is None and isinstance(it.get("unreadable"), str) \
+                and it["unreadable"]:
+            # skein may not read one of this box's processes, so it cannot clear it (SKEIN-1899).
+            why = "skein cannot read %s to tell whether it is using it" % it["unreadable"]
         elif it.get("live") is True and held_by is not None and held_by.startswith("a skein-job"):
             # A queued job holds no file in it yet, so only skein's word names it (SKEIN-1609).
             why = "%s, and it stays until that job has run" % held_by
@@ -976,24 +1015,31 @@ def clean_rows(sig):
     free = [i for i, r in enumerate(rows) if r["safe_now"] and r["where"] == "box"]
     # A scratchpad whose session a process of this box runs now, though skein's tick said not.
     pads = [i for i in free if rows[i]["kind"] == SCRATCHPAD]
-    sessions = running_sessions() if pads else None
+    sessions, unread = (running_sessions() if pads else None) or ({}, None)
     for i in pads:
-        who = (sessions or {}).get(os.path.basename(rows[i]["path"]))
+        who = sessions.get(os.path.basename(rows[i]["path"]))
         if who is not None:
             rows[i]["safe_now"] = False
             rows[i]["why_not"] = "its session is running in this box: %s" % who
             rows[i]["session_running"] = True
+        elif unread is not None:
+            rows[i]["safe_now"] = False
+            rows[i]["why_not"] = "this box cannot read %s to tell whether it runs this session" % unread
     free = [i for i in free if rows[i]["safe_now"]]
     if free:
-        now = holders([rows[i]["in_box"] for i in free])
+        now, unread = holders([rows[i]["in_box"] for i in free])
         for i in free:
             who = now.get(rows[i]["in_box"])
             if who is not None:
                 rows[i]["safe_now"] = False
                 rows[i]["why_not"] = "%s in this box is using it now" % who
                 rows[i]["held_by"] = who
+            elif unread is not None:
+                # Not "holds nothing": a process this box may not read may hold it (SKEIN-1899).
+                rows[i]["safe_now"] = False
+                rows[i]["why_not"] = "this box cannot read %s to tell whether it is using it" % unread
     if held:
-        named = holders([rows[i]["in_box"] for i in held])
+        named, _ = holders([rows[i]["in_box"] for i in held])
         for i in held:
             who = named.get(rows[i]["in_box"])
             # Nothing found holding it now: skein's own name for what held it, a tick ago.
@@ -1063,6 +1109,9 @@ def clean_rows(sig):
                 why = "skein has not listed this box's disk lately; try again in a few minutes"
             elif v.get("open") is True:
                 why = "a box of this repo has a file in it open now"
+            elif checked is None and isinstance(rt.get("unreadable"), str) and rt["unreadable"]:
+                # One of a box's own processes skein may not read may have it open (SKEIN-1899).
+                why = "skein cannot read %s to tell whether it has a file in it open" % rt["unreadable"]
             elif checked is None or checked > SIBLINGS_FRESH_SECONDS:
                 why = "skein has not checked in the last few minutes whether a box of this repo has it open"
             else:
@@ -1070,6 +1119,8 @@ def clean_rows(sig):
                     mine = open_here(seen)
                 if mine is False:
                     why = "this box cannot read its own processes to tell whether one has it open"
+                elif isinstance(mine, str):
+                    why = "this box cannot read %s to tell whether it has a file in it open" % mine
                 elif any(p == v["rel"] or p.startswith(v["rel"] + "/") for p in mine):
                     why = "a process in this box has a file in it open now"
                 else:
@@ -1121,42 +1172,27 @@ def tools_view(fleet_path):
 def open_here(seen):
     """The files this box's own processes have open under the tools area `seen`, relative to it:
     what each runs, works in, holds open or has mapped. False when this box's process table cannot
-    be listed. skein looks at every box of the repo; this covers the minutes since it last did."""
+    be listed; the words for one of this box's own processes (its cgroup's) this box may not read,
+    as `sshd (pid 77)`, since it may have any of them open (SKEIN-1899). skein looks at every box
+    of the repo; this covers the minutes since it last did, so a process outside this box's cgroup
+    that cannot be read is skein's to judge."""
     proc = real("/proc")
     try:
         pids = [p for p in os.listdir(proc) if p.isdigit()]
     except OSError:
         return False
+    cgroup = own_cgroup()
+    own = set(own_pids(cgroup) or []) if cgroup is not None else set()
     out = set()
     prefix = seen.rstrip("/") + "/"
     for pid in pids:
         at = os.path.join(proc, pid)
-        paths = []
-        for link in ("exe", "cwd"):
-            try:
-                paths.append(os.readlink(os.path.join(at, link)))
-            except OSError:
-                pass
-        try:
-            fds = os.listdir(os.path.join(at, "fd"))
-        except OSError:
-            fds = []
-        for fd in fds:
-            try:
-                paths.append(os.readlink(os.path.join(at, "fd", fd)))
-            except OSError:
-                pass
-        try:
-            with open(os.path.join(at, "maps"), encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    parts = line.split(None, 5)
-                    if len(parts) == 6 and parts[5].startswith("/"):
-                        paths.append(parts[5].rstrip("\n"))
-        except OSError:
-            pass
+        paths = process_paths(at)
+        if paths is None:
+            if int(pid) in own:
+                return process_words(at, int(pid))
+            continue
         for p in paths:
-            if p.endswith(" (deleted)"):
-                p = p[: -len(" (deleted)")]
             if p.startswith(prefix):
                 out.add(p[len(prefix):])
             elif p == seen.rstrip("/"):

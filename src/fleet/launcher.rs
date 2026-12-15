@@ -384,36 +384,100 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
         (box_link_browsers_path(), KIT_LINK_BROWSERS_SH),
         (git_credential_helper_path(), GIT_CREDENTIAL_SH),
     ] {
-        let dir = path
-            .rsplit_once('/')
-            .map(|(d, _)| d)
-            .unwrap_or(crate::util::DEFAULT_FLEET_ROOT);
-        let script = format!(
-            "mkdir -p {} && cat > {} && chmod 755 {}",
-            sh_quote(dir),
-            sh_quote(&path),
-            sh_quote(&path)
-        );
-        // The fleet sandbox itself, not a box inside it — no namespace to enter.
-        own_sandbox(sandbox).write(&script, body.as_bytes(), Duration::from_secs(30))?;
+        install_file(sandbox, &path, body)?;
     }
     // skein's box plugin, beside the launcher and under the same read-only `.skein`, so the plugin
     // every box loads is always this build's (box-plugin §2.1, SKEIN-1056). Both of its variants,
     // the full one and the turn-state one a fleet with the switch off loads (SKEIN-1062).
     for (path, body) in crate::probes::plugin_install() {
-        let dir = path
-            .rsplit_once('/')
-            .map(|(d, _)| d)
-            .unwrap_or(crate::util::DEFAULT_FLEET_ROOT);
-        let script = format!(
-            "mkdir -p {} && cat > {} && chmod 755 {}",
-            sh_quote(dir),
-            sh_quote(&path),
-            sh_quote(&path)
-        );
-        own_sandbox(sandbox).write(&script, body.as_bytes(), Duration::from_secs(30))?;
+        install_file(sandbox, &path, &body)?;
     }
     Ok(())
+}
+
+/// Put one of [`install_launcher`]'s files in place, unless the sandbox already has exactly it.
+///
+/// **A file already holding these bytes at mode 755 is left alone** (SKEIN-1322). Each write is a
+/// shell of its own, and the install is 61 files today (four scripts and both plugin variants), run
+/// at server start and again at every box start, heal and relaunch. Timed in
+/// `tests/ui/onboarding.mjs`'s first box start on a dev box, that was 3.5 s of a 4.8 s start, about
+/// 57 ms a file, spent rewriting bytes the server's own start had just written. It is
+/// also safer than rewriting: `cat >` truncates `box-session.sh` while another box's launcher may
+/// be reading it, and bash reads a script as it runs it. The copy stays this build's, which is
+/// what the rewrite was for — a file that differs in a byte or in its mode is written as before.
+///
+/// Read from this process only when it is standing in that sandbox
+/// ([`crate::place::standing_in`]), where the sandbox's files are its own; any other address takes
+/// the write, which refuses it in-band.
+fn install_file(sandbox: &str, path: &str, body: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let already = crate::place::standing_in(sandbox).is_ok()
+        && std::fs::metadata(path)
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o7777 == 0o755)
+        && std::fs::read(path).is_ok_and(|on_disk| on_disk == body.as_bytes());
+    if already {
+        return Ok(());
+    }
+    let dir = path
+        .rsplit_once('/')
+        .map(|(d, _)| d)
+        .unwrap_or(crate::util::DEFAULT_FLEET_ROOT);
+    let script = format!(
+        "mkdir -p {} && cat > {} && chmod 755 {}",
+        sh_quote(dir),
+        sh_quote(path),
+        sh_quote(path)
+    );
+    // The fleet sandbox itself, not a box inside it — no namespace to enter.
+    own_sandbox(sandbox)
+        .write(&script, body.as_bytes(), Duration::from_secs(30))
+        .map_err(|why| install_failed(sandbox, path, dir, &why))
+}
+
+/// What [`install_file`] says when the write failed: the file, what it should be, and what is in
+/// its way when this process can see that (SKEIN-1905).
+///
+/// **The shell's words alone name nothing.** On a sandbox whose coreutils are uutils (Ubuntu
+/// 26.04), `mkdir -p <dir>` where `<dir>` is a plain file says `mkdir: Already exists` — no path —
+/// and that reached the `repairs` check and `server-started.json` as the whole reason. So the path
+/// and what was expected there lead, and the shell's words follow in brackets. Where this process
+/// stands in the sandbox, it looks for the component of the path that is not a directory, which is
+/// the cause in every case seen, rather than leaving the person to find it.
+fn install_failed(sandbox: &str, path: &str, dir: &str, why: &str) -> String {
+    let why = why.trim();
+    let blocker = crate::place::standing_in(sandbox)
+        .is_ok()
+        .then(|| not_a_directory_on(path))
+        .flatten();
+    match blocker {
+        Some(b) if b == path => format!(
+            "{path} should be a file of mode 755 that skein installs, but a directory is there \
+             ({why})"
+        ),
+        Some(b) => format!(
+            "{path} should be a file of mode 755 that skein installs in the directory {dir}, but \
+             {b} is not a directory ({why})"
+        ),
+        None => format!(
+            "{path} should be a file of mode 755 that skein installs in the directory {dir}, and \
+             writing it failed: {why}"
+        ),
+    }
+}
+
+/// The first thing on the way to `path` that is there and is not a directory — or `path` itself
+/// when it is a directory, where a file belongs. `None` when nothing in the way can be seen.
+fn not_a_directory_on(path: &str) -> Option<String> {
+    let target = std::path::Path::new(path);
+    if target.is_dir() {
+        return Some(path.to_string());
+    }
+    let mut ancestors: Vec<&std::path::Path> = target.ancestors().skip(1).collect();
+    ancestors.reverse();
+    ancestors
+        .into_iter()
+        .find(|a| a.exists() && !a.is_dir())
+        .map(|a| a.display().to_string())
 }
 
 #[cfg(test)]
@@ -562,6 +626,114 @@ mod tests {
                 .unwrap_or_else(|| panic!("nothing was installed at {path}"));
             assert_eq!(landed.1, body, "{path} was installed with other bytes");
         }
+    }
+
+    /// **A second install writes only what changed** (SKEIN-1322): a file whose bytes and mode
+    /// already match is not rewritten, and one that differs in either is.
+    ///
+    /// Driven through the seam with the production script itself, prefixed by a line that counts
+    /// it, so the files really land in the fixture fleet and the second install meets what the
+    /// first one left. What would make it fail: the comparison dropped from `install_file` (the
+    /// second install rewrites every file again, 3.5 s of every box start), or the mode left out of
+    /// it (a launcher a person made unexecutable stays that way and no box starts).
+    #[test]
+    fn a_second_install_rewrites_only_the_files_that_changed() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let count = home.join("writes");
+        let counted = count.clone();
+        let _stood_in = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            let script = argv.last().cloned().unwrap_or_default();
+            Some(vec![
+                "sh".to_string(),
+                "-c".into(),
+                format!("echo w >> {}; {script}", counted.display()),
+            ])
+        }));
+        let writes = || {
+            std::fs::read_to_string(&count)
+                .map(|s| s.lines().count())
+                .unwrap_or(0)
+        };
+
+        install_launcher("skein-fleet").expect("the first install");
+        let all = writes();
+        let files = 4 + crate::probes::plugin_install().len();
+        assert_eq!(
+            all, files,
+            "the first install did not write every file once"
+        );
+
+        install_launcher("skein-fleet").expect("the second install");
+        assert_eq!(
+            writes() - all,
+            0,
+            "a second install rewrote files that already held exactly these bytes"
+        );
+
+        let launcher = box_session_path();
+        let hooks = crate::probes::plugin_install()[1].0.clone();
+        let mut bytes = std::fs::read(&launcher).unwrap();
+        bytes.push(b'\n');
+        std::fs::write(&launcher, bytes).unwrap();
+        std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(0o644)).unwrap();
+        install_launcher("skein-fleet").expect("the third install");
+        assert_eq!(
+            writes() - all,
+            2,
+            "a file that differed in its bytes or its mode was not written again, or more than those two were"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&launcher).unwrap(),
+            stamped_launcher(),
+            "the changed launcher was not put back"
+        );
+        assert_eq!(
+            std::fs::metadata(&hooks).unwrap().permissions().mode() & 0o777,
+            0o755,
+            "the file made 644 was not made executable again"
+        );
+    }
+
+    /// **A launcher that could not be installed says which file, what it should be, and what is in
+    /// its way** (SKEIN-1905). The fleet's `.skein` is a plain file here, so the `mkdir -p` the
+    /// install runs fails; on uutils its words are `mkdir: Already exists` and nothing else, which
+    /// is what the `repairs` check and `server-started.json` used to carry. Driven through the seam
+    /// with the production script, so the shell really fails on the real path.
+    ///
+    /// What would make this fail: the error going back to the shell's words alone, or the search
+    /// for what is in the way naming the wrong component (or none).
+    #[test]
+    fn an_install_that_failed_names_the_file_and_what_is_in_its_way() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        let root = home.join("fleet");
+        env.set("SKEIN_FLEET_ROOT", &root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(".skein"), "not a directory").unwrap();
+        let _stood_in = crate::place::seam::install(Box::new(|argv: &[String]| {
+            let script = argv.last().cloned().unwrap_or_default();
+            Some(vec!["sh".to_string(), "-c".into(), script])
+        }));
+
+        let said = install_launcher("skein-fleet").expect_err("an install over a file succeeded");
+        let dot = root.join(".skein");
+        assert!(
+            said.starts_with(&format!(
+                "{} should be a file of mode 755 that skein installs in the directory {}, but {} \
+                 is not a directory (",
+                box_session_path(),
+                dot.display(),
+                dot.display()
+            )),
+            "{said}"
+        );
     }
 
     /// The marker line and the report have to agree, because nothing later can catch it if they do

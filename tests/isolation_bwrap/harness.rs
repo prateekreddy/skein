@@ -141,6 +141,24 @@ pub(super) fn store_record_block() -> String {
     format!("{}\n{}", launcher_helpers(), lines[from..=to].join("\n"))
 }
 
+/// The launcher's signal wall (SKEIN-1898), lifted the same way: from `scope_cmd=()` to its `fi`,
+/// which decides the words the launcher's `exec bwrap` puts in front of the session. The runner
+/// puts them in front of the probe the same way, so the probe runs where the session would.
+pub(super) fn scope_block() -> String {
+    let src = fs::read_to_string(script("box-session.sh")).unwrap();
+    let lines: Vec<&str> = src.lines().collect();
+    let from = lines
+        .iter()
+        .position(|l| *l == "scope_cmd=()")
+        .expect("the launcher's signal wall moved");
+    let to = lines[from..]
+        .iter()
+        .position(|l| *l == "fi")
+        .map(|i| from + i)
+        .expect("the signal wall has no end");
+    lines[from..=to].join("\n")
+}
+
 /// The launcher's start-up announcements, lifted the same way.
 ///
 /// One block holding both: the workshop box's banner and the uncovered box's, which is how they
@@ -279,6 +297,19 @@ impl Fleet {
     /// The fleet skein-server runs inside (delivery §3 4c): box state lives on the VOLUME the
     /// server is given, beside the fleet's credentials — so the path the sandbox mounts is an
     /// ancestor of the two directories a box owns, which is the case the cover used to skip.
+    /// [`Fleet::make`], with skein installed where the launcher looks for it, so a box this fleet
+    /// starts is walled in by `skein scope-signals` as a real one is (SKEIN-1898). A link to this
+    /// build's `skein`, which every box sees at its own path because the binds keep `/` whole.
+    pub(super) fn make_scoped(tag: &str) -> Fleet {
+        let f = Fleet::build(tag, false);
+        std::os::unix::fs::symlink(
+            env!("CARGO_BIN_EXE_skein"),
+            f.fleet_root.join(".skein/skein"),
+        )
+        .unwrap();
+        f
+    }
+
     pub(super) fn make_on_volume(tag: &str) -> Fleet {
         Fleet::build(tag, true)
     }
@@ -545,6 +576,7 @@ impl Fleet {
     fn runner(&self, born: Born, mounts: &[PathBuf], probe: &str, args: &[String]) -> String {
         let block = isolation_block();
         let store_record = store_record_block();
+        let scope = scope_block();
         let quoted: Vec<String> = args.iter().map(|a| skein::util::sh_quote(a)).collect();
         let record_bind = format!(
             "--bind {} {}",
@@ -587,7 +619,9 @@ impl Fleet {
              {block}\n\
              tree=\"$root/tree\"\n\
              {store_record}\n\
-             exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} -- /bin/sh -c {probe} skein-probe {args}\n",
+             {scope}\n\
+             exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} -- \
+             ${{scope_cmd[@]+\"${{scope_cmd[@]}}\"}} /bin/sh -c {probe} skein-probe {args}\n",
             tmp = skein::util::sh_quote(box_tmp.to_string_lossy().as_ref()),
             record = record_bind,
             root = skein::util::sh_quote(self.fleet_root.join("web-main").to_string_lossy().as_ref()),

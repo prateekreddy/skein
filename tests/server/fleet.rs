@@ -87,6 +87,66 @@ fn a_server_heals_the_fleet_root_it_was_given_and_refuses_when_given_none() {
     );
 }
 
+/// **A start whose fleet repair failed still serves, and says so where a test reads readiness**
+/// (SKEIN-795).
+///
+/// Both halves are the product's choice, argued at `skein::health::record_start`: the server
+/// binds anyway, because refusing would strand the person behind a doorway restart loop, and the
+/// start record carries the failure, because an answer alone cannot. The repair is made to fail
+/// for certain rather than by load: `<root>/.skein` is a plain file, so the launcher's
+/// `mkdir -p` cannot make its directory. The record carries the repair's own words, which name
+/// the file it could not install and the path in its way (SKEIN-1905): the shell's alone were
+/// `mkdir: Already exists`, naming nothing.
+///
+/// **What makes it fail**, run rather than reasoned about: `record_start` writing `ok: true`
+/// whatever `heal_fleet` returned lets [`its_start_repaired_the_fleet`] return, and the
+/// `expect_err` below fires; the install's error going back to the shell's words alone fails the
+/// last assertion.
+#[test]
+fn a_start_whose_fleet_repair_failed_serves_and_is_not_taken_for_ready() {
+    let home = token_home("heal-failed");
+    let root = fleet_root_in(&home);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(".skein"), "not a directory").unwrap();
+    let (child, addr) = handed(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", &root)
+            // The warden too, where nothing listens — see the first spawn above.
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_REGISTRY", "")
+            .env_remove("SKEIN_SHARED")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let mut kid = Kid(child);
+    // It serves: a repair that failed is not a reason to refuse the cockpit that reports it.
+    until_it_answers(&mut kid.0, &addr);
+
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        its_start_repaired_the_fleet(&kid.0, &addr, home.path())
+    }));
+    let payload = caught
+        .expect_err("a start whose launcher could not be written was taken for a ready server");
+    let said = payload
+        .downcast::<String>()
+        .map(|s| *s)
+        .unwrap_or_else(|_| String::from("<the panic carried no message>"));
+    let dot = root.join(".skein");
+    assert!(
+        said.contains("fleet repair failed")
+            && said.contains(&format!(
+                "{}/box-session.sh should be a file of mode 755 that skein installs in the \
+                 directory {}, but {} is not a directory (",
+                dot.display(),
+                dot.display(),
+                dot.display()
+            )),
+        "it refused, but not by naming the repair, the file it could not install and what is in \
+         its way: {said}"
+    );
+}
+
 /// **The teardown stops the supervisor; removing the directory is not what stops it** (SKEIN-765).
 ///
 /// The distinction is the whole test, and it is the one a leak count taken after a *passing* run

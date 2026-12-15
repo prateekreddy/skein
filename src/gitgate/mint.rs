@@ -1625,6 +1625,14 @@ mod tests {
         fake_app(&home, &mut env);
         identities_and_repos(&[("me", "Personal", &[], true)], &[("c/three", "me")]);
         let why = mint_token_from("c/three").unwrap_err();
+        if !crate::testutil::pinned_refusal(
+            &why,
+            &["the App is not installed on c/three: GitHub", "404"],
+            &[crate::testutil::NO_CURL],
+            "a repository the App is not on gets the install sentence",
+        ) {
+            return;
+        }
         assert!(
             why.starts_with("the App is not installed on c/three: GitHub")
                 && why.contains("404")
@@ -1644,6 +1652,17 @@ mod tests {
         fake_app(&home, &mut env);
         identities_and_repos(&[("me", "Personal", &[], true)], &[("d/four", "me")]);
         let why = mint_token_from("d/four").unwrap_err();
+        if !crate::testutil::pinned_refusal(
+            &why,
+            &[
+                "GitHub refused the App's own credentials while looking up d/four (",
+                "401",
+            ],
+            &[crate::testutil::NO_CURL],
+            "a refused App key gets the credentials sentence",
+        ) {
+            return;
+        }
         assert!(
             why.starts_with("GitHub refused the App's own credentials while looking up d/four (")
                 && why.contains("401")
@@ -1664,6 +1683,17 @@ mod tests {
         fake_app(&home, &mut env);
         identities_and_repos(&[("me", "Personal", &[], true)], &[("e/five", "me")]);
         let why = mint_token_from("e/five").unwrap_err();
+        if !crate::testutil::pinned_refusal(
+            &why,
+            &[
+                "GitHub would not say whether the App is installed on e/five (",
+                "403",
+            ],
+            &[crate::testutil::NO_CURL],
+            "another refused lookup says GitHub would not say",
+        ) {
+            return;
+        }
         assert!(
             why.starts_with("GitHub would not say whether the App is installed on e/five (")
                 && why.contains("403")
@@ -2663,9 +2693,12 @@ mod tests {
         let key = home.join("garbage.pem");
         std::fs::write(&key, "not a key").unwrap();
         let why = sign_jwt("{}", &key.to_string_lossy()).err().unwrap();
-        assert!(
-            why.contains("could not sign the App JWT") && why.contains("set the App up again"),
-            "{why}"
+        // No `return` on a skip: what follows is about discarding tokens, which needs no openssl.
+        crate::testutil::pinned_refusal(
+            &why,
+            &["could not sign the App JWT", "set the App up again"],
+            &[crate::testutil::NO_OPENSSL],
+            "a key openssl cannot use says to set the App up again",
         );
 
         let dir = home.join("tokens");

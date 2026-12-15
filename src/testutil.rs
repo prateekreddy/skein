@@ -471,6 +471,28 @@ fn sweep_stale_runs() {
     });
 }
 
+/// Close a listener so that a connect to its socket file is refused from now on, **whatever else
+/// in this process is doing** (SKEIN-1900).
+///
+/// `drop` alone does not promise that. It closes this thread's descriptor, but tests run in
+/// parallel and some of them spawn processes, and a child between its `fork` and its `exec` holds a
+/// copy of every descriptor this process has, close-on-exec or not: the flag fires at the `exec`.
+/// Until then the socket is still open, still listening, and a connect to it lands in its backlog
+/// and succeeds. Under load that window is long enough to see, and the liveness sweep, asking
+/// exactly that question, read a box whose listener had been dropped as running (CI run
+/// 49484564424). Shutting the socket down first marks the socket itself rather than one descriptor
+/// of it, and a unix stream connect to a listener shut down for reading is refused however many
+/// copies are still open.
+pub(crate) fn close_listener(listener: std::os::unix::net::UnixListener) {
+    use std::os::fd::AsRawFd;
+    // Not asserted: that refusal is Linux's (its unix connect checks whether the listener was shut
+    // down for reading), which is where these tests run in CI. A kernel that answers `ENOTCONN` for a
+    // listening socket leaves the drop below as all there is, which is what this did before.
+    // SAFETY: a valid descriptor this function owns until the drop below.
+    let _ = unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
+    drop(listener);
+}
+
 /// An RFC3339 timestamp `s` seconds in the past — for ageing a signal without sleeping.
 pub(crate) fn secs_ago(s: i64) -> String {
     (Utc::now() - chrono::Duration::seconds(s)).to_rfc3339()
@@ -1240,4 +1262,45 @@ mod tests {
              `ignored` would: {said}"
         );
     }
+
+    /// **A closed listener refuses even while a forked child still holds a copy of it**, which is
+    /// the window SKEIN-1900 fell through: a sibling test's spawn, between its `fork` and its
+    /// `exec`. The fork is made by hand here so the window is held open for as long as the check
+    /// takes rather than hoped for.
+    ///
+    /// What makes it fail: the `shutdown` taken out of [`close_listener`], leaving the bare `drop`
+    /// the two liveness tests used to do. The connect then succeeds into the child's copy.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_closed_listener_refuses_while_a_forked_child_holds_a_copy() {
+        let dir = tempdir();
+        let sock = dir.join("held.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).expect("a listener");
+        // SAFETY: the child calls only async-signal-safe functions, and is killed and reaped below.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0, "fork: {}", std::io::Error::last_os_error());
+        if child == 0 {
+            // The child of a spawn that has not reached its `exec` yet: every descriptor, held.
+            unsafe {
+                libc::pause();
+                libc::_exit(0);
+            }
+        }
+        close_listener(listener);
+        let connected = std::os::unix::net::UnixStream::connect(&sock);
+        unsafe {
+            libc::kill(child, libc::SIGKILL);
+            libc::waitpid(child, std::ptr::null_mut(), 0);
+        }
+        assert!(
+            connected.is_err(),
+            "a connect reached a listener this process closed, through a forked child's copy of it \
+             — the liveness sweep would read that box as running"
+        );
+    }
 }
+
+// A test that pins one refusal recognises the others its action can give: one file for both test
+// tiers, like `box_script` above (SKEIN-946).
+mod refusal;
+pub(crate) use refusal::{pinned_refusal, NO_CURL, NO_OPENSSL};

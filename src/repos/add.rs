@@ -1207,10 +1207,14 @@ mod tests {
         let why = github
             .add(Some("private"), AddToken::Credential(&first))
             .expect_err("shared although GitHub said it cannot push");
-        assert!(
-            why.contains("the token acme/first uses cannot push to acme/private"),
-            "{why}"
-        );
+        if !crate::testutil::pinned_refusal(
+            &why,
+            &["the token acme/first uses cannot push to acme/private"],
+            &[crate::testutil::NO_CURL],
+            "a token GitHub says cannot push is not shared at add",
+        ) {
+            return;
+        }
         assert!(
             !why.contains(LET_IN),
             "the refusal carries the token: {why}"
