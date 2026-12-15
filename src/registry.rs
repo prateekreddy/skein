@@ -350,7 +350,8 @@ mod tests {
         fs::create_dir_all(work.join(".git")).unwrap();
         fs::write(legacy.join("sandboxes.json"), "{}").unwrap();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_FLEET_ROOT", root.join("fleet"));
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", root.join("fleet"));
         env::set_var("SKEIN_REGISTRY", legacy.join("sandboxes.json"));
         // The box's own entry, in its reports (SKEIN-1948). The store's `sandboxes.json` says
         // otherwise, and is not read: any box of the repo can write it.
@@ -385,7 +386,6 @@ mod tests {
         );
 
         env::remove_var("SKEIN_HOME");
-        env::remove_var("SKEIN_FLEET_ROOT");
         env::remove_var("SKEIN_REGISTRY");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }

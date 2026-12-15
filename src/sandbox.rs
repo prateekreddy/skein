@@ -486,8 +486,9 @@ fn forget_box_files(store: &Path, name: &str) {
 /// Remove `name` from `<store>/sandboxes.json` and append the removed entry to `history.jsonl`.
 ///
 /// `sandboxes.json` rather than whatever `$SKEIN_REGISTRY` spells, because that is the file every
-/// *reader* of a per-store registry opens ([`crate::mailbox::sandboxes_in`], and so `all_sandboxes`
-/// and the board through it). Delisting has to remove the entry from the file the board reads.
+/// reader of a per-store registry opens: `mailbox.sh` inside the box's siblings, asking whom it can
+/// mail. skein itself reads each box's own registry entry, in its reports (SKEIN-1948), which
+/// `forget_box_files` removes.
 fn delist_from_registry(store: &Path, name: &str) -> Result<(), String> {
     use fs2::FileExt;
     use std::io::Write as _;
