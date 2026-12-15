@@ -278,26 +278,6 @@ fn box_side_tests_do_not_run_on_this_platform_because_a_box_is_linux() {
 // The other kind of gate: a machine without a tool this suite drives
 // ---------------------------------------------------------------------------------------------
 
-/// The workspace's other packages, as the directories `Cargo.toml`'s `members` line names —
-/// `warden` today. Read the way `tools/noskip-check.py::workspace_members` reads it, so the two
-/// gates agree on which test directories exist.
-fn workspace_members() -> Vec<String> {
-    let manifest =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
-            .expect("Cargo.toml is readable");
-    let Some(line) = manifest
-        .lines()
-        .find(|l| l.trim_start().starts_with("members"))
-    else {
-        return Vec::new();
-    };
-    line.split('"')
-        .skip(1)
-        .step_by(2)
-        .map(str::to_string)
-        .collect()
-}
-
 /// Every `tests/*.rs`, as (binary name, source).
 ///
 /// **And every `tests/<name>/main.rs`, as the one binary cargo builds from it**, with the source of
@@ -306,28 +286,15 @@ fn workspace_members() -> Vec<String> {
 /// A directory without a `main.rs` is not a binary: `tests/common/` is a module every binary
 /// declares, and is read where it is declared rather than here.
 ///
-/// **And every other workspace package's `tests/*.rs`** (SKEIN-1148): such a binary (the warden
-/// package has none since SKEIN-1515) skips through `common::skip` like any binary here, `cargo test --all` runs it, and
-/// `tools/noskip-check.py::attribute` keys its skips by the same file stem. So it is held to
-/// `REQUIREMENTS` by every clause below, and a stem two packages share is refused, because one row
-/// of `REQUIREMENTS` would then be answering for two binaries.
+/// Only this package's `tests/`: the warden package's one test binary, read here from SKEIN-1148,
+/// went in SKEIN-1515, and with it this scan and `tools/noskip-check.py`'s mapping (SKEIN-1935).
 fn integration_sources() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
-    let mut files: Vec<_> = std::iter::once(root.join("tests"))
-        .chain(
-            workspace_members()
-                .iter()
-                .map(|m| root.join(m).join("tests")),
-        )
-        .filter(|dir| dir.is_dir())
-        .flat_map(|dir| {
-            std::fs::read_dir(&dir)
-                .expect("a tests/ directory is readable")
-                .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .collect::<Vec<_>>()
-        })
+    let mut files: Vec<_> = std::fs::read_dir(root.join("tests"))
+        .expect("tests/ is readable")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "rs") || p.join("main.rs").is_file())
         .collect();
     files.sort();
@@ -351,18 +318,6 @@ fn integration_sources() -> Vec<(String, String)> {
         }
         out.push((name, std::fs::read_to_string(&file).unwrap_or_default()));
     }
-    let mut names: Vec<&str> = out.iter().map(|(n, _)| n.as_str()).collect();
-    names.sort();
-    let shared: Vec<&&str> = names
-        .windows(2)
-        .filter(|w| w[0] == w[1])
-        .map(|w| &w[0])
-        .collect();
-    assert!(
-        shared.is_empty(),
-        "two packages of the workspace each have a test binary called {shared:?}, and \
-         common::REQUIREMENTS and tools/noskip-check.py key a binary by that name alone"
-    );
     out
 }
 
