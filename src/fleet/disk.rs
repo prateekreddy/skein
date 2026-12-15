@@ -3054,6 +3054,7 @@ mod tests {
         /// exists to delete.
         const FILES: &[&str] = &[
             "box-session.sh",
+            "docker-shim.sh",
             "fleet-size",
             "git-credential-skein",
             "receive-mode",

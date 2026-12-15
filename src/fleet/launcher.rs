@@ -393,7 +393,7 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
 /// Put one of [`install_launcher`]'s files in place, unless the sandbox already has exactly it.
 ///
 /// **A file already holding these bytes at mode 755 is left alone** (SKEIN-1322). Each write is a
-/// shell of its own, and the install is 61 files today (four scripts and both plugin variants), run
+/// shell of its own, and the install is 62 files today (five scripts and both plugin variants), run
 /// at server start and again at every box start, heal and relaunch. Timed in
 /// `tests/ui/onboarding.mjs`'s first box start on a dev box, that was 3.5 s of a 4.8 s start, about
 /// 57 ms a file, spent rewriting bytes the server's own start had just written. It is
@@ -657,7 +657,7 @@ mod tests {
 
         install_launcher("skein-fleet").expect("the first install");
         let all = writes();
-        let files = 4 + crate::probes::plugin_install().len();
+        let files = 5 + crate::probes::plugin_install().len();
         assert_eq!(
             all, files,
             "the first install did not write every file once"
