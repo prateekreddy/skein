@@ -316,13 +316,15 @@ test("Save to this Mac is offered for commits no remote has, and says where the 
 // SKEIN-1720: one Restart, and skein chooses (SKEIN-1326). The row's `cover` is the only thing that
 // picks the whole box; the agent-only restart asks only of a working box (SKEIN-1262).
 test("Restart picks the agent alone unless the box started under an older cover, and asks only when it costs", () => {
-  const idle = boxRestartPlan({ name: "a", state: "idle", agent: "codex", cover: "", stale: [] }, groupOf);
+  // A runtime the page has no word for (none since Codex went, SKEIN-1511) is passed through as
+  // named, and called "the agent".
+  const idle = boxRestartPlan({ name: "a", state: "idle", agent: "other", cover: "", stale: [] }, groupOf);
   assert.equal(idle.whole, false);
   assert.equal(idle.path, "restart-agent");
-  assert.deepEqual(idle.body, { runtime: "codex" });
+  assert.deepEqual(idle.body, { runtime: "other" });
   assert.equal(idle.ask, false);
   assert.equal(idle.can, true);
-  assert.equal(idle.question, "Restart Codex in a?");
+  assert.equal(idle.question, "Restart the agent in a?");
   const working = boxRestartPlan({ name: "a", state: "working", agent: "claude" }, groupOf);
   assert.equal(working.ask, true);
   assert.equal(working.path, "restart-agent");

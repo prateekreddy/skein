@@ -563,8 +563,16 @@ fn a_box_on_its_engines_word_carries_no_caveat_about_its_screen() {
     place_a_running_box(RUNNING);
     skein::fleet::forget_fleet_liveness();
 
-    // The control: running, Claude, no engine signal and no observation, and the row says so. This
-    // is the caveat doing its job, and what proves the box below is one it would be said of.
+    // The control: running, Claude, a session its hooks saw start (SKEIN-1381: without one there is
+    // no session to have loaded a mod), no engine signal and no observation, and the row says so.
+    // This is the caveat doing its job, and what proves the box below is one it would be said of.
+    let started = chrono::Utc::now() - chrono::Duration::seconds(300);
+    fs::write(
+        status.join(format!("{RUNNING}.json")),
+        serde_json::json!({ "status": "waiting", "ts": started.to_rfc3339(), "box": RUNNING })
+            .to_string(),
+    )
+    .unwrap();
     let inferred = row_of(RUNNING);
     assert_eq!(
         (
@@ -723,26 +731,223 @@ fn a_box_at_work_says_what_it_was_asked_from_its_engine_and_the_title_only_witho
     assert!(wrong.is_empty(), "the task line:\n{}", wrong.join("\n"));
 }
 
-/// `engine_health` is what the cockpit shows as "mod not loaded": only for a running Claude box.
+/// **Whether skein's mod loaded is judged of the current session alone** (SKEIN-1381):
+/// `signals::mod_load`, whose `"absent"` the cockpit shows as "mod not loaded".
+///
+/// The session is the agent process the launch record names, started at `P`; the hook edge says a
+/// session of it started; the mod's file counts only when it beat after `P`. What would make each
+/// line fail is said beside it.
 #[test]
-fn mod_not_loaded_is_said_of_a_running_claude_box_only() {
-    use skein::signals::{engine_health, EngineRead, EngineSignal};
-    let some = EngineSignal::default();
-    assert_eq!(engine_health("claude", &EngineRead::Absent, true), "absent");
-    assert_eq!(
-        engine_health("claude", &EngineRead::Stale(some.clone()), true),
-        "stale"
+fn mod_not_loaded_is_said_of_the_current_session_only() {
+    use skein::signals::{mod_load, AgentLaunch, EngineRead, EngineSignal, LaunchEvent, ModLoad};
+    let now = chrono::Utc::now().timestamp();
+    let at = |ago: i64| {
+        chrono::DateTime::from_timestamp(now - ago, 0)
+            .unwrap()
+            .to_rfc3339()
+    };
+    let sig = |seen_ago: i64| EngineSignal {
+        seen: at(seen_ago),
+        ..Default::default()
+    };
+    // The agent's process started 600 s ago.
+    let launch = AgentLaunch {
+        agent: "claude".into(),
+        event: LaunchEvent::Started,
+        at: now - 600,
+        trust_env: None,
+    };
+    let edge = |status: &str, ago: i64| Some((status.to_string(), now - ago));
+    let ask = |engine: &EngineRead, launch: Option<&AgentLaunch>, edge: Option<(String, i64)>| {
+        mod_load("claude", true, engine, launch, edge.as_ref(), now)
+    };
+    let mut wrong = Vec::new();
+    let mut check = |what: &str, got: ModLoad, want: ModLoad| {
+        if got != want {
+            wrong.push(format!("{what}: {got:?}, wanted {want:?}"));
+        }
+    };
+
+    // Loaded: the mod beat after the process started. Fails if a fresh file is not believed.
+    check(
+        "a mod beating in this session",
+        ask(
+            &EngineRead::Fresh(sig(5)),
+            Some(&launch),
+            edge("waiting", 590),
+        ),
+        ModLoad::Loaded,
     );
-    assert_eq!(engine_health("claude", &EngineRead::Fresh(some), true), "");
-    assert_eq!(
-        engine_health("other", &EngineRead::Absent, true),
-        "",
-        "a runtime that loads no mod gets nothing from it, so its absence is not news"
+    // Not loaded: the hooks saw this process's session start, long ago, and the mod wrote nothing.
+    // Fails if a session with no mod file is not said.
+    check(
+        "a session with no mod",
+        ask(&EngineRead::Absent, Some(&launch), edge("waiting", 590)),
+        ModLoad::NotLoaded,
     );
+    // No session yet: the process is up and no hook has said a session of it started (booting, a
+    // sign-in screen). Fails if no session is read as a session without a mod.
+    check(
+        "a process with no session yet",
+        ask(&EngineRead::Absent, Some(&launch), None),
+        ModLoad::NoSession,
+    );
+    // Nor is the last process's edge a session of this one: `ended`, or written before `P`.
+    check(
+        "the last session's end",
+        ask(&EngineRead::Absent, Some(&launch), edge("ended", 590)),
+        ModLoad::NoSession,
+    );
+    check(
+        "the last process's edge",
+        ask(&EngineRead::Absent, Some(&launch), edge("working", 700)),
+        ModLoad::NoSession,
+    );
+    // A restart leaves the last session's mod file, which beat until before `P`: it is not this
+    // session's mod, stale or fresh. Fails if the file is believed without asking when it beat.
+    check(
+        "the last session's file, stale",
+        ask(
+            &EngineRead::Stale(sig(620)),
+            Some(&launch),
+            edge("waiting", 590),
+        ),
+        ModLoad::NotLoaded,
+    );
+    check(
+        "the last session's file, still fresh",
+        ask(
+            &EngineRead::Fresh(sig(610)),
+            Some(&launch),
+            edge("waiting", 590),
+        ),
+        ModLoad::NotLoaded,
+    );
+    check(
+        "this session's mod gone quiet",
+        ask(
+            &EngineRead::Stale(sig(300)),
+            Some(&launch),
+            edge("waiting", 590),
+        ),
+        ModLoad::Stale,
+    );
+    // The moment between the hooks' `started` and the mod's own write: within the grace of the
+    // process's start, nothing is said. Fails if the grace is dropped.
+    let young = AgentLaunch {
+        at: now - 10,
+        ..launch.clone()
+    };
+    check(
+        "a session seconds old",
+        ask(&EngineRead::Absent, Some(&young), edge("waiting", 5)),
+        ModLoad::NoSession,
+    );
+    // No launch record (a session made before the guard wrote one): the edge alone, with its grace.
+    check(
+        "no launch record, an old edge",
+        ask(&EngineRead::Absent, None, edge("waiting", 300)),
+        ModLoad::NotLoaded,
+    );
+    check(
+        "no launch record, a mod beating",
+        ask(&EngineRead::Fresh(sig(5)), None, edge("waiting", 300)),
+        ModLoad::Loaded,
+    );
+    // Only a running Claude box is asked at all.
+    check(
+        "another runtime",
+        mod_load(
+            "other",
+            true,
+            &EngineRead::Absent,
+            None,
+            edge("waiting", 300).as_ref(),
+            now,
+        ),
+        ModLoad::NotExpected,
+    );
+    check(
+        "a stopped box",
+        mod_load(
+            "claude",
+            false,
+            &EngineRead::Absent,
+            None,
+            edge("waiting", 300).as_ref(),
+            now,
+        ),
+        ModLoad::NotExpected,
+    );
+
+    assert!(wrong.is_empty(), "mod_load:\n{}", wrong.join("\n"));
     assert_eq!(
-        engine_health("claude", &EngineRead::Absent, false),
+        [
+            ModLoad::NotLoaded,
+            ModLoad::Stale,
+            ModLoad::NoSession,
+            ModLoad::Loaded
+        ]
+        .map(ModLoad::key),
+        ["absent", "stale", "", ""],
+        "the row's keys"
+    );
+}
+
+/// **The board says "mod not loaded" off the files the box really writes** (SKEIN-1381): the
+/// launch record, the hook edge and the mod's file, read by `board::load_views` for a running box.
+/// Fails if `engine_health` stops reading any one of the three, or reads the wrong box's.
+#[test]
+fn the_board_says_mod_not_loaded_only_once_a_session_started_without_it() {
+    let _env = common::env_lock();
+    let root = Scratch::boxes("skein-mod-loaded");
+    let mut pins = env_pins();
+    let status = fleet_with_the_box(&root, &mut pins);
+    const RUNNING: &str = "thing-running";
+    place_a_running_box(RUNNING);
+    skein::fleet::forget_fleet_liveness();
+    let health = || row_of(RUNNING).engine_health;
+    let edge = |state: &str, ago: i64| {
+        let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
+        fs::write(
+            status.join(format!("{RUNNING}.json")),
+            serde_json::json!({ "status": state, "ts": at.to_rfc3339(), "box": RUNNING })
+                .to_string(),
+        )
+        .unwrap();
+    };
+
+    // The agent's process started 300 s ago, and has no session yet.
+    write_launch_of(&status, RUNNING, "claude", "started", None, 300);
+    assert_eq!(
+        health(),
         "",
-        "a box that is not running has no session to load a mod into"
+        "a box with no session yet read as mod not loaded"
+    );
+
+    // Its session started, by the command hooks, and the mod never wrote.
+    edge("waiting", 290);
+    assert_eq!(health(), "absent", "a session with no mod was not said");
+
+    // The last session's mod file, beating until before this process started: not this session's.
+    let mut old = signal("waiting", 400);
+    old["box"] = RUNNING.into();
+    let file = status.join(format!("{RUNNING}.mod.json"));
+    fs::write(&file, old.to_string()).unwrap();
+    assert_eq!(
+        health(),
+        "absent",
+        "a restart's leftover mod file read as loaded"
+    );
+
+    // This session's mod, beating.
+    let mut beating = signal("waiting", 0);
+    beating["box"] = RUNNING.into();
+    fs::write(&file, beating.to_string()).unwrap();
+    assert_eq!(
+        health(),
+        "",
+        "a mod beating in this session was said not loaded"
     );
 }
 

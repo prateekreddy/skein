@@ -1357,6 +1357,26 @@ fn complaint(status: u16, body: &str) -> String {
     }
 }
 
+/// **The status GitHub answered with**, when `why` is the sentence [`json`] or [`complaint`] wrote
+/// for a non-2xx: "GitHub said {status}: …" or "GitHub answered {status}…". `None` for every other
+/// sentence, the rate limit's among them, since that one is worded without its status.
+///
+/// Read here, beside the two sentences that carry the status, so a caller asking "was this a 404"
+/// reads the number this module put there rather than matching its own copy of the wording
+/// (SKEIN-1864).
+pub fn answered_status(why: &str) -> Option<u16> {
+    let said = why
+        .strip_prefix("GitHub said ")
+        .or_else(|| why.strip_prefix("GitHub answered "))?;
+    let end = said
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(said.len());
+    match end {
+        3 => said[..3].parse().ok(),
+        _ => None,
+    }
+}
+
 /// `curl` present? Named here so the health report can ask without knowing how this module works.
 ///
 /// **Answered from PATH, not by running it** (SKEIN-1093). This used to spawn `curl --version` with
@@ -1743,7 +1763,7 @@ mod tests {
             json((503, r#"{"message":"Service Unavailable"}"#.into())).unwrap_err(),
             complaint(502, "<html>502 Bad Gateway</html>"),
             format!(
-                "the App is not installed on a/b: {}",
+                "GitHub could not be reached to mint a/b's App token ({})",
                 transport_failure(Some(92), "")
             ),
         ] {

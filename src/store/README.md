@@ -37,12 +37,10 @@ another repo is found and reached the same way, and that is the one thing that c
 between repos.
 
 Prefer it for anything conversational — it is synchronous, and the other box can answer
-rather than merely receive. The mailbox keeps the two jobs messaging cannot do, for a box
-of this repo, addressed by name:
-
-- **the box is not running.** A message needs a live session; mail waits on disk and is
-  delivered at the box's next turn boundary, whenever that is.
-- **the box's agent cannot be messaged.** A Codex box has no `SendMessage`; it reads mail.
+rather than merely receive. The mailbox keeps the job messaging cannot do, for a box of this
+repo, addressed by name: **the box is not running.** A message needs a live session; mail
+waits on disk and is delivered at the box's next turn boundary, whenever that is. (It had a
+second job, a Codex box with no `SendMessage`, until SKEIN-1511 removed Codex.)
 
 Durability is the real distinction: mail is a file, so it survives a box that dies before
 reading it. A message to a session that goes away is simply gone.
@@ -103,6 +101,11 @@ Managed by skein (don't edit):
     sessions/      sessions/<vmid>.json — the box's narrative signal (box-session.sh): the last
                    assistant message at Stop, or the prompt it's blocked on at Notification. This
                    is what the cockpit's inbox headline, fork-detector, and session digest read.
+                   Kept across a restart, removed when the box is destroyed: a later box of the
+                   same name would show it as its own last words.
+    tasks/         tasks/<vmid>.json — the box's in-progress TodoWrite item (box-task.sh), what its
+                   row says it is doing. Overwritten at each TodoWrite, and removed when the box is
+                   destroyed, for the reason sessions/ is.
     hook-log/      hook-log/<vmid>.jsonl — one heartbeat line per probe firing (appended before any
                    real work, size-rotated). How the cockpit tells "hooks broken" apart from "box
                    quiet": a Running box with no heartbeat and no status has dark hooks and gets a
@@ -121,7 +124,7 @@ Managed by skein (don't edit):
                    gitignored files into every checkout. Ones left in an old store are yours:
                    move what you still want from shared-rw/ to ../shared-home/.
 
-Everything under `journals/`, `diffs/`, `tasks/`, and `telemetry/` deliberately **outlives** the box
+Everything under `journals/`, `diffs/`, and `telemetry/` deliberately **outlives** the box
 that wrote it — skein's box-teardown path only ever cleans up *live* state (turn-status, launch
-spec, hook-log heartbeat, boot report), never these per-box histories. That's what makes them useful for reviewing past runs, not
+spec, hook-log heartbeat, boot report, narrative signal, current task), never these per-box histories. That's what makes them useful for reviewing past runs, not
 just the live one.

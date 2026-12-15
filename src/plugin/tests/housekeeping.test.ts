@@ -19,14 +19,16 @@ const LIST =
   'Which of these are stale is yours to judge: call `skein_clean` with `paths` set to the ones you choose, named as listed.'
 
 /** The engine and the box: a signal file `ago` seconds old whenever it is read, carrying
- * `housekeeping`, and the settings hooks beneath answering the Stop with `beneath`. */
-function engine(on: On, housekeeping: string, ago = 30, beneath: { block?: string } = {}) {
+ * `housekeeping` (or what it returns as it is read), and the settings hooks beneath answering the
+ * Stop with `beneath`. */
+function engine(on: On, housekeeping: string | (() => string), ago = 30, beneath: { block?: string } = {}) {
   const clock = mock.clock(on, { now: NOW })
   mock.env(on, { SKEIN_BOX: 'web-main', SKEIN_STATE: STATE })
   on('classic.Stop', () => beneath)
   on('fs.read', (_, e) => {
     if (e.path === `${STATE}/signals/resources.json`) {
-      return { value: JSON.stringify({ at: stamp(clock.now() - ago * 1000), asks: [], housekeeping }) }
+      const list = typeof housekeeping === 'string' ? housekeeping : housekeeping()
+      return { value: JSON.stringify({ at: stamp(clock.now() - ago * 1000), asks: [], housekeeping: list }) }
     }
     throw new Error(`no such file: ${e.path}`)
   })
@@ -40,7 +42,7 @@ const CONTINUED = { stop_hook_active: true, background_tasks: [] } as never
 // What would make it fail: the Stop not hooked for the list, the list not read from the signal
 // file, or not handed back as the block. Watched: with `housekeepingStop` not called in
 // register.tsx's `classic.Stop`, the first stop came back with no block and this failed.
-test('a stop is blocked once with skein\'s list, and not again in the day', async ($, on) => {
+test('a stop is blocked once with skein\'s list, and not again while the list stands', async ($, on) => {
   const clock = engine(on, LIST)
 
   expect((await $.classic.Stop(STOP)).block).toBe(LIST)
@@ -49,9 +51,47 @@ test('a stop is blocked once with skein\'s list, and not again in the day', asyn
   // A later stop inside the day goes.
   await clock.advance(60 * 60 * 1000)
   expect((await $.classic.Stop(STOP)).block).toBeUndefined()
-  // A day on, the list is given again.
+  // A day on, the same list still standing is not given again (SKEIN-1527).
   await clock.advance(24 * 60 * 60 * 1000)
-  expect((await $.classic.Stop(STOP)).block).toBe(LIST)
+  expect((await $.classic.Stop(STOP)).block).toBeUndefined()
+})
+
+// A long session, every turn ending in a Stop, the list there or not as skein's file says: one
+// block per crossing, however many stops it stands through (SKEIN-1527).
+//
+// What would make it fail: the list given again while it stands (the old daily repeat: `gone` not
+// required before a second list), a crossing never given again (`gone` never set by a Stop that
+// finds the fresh file with no list), or a stale file read as the list gone. Watched: with the
+// `!last.gone` condition dropped from `onStop`, the standing stretch gave three blocks, not one;
+// with the `list === ''` branch never recording `gone`, the second crossing gave none.
+test('a long session is given the list once per crossing, and at most once a day', async ($, on) => {
+  let list = LIST
+  const clock = engine(on, () => list)
+  const HOUR = 60 * 60 * 1000
+  /** `n` turns an hour apart, each ending in a Stop: the blocks they gave. */
+  const turns = async (n: number): Promise<string[]> => {
+    const said: string[] = []
+    for (let i = 0; i < n; i++) {
+      const { block } = await $.classic.Stop(STOP)
+      if (block !== undefined) said.push(block)
+      await clock.advance(HOUR)
+    }
+    return said
+  }
+
+  // Three days with the list standing: given once.
+  expect(await turns(72)).toEqual([LIST])
+  // Back under the line for a while: nothing.
+  list = ''
+  expect(await turns(10)).toEqual([])
+  // Over again, a new crossing, more than a day after the last list: given at once.
+  list = LIST
+  expect(await turns(5)).toEqual([LIST])
+  // Under and straight back over within the day: the crossing waits for the day, then is given once.
+  list = ''
+  expect(await turns(1)).toEqual([])
+  list = LIST
+  expect(await turns(48)).toEqual([LIST])
 })
 
 // What would make it fail: a stale file believed, or an empty list blocking the stop. Watched:

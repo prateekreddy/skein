@@ -400,6 +400,26 @@ pub fn published(kind: &Kind) -> Vec<String> {
     names
 }
 
+/// **The kind's stranded entries** (SKEIN-1863): real directories at the kind's top that are not
+/// the shape of one of its entries, by name, sorted. Not hidden, so a fill's staging is never one.
+///
+/// What publishes into the depot is skein alone, so such a directory was an entry once, of a shape
+/// this build no longer names: an agent CLI skein stopped running (`codex@0.166.0` after
+/// SKEIN-1511). [`published`] passes over it, so neither the view nor a clean ever offers it,
+/// though the disk walk still counts it (`fleet::disk`).
+pub fn stranded(kind: &Kind) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(kind_dir(kind))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .filter(|n| !n.starts_with('.') && !(kind.entry_is_nameable)(n))
+        .collect();
+    names.sort();
+    names
+}
+
 /// Is `name` a published entry of `kind`: the right shape, and a real directory, not a link.
 pub fn is_published(kind: &Kind, name: &str) -> bool {
     (kind.entry_is_nameable)(name)
@@ -535,6 +555,12 @@ pub fn remove_unused(
             if refused.len() == 1 { "is" } else { "are" }
         ));
     }
+    remove_now(kind, names)
+}
+
+/// Remove `names` from the kind's directory, each renamed out first so a box starting now finds
+/// it whole or gone. Only with [`FILLING`] held, by a caller that has checked every name.
+fn remove_now(kind: &Kind, names: &[String]) -> Result<Cleaned, String> {
     let trash = staging_root(kind).join(format!("clean-{}", std::process::id()));
     std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
     let mut done = Cleaned::default();
@@ -548,6 +574,34 @@ pub fn remove_unused(
         done.freed += bytes;
     }
     remove_tree(&trash)?;
+    Ok(done)
+}
+
+/// **Remove the kind's [`stranded`] entries no box binds, and forget them**, all under the depot's
+/// lock (SKEIN-1863).
+///
+/// `bound` is the kind's answer to "what does a box use", read once the lock is held; `Err` from it
+/// means it cannot say, and then nothing is removed. An entry it names stays, whatever its shape:
+/// a box placed before skein stopped running that CLI still records it, and the launcher bound it
+/// into that box. `forget` is handed the same set, still under the lock, to drop what the kind's
+/// own records hold for names it can no longer use, so nothing is forgotten that a box binds and
+/// no fill or clean runs between the removal and the forgetting.
+pub fn remove_stranded(
+    kind: &Kind,
+    bound: impl FnOnce() -> Result<std::collections::BTreeSet<String>, String>,
+    forget: impl FnOnce(&std::collections::BTreeSet<String>) -> Result<(), String>,
+) -> Result<Cleaned, String> {
+    let _one = FILLING.lock().unwrap_or_else(|p| p.into_inner());
+    let bound = bound()?;
+    let names: Vec<String> = stranded(kind)
+        .into_iter()
+        .filter(|n| !bound.contains(n))
+        .collect();
+    let done = match names.is_empty() {
+        true => Cleaned::default(),
+        false => remove_now(kind, &names)?,
+    };
+    forget(&bound)?;
     Ok(done)
 }
 

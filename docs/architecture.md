@@ -506,7 +506,7 @@ Two consequences to state rather than discover:
   and refusing the path removes the asymmetry instead of documenting it.
 - **Three host-side features read the working checkout directly** — `diff`, `moduledocs`,
   `codeowners`. They repoint at the mirror. That is a refactor, not a deletion, and it is budgeted
-  in `docs/delivery.md`. Done, through `repos::Tree` (`src/repos/mirror.rs:298`), and one thing had to be
+  in `docs/delivery.md`. Done, through `repos::Tree` (`src/repos/mirror.rs:319`), and one thing had to be
   separated to do it: the files a repo keeps **out of git** are not in any mirror. A list in the
   store, `shared-paths.txt`, once named them and each box's start put them in its checkout; that is
   gone (SKEIN-1619, `docs/decisions/project-files-go-in-shared.md`). Such a file goes in the repo's
@@ -983,19 +983,19 @@ says in as many words that the tree its user works in "is not in the sandbox at 
 stronger than the read-only bind it replaced.
 
 The cover was the second half, and it is built. The launcher is *given* the mount set, tmpfses every
-path in it (`src/box-session.sh:2590`) and binds back only the one store this box is entitled to
-(`src/box-session.sh:2598`) — the inversion §9.5.2 asks for, not an enumeration. So:
+path in it (`src/box-session.sh:2588`) and binds back only the one store this box is entitled to
+(`src/box-session.sh:2596`) — the inversion §9.5.2 asks for, not an enumeration. So:
 
 - **across repos, the file boundary holds for a covered box.** Another repo's store, launch specs
   and status are under a tmpfs. It does not hold for an **uncovered** one: a launcher already
   installed in a running sandbox predates the mount set and passes none, and that is deliberately
   read as "no cover" rather than "cover with nothing bound back", which would take every box's store
-  away (`src/box-session.sh:2565`). A fleet that has not had its boxes restarted onto a current
+  away (`src/box-session.sh:2563`). A fleet that has not had its boxes restarted onto a current
   launcher is still in the old state.
 - **the box → host code-execution path has lost both of its named instances, and its shape
   survives.** The two host-side git calls this section cited ran against a repo's *working checkout*
   — module notes and a repo pull. Neither exists: the diff reads the mirror through `repos::Tree`
-  (`src/repos/mirror.rs:298`), as the module notes and CODEOWNERS did until they went, and the
+  (`src/repos/mirror.rs:319`), as the module notes and CODEOWNERS did until they went, and the
   repo pull that once fetched the mirror is gone. What has not changed is that skein still runs git **on the
   host** against a tree inside `~/.skein/repos` — the mirror, via `fetch_mirror` — so a box that
   could write that mirror's `config` would still get execution as the host user at the next fetch.
@@ -1139,7 +1139,7 @@ which needs a requirement rather than an inference:
   refused, it serves nothing but the reason, on every path, rather than starting normally. "In-fleet"
   is read off one signal, `SKEIN_LISTEN_INHERITED_ONLY=1` (`src/doorway.rs:64`) — not
   `SKEIN_IN_FLEET`, dead since SKEIN-643 and present in this tree only as comments. `spawn` in
-  `src/server-doorway.py:218` sets it on the server's environment at the `exec` that hands the
+  `src/server-doorway.py:242` sets it on the server's environment at the `exec` that hands the
   listening descriptor down, and nothing else in the tree writes it. A box cannot forge it either
   way: an environment is written only by whoever execs the process, the cockpit is exec'd by the
   doorway inside the sandbox, and no box execs the cockpit — so there is nothing a box can set to

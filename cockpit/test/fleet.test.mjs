@@ -77,6 +77,23 @@ test("each box's row joins its load by name and leaves blank what nothing measur
   assert.deepEqual(byRepo.map(r => r.name), ["asks", "gone", "busy", "quiet"]);
 });
 
+// SKEIN-1381. What would make it fail: the hint not read from `engine_health`, said for "stale" (a
+// mod that loaded and went quiet, which the `not-reporting` state already says) or for no key (a
+// box with no session yet, or its mod loaded), or the state and its word changed by it.
+test("a box whose session started without skein's mod says so on its hint line, and only that", () => {
+  const rowOf = b => fleetRows([b], [], res, { groupOf, labelOf, engineState: boxEngineState, now: 0 })[0];
+  const bare = { name: "plain", repo: "web", state: "waiting", task: "", age: "3m" };
+  const without = rowOf({ ...bare, engine_health: "absent" });
+  assert.match(without.hint, /^Mod not loaded: /);
+  assert.match(without.hint, /read from the box's screen/);
+  assert.equal(without.label, rowOf(bare).label, "the state's word is the hooks' and the screen's");
+  assert.equal(without.group, rowOf(bare).group);
+  assert.equal(rowOf(bare).hint, "", "no session yet, or the mod loaded");
+  assert.equal(rowOf({ ...bare, engine_health: "stale" }).hint, "", "a mod gone quiet is the state's to say");
+  const starting = rowOf({ ...bare, state: "starting", engine_health: "absent", start: { step: "s", doing: "Cloning", number: 2, of: 7 } });
+  assert.equal(starting.hint, "Step 2 of 7: Cloning", "a start's step is the line it has");
+});
+
 // Rows spelled as `jobs::FleetView` serialises them.
 const view = {
   at: "2026-12-09T12:00:00Z", cores: 11, granted: 5, free: 0, lent: 1, running: true,

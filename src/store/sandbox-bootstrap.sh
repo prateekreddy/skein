@@ -102,7 +102,14 @@ mkdir -p "$home_proj" "$canonical_mem" 2>/dev/null || true
 if [ -L "$mem_link" ]; then
   [ "$(readlink "$mem_link")" = "$canonical_mem" ] || { rm -f "$mem_link"; ln -s "$canonical_mem" "$mem_link"; }
 elif [ -d "$mem_link" ]; then
-  cp -a "$mem_link"/. "$canonical_mem"/ 2>/dev/null || true   # rescue any box-local notes
+  # Rescue any box-local notes by READING them, through tar, never with cp (SKEIN-1528). This
+  # directory is under ~/.claude/projects, which box-session.sh binds from the host, so it is
+  # virtiofs, and Claude's memory tool has just written into it. On 2026-09-15 a just-written file
+  # on such a mount reported no blocks and no data to an extent probe, so cp (coreutils 9.7, with
+  # any --sparse or --reflink) copied it as one hole: the right size, every byte NUL. GNU tar reads
+  # each byte unless told --sparse. Not reproduced on 2026-12-14, so the cause is unconfirmed; a
+  # read costs nothing here, and a lost note is the person's.
+  tar -C "$mem_link" -cf - . 2>/dev/null | tar -C "$canonical_mem" -xf - 2>/dev/null || true
   # `${vmid:-unknown}` and not a skip: this suffix only keeps two rescued directories apart, and a
   # box that cannot name itself still has notes worth not overwriting.
   mv "$mem_link" "$mem_link.pre-skein.${vmid:-unknown}" 2>/dev/null || true

@@ -109,10 +109,22 @@ fn holds_pinned_browsers(item: &Path) -> bool {
         .any(|rel| std::fs::symlink_metadata(item.join(rel)).is_ok())
 }
 
+/// The variables that put a test's browsers wherever they name (SKEIN-1861), which
+/// [`PINNED_BROWSERS`]' fixed places cannot know: Playwright's, Puppeteer's and Cypress's. A value
+/// that is not an absolute path names no directory here: `PLAYWRIGHT_BROWSERS_PATH=0` is Playwright's
+/// own place inside the package, which [`PINNED_BROWSERS`] already has.
+const BROWSER_DIR_VARS: &[&str] = &[
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "PUPPETEER_CACHE_DIR",
+    "CYPRESS_CACHE_FOLDER",
+];
+
 /// Everything in box `name` that can be removed and made again, biggest first.
 ///
-/// Reading only; a running box is measured like any other.
-pub fn box_cleanables(name: &str) -> Result<Vec<Cleanable>, String> {
+/// Reading only; a running box is measured like any other. `procs` is the machine's process
+/// table: an item holding a directory one of the box's processes names in a [`BROWSER_DIR_VARS`]
+/// variable is never offered ([`BoxProcesses::browser_dirs`]).
+pub fn box_cleanables(name: &str, procs: &BoxProcesses) -> Result<Vec<Cleanable>, String> {
     if !crate::util::valid_name(name) {
         return Err(crate::util::box_name_refusal(name));
     }
@@ -170,6 +182,16 @@ pub fn box_cleanables(name: &str) -> Result<Vec<Cleanable>, String> {
         if offered {
             found.push((build, "build output"));
         }
+    }
+
+    // Browsers the box put elsewhere by a variable (SKEIN-1861): an item that is, or holds, one of
+    // those directories is a runtime, as one holding [`PINNED_BROWSERS`] is.
+    let browsers = procs.browser_dirs(name);
+    if !browsers.is_empty() {
+        found.retain(|(path, _)| {
+            std::fs::symlink_metadata(path)
+                .map_or(true, |m| !browsers.contains(&(m.dev(), m.ino())))
+        });
     }
 
     let mut out: Vec<Cleanable> = found
@@ -482,6 +504,62 @@ impl BoxProcesses {
                 let id = String::from_utf8_lossy(id).into_owned();
                 if !id.is_empty() && crate::util::valid_name(&id) {
                     out.entry(id).or_insert_with(|| named(&at, pid));
+                }
+            }
+        }
+        out
+    }
+
+    /// Every directory box `name`'s processes put browsers in by a [`BROWSER_DIR_VARS`] variable,
+    /// and every directory above each, by (device, inode): an item whose own is here is, or holds,
+    /// such a directory (SKEIN-1861).
+    ///
+    /// **The box's environment is its processes'.** skein lists a box's items from outside it,
+    /// and the launcher's `box-session.sh` exports `PLAYWRIGHT_BROWSERS_PATH` into the session
+    /// every process of the box inherits, so `/proc/<pid>/environ` holds both that and whatever
+    /// the box set for itself since — in a shell's profile, an agent's settings, a skein-job's
+    /// command. A value is spelled as the box spells it, so it is looked up through the process's
+    /// own root, as [`Self::holders`] does, once per (mount namespace, value). A directory that
+    /// does not exist holds no browsers; a variable set only on a command that has ended is not
+    /// seen.
+    pub fn browser_dirs(&self, name: &str) -> std::collections::HashSet<(u64, u64)> {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::MetadataExt;
+        let mut out = std::collections::HashSet::new();
+        let mut seen: std::collections::HashSet<(String, Vec<u8>)> = Default::default();
+        for pid in self.by_box.get(name).map(Vec::as_slice).unwrap_or_default() {
+            let at = self.proc_root.join(pid);
+            let Ok(env) = std::fs::read(at.join("environ")) else {
+                continue;
+            };
+            let mnt = std::fs::read_link(at.join("ns/mnt"))
+                .map(|l| l.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| format!("pid {pid}"));
+            let root = at.join("root");
+            for var in env.split(|b| *b == 0) {
+                let Some(value) = BROWSER_DIR_VARS.iter().find_map(|k| {
+                    var.strip_prefix(k.as_bytes())
+                        .and_then(|rest| rest.strip_prefix(b"="))
+                }) else {
+                    continue;
+                };
+                if !value.starts_with(b"/") || !seen.insert((mnt.clone(), value.to_vec())) {
+                    continue;
+                }
+                let dir = Path::new(std::ffi::OsStr::from_bytes(value));
+                if !std::fs::metadata(root.join(dir.strip_prefix("/").unwrap_or(dir)))
+                    .is_ok_and(|m| m.is_dir())
+                {
+                    continue;
+                }
+                for above in dir.ancestors() {
+                    let rel = above.strip_prefix("/").unwrap_or(above);
+                    if rel.as_os_str().is_empty() {
+                        break;
+                    }
+                    if let Ok(m) = std::fs::metadata(root.join(rel)) {
+                        out.insert((m.dev(), m.ino()));
+                    }
                 }
             }
         }
@@ -913,6 +991,29 @@ fn build_dirs(
     }
 }
 
+/// The cargo target directories under `dir`, found by [`build_dirs`]: never through a link and
+/// never off the device `dev`. `fleet::orphaned_builds` and `fleet::stale_builds` search with
+/// this, so a build directory is found by one rule wherever it is reported. Their own search
+/// followed links, so a box's link to a directory outside the box put that directory in a
+/// `find … -delete` printed under the box's name.
+pub(super) fn cargo_targets(
+    dir: &std::path::Path,
+    dev: u64,
+    depth: usize,
+) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    build_dirs(dir, dev, depth, &[], &mut found);
+    found
+        .into_iter()
+        .filter(|(path, by_name)| {
+            !by_name
+                && std::fs::symlink_metadata(path.join(CARGO_TARGET_MARKER))
+                    .is_ok_and(|m| m.is_file())
+        })
+        .map(|(path, _)| path)
+        .collect()
+}
+
 /// Whether `dir` is the packages of a Node install, `<prefix>/lib/node_modules` beside a
 /// `<prefix>/bin` (SKEIN-1609): Node's own, wherever it was unpacked (`~/opt/node-*`,
 /// `~/.nvm/versions/node/*`, `~/.local`), and npm's global prefix, where `npm install -g` puts the
@@ -936,8 +1037,11 @@ fn is_node_install(dir: &Path, dev: u64) -> bool {
 /// Box `name`'s [`box_cleanables`] and, for each cargo build directory on it, its
 /// [`OLD_BUILD_COPIES_KIND`] items: what a box is told it may clean. The box's settings list only [`box_cleanables`], so a person choosing
 /// everything is not shown one build directory twice.
-pub fn box_cleanables_with_parts(name: &str) -> Result<Vec<Cleanable>, String> {
-    let mut out = box_cleanables(name)?;
+pub fn box_cleanables_with_parts(
+    name: &str,
+    procs: &BoxProcesses,
+) -> Result<Vec<Cleanable>, String> {
+    let mut out = box_cleanables(name, procs)?;
     let box_dir = Path::new(&fleet_root()).join(name);
     let dev = {
         use std::os::unix::fs::MetadataExt;
@@ -1303,7 +1407,8 @@ mod tests {
     /// losing the grammar or the `skein ls` step.
     #[test]
     fn a_name_that_cannot_be_a_box_is_told_what_a_box_name_is() {
-        let why = box_cleanables("../web-main").expect_err("`..` is never a box name");
+        let why = box_cleanables("../web-main", &BoxProcesses::default())
+            .expect_err("`..` is never a box name");
         assert_eq!(why, crate::util::box_name_refusal("../web-main"));
         assert!(why.contains("a box name is at most 128 letters"), "{why}");
         assert!(why.contains("`skein ls` lists the boxes"), "{why}");
@@ -1521,7 +1626,8 @@ mod tests {
         let _lock = env_lock();
         let dir = tempdir();
         let (_root, _b, _pins) = planted(&dir);
-        let offered = box_cleanables("web-main").expect("a box with a directory is answerable");
+        let offered = box_cleanables("web-main", &BoxProcesses::default())
+            .expect("a box with a directory is answerable");
         let mut shown: Vec<(&str, &str)> =
             offered.iter().map(|c| (c.kind, c.shown.as_str())).collect();
         shown.sort();
@@ -1571,7 +1677,7 @@ mod tests {
         put(&pw.join(".links/marker"));
         put(&root.join("web-main/vartmp/lane/node_modules/left-pad/index.js"));
 
-        let offered: Vec<String> = box_cleanables("web-main")
+        let offered: Vec<String> = box_cleanables("web-main", &BoxProcesses::default())
             .expect("a box with a directory is answerable")
             .into_iter()
             .map(|c| c.shown)
@@ -1606,7 +1712,7 @@ mod tests {
         ] {
             put(&cli.join(rel));
         }
-        let scratch: Vec<String> = box_cleanables("web-main")
+        let scratch: Vec<String> = box_cleanables("web-main", &BoxProcesses::default())
             .unwrap()
             .into_iter()
             .filter(|c| c.kind == "scratchpad")
@@ -1650,7 +1756,7 @@ mod tests {
         std::fs::write(inside.join("a.js"), vec![7u8; 64 * 1024]).unwrap();
         std::fs::hard_link(inside.join("a.js"), inside.join("b.js")).unwrap();
 
-        let offered = box_cleanables("web-main").unwrap();
+        let offered = box_cleanables("web-main", &BoxProcesses::default()).unwrap();
         let size = |shown: &str| {
             offered
                 .iter()
@@ -1713,7 +1819,8 @@ mod tests {
         std::os::unix::fs::symlink(victim.join("skein"), part.join("skein")).unwrap();
 
         for name in ["whole-main", "part-main"] {
-            let offered = box_cleanables(name).expect("a box with a directory is answerable");
+            let offered = box_cleanables(name, &BoxProcesses::default())
+                .expect("a box with a directory is answerable");
             assert!(
                 offered.is_empty(),
                 "{name} offered what a link in its path leads to: {offered:?}"
@@ -1790,7 +1897,7 @@ mod tests {
         symlink(cache.join("npm"), home.join(".npm")).unwrap();
         std::fs::create_dir_all(home.join(".cargo")).unwrap();
         symlink(cache.join("cargo/registry"), home.join(".cargo/registry")).unwrap();
-        let offered = box_cleanables("web-main").unwrap();
+        let offered = box_cleanables("web-main", &BoxProcesses::default()).unwrap();
         assert!(
             offered.is_empty(),
             "a box's clean offered a path through a link into the repo cache: {offered:?}"
@@ -2043,7 +2150,7 @@ mod tests {
         let _lock = env_lock();
         let dir = tempdir();
         let (_b, debug, gone, _kept, _pins) = two_builds(&dir);
-        let offered = box_cleanables_with_parts("web-main").unwrap();
+        let offered = box_cleanables_with_parts("web-main", &BoxProcesses::default()).unwrap();
         let part = offered
             .iter()
             .find(|c| c.kind == OLD_BUILD_COPIES_KIND)
@@ -2054,7 +2161,7 @@ mod tests {
         assert_eq!(part.parts, want, "the wrong parts");
         assert!(part.bytes >= 4 * 8192, "{part:?}");
         assert!(
-            box_cleanables("web-main")
+            box_cleanables("web-main", &BoxProcesses::default())
                 .unwrap()
                 .iter()
                 .all(|c| c.kind != OLD_BUILD_COPIES_KIND),
@@ -2112,7 +2219,7 @@ mod tests {
         put(&lane.join("ci/node_modules/.cache/ms-playwright/chromium-1140/chrome"));
         put(&b.join("home/dist/notes.txt"));
 
-        let mut offered: Vec<String> = box_cleanables("web-main")
+        let mut offered: Vec<String> = box_cleanables("web-main", &BoxProcesses::default())
             .unwrap()
             .into_iter()
             .map(|c| c.shown)
@@ -2158,7 +2265,7 @@ mod tests {
         put(&home.join(".cache/ms-playwright/chromium-1140/chrome-linux/chrome"));
         put(&root.join("web-main/tree/web/lib/node_modules/left-pad/index.js"));
         put(&root.join("web-main/vartmp/lane/node_modules/left-pad/index.js"));
-        let offered: Vec<String> = box_cleanables("web-main")
+        let offered: Vec<String> = box_cleanables("web-main", &BoxProcesses::default())
             .unwrap()
             .into_iter()
             .map(|c| c.shown)
@@ -2224,6 +2331,68 @@ mod tests {
                     "a skein-job running in it (cargo test)".to_string()
                 ),
             ]
+        );
+    }
+
+    /// **Browsers a box put elsewhere by a variable are never offered** (SKEIN-1861): one of the
+    /// box's processes carries `PLAYWRIGHT_BROWSERS_PATH` naming a directory inside an otherwise
+    /// cleanable `node_modules`, spelled as the box spells it (`/var/tmp/…`), and that
+    /// `node_modules` is not offered. The same `node_modules` with no process naming it is, so the
+    /// variable is what keeps it; another box's process naming a second one keeps nothing.
+    ///
+    /// What would make it fail: the variables not read ([`BoxProcesses::browser_dirs`] empty, or
+    /// [`BROWSER_DIR_VARS`] without Playwright's), only the directory itself matched and not the
+    /// item above it, or another box's processes read. Watched: with Playwright's variable renamed
+    /// in [`BROWSER_DIR_VARS`], with the ancestors cut to the directory itself, and with every
+    /// box's pids read, each in turn, this failed.
+    #[test]
+    fn an_item_holding_browsers_a_variable_names_is_not_offered() {
+        let _lock = env_lock();
+        let f = FakeProc::new();
+        let skein = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", f.box_dir.parent().unwrap());
+        pins.set("SKEIN_HOME", &skein);
+        put(&f.box_dir.join("vartmp/e2e/node_modules/left-pad/index.js"));
+        put(&f
+            .box_dir
+            .join("vartmp/e2e/node_modules/.pw/chromium-1140/chrome"));
+        put(&f.box_dir.join("vartmp/web/node_modules/left-pad/index.js"));
+        put(&f
+            .box_dir
+            .join("vartmp/web/node_modules/.pw/chromium-1140/chrome"));
+        f.process(4242, IN_BOX, "/usr/bin/node", "/var/tmp/e2e", &[]);
+        f.environ(
+            4242,
+            &[
+                "PLAYWRIGHT_BROWSERS_PATH=/var/tmp/e2e/node_modules/.pw",
+                "HOME=/home/agent",
+            ],
+        );
+        f.process(5151, "/skein/other-main/box", "/usr/bin/node", "/", &[]);
+        f.environ(
+            5151,
+            &["PLAYWRIGHT_BROWSERS_PATH=/var/tmp/web/node_modules/.pw"],
+        );
+        let offered = |procs: &BoxProcesses| -> Vec<String> {
+            box_cleanables("web-main", procs)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.shown)
+                .collect()
+        };
+        assert_eq!(
+            offered(&BoxProcesses::default()),
+            vec![
+                "web-main/vartmp/e2e/node_modules".to_string(),
+                "web-main/vartmp/web/node_modules".to_string(),
+            ],
+            "with no process naming them, both node_modules are offered"
+        );
+        assert_eq!(
+            offered(&box_processes_under(&f.proc)),
+            vec!["web-main/vartmp/web/node_modules".to_string()],
+            "the node_modules holding the browsers PLAYWRIGHT_BROWSERS_PATH names was offered"
         );
     }
 

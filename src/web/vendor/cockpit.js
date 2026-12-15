@@ -380,7 +380,7 @@ function attachWaitWord(waited, served, slowMs) {
 //
 // `text` is the paths, space-separated; `paste` is what the terminal is sent: a bracketed paste,
 // because Claude Code only recognises an image path that arrives as a paste (that is what makes it
-// an inline [Image #N]) and Codex reads it as a file reference, then the separating space as a
+// an inline [Image #N]), then the separating space as a
 // keystroke AFTER the closing marker, since inside the paste it would be part of the path. Never a
 // newline: an attach does not decide the reader has finished typing.
 function attachHandover(paths) {
@@ -866,7 +866,7 @@ const BOX_RESTART_REASONS = {
   login: "the fleet held a working Claude login",
 };
 
-const boxAgentWord = id => ({ claude: "Claude", codex: "Codex" })[id] || "the agent";
+const boxAgentWord = id => ({ claude: "Claude" })[id] || "the agent";
 
 // What pressing Restart on `box` (an `/api/boxes` row) does, or null for no box. Each answer is
 //   can       whether there is anything running to restart (a stopped box, a start under way or a
@@ -1188,12 +1188,21 @@ const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "done", "ended
 // The colour each group's state word is drawn in.
 const FLEET_TONES = { attn: "wait", error: "attn", waiting: "wait", working: "work", stale: "stop" };
 
+// A running Claude box whose current session started without skein's mod (`engine_health`
+// "absent", `signals::mod_load`, SKEIN-1381): whether Claude Code loads it is the account's to
+// decide, and nothing else says it did not. Said on the row's hint line, where a start's step is,
+// and only there: the box is not at fault, and its state and dot stay what the hooks and the
+// screen say.
+const FLEET_MOD_NOT_LOADED = "Mod not loaded: Claude Code started this session without skein's mod, "
+  + "so the row is read from the box's screen and the mod's features are off in it.";
+
 // One row per box, from `/api/boxes` joined with `/api/fleet/load` by name, in `by` order
 // ("state" or "repo"; ties by name). `res` is `/api/fleet/resources`, the denominators for memory
 // and for a disk with no share of its own. Each usage cell is `{ text, pct, hint }`, or null when
 // nothing measured it. `engineState` is boxview.mjs's `boxEngineState`, the caller's to pass: a
 // starting, failed or quiet box is said as what it is (`label`, `doing`, and `hint`, the step a start
 // is on or stopped at and what to do), sorted with what it means, and measured, since it is up.
+// A box `engineState` says nothing of has `FLEET_MOD_NOT_LOADED` as its hint where its mod did not load.
 // `now` ages a quiet box's engine, in milliseconds since the epoch.
 function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, by = "state" } = {}) {
   const r = res || {};
@@ -1230,7 +1239,7 @@ function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, 
       label: e ? e.word : g === "stale" ? "stopped" : labelOf(b.state),
       tone: e ? ({ dim: "stop" }[e.tone] || e.tone) : FLEET_TONES[g] || "",
       doing: (e && e.doing) || b.task || b.headline || "",
-      hint: e ? [e.step, e.todo].filter(Boolean).join(". ") : "",
+      hint: e ? [e.step, e.todo].filter(Boolean).join(". ") : b.engine_health === "absent" ? FLEET_MOD_NOT_LOADED : "",
       cpu: stopped ? null : cpu,
       mem: stopped ? null : mem,
       disk,
@@ -4803,6 +4812,12 @@ const UPD_WORDS = {
   restartable: "A newer build is installed than the one answering this page. Restart to run it.",
   unbuilt: "The running binary is not the checkout beside it: a build that did not finish, or one from an edited tree.",
   newest: "This is the newest skein.",
+  // The last update's build never answered and the doorway started the one before it (SKEIN-1869).
+  // Said until an install succeeds, which removes `release-state`. The build from before releases
+  // were kept has no revision to name it by, so it gets a sentence without the slot.
+  fellBack: (failed, serving) => `The last update's build, ${failed}, did not start, so the cockpit is on the build before it, ${serving}.`,
+  fellBackToBefore: failed => `The last update's build, ${failed}, did not start, so the cockpit is on the build that was installed before it.`,
+  fellBackWhy: why => `The doorway gave up on it because ${why}. What it printed is in skein's server.log. Update skein tries the update again.`,
   rows: {
     running: "the binary answering this page",
     dirty: "built from an edited tree",
@@ -4886,6 +4901,20 @@ function updVerdict(u) {
   if (u.restartable) return { tone: "warn", text: UPD_WORDS.restartable };
   if (u.unbuilt) return { tone: "warn", text: UPD_WORDS.unbuilt };
   return { tone: "ok", text: UPD_WORDS.newest };
+}
+
+// The lasting line for an update whose build never answered, from `/api/update`'s `release`
+// (`fleet::ReleaseState`): `{ text, why }`, or null when the cockpit did not fall back. Only
+// `rolled-back` is said here: with `stopped` nothing serves this page, and the doorway's own page
+// says it. `before-releases` is the release name bootstrap.sh gives an install from before releases
+// were kept, whose build has no revision to put in the slot.
+function updFellBack(r) {
+  if (!r || r.state !== "rolled-back") return null;
+  const failed = r.failed_build || r.failed || UPD_WORDS.unknown;
+  const text = r.serving === "before-releases"
+    ? UPD_WORDS.fellBackToBefore(failed)
+    : UPD_WORDS.fellBack(failed, r.serving_build || r.serving || UPD_WORDS.unknown);
+  return { text, why: r.failed_why ? UPD_WORDS.fellBackWhy(r.failed_why) : "" };
 }
 
 // Whether the remote is settled either way. The check runs on skein's clock and behind the

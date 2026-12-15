@@ -9,18 +9,21 @@
 // **Stop, not SessionEnd.** A `session.end` hook's result changes nothing (core echoes
 // `{ sessionId }`), and the whole chain runs inside one short wall-clock bound, so nothing said
 // there reaches the agent. A Stop's `block` re-prompts it with the reason. Stop fires at the end of
-// every turn, and no hook can tell which turn is the last, so the list is given at the first Stop
-// that has one and then at most once a day in a session; never to a Stop that a block already
-// continued (`stop_hook_active`), so a session is never held in a loop.
+// every turn, and no hook can tell which turn is the last, so the list is given once per crossing
+// (SKEIN-1527): at the first Stop that has one, and again only once a Stop has found skein's fresh
+// file with no list, the box back under the line, and never twice in a day in a session. A list
+// that stands is not given again however long it stands: the agent has it, and decides (as the
+// disk ask is told once, `bin/skein-resources`). Never to a Stop that a block already continued
+// (`stop_hook_active`), so a session is never held in a loop.
 
 import { atom, read, update } from 'claude-code'
 import type { ClassicHookInputs, EngineInterface as Engine } from 'claude-code'
 
 import type { SkeinHousekeeping } from '../types'
 
-const given = atom({ plugin: 'skein', key: 'housekeeping' } as const, null, { shape: 'housekeeping-1' })
+const given = atom({ plugin: 'skein', key: 'housekeeping' } as const, null, { shape: 'housekeeping-2' })
 
-/** How often one session is given the list at a Stop. */
+/** The least time between two lists given to one session at a Stop. */
 export const EVERY_MS = 24 * 60 * 60 * 1000
 
 // skein writes the signal file every 60 s, and the plugin believes nothing in one older than five
@@ -32,16 +35,23 @@ const STALE_AFTER_MS = 300_000
 export async function onStop($: Engine, e: ClassicHookInputs['Stop']): Promise<string | null> {
   if (e.stop_hook_active) return null
   const now = await $.clock.now()
-  const last = await read($, given)
-  if (last !== null && now - last.at < EVERY_MS) return null
   const list = await listed($, now)
+  // No fresh file: nothing is known, so nothing is given and nothing is recorded.
   if (list === null) return null
-  await update($, given, () => ({ at: now }))
+  const last = await read($, given)
+  if (list === '') {
+    // Back under the line: the next list is a new crossing.
+    if (last !== null && !last.gone) await update($, given, prev => (prev === null ? prev : { ...prev, gone: true }))
+    return null
+  }
+  if (last !== null && (!last.gone || now - last.at < EVERY_MS)) return null
+  await update($, given, () => ({ at: now, gone: false }))
 
   return list
 }
 
-/** skein's list from the signal file while the file is fresh, or null. */
+/** skein's list from the signal file while the file is fresh, '' when the fresh file has none, or
+ * null when there is no fresh file to believe. */
 async function listed($: Engine, now: number): Promise<string | null> {
   const state = await $.env.get('SKEIN_STATE')
   if (!state) return null
@@ -49,10 +59,11 @@ async function listed($: Engine, now: number): Promise<string | null> {
     const parsed: unknown = JSON.parse(await $.fs.read(`${state}/signals/resources.json`))
     if (typeof parsed !== 'object' || parsed === null) return null
     const { at, housekeeping } = parsed as Record<string, unknown>
-    if (typeof at !== 'string' || typeof housekeeping !== 'string' || housekeeping === '') return null
+    if (typeof at !== 'string') return null
     const written = Date.parse(at)
+    if (Number.isNaN(written) || now - written > STALE_AFTER_MS) return null
 
-    return Number.isNaN(written) || now - written > STALE_AFTER_MS ? null : housekeeping
+    return typeof housekeeping === 'string' ? housekeeping : ''
   } catch {
     return null
   }

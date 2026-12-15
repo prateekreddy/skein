@@ -39,6 +39,24 @@ a way the port becomes free with boxes already running:
     the doorway died in its first seconds — a crash-loop backs off, and a doorway that had been up
     is replaced in the time it takes python to start, because that gap is the port standing empty.
 
+## The fallback
+
+An install keeps each build in a directory of its own, with `current` and `previous` links beside
+the binaries (bootstrap.sh, "the release"); the server path this is given is a link through
+`current`. A build that has never answered gets one chance: started, and asked `/api/health` until
+it gives any HTTP answer at all — a 401 is an answer, since it proves the server is accepting. If
+it exits first, or is still silent after `ANSWER_SECONDS`, the doorway swaps the two links and
+starts `previous` instead, and writes what happened to `release-state` beside them, where the
+install's closing check and the cockpit read it. If `previous` does not answer either, or there is
+none, the links are put back as the install left them and the doorway itself answers every request
+with one page: both errors, and the command that makes it try again. Only a reload ends that.
+
+A build that has answered once is marked so (`answered` in its directory) and is restarted on a
+crash exactly as before: the fallback is for the build an update just installed, not for a server
+that worked and then fell over. An install with no `current` link — a fleet from before releases,
+or a test that writes a server straight to the path — has nothing to fall back to and is run as it
+always was.
+
 ## The stamp
 
 After acquiring the socket — bound or inherited — the doorway writes `<pid> <port>` to the stamp
@@ -65,6 +83,12 @@ FIRST = 3  # doorway.rs::FIRST — descriptor 0..2 are the process's own streams
 # than as a squat. Generous against a slow sandbox and still far shorter than the window a
 # `sleep` in the supervisor would open, because nothing here is *waiting* on it in the good case.
 BIND_RETRY_SECONDS = 10.0
+
+# How long a build that has never answered is given to answer before `previous` is started in its
+# place. A real skein-server heals the fleet before it serves, so this is generous; the install's own
+# wait (bootstrap.sh `answer_wait`) is longer, so it is the doorway that decides, not a race.
+# `SKEIN_DOORWAY_ANSWER_SECONDS` is a seam for tests.
+ANSWER_SECONDS = float(os.environ.get("SKEIN_DOORWAY_ANSWER_SECONDS", "45"))
 
 PR_SET_PDEATHSIG = 1  # linux/prctl.h; the sandbox is Linux whichever host made it
 
@@ -223,6 +247,269 @@ def spawn(door: socket.socket, server: str) -> int:
     os._exit(127)
 
 
+def releases_of(server: str):
+    """The `.skein` directory when `server` is run through a `current` link, else None."""
+    skein_dir = os.path.dirname(os.path.abspath(server))
+    current = os.path.join(skein_dir, "current")
+    if not os.path.islink(current):
+        return None
+    if not os.path.realpath(server).startswith(os.path.realpath(current) + os.sep):
+        return None
+    return skein_dir
+
+
+def release(skein_dir: str, link: str):
+    """(name, build, answered) of the release `link` names, or None when there is none."""
+    path = os.path.join(skein_dir, link)
+    if not os.path.islink(path) or not os.path.isdir(path):
+        return None
+    real = os.path.realpath(path)
+    try:
+        with open(os.path.join(real, "build")) as f:
+            build = f.read().strip()
+    except OSError:
+        build = ""
+    return os.path.basename(real), build or os.path.basename(real), os.path.exists(os.path.join(real, "answered"))
+
+
+# The release bootstrap.sh makes of an install from before releases were kept. Its build has no
+# revision, so a sentence that names the build before in a slot names this one in words instead.
+BEFORE_RELEASES = "before-releases"
+
+
+def the_build_before(old) -> str:
+    """How a log line names the build `previous` holds: its revision, or what it is when it has none."""
+    if old[0] == BEFORE_RELEASES:
+        return "the build that was installed before it"
+    return f"the previous build, {old[1]},"
+
+
+def relink(skein_dir: str, link: str, target: str) -> None:
+    """Point `link` at `target` in one rename, the way bootstrap.sh's `relink` does."""
+    path = os.path.join(skein_dir, link)
+    staged = path + ".new"
+    try:
+        os.unlink(staged)
+    except FileNotFoundError:
+        pass
+    os.symlink(target, staged)
+    os.replace(staged, path)
+
+
+def swap(skein_dir: str) -> None:
+    """`current` and `previous` change places."""
+    current = os.readlink(os.path.join(skein_dir, "current"))
+    previous = os.readlink(os.path.join(skein_dir, "previous"))
+    relink(skein_dir, "previous", current)
+    relink(skein_dir, "current", previous)
+
+
+def mark_answered(skein_dir: str) -> None:
+    try:
+        open(os.path.join(os.path.realpath(os.path.join(skein_dir, "current")), "answered"), "w").close()
+    except OSError:
+        pass
+
+
+def record(skein_dir: str, fields: dict) -> None:
+    """Write `release-state`: one `key=value` per line, so shell and Rust read it without a parser."""
+    path = os.path.join(skein_dir, "release-state")
+    lines = "".join(f"{k}={' '.join(str(v).split())}\n" for k, v in fields.items())
+    try:
+        with open(path + ".new", "w") as f:
+            f.write(lines)
+        os.replace(path + ".new", path)
+    except OSError as e:
+        sys.stderr.write(f"server-doorway: cannot write {path} ({e})\n")
+
+
+def ended(status: int) -> str:
+    if os.WIFEXITED(status):
+        return f"it exited with status {os.WEXITSTATUS(status)} before answering"
+    if os.WIFSIGNALED(status):
+        return f"it was ended by signal {os.WTERMSIG(status)} before answering"
+    return f"it stopped before answering (wait status {status})"
+
+
+def stop_child(pid: int) -> None:
+    """SIGTERM, a few seconds, then SIGKILL — and reaped, so it is not left a zombie."""
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return
+    for _ in range(30):
+        try:
+            done, _ = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if done:
+            return
+        time.sleep(0.1)
+    try:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    except OSError:
+        pass
+
+
+def answers(state: dict, port: int):
+    """Wait for the child to answer HTTP on the cockpit's port.
+
+    None when it did. "reload" when a reload arrived meanwhile (the handler has already ended the
+    child; it is reaped here). Otherwise why it did not answer, and the child is stopped and reaped.
+    """
+    # Imported here, not at the top: see `die_with_parent` on what loading modules before the
+    # socket exists can do to which descriptor the listener gets.
+    import http.client
+
+    child = state["child"]
+    deadline = time.monotonic() + ANSWER_SECONDS
+    while True:
+        try:
+            done, status = os.waitpid(child, os.WNOHANG)
+        except ChildProcessError:
+            done, status = child, 0
+        if done:
+            state["child"] = 0
+            return "reload" if state["reload"] else ended(status)
+        if state["reload"]:
+            time.sleep(0.05)  # the handler has signalled the child; wait for it to go
+            continue
+        try:
+            ask = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            ask.request("GET", "/api/health")
+            ask.getresponse().read()
+            ask.close()
+            return None
+        except (OSError, http.client.HTTPException):
+            pass
+        if time.monotonic() >= deadline:
+            stop_child(child)
+            state["child"] = 0
+            return "reload" if state["reload"] else f"it did not answer within {int(ANSWER_SECONDS)} seconds"
+        time.sleep(0.5)
+
+
+def escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def fleet_sandbox() -> str:
+    """The fleet sandbox's name, from the config the server reads, for the command on the page."""
+    try:
+        import json
+
+        with open(os.path.join(os.environ.get("SKEIN_HOME", ""), "config.json")) as f:
+            return json.load(f).get("fleet_sandbox") or "<fleet>"
+    except (OSError, ValueError, AttributeError):
+        return "<fleet>"
+
+
+def stopped_page(skein_dir: str, failures: list) -> bytes:
+    """The one page served when no build answers: each build and why, and the command to retry."""
+    retry = f"sbx exec {fleet_sandbox()} {os.path.join(skein_dir, 'start-door.sh')}"
+    log = os.path.join(os.environ.get("SKEIN_HOME", "") or "$SKEIN_HOME", "server.log")
+    items = "".join(f"<li><b>{escape(build)}</b>: {escape(why)}.</li>" for build, why in failures)
+    if len(failures) > 1:
+        lead = "The cockpit is not running: neither the new build nor the one before it answered."
+    else:
+        lead = "The cockpit is not running: the new build did not answer, and there is no earlier build to go back to."
+    return (
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>skein is not running</title>"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<style>body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:3rem auto;padding:0 1rem}"
+        "pre{background:#eee;padding:.75rem;overflow-x:auto}@media (prefers-color-scheme:dark)"
+        "{body{background:#111;color:#ddd}pre{background:#222}}</style></head><body>"
+        f"<h1>skein is not running</h1><p>{escape(lead)}</p><ul>{items}</ul>"
+        f"<p>What each one printed is in <code>{escape(log)}</code>. "
+        "When you have dealt with it, run this on your host to try both again, newest first:</p>"
+        f"<pre>{escape(retry)}</pre></body></html>"
+    ).encode()
+
+
+def serve_stopped(door: socket.socket, page: bytes, state: dict) -> None:
+    """Answer every request with `page` until a reload. The doorway's only HTTP, and only here."""
+    head = (
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/html; charset=utf-8\r\n"
+        f"Content-Length: {len(page)}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+    ).encode()
+    door.settimeout(0.5)
+    try:
+        while not state["reload"]:
+            try:
+                conn, _ = door.accept()
+            except (socket.timeout, InterruptedError):
+                continue
+            except OSError:
+                time.sleep(0.1)
+                continue
+            try:
+                conn.settimeout(2)
+                got = b""
+                while b"\r\n\r\n" not in got and len(got) < 65536:
+                    more = conn.recv(4096)
+                    if not more:
+                        break
+                    got += more
+                conn.sendall(head + page)
+            except OSError:
+                pass
+            finally:
+                conn.close()
+    finally:
+        # The timeout made the shared file description non-blocking; the next server is handed it.
+        door.settimeout(None)
+
+
+def start_with_fallback(door: socket.socket, server: str, port: int, state: dict) -> bool:
+    """Start the server; when it is a build that has never answered, see that it does.
+
+    True when a server is running and the caller should wait on it; False when the caller should
+    go round again (a reload arrived, or the stopped page was served until one did).
+    """
+    state["child"] = spawn(door, server)
+    skein_dir = releases_of(server)
+    if skein_dir is None:
+        return True
+    new = release(skein_dir, "current")
+    if new is None or new[2]:
+        return True
+    why = answers(state, port)
+    if why is None:
+        mark_answered(skein_dir)
+        return True
+    if why == "reload":
+        return False
+    sys.stderr.write(f"server-doorway: build {new[1]} did not answer: {why}\n")
+    failures = [(new[1], why)]
+    old = release(skein_dir, "previous")
+    if old is not None and old[0] != new[0]:
+        swap(skein_dir)
+        sys.stderr.write(f"server-doorway: starting {the_build_before(old)} in its place\n")
+        state["child"] = spawn(door, server)
+        why_old = answers(state, port)
+        if why_old is None:
+            mark_answered(skein_dir)
+            record(skein_dir, {
+                "state": "rolled-back",
+                "failed": new[0], "failed_build": new[1], "failed_why": why,
+                "serving": old[0], "serving_build": old[1],
+            })
+            return True
+        if why_old == "reload":
+            return False
+        sys.stderr.write(f"server-doorway: {the_build_before(old)} did not answer either: {why_old}\n")
+        failures.append((old[1], why_old))
+        # Put back as the install left them, so the retry tries the new build first again.
+        swap(skein_dir)
+    fields = {"state": "stopped", "failed": new[0], "failed_build": new[1], "failed_why": why}
+    if len(failures) > 1:
+        fields.update({"previous": old[0], "previous_build": old[1], "previous_why": failures[1][1]})
+    record(skein_dir, fields)
+    serve_stopped(door, stopped_page(skein_dir, failures), state)
+    return False
+
+
 def main() -> None:
     if len(sys.argv) != 4:
         sys.stderr.write("usage: server-doorway.py <port> <skein-server> <stamp>\n")
@@ -267,7 +554,8 @@ def main() -> None:
             time.sleep(0.5)
             continue
         said_missing = False
-        state["child"] = spawn(door, server)
+        if not start_with_fallback(door, server, port, state):
+            continue  # a reload, at the top; or the stopped page, which only a reload ends
         _, status = os.waitpid(state["child"], 0)
         state["child"] = 0
         if state["reload"]:

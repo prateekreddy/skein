@@ -47,6 +47,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod repo_view;
+
 /// How long an `oom-kill` note stands after the last kill: long enough for the agent's next turn
 /// and for a person to open the cockpit, and short enough that the fault clears by itself.
 pub const OOM_NOTE_FOR: Duration = Duration::from_secs(60 * 60);
@@ -2136,7 +2138,8 @@ pub(crate) fn clean_list(
     let mut list = match fresh {
         Some(p) => p.clone(),
         None => {
-            let items = crate::fleet::box_cleanables_with_parts(name).ok()?;
+            let table = procs.get_or_insert_with(crate::fleet::box_processes);
+            let items = crate::fleet::box_cleanables_with_parts(name, table).ok()?;
             let items = with_facts(name, items);
             let cache = crate::fleet::repo_cache_for_box(name, liveness, repo_caches)
                 .ok()
@@ -2298,6 +2301,8 @@ pub fn write_every_box() -> Result<usize, String> {
     let at = Utc::now();
     let mut written = 0;
     let mut failed = Vec::new();
+    // Each box with the signals just written for it, for its repo's view after the loop.
+    let mut members: Vec<(Name, PathBuf, Option<Signals>)> = Vec::new();
     for (name, path, prev) in boxes {
         let reading = Reading {
             at,
@@ -2336,10 +2341,41 @@ pub fn write_every_box() -> Result<usize, String> {
             })
             .collect();
         let disk_ask = crate::diskask::for_box(&name).map(DiskAskView::from);
-        match write_box_with(&path, &reading, updates, disk_ask) {
+        let wrote = write_box_with(&path, &reading, updates, disk_ask);
+        match &wrote {
             Ok(_) => written += 1,
             Err(e) => failed.push(format!("{name}: {e}")),
         }
+        members.push((name, path, wrote.ok()));
+    }
+    // Each box's view of its own repo's boxes (SKEIN-1390), from this tick's figures, liveness and
+    // process table, and one reading of the queue.
+    let procs = procs
+        .unwrap_or_else(crate::fleet::box_processes)
+        .with_jobs(Vec::new());
+    let views: Vec<repo_view::Member> = members
+        .iter()
+        .map(|(name, state, signals)| repo_view::Member {
+            name,
+            state,
+            signals: signals.as_ref(),
+        })
+        .collect();
+    let box_dir = |n: &Name| PathBuf::from(crate::fleet::box_root(n));
+    let home = |n: &Name| crate::fleet::running_record(n).map(|r| r.home);
+    if let Err(e) = repo_view::write_views(
+        &views,
+        &|n| crate::repos::repo_for_box(n).map(|r| r.id),
+        &repo_view::Places {
+            box_dir: &box_dir,
+            home: &home,
+        },
+        &liveness,
+        &crate::jobs::read_queue(&crate::jobs::queue_path()),
+        &procs,
+        at,
+    ) {
+        failed.push(format!("repo views: {e}"));
     }
     match failed.is_empty() {
         true => Ok(written),
@@ -4550,6 +4586,116 @@ mod tests {
         );
     }
 
+    /// **A long session hears one notice per real change, and nothing while its turn is over**
+    /// (SKEIN-1527). One box's transcript carried the fleet-disk cleared line 427 times.
+    ///
+    /// Every channel a session hears the resource notices through is driven here as a long session
+    /// drives it, a monitor pass, a prompt and a held-for tool call each round, `ROUNDS` rounds a
+    /// stretch, and every line any of them says is counted: none while nothing changes, exactly one
+    /// for each crossing and each clear the session was told of, and none while the turn is over.
+    ///
+    /// What would make it fail:
+    /// * *the idle stretch speaks* — a monitor pass in `bin/skein-resources` not reading the Stop
+    ///   hook's mark: the clear and the new crossing are said to a session whose turn is over.
+    /// * *the clear is never said* — work not taking the mark away (neither the prompt hook nor
+    ///   the tool-call hook lifting it; either alone still does): the monitor stays quiet for the
+    ///   rest of the session.
+    /// * *one crossing said 120 times* — the script not skipping a crossing already in the
+    ///   session's record: every channel says it every round.
+    ///
+    /// Watched, each restored from a scratchpad copy and md5-checked: all three failed.
+    #[test]
+    fn the_monitor_keeps_quiet_while_the_turn_is_over_and_says_each_change_once() {
+        const ROUNDS: i64 = 40;
+        let h = hooked();
+        let keep = h.home.join("monitor.json");
+        let keep = keep.to_str().unwrap();
+        let pass = || {
+            let out = std::process::Command::new("python3")
+                .arg(&h.script)
+                .args(["monitor", "--passes", "1", "--state", keep])
+                .env("SKEIN_STATE", &h.state)
+                .env("HOME", &h.home)
+                .env_remove("XDG_STATE_HOME")
+                .env("CLAUDE_CODE_SESSION_ID", "s1")
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let stop = || h.run(&["stop"], r#"{"session_id":"s1"}"#, None);
+        let mut at = 0;
+        // One stretch of `ROUNDS` rounds with the file rewritten each minute as skein does,
+        // `pids` processes throughout: every line said, by any channel, while `working` (a prompt
+        // and a tool call each round) or not (the monitor alone, the turn over).
+        let mut stretch = |pids: u64, working: bool| -> Vec<String> {
+            let mut said = Vec::new();
+            for _ in 0..ROUNDS {
+                at += 1;
+                h.write(at, with_pids(pids), FleetDisk::NotAsked { over_by: 0 });
+                said.extend(pass().lines().map(str::to_string));
+                if working {
+                    said.extend(h.context("prompt", "s1"));
+                    said.extend(h.tool("s1"));
+                }
+            }
+            said
+        };
+
+        h.write(0, calm(), FleetDisk::NotAsked { over_by: 0 });
+        assert_eq!(pass(), "", "the first look spoke");
+        assert_eq!(
+            stretch(300, true),
+            Vec::<String>::new(),
+            "nothing changed, and something was said"
+        );
+
+        let crossed = stretch(7000, true);
+        assert_eq!(
+            crossed.len(),
+            1,
+            "one crossing, said {} times: {crossed:?}",
+            crossed.len()
+        );
+
+        assert_eq!(
+            stop(),
+            "",
+            "the Stop hook printed something, which a Stop hook must not"
+        );
+        let idle = [
+            stretch(300, false),
+            stretch(7100, false),
+            stretch(300, false),
+        ]
+        .concat();
+        assert_eq!(
+            idle,
+            Vec::<String>::new(),
+            "a session whose turn was over was told of a change"
+        );
+
+        // Back at work: the crossing it was told of cleared while its turn was over, and it hears
+        // that once; the crossing that came and went meanwhile it never hears.
+        let back = stretch(300, true);
+        assert_eq!(
+            back,
+            vec![words::pids_cleared(300)],
+            "the clear of the crossing it was told was not said exactly once"
+        );
+
+        // A crossing that arises while the turn is over and still stands when work starts is said
+        // once, at the prompt, and not again by the monitor.
+        assert_eq!(stop(), "");
+        assert_eq!(stretch(7200, false), Vec::<String>::new());
+        let standing = stretch(7200, true);
+        assert_eq!(
+            standing.len(),
+            1,
+            "a standing crossing, said {} times: {standing:?}",
+            standing.len()
+        );
+    }
+
     /// **A box far over its share is held, at most once an hour, however often its figure crosses
     /// back and forth** (owner, SKEIN-1335). One transcript in the sweep was held 229 times: every
     /// build pushed the box over and every clean brought it back, and each crossing held a call.
@@ -4991,7 +5137,6 @@ mod tests {
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &home);
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
-        pins.set("HOME", dir.join("bare"));
         let ts = format!("{}T00:00:01Z", Utc::now().format("%Y-%m-%d"));
         let put = |rel: &str, body: String| {
             let p = home.join("boxes").join(rel);
@@ -5099,7 +5244,6 @@ mod tests {
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &home);
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
-        pins.set("HOME", dir.join("bare"));
         let now = Utc::now();
         let today = format!("{}T00:00:01Z", now.format("%Y-%m-%d"));
         let old = format!(

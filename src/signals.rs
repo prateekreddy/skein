@@ -197,8 +197,8 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     // **Why the screen is still read below** (SKEIN-1583 left it, on purpose). The engine's signal
     // is written from inside a Claude Code session by skein's mod, so it says nothing for:
     //   · a session with no mod — the account's `tengu_plugin_hooks_modules` is off, the CLI is
-    //     too old, or the runtime is not Claude (Codex, which is on hold and keeps the reading it
-    //     has: the hook edges, and a gone window through `Screen::Dead`);
+    //     too old, or a runtime other than Claude (none since SKEIN-1511; one would read the hook
+    //     edges, and a gone window through `Screen::Dead`);
     //   · everything before the mod's `session.start`: Claude Code's folder-trust dialog, its login
     //     and quota screens (`Blocked::Trust`, `Blocked::Auth`). Trust and login are also failed
     //     health checks now, read off the kit's boot record rather than this screen (SKEIN-1628,
@@ -749,23 +749,120 @@ pub fn engine_turn_state(name: &str) -> Option<String> {
         .map(|(status, _)| status.to_string())
 }
 
-/// Whether skein's mod is reporting for this box, said quietly beside the row: `""` when it is,
-/// or when it is not expected to (a box that is not running, a runtime other than Claude);
-/// `"absent"` for a running Claude box with no mod signal — the account's
-/// `tengu_plugin_hooks_modules` is off, the CLI is too old, or the session started before skein
-/// shipped the mod; `"stale"` for one whose mod stopped beating.
+/// Whether skein's mod is reporting for this box, said quietly beside the row: [`mod_load`] as the
+/// row's key, with the box's hook edge and the clock read here. `"absent"` is what the cockpit says
+/// as "mod not loaded" (SKEIN-1381).
 ///
 /// Not a fault in either case, and not in `skein doctor`: the board falls back to the inference it
 /// had before the mod existed, and says where its state came from through [`StatusFrom`].
-pub fn engine_health(agent: &str, engine: &EngineRead, running: bool) -> &'static str {
+pub fn engine_health(
+    name: &str,
+    agent: &str,
+    engine: &EngineRead,
+    launch: Option<&AgentLaunch>,
+    running: bool,
+) -> &'static str {
+    let edge = edge_as_written(name);
+    mod_load(
+        agent,
+        running,
+        engine,
+        launch,
+        edge.as_ref(),
+        Utc::now().timestamp(),
+    )
+    .key()
+}
+
+/// How long after the agent's process started a session with no word from its mod waits before
+/// it reads as [`ModLoad::NotLoaded`]: two of the mod's 30 s heartbeats. The command hooks that
+/// say a session started run before the mod's own part of `session.start` (`register.tsx` calls
+/// `next` first), so for a moment every session that is loading its mod looks like one that is not.
+pub const MOD_GRACE_SECS: i64 = 60;
+
+/// [`mod_load`]'s answer: whether skein's mod loaded in the box's **current** session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModLoad {
+    /// Not a running Claude box: nothing to load a mod into, or a runtime that loads none.
+    NotExpected,
+    /// The current agent process has no session yet that the hooks reported, or its session
+    /// started less than [`MOD_GRACE_SECS`] after the process did and the mod has not written yet.
+    NoSession,
+    /// The mod is beating for this process's session.
+    Loaded,
+    /// The mod wrote for this process's session and stopped beating: the row is `not-reporting`.
+    Stale,
+    /// The session started, the grace is over, and its mod has written nothing.
+    NotLoaded,
+}
+
+impl ModLoad {
+    /// The row's `engine_health`: `"absent"` for [`ModLoad::NotLoaded`], `"stale"`, else `""`.
+    pub fn key(self) -> &'static str {
+        match self {
+            ModLoad::NotLoaded => "absent",
+            ModLoad::Stale => "stale",
+            ModLoad::NotExpected | ModLoad::NoSession | ModLoad::Loaded => "",
+        }
+    }
+}
+
+/// **Did skein's mod load in this box's current session?** Whether it does is the account's
+/// `tengu_plugin_hooks_modules` flag (SKEIN-1381), and when it does not nothing says so: the
+/// command hooks, the MCP server and the monitor still run.
+///
+/// Two records, neither of them new, and both keyed to the current agent process:
+///
+/// * **the process**: `launch`, the shell that ran the agent ([`agent_launch`]). Its `at` is when
+///   the current process started (or the last one ended), so anything written before it belongs to
+///   a previous session. A mod file a restart left behind therefore never reads as this session's
+///   mod: its last `seen` is older than the start. With no launch record, nothing is set aside.
+/// * **the session**: `edge`, the hook edge as written ([`edge_as_written`]). The settings'
+///   `SessionStart` runs `box-status.sh started`, a command hook that runs whatever the flag says,
+///   and it writes `waiting` where the edge was absent (a box start removes it) or `ended`. An edge
+///   written after the process started, and not `ended`, is a session of this process the hooks saw.
+///   Before one, the agent has not started a session (it is booting, or at a sign-in or trust
+///   screen, all before `session.start`), so the mod not having written is not news.
+///
+/// The mod's own file is believed as this session's when its `seen` is after the process started:
+/// fresh is [`ModLoad::Loaded`], stale [`ModLoad::Stale`]. A session with no such file is
+/// [`ModLoad::NotLoaded`] once [`MOD_GRACE_SECS`] have passed since the process started (or since
+/// the edge, with no launch record).
+///
+/// What it does not see: a process killed without its `SessionEnd` and started again leaves the
+/// edge at its last turn state, which `started` does not rewrite, so the new session is
+/// [`ModLoad::NoSession`] until its first prompt writes the edge. That errs quiet, never loud.
+pub fn mod_load(
+    agent: &str,
+    running: bool,
+    engine: &EngineRead,
+    launch: Option<&AgentLaunch>,
+    edge: Option<&(String, i64)>,
+    now: i64,
+) -> ModLoad {
     if !running || agent != "claude" {
-        return "";
+        return ModLoad::NotExpected;
     }
-    match engine {
-        EngineRead::Fresh(_) => "",
-        EngineRead::Stale(_) => "stale",
-        EngineRead::Absent => "absent",
+    let since = launch.filter(|l| l.agent == agent).map(|l| l.at);
+    let this_process = |at: i64| since.is_none_or(|p| at > p);
+    if let EngineRead::Fresh(sig) | EngineRead::Stale(sig) = engine {
+        let seen = DateTime::parse_from_rfc3339(&sig.seen).map(|t| t.timestamp());
+        if seen.is_ok_and(this_process) {
+            return match engine {
+                EngineRead::Fresh(_) => ModLoad::Loaded,
+                _ => ModLoad::Stale,
+            };
+        }
     }
+    let Some((_, at)) =
+        edge.filter(|(status, at)| status != "ended" && *at > 0 && this_process(*at))
+    else {
+        return ModLoad::NoSession;
+    };
+    if now - since.unwrap_or(*at) < MOD_GRACE_SECS {
+        return ModLoad::NoSession;
+    }
+    ModLoad::NotLoaded
 }
 
 /// The same edge signal with the timestamp it was written at (epoch seconds), which the level/edge
@@ -1148,7 +1245,7 @@ pub enum Screen {
 }
 
 /// True when `line` is a dialog's **selected** option — the numbered row carrying the runtime's
-/// selection marker (`❯ 1. Yes`, `› 1. Yes, proceed (y)`, `> 1. Sign in with ChatGPT`).
+/// selection marker (`❯ 1. Yes` in Claude Code, whose set is `❯` and `>`).
 ///
 /// Two deliberate narrowings, both of which false-positived before:
 ///
@@ -2046,9 +2143,10 @@ mod tests {
     #[test]
     fn each_runtimes_grammar_owns_its_glyphs_because_skein_knows_the_runtime() {
         // The runtime is never inferred from the screen — `load_views` resolves it from sbx metadata,
-        // the box's launch spec, or the repo default, and hands it to `classify_pane`. So each table
-        // reads only its own selection glyph, and one agent showing the *other's* dialog — pasted into
-        // a message, or quoted in a doc, both routine in this repo — is not a live dialog.
+        // the box's launch spec, or the repo default, and hands it to `classify_pane`. So Claude's
+        // table reads only its own selection glyph, and a Claude pane showing another agent's dialog
+        // (here Codex's, whose grammar went in SKEIN-1511) — pasted into a message, or quoted in a
+        // doc, both routine in this repo — is not a live dialog.
         let other_dialog = &[
             "  Would you like to run the following command?",
             "› 1. Yes, proceed (y)",
@@ -2056,7 +2154,6 @@ mod tests {
             "  Press enter to confirm or esc to cancel",
         ];
         assert_eq!(classify_pane("claude", &obs(other_dialog)), Screen::Unknown);
-        assert!(is_option_line("› 1. Yes, proceed (y)", &['›', '>']));
         assert!(!is_option_line("› 1. Yes, proceed (y)", &['❯', '>']));
         // And the marker itself is required: an unmarked numbered row is just a numbered list, which
         // agents write all the time — including in the message this test was written from.
@@ -2065,6 +2162,86 @@ mod tests {
             "  2. The observer was capturing scrollback, so a status line stayed current.",
             &['❯', '>']
         ));
+    }
+
+    /// **SKEIN-1511's done-when: a Claude-only fleet starts and reports turn state with no Codex
+    /// code on the path.** Two halves of that path are held here.
+    ///
+    /// * The runtime table has Claude alone, and every runtime it has is one `classify_pane` can
+    ///   read: a box cannot start on a runtime whose screen falls through to `Unknown`.
+    /// * The observer in the box (`box-pane.sh`'s `shape`, run here as bash, out of the very string
+    ///   skein installs) calls a screen a dialog exactly when Claude's grammar finds a selected
+    ///   option on it. Its `dialog` bit decides when an observation is written at once, so a marker
+    ///   only another runtime draws (Codex's `› 1.`, its `Press enter to …` footer) is grammar
+    ///   nothing reads, paid for on every tick.
+    ///
+    /// What would make it fail: a runtime added to `RUNTIME_ADAPTERS`, or one with no grammar; or a
+    /// Codex marker put back into `shape` (planted: `*'› 1.'*` restored, and the footer case
+    /// restored, each failed the agreement assertion for its own screen).
+    #[test]
+    fn a_claude_only_fleet_reads_turn_state_with_no_codex_grammar_on_the_path() {
+        let ids: Vec<&str> = crate::runtime::supported_runtimes()
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids, ["claude"], "Claude is the only runtime (SKEIN-1511)");
+        for id in &ids {
+            assert!(has_screen_grammar(id), "{id} starts but has no grammar");
+        }
+
+        let shape: String = crate::probes::PROBE_PANE_SH
+            .lines()
+            .skip_while(|l| !l.starts_with("shape() {"))
+            .take_while(|l| *l != "}")
+            .chain(["}"])
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            shape.contains("dialog=1"),
+            "shape() was not found in box-pane.sh:\n{shape}"
+        );
+        let screens: [(&str, &[&str]); 5] = [
+            ("Claude's permission dialog", PERMISSION_TAIL),
+            ("Claude's idle composer", ANSWERED_TAIL),
+            (
+                "Codex's command dialog",
+                &[
+                    "  Would you like to run the following command?",
+                    "› 1. Yes, proceed (y)",
+                    "  2. No, and tell the agent what to do differently (esc)",
+                ],
+            ),
+            (
+                "Codex's dialog footer",
+                &["  Press enter to confirm or esc to cancel"],
+            ),
+            ("Codex's onboarding footer", &["  Press enter to continue"]),
+        ];
+        let dir = tempdir();
+        let out = crate::testutil::box_shell(dir.as_ref())
+            .arg("-c")
+            .arg(format!(
+                "{shape}\nfor t in \"$@\"; do shape \"$t\"; printf '%s\\n' \"${{SIG:0:1}}\"; done"
+            ))
+            .arg("_")
+            .args(screens.iter().map(|(_, tail)| tail.join("\n")))
+            .output()
+            .expect("bash to run box-pane.sh's shape()");
+        let bits: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(bits.len(), screens.len(), "{out:?}");
+        // Non-vacuity: Claude's dialog is one, so the comparison below can see both answers.
+        assert_eq!(bits[0], "1", "shape() no longer sees Claude's own dialog");
+        for ((what, tail), bit) in screens.iter().zip(&bits) {
+            let grammar = tail.iter().any(|l| is_option_line(l, &['❯', '>']));
+            assert_eq!(
+                bit == "1",
+                grammar,
+                "the observer and Claude's grammar disagree about {what}: shape() says dialog={bit}"
+            );
+        }
     }
 
     #[test]

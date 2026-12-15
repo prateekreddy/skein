@@ -16,6 +16,85 @@ pub fn server_path() -> String {
     format!("{}/.skein/skein-server", fleet_root())
 }
 
+/// Where each build is installed, one directory per build (SKEIN-1557, TARGET.md outcome 1b).
+/// [`server_path`] and [`skein_cli_path`] are links into the one [`current_release_link`] names.
+pub fn releases_dir() -> String {
+    format!("{}/.skein/releases", fleet_root())
+}
+
+/// The link naming the release the doorway starts.
+pub fn current_release_link() -> String {
+    format!("{}/.skein/current", fleet_root())
+}
+
+/// The link naming the release the doorway starts instead when the current one never answers.
+pub fn previous_release_link() -> String {
+    format!("{}/.skein/previous", fleet_root())
+}
+
+/// Where the doorway writes what it did when a new build never answered (src/server-doorway.py,
+/// `record`), and where `bootstrap.sh` removes it at the next install's swap.
+pub fn release_state_path() -> String {
+    format!("{}/.skein/release-state", fleet_root())
+}
+
+/// What the doorway last said about a new build that never answered, as `/api/update` hands it to
+/// the Update pane. Each field is the line of the same name in `release-state`, empty when the
+/// file has no such line; `at` is when the doorway wrote it, in seconds since the epoch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ReleaseState {
+    /// `rolled-back` when the build before it is serving, `stopped` when neither answered.
+    pub state: String,
+    /// The release that never answered, and the build it says it is.
+    pub failed: String,
+    pub failed_build: String,
+    /// Why it did not answer, in the doorway's words.
+    pub failed_why: String,
+    /// With `rolled-back`: the release now serving, and its build.
+    pub serving: String,
+    pub serving_build: String,
+    /// With `stopped`: the release before it, its build, and why it did not answer either.
+    pub previous: String,
+    pub previous_build: String,
+    pub previous_why: String,
+    pub at: u64,
+}
+
+/// `release-state` as written, or `None` when there is none: no new build has failed to answer
+/// since the last install, which removes it.
+///
+/// Read through the file's own mtime for `at`, since the doorway replaces the file in one rename
+/// when it writes it and nothing else touches it.
+pub fn recorded_release_state() -> Option<ReleaseState> {
+    let path = release_state_path();
+    let text = std::fs::read_to_string(&path).ok()?;
+    let field = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let at = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    Some(ReleaseState {
+        state: field("state"),
+        failed: field("failed"),
+        failed_build: field("failed_build"),
+        failed_why: field("failed_why"),
+        serving: field("serving"),
+        serving_build: field("serving_build"),
+        previous: field("previous"),
+        previous_build: field("previous_build"),
+        previous_why: field("previous_why"),
+        at,
+    })
+}
+
 /// Where `bootstrap.sh` records the memory and CPUs somebody stated at install.
 pub fn fleet_size_path() -> String {
     format!("{}/.skein/fleet-size", fleet_root())
@@ -1142,7 +1221,11 @@ mod tests {
         // the volume discovery has always used `awk` — but that ran after the build, so a run that
         // stopped at `build` never reached it. The gate runs before the toolchain, which is what
         // makes them part of what the image must already have.
-        for name in ["bash", "mkdir", "cp", "mv", "chmod", "sleep", "awk", "sed"] {
+        // `rm`, `ln` and `readlink` joined it with releases (SKEIN-1557): coreutils, the package
+        // `cp` and `mv` come from, so no image that has those lacks them.
+        for name in [
+            "bash", "mkdir", "cp", "mv", "chmod", "sleep", "awk", "sed", "rm", "ln", "readlink",
+        ] {
             std::os::unix::fs::symlink(real(name), sys.join(name)).unwrap();
         }
         let path = format!("{}:{}", bin.display(), sys.display());
@@ -1592,6 +1675,8 @@ mod tests {
         // message. All base-image programs, none of them stubbable without testing the stub.
         for name in [
             "bash", "mkdir", "cp", "mv", "chmod", "sleep", "awk", "sort", "grep", "sed", "cat",
+            // With releases (SKEIN-1557); coreutils, beside `cp` and `mv`.
+            "rm", "ln", "readlink",
         ] {
             std::os::unix::fs::symlink(real(name), sys.join(name)).unwrap();
         }

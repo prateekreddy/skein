@@ -684,9 +684,7 @@ pub(super) fn app_installed_on(slug: &str) -> Result<bool, String> {
         &jwt,
     ) {
         Ok(_) => Ok(true),
-        Err(e) if e.starts_with("GitHub said 404") || e.starts_with("GitHub answered 404") => {
-            Ok(false)
-        }
+        Err(e) if crate::github::answered_status(&e) == Some(404) => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -698,7 +696,7 @@ fn mint_app_token_with(slug: &str, app_id: &str, key_path: &str) -> Result<Secre
         &format!("{}/installation", crate::github::repo_path(slug)),
         &jwt,
     )
-    .map_err(|e| format!("the App is not installed on {slug}: {e}"))?;
+    .map_err(|e| app_unreachable(slug, e, |e| lookup_refused(slug, e)))?;
     let id = installation
         .get("id")
         .and_then(|v| v.as_i64())
@@ -752,10 +750,47 @@ fn mint_app_token_with(slug: &str, app_id: &str, key_path: &str) -> Result<Secre
                     .ok_or_else(|| format!("GitHub returned no token for {slug}"));
             }
             Err(why) if unprocessable(&why) && !reads.is_empty() => last = why,
-            Err(why) => return Err(why),
+            Err(why) => return Err(app_unreachable(slug, why, |why| why)),
         }
     }
     Err(last)
+}
+
+/// **GitHub failing to answer the App's mint is said as that, never as the App being absent**
+/// (SKEIN-1859).
+///
+/// Every failure of the installation lookup used to read "the App is not installed on {slug}",
+/// so a connection that died sent the person to reinstall an App that was installed and working.
+/// When [`crate::github::unreachable_for_now`] reads `why` as GitHub not answering, the sentence
+/// says so; anything GitHub did answer goes to `answered`, which words it for its own call. The
+/// outage sentence keeps `why` whole, so `unreachable_for_now` still reads it as an outage
+/// further up ([`keeps_through`]). Whether the box keeps a token is not said here: that depends
+/// on what it holds, which only [`refresh_tokens`] knows.
+fn app_unreachable(slug: &str, why: String, answered: impl FnOnce(String) -> String) -> String {
+    if crate::github::unreachable_for_now(&why) {
+        format!("GitHub could not be reached to mint {slug}'s App token ({why})")
+    } else {
+        answered(why)
+    }
+}
+
+/// **Only GitHub's 404 says the App is not installed** (SKEIN-1864): the sentence for an
+/// installation lookup GitHub answered and refused.
+///
+/// Every refusal used to read "the App is not installed on {slug}", so a 401, which is GitHub
+/// turning down the App's own JWT, sent the person to install an App that was installed. A 401 now
+/// points at the App's key; any other answer says only that GitHub would not tell, with what it
+/// said. The status is read with [`crate::github::answered_status`], from the sentence that
+/// module wrote.
+fn lookup_refused(slug: &str, why: String) -> String {
+    match crate::github::answered_status(&why) {
+        Some(404) => format!("the App is not installed on {slug}: {why}"),
+        Some(401) => format!(
+            "GitHub refused the App's own credentials while looking up {slug} ({why}); the App's \
+             key in Settings → GitHub identities may be wrong or replaced"
+        ),
+        _ => format!("GitHub would not say whether the App is installed on {slug} ({why})"),
+    }
 }
 
 /// The read permissions an App-minted write token asks for beyond pushing, as GitHub names them in
@@ -765,7 +800,7 @@ const APP_READS: [(&str, &str); 2] = [("checks", "Checks: read"), ("actions", "A
 /// Whether `why` is [`crate::github`]'s sentence for a 422: the answer GitHub gives a token request
 /// that names a permission the App was not granted.
 fn unprocessable(why: &str) -> bool {
-    why.starts_with("GitHub said 422") || why.starts_with("GitHub answered 422")
+    crate::github::answered_status(why) == Some(422)
 }
 
 /// Where skein records, per repository, which of [`APP_READS`] the GitHub App could not be given a
@@ -1109,8 +1144,8 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
             // or a rate limit used to take a working token away until the next tick. See
             // [`keeps_through`] for why that one is safe to keep and nothing else is.
             Err(e) if kept => problems.push(format!(
-                "{slug}: {e} — GitHub could not be reached rather than refusing, so the box keeps \
-                 the App token it holds, which GitHub expires within the hour on its own"
+                "{slug}: {e}; the box keeps the App token it has, which GitHub expires within the \
+                 hour on its own, and skein tries again at the next refresh"
             )),
             Err(e) => {
                 problems.push(format!("{slug}: {e}"));
@@ -1333,6 +1368,14 @@ mod tests {
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
                 let (status, reply) = if path == "/repos/a/one/installation" {
                     (200, r#"{"id":7}"#.to_string())
+                } else if path == "/repos/d/four/installation" {
+                    // GitHub's answer to a JWT it does not accept (SKEIN-1864).
+                    (401, r#"{"message":"Bad credentials"}"#.to_string())
+                } else if path == "/repos/e/five/installation" {
+                    (
+                        403,
+                        r#"{"message":"Resource not accessible by integration"}"#.to_string(),
+                    )
                 } else if path == "/app/installations" {
                     (200, r#"[{"id":7,"account":{"login":"a"}}]"#.to_string())
                 } else if path == "/app/installations/7/access_tokens" {
@@ -1438,8 +1481,9 @@ mod tests {
     }
 
     /// A configured GitHub App with a real throwaway key (openssl), answering through
-    /// [`app_installation`]: installed on `a/one` only, so every other repository is "not
-    /// installed". The fake GitHub's address is set as `SKEIN_GITHUB_API`.
+    /// [`app_installation`]: installed on `a/one` only, GitHub refusing the lookup with 401 for
+    /// `d/four` and 403 for `e/five`, and every other repository "not installed" (404). The fake
+    /// GitHub's address is set as `SKEIN_GITHUB_API`.
     fn fake_app(home: &std::path::Path, env: &mut crate::testutil::EnvPins) {
         let key = home.join("app.pem");
         let made = Command::new("openssl")
@@ -1568,6 +1612,89 @@ mod tests {
             why.contains("not installed on c/three") && why.contains("Personal"),
             "{why}"
         );
+    }
+
+    /// **A repository GitHub says the App is not on is told to install it** (SKEIN-1859): the
+    /// install sentence is kept for GitHub's own 404, and nothing in it speaks of an outage.
+    ///
+    /// What fails it: reading every failure of the installation lookup as GitHub out of reach,
+    /// or swapping the two branches of [`app_unreachable`].
+    #[test]
+    fn a_repository_the_app_is_not_on_gets_the_install_sentence() {
+        let (_lock, home, mut env) = fresh_home();
+        fake_app(&home, &mut env);
+        identities_and_repos(&[("me", "Personal", &[], true)], &[("c/three", "me")]);
+        let why = mint_token_from("c/three").unwrap_err();
+        assert!(
+            why.starts_with("the App is not installed on c/three: GitHub")
+                && why.contains("404")
+                && !why.contains("could not be reached"),
+            "{why}"
+        );
+    }
+
+    /// **GitHub turning down the App's own JWT points at the App's key, not at installing it**
+    /// (SKEIN-1864). The lookup's 401 is about the App's credentials, and says nothing about
+    /// whether it is on the repository.
+    ///
+    /// What fails it: wording every refused lookup as "not installed" again, as before SKEIN-1864.
+    #[test]
+    fn a_refused_app_key_gets_the_credentials_sentence() {
+        let (_lock, home, mut env) = fresh_home();
+        fake_app(&home, &mut env);
+        identities_and_repos(&[("me", "Personal", &[], true)], &[("d/four", "me")]);
+        let why = mint_token_from("d/four").unwrap_err();
+        assert!(
+            why.starts_with("GitHub refused the App's own credentials while looking up d/four (")
+                && why.contains("401")
+                && why.contains("Settings → GitHub identities")
+                && !why.contains("not installed"),
+            "{why}"
+        );
+    }
+
+    /// **Any other refusal says GitHub would not tell, never that the App is absent**
+    /// (SKEIN-1864): a 403 on the lookup is not GitHub saying the App is not there.
+    ///
+    /// What fails it: wording every refused lookup as "not installed" again, or reading every
+    /// non-404 as the App's key being wrong.
+    #[test]
+    fn another_refused_lookup_says_github_would_not_say() {
+        let (_lock, home, mut env) = fresh_home();
+        fake_app(&home, &mut env);
+        identities_and_repos(&[("me", "Personal", &[], true)], &[("e/five", "me")]);
+        let why = mint_token_from("e/five").unwrap_err();
+        assert!(
+            why.starts_with("GitHub would not say whether the App is installed on e/five (")
+                && why.contains("403")
+                && !why.contains("not installed")
+                && !why.contains("credentials"),
+            "{why}"
+        );
+    }
+
+    /// **A dying connection is said as GitHub out of reach, never as the App being absent**
+    /// (SKEIN-1859). The connection died on a repository the App is installed on, and the person
+    /// used to be told to install it.
+    ///
+    /// What fails it: wrapping the outage in the install sentence again, as before SKEIN-1859, or
+    /// swapping the two branches of [`app_unreachable`]; and an outage sentence that drops why,
+    /// which refresh would then read as an answer and withdraw the box's App token on.
+    #[test]
+    fn a_dying_connection_gets_the_outage_sentence() {
+        let (_lock, home, mut env) = fresh_home();
+        fake_app(&home, &mut env);
+        identities_and_repos(&[("me", "Personal", &[], true)], &[("a/one", "me")]);
+        // Nothing listens here, so the installation lookup fails as a connection that died.
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        let why = mint_token_from("a/one").unwrap_err();
+        assert!(
+            why.starts_with("GitHub could not be reached to mint a/one's App token (")
+                && crate::github::connection_died(&why)
+                && !why.contains("not installed"),
+            "{why}"
+        );
+        assert!(crate::github::unreachable_for_now(&why), "{why}");
     }
 
     /// **A repository is served only by its own identity's credentials** (SKEIN-1600;
@@ -2028,7 +2155,10 @@ mod tests {
             "[user]\n\tname = Host\n\temail = host@example.com\n",
         )
         .unwrap();
-        env.set("GIT_CONFIG_GLOBAL", &gitconfig);
+        // Handed to the one `git` that reads it, never set for the process: there, every other
+        // test's `git` read it while this one ran, and `env_lock` holds off only the tests that
+        // take it (SKEIN-1865).
+        let git_env: &[(&str, &std::path::Path)] = &[("GIT_CONFIG_GLOBAL", &gitconfig)];
 
         let read = |box_name: &str, which: &str| {
             let dir = box_tokens_dir(&crate::util::Name::new(box_name).unwrap()).join("read");
@@ -2103,12 +2233,18 @@ mod tests {
 
         // The committer: the identity's, under the box's own choice, over this host's git config.
         assert_eq!(
-            crate::fleet::box_identity(&crate::util::Name::new("a-one-main").unwrap()),
+            crate::fleet::box_identity_with(
+                &crate::util::Name::new("a-one-main").unwrap(),
+                git_env
+            ),
             ("Pat Personal".into(), "pat@personal.example".into()),
             "a box of Personal does not commit as Personal"
         );
         assert_eq!(
-            crate::fleet::box_identity(&crate::util::Name::new("w-two-main").unwrap()),
+            crate::fleet::box_identity_with(
+                &crate::util::Name::new("w-two-main").unwrap(),
+                git_env
+            ),
             ("Host".into(), "host@example.com".into()),
             "an identity with no committer of its own is this host's git config"
         );
@@ -2118,7 +2254,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            crate::fleet::box_identity(&crate::util::Name::new("a-one-main").unwrap()),
+            crate::fleet::box_identity_with(
+                &crate::util::Name::new("a-one-main").unwrap(),
+                git_env
+            ),
             ("Client A".into(), "a@client.example".into()),
             "the identity outranked the box's own choice"
         );

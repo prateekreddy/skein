@@ -2127,6 +2127,94 @@ mod tests {
         assert!(out.status.success(), "{out:?}");
     }
 
+    /// **A box's own memory notes reach the store byte for byte, even where `cp` copies a
+    /// just-written file as one hole** (SKEIN-1528). The bootstrap moves a box-local memory
+    /// directory aside and rescues its notes into the store's `memory/`. That directory is under
+    /// `~/.claude/projects`, which every box binds from the host (virtiofs), and on 2026-09-15 a
+    /// `cp` out of such a mount gave a file of the right size with every byte NUL. The `cp` put
+    /// first on `PATH` here does exactly that, so the rescue passes only if it reads the notes.
+    ///
+    /// What would make it fail: the rescue going back to `cp` (the note arrives as NULs), or
+    /// dropping the copy altogether (the note is not in the store).
+    #[test]
+    fn a_box_local_memory_note_is_rescued_into_the_store_by_reading_it() {
+        let _lock = env_lock();
+        let skein_home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &skein_home);
+        let kit = KitBox::new("claude", None);
+        kit.start();
+        // The slug Claude Code (and the bootstrap) derive from the checkout's path.
+        let slug: String = kit
+            .tree
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let mem_link = kit.home.join(".claude/projects").join(&slug).join("memory");
+        fs::create_dir_all(&mem_link).unwrap();
+        let note: Vec<u8> = (0..66_000u32).map(|i| b'a' + (i % 26) as u8).collect();
+        fs::write(mem_link.join("box-note.md"), &note).unwrap();
+
+        let real_cp = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|dir| dir.join("cp"))
+            .find(|cp| cp.is_file())
+            .expect("no cp on PATH")
+            .to_string_lossy()
+            .into_owned();
+        assert!(real_cp.starts_with('/'), "cp is not absolute: {real_cp:?}");
+        let fake = kit.dir.join("share-cp");
+        fs::create_dir_all(&fake).unwrap();
+        fs::write(
+            fake.join("cp"),
+            format!(
+                "#!/bin/sh\n\
+                 # cp as it behaved on the share: every name and size right, every byte NUL.\n\
+                 '{real_cp}' \"$@\" || exit\n\
+                 for last; do :; done\n\
+                 find \"$last\" -type f -exec sh -c \
+                 'for f; do head -c \"$(wc -c < \"$f\")\" /dev/zero > \"$f\"; done' sh {{}} +\n"
+            ),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(fake.join("cp"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!(
+            "{}:{}",
+            fake.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        let out = box_shell(&kit.dir)
+            .arg(kit.store.join("skein/bin/sandbox-bootstrap.sh"))
+            .env("CLAUDE_PROJECT_DIR", &kit.tree)
+            .env("HOME", &kit.home)
+            .env("PATH", &path)
+            .env("SKEIN_BOX", "web-main")
+            .env("SKEIN_FLEET_ROOT", &kit.root)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+
+        assert_eq!(
+            fs::read_link(&mem_link).ok(),
+            Some(kit.store.join("memory")),
+            "the box's memory was not bridged to the store, so the rescue never ran"
+        );
+        let rescued = fs::read(kit.store.join("memory/box-note.md"))
+            .unwrap_or_else(|e| panic!("the box's note never reached the store: {e}"));
+        assert_eq!(rescued.len(), note.len(), "the rescued note changed size");
+        assert!(
+            rescued == note,
+            "the rescued note is not the box's ({} of {} bytes NUL): the rescue copied with cp",
+            rescued.iter().filter(|b| **b == 0).count(),
+            rescued.len()
+        );
+    }
+
     /// What must outlive a conversion, byte for byte: every file under the store's `memory/` and
     /// `skills/`, and its settings file.
     fn store_digest(kit: &KitBox) -> Vec<(PathBuf, Vec<u8>)> {
