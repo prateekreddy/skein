@@ -182,8 +182,8 @@ pub(crate) fn proxy_injection_line(seen: ProxyCredential, fleet: &str) -> Health
             format!(
                 "on your HOST, set what this sandbox injects — `sbx secret set github --sandbox \
                  {fleet}` — to a token bounded to the repositories the fleet should reach, or to a \
-                 dummy value, which turns injection off and leaves boxes on skein's own per-repo \
-                 tokens. Set it again after any fleet rebuild: `sbx rm` deletes a sandbox-scoped \
+                 dummy value, which turns injection off and leaves each box on the token skein \
+                 gives it. Set it again after any fleet rebuild: `sbx rm` deletes a sandbox-scoped \
                  secret along with the sandbox"
             ),
             "any box can go on reading and pushing to every repository the account reaches, \

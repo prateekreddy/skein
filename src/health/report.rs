@@ -469,6 +469,24 @@ fn memory_fault(divided: &str, killed: u64, restarts: u64, boxes: &str) -> Healt
     )
 }
 
+/// The memory check when the fleet's total is unset: no ceiling anywhere. Its fix REBUILDS the
+/// sandbox — sbx has no resize, so changing the size means a new sandbox — so it is marked
+/// destructive, and nothing may drive it on its own. `skein resize` only prints the host lines;
+/// `skein save` takes each box across.
+fn no_memory_ceiling() -> HealthCheck {
+    HealthCheck::unsatisfied(
+        "no memory ceiling anywhere: not per box, not on the boxes together, not on Docker. \
+         One build can reach the VM's memory, and with no swap the kernel picks a victim by \
+         badness rather than by blame",
+        "skein save, then skein resize 26g   (prints the host commands that rebuild the sandbox; it \
+         changes nothing itself. Settings → Fleet → Memory, at the next create, does the same)",
+        "nothing stops one box's build from taking all of the VM's memory, and when it does \
+         the kernel kills whatever it scores worst — another box's agent, or the Docker daemon \
+         every box shares. That stays possible for as long as this sandbox is the fleet",
+    )
+    .destroys()
+}
+
 /// The legacy registry's line, for the health report and for `skein doctor`, which printed its own
 /// ✗ for every unreadable registry until SKEIN-752 — on a fresh fleet, where nothing names one and
 /// this line is satisfied, that was a fault with no step for a file nobody needs.
@@ -501,15 +519,20 @@ pub fn registry_health() -> HealthCheck {
         Err(error) if !registry_named => HealthCheck::satisfied(format!(
             "not in use — add a repository with `skein add <url>` ({error})"
         )),
-        Err(error) => HealthCheck::unsatisfied(
-            error.to_string(),
-            "it is named by $SKEIN_REGISTRY or $SKEIN_SHARED — unset whichever is set, or point \
-             it at a readable file",
-            "only what reads that legacy registry gets nothing from it; repos added with `skein \
-             add` keep working. The banner stays red over it until the variable is unset or the \
-             file can be read",
-        ),
+        Err(error) => named_registry_unreadable(&error.to_string()),
     }
+}
+
+/// The registry line when one is named and cannot be read: `error` is why.
+fn named_registry_unreadable(error: &str) -> HealthCheck {
+    HealthCheck::unsatisfied(
+        error,
+        "it is named by $SKEIN_REGISTRY or $SKEIN_SHARED — unset whichever is set, or point it at \
+         a readable file",
+        "only what reads that legacy registry gets nothing from it; repos added with `skein add` \
+         keep working. The banner stays red over it until the variable is unset or the file can \
+         be read",
+    )
 }
 
 pub fn health_report() -> HealthReport {
@@ -563,20 +586,7 @@ pub fn health_report() -> HealthReport {
         // A fleet whose total is unset has no ceiling anywhere: not per box, not on the boxes
         // together, not on Docker. One build can then reach the VM's memory, and with no swap the
         // kernel's global OOM killer picks a victim by badness rather than by blame.
-        // The fix REBUILDS the sandbox — sbx has no resize, so changing the size means a new
-        // sandbox, so it is marked destructive. `skein resize` only prints lines; `skein save` takes each
-        // box across. Nothing may drive this on its own.
-        None => HealthCheck::unsatisfied(
-            "no memory ceiling anywhere: not per box, not on the boxes together, not on Docker. \
-             One build can reach the VM's memory, and with no swap the kernel picks a victim by \
-             badness rather than by blame",
-            "skein save, then skein resize 26g   (prints the host commands that rebuild the sandbox; it \
-             changes nothing itself. Settings → Fleet → Memory, at the next create, does the same)",
-            "nothing stops one box's build from taking all of the VM's memory, and when it does \
-             the kernel kills whatever it scores worst — another box's agent, or the Docker daemon \
-             every box shares. That stays possible for as long as this sandbox is the fleet",
-        )
-        .destroys(),
+        None => no_memory_ceiling(),
     };
     let registry = registry_health();
     let fleet = fleet_boxes();
@@ -584,14 +594,7 @@ pub fn health_report() -> HealthReport {
     let sbx = sbx_health(&fleet, fleet_degraded);
     let tool = |name: &str, required: bool| match (program_on_path(name), required) {
         (true, _) => HealthCheck::satisfied("available"),
-        (false, true) => HealthCheck::unsatisfied(
-            format!("`{name}` is not on PATH, and skein needs it"),
-            install_cure(name),
-            format!(
-                "everything skein does here with {name} fails — for git, reading a box's branch \
-                 and diff on this side — until {name} is installed where the server's PATH finds it"
-            ),
-        ),
+        (false, true) => missing_tool(name),
         // Optional means optional: absent is a correct state, so it is not a fault and there is
         // nothing to fix.
         (false, false) => HealthCheck::satisfied("not found (optional)"),
@@ -609,13 +612,7 @@ pub fn health_report() -> HealthReport {
     // it, and clears ITSELF the next time the probe connects — a 401/403 is an answer, so only a
     // failure to connect at all counts as blocked.
     let gh = match crate::github::have_curl() {
-        false => HealthCheck::unsatisfied(
-            "curl is not installed, and skein reads GitHub with it — pull requests, diffs, merges, \
-             and minting App tokens",
-            "install curl",
-            "skein cannot read pull requests or CI, and cannot mint a GitHub App token, so a box \
-             that pushes with an App cannot push — until curl is installed",
-        ),
+        false => no_curl(),
         // Reachable is not the same as working: a credential GitHub refuses overrules the
         // reachability line, naming the repositories left with nothing that works (SKEIN-1277).
         // From the expiry line's hourly reading — no request of its own.
@@ -732,29 +729,8 @@ pub fn health_report() -> HealthReport {
             }
         }
     }
-    let mut probes = match probe_errors.is_empty() {
-        true => HealthCheck::satisfied(format!("installed for {} managed repos", repos.len())),
-        false => HealthCheck::unsatisfied(
-            probe_errors.join("; "),
-            "restart the server, which recreates every repo's store and reinstalls the probes into \
-             it; a box that is missing tmux or jq needs `skein restart <box>` after that",
-            "the boxes these name report nothing to the cockpit: their questions, permission \
-             prompts and finished turns never reach the Inbox, and each looks idle whatever it is \
-             doing, until the server is restarted",
-        ),
-    };
-    let mailbox = match mailbox_errors.is_empty() {
-        true => {
-            HealthCheck::satisfied("shared stores and required jq available in reporting boxes")
-        }
-        false => HealthCheck::unsatisfied(
-            mailbox_errors.join("; "),
-            "a missing mailbox directory is created by restarting the server; a box missing jq \
-             needs `skein restart <box>`, which reprovisions it",
-            "mail to and from these boxes is not delivered: a box that sends is refused, and one \
-             waiting for a reply waits for good, until the directory exists or jq is installed",
-        ),
-    };
+    let mut probes = probes_line(repos.len(), &probe_errors);
+    let mailbox = mailbox_line(&mailbox_errors);
     let BoxFaults {
         dark_boxes,
         stale_boxes,
@@ -835,6 +811,60 @@ pub fn health_report() -> HealthReport {
     report.ok = report.first_counted_fault().is_none() && report.stale_boxes.is_empty();
     report.counted = report.counted_on_the_wire();
     report
+}
+
+/// The tools line for a program skein needs and cannot find on PATH.
+fn missing_tool(name: &str) -> HealthCheck {
+    HealthCheck::unsatisfied(
+        format!("`{name}` is not on PATH, and skein needs it"),
+        install_cure(name),
+        format!(
+            "everything skein does here with {name} fails — for git, reading a box's branch and \
+             diff on this side — until {name} is installed where the server's PATH finds it"
+        ),
+    )
+}
+
+/// The GitHub line when curl, which skein reads GitHub with, is not installed.
+fn no_curl() -> HealthCheck {
+    HealthCheck::unsatisfied(
+        "curl is not installed, and skein reads GitHub with it — pull requests, diffs, merges, \
+         and minting App tokens",
+        "install curl",
+        "skein cannot read pull requests or CI, and cannot mint a GitHub App token, so a box that \
+         pushes with an App cannot push — until curl is installed",
+    )
+}
+
+/// The probes line over `repos` managed repos, with what is missing from their stores and boxes.
+fn probes_line(repos: usize, errors: &[String]) -> HealthCheck {
+    match errors.is_empty() {
+        true => HealthCheck::satisfied(format!("installed for {repos} managed repos")),
+        false => HealthCheck::unsatisfied(
+            errors.join("; "),
+            "restart the server, which recreates every repo's store and reinstalls the probes into \
+             it; a box that is missing tmux or jq needs `skein restart <box>` after that",
+            "the boxes these name report nothing to the cockpit: their questions, permission \
+             prompts and finished turns never reach the Inbox, and each looks idle whatever it is \
+             doing, until the server is restarted",
+        ),
+    }
+}
+
+/// The mailbox line, with what is missing for mail to reach the boxes it names.
+fn mailbox_line(errors: &[String]) -> HealthCheck {
+    match errors.is_empty() {
+        true => {
+            HealthCheck::satisfied("shared stores and required jq available in reporting boxes")
+        }
+        false => HealthCheck::unsatisfied(
+            errors.join("; "),
+            "a missing mailbox directory is created by restarting the server; a box missing jq \
+             needs `skein restart <box>`, which reprovisions it",
+            "mail to and from these boxes is not delivered: a box that sends is refused, and one \
+             waiting for a reply waits for good, until the directory exists or jq is installed",
+        ),
+    }
 }
 
 /// The boxes [`health_report`] names, in the board's own rows.
@@ -1907,6 +1937,319 @@ mod tests {
             !not_counted.is_empty() && !counted.contains("warden"),
             "`warden` is `NotCounted` today, so this fixture has something to leave out — if that \
              changed, the assertion above compares two empty sets and says nothing"
+        );
+    }
+
+    /// Every fault this module can build, each through the function that builds it in production,
+    /// over inputs that make it a fault, with the name it is reported under. Also the one check
+    /// that is not a fault and still proposes a step: `signals` for a box whose record does not
+    /// say (SKEIN-1915), which is `unknown` with a fix.
+    ///
+    /// **A new way to build a fault belongs here**, and nothing finds it for you: what is not
+    /// listed is not checked by the test below.
+    fn every_fault() -> Vec<(&'static str, HealthCheck)> {
+        use crate::agentpath::{verdict, OnPath, Ran};
+        use crate::gitgate::{CredentialLife, GhToken, Life};
+        use crate::health::volume::{with_volume_and_allowances, VolumeDisk};
+        let claude = |executable| OnPath {
+            path: "/usr/local/bin/claude".into(),
+            executable,
+        };
+        let full_disk = crate::fleet::FleetResources {
+            disk_total: 60_000,
+            disk_used: 59_000,
+            images_total: 50_000,
+            images_used: 49_000,
+            ..Default::default()
+        };
+        let disk = |biggest: Vec<(String, u64)>| {
+            disk_verdict(
+                &full_disk,
+                "skein-fleet",
+                move |_| biggest,
+                || Ok(Vec::new()),
+                || Ok(Vec::new()),
+                || Ok(Vec::new()),
+                5,
+            )
+        };
+        let row = |name: &str, hook: &str, ceiling: &str| crate::board::BoxView {
+            name: name.into(),
+            hook_health: hook.into(),
+            ceiling: ceiling.into(),
+            ..Default::default()
+        };
+        let on_the_board = |views: Vec<crate::board::BoxView>| {
+            let mut probes = HealthCheck::satisfied("installed for 1 managed repos");
+            let mut memory = HealthCheck::satisfied("3.0G across all boxes");
+            box_faults(views, &mut probes, &mut memory);
+            [probes, memory]
+        };
+        let wall = |unscoped: &[(&str, &str)], unrecorded: &[&str]| SignalWall {
+            unscoped: unscoped
+                .iter()
+                .map(|(name, why)| (name.to_string(), why.to_string()))
+                .collect(),
+            unrecorded: unrecorded.iter().map(|n| n.to_string()).collect(),
+            workshop: Vec::new(),
+        };
+        let life = |source, repos: &[&str], life| CredentialLife {
+            source,
+            label: "a GitHub token".into(),
+            id: String::new(),
+            repos: repos.iter().map(|r| r.to_string()).collect(),
+            life,
+        };
+        let expires = |days| Life::Expires {
+            when: "2026-12-20 00:00:00 UTC".into(),
+            days,
+        };
+        let refused = || Life::Unanswered("GitHub said 401 Bad credentials".into());
+        let ssh = crate::repos::SshLeft {
+            id: "web".into(),
+            source: "git@git.example.org:acme/web.git".into(),
+            url: "git@git.example.org:acme/web.git".into(),
+        };
+        let volume = VolumeDisk {
+            path: "/home/agent/.skein".into(),
+            total: 100_000,
+            used: 99_000,
+            avail: 1_000,
+        };
+        let one = |name: &str| vec![name.to_string()];
+
+        let mut faults = vec![
+            ("box agent", verdict(&[], &Ran::CouldNotAsk)),
+            ("box agent", verdict(&[claude(false)], &Ran::CouldNotAsk)),
+            (
+                "box agent",
+                verdict(&[claude(true)], &Ran::Refused("install me".into())),
+            ),
+            ("registry", named_registry_unreadable("no such file")),
+            ("memory", no_memory_ceiling()),
+            ("memory", memory_fault("3.0G across all boxes", 2, 1, "")),
+            (
+                "memory",
+                memory_fault("3.0G across all boxes", 0, 0, "web-main"),
+            ),
+            ("git", missing_tool("git")),
+            ("gh", no_curl()),
+            ("gh", github_reach_line(GithubReach::Blocked, "skein-fleet")),
+            (
+                "proxy_injection",
+                proxy_injection_line(ProxyCredential::Injected { ceiling: 5000 }, "skein-fleet"),
+            ),
+            (
+                "probes",
+                probes_line(1, &one("web missing skein/probe-revision")),
+            ),
+            (
+                "mailbox",
+                mailbox_line(&one("web mailbox directory missing")),
+            ),
+            ("disk", disk(Vec::new())),
+            ("disk", disk(vec![("web-main".into(), 14_000)])),
+            (
+                "disk",
+                with_volume_and_allowances(
+                    HealthCheck::satisfied("the boxes' disk is 10% full"),
+                    Some(volume),
+                    &[("web-main".into(), 9_000, 5_000)],
+                ),
+            ),
+            ("warden", not_a_warden("a 404".into(), "127.0.0.1:7879")),
+            ("cover", cover_health(&one("web-main"))),
+            (
+                "signals",
+                signals_health(&wall(&[("web-main", "no-skein")], &[])),
+            ),
+            (
+                "signals",
+                signals_health(&wall(&[("web-main", "abi")], &[])),
+            ),
+            ("signals", signals_health(&wall(&[], &["web-main"]))),
+            (
+                "starts",
+                starts_health(&[("web-main".into(), "Cloning".into())]),
+            ),
+            (
+                "gitgate",
+                identity_row(&one("Which identity is acme/web's?")),
+            ),
+            (
+                "gitgate",
+                nothing_can_issue("no usable credential", &one("x")),
+            ),
+            (
+                "agent_trust",
+                trust_health(&[("web-main".into(), TrustPrompt::Untrusted)]),
+            ),
+            (
+                "agent_trust",
+                trust_health(&[("web-main".into(), TrustPrompt::IgnoresTrust)]),
+            ),
+            (
+                "agent_login",
+                login_health(&[("web-main".into(), LoginPrompt::Absent)], true),
+            ),
+            (
+                "agent_login",
+                login_health(&[("web-main".into(), LoginPrompt::Expired)], false),
+            ),
+            (
+                "repairs",
+                repairs_from(
+                    Some(&Err("no".into())),
+                    None,
+                    None,
+                    &serde_json::Value::Null,
+                ),
+            ),
+            (
+                "repairs",
+                repairs_from(
+                    None,
+                    None,
+                    Some(&Err("no".into())),
+                    &serde_json::Value::Null,
+                ),
+            ),
+            (
+                "repairs",
+                repairs_from(None, None, Some(&Ok(vec![ssh])), &serde_json::Value::Null),
+            ),
+            (
+                "repairs",
+                repairs_from(
+                    None,
+                    None,
+                    None,
+                    &serde_json::json!({"failed": "sudo refused"}),
+                ),
+            ),
+        ];
+        // A box's row puts its fault on one of the two checks: `probes` for one whose signals do
+        // not arrive, `memory` for one outside the ceiling.
+        for (row, on) in [
+            (row("dark", "never", ""), 0),
+            (row("lost", "misfiled", ""), 0),
+            (row("early", "", "uncapped no-limit-computed"), 1),
+            (row("loose", "", "uncapped no-cgroup"), 1),
+        ] {
+            let [probes, memory] = on_the_board(vec![row]);
+            faults.push(match on {
+                0 => ("probes", probes),
+                _ => ("memory", memory),
+            });
+        }
+        // Each place a credential is kept, with the deadline inside the window, past, and refused.
+        for source in [
+            GhToken::Environment,
+            GhToken::ReadToken,
+            GhToken::WritePat,
+            GhToken::GhCli,
+        ] {
+            for repos in [&[][..], &["acme/web"][..]] {
+                for days in [3, -2] {
+                    faults.push((
+                        "token_expiry",
+                        token_expiry_line(&[life(source, repos, expires(days))], "skein-fleet"),
+                    ));
+                }
+                faults.push((
+                    "gh",
+                    credential_refusal_line(
+                        HealthCheck::satisfied("available"),
+                        &[life(source, repos, refused())],
+                        &["acme/web".into()],
+                        "skein-fleet",
+                    ),
+                ));
+            }
+        }
+        faults
+    }
+
+    /// **Every fault skein builds names only commands `skein help` lists, says what leaving it
+    /// costs, and calls a write token by its one name** (SKEIN-452, SKEIN-1319, SKEIN-1839).
+    ///
+    /// Each fault is built by the function that builds it in production ([`every_fault`]) and its
+    /// three sentences are read as a person is shown them. A fix that tells somebody to run
+    /// `` `skein restart <box>` `` while `skein restart` was not a verb read as skein being broken
+    /// twice over; a cost that says nothing ("the fault stays") leaves no choice to make; and
+    /// "per-repo token" is a name the cockpit does not show anywhere, so a person following it
+    /// looks for a thing that is not there.
+    ///
+    /// **What would make it fail:** a fix naming a verb `skein help` does not list; a cost under 40
+    /// characters, or one that is the fix or the diagnosis said again; any of the three sentences
+    /// saying "per-repo token"; one of the inputs no longer building a fault.
+    #[test]
+    fn every_fault_names_only_listed_commands_and_says_what_leaving_it_costs() {
+        let _g = crate::testutil::env_lock();
+        let _warden = crate::testutil::no_warden();
+        // A few of the sentences name a path under skein's home or the fleet's root, and a test
+        // process resolves neither until it says where they are (SKEIN-626, SKEIN-690).
+        let (home, fleet) = (crate::testutil::tempdir(), crate::testutil::tempdir());
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", &fleet);
+        let verbs = crate::help::verbs();
+        for expected in ["ls", "start", "stop", "restart", "login", "add", "doctor"] {
+            assert!(
+                verbs.contains(expected),
+                "`skein help` was read as listing no `{expected}`, so this proves nothing: {verbs:?}"
+            );
+        }
+        let mut wrong = Vec::new();
+        let faults = every_fault();
+        for (name, check) in &faults {
+            let said = format!("{name}: {:?}", check.detail);
+            if !check.is_fault() && check.fix.is_empty() {
+                wrong.push(format!(
+                    "{said} is not a fault, so nothing about it was checked"
+                ));
+                continue;
+            }
+            for cost in check.if_declined.split("; and ") {
+                if cost.trim().chars().count() < 40 {
+                    wrong.push(format!(
+                        "{said} costs {cost:?}, which does not say what stops working, for whom, \
+                         or for how long"
+                    ));
+                }
+            }
+            if check.if_declined == check.fix || check.if_declined == check.detail {
+                wrong.push(format!(
+                    "{said}: what leaving it costs is the fault said again"
+                ));
+            }
+            for text in [&check.detail, &check.fix, &check.if_declined] {
+                for named in text.split("`skein ").skip(1) {
+                    let verb: String = named
+                        .chars()
+                        .take_while(|c| c.is_ascii_lowercase() || *c == '-')
+                        .collect();
+                    if !verbs.contains(verb.as_str()) {
+                        wrong.push(format!(
+                            "{said} tells somebody to run `skein {verb}`, which `skein help` does \
+                             not list"
+                        ));
+                    }
+                }
+                if text.contains("per-repo token") {
+                    wrong.push(format!(
+                        "{said} says \"per-repo token\": say \"write token\", and where it goes \
+                         (ticked for its repo under Settings → GitHub identities)"
+                    ));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} of {} faults:\n  {}",
+            wrong.len(),
+            faults.len(),
+            wrong.join("\n  ")
         );
     }
 }

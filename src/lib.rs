@@ -44,6 +44,7 @@ pub mod fleet;
 pub mod gitgate;
 pub mod github;
 pub mod health;
+pub mod help;
 pub mod inbox;
 pub mod jobs;
 pub mod kit;

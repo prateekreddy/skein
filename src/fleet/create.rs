@@ -196,7 +196,7 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> String {
 /// **What this sentence needed from SKEIN-680 now exists, so it names it.** [`save_boxes`] is the
 /// act, `skein save` is its verb in a terminal and the fleet settings pane carries the button —
 /// both landed with this sentence, because a fix line naming a verb the CLI has not got is worse
-/// than none (`tests/fix_lines.rs`) and so is a button that is not there.
+/// than none (`tools/verb-check.py`) and so is a button that is not there.
 fn destroy_costs(sandbox: &str) -> String {
     let scale = match census_placed_boxes(sandbox) {
         // A fleet with nothing in it is a destroy somebody can run without thinking, and saying so
@@ -1423,7 +1423,7 @@ mod tests {
         // **And the offer names something a person can do**, on the surface they are reading it on.
         // A sentence saying a save "is a step of its own" with no verb and no button behind it is
         // an offer nobody can accept — which is what this said until [`save_boxes`] landed with it
-        // (SKEIN-680). `tests/fix_lines.rs` is the other half: it fails the build if this names a
+        // (SKEIN-680). `tools/verb-check.py` is the other half: it fails the gates if this names a
         // verb the CLI's dispatch has not got.
         assert!(
             rebuild.contains("`skein save`") && rebuild.contains("button"),

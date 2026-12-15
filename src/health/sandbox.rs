@@ -99,20 +99,11 @@ pub(super) fn warden_health(seen: Option<crate::warden_client::Sighting>) -> Hea
         None => match crate::warden_client::sighting_trouble() {
             // It answered, and it is not a warden this skein can use. Do not send anybody to a
             // compiler: the detail stays the client's own words and the fix is about the port.
-            Some(crate::warden_client::Unseen::Answered) => HealthCheck::unsatisfied(
+            Some(crate::warden_client::Unseen::Answered) => not_a_warden(
                 note(crate::warden_client::sighting_failure().unwrap_or_else(|| {
                     "the host warden did not answer, and no reason was recorded".into()
                 })),
-                format!(
-                    "something is answering on {} and it is not a warden this skein can use. Check \
-                     what is on that port, and that both ends agree about which one it is: \
-                     `$SKEIN_WARDEN` moves the client, `$SKEIN_WARDEN_PORT` moves the warden, and \
-                     setting only one of them aims skein at whatever else happens to be listening.",
-                    crate::warden_client::where_it_asks()
-                ),
-                "skein hands nothing to a warden while that port answers this way: every host \
-                 command it needs — a sandbox create, a resize, a tunnel — is shown for you to \
-                 type by hand instead of being done after you approve it",
+                &crate::warden_client::where_it_asks(),
             ),
             // Nothing there: the ordinary state of an install that never ran one. Where it looked
             // is still said, because somebody who IS running a warden and reads this needs the
@@ -125,6 +116,23 @@ pub(super) fn warden_health(seen: Option<crate::warden_client::Sighting>) -> Hea
             ))),
         },
     }
+}
+
+/// The warden line when something answers at `asked` and it is not a warden this skein can use;
+/// `said` is the client's own words for what came back.
+pub(super) fn not_a_warden(said: String, asked: &str) -> HealthCheck {
+    HealthCheck::unsatisfied(
+        said,
+        format!(
+            "something is answering on {asked} and it is not a warden this skein can use. Check \
+             what is on that port, and that both ends agree about which one it is: \
+             `$SKEIN_WARDEN` moves the client, `$SKEIN_WARDEN_PORT` moves the warden, and setting \
+             only one of them aims skein at whatever else happens to be listening."
+        ),
+        "skein hands nothing to a warden while that port answers this way: every host command it \
+         needs — a sandbox create, a resize, a tunnel — is shown for you to type by hand instead \
+         of being done after you approve it",
+    )
 }
 
 /// The warden line on its own, for `skein doctor`.
@@ -444,7 +452,7 @@ const CHOSEN_AT: &str = crate::gitgate::CHOOSE_STEP;
 /// at add, which ends "Choose one with Change beside it, under Settings → GitHub identities".
 /// Joined bare, two of them ran into one another with no full stop between, and the fix said the
 /// note's last sentence again after each.
-fn identity_row(asked: &[String]) -> HealthCheck {
+pub(super) fn identity_row(asked: &[String]) -> HealthCheck {
     let questions: Vec<String> = asked.iter().map(|q| question_sentence(q)).collect();
     let whose = match asked.len() {
         1 => "the repository",
@@ -479,6 +487,27 @@ fn question_sentence(q: &str) -> String {
     }
 }
 
+/// The scope line when nothing can issue a box a token: `why`, and the stored tokens GitHub
+/// refused.
+pub(super) fn nothing_can_issue(why: &str, refused: &[String]) -> HealthCheck {
+    HealthCheck::unsatisfied(
+        format!(
+            "nothing can issue a token, so {UNSERVED}: {why}.{}",
+            match refused.is_empty() {
+                true => String::new(),
+                false => format!(" Stored tokens refused — {}.", refused.join("; ")),
+            }
+        ),
+        "add a GitHub App, or a write token ticked for each repo in use, to an identity under \
+         Settings → GitHub identities",
+        "a `git push` or a pull request from inside a box fails, in every repo, until something \
+         here can issue a token",
+    )
+}
+
+/// What a box holds when nothing scopes it.
+const UNSERVED: &str = "boxes hold no GitHub credential of their own";
+
 /// Render [`crate::gitgate::ScopeStatus`] as a health line.
 ///
 /// Presentation only — the states themselves belong to `gitgate`, which is the module that knows
@@ -491,25 +520,13 @@ fn scope_line() -> HealthCheck {
     // false: the sandbox proxy answers a request carrying no credential as the account
     // (SKEIN-548, open; `gitgate`'s module note has the measurement). Every box is scoped
     // (SKEIN-1643), so a box that is not served holds nothing rather than a fleet-wide credential.
-    let unserved = "boxes hold no GitHub credential of their own";
+    let unserved = UNSERVED;
     match crate::gitgate::scope_status() {
         NotConfigured => HealthCheck::satisfied(format!(
             "not set up — {unserved}. Add a GitHub App, or a write token ticked for each repo, \
              to an identity under Settings → GitHub identities, to scope them"
         )),
-        Unusable { why, refused } => HealthCheck::unsatisfied(
-            format!(
-                "nothing can issue a token, so {unserved}: {why}.{}",
-                match refused.is_empty() {
-                    true => String::new(),
-                    false => format!(" Stored tokens refused — {}.", refused.join("; ")),
-                }
-            ),
-            "add a GitHub App, or a write token ticked for each repo in use, to an identity under \
-             Settings → GitHub identities",
-            "a `git push` or a pull request from inside a box fails, in every repo, until \
-             something here can issue a token",
-        ),
+        Unusable { why, refused } => nothing_can_issue(&why, &refused),
         Active { app, tokens } => HealthCheck::satisfied(format!(
             "scoped — a box's own token writes only its own repo{}.{}{}{}",
             // A shared token is the exception, and the line is untrue without it (SKEIN-1231).

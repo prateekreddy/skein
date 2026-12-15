@@ -205,7 +205,7 @@ fn over_by(r: &crate::fleet::FleetResources) -> u64 {
 /// single largest stale directory was *also* the single largest orphan, so without that filter the
 /// same 5.9 GiB appeared twice under two reasons and two commands, and the totals a reader adds up
 /// were wrong by the size of the biggest item in them.
-fn disk_verdict(
+pub(super) fn disk_verdict(
     r: &crate::fleet::FleetResources,
     sandbox: &str,
     biggest: impl FnOnce(()) -> Vec<(String, u64)>,

@@ -1877,9 +1877,8 @@ mod tests {
     ///
     /// The prompt test below used to walk a list written by hand, `[creating(), destroying(),
     /// publishing()]`, and three acts arrived after it (`Unpublish`, `Tunnel`, `Untunnel`) without
-    /// any of them joining it (SKEIN-452). A list that a new variant does not have to join is the
-    /// shape `tests/fix_lines.rs` exists to refuse. So `slot` matches with no wildcard, which stops
-    /// the build when a variant is added, and its numbering is checked against what the list holds,
+    /// any of them joining it (SKEIN-452). A list that a new variant does not have to join says
+    /// nothing when one is added. So `slot` matches with no wildcard, which stops the build when a variant is added, and its numbering is checked against what the list holds,
     /// which fails the test when a variant is numbered but never built.
     fn one_act_of_every_kind() -> Vec<Act> {
         let every = vec![
