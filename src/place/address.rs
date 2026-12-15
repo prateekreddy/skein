@@ -72,65 +72,7 @@ pub struct Place {
     pub at: Where,
 }
 
-/// Why a box exists: a person asked for it, or skein started it to do a job of its own.
-///
-/// **An enum and not a `bool`.** One bit ("managed or not") is all the board needs today, and a
-/// `bool` would carry it. The bit is not the question, though — about a box skein started, the very
-/// next question is always *managed for what*, and that answer is what decides how it is announced,
-/// what skein may do to it unasked, and when it is finished (a visiting box is done when its job
-/// is; a box a person made is never done). A `bool` widened later
-/// means a wire break on every surface that reads it, and there are three; a variant added here is
-/// a variant. Callers that only want the bit ask [`Self::managed`].
-///
-/// The variant name is what lands on disk (`"purpose": "visiting"`), so an unrecognised one is a
-/// record a *newer* skein wrote — which is why reading it is lenient rather than an error. A
-/// placement record that will not parse is a box skein can no longer reach, and downgrading skein
-/// must not strand the boxes it left running.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Purpose {
-    /// A person made this box and drives it. Every box on every fleet today, and the reading for
-    /// every record written before this field existed — the only one that can be right, since a
-    /// skein that wrote no purpose was a skein that only made boxes for people.
-    #[default]
-    Manual,
-    /// skein made this box to run another machine's heavy job (SKEIN-1742,
-    /// `docs/designs/jobs-on-another-machine.md`, "The visiting box"): no agent, no store, no
-    /// token, login, `~/shared` or Docker. [`crate::repos::visiting`] says whose it is.
-    Visiting,
-}
-
-impl Purpose {
-    /// The word for this purpose in a sentence a person reads.
-    ///
-    /// Separate from the serde name on purpose, though they agree today: what lands on disk is a
-    /// wire format and must not drift, while what a refusal says is prose and may be improved. The
-    /// caller that needs it is `fleet::start_box_inner`'s collision guard, which has to name both
-    /// what is already there and what was asked for — "already a manual box, and this would start
-    /// it as a visiting one" is a sentence somebody can act on; two enum variants printed with
-    /// `{:?}` is not.
-    pub fn spelled(self) -> &'static str {
-        match self {
-            Purpose::Manual => "manual",
-            Purpose::Visiting => "visiting",
-        }
-    }
-}
-
-/// A purpose skein does not recognise reads as [`Purpose::Manual`], never as a parse failure.
-///
-/// The `#[serde(default)]` beside this covers the absent field — the 13 records already on disk.
-/// This covers the other direction: a record written by a later skein with a purpose this one has
-/// never heard of. Both are the same judgement, that an unreadable placement record costs a
-/// reachable box, and neither is worth that.
-pub(super) fn purpose_or_manual<'de, D: serde::Deserializer<'de>>(
-    de: D,
-) -> Result<Purpose, D::Error> {
-    Ok(match String::deserialize(de) {
-        Ok(word) => serde_json::from_value(serde_json::Value::String(word)).unwrap_or_default(),
-        Err(_) => Purpose::default(),
-    })
-}
+pub use crate::state::places::Purpose;
 
 /// A whole sandbox, addressed as itself — [`Where::SandboxItself`].
 ///

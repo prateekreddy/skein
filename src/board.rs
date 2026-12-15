@@ -720,7 +720,7 @@ mod tests {
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
         placed("demo-fine");
-        fs::write(home.join("places").join("demo-torn.json"), b"").unwrap();
+        fs::write(crate::state::places::record(&home, "demo-torn"), b"").unwrap();
 
         let views = load_views();
         let torn = views
@@ -743,8 +743,8 @@ mod tests {
         );
 
         // And `places` that cannot be listed at all: the checkouts on disk stand in for it.
-        fs::remove_dir_all(home.join("places")).unwrap();
-        fs::write(home.join("places"), b"not a directory").unwrap();
+        fs::remove_dir_all(crate::state::places::dir(&home)).unwrap();
+        fs::write(crate::state::places::dir(&home), b"not a directory").unwrap();
         fs::create_dir_all(home.join("boxes").join("demo-fine").join("tree")).unwrap();
         let views = load_views();
         let fine = views
@@ -782,7 +782,7 @@ mod tests {
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
 
-        let starts = home.join("starts");
+        let starts = crate::state::starts::dir(&home);
         fs::create_dir_all(&starts).unwrap();
         let now = chrono::Utc::now().to_rfc3339();
         // Started by this process, which is alive: a start under way.
@@ -1268,7 +1268,7 @@ mod tests {
         // This morning's failure, written the way the live one was.
         crate::sandbox::remember_launch_never_ran("demo-task", 127)
             .expect("a launch that exited 127 is recorded");
-        let reason = home.join("starts").join("demo-task.err");
+        let reason = crate::state::starts::failure(&home, "demo-task");
         assert!(
             reason.exists(),
             "the failure was not recorded, so nothing is tested"

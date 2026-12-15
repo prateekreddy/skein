@@ -1218,7 +1218,7 @@ mod tests {
         let record = store.join("status/thing-x.agent.json");
         let seen = dir.join("seen.json");
         let first = dir.join("first.json");
-        let starts = dir.join("starts");
+        let starts = crate::state::starts::dir(&dir);
         let resume = for_box_with(
             runtime_adapter("claude").unwrap().interactive_resume,
             "thing-x",

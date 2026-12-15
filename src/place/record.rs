@@ -4,135 +4,7 @@
 
 use super::*;
 
-/// What skein records about a box living in a shared sandbox, written when its session starts.
-///
-/// A file rather than a lookup, because the namespace's anchor pid is knowable only to whoever
-/// launched it, and skein must be able to reach a box after a restart of its own.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PlaceRecord {
-    pub sandbox: String,
-    /// The box's tmux server — see [`Where::Shared::ns_pid`] for why it is that process and not
-    /// the one that launched it.
-    pub ns_pid: u32,
-    pub home: String,
-    pub tree: String,
-    #[serde(default)]
-    pub sock: String,
-    /// Which *boot of the sandbox* [`Self::ns_pid`] belongs to — its `boot_id`.
-    ///
-    /// A pid is only a name inside one boot. Cycling the sandbox resets the pid space, so every
-    /// anchor recorded before it names a different process afterwards, and entering one would put
-    /// skein in whatever now happens to hold that number. A *skein* restart does not do this, which
-    /// is the distinction that matters: the record has to outlive skein and must not outlive the
-    /// sandbox, and only a stamp can tell those two restarts apart.
-    ///
-    /// Empty in a record written before this existed. Treated as unverifiable, never as a match.
-    #[serde(default)]
-    pub generation: String,
-    /// Field 22 of `/proc/<ns_pid>/stat`, the process start time.
-    ///
-    /// Pids recycle *within* a boot, so the generation stamp alone is not enough. Together they are
-    /// an identity: generation guards the sandbox cycle, start time guards recycling inside one.
-    ///
-    /// Zero in a record written before this existed. Treated as unverifiable, never as a match.
-    #[serde(default)]
-    pub ns_start: u64,
-    /// Which cover this box was born under — `fleet::launcher_revision` of the `box-session.sh`
-    /// that actually built its namespace, as that script reported it on stdout.
-    ///
-    /// Recorded because it is unreadable afterwards. `install_launcher` refreshes the script in the
-    /// sandbox at every start and every heal, so the copy on disk says what the NEXT box will get
-    /// and says nothing about the ones already running — and a box keeps its namespace for as long
-    /// as it lives. Found the hard way: a box reporting itself ordinary, with `/boxes/` fully
-    /// listed and a live `$SSH_AUTH_SOCK`, because it started the day before the cover did.
-    ///
-    /// Empty where no launcher answered — a record written before this field, a launcher older than
-    /// the line that prints it, or the adoption path, where no launcher runs. All three mean the
-    /// same thing and it is not "current": the honest reading is *unknown*, and unknown is reported
-    /// as an older cover, because the one direction that must never be guessed is this one.
-    #[serde(default)]
-    pub launcher: String,
-    /// What the launcher said about this box's memory ceiling — `capped <limits>`, or `uncapped`
-    /// with the reason it could not be.
-    ///
-    /// Recorded because, before it was, a box with no ceiling looked exactly like a box with one
-    /// on every surface skein has — while being the box that can take the whole fleet down with a
-    /// runaway build, which is what the launcher's own comment says the ceiling is there to stop.
-    /// A start copies it from the `limits.state` the launcher leaves in the box's host state
-    /// directory ([`crate::fleet::ceiling_said`], SKEIN-1518 slice 5), which a covered box cannot
-    /// write.
-    ///
-    /// Empty where no launcher answered. Read as *unknown*, never as *capped*.
-    #[serde(default)]
-    pub ceiling: String,
-    /// Whether this box was BORN scoped to its own repository on GitHub — its start's
-    /// `fleet::BoxSpec` says so for every box since SKEIN-1518 — or holding the fleet-wide credential (`fleet`), which a launcher from before
-    /// that scope was removed (SKEIN-1643) could start a box with; every box starts scoped now, so
-    /// `fleet` is a running box that has not restarted since. The rest of the start-time
-    /// decisions travel the same way and for one reason: each is a switch in skein's configuration
-    /// whose effect the launcher builds once, and flipping it changes not one byte of
-    /// `box-session.sh`, so `fleet::launcher_revision`, which hashes that file, cannot see it. A
-    /// running box keeps what it started with until it restarts, and the host can only say so if
-    /// the start recorded what it gave (SKEIN-1331). `None` for each is a start too old to say, read as
-    /// neither answer: `is_none_or` in [`crate::fleet::cover_is_current`] is where that third
-    /// answer is spent, and an unanswerable record is left alone rather than asked to restart.
-    #[serde(default)]
-    pub scoped: Option<bool>,
-    /// The mount cover the box was born under: `covered`, `workshop` or `uncovered` —
-    /// `fleet::Exposure::spelled` of the cover its spec named, from the same two inputs the
-    /// launcher covers by (`fleet::BoxSpec::exposure`).
-    #[serde(default)]
-    pub exposure: Option<String>,
-    /// Whether Claude Code's built-in telemetry plugin was allowed in this box at start, which the
-    /// launcher writes into the box's own settings then and only then.
-    #[serde(default)]
-    pub telemetry: Option<bool>,
-    /// Whether this box's session was put behind the signal wall at start (SKEIN-1901, the wall is
-    /// SKEIN-1898): `scoped`, `unscoped <why>`, or `workshop` — `fleet::signals_said`, what the
-    /// launcher and its helper left in the box's host state. An unscoped box can signal skein and every other
-    /// box, and the launcher's sentence about it went to a stderr nobody reads (SKEIN-846), so this
-    /// is the one place it is kept. `None` is a launcher too old to say, read as neither answer.
-    #[serde(default)]
-    pub signals: Option<String>,
-    /// The depot entries this box was given at start: each agent CLI's version and its Rust
-    /// toolchains, as its spec named them (`fleet::BoxSpec::versions`, SKEIN-1372, SKEIN-1518).
-    /// Each entry is immutable, so this is what the box runs until it restarts. A component absent
-    /// from the map is one the box runs the sandbox's own copy of. `None` is a record from before
-    /// skein kept this, read as neither current nor stale, as [`Self::scoped`] is.
-    #[serde(default)]
-    pub versions: Option<std::collections::BTreeMap<String, String>>,
-    /// Which kit provisioned this box at its start — `fleet::kit_revision` of the provisioning
-    /// script and the helpers it runs, as this build installed them beside the launcher
-    /// (SKEIN-1327).
-    ///
-    /// The kit runs once per start, inside the box, and nothing re-runs it while the box lives —
-    /// an agent-only restart does not — so a release that changes only the kit reaches new boxes
-    /// and no running one, and `fleet::launcher_revision`, which hashes `box-session.sh`, cannot
-    /// see it. Written by the host rather than reported by the box: skein installs the kit in the
-    /// same step that starts the box, so what it installed is what the start ran. `None` is a
-    /// record from before this field, read as neither answer, as [`Self::scoped`] is.
-    #[serde(default)]
-    pub kit: Option<String>,
-    /// Why this box exists — see [`Purpose`].
-    ///
-    /// Recorded here rather than derived, because nothing else on the host can answer it: a box
-    /// skein opened to review a pull request has the same checkout, the same store and the same
-    /// session as one a person made, and the intention behind it survives only if it is written
-    /// down at the moment it is acted on.
-    ///
-    /// Absent ⇒ [`Purpose::Manual`], which is a fact about the past rather than a guess: every
-    /// record written before this field was written by a skein that made boxes only when asked.
-    ///
-    /// **No constructor, and the derived `Default` carries the fixtures.** Adding this field found
-    /// nineteen struct literals that build a record, eighteen of them test fixtures with no opinion
-    /// about any of it; a constructor taking every field would have been the same nineteen edits
-    /// under another name, and one taking only the purpose would leave the other nine fields
-    /// positional. So the fixtures now end at `..Default::default()` and the next field added here
-    /// costs them nothing — while the ONE site that actually decides, `fleet::start_box_inner`,
-    /// names the variant out loud precisely so a new purpose cannot arrive there by default.
-    #[serde(default, deserialize_with = "purpose_or_manual")]
-    pub purpose: Purpose,
-}
+pub use crate::state::places::PlaceRecord;
 
 /// The shell that reports what `pid` actually is right now: `<boot-id> <starttime>`.
 ///
@@ -298,7 +170,7 @@ pub(crate) fn parse_anchor_probe(out: &str) -> Option<(String, u64)> {
 }
 
 fn place_record_path(name: &str) -> PathBuf {
-    skein_home().join("places").join(format!("{name}.json"))
+    crate::state::places::record(&skein_home(), name)
 }
 
 /// Record where a box was started, so later calls can reach it.
@@ -306,7 +178,7 @@ pub fn record_place(name: &str, record: &PlaceRecord) -> Result<(), String> {
     if !valid_name(name) {
         return Err(crate::util::box_name_refusal(name));
     }
-    let dir = skein_home().join("places");
+    let dir = crate::state::places::dir(&skein_home());
     fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     let bytes = serde_json::to_vec_pretty(record).map_err(|e| e.to_string())?;
     write_atomic(&place_record_path(name), &dir, &bytes)
@@ -426,7 +298,7 @@ pub(crate) type ReadRecord = (Name, Result<PlaceRecord, String>);
 /// removed by [`forget_place`] in between: that box was destroyed, and it is left out rather than
 /// reported as unreadable.
 pub(crate) fn place_records() -> Result<Vec<ReadRecord>, String> {
-    let dir = skein_home().join("places");
+    let dir = crate::state::places::dir(&skein_home());
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
         // Nothing has ever been placed. The one reading of "no boxes" that is a fact.
@@ -437,7 +309,7 @@ pub(crate) fn place_records() -> Result<Vec<ReadRecord>, String> {
     for entry in entries {
         let entry = entry.map_err(|e| format!("reading an entry of {}: {e}", dir.display()))?;
         let file = entry.file_name().to_string_lossy().into_owned();
-        let Some(name) = file.strip_suffix(".json").and_then(Name::new) else {
+        let Some(name) = crate::state::places::name_of(&file).and_then(Name::new) else {
             continue; // the lock files and whatever else lives beside the records
         };
         let path = entry.path();
@@ -720,7 +592,7 @@ mod tests {
         let _g = env_lock();
         let dir = tempdir();
         std::env::set_var("SKEIN_HOME", &dir);
-        std::fs::create_dir_all(dir.join("places")).unwrap();
+        std::fs::create_dir_all(crate::state::places::dir(&dir)).unwrap();
 
         // Byte for byte the shape skein wrote before this field existed — nine fields, no purpose.
         let old = format!(
@@ -729,7 +601,7 @@ mod tests {
                  "generation":"test-boot","ns_start":1,"launcher":"","ceiling":""}}"#,
             std::process::id()
         );
-        std::fs::write(dir.join("places").join("web-main.json"), &old).unwrap();
+        std::fs::write(crate::state::places::record(&dir, "web-main"), &old).unwrap();
 
         let rec = shared_record("web-main").expect("a record skein wrote yesterday still parses");
         assert_eq!(
@@ -752,7 +624,7 @@ mod tests {
         // reason: the cost of guessing wrong is a mislabelled row, the cost of failing is a lost box.
         let ahead = r#"{"sandbox":"skein-fleet","ns_pid":1,"home":"/h","tree":"/t","sock":"/s",
              "generation":"g","ns_start":1,"launcher":"","ceiling":"","purpose":"audit"}"#;
-        std::fs::write(dir.join("places").join("later-box.json"), ahead).unwrap();
+        std::fs::write(crate::state::places::record(&dir, "later-box"), ahead).unwrap();
         let read =
             shared_record("later-box").expect("an unknown purpose is not a reason to lose the box");
         assert_eq!(read.purpose, Purpose::Manual);
@@ -769,7 +641,8 @@ mod tests {
             },
         )
         .unwrap();
-        let json = std::fs::read_to_string(dir.join("places").join("review-box.json")).unwrap();
+        let json =
+            std::fs::read_to_string(crate::state::places::record(&dir, "review-box")).unwrap();
         assert!(
             json.contains(r#""purpose": "visiting""#),
             "the variant is the wire format and this is what a later skein reads back: {json}"

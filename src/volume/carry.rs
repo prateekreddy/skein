@@ -163,7 +163,10 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
             .iter()
             .map(|part| bytes_under(&state.join(part), &HashSet::new()))
             .sum::<u64>()
-            + bytes_under(&home.join("declared").join(&key), &HashSet::new());
+            + bytes_under(
+                &crate::state::declared::of_box(&home, &key),
+                &HashSet::new(),
+            );
         let bytes = bytes_under(&root, &box_cache) + held;
         boxes.push(BoxPart {
             key,

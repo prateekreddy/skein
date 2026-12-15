@@ -645,18 +645,15 @@ impl Starting {
         let Some(dir) = path.parent() else {
             return false;
         };
-        let mut body = serde_json::json!({
-            "pid": std::process::id(),
-            "at": self.at,
-        });
-        if let Some(step) = self.step.get() {
-            body["step"] = step.key().into();
+        let body = crate::state::starts::Starting {
+            pid: Some(std::process::id().into()),
+            at: Some(self.at.clone()),
+            step: self.step.get().map(|step| step.key().to_string()),
+            now: self.now.borrow().clone(),
         }
-        if let Some(now) = self.now.borrow().as_deref() {
-            body["now"] = now.into();
-        }
+        .render();
         std::fs::create_dir_all(dir).is_ok()
-            && crate::util::write_atomic(path, dir, body.to_string().as_bytes()).is_ok()
+            && crate::util::write_atomic(path, dir, body.as_bytes()).is_ok()
     }
 
     /// The start has reached `step`: on the record for the board, and said on the start's own
@@ -702,7 +699,7 @@ impl Drop for Starting {
 const STARTING_AT_MOST: i64 = 60 * 60;
 
 fn starting_path(name: &str) -> Option<std::path::PathBuf> {
-    valid_name(name).then(|| skein_home().join("starts").join(format!("{name}.starting")))
+    valid_name(name).then(|| crate::state::starts::starting(&skein_home(), name))
 }
 
 /// Whether a start of this box is running now: its record is there, the process that wrote it is
@@ -711,19 +708,18 @@ pub fn start_in_progress(name: &str) -> bool {
     let Some(text) = starting_path(name).and_then(|p| std::fs::read_to_string(p).ok()) else {
         return false;
     };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Some(record) = crate::state::starts::Starting::parse(&text) else {
         return false;
     };
-    let young = v
-        .get("at")
-        .and_then(|a| a.as_str())
+    let young = record
+        .at
+        .as_deref()
         .and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok())
         .is_some_and(|t| {
             (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_seconds() < STARTING_AT_MOST
         });
-    let alive = v
-        .get("pid")
-        .and_then(|p| p.as_u64())
+    let alive = record
+        .pid
         .is_some_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
     young && alive
 }
@@ -771,16 +767,20 @@ fn answered_since(name: &str, path: &std::path::Path) -> bool {
 /// placed: the names the board adds to the placements, so a box being created, and a create that
 /// failed, each have a row.
 pub fn boxes_with_start_records() -> Vec<String> {
-    let Ok(dir) = std::fs::read_dir(skein_home().join("starts")) else {
+    let Ok(dir) = std::fs::read_dir(crate::state::starts::dir(&skein_home())) else {
         return Vec::new();
     };
     let mut names: Vec<String> = dir
         .flatten()
         .filter_map(|entry| {
             let file = entry.file_name().into_string().ok()?;
-            let name = file
-                .strip_suffix(".err")
-                .or_else(|| file.strip_suffix(".starting"))?;
+            let name = match crate::state::starts::of_file(&file)? {
+                (
+                    name,
+                    crate::state::starts::Kind::Failure | crate::state::starts::Kind::Starting,
+                ) => name,
+                (_, crate::state::starts::Kind::Step) => return None,
+            };
             valid_name(name).then(|| name.to_string())
         })
         .collect();
@@ -792,8 +792,8 @@ pub fn boxes_with_start_records() -> Vec<String> {
 /// The step a start record says it is on, whether or not its process still lives.
 fn recorded_step(name: &str) -> Option<StartStep> {
     let text = std::fs::read_to_string(starting_path(name)?).ok()?;
-    let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-    StartStep::parse(v.get("step")?.as_str()?)
+    let record = crate::state::starts::Starting::parse(&text)?;
+    StartStep::parse(record.step.as_deref()?)
 }
 
 /// Where a start running now is. `None` when no start is running, and while one is still in the
@@ -811,8 +811,7 @@ pub fn start_step_now(name: &str) -> Option<StartView> {
 /// What a start record says its step is doing this moment ([`StartView::now`]).
 fn recorded_now(name: &str) -> Option<String> {
     let text = std::fs::read_to_string(starting_path(name)?).ok()?;
-    let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-    Some(v.get("now")?.as_str()?.to_string())
+    crate::state::starts::Starting::parse(&text)?.now
 }
 
 /// Where this box's last start stopped, and what to do, beside [`start_failure_now`]'s reason and
@@ -844,7 +843,7 @@ pub fn last_failed_step(name: &str) -> Option<StartStep> {
 /// Where the step a failed start stopped at is kept, beside its reason. Its own file rather than a
 /// change to `<box>.err`, which older skeins wrote as plain text and a terminal still prints whole.
 fn failed_step_path(name: &str) -> Option<std::path::PathBuf> {
-    valid_name(name).then(|| skein_home().join("starts").join(format!("{name}.step")))
+    valid_name(name).then(|| crate::state::starts::step(&skein_home(), name))
 }
 
 fn remember_failed_step(name: &str, step: StartStep) {
@@ -939,7 +938,7 @@ const DESTROY_FORGETS_STARTS_SINCE: &str = "2026-12-14T17:59:44Z";
 ///
 /// One line per name, for the server's log.
 pub fn sweep_stale_start_records() -> Vec<String> {
-    let dir = skein_home().join("starts");
+    let dir = crate::state::starts::dir(&skein_home());
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };
@@ -948,9 +947,7 @@ pub fn sweep_stale_start_records() -> Vec<String> {
         let Ok(file) = entry.file_name().into_string() else {
             continue;
         };
-        let stem = [".err", ".step", ".starting"]
-            .iter()
-            .find_map(|suffix| file.strip_suffix(suffix));
+        let stem = crate::state::starts::of_file(&file).map(|(name, _)| name);
         if let Some(stem) = stem {
             files
                 .entry(stem.to_string())
@@ -1034,7 +1031,7 @@ pub fn sweep_stale_start_records() -> Vec<String> {
 /// Under `$SKEIN_HOME` rather than in the fleet, because a start that failed may never have reached
 /// the sandbox — the commonest failure of all is not being able to see it.
 fn start_failure_path(name: &str) -> Option<std::path::PathBuf> {
-    valid_name(name).then(|| skein_home().join("starts").join(format!("{name}.err")))
+    valid_name(name).then(|| crate::state::starts::failure(&skein_home(), name))
 }
 
 /// Keep why a start failed, for the terminal that will ask later. Public because the CLI fails
@@ -4003,7 +4000,7 @@ mod tests {
             serde_json::json!({ "fleet_sandbox": "skein-fleet" }).to_string(),
         )
         .unwrap();
-        let starts = home.join("starts");
+        let starts = crate::state::starts::dir(&home);
         std::fs::create_dir_all(&starts).unwrap();
         let age = |file: &str, at: std::time::SystemTime| {
             std::fs::File::options()
