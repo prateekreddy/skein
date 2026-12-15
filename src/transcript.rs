@@ -670,8 +670,10 @@ pub fn session_ended(name: &str, session: &str) -> Option<bool> {
 /// modules docs/modules.toml records: an edge from here to `signals` would pull `signals` and
 /// `digest` back into it, which SKEIN-1735 cut them out of. Unset, as in a process that is not the
 /// server, no session is ever read as ended, and only [`moved_on_since`] marks an answer late.
-pub static ENGINE_SESSION: std::sync::OnceLock<fn(&str) -> Option<(String, bool)>> =
-    std::sync::OnceLock::new();
+pub static ENGINE_SESSION: std::sync::OnceLock<EngineSession> = std::sync::OnceLock::new();
+
+/// [`ENGINE_SESSION`]'s reader: box name in, the session its engine names and whether it beats out.
+pub type EngineSession = fn(&str) -> Option<(String, bool)>;
 
 /// **Whether an answer to what box `name` asked at `asked` (RFC 3339), from agent session
 /// `session`, comes late** (SKEIN-1566, TARGET 2d): the session that asked has ended
