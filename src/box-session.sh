@@ -388,6 +388,27 @@ settled_file() { [ -f "$1" ] || { sleep 0.01; [ -f "$1" ]; }; }
 settled_exists() { [ -e "$1" ] || { sleep 0.01; [ -e "$1" ]; }; }
 settled_jq() { jq -r "$1" "$2" 2>/dev/null || { sleep 0.01; jq -r "$1" "$2" 2>/dev/null; }; }
 
+# Can a request be written here at all: is there a `jq`, and does it RUN? Says which, and why, and
+# fails, for the two filing paths below to return 4 on.
+#
+# Found is not runnable (SKEIN-1903). A `jq` that `command -v` finds and the kernel will not execute
+# (a mode-644 file, a binary for another architecture, a wrapper whose interpreter is gone) used to
+# pass the first question and fail at the write, whose stderr went to /dev/null, so the launcher
+# returned 4 having said nothing and the sudo shim told the agent it "could NOT file the request"
+# with no cause at all. What the failed run said is the cause, so it is what gets printed.
+jq_will_run() {
+  if ! command -v jq >/dev/null 2>&1; then
+    echo "skein: jq is missing here, so the request could not be recorded." >&2
+    return 1
+  fi
+  local said rc=0
+  said="$(jq -n 1 2>&1 >/dev/null)" || rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  printf 'skein: jq is found here (%s) but will not run (exit %s: %s), so the request could not be recorded.\n' \
+    "$(command -v jq)" "$rc" "${said:-it said nothing}" >&2
+  return 1
+}
+
 # Where a box files a request for a system package, and where the host reads it back.
 #
 # The fleet root rather than the shared `.claude` store, and that distinction is the whole point: the
@@ -531,10 +552,7 @@ request_package() {
   fi
 
   # 4 is "could not file", and the caller must not tell anyone to try again — see the shim.
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "skein: jq is missing here, so the request could not be recorded." >&2
-    return 4
-  fi
+  jq_will_run || return 4
 
   if ! valid_box "$box"; then
     echo "skein: '$box' is not a box name, so there is no queue to file this in." >&2
@@ -623,17 +641,23 @@ request_package() {
   tmp="$(mktemp "$dir/.tmp.XXXXXX")" || return 4
   # `--args` puts the packages in as a JSON array of strings rather than a string that has to be
   # split again later. Nothing downstream re-parses this, which is the point.
-  if ! jq -n --arg id "$id" --arg box "$box" --arg kind "$kind" --arg why "$why" \
+  local said
+  if ! said="$(jq -n --arg id "$id" --arg box "$box" --arg kind "$kind" --arg why "$why" \
        --arg asked "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
        '{id:$id, box:$box, kind:$kind, packages:$ARGS.positional, why:$why,
          asked:$asked, state:"pending", decided:"", remember:true, log:""}' \
-       --args "${packages[@]}" >"$tmp" 2>/dev/null; then
+       --args "${packages[@]}" 2>&1 >"$tmp")"; then
     rm -f "$tmp"
+    echo "skein: the request could not be recorded — jq could not write it: ${said:-it said nothing}" >&2
     return 4
   fi
   # Named only once it is complete: the host polls this directory, and a half-written request is a
   # parse error on its side rather than a request that arrives a moment later.
-  mv -f "$tmp" "$dir/$id.json" 2>/dev/null || { rm -f "$tmp"; return 4; }
+  if ! said="$(mv -f "$tmp" "$dir/$id.json" 2>&1)"; then
+    rm -f "$tmp"
+    echo "skein: the request could not be recorded — it could not be put in place: ${said:-mv said nothing}" >&2
+    return 4
+  fi
   chmod 644 "$dir/$id.json" 2>/dev/null || true
 
   if [ "$kind" = playwright ]; then
@@ -721,10 +745,7 @@ request_write() {
     echo "skein: '$repo' is not a repository name (expected owner/name)" >&2
     return 3
   fi
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "skein: jq is missing here, so the request could not be recorded." >&2
-    return 4
-  fi
+  jq_will_run || return 4
 
   if ! valid_box "$box"; then
     echo "skein: '$box' is not a box name, so there is no queue to file this in." >&2
@@ -787,16 +808,22 @@ request_write() {
   local id tmp
   id="$(date -u +%Y%m%d-%H%M%S)-$$"
   tmp="$(mktemp "$dir/.tmp.XXXXXX")" || return 4
-  if ! jq -n --arg id "$id" --arg box "$box" --arg repo "$repo" --arg reason "$reason" \
+  local said
+  if ! said="$(jq -n --arg id "$id" --arg box "$box" --arg repo "$repo" --arg reason "$reason" \
        --arg asked "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
        '{id:$id, box:$box, repo:$repo, reason:$reason,
-         asked:$asked, state:"pending", decided:""}' >"$tmp" 2>/dev/null; then
+         asked:$asked, state:"pending", decided:""}' 2>&1 >"$tmp")"; then
     rm -f "$tmp"
+    echo "skein: the request could not be recorded — jq could not write it: ${said:-it said nothing}" >&2
     return 4
   fi
   # Named only once complete: the host polls this directory, and a half-written file is a parse
   # error on its side rather than a request that turns up a moment later.
-  mv -f "$tmp" "$dir/$id.json" 2>/dev/null || { rm -f "$tmp"; return 4; }
+  if ! said="$(mv -f "$tmp" "$dir/$id.json" 2>&1)"; then
+    rm -f "$tmp"
+    echo "skein: the request could not be recorded — it could not be put in place: ${said:-mv said nothing}" >&2
+    return 4
+  fi
   chmod 644 "$dir/$id.json" 2>/dev/null || true
 
   printf 'skein: asked to write %s. Request %s is pending approval in the cockpit.\n' "$repo" "$id"
