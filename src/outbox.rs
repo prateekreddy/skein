@@ -23,8 +23,8 @@
 //! is deleted, and skein's copy kept ([`delete_settled`], §5 of the design).
 //!
 //! This module knows envelopes and nothing of any kind: what a question must hold, and what it is
-//! answered, is `asks`'s, a permission prompt `permask`'s and a rule ask `box_rules`'s
-//! ([`copy_box`] takes the judge, and `inbox::copy_box` is the one that judges every kind), which
+//! answered, is `asks`'s, a permission prompt `permask`'s, a rule ask `box_rules`'s and a disk ask
+//! `diskask`'s ([`copy_box`] takes the judge, and `inbox::copy_box` is the one that judges every kind), which
 //! keeps this one out of the modules that kinds depend on.
 
 use crate::util::Name;
@@ -314,7 +314,7 @@ pub fn box_dirs(root: &Path) -> Vec<Name> {
 }
 
 /// What a kind's judge makes of an envelope it takes ([`copy_box`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Take {
     /// A request of its own, and nothing else changes.
     New,
@@ -322,6 +322,11 @@ pub enum Take {
     /// waiting, or a withdrawal. skein records the end beside its copy of that request
     /// ([`ended`]), as `superseded` or `withdrawn`, before it keeps the copy of this one.
     EndsWhatItNames,
+    /// A request that supersedes another of this box's requests, one it need not name: a kind that
+    /// holds one request at a time (`diskask`) takes a new one as replacing the one still waiting,
+    /// whatever its `supersedes` says. Recorded as [`Take::EndsWhatItNames`] records a supersede,
+    /// `superseded` by this envelope.
+    Supersedes(String),
     /// Not this judge's to read: another kind's, which a pass that has that kind's judge takes. It
     /// is left uncopied, so it is read again on the next pass, and nothing about it is written.
     /// Only a pass for one kind says it (`asks::copy_box`, `permask::copy_every_box`); the pass
@@ -465,8 +470,14 @@ pub fn copy_box(
                     let bytes = serde_json::to_vec(refusal).map_err(|e| e.to_string())?;
                     crate::util::write_atomic(&dir.join(format!("{id}.refused")), &dir, &bytes)?;
                 }
-                Ok((Take::EndsWhatItNames, env)) => {
-                    if let Some(target) = env.names() {
+                Ok((take @ (Take::EndsWhatItNames | Take::Supersedes(_)), env)) => {
+                    let target = match take {
+                        Take::Supersedes(target) => Some(target.as_str()),
+                        _ => env.names(),
+                    };
+                    // A path component: `names` is checked when the envelope is read, and a
+                    // judge's own choice is checked here.
+                    if let Some(target) = target.filter(|t| id_is_nameable(t)) {
                         let end = Ended {
                             state: if env.kind == "withdraw" {
                                 "withdrawn"

@@ -369,13 +369,17 @@ depends_on = ["boxfile", "place", "registry", "sbx", "util"]
 depends_on = ["boxfile", "registry", "sbx", "util"]
 
 [current.diskask]
-# A box's ask for a bigger disk allowance (SKEIN-1425). `substrate` for where it lives, one file in
-# the box's own package drop-box, and `boxfile` to read it, for `gitgate`'s reason (SKEIN-1406).
-# `fleet` for the allowance itself: approving is `set_box_disk_limit`, the box-settings field's own
-# path, the answer is kept in the box's declared state, and the inbox row prints the allowance and
-# the disk walk's figure. `place` to read the queue in the sandbox, `mailbox` for one call,
-# `send_answer`, the answer in the asking box's read-only inbox. Nothing in the knot depends on it.
-depends_on = ["boxfile", "fleet", "mailbox", "place", "substrate", "util"]
+# A box's ask for a bigger disk allowance (SKEIN-1425). `outbox` for the `disk` envelope the tool
+# files in the box's own outbox, so the folder it is in names the box that asked (SKEIN-1517 slice
+# 6); this module is its judge, and `outbox` knows no kind, so the edge runs one way. `substrate`
+# for where a box started before slice 6 still asks, one file in its own package drop-box, and
+# `boxfile` to read it, for `gitgate`'s reason (SKEIN-1406); `asks` for the boxes with an outbox or
+# an old drop-box. `fleet` for the allowance itself: approving is `set_box_disk_limit`, the
+# box-settings field's own path, the answer is kept in the box's declared state, and the inbox row
+# prints the allowance and the disk walk's figure. `place` to read the queue in the sandbox,
+# `mailbox` for the answer in the asking box's read-only inbox. Nothing in the knot depends on it:
+# `asks` does not judge a disk envelope, `inbox` does.
+depends_on = ["asks", "boxfile", "fleet", "mailbox", "outbox", "place", "substrate", "util"]
 
 [current.files]
 # `source` for the same reason as `diff`: a listing says whether it was read by entering the box or
@@ -635,8 +639,8 @@ depends_on = ["asks", "box_rules", "diskask", "fleet", "gitgate", "mailbox", "ou
 # reason when they cannot be read. It knows envelopes and no kind, and depends on nothing in the
 # knot: `boxfile` to read what a box wrote, `config` for skein's home, where the copies are, and
 # `util` for the fleet root, a box's name and the lock. Each kind judges its own envelopes
-# (`asks`, `permask`, `box_rules`; `inbox::copy_box` dispatches to them all), so a kind depends on
-# this module and never the other way.
+# (`asks`, `permask`, `box_rules`, `diskask`; `inbox::copy_box` dispatches to them all), so a kind
+# depends on this module and never the other way.
 depends_on = ["boxfile", "config", "util"]
 
 [current.place]
