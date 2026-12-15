@@ -395,9 +395,9 @@ pub fn listeners() -> usize {
 mod tests {
     use super::*;
 
-    /// Held by each test that publishes a board. The board last published is the process's, so
-    /// one such test's board published between another's turns is a change in the other's: the
-    /// quiet fleet stops being quiet.
+    /// Held by each test that publishes a board or an Inbox. What was last published is the
+    /// process's, so one such test's publishing between another's turns is a change in the other's:
+    /// the quiet fleet stops being quiet, and a row that only waited longer reads as news.
     fn board_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: Mutex<()> = Mutex::new(());
         LOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -573,6 +573,9 @@ mod tests {
     /// same assertion), or sending the list as it was rather than as it is (the second).
     #[test]
     fn the_inbox_is_sent_when_it_changes_and_not_when_its_rows_only_waited_longer() {
+        // The Inbox last published is the process's too: another test's published between these
+        // three is a change in this one's.
+        let _board = board_lock();
         let (_opening, mut rest) = subscribe();
         let row = |state: &str, waited: i64| {
             crate::queue::box_row(&BoxView {
@@ -597,7 +600,7 @@ mod tests {
         drain(&mut rest);
         publish_queue(vec![row("live", 70)]);
         publish_queue(vec![row("waiting", 75)]);
-        // Only this test publishes the Inbox; other ticks from parallel tests are not about it.
+        // Ticks from parallel tests that publish no Inbox are not about it.
         let queues: Vec<Vec<Row>> = drain(&mut rest)
             .into_iter()
             .filter_map(|t| match t {
