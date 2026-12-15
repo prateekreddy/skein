@@ -19,8 +19,25 @@
 //! - **pending** — checks still running, or none at all — changes nothing. A commit pushed on top of
 //!   a red one is not green until its checks say so, and a repository with no CI never has a run
 //!   that fails, so it never shows anything.
-//! - **unreadable** is its own state, never red or green: `failing` is left as it was, and the row
-//!   says skein cannot read it. Said once: one row while it lasts, one log line when it starts.
+//! - **unreadable** is its own state, never red or green: `failing` is left as it was, and the
+//!   reason is kept for the repository's page ([`not_watched`]). The server's log says it once,
+//!   when it starts.
+//!
+//! # Which of them is an Inbox row, and why
+//!
+//! **A red commit is a row** ([`alerts`]): it is something to fix, and the owner fixes a red default
+//! branch before anything else.
+//!
+//! **CI skein cannot read is not a row** (SKEIN-1920, the owner, 2026-12-15: "take CI-unreadable
+//! repos out of the inbox"). Reading CI is optional for a repository — this alert is the only thing
+//! that uses it — so a repository skein cannot read has nothing wrong with it that anyone was
+//! waiting on. On the live fleet it was 9 rows of 10 repositories, none of them asking for anything.
+//! Instead each repository's page says, quietly, that its CI is not watched and why
+//! ([`not_watched`], served on `GET /api/repos` as `ci`); for a token that may not read check runs
+//! (GitHub's 403), how to grant **Checks: read** if the alert is wanted. `skein doctor` adds one line
+//! counting them ([`not_watched_line`]). A credential GitHub refuses outright (401) is not this
+//! module's to report at all: the health report's GitHub line names each refused credential once,
+//! however many repositories read with it (`health::credential_refusal_line`, SKEIN-1277).
 //!
 //! A repository with no GitHub remote is not asked about at all.
 //!
@@ -136,6 +153,23 @@ pub struct Watch {
     /// Why the last pass could not read it; empty when it could.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub unreadable: String,
+    /// Which credential the last pass read it with, in [`credential_words`]' words; empty when
+    /// skein held none that reaches it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub read_with: String,
+}
+
+/// Where the credential a repository is read with lives, as a sentence about it says it: the one
+/// place a person would go to change what it may read.
+fn credential_words(source: crate::gitgate::GhToken) -> &'static str {
+    use crate::gitgate::GhToken::*;
+    match source {
+        WritePat => "its own token under Settings → GitHub identities",
+        ReadToken => "the read-only token under Settings → GitHub identities",
+        Environment => "$GH_TOKEN",
+        GhCli => "the host's `gh` login",
+        None => "",
+    }
 }
 
 type Watches = BTreeMap<String, Watch>;
@@ -163,6 +197,12 @@ fn watched() -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// Which credential `slug` is read with, in [`credential_words`]' words.
+fn read_with(slug: &str) -> String {
+    let (source, _) = crate::gitgate::credential_for_repo(slug, crate::gitgate::Need::Read);
+    credential_words(source).to_string()
 }
 
 /// Ask GitHub about `slug`'s default branch: its name, and what its head commit's checks say.
@@ -282,20 +322,22 @@ fn apply(
 /// One pass: every GitHub repository's default branch read, what changed kept, and a sentence for
 /// the server's log per change. A repository no longer registered is forgotten.
 pub fn watch_pass() -> Vec<String> {
-    let readings: Vec<(String, String, String, Reading)> = watched()
+    let readings: Vec<(String, String, String, Reading, String)> = watched()
         .into_iter()
         .map(|(repo, slug)| {
             let (branch, reading) = read(&slug);
-            (repo, slug, branch, reading)
+            let with = read_with(&slug);
+            (repo, slug, branch, reading, with)
         })
         .collect();
     let now = chrono::Utc::now().to_rfc3339();
     let said = crate::util::update_json_lossy(&watch_path(), |kept: &mut Watches| {
         kept.retain(|slug, _| readings.iter().any(|(_, s, ..)| s == slug));
         let mut said = Vec::new();
-        for (repo, slug, branch, reading) in readings.iter().cloned() {
+        for (repo, slug, branch, reading, with) in readings.iter().cloned() {
             let watch = kept.entry(slug.clone()).or_default();
             watch.repo = repo;
+            watch.read_with = with;
             said.extend(apply(watch, &slug, branch, reading, &now));
         }
         Ok(said)
@@ -303,45 +345,29 @@ pub fn watch_pass() -> Vec<String> {
     said.unwrap_or_else(|why| vec![format!("could not keep what CI said: {why}")])
 }
 
-/// What the Inbox is told about one repository's CI: a red commit, or CI skein cannot read.
-/// `queue::ci_rows` makes each a row.
+/// What the Inbox is told about one repository's CI: a red commit. `queue::ci_rows` makes each a
+/// row. CI skein cannot read is never one ([`not_watched`] has it instead; the module doc says why).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Alert {
     /// `owner/name`.
     pub slug: String,
     /// The registered repo's id.
     pub repo: String,
-    /// True for a red commit; false for CI skein cannot read, which is never red or green.
-    pub red: bool,
     pub headline: String,
     /// What clears it.
     pub fix: String,
-    /// The first failing run's page on GitHub, when GitHub said one. Empty when unreadable.
+    /// The first failing run's page on GitHub, when GitHub said one.
     pub url: String,
-    /// How long ago the commit was first read red; `None` for unreadable.
+    /// How long ago the commit was first read red.
     pub secs: Option<i64>,
 }
 
-/// One alert per repository whose default branch is red, and one per repository whose CI skein
-/// cannot read — both, for a repository red before it became unreadable. Reads `ci.json` only; no
-/// network.
+/// One alert per repository whose default branch is red — and only that: a repository skein
+/// cannot read is no alert, even when a red commit was kept from before it became unreadable, which
+/// stays one. Reads `ci.json` only; no network.
 pub fn alerts() -> Vec<Alert> {
     let mut alerts = Vec::new();
     for (slug, watch) in watches() {
-        if !watch.unreadable.is_empty() {
-            alerts.push(Alert {
-                slug: slug.clone(),
-                repo: watch.repo.clone(),
-                red: false,
-                headline: format!("skein cannot read CI for {slug}: {}", watch.unreadable),
-                fix: format!(
-                    "skein asks again {ASKED_EVERY}, and says nothing about red or green until it \
-                     can read it."
-                ),
-                url: String::new(),
-                secs: None,
-            });
-        }
         if let Some(failing) = &watch.failing {
             let branch = match watch.branch.as_str() {
                 "" => "its default branch",
@@ -350,7 +376,6 @@ pub fn alerts() -> Vec<Alert> {
             alerts.push(Alert {
                 slug: slug.clone(),
                 repo: watch.repo.clone(),
-                red: true,
                 headline: red_headline(&watch.branch, failing),
                 fix: format!("A later commit on {branch} whose checks pass."),
                 url: failing.url.clone(),
@@ -361,6 +386,106 @@ pub fn alerts() -> Vec<Alert> {
         }
     }
     alerts
+}
+
+/// Why one repository's CI is not watched, for its page (SKEIN-1920).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct NotWatched {
+    /// The status GitHub answered with — 401, 403 — or 0 when it did not answer with one.
+    pub status: u16,
+    /// That it is not watched, and why.
+    pub says: String,
+    /// For a token that may not read check runs (403) only: how to let it, for someone who wants
+    /// the alert. Empty otherwise.
+    pub grant: String,
+}
+
+/// What one unreadable [`Watch`] says on its repository's page; `None` for one skein can read.
+fn not_watched_of(watch: &Watch) -> Option<NotWatched> {
+    if watch.unreadable.is_empty() {
+        return None;
+    }
+    let why = watch.unreadable.trim_end_matches('.');
+    let with = match watch.read_with.as_str() {
+        "" => "the credential skein reads it with",
+        w => w,
+    };
+    let branch = match watch.branch.as_str() {
+        "" => "its default branch",
+        b => b,
+    };
+    let status = crate::github::answered_status(why).unwrap_or(0);
+    let (says, grant) = match status {
+        401 => (
+            format!(
+                "Not watched: GitHub refuses {with} ({why}). skein's github reach check names \
+                 that credential once, with how to replace it; this repository is read again \
+                 {ASKED_EVERY}."
+            ),
+            String::new(),
+        ),
+        403 => (
+            format!(
+                "Not watched: {with} may not read check runs here ({why}). Nothing else needs \
+                 it; it only means skein cannot tell you when {branch} goes red."
+            ),
+            format!(
+                "If you want that alert, give that token Checks: read on GitHub: Settings → Developer \
+                 settings → Personal access tokens → Fine-grained tokens, edit the token, and \
+                 under Repository permissions set Checks to Read-only. skein reads it again \
+                 {ASKED_EVERY}, and this line goes once it can."
+            ),
+        ),
+        _ => (
+            format!("Not watched: skein cannot read its CI ({why}). It asks again {ASKED_EVERY}."),
+            String::new(),
+        ),
+    };
+    Some(NotWatched {
+        status,
+        says,
+        grant,
+    })
+}
+
+/// Every repository whose CI skein cannot read, by `owner/name`, with why. Reads `ci.json` only;
+/// no network, so `GET /api/repos` can serve it on every read.
+pub fn not_watched() -> BTreeMap<String, NotWatched> {
+    watches()
+        .iter()
+        .filter_map(|(slug, w)| not_watched_of(w).map(|n| (slug.clone(), n)))
+        .collect()
+}
+
+/// `skein doctor`'s one line about it: how many of the repositories skein reads CI for it cannot,
+/// by why, and where each one's reason is. `None` when it reads all of them, or has none.
+pub fn not_watched_line() -> Option<String> {
+    summary(&watches())
+}
+
+fn summary(kept: &Watches) -> Option<String> {
+    let not: Vec<NotWatched> = kept.values().filter_map(not_watched_of).collect();
+    if not.is_empty() {
+        return None;
+    }
+    let count = |s: u16| not.iter().filter(|n| n.status == s).count();
+    let (refused, checks) = (count(401), count(403));
+    let other = not.len() - refused - checks;
+    let parts: Vec<String> = [
+        (refused, "GitHub refuses the credential (401)"),
+        (checks, "the token may not read checks (403)"),
+        (other, "something else"),
+    ]
+    .iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, why)| format!("{n} because {why}"))
+    .collect();
+    Some(format!(
+        "not watched on {} of {} repositories: {}. Optional — each repository's page says why",
+        not.len(),
+        kept.len(),
+        parts.join(", ")
+    ))
 }
 
 #[cfg(test)]
@@ -455,7 +580,6 @@ mod tests {
         let said = watch_pass();
         let red: Vec<Alert> = alerts();
         assert_eq!(red.len(), 1, "one red commit is one row: {red:?}");
-        assert!(red[0].red);
         assert_eq!(red[0].slug, "acme/web");
         assert_eq!(red[0].repo, "web");
         assert_eq!(
@@ -535,8 +659,8 @@ mod tests {
         );
         watch_pass();
         assert_eq!(
-            alerts().iter().map(|a| a.red).collect::<Vec<_>>(),
-            [true],
+            alerts().iter().map(|a| a.slug.as_str()).collect::<Vec<_>>(),
+            ["acme/web"],
             "a commit still running cleared the red one"
         );
         api.answer_with(CHECKS, 200, &runs(&[]));
@@ -548,49 +672,62 @@ mod tests {
         );
     }
 
-    /// **CI skein cannot read is its own state, said once**: one row saying it cannot read it, not
-    /// a red one and not a cleared one, and the red commit it knew of before is still there.
+    /// **CI skein cannot read is no Inbox row; a red commit still is one** (SKEIN-1920). Unreadable
+    /// is its own state, said once in the log, and the red commit known before it stays a row.
+    /// What it leaves instead is a line for the repository's page.
     ///
-    /// What fails it: [`apply`] treating unreadable as green (the red row goes), or as red (a second
-    /// red row); [`alerts`] not drawing it (no unreadable alert); [`apply`] saying it every pass (the
-    /// second pass's log).
+    /// What fails it: [`alerts`] making an alert of an unreadable watch again (the alert count, and
+    /// the only alert being the red one); [`apply`] treating unreadable as green (the red row goes)
+    /// or as red (a second row); [`apply`] logging it every pass (the second pass's log);
+    /// [`not_watched`] not listing it, or losing GitHub's reason (the page's line).
     #[test]
-    fn ci_that_cannot_be_read_is_its_own_state_and_said_once() {
+    fn ci_that_cannot_be_read_is_no_inbox_row_and_a_red_commit_still_is() {
         let _hold = crate::github::HoldClear::new();
         let api = github();
         let (_lock, _home, _env) = fleet(&api);
+
+        // Unreadable on its own: no row at all.
+        api.answer_with(CHECKS, 401, r#"{"message":"Bad credentials"}"#);
+        let first = watch_pass();
+        let second = watch_pass();
+        assert!(
+            alerts().is_empty(),
+            "unreadable CI made a row: {:?}",
+            alerts()
+        );
+        assert_eq!(first.len(), 1, "becoming unreadable is logged: {first:?}");
+        assert!(second.is_empty(), "unreadable was logged again: {second:?}");
+
+        // Red, then unreadable: the red commit is still the one row.
         api.answer_with(
             CHECKS,
             200,
             &runs(&[run("test", RED, "completed", Some("failure"))]),
         );
         watch_pass();
-
         api.answer_with(
             CHECKS,
             403,
             r#"{"message":"Resource not accessible by personal access token"}"#,
         );
-        let first = watch_pass();
-        let second = watch_pass();
+        watch_pass();
         let now = alerts();
-        let red: Vec<bool> = now.iter().map(|a| a.red).collect();
         assert_eq!(
-            red,
-            [false, true],
-            "unreadable, and the red commit kept: {now:?}"
+            now.iter().map(|a| a.headline.as_str()).collect::<Vec<_>>(),
+            ["test failed on master at a1b2c3d"],
+            "only the red commit is a row: {now:?}"
         );
-        let unreadable = &now[0];
+        let page = not_watched();
+        let line = page
+            .get("acme/web")
+            .expect("the repository's page says nothing");
+        assert_eq!(line.status, 403);
         assert!(
-            unreadable.headline.contains("cannot read CI for acme/web")
-                && unreadable.headline.contains("Resource not accessible"),
-            "the row says it cannot read it, and GitHub's reason: {}",
-            unreadable.headline
+            line.says.contains("Resource not accessible") && line.grant.contains("Checks: read"),
+            "the page's line loses GitHub's reason or the grant: {line:?}"
         );
-        assert_eq!(first.len(), 1, "becoming unreadable is said: {first:?}");
-        assert!(second.is_empty(), "unreadable was said again: {second:?}");
 
-        // Readable again and green: both rows go.
+        // Readable again and green: the row goes, and so does the page's line.
         api.answer_with(
             CHECKS,
             200,
@@ -598,6 +735,69 @@ mod tests {
         );
         watch_pass();
         assert!(alerts().is_empty(), "{:?}", alerts());
+        assert!(not_watched().is_empty(), "{:?}", not_watched());
+    }
+
+    /// **A repository's page says, per repository, that its CI is not watched and why; only a
+    /// 403 says how to grant Checks: read; and doctor counts them in one line** (SKEIN-1920).
+    ///
+    /// What fails it: [`not_watched_of`] giving a 401 the Checks: read grant (a permission would
+    /// not help a refused credential), or none to a 403; dropping which credential it reads with;
+    /// [`summary`] counting the readable repository as not watched, or saying a line when all are
+    /// read.
+    #[test]
+    fn a_repository_page_says_why_its_ci_is_not_watched_and_doctor_counts_them() {
+        let watch = |why: &str| Watch {
+            repo: "r".into(),
+            branch: "main".into(),
+            unreadable: why.into(),
+            read_with: credential_words(crate::gitgate::GhToken::WritePat).into(),
+            ..Default::default()
+        };
+        let refused = not_watched_of(&watch("GitHub said 401: Bad credentials")).unwrap();
+        assert_eq!(refused.status, 401);
+        assert!(
+            refused.grant.is_empty(),
+            "a 401 offered a permission: {refused:?}"
+        );
+        assert!(
+            refused.says.contains("refuses its own token") && refused.says.contains("github reach"),
+            "{}",
+            refused.says
+        );
+        let checks = not_watched_of(&watch(
+            "GitHub said 403: Resource not accessible by personal access token",
+        ))
+        .unwrap();
+        assert_eq!(checks.status, 403);
+        assert!(
+            checks.grant.contains("give that token Checks: read")
+                && checks
+                    .says
+                    .contains("its own token under Settings → GitHub identities may not")
+                && checks.says.contains("when main goes red"),
+            "{checks:?}"
+        );
+        assert_eq!(not_watched_of(&watch("")), None);
+
+        let mut kept = Watches::new();
+        kept.insert("a/one".into(), watch("GitHub said 401: Bad credentials"));
+        kept.insert("a/two".into(), watch("GitHub said 401: Bad credentials"));
+        kept.insert(
+            "a/three".into(),
+            watch("GitHub said 403: Resource not accessible by personal access token"),
+        );
+        kept.insert("a/four".into(), watch(""));
+        assert_eq!(
+            summary(&kept).as_deref(),
+            Some(
+                "not watched on 3 of 4 repositories: 2 because GitHub refuses the credential \
+                 (401), 1 because the token may not read checks (403). Optional — each \
+                 repository's page says why"
+            )
+        );
+        kept.retain(|s, _| s == "a/four");
+        assert_eq!(summary(&kept), None, "a line when every repository is read");
     }
 
     /// A run that was cancelled, skipped or neutral is not a failure; a red commit names each

@@ -1139,6 +1139,11 @@ fn cmd_doctor() -> Result<(), String> {
                 named(writes),
             );
         }
+        // Which of them skein cannot read CI for, counted (SKEIN-1920): CI is optional, so this is
+        // a quiet line, and each repository's page carries its reason.
+        if let Some(line) = skein::ci::not_watched_line() {
+            println!("{DIM}·{RESET} ci            {DIM}{line}{RESET}");
+        }
     }
 
     // Which agent logins the fleet holds, three-valued per runtime. "Expired" gets its own word

@@ -303,8 +303,8 @@ pub fn who_needs_you() -> Vec<Row> {
     rows.extend(disk_decisions(disks, &repo_of));
     rows.extend(permission_decisions(prompts, &repo_of));
     rows.extend(rule_decisions(rule_asks, &repo_of));
-    // A red default branch, and CI skein cannot read: read from what the server's GitHub tick kept,
-    // so asking costs one small file and no network.
+    // A red default branch: read from what the server's GitHub tick kept, so asking costs one small
+    // file and no network. CI skein cannot read is no row (`crate::ci`'s module doc says why).
     rows.extend(ci_rows(crate::ci::alerts()));
 
     rows.sort_by(|a, b| {
@@ -505,24 +505,19 @@ pub fn forget_decisions() {
     lock_decision_lists().forget();
 }
 
-/// CI's rows (`crate::ci`, SKEIN-1554). A red default branch is [`Need::You`]: a red `master` is
-/// fixed before anything else (the owner, 2026-11-24). CI skein cannot read is
-/// [`Need::YourAttention`]: something to look at, not a failure, and never drawn as one. `state` is
-/// what the page tells them apart by: `red` or `unreadable`.
+/// CI's rows (`crate::ci`, SKEIN-1554): a red default branch, and nothing else. It is
+/// [`Need::You`]: a red `master` is fixed before anything else (the owner, 2026-11-24). CI skein
+/// cannot read is never an alert, so never a row (SKEIN-1920); its repository's page says it.
 pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
     alerts
         .into_iter()
         .map(|a| Row {
             source: Source::Ci,
-            need: if a.red {
-                Need::You
-            } else {
-                Need::YourAttention
-            },
+            need: Need::You,
             repo: a.repo,
             name: a.slug,
             headline: a.headline,
-            state: if a.red { "red" } else { "unreadable" }.into(),
+            state: "red".into(),
             waiting_secs: a.secs,
             url: a.url,
             fix: a.fix,
@@ -1293,24 +1288,22 @@ mod tests {
         assert!(rule_decisions(vec![done], &repo_of).is_empty());
     }
 
-    /// **A red default branch needs you, and CI skein cannot read only wants a look**, each a
-    /// `ci` row the page tells apart by its state (SKEIN-1554).
+    /// **A red default branch needs you**, as a `ci` row the page reads by its source and state
+    /// (SKEIN-1554).
     ///
-    /// What fails it: [`ci_rows`] ranking unreadable CI with a red branch (its need), or spelling
-    /// either state otherwise than `cockpit/src/inbox.mjs` reads it (`red`, `unreadable`, and the
-    /// source `ci`).
+    /// What fails it: [`ci_rows`] ranking a red branch below [`Need::You`], or spelling the source or
+    /// state otherwise than `cockpit/src/inbox.mjs` reads it (`ci`, `red`).
     #[test]
-    fn a_red_branch_needs_you_and_unreadable_ci_only_wants_a_look() {
-        let alert = |red: bool| crate::ci::Alert {
+    fn a_red_branch_needs_you() {
+        let alert = crate::ci::Alert {
             slug: "acme/web".into(),
             repo: "web".into(),
-            red,
             headline: "clippy failed on master at a1b2c3d".into(),
             fix: String::new(),
             url: String::new(),
             secs: Some(60),
         };
-        let rows = ci_rows(vec![alert(true), alert(false)]);
+        let rows = ci_rows(vec![alert]);
         let wire: Vec<serde_json::Value> = rows
             .iter()
             .map(|r| serde_json::to_value(r).unwrap())
@@ -1323,10 +1316,7 @@ mod tests {
                     r["state"].as_str()
                 ))
                 .collect::<Vec<_>>(),
-            [
-                (Some("ci"), Some("you"), Some("red")),
-                (Some("ci"), Some("your-attention"), Some("unreadable")),
-            ]
+            [(Some("ci"), Some("you"), Some("red"))]
         );
         assert_eq!(wire[0]["name"], "acme/web");
         assert_eq!(wire[0]["repo"], "web");
