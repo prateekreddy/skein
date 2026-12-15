@@ -18,13 +18,12 @@ use super::*;
 /// listener, and the first request after it failed with `Connection refused (os error 111)` — the
 /// failure the item was filed from.
 ///
-/// It survives at a call site that wants the opposite of a server: an address where *nothing*
-/// answers, so that "no warden is running" is a state the test reaches rather than one it inherits
-/// from whatever the machine happens to be running. Nothing there is racing to bind it, and a
-/// sibling that took the number would still leave that test asserting what our server printed about
-/// the address it tried.
+/// It no longer serves the call site that wants the opposite of a server — an address where
+/// *nothing* answers — which [`refusing`] does now (SKEIN-795). That site used to say a sibling
+/// taking the number was harmless; under load one did, the warden check connected to it and timed
+/// out reading instead of being refused, and the line the test looks for was never printed.
 ///
-/// And at one more, which is not a server of this file's own spawning:
+/// It survives at one call site, which is not a server of this file's own spawning:
 /// `no_process_the_server_starts_holds_the_cockpits_listening_socket` hands its numbers to the real
 /// doorway, which binds for itself and retries `EADDRINUSE` for ten seconds before refusing by name.
 pub(super) fn free_port() -> u16 {
@@ -33,6 +32,55 @@ pub(super) fn free_port() -> u16 {
         .local_addr()
         .unwrap()
         .port()
+}
+
+/// A loopback port where a connection is **refused**, for as long as this is held (SKEIN-795).
+///
+/// A socket bound and never listened on: the kernel answers a connection to it with a reset, which
+/// is "nothing is running there", and it keeps the number from everyone else while it is held. It
+/// does not set `SO_REUSEADDR`, so no later `bind` can share the port (Linux lets two sockets share
+/// one only when both asked to), and `connect`'s own choice of an ephemeral port skips a port that
+/// was bound explicitly. [`free_port`] gave the number back instead, and a sibling took it.
+pub(super) struct Refusing {
+    fd: RawFd,
+    pub(super) port: u16,
+}
+
+impl Drop for Refusing {
+    fn drop(&mut self) {
+        // SAFETY: `fd` is the socket `refusing` opened, owned by this value alone.
+        unsafe { close(self.fd) };
+    }
+}
+
+/// See [`Refusing`].
+pub(super) fn refusing() -> Refusing {
+    // SAFETY: plain socket calls on a descriptor this function opens and either returns inside
+    // `Refusing` or closes before it panics; the address structures are fully initialised before
+    // they are read.
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        assert!(fd >= 0, "a socket: {}", std::io::Error::last_os_error());
+        let failed = |what: &str| -> ! {
+            let e = std::io::Error::last_os_error();
+            close(fd);
+            panic!("{what}: {e}")
+        };
+        let mut addr: libc::sockaddr_in = std::mem::zeroed();
+        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
+        let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        if libc::bind(fd, &addr as *const _ as *const libc::sockaddr, len) != 0 {
+            failed("binding 127.0.0.1:0");
+        }
+        if libc::getsockname(fd, &mut addr as *mut _ as *mut libc::sockaddr, &mut len) != 0 {
+            failed("reading the bound port");
+        }
+        Refusing {
+            fd,
+            port: u16::from_be(addr.sin_port),
+        }
+    }
 }
 
 // `dup`, `dup2` and `close`, declared rather than added to the manifest: they are three lines of the

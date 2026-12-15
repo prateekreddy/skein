@@ -739,11 +739,14 @@ fn a_command_that_has_already_been_handed_a_socket_is_refused_a_second_one() {
 #[test]
 fn the_server_says_at_boot_when_no_warden_is_answering() {
     let home = token_home("nowarden");
-    // A port with nothing on it, so "no warden" is a state this actually reaches rather than one it
-    // inherits from whatever the machine happens to be running. **The one surviving `free_port`**,
-    // and it is the one case the socket handover has no answer for: what is wanted here is an
-    // address nothing serves, which is the opposite of a socket somebody is holding open.
-    let quiet = free_port();
+    // A port that refuses, so "no warden" is a state this actually reaches rather than one it
+    // inherits from whatever the machine happens to be running. Held for the whole test rather
+    // than bound and let go (SKEIN-795): `free_port` gave the number back, a sibling took it under
+    // load, the check connected and timed out reading instead of being refused, and the line this
+    // asserts on was never printed. **What makes it fail**: a listening socket here instead, which
+    // accepts into its backlog and never answers — exactly what that sibling was.
+    let refused = refusing();
+    let quiet = refused.port;
 
     // It serves, and the complaint is a complaint rather than a refusal — which `serving` is now
     // what establishes, since it returns on an answered request rather than on a connection.
