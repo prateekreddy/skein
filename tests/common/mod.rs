@@ -1279,6 +1279,14 @@ pub fn skein_server() -> Command {
     // the fleet does not list, and a test fleet lists none (SKEIN-1840). `util::cgroup_root`
     // refuses a test process that has not named one.
     server.env("SKEIN_TEST_CGROUP_ROOT", NO_CGROUP);
+    // And no git config of the person running the suite. With nothing of a box's own, the committer
+    // the server shows and hands a box is the host's git config (`fleet::box_identity`), so without
+    // this a test's server reads and serves that person's name and email. CI's runner has none,
+    // which is what this gives every machine.
+    server
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
     server
 }
 

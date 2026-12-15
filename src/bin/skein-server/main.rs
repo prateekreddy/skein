@@ -465,15 +465,9 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // at the first client and stops at the last — "a server nobody is watching does no work at
     // all" — and the day this exists for is the day the fleet reached 88% with nobody watching.
     //
-    // **The body of that loop is `announce::watch_fleet_disk` and only the spawn is left here**
-    // (SKEIN-738). Its period — five minutes, because that is `fleet_disk_usage`'s own gate — its
-    // `spawn_blocking`, and its error handling were all written in this file, so the only thing that
-    // could assert them was a test reading this file as text. That is
-    // `announce::tests::the_server_is_what_runs_the_announcement`, and its own doc comment says
-    // what it cannot do: tell whether a running server ever delivers anything. In the library the
-    // same loop is driven at a period a test chooses, against a fixture fleet, and what is left
-    // here is the one claim a source read is the right tool for — that something in the server
-    // starts it at all.
+    // The loop is `announce::watch_fleet_disk`; its period, its blocking hand-off and its error
+    // handling are there and tested there. `tests/server/announce.rs` starts this server on a disk
+    // pinned past the line and reads the note this spawn delivers.
     tokio::spawn(skein::announce::watch_fleet_disk());
     // Each box's resource signal file, which the box plugin's hooks read (SKEIN-1054).
     tokio::spawn(skein::resource_signal::watch_box_resources());
