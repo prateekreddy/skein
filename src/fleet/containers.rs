@@ -100,7 +100,7 @@ pub fn unattributed_containers() -> String {
 /// test reached it. `sandbox`'s stop test runs [`unattributed_containers`] for real, and a full
 /// `cargo test` printed "container … belongs to no box" for every container this machine was
 /// running. The same scripts' [`box_containers_stop`] and [`box_containers_remove`] send `docker
-/// stop` and `docker rm -f` to whatever carries the test box's label. `volume`'s move plan and [`watch_unowned`] ask the daemon directly.
+/// stop` and `docker rm -f` to whatever carries the test box's label. `volume`'s move plan and [`reconcile_unowned`] ask the daemon directly.
 ///
 /// So every docker call in skein goes through here. A test names a fake, a recording one or a
 /// path where nothing is, and one that names nothing is refused before anything runs.

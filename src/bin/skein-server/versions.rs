@@ -90,30 +90,43 @@ const FIRST_FETCH_AFTER: Duration = Duration::from_secs(10 * 60);
 /// **New versions, fetched, tested and rolled out on skein's own clock** (the owner's decisions 1
 /// and A9): the npm registry is asked for each CLI's newest version, a missing one is filled and
 /// tested, the newest Claude Code that passes is rolled out, and a repo toolchain a box needs is
-/// fetched. A Rust toolchain is still rolled out only by a press.
-pub(super) async fn watch_versions() {
-    tokio::time::sleep(FIRST_FETCH_AFTER).await;
-    let mut tick = tokio::time::interval(Duration::from_secs(5 * 60));
-    let mut last_fetch: Option<std::time::Instant> = None;
-    loop {
-        tick.tick().await;
-        let due = last_fetch.is_none_or(|t| t.elapsed() >= FETCH_EVERY);
-        if due {
-            last_fetch = Some(std::time::Instant::now());
-        }
-        let pass = tokio::task::spawn_blocking(move || {
-            let sandbox = skein::place::fleet_sandbox();
-            let mut said = Vec::new();
+/// fetched. A Rust toolchain is still rolled out only by a press. A reconciler on the server's
+/// registry (SKEIN-1516): a pass every five minutes serves the repo toolchains, and one at most
+/// every [`FETCH_EVERY`] also fetches.
+#[derive(Default)]
+pub(super) struct Versions {
+    last_fetch: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl skein::reconcile::Reconciler for Versions {
+    fn name(&self) -> &'static str {
+        "versions"
+    }
+    fn keeps(&self) -> &'static str {
+        "new agent CLI and toolchain versions fetched, tested and rolled out"
+    }
+    fn every(&self) -> Duration {
+        Duration::from_secs(5 * 60)
+    }
+    fn first(&self) -> Duration {
+        FIRST_FETCH_AFTER
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        let due = {
+            let mut last = self.last_fetch.lock().unwrap_or_else(|e| e.into_inner());
+            let due = last.is_none_or(|t| t.elapsed() >= FETCH_EVERY);
             if due {
-                said.extend(skein::fleet::versions::watch_pass(&sandbox));
+                *last = Some(std::time::Instant::now());
             }
-            said.extend(skein::fleet::versions::serve_repo_toolchains(&sandbox));
-            said
-        })
-        .await;
-        for what in pass.unwrap_or_default() {
-            eprintln!("skein: {what}");
+            due
+        };
+        let sandbox = skein::place::fleet_sandbox();
+        let mut said = Vec::new();
+        if due {
+            said.extend(skein::fleet::versions::watch_pass(&sandbox));
         }
+        said.extend(skein::fleet::versions::serve_repo_toolchains(&sandbox));
+        Ok(said)
     }
 }
 
@@ -169,30 +182,35 @@ impl skein::fleet::versions::Boxes for Live {
 /// asked of the owner waits (`queue::waits_on_owner`) and whether anything runs in it that is not
 /// its agent's (`fleet::idle::others_now`), each read again at the restart, and the cockpit's own
 /// whole-box restart hold, so a person's press and this never restart one box twice at once. A box
-/// whose engine held shells or monitors in the background is left a note naming them.
-pub(super) async fn watch_rollout_restarts() {
-    let mut tick = tokio::time::interval(Duration::from_secs(60));
-    loop {
-        tick.tick().await;
-        let pass = tokio::task::spawn_blocking(|| {
-            let boxes: Vec<skein::fleet::versions::BoxNow> = load_views()
-                .into_iter()
-                .map(|v| {
-                    use skein::fleet::versions::Boxes;
-                    Live.now(&v.name)
-                })
-                .collect();
-            skein::fleet::versions::restart_onto_rollouts(
-                &boxes,
-                std::time::Instant::now(),
-                IDLE.get_or_init(Default::default),
-                &Live,
-            )
-        })
-        .await;
-        for what in pass.unwrap_or_default() {
-            eprintln!("skein: {what}");
-        }
+/// whose engine held shells or monitors in the background is left a note naming them. A
+/// reconciler on the server's registry (SKEIN-1516) whose first pass runs at start.
+pub(super) struct Rollouts;
+
+impl skein::reconcile::Reconciler for Rollouts {
+    fn name(&self) -> &'static str {
+        "rollout-restarts"
+    }
+    fn keeps(&self) -> &'static str {
+        "each idle box behind a rollout restarted onto it"
+    }
+    fn every(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+    fn first(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        use skein::fleet::versions::Boxes;
+        let boxes: Vec<skein::fleet::versions::BoxNow> = load_views()
+            .into_iter()
+            .map(|v| Live.now(&v.name))
+            .collect();
+        Ok(skein::fleet::versions::restart_onto_rollouts(
+            &boxes,
+            std::time::Instant::now(),
+            IDLE.get_or_init(Default::default),
+            &Live,
+        ))
     }
 }
 

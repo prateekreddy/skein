@@ -1112,7 +1112,7 @@ fn freed_note(prev: Option<&Signals>, r: &Reading, out: &Signals) -> Option<Note
 
 /// Box `name`'s freshly listed items, each with its facts and when it was last used
 /// (SKEIN-1814). Only what plain files tell is read here; what the box's own git and `gh` say
-/// comes from the last answers `fleet::tidy::watch_facts` got on its own timer, so this tick never
+/// comes from the last answers `fleet::tidy::ask_wanted` got on its own timer, so this tick never
 /// waits on a box. What was listed is recorded for that timer's next look.
 fn with_facts(name: &Name, items: Vec<crate::fleet::Cleanable>) -> Vec<CleanItem> {
     use crate::fleet::tidy;
@@ -2538,23 +2538,6 @@ pub fn write_box_spend(report: &crate::usage::UsageReport) -> Result<usize, Stri
     match failed.is_empty() {
         true => Ok(written),
         false => Err(failed.join("; ")),
-    }
-}
-
-/// The loop skein-server runs. Never returns.
-///
-/// Its own loop, for the reason `announce::watch_fleet_disk` gives: an ask that only exists while
-/// somebody has the cockpit open is not an ask. `spawn_blocking` because the disk figures sit
-/// behind a tree walk.
-pub async fn watch_box_resources() {
-    let mut tick = tokio::time::interval(LOOK_EVERY);
-    loop {
-        tick.tick().await;
-        match tokio::task::spawn_blocking(write_every_box).await {
-            Ok(Err(e)) => eprintln!("skein: box resource signals: {e}"),
-            Err(e) => eprintln!("skein: box resource signals did not run: {e}"),
-            Ok(Ok(_)) => {}
-        }
     }
 }
 

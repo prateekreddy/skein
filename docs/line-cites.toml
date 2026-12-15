@@ -106,15 +106,15 @@ cited_by = ["docs/prose-symbols.toml"]
 line = "pub enum Act {"
 cited_by = ["docs/architecture.md"]
 
-["src/announce.rs:594"]
+["src/announce.rs:612"]
 line = "#[cfg(test)]"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/announce.rs:783"]
+["src/announce.rs:801"]
 line = "let unknown = HealthCheck::unknown(\"the disk could not be measured\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/announce.rs:784"]
+["src/announce.rs:802"]
 line = "let first = announce_disk(&unknown, &policy, demand).expect(\"a quiet tick cannot fail\");"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -277,40 +277,40 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein-server: {msg}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:201"]
+["src/bin/skein-server/main.rs:203"]
 line = "eprintln!(\"skein-server: {e}\");"
 window = "if let Err(e) = skein::volume::ensure_volume() {\u000beprintln!(\"skein-server: {e}\");\u000bstd::process::exit(1);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:399"]
+["src/bin/skein-server/main.rs:370"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:785"]
+["src/bin/skein-server/main.rs:669"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:895"]
+["src/bin/skein-server/main.rs:779"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:901"]
+["src/bin/skein-server/main.rs:785"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1099"]
+["src/bin/skein-server/main.rs:983"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1107"]
+["src/bin/skein-server/main.rs:991"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1117"]
+["src/bin/skein-server/main.rs:1001"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1127"]
+["src/bin/skein-server/main.rs:1011"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -318,15 +318,15 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this message as it read it in 2026-12. SKEIN-1513 deleted the line with what it reported on, the sbx kit spec that only a box running as its own sandbox read, so there is no line left to re-point it at. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/memories.rs:51"]
+["src/bin/skein-server/memories.rs:57"]
 line = "(StatusCode::NOT_FOUND, skein::repos::no_such_repo(id)).into_response()"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/reconcilers.rs:38"]
+["src/bin/skein-server/reconcilers.rs:44"]
 line = "let healed = skein::fleet::heal_logins()?;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/reconcilers.rs:42"]
+["src/bin/skein-server/reconcilers.rs:48"]
 line = "\"a working login reached {n} place(s) that had none\""
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1670,7 +1670,7 @@ cited_by = ["docs/decisions/warden-audits-and-observes.md"]
 line = "fn a_tunnel_another_machine_rides_is_left_and_a_lone_one_is_asked_to_end() {"
 cited_by = ["docs/decisions/warden-audits-and-observes.md"]
 
-["src/mailbox.rs:718"]
+["src/mailbox.rs:720"]
 line = "format!(\"{} request {id}{asked}, {}\", a.queue, late(outcome))"
 cited_by = ["docs/designs/one-outbox.md"]
 

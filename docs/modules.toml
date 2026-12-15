@@ -951,7 +951,10 @@ depends_on = ["source"]
 # expensive recurring thing skein does. A direct edge here would be an invitation to walk the tree
 # again on a cadence this module chooses, and the announcement is worth nothing if it costs more
 # than the disk it is warning about.
-depends_on = ["config", "health", "mailbox", "util"]
+#
+# `reconcile` because its loop is a reconciler the server registers (SKEIN-1516): `FleetDisk` is
+# built here, where its period can be chosen by a test and by nothing else.
+depends_on = ["config", "health", "mailbox", "reconcile", "util"]
 
 [current.usage]
 # `fleet` for `box_state_root` and `box_state`, and nothing else: where a box's transcripts are is
