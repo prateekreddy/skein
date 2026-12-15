@@ -387,12 +387,12 @@ pub fn chat_may_reach(method: &axum::http::Method, path: &str) -> bool {
     {
         return false;
     }
-    match (method.as_str(), parts.as_slice()) {
-        ("GET", ["api", "queue"]) => true,
-        ("POST", ["api", "queue", _]) => true,
-        ("POST", ["api", "boxes", _, "stop"]) => true,
-        _ => false,
-    }
+    matches!(
+        (method.as_str(), parts.as_slice()),
+        ("GET", ["api", "queue"])
+            | ("POST", ["api", "queue", _])
+            | ("POST", ["api", "boxes", _, "stop"])
+    )
 }
 
 /// What a chat credential is told on a route above its floor.
