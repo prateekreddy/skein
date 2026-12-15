@@ -379,9 +379,10 @@ depends_on = ["boxfile", "registry", "sbx", "util"]
 # an old drop-box. `fleet` for the allowance itself: approving is `set_box_disk_limit`, the
 # box-settings field's own path, the answer is kept in the box's declared state, and the inbox row
 # prints the allowance and the disk walk's figure. `place` to read the queue in the sandbox,
-# `mailbox` for the answer in the asking box's read-only inbox. Nothing in the knot depends on it:
-# `asks` does not judge a disk envelope, `inbox` does.
-depends_on = ["asks", "boxfile", "fleet", "mailbox", "outbox", "place", "substrate", "util"]
+# `mailbox` for the answer in the asking box's read-only inbox. `state` for the disk noun
+# (SKEIN-1516): what an ask is shown as is derived there from the answer and the allowance in force.
+# Nothing in the knot depends on it: `asks` does not judge a disk envelope, `inbox` does.
+depends_on = ["asks", "boxfile", "fleet", "mailbox", "outbox", "place", "state", "substrate", "util"]
 
 [current.files]
 # `source` for the same reason as `diff`: a listing says whether it was read by entering the box or

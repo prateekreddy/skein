@@ -4607,13 +4607,95 @@ fn a_disk_ask_approved_raises_the_allowance_and_the_box_is_told() {
         &state,
         &reading,
         Vec::new(),
-        skein::diskask::for_box("example").map(Into::into),
+        skein::diskask::for_box("example")
+            .map(|a| skein::resource_signal::DiskAskView::of(a, reading.disk_limit_mb)),
     )
     .unwrap();
     let (got, _) = said_in(&b, &state, "skein_resources", json!({}));
     assert_eq!(got["disk"]["limit_mb"], 20 * 1024, "{got}");
     assert_eq!(got["disk_ask"]["id"], id.as_str(), "{got}");
     assert_eq!(got["disk_ask"]["state"], "approved", "{got}");
+}
+
+/// **An approved disk ask whose allowance is set lower afterwards is shown as lowered, not as
+/// approved** (SKEIN-1516, the disk noun). The owner approves 20G, then puts the box back to 10G
+/// in its settings. The answer on record and in the box's inbox still says `approved`; the
+/// allowance skein measures the box against says 10G. The tick's signal file and `skein_requests`
+/// both follow the allowance.
+///
+/// What would make it fail: the tick writing the record's answer into the signal file
+/// (`DiskAskView::of` not deriving), or `skein_requests` showing the inbox's word for the ask the
+/// signal file names (it says `approved`).
+#[test]
+fn an_approved_disk_ask_whose_allowance_was_lowered_is_not_shown_approved() {
+    let _lock = common::env_lock();
+    let (b, state) = disk_box("skein-tools-it-disklowered");
+    let mut env = common::env_pins();
+    env.set("SKEIN_HOME", b.at("home"));
+    env.set("SKEIN_FLEET_ROOT", b.at("fleet"));
+    env.set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
+    // The fleet's own reading answers for a roomy disk; anything else the tick runs does nothing.
+    let _seam = skein::place::seam::install(Box::new(|argv| {
+        let fleet = argv.iter().any(|a| a.contains("/proc/meminfo"));
+        let out = match fleet {
+            true => {
+                "printf 'mem_total 8192\\nmem_used 1024\\ncpus 4\\ndisk_dev /dev/x\\n\
+                     disk_total 102400\\ndisk_used 1024\\ndisk_avail 101376\\n'"
+            }
+            false => "true",
+        };
+        Some(vec!["sh".to_string(), "-c".to_string(), out.to_string()])
+    }));
+    let name = skein::util::Name::new("example").unwrap();
+    skein::fleet::set_box_disk_limit(&name, Some("10g")).unwrap();
+    let (asked, said) = said_in(
+        &b,
+        &state,
+        "skein_request_disk",
+        json!({"size": "20g", "why": "the index is 14G"}),
+    );
+    let id = asked["id"].as_str().expect("an id").to_string();
+    skein::diskask::copy_every_box();
+    let ask = skein::diskask::for_box("example").expect("the box's ask");
+    skein::diskask::decide(&ask, true).expect("approved");
+    skein::inbox::keep(&name);
+    let shown = |b: &Box_| -> (Value, Value) {
+        skein::resource_signal::write_every_box().unwrap();
+        let (resources, _) = said_in(b, &state, "skein_resources", json!({}));
+        let (requests, _) = said_in(b, &state, "skein_requests", json!({}));
+        let row = requests["requests"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["id"] == id.as_str()).cloned())
+            .unwrap_or_else(|| panic!("no row for {id}: {requests} ({said})"));
+        (resources["disk_ask"].clone(), row)
+    };
+
+    let (signal, row) = shown(&b);
+    assert_eq!(
+        (signal["state"].as_str(), row["state"].as_str()),
+        (Some("approved"), Some("approved")),
+        "an allowance that bears the answer out is not shown approved: {signal} {row}"
+    );
+
+    skein::fleet::set_box_disk_limit(&name, Some("10g")).unwrap();
+    assert_eq!(
+        skein::diskask::for_box("example").map(|a| a.state),
+        Some("approved".to_string()),
+        "the record no longer says approved, so nothing here disagrees with reality"
+    );
+    let (signal, row) = shown(&b);
+    assert_eq!(
+        (signal["state"].as_str(), row["state"].as_str()),
+        (Some("lowered"), Some("lowered")),
+        "{signal} {row}"
+    );
+    assert_eq!(
+        row["says"],
+        "The owner approved 20 GB, but the allowance has since been set to 10 GB. Ask again if \
+         it still needs more.",
+        "{row}"
+    );
+    assert_eq!(row["answer"]["answers"]["state"], "approved", "{row}");
 }
 
 /// **A denied ask changes nothing and the box is told.**

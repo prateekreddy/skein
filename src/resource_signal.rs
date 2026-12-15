@@ -346,19 +346,29 @@ pub struct DiskAskView {
     pub id: String,
     /// The allowance asked for, in MiB.
     pub mb: u64,
-    /// `waiting`, `approved` or `denied`.
+    /// What the ask is now, derived from the owner's answer and the allowance this tick measured
+    /// the box against (`state::disk::derive`): `waiting`, `approved`, `denied`, `covered` (the
+    /// allowance already gives what was asked) or `lowered` (approved, then set lower). Never a
+    /// copy of the answer, which stays `approved` after the allowance is lowered.
     pub state: String,
+    /// What `state` means for the box, in one sentence.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub says: String,
     /// RFC3339, when the owner answered. Empty while it waits.
     #[serde(default)]
     pub decided: String,
 }
 
-impl From<crate::diskask::Ask> for DiskAskView {
-    fn from(a: crate::diskask::Ask) -> DiskAskView {
+impl DiskAskView {
+    /// `a` as its box is shown it, against the allowance `allowance_mb` (`None` for the whole
+    /// disk).
+    pub fn of(a: crate::diskask::Ask, allowance_mb: Option<u64>) -> DiskAskView {
+        let shown = crate::diskask::shown(&a, allowance_mb);
         DiskAskView {
             id: a.id,
             mb: a.mb,
-            state: a.state,
+            state: shown.status.into(),
+            says: shown.says,
             decided: a.decided,
         }
     }
@@ -2430,7 +2440,8 @@ pub fn write_every_box() -> Result<usize, String> {
                 restart_requested: asked,
             })
             .collect();
-        let disk_ask = crate::diskask::for_box(&name).map(DiskAskView::from);
+        let disk_ask =
+            crate::diskask::for_box(&name).map(|a| DiskAskView::of(a, reading.disk_limit_mb));
         let wrote = write_box_slept(&path, &reading, updates, disk_ask, &pauses);
         match &wrote {
             Ok(_) => written += 1,
@@ -3511,6 +3522,7 @@ mod tests {
             mb: 20 * 1024,
             state: state.into(),
             decided: String::new(),
+            ..Default::default()
         };
         let waiting = with_disk_ask(short(), Some(view("waiting")));
         assert!(
@@ -3938,6 +3950,7 @@ mod tests {
             mb: 24 * 1024,
             state: "waiting".into(),
             decided: String::new(),
+            ..Default::default()
         };
         let r = Reading {
             disk_mb: Some(20480),
