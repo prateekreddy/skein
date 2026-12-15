@@ -7,16 +7,12 @@ use super::*;
 /// The chat bridge's credential, as `apiauth::chat_token` would have minted it.
 const CHAT_TOKEN: &str = "skein-test-chat-credential-not-the-api-token-0000000000000000000000";
 
-fn serve(home: &Scratch, registry: Option<&Path>) -> (Kid, String) {
+fn serve(home: &Scratch) -> (Kid, String) {
     let (child, addr) = serving(
         skein_server()
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env(
-                "SKEIN_REGISTRY",
-                registry.map(|p| p.as_os_str()).unwrap_or(OsStr::new("")),
-            )
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -69,7 +65,7 @@ fn write_request(home: &Scratch, id: &str) {
 fn chat_cannot_approve_write_access_and_its_deny_is_taken() {
     let home = chat_home("floor-write");
     write_request(&home, "20261215-110000-1");
-    let (_kid, addr) = serve(&home, None);
+    let (_kid, addr) = serve(&home);
     let r = ref_of(&addr, "git-write", "20261215-110000-1");
 
     let (code, raw) = as_chat(
@@ -119,7 +115,7 @@ fn chat_answers_a_question() {
             "options":["Staging","The stub"],"asked":"2026-12-15T10:12:00Z"}"#,
     )
     .unwrap();
-    let (_kid, addr) = serve(&home, None);
+    let (_kid, addr) = serve(&home);
     let r = ref_of(&addr, "question", "q-7f3a0101");
 
     let (code, raw) = as_chat(
@@ -151,7 +147,7 @@ fn chat_answers_a_question() {
 #[test]
 fn chat_reaches_no_route_above_its_floor() {
     let home = chat_home("floor-routes");
-    let (_kid, addr) = serve(&home, None);
+    let (_kid, addr) = serve(&home);
 
     let (code, raw) = as_chat(&addr, "GET", "/api/queue", b"");
     assert_eq!(code, 200, "chat could not read the queue: {raw}");
@@ -212,8 +208,16 @@ fn the_cockpit_credential_is_unchanged() {
         .to_string(),
     )
     .unwrap();
+    // The box's repo, whose store is where the engine's signals are read from.
     let store = home.join("store");
     std::fs::create_dir_all(store.join("status")).unwrap();
+    std::fs::write(
+        home.join("repos.json"),
+        serde_json::json!([{"id": "web", "source": "https://example.com/web.git",
+            "store": store}])
+        .to_string(),
+    )
+    .unwrap();
     let beat = || {
         std::fs::write(
             store.join("status/web-main.mod.json"),
@@ -225,7 +229,7 @@ fn the_cockpit_credential_is_unchanged() {
         .unwrap();
     };
     beat();
-    let (_kid, addr) = serve(&home, Some(&store.join("sandboxes.json")));
+    let (_kid, addr) = serve(&home);
 
     let (code, raw) = http_get_unauthenticated(&addr, &format!("/?t={API_TOKEN}"));
     assert!(

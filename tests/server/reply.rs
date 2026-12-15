@@ -304,7 +304,7 @@ fn two_answers_to_one_question_sent_at_once_one_counts_and_the_other_hears_the_f
             "options":["Staging","The stub"],"asked":"2026-12-15T10:00:00Z"}"#,
     )
     .unwrap();
-    let (_kid, addr) = serve(&home, None);
+    let (_kid, addr) = serve(&home);
     let r = ref_of(&addr, "question", "q-3ace0001");
 
     let together = std::sync::Arc::new(std::sync::Barrier::new(2));
@@ -402,6 +402,13 @@ fn an_answer_quotes_what_it_answers_and_is_late_once_the_session_that_asked_has_
     // The box as restarted: its engine beats under the new session.
     let store = home.join("store");
     std::fs::create_dir_all(store.join("status")).unwrap();
+    std::fs::write(
+        home.join("repos.json"),
+        serde_json::json!([{"id": "web", "source": "https://example.com/web.git",
+            "store": store}])
+        .to_string(),
+    )
+    .unwrap();
     let beat = || {
         std::fs::write(
             store.join("status/web-main.mod.json"),
@@ -413,7 +420,7 @@ fn an_answer_quotes_what_it_answers_and_is_late_once_the_session_that_asked_has_
         .unwrap();
     };
     beat();
-    let (_kid, addr) = serve(&home, Some(&store.join("sandboxes.json")));
+    let (_kid, addr) = serve(&home);
 
     let answers: [(&str, &str, &[u8]); 4] = [
         (

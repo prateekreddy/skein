@@ -54,8 +54,6 @@ fn what_a_boxs_status_line_writes_is_what_the_rail_is_served() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env_remove("SKEIN_REGISTRY")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
