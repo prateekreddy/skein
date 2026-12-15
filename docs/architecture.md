@@ -1853,18 +1853,34 @@ design stays below as the record of what was weighed; nothing builds it. `docs/d
 
    `box-session.sh` now shims `docker` the way it already shims `git`, stamping `run` and `create`
    with `--label skein.box=<box>` and `--cgroup-parent /skein/containers/<box>`. Each reaches a case
-   the other cannot: the label is how the stop finds them, and it removes rather than signals,
-   because killing a container's processes leaves the daemon believing it runs; the per-box cgroup —
+   the other cannot: the label is how the stop and the destroy find them, and each asks the daemon
+   rather than signalling, because killing a container's processes behind the daemon's back is a
+   crash. A stop or restart `docker stop`s them and keeps them, so the next start or `compose up`
+   runs the same containers again; destroying the box `docker rm -f`s them, and named volumes stay
+   (the owner, 2026-12-15). The per-box cgroup —
    still inside the shared parent, so the fleet ceiling above is untouched — is what the stop can
    reach when dockerd is the thing that has stopped answering, which a runaway container is one way
    to cause.
 
+   `docker compose` makes its containers through the API rather than through the binary the shim
+   stands in for, so for compose's `up`, `create`, `run`, `scale` and `watch` the shim adds one more
+   compose file that names every service with the same two stamps (SKEIN-1520). Before it did, none
+   of the 16 containers on the fleet's daemon carried a label (2026-11-22), and every one was
+   compose's.
+
+   The same ownership keeps a box's Docker commands off other boxes' containers (SKEIN-1520). `rm`,
+   `stop`, `kill`, `restart`, `pause`, `rename`, `update`, and compose's commands that change a
+   project, are refused when they reach a container that is not the box's own, and a prune, which
+   reaches every box, is refused unless filtered to the box's label. Whose a container is: its
+   label, or for a stack started before compose was labelled, the box directory compose recorded
+   it was started from. The refusal prints the command to run once the person agrees.
+
    **A convention, not a boundary**, in exactly the sense the git shim is: *"the shim is the message,
-   not the boundary."* A box holds the daemon. It can curl the socket directly, `docker compose`
-   composes its own create calls, and neither carries what this stamps. So the stop **names every
-   running container it cannot attribute** rather than reporting success over the ones it missed —
-   which is the same discipline as the rest of this section, an exposure stated where closing it is
-   not on offer.
+   not the boundary."* A box holds the daemon. It can curl the socket directly or run the real
+   binary, and neither carries what this stamps nor meets what this refuses. So the stop **names
+   every running container it cannot attribute** rather than reporting success over the ones it
+   missed — which is the same discipline as the rest of this section, an exposure stated where
+   closing it is not on offer.
 
 **A box's ceiling is reported, because nothing on the host could read it.** The launcher records
 what it managed to apply in `limits.state` under the box's own root — which is *inside the sandbox* —

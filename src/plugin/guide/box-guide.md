@@ -16,6 +16,9 @@ only: load them through tool search first.
 - Push only this box's repo; for another, ask with `skein_request_write`. For more disk, ask with
   `skein_request_disk`.
 - Every box shares one Docker daemon: touch only the containers, images and volumes you made.
+  `docker` refuses to stop, remove or prune another box's containers; ask the person before running
+  the override it prints. Stopping this box stops its containers and keeps them; removing the box
+  removes them.
 
 ## Working here
 

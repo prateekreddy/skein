@@ -158,7 +158,7 @@ pub(crate) fn stop_script(name: &str, rec: &crate::place::PlaceRecord) -> String
         sock = sh_quote(&rec.sock),
         kill = box_cgroup_kill(name),
         sweep = namespace_sweep(),
-        containers = box_containers_kill(name),
+        containers = box_containers_stop(name),
         orphans = unattributed_containers(),
     )
 }
