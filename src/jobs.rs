@@ -37,12 +37,13 @@
 //! even one of the same repo, is not a box's to ask.
 //!
 //! **A job is granted cores, not a slot** (SKEIN-1420). It asks for some (`--cores`, at most
-//! [`Limits::max_cores_per_job`]), and [`schedule`] starts it when the cores running jobs are
-//! measured to use plus its ask fit the machine, the cores granted in all stay under
+//! [`Limits::max_cores_per_job`]; one that names none asks for that many and starts with as few as
+//! its command used before, [`ask_unnamed`]), and [`schedule`] starts it when the cores running
+//! jobs are measured to use plus its ask fit the machine, the cores granted in all stay under
 //! [`Limits::grant_ceiling`], and the memory free exceeds what it is expected to need. The wrapper
 //! hands the grant to the job's tools as `CARGO_BUILD_JOBS`, `MAKEFLAGS=-jN` and the test-thread
-//! counts. A repo alone may use every core; when another repo has a job waiting, that job takes
-//! the next freed cores first. Nothing running is ever stopped by the queue.
+//! counts. A repo alone may use every core; when another repo has a job waiting, that job takes the
+//! next freed cores first. Nothing running is ever stopped by the queue.
 //!
 //! **An idle job lends its cores** (SKEIN-1469). A granted job measured using under
 //! [`IDLE_BELOW`] of a core for [`IDLE_AFTER`] is idle, and [`schedule`] counts its cores as free
@@ -84,9 +85,9 @@ pub mod remote;
 /// for cores that were free is the waste this queue exists to remove.
 pub const LOOK_EVERY: Duration = Duration::from_secs(2);
 
-/// The cores a job that names none asks for while its command has no history
-/// ([`history::History::cores`]). The wrapper's fallback run, one skein never answered, uses the
-/// same two (`src/plugin/bin/skein-job`).
+/// The fewest cores a job that names none starts with while its command has no history
+/// ([`history::History::cores`], [`ask_unnamed`]). The wrapper's fallback run, one skein never
+/// answered, is told the same two (`src/plugin/bin/skein-job`).
 pub const DEFAULT_CORES: u32 = 2;
 
 /// The most cores one job may ask for unless the config says otherwise.
@@ -199,8 +200,8 @@ pub struct Request {
     /// `waiting`, or the box's `cancelled` or `done`. Anything else reads as `waiting`.
     #[serde(default)]
     pub state: String,
-    /// The cores it asks for (`--cores`). Absent in a file from before cores, which then asks for
-    /// [`default_cores`]. An ask, never a grant: [`schedule`] holds it to the per-job cap.
+    /// The cores it asks for (`--cores`). Absent when it named none, and then it is asked for by
+    /// [`ask_unnamed`]. An ask, never a grant: [`schedule`] holds it to the per-job cap.
     #[serde(default)]
     pub cores: Option<u32>,
     /// The fewest cores it will start with (`--min`). Absent ⇒ all it asked for.
@@ -248,8 +249,9 @@ pub struct Job {
     /// Why a waiting job did not start on the last tick, such as `waiting for 2 cores (1 free)`.
     #[serde(default)]
     pub reason: String,
-    /// The cores it asks for, held by [`schedule`] to the per-job cap and the machine. Zero in a
-    /// queue from before cores, read as [`default_cores`].
+    /// The cores it asks for, held by [`schedule`] to the per-job cap and the machine. Zero until
+    /// the tick fills in a job that named none ([`ask_unnamed`]), and in a queue from before cores,
+    /// read as [`DEFAULT_CORES`].
     #[serde(default)]
     pub cores: u32,
     /// The fewest it will start with, at most `cores`; `0` ⇒ all of `cores`.
@@ -554,14 +556,53 @@ impl Job {
     fn memory_held(&self) -> u64 {
         self.mem_mib.unwrap_or_else(|| self.memory_need())
     }
+
+    /// The memory a running job was promised and has not taken yet, in MiB, against a reading of
+    /// `free` MiB free (SKEIN-1522). A job is granted against the memory it is expected to need
+    /// ([`Job::memory_need`]), but a build holds little in its first minutes and most at its link
+    /// or its test run; a reading taken in between counts only what it holds, and the rest of what
+    /// it was promised would be granted again to the next job, which then fails or is killed when
+    /// the first reaches its peak. So: all of its need while `free` is the reading it was granted
+    /// against, which does not have it in it yet (SKEIN-1572); after that, its need less what its
+    /// cgroup holds now ([`Job::mem_mib`]); nothing for a job with no cgroup to read, whose share
+    /// of the reading cannot be told apart from its box's.
+    fn memory_promised(&self, free: u64) -> u64 {
+        if self.mem_reading == Some(free) {
+            return self.memory_need();
+        }
+        self.mem_mib
+            .map(|held| self.memory_need().saturating_sub(held))
+            .unwrap_or(0)
+    }
 }
 
-/// The cores a job asks for when its `skein-job run` named none: what its command used before in
-/// its repo, by [`history::History::cores`], held to `cap`; [`DEFAULT_CORES`] before it has run.
+/// The fewest cores a job starts with when its `skein-job run` named none ([`ask_unnamed`]): what
+/// its command used before in its repo, by [`history::History::cores`], held to `cap`;
+/// [`DEFAULT_CORES`] before it has run.
 pub fn default_cores(history: &history::History, job: &Job, cap: u32) -> u32 {
     history
         .cores(&job.repo, &job.short, cap)
         .unwrap_or(DEFAULT_CORES)
+}
+
+/// Fill in the ask of a job whose `skein-job run` named no cores: every core one job may have,
+/// `cap`, and at least `learned`, what its command used before ([`default_cores`]), as its `--min`
+/// unless it named one (SKEIN-1522).
+///
+/// **Why not `learned` as the ask.** The ask is also the grant's upper bound, and the grant is what
+/// the job's tools are told (`CARGO_BUILD_JOBS` and the rest) and what it is capped at beside
+/// another job. A command that once averaged under a core then ran on one core on an idle machine,
+/// averaged under a core again because its tools were told one, and so taught the next run one: a
+/// one-core trap it could never leave, reported from three boxes. With the learned figure as the
+/// least it starts with, it still waits no longer than its command's past use says it must, and on
+/// a quiet machine it is granted what is free up to the cap, so its next run is measured at what it
+/// can use.
+pub fn ask_unnamed(job: &mut Job, learned: u32, cap: u32) {
+    let cap = cap.max(1);
+    job.cores = cap;
+    if job.min == 0 {
+        job.min = learned.clamp(1, cap);
+    }
 }
 
 /// The memory a job is expected to need before it may start, in MiB: its command's past peak in
@@ -1200,9 +1241,12 @@ fn gb(mib: u64) -> String {
 ///   reading predates this pass, so what this pass grants is added to it. `None`, unread, gates
 ///   nothing;
 /// * the memory free exceeds the job's `memory_need_mib` ([`memory_estimate_mib`], which the tick
-///   sets), less what every job granted since the reading was taken is expected to need
-///   ([`Job::mem_reading`]): the reading is refreshed every 30 s and the queue ticks every 2, so
-///   two ticks inside one reading would otherwise grant the same memory twice.
+///   sets), less what every running job was promised and does not hold yet
+///   ([`Job::memory_promised`]): all of the need of a job granted since the reading was taken
+///   ([`Job::mem_reading`]), since the reading is refreshed every 30 s and the queue ticks every 2,
+///   so two ticks inside one reading would otherwise grant the same memory twice; and for an older
+///   job, its need less what it holds now, so memory a build will take at its link is not granted
+///   to another job before it gets there.
 ///
 /// A job with a `min` starts with fewer than it asked, never fewer than `min`, when that is what
 /// fits.
@@ -1274,24 +1318,29 @@ pub fn schedule(
     };
     let mut given: u32 = 0;
     let mut per_repo = cores_by_repo(queue);
-    // The memory free, less what every job granted since this reading was taken is expected to
-    // need: a stale reading does not have them in it yet (SKEIN-1572).
+    // The memory free, less what every running job was promised and has not taken yet
+    // ([`Job::memory_promised`]): all of it for a job granted since this reading was taken, which
+    // the reading does not have in it yet (SKEIN-1572), and for an older one the part of its need
+    // it does not hold yet (SKEIN-1522).
     let mut mem_free = limits.mem_free_mib.map(|free| {
-        let since: u64 = queue
+        let promised: u64 = queue
             .jobs
             .iter()
-            .filter(|j| j.state == "granted" && j.mem_reading == Some(free))
-            .map(Job::memory_need)
+            .filter(|j| j.state == "granted")
+            .map(|j| j.memory_promised(free))
             .sum();
-        free.saturating_sub(since)
+        free.saturating_sub(promised)
     });
-    // What every running job would give back by ending: what a job refused for memory may yet
-    // have, and so whether it holds the jobs after it.
+    // What every running job would give back by ending, its promise included: what a job refused
+    // for memory may yet have, and so whether it holds the jobs after it.
     let mut mem_running: u64 = queue
         .jobs
         .iter()
         .filter(|j| j.state == "granted")
-        .map(Job::memory_held)
+        .map(|j| match limits.mem_free_mib {
+            Some(free) if j.mem_reading != Some(free) => j.memory_held() + j.memory_promised(free),
+            _ => j.memory_held(),
+        })
         .sum();
     // Which jobs hold newer ones back for their memory, before the order is drawn, so one goes
     // first on the very pass it has waited long enough ([`rank`]); and one that held on the last
@@ -1757,12 +1806,13 @@ pub fn tick(
         }
     }
     // A waiting job's ask, when it named none, and the memory it is expected to need: from what its
-    // command used before, here and nowhere else.
+    // command used before, here and nowhere else. A job that named no cores asks for the per-job
+    // cap and starts with as few as its command used before ([`ask_unnamed`]).
     let cap = limits.max_cores_per_job.min(limits.cores).max(1);
     for job in queue.jobs.iter_mut().filter(|j| j.state == "waiting") {
         let history = history.get_or_insert_with(|| history::History::read(&places.history()));
         if job.cores == 0 {
-            job.cores = default_cores(history, job, cap);
+            ask_unnamed(job, default_cores(history, job, cap), cap);
         }
         job.memory_need_mib = memory_estimate_mib(history, job);
         job.expect_secs = history.secs(&job.repo, &job.short);
@@ -1828,10 +1878,12 @@ pub fn tick(
     // and uncapped while it is alone (SKEIN-1586): written each tick, so the cap follows a grant,
     // a job's cores lent and taken back, and the queue emptying, before any view says `granted`.
     // A job running on another machine (`sent`) takes nothing here, so it is nobody's other.
+    // Nor is a job whose wrapper waits for its own box's lock (SKEIN-1608): it cannot start until a
+    // job of its box ends, so capping that job only makes it wait longer (SKEIN-1522).
     let others = queue
         .jobs
         .iter()
-        .filter(|j| j.is_active() && j.state != "sent")
+        .filter(|j| j.is_active() && j.state != "sent" && !j.box_lock)
         .count()
         > 1;
     for job in queue.jobs.iter_mut().filter(|j| j.state == "granted") {
@@ -2658,9 +2710,11 @@ mod tests {
 
         /// A wrapper in box `b` with pid `pid` files `id`, with any extra fields the box chooses.
         fn submit(&self, b: &str, id: &str, pid: u32, extra: serde_json::Value) {
+            // Two cores named, so a test of the order or the fit is not one of how a job that
+            // names none is asked for ([`ask_unnamed`]); `"cores": null` in `extra` names none.
             let mut body = serde_json::json!({
                 "id": id, "class": "test", "argv": ["cargo", "test"], "cwd": "/w", "pid": pid,
-                "state": "waiting",
+                "state": "waiting", "cores": 2,
             });
             if let (Some(o), Some(e)) = (body.as_object_mut(), extra.as_object()) {
                 o.extend(e.clone());
@@ -3609,6 +3663,9 @@ mod tests {
         ci.queued = stamp(at(-3600));
         let mut run = job("r-1", "ops", 2, "granted");
         run.mem_mib = Some(512);
+        // Holding all it was promised, so none of the 3 GB free is still owed to it
+        // ([`Job::memory_promised`]).
+        run.memory_need_mib = 512;
         let mut q = Queue {
             schema: 1,
             jobs: vec![run, ci, job("w-s1", "api", 2, "waiting")],
@@ -4075,13 +4132,15 @@ mod tests {
         assert_eq!(find(&q, "w2").reason, "waiting for 2 cores (0 free)");
     }
 
-    /// **A request file from before cores asks for the default, an ask past the cap is held to it,
-    /// and a queue from before cores still reads.** The old file has no `cores` and is granted
-    /// two; a box asking for 64 is held to four; a queue file whose granted job has no core fields
-    /// reads, and the job counts at the default.
+    /// **A request file from before cores is asked for as one naming none, an ask past the cap is
+    /// held to it, and a queue from before cores still reads.** The old file has no `cores`, so it
+    /// asks for the cap, four, and starts with no fewer than the default two ([`ask_unnamed`]); a
+    /// box asking for 64 is held to four; a queue file whose granted job has no core fields reads,
+    /// and the job counts at the default.
     ///
-    /// What would make it fail: [`DEFAULT_CORES`] other than two (the sabotage that was run:
-    /// three, and the old file is granted three), `cores` on [`Job`] without its serde default
+    /// What would make it fail: [`DEFAULT_CORES`] other than two (the sabotage that was run, before
+    /// SKEIN-1522: three, and the old file is granted three; now its `min` reads three), `cores` on
+    /// [`Job`] without its serde default
     /// (also run: the old queue no longer reads), or the ask not held to
     /// [`Limits::max_cores_per_job`]. (`cores` on [`Request`] is an `Option`, which serde reads as
     /// `None` when absent with or without the attribute, so dropping that one fails nothing.)
@@ -4103,8 +4162,8 @@ mod tests {
         let q = f.tick(0, machine(16), &[]);
         let old = find(&q, "j-old");
         assert_eq!(
-            (old.state.as_str(), old.cores, old.granted_cores),
-            ("granted", 2, 2)
+            (old.state.as_str(), old.cores, old.min, old.granted_cores),
+            ("granted", 4, 2, 4)
         );
         let greedy = find(&q, "j-greedy");
         assert_eq!((greedy.cores, greedy.granted_cores), (4, 4), "{greedy:#?}");
@@ -4115,6 +4174,113 @@ mod tests {
         )
         .expect("a queue from before cores no longer reads");
         assert_eq!(before.jobs[0].holds(), 2);
+    }
+
+    /// **A job that names no cores is not held to what its command used before: on an idle
+    /// machine it is granted every core one job may have, and on a busy one it starts with as few
+    /// as that** (SKEIN-1522, reported from three boxes as "no --cores inherited a 1-core cap on
+    /// an idle host").
+    ///
+    /// `cargo test` in `web-main` averaged 0.6 of a core on each of its last three runs, so its
+    /// history says one core. Eight idle cores: a `cargo test` naming none must be granted four,
+    /// the per-job cap, which is what its tools are told, and must start with no fewer than one.
+    /// A second one, filed while the machine reads seven of eight cores busy, starts with the one
+    /// core that is idle rather than waiting for four.
+    ///
+    /// What would make it fail: the learned figure used as the ask, as it was (the sabotage that
+    /// was run: `job.cores = learned` in [`ask_unnamed`], and the first job is granted one core on
+    /// an idle machine, which its tools are then told, so its next run averages under one again);
+    /// or the learned figure not kept as the least it starts with (the second job then waits).
+    #[test]
+    fn a_job_that_names_no_cores_is_not_trapped_at_what_its_command_used_before() {
+        let f = Fleet::new(&["web-main"]);
+        let runs: Vec<serde_json::Value> = (0..3)
+            .map(|i| {
+                serde_json::json!({"ended": format!("2026-10-29T1{i}:00:00Z"), "asked": 1,
+                                   "avg_cores": 0.6, "secs": 300})
+            })
+            .collect();
+        let history = serde_json::json!({"schema": 1, "commands": [
+            {"repo": "web-main", "command": "cargo test", "runs": runs}]});
+        std::fs::create_dir_all(f.places.history().parent().unwrap()).unwrap();
+        std::fs::write(f.places.history(), history.to_string()).unwrap();
+        f.submit("web-main", "j-1", 951, serde_json::json!({"cores": null}));
+        let q = f.tick(0, machine(8), &[]);
+        let first = find(&q, "j-1");
+        assert_eq!(
+            (
+                first.state.as_str(),
+                first.cores,
+                first.min,
+                first.granted_cores
+            ),
+            ("granted", 4, 1, 4),
+            "an idle machine held a job that named no cores to its history: {first:#?}"
+        );
+        assert_eq!(f.view("web-main").jobs[0].granted_cores, 4);
+
+        f.submit("web-main", "j-2", 952, serde_json::json!({"cores": null}));
+        let q = f.tick_busy(2, machine(8), &[], Some(7.0));
+        let second = find(&q, "j-2");
+        assert_eq!(
+            (second.state.as_str(), second.min, second.granted_cores),
+            ("granted", 1, 1),
+            "a job that named no cores waited for more than its command uses: {second:#?}"
+        );
+    }
+
+    /// **Memory a running job was promised and does not hold yet is not granted again**
+    /// (SKEIN-1522). A job is granted against the memory it is expected to need, and a build holds
+    /// little of it until its link or its test run.
+    ///
+    /// `r-1` was granted against an older reading and expected to need 6 GB; it holds 1 GB now.
+    /// The reading says 6 GB free, so 5 GB of that is still owed to it. A 2 GB job must wait, and
+    /// say that 1 GB is free; once `r-1` holds its whole 6 GB and the reading says 1 GB free, the
+    /// same. A job that holds more than it was promised is owed nothing, and a 2 GB job is then
+    /// granted from 3 GB free.
+    ///
+    /// What would make it fail: only jobs granted since the reading counted, as before (the
+    /// sabotage that was run: [`Job::memory_promised`] answering 0 for an older job, and the 2 GB
+    /// job is granted into memory `r-1` is about to take), or a promise counted again once it is
+    /// held (the second case then reads no memory free at all).
+    #[test]
+    fn memory_a_running_job_was_promised_is_not_granted_again() {
+        let mut run = job("r-1", "ops", 2, "granted");
+        run.memory_need_mib = 6144;
+        run.mem_reading = Some(9999);
+        let mut q = Queue {
+            schema: 1,
+            jobs: vec![run.clone(), job("w-1", "web", 2, "waiting")],
+        };
+        let free = |mib: u64| Limits {
+            mem_free_mib: Some(mib),
+            ..machine(16)
+        };
+        for (held, reading) in [(1024, 6144), (6144, 1024)] {
+            q.jobs[0].mem_mib = Some(held);
+            schedule(
+                &mut q,
+                free(reading),
+                &no_box_asked,
+                &unmeasured,
+                &none_idle,
+                None,
+                at(0),
+            );
+            assert_eq!(state_of(&q, "w-1"), "waiting", "holding {held}: {q:#?}");
+            assert_eq!(find(&q, "w-1").reason, "memory: needs ~2 GB, 1 GB free");
+        }
+        q.jobs[0].mem_mib = Some(7168);
+        schedule(
+            &mut q,
+            free(3072),
+            &no_box_asked,
+            &unmeasured,
+            &none_idle,
+            None,
+            at(0),
+        );
+        assert_eq!(state_of(&q, "w-1"), "granted", "{q:#?}");
     }
 
     /// **A finished job says whether its command passed or failed, and a job the owner stopped

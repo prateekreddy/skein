@@ -48,7 +48,8 @@ search first.
 ## Heavy work
 
 Run builds, test suites and browser runs as `skein-job run -- <cmd>`. It waits until the fleet
-grants cores, then runs it here and exits with its status.
+grants cores, then runs it here and exits with its status. The same command run without it gets
+less CPU than a job whenever the machine is busy.
 
 - Wrap the outermost command once, not what mostly waits, such as a dev server. Do not hard-code
   `-j`: the command is told its grant.

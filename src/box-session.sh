@@ -2307,17 +2307,17 @@ elif sudo -n mkdir -p "$cgroup_root" 2>/dev/null \
   # box cgroup still holding a process from before, costs the jobs their cgroups (skein then runs
   # them in this one, uncapped, and says why) and never the box its start.
   #
-  # The leaf weighs 400 against a job's 100 a core, so the agent and its shells stay responsive
-  # beside the box's own builds (`BOX_LEAF_WEIGHT` says why those numbers). Its `memory.min` is
-  # `max` because the box's floor reaches a child only through the child's own: a leaf at 0 would
-  # leave the box with a floor that protects nothing.
+  # The leaf weighs 50 against a job's 100 a core, so a granted job outruns heavy work run here by
+  # hand (`BOX_LEAF_WEIGHT` says why those numbers; skein-server writes it again each tick). Its
+  # `memory.min` is `max` because the box's floor reaches a child only through the child's own: a
+  # leaf at 0 would leave the box with a floor that protects nothing.
   box_leaf="$cg"
   if sudo -n mkdir -p "$cg/box" 2>/dev/null; then
     box_leaf="$cg/box"
     for ctl in cpu memory; do
       sudo -n sh -c 'echo "+$1" > "$2/cgroup.subtree_control"' _ "$ctl" "$cg" 2>/dev/null || true
     done
-    sudo -n sh -c 'echo "$1" > "$2/cpu.weight"' _ 400 "$box_leaf" 2>/dev/null || true
+    sudo -n sh -c 'echo "$1" > "$2/cpu.weight"' _ 50 "$box_leaf" 2>/dev/null || true
     sudo -n sh -c 'echo "$1" > "$2/memory.min"' _ max "$box_leaf" 2>/dev/null || true
   fi
   if sudo -n sh -c 'echo $1 > "$2"' _ "$$" "$box_leaf/cgroup.procs" 2>/dev/null; then

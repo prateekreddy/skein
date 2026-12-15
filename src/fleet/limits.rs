@@ -1840,7 +1840,10 @@ mod tests {
             !cg.join("box/memory.max").exists(),
             "the ceiling went on the leaf"
         );
-        assert_eq!(read("box/cpu.weight"), "400");
+        assert_eq!(
+            read("box/cpu.weight"),
+            crate::jobs::cgroup::BOX_LEAF_WEIGHT.to_string()
+        );
         assert_eq!(read("box/memory.min"), "max");
         // The fixture's files are overwritten by each `echo`, so the last controller handed on is
         // what is left: the point is that the writes went to the box's cgroup.
