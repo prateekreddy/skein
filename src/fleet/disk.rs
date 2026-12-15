@@ -1659,6 +1659,8 @@ mod tests {
         "gitgate",
         // A box's heavy jobs (SKEIN-1388).
         "jobs",
+        // Every box's outbox (SKEIN-1517).
+        "outbox",
         "plugin",
         "plugin-turn-state",
         // A box's port claims (SKEIN-1880).

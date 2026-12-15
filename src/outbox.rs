@@ -524,3 +524,269 @@ pub async fn watch_outboxes() {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fleet with `web-main`'s outbox and inbox made, as the launcher and the box's state make
+    /// them; the guard holds the environment until the test ends.
+    struct Fixture {
+        home: PathBuf,
+        _env: crate::testutil::EnvPins,
+        _g: crate::testutil::EnvGuard,
+        _dir: crate::testutil::TempDir,
+    }
+
+    fn fixture() -> Fixture {
+        let g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let home = dir.to_path_buf();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        std::fs::create_dir_all(box_outbox_dir("web-main")).unwrap();
+        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+        Fixture {
+            home,
+            _env: env,
+            _g: g,
+            _dir: dir,
+        }
+    }
+
+    fn web_main() -> Name {
+        Name::new("web-main").unwrap()
+    }
+
+    /// The box files one envelope, as `skein_ask_person` writes it.
+    fn file(id: &str, text: &str) {
+        std::fs::write(
+            PathBuf::from(box_outbox_dir("web-main")).join(format!("{id}.json")),
+            text,
+        )
+        .unwrap();
+    }
+
+    fn question_envelope(id: &str, question: &str) -> String {
+        serde_json::json!({"schema": 1, "id": id, "kind": "question", "at": "2026-12-15T10:00:00Z",
+            "body": {"question": question, "options": ["Keep it", "Drop it"]}})
+        .to_string()
+    }
+
+    /// Every answer in the box's inbox, as its file's name and its fields.
+    fn inbox(f: &Fixture) -> Vec<(String, crate::mailbox::Answers)> {
+        let mut out: Vec<_> = std::fs::read_dir(f.home.join("boxes/web-main/inbox"))
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                let m: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(e.path()).unwrap()).unwrap();
+                crate::mailbox::told(&m);
+                (
+                    e.file_name().into_string().unwrap(),
+                    serde_json::from_value(m["answers"].clone()).unwrap(),
+                )
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// **An envelope in a box's outbox becomes one question the owner sees, `received` once, and
+    /// the question answered is the one skein copied, whatever the box writes over its file after**
+    /// (SKEIN-1517, slice 3).
+    ///
+    /// What would make it fail: the pass not copying (no question, no `received`); writing
+    /// `received` on every pass (the second pass writes); the question read from the box's file
+    /// rather than skein's copy (the rewritten question is shown and answered); `received` kept
+    /// beside the answer once the owner answers.
+    #[test]
+    fn an_envelope_becomes_one_question_received_once_and_answered_as_copied() {
+        let f = fixture();
+        file(
+            "q-0a000001",
+            &question_envelope("q-0a000001", "keep the table?"),
+        );
+
+        assert!(pass().is_empty());
+        let shown = questions();
+        assert_eq!(
+            shown.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["q-0a000001"],
+            "{shown:?}"
+        );
+        assert_eq!(shown[0].box_name, "web-main");
+        assert_eq!(shown[0].asked, "2026-12-15T10:00:00Z");
+        let told = inbox(&f);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(
+            (told[0].1.queue.as_str(), told[0].1.state.as_str()),
+            ("question", "received"),
+            "{told:?}"
+        );
+        assert!(pass().is_empty());
+        assert_eq!(
+            crate::inbox::keep(&web_main()),
+            (0, vec![]),
+            "a pass told the box again"
+        );
+        assert_eq!(inbox(&f), told, "a second pass changed the inbox");
+
+        // The box rewrites its file after skein read it. Nothing it says now is the question.
+        file(
+            "q-0a000001",
+            &question_envelope("q-0a000001", "DROP the table?"),
+        );
+        assert!(pass().is_empty());
+        let shown = questions();
+        assert_eq!(
+            shown[0].question, "keep the table?",
+            "the box's rewritten file is what the owner is shown"
+        );
+        let done = crate::asks::answer(&shown[0], &crate::asks::Reply::Answer("Keep it".into()))
+            .expect("answered");
+        assert_eq!(done.question, "keep the table?");
+        assert_eq!(
+            done.asked, "2026-12-15T10:00:00Z",
+            "asked is the copy's `at`"
+        );
+        let told = inbox(&f);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].1.state, "answered", "{told:?}");
+        assert_eq!(told[0].1.question.as_deref(), Some("keep the table?"));
+        assert!(pass().is_empty());
+        assert_eq!(crate::inbox::keep(&web_main()).0, 0, "received came back");
+    }
+
+    /// **A malformed envelope is refused, and the box is told why in its inbox** (SKEIN-1517).
+    ///
+    /// What would make it fail: a refused envelope left unanswered (no inbox file), answered
+    /// `received`, shown to the owner, or answered with no reason; a reason that does not name what
+    /// is wrong.
+    #[test]
+    fn a_malformed_envelope_is_refused_with_a_reason_the_box_reads() {
+        let f = fixture();
+        file("q-0b000001", "{not json");
+        file(
+            "q-0b000002",
+            &question_envelope("q-0b000002", "x").replace("q-0b000002", "q-other"),
+        );
+        file(
+            "q-0b000003",
+            &question_envelope("q-0b000003", "x").replace("\"question\",", "\"poem\","),
+        );
+        file("q-0b000004", &question_envelope("q-0b000004", "  "));
+        file(
+            "q-0b000005",
+            &question_envelope("q-0b000005", "x").replace("\"schema\":1", "\"schema\":2"),
+        );
+        file(
+            "p-0b000006",
+            &question_envelope("p-0b000006", "x").replace("\"question\",", "\"package\","),
+        );
+
+        assert!(pass().is_empty());
+        assert_eq!(questions(), vec![], "a refused envelope reached the owner");
+        let mut told: Vec<(String, String, String, String)> = inbox(&f)
+            .into_iter()
+            .map(|(_, a)| (a.request, a.queue, a.state, a.why.unwrap_or_default()))
+            .collect();
+        told.sort();
+        let r = |id: &str, queue: &str, why: &str| {
+            (id.to_string(), queue.into(), "refused".into(), why.into())
+        };
+        assert_eq!(
+            told,
+            [
+                r(
+                    "p-0b000006",
+                    "envelope",
+                    "skein does not read a package from the outbox yet; ask for it with its own \
+                     tool"
+                ),
+                r("q-0b000001", "envelope", "it is not one JSON object"),
+                r(
+                    "q-0b000002",
+                    "envelope",
+                    "its id is not its file's name, q-0b000002"
+                ),
+                r(
+                    "q-0b000003",
+                    "envelope",
+                    "\"poem\" is not a kind of request"
+                ),
+                r("q-0b000004", "question", "an empty question"),
+                r("q-0b000005", "envelope", "its schema is not 1"),
+            ]
+        );
+    }
+
+    /// **A box's sixth waiting question is refused when skein copies it**, and an answered one
+    /// frees its slot (SKEIN-1517), so a box that writes envelopes itself, round the tool, gets
+    /// no more than the tool gives it.
+    ///
+    /// What would make it fail: the copy taking every envelope (the sixth is `received`), or
+    /// counting answered questions as waiting (the seventh, filed after an answer, is refused).
+    #[test]
+    fn a_sixth_waiting_question_is_refused_and_an_answer_frees_a_slot() {
+        let f = fixture();
+        for i in 1..=6 {
+            let id = format!("q-0c00000{i}");
+            file(
+                &id,
+                &question_envelope(&id, "keep it?").replace("10:00:00", &format!("10:00:0{i}")),
+            );
+        }
+        assert!(pass().is_empty());
+        let state = |id: &str| {
+            inbox(&f)
+                .into_iter()
+                .find(|(_, a)| a.request == id)
+                .map(|(_, a)| a.state)
+                .unwrap_or_default()
+        };
+        assert_eq!(state("q-0c000005"), "received");
+        assert_eq!(state("q-0c000006"), "refused");
+        assert_eq!(questions().len(), crate::asks::CAP);
+        let first = question("web-main", "q-0c000001").unwrap();
+        crate::asks::answer(&first, &crate::asks::Reply::Dismiss).unwrap();
+        file("q-0c000007", &question_envelope("q-0c000007", "keep it?"));
+        assert!(pass().is_empty());
+        assert_eq!(state("q-0c000007"), "received");
+    }
+
+    /// **A question a running box filed the old way is moved into its outbox once and reaches the
+    /// owner** (SKEIN-1517): a box started before the outbox existed has only its old drop-box.
+    ///
+    /// What would make it fail: the pass not reading the old drop-box (the question is never
+    /// shown), leaving the old file behind (moved again on every pass), or moving it under another
+    /// id than the one its answer will name.
+    #[test]
+    fn a_question_in_the_old_drop_box_is_moved_into_the_outbox() {
+        let f = fixture();
+        std::fs::remove_dir_all(box_outbox_dir("web-main")).unwrap();
+        let old = PathBuf::from(crate::asks::box_requests_dir("web-main"));
+        std::fs::create_dir_all(old.join("permission")).unwrap();
+        std::fs::write(
+            old.join("q-0d000001.json"),
+            r#"{"id":"q-0d000001","box":"web-main","question":"keep the table?",
+                "options":["Keep it"],"asked":"2026-12-15T09:00:00Z","state":"answered"}"#,
+        )
+        .unwrap();
+
+        assert!(pass().is_empty());
+        assert!(!old.join("q-0d000001.json").exists(), "the old file stayed");
+        assert!(old.join("permission").is_dir(), "a permission prompt went");
+        let moved = PathBuf::from(box_outbox_dir("web-main")).join("q-0d000001.json");
+        let env = read_envelope("q-0d000001", &std::fs::read_to_string(moved).unwrap()).unwrap();
+        assert_eq!(env.kind, "question");
+        let shown = questions();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(
+            (shown[0].question.as_str(), shown[0].asked.as_str()),
+            ("keep the table?", "2026-12-15T09:00:00Z")
+        );
+        assert_eq!(inbox(&f)[0].1.state, "received");
+    }
+}
