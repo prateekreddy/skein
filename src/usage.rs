@@ -107,7 +107,7 @@ pub mod counterfactual;
 ///
 /// It is carried out to the caller on every report so a number on a page can say how old the rates
 /// behind it are, rather than looking equally current a year from now.
-pub const PRICES_AS_OF: &str = "2026-10-30";
+pub const PRICES_AS_OF: &str = "2026-12-15";
 
 /// Dollars per million tokens, one row per model.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -121,36 +121,73 @@ pub struct Price {
 
 /// Published rates, per million tokens, as of [`PRICES_AS_OF`].
 ///
-/// Input and output are the list prices. Cache read is 0.1× input and cache writes are 1.25×
-/// (5-minute) and 2× (1-hour) input — **except `claude-fable-5-1`, whose cache read is $0.25 rather
-/// than the $1.00 the multiplier would give, and `claude-opus-5-5`, whose cache read is $0.20 rather
-/// than $0.40**, which is exactly why the five numbers are written out per model instead of derived
-/// from two.
+/// **Source.** Every number below is copied from Anthropic's pricing page,
+/// <https://platform.claude.com/docs/en/about-claude/pricing> ("Model pricing": base input, 5m cache
+/// writes, 1h cache writes, cache hits and refreshes, output), read on [`PRICES_AS_OF`]. The figures
+/// for the 5.x models agree with the `claude-api` skill's `shared/models.md` and
+/// `shared/model-migration.md` of the same week. These are the Claude API's first-party rates;
+/// Bedrock and Vertex set their own, and `inference_geo: "us"` multiplies all five by 1.1, which no
+/// transcript records.
+///
+/// Input and output are the list prices. Cache writes are 1.25× (5-minute) and 2× (1-hour) input.
+/// Cache read is 0.1× input — **except Fable 5.2, Mythos 5.2, Fable 5.1 and Mythos 5.1 (0.025×), and
+/// Opus 5.5 and Sonnet 5.5 (0.05×)**, which is exactly why the five numbers are written out per model
+/// instead of derived from two. Cache read is most of this fleet's tokens, so that column is the one
+/// a wrong row would hurt most.
 ///
 /// `claude-opus-5-5` and `claude-sonnet-5-5` have rows of their own because the prefix rule below
-/// would otherwise price them as `claude-opus-5` and `claude-sonnet-5`. For Sonnet the numbers are
-/// the same; for Opus 5.5 they are lower, and before its row it read 25% dear.
+/// would otherwise price them as `claude-opus-5` and `claude-sonnet-5`. Opus 5.5 is cheaper than
+/// Opus 5 on every column; Sonnet 5.5 matches Sonnet 5 except its cache read, $0.10 against $0.20
+/// (until 2026-12-15 its row was Sonnet 5's, and read Sonnet 5.5's cache reads at double).
 ///
-/// **What is deliberately absent.** `claude-mythos-5-1` and `claude-sonnet-4-5` are used by this
-/// fleet or adjacent to it and are *not* here, because their cache-read rate is either unsettled or
-/// not something this file can cite. Nor is `claude-haiku-5-5`, whose price depends on the length
-/// of each request's prompt, which a per-model row cannot say. They therefore surface in [`UsageReport::unpriced`]. That is
-/// the honest outcome and it is the point of the mechanism: a guessed rate would produce a number
-/// that looks exactly like a known one.
+/// **What is deliberately absent.** `claude-haiku-5-5` has two rate cards, chosen by the length of
+/// each request's prompt (over 100,000 tokens costs 5×), and a per-model row cannot say which a
+/// turn paid. It therefore surfaces in [`UsageReport::unpriced`]. That is the honest outcome and it
+/// is the point of the mechanism: a guessed rate would produce a number that looks exactly like a
+/// known one. Nor are the retired `claude-opus-4`, `claude-opus-4-1` and `claude-sonnet-4` here,
+/// though the page prices them: a row named `claude-opus-4` would, by the prefix rule, price an
+/// unknown future `claude-opus-4-9` at $15.
 const PRICES: &[(&str, Price)] = &[
+    ("claude-fable-5-2", FABLE_5_2),
+    ("claude-mythos-5-2", FABLE_5_2),
+    ("claude-fable-5-1", FABLE_5_1),
+    ("claude-mythos-5-1", FABLE_5_1),
+    ("claude-fable-5", FABLE),
+    ("claude-mythos-5", FABLE),
     ("claude-opus-5-5", OPUS_5_5),
     ("claude-opus-5", OPUS),
     ("claude-opus-4-8", OPUS),
     ("claude-opus-4-7", OPUS),
     ("claude-opus-4-6", OPUS),
-    ("claude-sonnet-5-5", SONNET_5),
+    ("claude-opus-4-5", OPUS),
+    ("claude-sonnet-5-5", SONNET_5_5),
     ("claude-sonnet-5", SONNET_5),
-    ("claude-sonnet-4-6", SONNET_4_6),
+    ("claude-sonnet-4-6", SONNET_4),
+    ("claude-sonnet-4-5", SONNET_4),
     ("claude-haiku-4-5", HAIKU),
-    ("claude-fable-5", FABLE),
-    ("claude-fable-5-1", FABLE_5_1),
 ];
 
+const FABLE_5_2: Price = Price {
+    input: 8.0,
+    output: 40.0,
+    cache_read: 0.2,
+    cache_write_5m: 10.0,
+    cache_write_1h: 16.0,
+};
+const FABLE_5_1: Price = Price {
+    input: 10.0,
+    output: 50.0,
+    cache_read: 0.25,
+    cache_write_5m: 12.5,
+    cache_write_1h: 20.0,
+};
+const FABLE: Price = Price {
+    input: 10.0,
+    output: 50.0,
+    cache_read: 1.0,
+    cache_write_5m: 12.5,
+    cache_write_1h: 20.0,
+};
 const OPUS_5_5: Price = Price {
     input: 4.0,
     output: 20.0,
@@ -165,6 +202,13 @@ const OPUS: Price = Price {
     cache_write_5m: 6.25,
     cache_write_1h: 10.0,
 };
+const SONNET_5_5: Price = Price {
+    input: 2.0,
+    output: 10.0,
+    cache_read: 0.1,
+    cache_write_5m: 2.5,
+    cache_write_1h: 4.0,
+};
 const SONNET_5: Price = Price {
     input: 2.0,
     output: 10.0,
@@ -172,7 +216,8 @@ const SONNET_5: Price = Price {
     cache_write_5m: 2.5,
     cache_write_1h: 4.0,
 };
-const SONNET_4_6: Price = Price {
+/// Sonnet 4.6 and Sonnet 4.5: the page gives them the same five rates.
+const SONNET_4: Price = Price {
     input: 3.0,
     output: 15.0,
     cache_read: 0.3,
@@ -185,20 +230,6 @@ const HAIKU: Price = Price {
     cache_read: 0.1,
     cache_write_5m: 1.25,
     cache_write_1h: 2.0,
-};
-const FABLE: Price = Price {
-    input: 10.0,
-    output: 50.0,
-    cache_read: 1.0,
-    cache_write_5m: 12.5,
-    cache_write_1h: 20.0,
-};
-const FABLE_5_1: Price = Price {
-    input: 10.0,
-    output: 50.0,
-    cache_read: 0.25,
-    cache_write_5m: 12.5,
-    cache_write_1h: 20.0,
 };
 
 /// The price for a model id, or `None` if the table does not know it.
@@ -1837,8 +1868,8 @@ mod tests {
     fn an_unknown_model_is_reported_rather_than_priced_at_zero() {
         assert!(price_of("claude-opus-5").is_some());
         assert!(
-            price_of("claude-mythos-5-1").is_none(),
-            "a model whose cache rate is unsettled must not be guessed at"
+            price_of("claude-haiku-5-5").is_none(),
+            "a model priced by each request's prompt length must not be given one row"
         );
         let mut per_box = BTreeMap::new();
         let mut turns = HashMap::new();
@@ -1873,6 +1904,42 @@ mod tests {
     fn opus_5_5_is_not_priced_as_opus_5() {
         assert_eq!(price_of("claude-opus-5-5"), Some(OPUS_5_5));
         assert_eq!(price_of("claude-opus-5"), Some(OPUS));
+    }
+
+    /// **Each row is the page's five numbers for that model** (SKEIN-844), checked against
+    /// figures written out here rather than against the constants, so a row pointed at the wrong
+    /// constant fails. Sonnet 5.5 is the case that bought it: its row was Sonnet 5's, whose cache
+    /// read is $0.20 against Sonnet 5.5's $0.10, and cache read is most of this fleet's tokens.
+    #[test]
+    fn each_model_is_priced_at_its_published_rates() {
+        // (model, input, output, cache read, 5m write, 1h write), from the pricing page.
+        let published: &[(&str, [f64; 5])] = &[
+            ("claude-fable-5-2", [8.0, 40.0, 0.2, 10.0, 16.0]),
+            ("claude-mythos-5-2", [8.0, 40.0, 0.2, 10.0, 16.0]),
+            ("claude-fable-5-1", [10.0, 50.0, 0.25, 12.5, 20.0]),
+            ("claude-mythos-5-1", [10.0, 50.0, 0.25, 12.5, 20.0]),
+            ("claude-fable-5", [10.0, 50.0, 1.0, 12.5, 20.0]),
+            ("claude-mythos-5", [10.0, 50.0, 1.0, 12.5, 20.0]),
+            ("claude-opus-5-5", [4.0, 20.0, 0.2, 5.0, 8.0]),
+            ("claude-opus-5", [5.0, 25.0, 0.5, 6.25, 10.0]),
+            ("claude-opus-4-5", [5.0, 25.0, 0.5, 6.25, 10.0]),
+            ("claude-sonnet-5-5", [2.0, 10.0, 0.1, 2.5, 4.0]),
+            ("claude-sonnet-5", [2.0, 10.0, 0.2, 2.5, 4.0]),
+            ("claude-sonnet-4-6", [3.0, 15.0, 0.3, 3.75, 6.0]),
+            ("claude-sonnet-4-5", [3.0, 15.0, 0.3, 3.75, 6.0]),
+            ("claude-sonnet-4-5-20250929", [3.0, 15.0, 0.3, 3.75, 6.0]),
+            ("claude-haiku-4-5", [1.0, 5.0, 0.1, 1.25, 2.0]),
+        ];
+        for (model, [input, output, cache_read, cache_write_5m, cache_write_1h]) in published {
+            let want = Price {
+                input: *input,
+                output: *output,
+                cache_read: *cache_read,
+                cache_write_5m: *cache_write_5m,
+                cache_write_1h: *cache_write_1h,
+            };
+            assert_eq!(price_of(model), Some(want), "{model}");
+        }
     }
 
     /// A dated snapshot is the model it is a snapshot of.
