@@ -1980,7 +1980,7 @@ mod tests {
     }
 
     /// **The CPU controller is handed down to the cgroup whose weight is set, and the weight is
-    /// half a box's** (architecture §9.5).
+    /// half a box's** (docs/decisions/a-box-is-covered-not-enumerated.md).
     ///
     /// `cpu.weight` on a child exists only if its parent delegated the controller, and a write to
     /// a file that does not exist is silently nothing, so containers would weigh the default while

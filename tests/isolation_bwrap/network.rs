@@ -278,13 +278,13 @@ fn nothing_but_the_socket_directory_comes_through_the_run_cover() {
 }
 
 /// **The `/run` cover is an ordinary box's, and the workshop box is given `/run` as it is**
-/// (architecture §9.5 R11).
+/// (R11 in docs/decisions/a-box-is-covered-not-enumerated.md).
 ///
 /// Every box is the same uid, so `/run/user/<uid>` and the world-writable `/run/secrets` are
 /// shared by all of them unless covered. An ordinary box sees neither a neighbour's runtime state
 /// nor a file planted in `/run/secrets`; the workshop box, skein's developer box, keeps both,
 /// because it has to keep reaching the fleet. `/run/docker.sock` is not covered, on purpose: the
-/// launcher's comment and §9.5 R11 say why.
+/// launcher's comment and that record's R11 say why.
 ///
 /// **What would make this fail.** Dropping either `--tmpfs` (the ordinary box sees `neighbour` or
 /// `secrets`), or putting the covers under the wrong side of the privileged check (the ordinary box
