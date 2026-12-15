@@ -1,9 +1,9 @@
 # One outbox, one inbox
 
 SKEIN-1517, a Phase 2 foundation. Written against master `9d8b6f1b` on 2026-12-15. The owner
-answered its five questions the same day (§5), so they read as decided. Slices 1 and 2 are built,
-and slices 3 and 4 for questions alone, which is all that moved to the outbox (§3 says what each
-built). Slices 5 to 8 are not started.
+answered its five questions the same day (§5), so they read as decided. Slices 1 to 5 are built:
+questions, permission prompts and rule asks are in the outbox, and withdraw and supersede cover
+questions and permission prompts (§3 says what each built). Slices 6 to 8 are not started.
 
 The item asks for four things. Each box gets an outbox that only it writes. Each box gets a
 read-only inbox whose answers are typed and name the request they answer. Each box gets a signal
@@ -360,6 +360,22 @@ file. Rule asks become `rule` envelopes. Their answers keep their places (`permi
 *Test*: the existing `an_ask_is_the_boxs_whose_directory_it_is_in` and the plugin's `permask.test.ts`
 cases, pointed at the outbox, and a settled prompt leaves the Inbox through a withdraw.
 *Sabotage*: settle by deleting the file. The card stays.
+Built: the judges `permask::judge` and `box_rules::judge`, and `inbox::copy_box`, the one pass
+that judges every kind. It sits in `inbox`, a leaf above every kind, because `asks` dispatching to
+`permask` would pull `permask` into the module knot; a withdrawal goes to the kind of the request
+it names. A pass for one kind alone (`asks::list`'s, the Inbox's for prompts and rule asks) leaves
+every other kind's envelope uncopied for the next full pass (`outbox::Take::NotMine`). The plugin
+files through `hooks/outbox.ts`, which renames an envelope into place whole. A prompt the owner
+answered here needs no withdrawal, so the plugin files one only when the call returns or the turn
+ends first, and a session's start withdraws what an earlier session left unsettled. A withdrawal
+of a rule ask is refused: nothing in a box's log takes an ask back. The inbox answers are
+`permission` `received | granted | denied | withdrawn | refused` and `rule`
+`received | approved | denied | refused`; the box's `mailbox.sh` does not hand a prompt's answer
+to the agent, since the plugin reads it where it waits. A running box started before this slice
+keeps its plugin and its binds: `permask::carry_old_prompts` files each prompt it finds in the old
+drop-box into the outbox, leaves the old file for the old plugin to wait on, and files the
+withdrawal when that file goes unanswered; `box_rules::carry_old_asks` moves rule asks as
+questions are moved. The plugin itself files there when its outbox cannot be written.
 
 **Slice 6. Disk** (required). `skein_request_disk` writes a `disk` envelope. Disk is a
 one-at-a-time kind, so a new one supersedes the waiting one even without `supersedes`, which keeps
