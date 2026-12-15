@@ -537,6 +537,14 @@ fn an_ask_after_a_clear_names_the_new_session_and_only_the_one_before_is_answere
         format!("{}\n", store.display()),
     )
     .unwrap();
+    // The box's repo, whose store is where the server reads the engine's signals.
+    std::fs::write(
+        home.join("repos.json"),
+        serde_json::json!([{"id": "web", "source": "https://example.com/web.git",
+            "store": store}])
+        .to_string(),
+    )
+    .unwrap();
     let beat = |session: &str| {
         let now = chrono::Utc::now().to_rfc3339();
         std::fs::write(
@@ -619,7 +627,7 @@ fn an_ask_after_a_clear_names_the_new_session_and_only_the_one_before_is_answere
     };
     let (second, package) = (id_of("question"), id_of("package"));
 
-    let (_kid, addr) = serve(&home, Some(&store.join("sandboxes.json")));
+    let (_kid, addr) = serve(&home);
     let answers: [(&str, &str, &[u8]); 3] = [
         (
             "question",
