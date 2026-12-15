@@ -75,8 +75,8 @@ pub(super) fn unarchive_refused(repo: &Repo) -> Option<String> {
     if let Some(gone) = repo.moving.as_ref().filter(|m| m.arrived) {
         return Some(format!(
             "{id} was moved to {}{}, so it is not unarchived here: it may be running there. \
-             `skein bring-back {id}` brings this copy back, and `skein delete-copy {id}` deletes \
-             it.",
+             Bring it back here, on its page, brings this copy back, and Delete the copy here \
+             deletes it.",
             move_to_text(&gone.to),
             on_day(&gone.at)
         ));
@@ -85,8 +85,8 @@ pub(super) fn unarchive_refused(repo: &Repo) -> Option<String> {
         return Some(format!(
             "{id} was moved here, and the machine it left has not recorded that yet, so it is not \
              unarchived: that machine could still call the move off and run it there. On that \
-             machine run `skein repo-arrived {id} {}`; it answers with a code, and `skein unarchive \
-             {id} --arrived <that code>` here starts it.",
+             machine, type {} into Record the arrival, on {id}'s page; it answers with a code, \
+             and Start it here, on {id}'s page here, takes that code and starts it.",
             arrival_code(&arrival.bundle)
         ));
     }
@@ -162,13 +162,14 @@ pub fn finish_arrival(
         let Some(arrival) = repo.arrival.clone() else {
             return Err(format!(
                 "{id} has no arrival waiting here: it was not moved here, or it has already \
-                 started. `skein unarchive {id}` unarchives it. Nothing was changed."
+                 started. Unarchive, on its page, unarchives it. Nothing was changed."
             ));
         };
         if code(given) != arrived_code(&arrival.bundle) {
             return Err(format!(
                 "{:?} is not the answer for {id}'s move, so it was not started. On the machine it \
-                 left, `skein repo-arrived {id} {}` gives the answer. Nothing was changed.",
+                 left, typing {} into Record the arrival, on {id}'s page, gives the answer. \
+                 Nothing was changed.",
                 given.trim(),
                 arrival_code(&arrival.bundle)
             ));
@@ -204,12 +205,12 @@ fn arrived_move(id: &str) -> Result<(Repo, Move), String> {
     match repo.moving.clone() {
         Some(gone) if gone.arrived => Ok((repo, gone)),
         Some(_) => Err(format!(
-            "{id} is still moving, not moved: the other machine has not confirmed it. `skein \
-             unarchive {id}` calls the move off. Nothing was changed."
+            "{id} is still moving, not moved: the other machine has not confirmed it. \
+             Unarchive, on its page, calls the move off. Nothing was changed."
         )),
         None => Err(format!(
             "{id} was not moved from here, so it runs here already and there is no copy of it to \
-             bring back or delete: `skein repos` lists it. Nothing was changed."
+             bring back or delete: the rail lists it. Nothing was changed."
         )),
     }
 }
@@ -224,8 +225,8 @@ pub fn bring_back(id: &str, typed: Option<&str>) -> Result<Repo, String> {
     let (_, gone) = arrived_move(id)?;
     if typed.map(str::trim) != Some(id) {
         return Err(format!(
-            "skein cannot see {}. If {id} runs there, both machines will work on it. `skein \
-             bring-back {id} --confirm {id}` brings it back here anyway; what was done there since \
+            "skein cannot see {}. If {id} runs there, both machines will work on it. Given \
+             its name, {id}, to confirm, it is brought back here anyway; what was done there since \
              the move{} is not here. Nothing was changed.",
             where_it_went(&gone.to),
             on_day(&gone.at)
@@ -326,7 +327,8 @@ pub fn delete_copy(
             .collect();
         return Err(format!(
             "Deleting the copy of {id} left here removes, for good:\n{}\n{} in all. {id} on {} is \
-             not touched. `skein delete-copy {id} --confirm {id}` deletes it. Nothing was changed.",
+             not touched. It is deleted only when given its name, {id}, to confirm. Nothing was \
+             changed.",
             lines.join("\n"),
             sized(total),
             move_to_text(&gone.to)
@@ -525,7 +527,7 @@ mod tests {
         let refused = set_archived("acme", false).unwrap_err();
         assert!(
             refused.contains("was moved to mac-studio on 2026-12-11")
-                && refused.contains("skein bring-back acme"),
+                && refused.contains("Bring it back here, on its page"),
             "{refused}"
         );
         assert!(load_repos()[0].archived);
@@ -563,7 +565,8 @@ mod tests {
         let by_hand = set_archived("acme", false).unwrap_err();
         assert!(
             by_hand.contains("has not recorded that yet")
-                && by_hand.contains("skein repo-arrived acme 0123456789abcdef"),
+                && by_hand
+                    .contains("type 0123456789abcdef into Record the arrival, on acme's page"),
             "{by_hand}"
         );
         assert!(load_repos()[0].archived);
@@ -644,12 +647,13 @@ mod tests {
         one(Repo::default());
         let not_moved = bring_back("acme", Some("acme")).unwrap_err();
         assert!(
-            not_moved.contains("was not moved from here") && not_moved.contains("`skein repos`"),
+            not_moved.contains("was not moved from here")
+                && not_moved.contains("the rail lists it"),
             "{not_moved}"
         );
         let absent = bring_back("nope", Some("nope")).unwrap_err();
         assert!(
-            absent.contains("no repo with id \"nope\"") && absent.contains("`skein repos`"),
+            absent.contains("no repo with id \"nope\"") && absent.contains("the rail lists"),
             "{absent}"
         );
     }

@@ -297,8 +297,8 @@ fn origin_refusal(origin: &str) -> String {
     let host = origin_host(origin);
     format!(
         "skein: this page is open at {origin}, which is not an address skein serves, so skein \
-         refused this connection. Open the cockpit at its own address instead: `skein doctor` \
-         prints it. If a proxy of yours serves skein at {host}, add {host} to \
+         refused this connection. Open the cockpit at its own address instead, the one the \
+         install's last words give. If a proxy of yours serves skein at {host}, add {host} to \
          SKEIN_ALLOWED_ORIGINS (comma-separated, in skein-server's environment or its .env) and \
          restart skein-server.\r\n"
     )

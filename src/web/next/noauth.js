@@ -35,9 +35,8 @@ function wallUnauthorised() {
     + `<div class="noauth-t" id="noauth-t">This cockpit needs the fleet's token</div>`
     + `<div class="noauth-b">Not a login — one shared secret that keeps the fleet off the network`
     + ` it is reachable on. The page loads without it; nothing behind it does.</div>`
-    + `<div class="noauth-h">Open it from the link skein gives you — the <code>cockpit</code> line`
-    + ` <code>skein doctor</code> prints — or from the host with the token in the URL, as the`
-    + ` install's last words say (<code>xdg-open</code> on Linux). Your browser keeps it in a cookie`
+    + `<div class="noauth-h">Open it from the host with the token in the URL, as the install's last`
+    + ` words say (<code>xdg-open</code> on Linux). Your browser keeps it in a cookie`
     + ` afterwards, so this is a one-time step:</div>`
     + `<pre class="noauth-c">open "http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)"</pre>`
     + `<div class="noauth-w" id="noauth-w">Waiting for the token — this page carries on by itself`

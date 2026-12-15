@@ -230,7 +230,7 @@ pub fn remote_warning(repo: &Repo) -> Option<String> {
         None => format!(
             "origin is an SSH address ({url}) on a host that is not GitHub, and skein speaks only \
              HTTPS to git hosts, so skein does not fetch it and sets up no way for a box to push it. \
-             Add the repo again by its https:// address:  skein add <https-url> --id {id}"
+             Add {id} again by its https:// address, pasted as the Git URL in Add a repo."
         ),
     })
 }
@@ -571,8 +571,8 @@ mod tests {
             said,
             "origin is an SSH address (ssh://git@gitlab.example.com/acme/tools) on a host that is \
              not GitHub, and skein speaks only HTTPS to git hosts, so skein does not fetch it and \
-             sets up no way for a box to push it. Add the repo again by its https:// address:  \
-             skein add <https-url> --id tools"
+             sets up no way for a box to push it. Add tools again by its https:// address, pasted \
+             as the Git URL in Add a repo."
         );
         for said in [
             remote_warning(&repo("thing", "git@github.com:acme/thing.git")).unwrap(),

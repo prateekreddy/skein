@@ -179,7 +179,7 @@ pub fn admit_new_box(key: &str, repo: Option<&str>) -> Result<Repo, Refused> {
                 .find(|r| r.id == id)
                 .ok_or_else(|| {
                     Refused::Bad(format!(
-                        "no registered repo {id:?} — `skein repos` lists the ids skein knows"
+                        "no registered repo {id:?} — the rail lists the repos skein knows"
                     ))
                 })?;
             match short_name_of(key, id) {
@@ -199,7 +199,7 @@ pub fn admit_new_box(key: &str, repo: Option<&str>) -> Result<Repo, Refused> {
         None => repo_for_box(key).ok_or_else(|| {
             Refused::Bad(format!(
                 "{key} belongs to no registered repo; say which with `repo`, or register one with \
-                 `skein add <git-url>`"
+                 Add a repo"
             ))
         })?,
     };

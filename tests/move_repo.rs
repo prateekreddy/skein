@@ -650,6 +650,21 @@ fn said(out: &Output) -> String {
 }
 
 /// The code on the line of `text` that starts with `command`.
+/// The code on the line under `heading`: the import's report puts the code to carry back on a line
+/// of its own, under the sentence that says where it is typed (SKEIN-1939).
+fn code_under(text: &str, heading: &str) -> String {
+    let mut lines = text.lines();
+    lines
+        .by_ref()
+        .find(|line| line.contains(heading))
+        .unwrap_or_else(|| panic!("no `{heading}` in: {text}"));
+    lines
+        .next()
+        .unwrap_or_else(|| panic!("nothing under `{heading}` in: {text}"))
+        .trim()
+        .to_string()
+}
+
 fn code_after(text: &str, command: &str) -> String {
     text.lines()
         .find_map(|line| line.trim().strip_prefix(command))
@@ -684,7 +699,7 @@ fn the_target_checks_the_copy_and_starts_only_once_the_source_has_recorded_it() 
             && report.contains("the 2 branch head(s) of its boxes are as they were packed"),
         "{report}"
     );
-    let code = code_after(&report, "skein repo-arrived web ");
+    let code = code_under(&report, "into Record the arrival, on web's page:");
     assert_eq!(code, bundle[..16]);
     let row = &fx.rows(&fx.to)[0];
     assert_eq!(row["archived"], true);
@@ -797,7 +812,7 @@ fn moved_and_recorded(fx: &Fixture) {
     fx.send();
     fx.become_the_other_machine();
     let report = fx.receive();
-    let code = code_after(&report, "skein repo-arrived web ");
+    let code = code_under(&report, "into Record the arrival, on web's page:");
     let out = fx.at_source(&["repo-arrived", "web", &code]);
     assert!(out.status.success(), "{}", said(&out));
 }

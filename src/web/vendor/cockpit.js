@@ -3871,8 +3871,8 @@ function safeHref(raw, base) {
 // starts, so while it is dead a box that starts or restarts has no working one. It is not a check,
 // so `/api/queue` has no row for it, and the Inbox makes one here. The `agent_login` check is a box
 // that will open on Claude Code's sign-in screen (`health::prompts::login_health`); that is a queue
-// row already, a failed check, and its fix starts with `skein login` when the fleet holds no working
-// Claude login (`logins` does not list it). Both get the same answer: the agent's own sign-in, in a
+// row already, a failed check, and its fix starts with "Log in to claude" when the fleet holds no
+// working Claude login (`logins` does not list it). Both get the same answer: the agent's own sign-in, in a
 // terminal on the page, over `GET /api/login/<runtime>/terminal`.
 //
 // **What the terminal says is the server's.** Its text frames are skein's own voice: first the
@@ -3906,7 +3906,7 @@ function loginItems(health, stamp = s => s) {
       // What a dead login stops, drawn under "What it stops"; `why` is a box's own words, and
       // this is skein's.
       stops: "Every box is handed the fleet's login when it starts, so until this one is renewed a box that starts or restarts has no working login.",
-      fix: `Log in below, in the terminal it opens. \`skein login\` in a shell does the same, and this goes once either works.`,
+      fix: `Log in to ${runtime}, below, opens its sign-in in a terminal here, and this goes once it works.`,
       blocked: "",
       id: "",
       asked: "",
@@ -3960,7 +3960,7 @@ function loginRestartAlso(name, health) {
 // health, not by the answer: `ok` only once the check no longer names the box.
 function loginRestarted(name, plan, answer, health) {
   if (!answer || !answer.ok) {
-    return { ok: false, text: `${plan.failed}: ${String((answer && answer.error) || "no reason given").trim().replace(/[.\s]+$/, "")}. Restart it again, or run \`skein restart ${name}\` in a shell. Until one works, ${name} waits at Claude Code's sign-in screen and does no work.` };
+    return { ok: false, text: `${plan.failed}: ${String((answer && answer.error) || "no reason given").trim().replace(/[.\s]+$/, "")}. Restart it again. Until a restart works, ${name} waits at Claude Code's sign-in screen and does no work.` };
   }
   if (!signInBoxes(health).includes(name)) {
     return { ok: true, text: `${plan.done} It started with the fleet's login, and Claude Code no longer waits at its sign-in screen.` };
@@ -4000,8 +4000,8 @@ function loginClosed(runtime, said, live) {
   return {
     ok: false,
     text: told
-      ? `${close(told.charAt(0).toUpperCase() + told.slice(1))} ${runtime} is still not signed in; log in again, or run \`skein login\` in a shell. ${loginUntil(runtime)}`
-      : `The sign-in closed and ${runtime} is still not signed in. Log in again, and type /login once it starts; or run \`skein login\` in a shell. ${loginUntil(runtime)}`,
+      ? `${close(told.charAt(0).toUpperCase() + told.slice(1))} ${runtime} is still not signed in; log in again with Log in to ${runtime}. ${loginUntil(runtime)}`
+      : `The sign-in closed and ${runtime} is still not signed in. Log in again with Log in to ${runtime}, and type /login once it starts. ${loginUntil(runtime)}`,
   };
 }
 
@@ -4578,7 +4578,7 @@ function termOriginSays(page) {
   const host = String((page && page.hostname) || "").replace(/^\[|\]$/g, "") || "this page's host";
   return { title: "skein does not serve this page's address",
     body: `This page is open at ${origin}, and skein refuses its terminals to an address it does not serve. `
-      + "Open the cockpit at its own address instead (`skein doctor` prints it). "
+      + "Open the cockpit at its own address instead, the one the install's last words give. "
       + `If a proxy of yours serves skein here, add ${host} to SKEIN_ALLOWED_ORIGINS where skein-server is started, `
       + "restart skein-server, and press Try again. Until you do one or the other, no terminal opens on this page; "
       + "the boxes themselves go on working.", offer: true };
@@ -4790,12 +4790,13 @@ function repoMoveDay(at) {
 // `null` for a repo in no move. Otherwise `{ kind, ... }`:
 //
 //   * `arrival`: moved here and waiting for the machine it left to record that; `code` is what to
-//     give that machine, `command` the line that gives it there, and `starts` the boxes the answer
-//     starts.
+//     give that machine, and `starts` the boxes the answer starts.
 //   * `moving`: leaving for `to`, not yet confirmed there; the code the import there ends with
 //     records it.
 //   * `moved`: confirmed on `to`. The copy here comes back (`back`) or goes (`del`) only by the
-//     repo's name typed again; each says its cost and carries the command that does the same.
+//     repo's name typed again; each says its cost. Neither carries a `skein` command to run
+//     instead: there is no `skein` on the host or in a box shell, so the line was one nobody
+//     reading the page could run (SKEIN-1939).
 //
 // Taking over is never automatic, so Bring it back here is always the confirm-in-words case:
 // the machine it went to cannot be asked yet (SKEIN-1749).
@@ -4809,7 +4810,6 @@ function repoMove(rec) {
       kind: "arrival",
       title: "Moved here, waiting to start",
       code,
-      command: `skein repo-arrived ${id} ${code}`,
       starts,
       says: `${id} was moved here and checked. Nothing of it starts until the machine it came from records the move, so that machine can no longer call it off and run it there.`,
       startsSays: starts.length
@@ -4843,14 +4843,12 @@ function repoMove(rec) {
       button: "Bring it back here",
       says: `skein cannot see ${where}. If ${id} runs there, both machines will work on it. What was done there since the move${day} is not here.`,
       safe: "Its boxes here come back stopped. Moving it back from there brings its work with it.",
-      command: `skein bring-back ${id} --confirm ${id}`,
       go: `Bring ${id} back here`,
     },
     del: {
       button: "Delete the copy here",
       says: `Deleting the copy of ${id} left here removes, for good:`,
       kept: `${id} on ${to} is not touched.`,
-      command: `skein delete-copy ${id} --confirm ${id}`,
       go: `Delete the copy of ${id}`,
     },
   };
@@ -5181,7 +5179,7 @@ const UPD_WORDS = {
     env: "GitHub refused the token in $GH_TOKEN, so the check asked without it. Set a new one where skein-server gets its environment (for a fleet: sbx secret set github --sandbox <fleet> on your host), then restart skein.",
     repo: "GitHub refused the token you stored for this repository, so the check asked without it. Replace it under Settings → GitHub identities.",
     read: "GitHub refused your read token, so the check asked without it. Replace it under Settings → GitHub identities → Read-only token.",
-    gh: "GitHub refused the host's gh login, so the check asked without it. Run gh auth login again on the host, then restart skein.",
+    gh: "GitHub refused the gh login of the fleet sandbox skein runs in, so the check asked without it. Run gh auth login again in that sandbox's own shell (not in a box, whose home is its own), then restart skein.",
   })[source] || "GitHub refused your stored token, so the check asked without it. Replace it under Settings → GitHub identities.",
   update: "Update skein",
   updating: "Updating…",

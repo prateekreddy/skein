@@ -1204,7 +1204,12 @@ mod tests {
              side of the wall a box is on, and its next start puts it behind it. The developer box \
              shop is outside it by design"
         );
-        assert!(line.fix.starts_with("`skein restart old`"), "{}", line.fix);
+        assert!(
+            line.fix
+                .starts_with("stop old with Stop, in Settings on its page"),
+            "{}",
+            line.fix
+        );
 
         drop(listening);
     }

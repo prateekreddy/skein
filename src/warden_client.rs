@@ -714,11 +714,11 @@ impl Act {
             ),
             Act::Destroy { sandbox } => format!(
                 "sbx fixes a sandbox's memory, CPUs and disk at create, so a new size for \
-                 {sandbox} is a destroy and a recreate, and both are run on the host: `skein \
-                 resize` and the cockpit's Fleet page give you this line, because skein runs \
-                 inside {sandbox} and cannot remove it. Every box's checkout lives inside {sandbox} and nowhere else, and \
-                 nothing has copied it out — so run `skein save` first if any box's uncommitted or \
-                 unpushed work matters, because this takes it with the sandbox."
+                 {sandbox} is a destroy and a recreate, and both are run on the host: the \
+                 cockpit's Rebuild refuses from inside the fleet and hands you this line instead. \
+                 Every box's checkout lives inside {sandbox} and nowhere else, and nothing has \
+                 copied it out — so push or copy out first any box's uncommitted or unpushed work \
+                 that matters, because this takes it with the sandbox."
             ),
             Act::Tunnel {
                 peer, local_port, ..
@@ -1246,14 +1246,15 @@ mod tests {
     /// It used to say `skein resize` "has already copied every box" out before the line was
     /// offered. Resize refuses from inside the fleet now and copies nothing, so a person reading
     /// that would destroy every checkout believing it was on disk elsewhere. What is true is that
-    /// nothing has copied them, and `skein save` is the step that would.
+    /// nothing has copied them, and copying them out is the person's step. It named `skein save`,
+    /// which nothing the person reaches can run (SKEIN-1939), so the step is said in words.
     ///
-    /// **What would make this fail:** the prompt claiming a copy again, or dropping `skein save`.
+    /// **What would make this fail:** the prompt claiming a copy again, or dropping the step.
     #[test]
     fn the_destroy_prompt_says_nothing_is_saved_and_names_the_save() {
         let prompt = destroying().prompt(None);
         assert!(
-            prompt.why.contains("`skein save`") && prompt.why.contains("nothing has copied it"),
+            prompt.why.contains("push or copy out first") && prompt.why.contains("nothing has copied it"),
             "the destroy's prompt does not say the boxes are unsaved, or names no way to save them: \
              {:?}",
             prompt.why

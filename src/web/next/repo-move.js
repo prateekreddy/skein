@@ -137,8 +137,7 @@ function renderRepoMove() {
       if (file) left += `<div class="mvsec"><label class="rptype">Passphrase<input type="password" id="mvpass" value="${esc(MV.pass)}" autocomplete="new-password"></label>`
         + `<label class="rptype">The same again<input type="password" id="mvagain" value="${esc(MV.again)}" autocomplete="new-password"></label>`
         + `<div class="dim" id="mvpasssays">${esc(problem || "It is not kept anywhere. Without it the file cannot be opened.")}</div>`
-        + `<div class="dim">Or run it yourself: ${repoMoveCommand("mvcmd", `skein send-repo ${id} <file> --seal${MV.caches ? " --with-caches" : ""}`)}</div>`
-        + `<div class="dim" id="mvifnot">If you do neither, nothing is stopped and ${esc(id)} stays on this machine as it is.</div></div>`;
+        + `<div class="dim" id="mvifnot">If you do not move it, nothing is stopped and ${esc(id)} stays on this machine as it is.</div></div>`;
       if (flight.says) left += `<div class="rpsaid bad" id="mvflight">${esc(flight.says)}</div>`;
     }
     const ready = p && !p.error && (file ? !problem : !!peer) && !MV.busy;
@@ -185,9 +184,6 @@ function renderRepoMove() {
     + `<div class="rpchead"><h2>Move ${esc(id)} to another machine</h2><span class="grow"></span><button type="button" class="btn quiet" data-mvd="close" aria-label="Close">×</button></div>`
     + `<div class="rpcbody mvbody"><div class="mvleft">${left}</div><div class="mvright"><div class="lab">What happens</div>${repoMoveStepsHtml()}</div></div>`
     + `<div class="rpcfoot"><span class="rpsaid bad" id="mvsaid" aria-live="polite">${esc(MV.phase === "choose" ? MV.said : "")}</span><span class="grow"></span>${foot}</div></div>`;
-}
-function repoMoveCommand(id, command) {
-  return `<span class="rpcmd"><span class="mono" id="${id}">${esc(command)}</span><button type="button" class="btn quiet" data-mvcopy="${esc(command)}">Copy</button></span>`;
 }
 
 // Start the move by file. Nothing has stopped until the server answers.
@@ -273,12 +269,6 @@ document.addEventListener("click", e => {
   if (e.target.closest("#rpmoveshow")) { openRepoMove(RP.id, true); return; }
   const over = e.target.closest("#rpmovebox");
   if (!over) return;
-  const copy = e.target.closest("[data-mvcopy]");
-  if (copy) {
-    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(copy.dataset.mvcopy).catch(() => {});
-    copy.textContent = "Copied";
-    return;
-  }
   if (e.target.closest('[data-mvd="close"]')) { closeRepoMove(); return; }
   if (e.target.closest('[data-mvd="stopwait"]')) { MV.phase = "choose"; clearInterval(MV.poll); MV.poll = 0; renderRepoMove(); return; }
   if (e.target.closest("#mvgo") || e.target.closest("#mvnow")) { repoMoveStart(); return; }
@@ -326,8 +316,7 @@ function drawRepoImport() {
       + `<div class="rpmvbtns"><button type="button" class="btn primary" id="rigo"${RI.busy ? " disabled" : ""}>${esc(RI.busy === "import" ? "Importing…" : "Import")}</button></div>` : "")
     + `<div class="rpsaid${RI.tone ? ` ${RI.tone}` : ""}" id="risaid" aria-live="polite">${esc(RI.busy === "send" ? `Sending ${RI.name} to skein…` : RI.said)}</div>`
     + (RI.repo ? `<div class="rpmvbtns"><button type="button" class="btn" id="riopen" data-repo="${esc(RI.repo)}">Open ${esc(RI.repo)}'s page for its code</button></div>` : "")
-    + `<div class="dim">Or on this machine's command line: ${repoMoveCommand("ricmd", "skein receive-repo <file>")}</div>`
-    + `<div class="dim" id="riifnot">If you do neither, nothing of the repo is on this machine, and the machine it left keeps it archived, with its boxes stopped.</div></div>`;
+    + `<div class="dim" id="riifnot">If you do not import it, nothing of the repo is on this machine, and the machine it left keeps it archived, with its boxes stopped.</div></div>`;
 }
 async function repoImportForget() {
   if (!RI.ticket) return;
@@ -380,10 +369,5 @@ document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id
 document.addEventListener("click", e => {
   if (e.target.closest("#rigo")) { repoImportGo(); return; }
   const open = e.target.closest("#riopen");
-  if (open) { openRepo(open.dataset.repo); return; }
-  const copy = e.target.closest("#repoimport [data-mvcopy]");
-  if (copy) {
-    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(copy.dataset.mvcopy).catch(() => {});
-    copy.textContent = "Copied";
-  }
+  if (open) openRepo(open.dataset.repo);
 });

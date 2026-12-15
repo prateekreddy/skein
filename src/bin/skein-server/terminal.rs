@@ -307,15 +307,16 @@ fn launcher_notice(notice: &str) -> String {
 /// The attach still runs, because a session that came up part-way may be enterable. When it is not,
 /// the attach exits and the pane is closed as [`AFTER_NOT_RESTORED`] (SKEIN-1821), so it opens the
 /// terminal again by itself on the `retry` backoff, and opening it is what calls
-/// `ensure_box_session` again; after the fifth try the pane offers Try again. `skein restart` is the
-/// same start from a shell. `why` is often a step of its own (no checkout, an uncovered or archived
+/// `ensure_box_session` again; after the fifth try the pane offers Try again. It once added that
+/// `skein restart` in a shell did the same, and there is no `skein` in any shell the person has
+/// (SKEIN-1939). `why` is often a step of its own (no checkout, an uncovered or archived
 /// repo), and comes first.
 fn session_not_restored(name: &str, why: &str) -> String {
     format!(
         "skein: {why}\r\nskein could not start {name}'s session again, so this terminal may not \
          open. If it does not, this pane tries again by itself for a few minutes and then offers \
          Try again. Each try starts the session again, so fixing what is above is all there is to \
-         do; `skein restart {name}` in a shell does the same.\r\n"
+         do.\r\n"
     )
 }
 
@@ -859,8 +860,7 @@ mod tests {
     ///
     /// It was `skein: {e}` and nothing else, and then it named a page reload, the only retry while
     /// the failed attach closed as `child-ended`. The pane now retries by itself. **What would make
-    /// this fail:** the line going back to the bare error or to the reload, or losing the retry or
-    /// the `skein restart` it names.
+    /// this fail:** the line going back to the bare error or to the reload, or losing the retry.
     #[test]
     fn a_session_that_could_not_be_restarted_says_how_to_try_again() {
         let said = session_not_restored("acme-fox", "acme-fox has no checkout");
@@ -871,8 +871,7 @@ mod tests {
         assert!(
             said.contains(
                 "this pane tries again by itself for a few minutes and then offers Try again. Each \
-                 try starts the session again, so fixing what is above is all there is to do; \
-                 `skein restart acme-fox` in a shell does the same."
+                 try starts the session again, so fixing what is above is all there is to do.\r\n"
             ),
             "{said}"
         );

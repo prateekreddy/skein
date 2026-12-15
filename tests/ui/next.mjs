@@ -441,7 +441,7 @@ await check("a visitor with no token is told how to open the cockpit, not shown 
   const said = await visitor.locator("#noauth").innerText();
   // `apiauth::OPEN_FROM_THE_HOST`, as the API's own refusal gives it.
   const line = 'open "http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)"';
-  for (const want of ["token", line, "skein doctor"]) {
+  for (const want of ["token", line, "the install's last words"]) {
     if (!said.includes(want)) throw new Error(`the wall never says ${JSON.stringify(want)}: ${said}`);
   }
   // It covers the page: the empty rail behind it is not to be read as "no boxes".

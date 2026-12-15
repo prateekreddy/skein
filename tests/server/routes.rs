@@ -220,7 +220,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
         "a box of no registered repo is refused up front: {body}"
     );
     assert!(
-        body.contains("belongs to no registered repo") && body.contains("skein add"),
+        body.contains("belongs to no registered repo") && body.contains("Add a repo"),
         "the refusal says why and what to do: {body}"
     );
     let (st, _) = http_get(&addr, "/api/acts/create-thing-a");
@@ -237,7 +237,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
     assert!(
         body.ends_with(
             "invalid box name \"x..y\": a box name is at most 128 letters, digits, `.`, `_` and \
-             `-`, and may not begin with `-` or `.` or hold `..`. `skein ls` lists the boxes there are"
+             `-`, and may not begin with `-` or `.` or hold `..`. The rail lists the boxes there are"
         ),
         "a refused name says what a name may hold and where the boxes are listed: {body}"
     );
@@ -251,7 +251,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
         assert_eq!(st, 404, "{route}: {body}");
         assert!(
             body.ends_with(
-                "no repo with id \"no-such-repo\": `skein repos` lists the ones this machine holds"
+                "no repo with id \"no-such-repo\": the rail lists the ones this machine holds"
             ),
             "{route}: an unknown repo names where the repos are listed: {body}"
         );

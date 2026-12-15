@@ -18,6 +18,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+#[cfg(test)]
+mod advice;
 mod agent;
 mod check;
 mod disk;

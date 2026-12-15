@@ -80,7 +80,7 @@ pub(crate) fn native_launch_command(
         Some(repo) => repo_launch_command_as(name, &repo, branch, agent_override, attach),
         None => format!(
             "echo 'skein: {} belongs to no registered repo, so there is nothing to create it from. \
-             Register one with: skein add <git-url>' >&2; exit 1",
+             Register its repository with Add a repo, in the cockpit.' >&2; exit 1",
             name
         ),
     }
@@ -302,7 +302,7 @@ pub fn box_write_argv(name: &Name, dir: &str, path: &str) -> Result<Vec<String>,
     // A name that could never be a box was refused where it entered, by `Name`'s mint; what is left
     // to say here is the other problem, a valid name with no placement.
     let place = place_of(name)
-        .ok_or_else(|| format!("no box named {name}: `skein ls` lists the boxes there are"))?;
+        .ok_or_else(|| format!("no box named {name}: the rail lists the boxes there are"))?;
     Ok(place.write_argv(&box_write_script(dir, path)))
 }
 
@@ -1078,7 +1078,7 @@ pub fn restart_agent_session(name: &Name, runtime: Option<&str>) -> Result<(), S
     }
     if box_liveness(name) != Some(Liveness::Running) {
         return Err(format!(
-            "box {name:?} is not running: start it with `skein start {name}`, then try again"
+            "box {name:?} is not running: opening its Agent tab starts it again"
         ));
     }
     let session = agent_session_name(name, runtime);
@@ -1143,9 +1143,9 @@ pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), 
         format!(
             "no registered repo for box {name}, so skein has nothing to clone it from, no store \
              to link into it, and no mounts it could name as the box's own.\n\
-             `skein repos` lists the ids skein knows — a box whose name starts with one of them \
+             The rail lists the repos skein knows — a box whose name starts with one of their ids \
              is matched with no further ceremony.\n\
-             `skein add <git-url> --id <id>` registers a repository skein does not have yet."
+             Add a repo registers a repository skein does not have yet."
         )
     })?;
     // Here and not only in `fleet::start_box`, so a restart of an archived repo's box is refused
@@ -1341,8 +1341,8 @@ fn refusal_argv(name: &str) -> Vec<String> {
         "-c".into(),
         format!(
             "echo 'skein: {name} has no placement record, so skein does not know where it runs. \
-             If its start failed, run: skein start {name}. If it is a sandbox you \
-             made yourself, reach it with: sbx exec -it {name} bash -l' >&2; exit 1"
+             If its start failed, it needs starting again. A sandbox you made yourself is \
+             not one skein can reach.' >&2; exit 1"
         ),
     ]
 }
@@ -1432,7 +1432,7 @@ mod tests {
         env::remove_var("SKEIN_LAUNCH_CMD");
         let cmd = launch_command("nobody-x", "x");
         assert!(
-            cmd.contains("belongs to no registered repo") && cmd.contains("skein add <git-url>"),
+            cmd.contains("belongs to no registered repo") && cmd.contains("with Add a repo"),
             "the terminal must be told what to do about it, and with the argument that command \
              actually takes: {cmd}"
         );
@@ -3871,7 +3871,7 @@ mod tests {
         // A bad name is refused where it is minted, in the words every guard before it used.
         let bad = crate::util::Name::checked("../etc").unwrap_err();
         assert!(
-            bad.contains("may not begin with") && bad.contains("`skein ls`"),
+            bad.contains("may not begin with") && bad.contains("The rail lists the boxes"),
             "{bad}"
         );
         let runtime =

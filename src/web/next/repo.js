@@ -19,9 +19,10 @@
 // the code that starts it there; once recorded it reads "moved to", lists what the copy left here
 // holds and its disk (`GET /api/repos/<id>/copy-left-behind`), and offers Bring it back here and
 // Delete the copy here (`POST /api/repos/<id>/bring-back` and `…/delete-copy` with `{"name"}`), each
-// in a dialog that says its cost, takes the name typed again and shows the command that does the
-// same. On the machine it reached, the code to carry back and a field for the answer
-// (`POST /api/repos/<id>/finish-arrival` with `{"code"}`). Each route is the command's own function.
+// in a dialog that says its cost and takes the name typed again. On the machine it reached, the code
+// to carry back and a field for the answer (`POST /api/repos/<id>/finish-arrival` with `{"code"}`).
+// Each route is the command's own function; the command itself is not shown, because there is no
+// `skein` on the host or in a box shell to type it into (SKEIN-1939).
 //
 // A repo that lives only on this machine whose master copy moved a branch backwards (SKEIN-1695),
 // read off the record's `moved_back` by `repoMovedBack`: a notice per branch above its boxes, with
@@ -399,7 +400,8 @@ document.addEventListener("keydown", e => {
 });
 
 // ---------- a repo in a move (SKEIN-1774) ----------
-// A command the person can run instead, shown whole and copyable: the page never withholds it.
+// A command the person can run instead, shown whole and copyable: the page never withholds it. A
+// `git` line for the master copy; never a `skein` one, which nothing the person reaches has.
 function repoCommand(id, command) {
   return `<span class="rpcmd"><span class="mono" id="${id}">${esc(command)}</span>`
     + `<button type="button" class="btn quiet" data-copy="${esc(command)}">Copy</button></span>`;
@@ -408,7 +410,7 @@ function repoMoveRows(mv) {
   const m = repoMv;
   const said = m.said;
   const saidHtml = `<div class="rpsaid${said && said.tone ? ` ${said.tone}` : ""}" data-said="move" aria-live="polite">${esc((said && said.text) || "")}`
-    + (said && said.code ? `<span class="rpmvanswer">Give this code to ${esc(said.where)}: <span class="mono" id="rpmvanswered">${esc(said.code)}</span></span>${repoCommand("rpmvanswercmd", said.command)}` : "")
+    + (said && said.code ? `<span class="rpmvanswer">Give this code to ${esc(said.where)}: <span class="mono" id="rpmvanswered">${esc(said.code)}</span></span>` : "")
     + `</div>`;
   const field = (label, placeholder, button) => `<label class="rptype">${esc(label)}<input type="text" id="rpmvcode" value="${esc(m.code)}" placeholder="${esc(placeholder)}" spellcheck="false" autocomplete="off"></label>`
     + `<button type="button" class="btn" id="rpmvgo"${m.busy ? " disabled" : ""}>${esc(m.busy ? "Asking…" : button)}</button>`;
@@ -416,7 +418,6 @@ function repoMoveRows(mv) {
     + `<span class="rpwhen" id="rpmvsays">${esc(mv.says)}</span>`;
   if (mv.kind === "arrival") {
     html += `<span class="rpmvanswer">Give this code to the machine it came from: <span class="mono" id="rpmvarrival">${esc(mv.code)}</span></span>`
-      + repoCommand("rpmvarrivalcmd", mv.command)
       + `<span class="rpwhen" id="rpmvstarts">${esc(mv.startsSays)}</span>`
       + field("The code it answers with", "16 letters and digits", mv.button);
   } else if (mv.kind === "moving") {
@@ -475,14 +476,14 @@ async function repoMoveCode() {
   } else {
     repoMv.said = {
       text: `Recorded: ${id} is moved, and the copy here is not started from now on.`, tone: "ok",
-      where: mv.to, code: d.answer, command: `skein unarchive ${id} --arrived ${d.answer}`,
+      where: mv.to, code: d.answer,
     };
   }
   await Promise.all([loadRepoPage(id), loadBoxes(), loadRepos()]);
 }
 // Bring it back here and Delete the copy here (screen 13's after state): each says what it costs
 // before anything is pressed, offers keeping it as it is, and goes only with the name typed again,
-// as the server checks it. The command that does the same is shown, whole.
+// as the server checks it.
 function renderRepoMoveBox() {
   let el = document.getElementById("rpmvbox");
   const mv = repoMove(RP.rec);
@@ -507,8 +508,7 @@ function renderRepoMoveBox() {
   } else {
     body += `<div class="dim" id="rpmvsafe">${esc(a.safe)}</div>`;
   }
-  body += `<div class="dim">Or run it yourself: ${repoCommand("rpmvcmd", a.command)}</div>`
-    + `<label class="rptype">Type <span class="mono">${esc(id)}</span> to confirm<input type="text" id="rpmvtyped" value="${esc(repoMv.typed)}" spellcheck="false" autocomplete="off" aria-label="The repo's name"></label>`
+  body += `<label class="rptype">Type <span class="mono">${esc(id)}</span> to confirm<input type="text" id="rpmvtyped" value="${esc(repoMv.typed)}" spellcheck="false" autocomplete="off" aria-label="The repo's name"></label>`
     + `<div class="rpsaid bad" id="rpmvboxsaid" aria-live="polite">${esc(repoMv.dsaid)}</div>`;
   el.innerHTML = `<div class="rpcard" role="dialog" aria-label="${esc(a.button)}">`
     + `<div class="rpchead"><h2>${esc(a.button)}: ${esc(id)}</h2><span class="grow"></span><button type="button" class="btn quiet" data-mv="close" aria-label="Close">×</button></div>`
