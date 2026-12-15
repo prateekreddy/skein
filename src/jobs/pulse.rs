@@ -27,7 +27,7 @@
 //! that shows it can never hang on the stall it reports.
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::Mutex;
@@ -267,6 +267,119 @@ where
     answer
 }
 
+// ------------------------------------------------------------------------------------------------
+// The host slept: what each box's agent is told (SKEIN-1874)
+// ------------------------------------------------------------------------------------------------
+
+/// How much time the sandbox must have lost to pauses, in one run of them, before its boxes are
+/// told. Under it the pause is the Fleet page's alone: a lid closed for a minute moves nothing an
+/// agent is waiting on far enough to misread.
+pub const SLEPT_AFTER: Duration = Duration::from_secs(300);
+
+/// How long the sandbox may run between two pauses for them to count as one sleep. A computer
+/// asleep can wake for a moment and sleep again, and a sandbox the host barely schedules runs in
+/// slivers (the 2026-12-03 box measured its `uptime` at about 9% of `date` for hours); either way
+/// it is one sleep to the agent, told once, with the time lost in all of it.
+pub const SLEEP_JOINS_WITHIN: Duration = Duration::from_secs(300);
+
+/// How long after a sleep ends its boxes are still told of it: a session idle overnight hears it at
+/// its owner's first prompt of the day.
+pub const SLEPT_STANDS_FOR: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// One sleep of the host, as each box's signal file carries it (`resource_signal::Signals`'
+/// `slept`). Worked out on the resource signal's minute from [`Seen`]'s pauses and the previous
+/// file's, so it outlives the hour [`Pulse`] keeps a pause and a skein-server restart.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slept {
+    /// RFC3339, when the first pause of the run began, as the wall clock reads it.
+    pub from: String,
+    /// RFC3339, when its last pause ended.
+    pub until: String,
+    /// Seconds lost to the run's pauses together.
+    pub secs: u64,
+    /// Minted once the run has lost [`SLEPT_AFTER`], and kept however long the run goes on: the
+    /// plugin tells a session one sleep per id. Empty while the run is under the line.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub crossing_id: String,
+    /// What the agent is told. Empty while `crossing_id` is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+fn rfc3339(s: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|t| t.with_timezone(&Utc))
+}
+
+fn since(then: DateTime<Utc>, at: DateTime<Utc>) -> Duration {
+    (at - then).to_std().unwrap_or_default()
+}
+
+/// The sleep a box's file carries at `at`, from the previous file's and the pauses [`Pulse::seen`]
+/// holds (newest first, as it gives them). A pause that ended no later than the previous run is
+/// already in it. Pure: the clock is `at`.
+pub fn slept(prev: Option<&Slept>, pauses: &[Happened], at: DateTime<Utc>) -> Option<Slept> {
+    let mut run = prev
+        .filter(|s| rfc3339(&s.until).is_some_and(|u| since(u, at) < SLEPT_STANDS_FOR))
+        .cloned();
+    for p in pauses.iter().rev().filter(|p| p.kind == Kind::Paused) {
+        let Some(until) = rfc3339(&p.until) else {
+            continue;
+        };
+        let began = until - chrono::Duration::seconds(p.secs as i64);
+        let last = run.as_ref().and_then(|r| rfc3339(&r.until));
+        if last.is_some_and(|l| until <= l) {
+            continue;
+        }
+        match run.as_mut() {
+            Some(r) if last.is_some_and(|l| since(l, began) <= SLEEP_JOINS_WITHIN) => {
+                r.until = p.until.clone();
+                r.secs += p.secs;
+            }
+            _ => {
+                run = Some(Slept {
+                    from: began.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                    until: p.until.clone(),
+                    secs: p.secs,
+                    ..Default::default()
+                })
+            }
+        }
+    }
+    let mut run = run?;
+    if run.crossing_id.is_empty() {
+        if run.secs < SLEPT_AFTER.as_secs() {
+            // A run under the line that can no longer grow is dropped, never told.
+            let ended = rfc3339(&run.until).map_or(SLEEP_JOINS_WITHIN, |u| since(u, at));
+            return (ended <= SLEEP_JOINS_WITHIN).then_some(run);
+        }
+        let from = rfc3339(&run.from).map_or(0, |f| f.timestamp());
+        run.crossing_id = format!("host-slept-{from}");
+    }
+    run.text = slept_words(run.secs, &run.until);
+    Some(run)
+}
+
+/// What the agent is told of one sleep. skein cannot see why the sandbox stopped (this module's
+/// own doc), so it says what it measured and names the likely cause as likely.
+fn slept_words(secs: u64, until: &str) -> String {
+    let minutes = (secs + 30) / 60;
+    let lost = match minutes {
+        m if m < 120 => format!("{m} minutes"),
+        m => format!("{} hours", (m + 30) / 60),
+    };
+    let until = rfc3339(until).map_or_else(
+        || until.to_string(),
+        |u| u.format("%-d %b %H:%M UTC").to_string(),
+    );
+    format!(
+        "skein: this sandbox was not running for about {lost}, until {until}, most likely \
+         because the computer slept. Timers, CI waits and tracker leases may have moved on \
+         meanwhile; check them before relying on them."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,6 +498,83 @@ mod tests {
             "the older one is gone after an hour: {later:?}"
         );
         assert_eq!(p.seen(s.at(5.0, 634.0 + 3600.0)).recent.len(), 0);
+    }
+
+    fn paused(secs: u64, until: &str) -> Happened {
+        Happened {
+            kind: Kind::Paused,
+            secs,
+            until: until.into(),
+            ago_secs: 0,
+        }
+    }
+
+    fn utc(s: &str) -> DateTime<Utc> {
+        rfc3339(s).unwrap()
+    }
+
+    // What would make it fail: pauses never joined (a computer that wakes for a moment between
+    // two four-minute naps is never told, and one that naps longer is told twice), a told sleep
+    // given a new id when it grows, or a sleep that never stops standing.
+    #[test]
+    fn pauses_close_together_are_one_sleep_told_by_one_id_for_twelve_hours() {
+        // Two four-minute pauses a minute apart (newest first, as `seen` gives them).
+        let naps = [
+            paused(240, "2026-12-03T12:09:00Z"),
+            paused(240, "2026-12-03T12:04:00Z"),
+        ];
+        let one = slept(None, &naps[1..], utc("2026-12-03T12:04:30Z")).unwrap();
+        assert_eq!(
+            one.crossing_id, "",
+            "four minutes is under the line: {one:?}"
+        );
+        let both = slept(Some(&one), &naps, utc("2026-12-03T12:09:30Z")).unwrap();
+        assert_eq!(
+            (both.from.as_str(), both.secs),
+            ("2026-12-03T12:00:00Z", 480),
+            "{both:?}"
+        );
+        assert!(!both.crossing_id.is_empty(), "{both:?}");
+        assert!(
+            both.text.contains("about 8 minutes, until 3 Dec 12:09 UTC"),
+            "{both:?}"
+        );
+
+        // A third nap an hour later is a new sleep; one two minutes later grows this one.
+        let grown = slept(
+            Some(&both),
+            &[paused(120, "2026-12-03T12:13:00Z"), naps[0].clone()],
+            utc("2026-12-03T12:13:30Z"),
+        )
+        .unwrap();
+        assert_eq!(
+            (grown.secs, grown.crossing_id.as_str()),
+            (600, both.crossing_id.as_str())
+        );
+        let later = slept(
+            Some(&grown),
+            &[paused(600, "2026-12-03T13:30:00Z")],
+            utc("2026-12-03T13:31:00Z"),
+        )
+        .unwrap();
+        assert_ne!(later.crossing_id, grown.crossing_id);
+
+        // The same pauses seen again on the next minute change nothing.
+        assert_eq!(
+            slept(
+                Some(&later),
+                &[paused(600, "2026-12-03T13:30:00Z")],
+                utc("2026-12-03T13:32:00Z")
+            ),
+            Some(later.clone())
+        );
+        assert_eq!(
+            slept(Some(&later), &[], utc("2026-12-04T01:29:00Z")),
+            Some(later.clone())
+        );
+        assert_eq!(slept(Some(&later), &[], utc("2026-12-04T01:31:00Z")), None);
+        // A run under the line that can no longer grow is dropped.
+        assert_eq!(slept(None, &naps[1..], utc("2026-12-03T12:10:00Z")), None);
     }
 
     fn fast() -> Pulse {
