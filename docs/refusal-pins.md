@@ -201,8 +201,7 @@ gives today's lines. "Refusals" is the count on the action's path.
 | `src/gitgate/mint.rs` | `a_repo_moved_to_another_identity_is_served_by_it_and_its_question_is_answered` | `set_repo_identity` | 4 | none | **a-fixed** |
 | `src/gitgate/mint.rs` | `the_app_goes_to_the_identity_chosen_and_only_when_one_is_set_up` | `set_app_identity` | 4 | none | **a-fixed** |
 | `src/gitgate/mint.rs` | `an_identity_is_made_with_an_id_no_other_has` | `create_identity` | 9 | none | **a-fixed** |
-| `src/kit.rs` | `two_shared_homes_with_files_are_refused_and_nothing_moves` | `ensure_store` | 20 | none | **a-fixed** |
-| `src/kit.rs` | `a_link_at_either_shared_home_is_refused_and_not_followed` ×2 | `ensure_store` | 20 | none | **a-fixed** |
+| `src/kit.rs` | `a_link_at_the_shared_home_is_refused_and_not_followed` | `ensure_store` | 20 | none | **a-fixed** |
 | `src/kit.rs` | `a_managed_store_gets_a_repo_cache_and_a_link_there_is_refused` | `ensure_store` | 20 | none | **a-fixed** |
 | `src/registry.rs` | `a_store_is_named_or_it_does_not_exist` | `locate_registry` | 1 | none | **a** |
 | `src/repos/moved.rs` | `the_source_records_the_arrival_only_with_its_code` ×2 | `confirm_arrival` | 6 | none | **a-fixed** |

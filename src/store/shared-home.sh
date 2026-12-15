@@ -34,14 +34,8 @@ if [ "$canonical" = "$store/shared-home" ]; then
     exit 1
   }
 else
-  old="$store/shared-home"
-  # Files still at the old place mean the host has not moved them, or refused to because both
-  # places hold files. Linking to the new place would hide them, so say so and stop.
-  if [ -L "$old" ] || { [ -e "$old" ] && ! { [ -d "$old" ] && [ -z "$(ls -A "$old" 2>/dev/null)" ]; }; }; then
-    echo "[skein-shared-home] $old still holds shared files, so $HOME/shared is not linked." >&2
-    echo "[skein-shared-home] skein moves them to $canonical when it next starts a box of this repo, and stops if both hold files. Move them there yourself, remove $old, and start the box again." >&2
-    exit 1
-  fi
+  # The old place inside the store, `$store/shared-home`, is not read: the host's move off it was
+  # removed under SKEIN-1513, when no store had one left.
   if [ -L "$canonical" ] || [ ! -d "$canonical" ]; then
     echo "[skein-shared-home] $canonical is not there, so $HOME/shared is not linked." >&2
     echo "[skein-shared-home] skein makes it and gives it to the box as the box starts. Restart this box." >&2
