@@ -1531,9 +1531,11 @@ QUEUES = (
 
 
 def inbox_answers():
-    """Every answer in the owner's inbox, newest first.
+    """Every answer in the owner's inbox, newest first, each with its fields.
 
-    Only `kind: "answer"`: the inbox also carries notes such as `fleet-disk`, which answer nothing.
+    Only `kind: "answer"` with `answers` fields (`mailbox::Answers`): the inbox also carries notes
+    such as `fleet-disk`, which answer nothing. The body is the same answer as a sentence for a
+    person, and is never read here (SKEIN-1517), so an answer with no fields is no answer.
     """
     state = os.environ.get("SKEIN_STATE", "")
     if not state:
@@ -1554,70 +1556,51 @@ def inbox_answers():
             continue
         if not isinstance(m, dict) or m.get("kind") != "answer":
             continue
-        out.append({"body": str(m.get("body", "")), "ts": str(m.get("ts", "")), "_name": name})
-    # Newest first. `ts` is to the second, and a grant and its revocation can share one, so the file
-    # name breaks the tie: skein names each message by the nanosecond it was written.
+        fields = m.get("answers")
+        if not isinstance(fields, dict) or not isinstance(fields.get("request"), str):
+            continue
+        out.append({"body": str(m.get("body", "")), "ts": str(m.get("ts", "")), "answers": fields, "_name": name})
+    # Newest first. An inbox holds one answer per request (`mailbox::write_answer`), so two answers
+    # with one `ts` are to different requests, and the file name only keeps their order steady.
     out.sort(key=lambda m: (m["ts"], m.pop("_name")), reverse=True)
     return out
 
 
-# What each queue's answer can say, in the owner's words (`mailbox::send_answer`): a decision, then
-# for a package whether it installed, and for a write whether its grant was taken back.
-OUTCOMES = {
-    "package": r"granted|denied|installed|not installed: (?P<why>.+)",
-    "write": r"granted|denied|revoked",
-    "disk": r"approved|denied",
+# The states an answer can carry, by queue, as `mailbox::STATES` has them. The tools report each as
+# it is, except `not-installed`, which they have always reported as `not installed`.
+STATES = {
+    "package": ("granted", "denied", "installed", "not-installed"),
+    "write": ("granted", "denied", "revoked"),
+    "disk": ("approved", "denied"),
+    "question": ("answered", "dismissed"),
 }
 
 
-# The question an answer quotes, as `mailbox::quoted_question` writes it: a JSON string, so a `"`
-# inside it is escaped and the first unescaped one ends it.
-QUOTED_QUESTION = r'"(?:[^"\\]|\\.)*"'
-
-
 def answer_for(queue, request_id, answers):
-    """The newest answer to this request: (the message, its state, why it did not install, or the
-    owner's answer to a question).
+    """The newest answer to this request: (the message, its state, why it did not install or was
+    denied, or the owner's answer to a question).
 
-    The body is the one skein writes, matched whole: `<queue> request <id>, <outcome>`, or for a
-    question `question <id> "<question>", answered "<answer>"`, the same with `answered late,
-    after you had moved on:`, and `question <id> "<question>" was dismissed without an answer`
-    (`mailbox::send_question_answer`), the question a JSON string. An inbox from before skein
-    quoted the question holds `question <id>, "<answer>"` and `question <id> was dismissed without
-    an answer`, which still answer. So a package answer never answers a write request that
-    happens to carry the same id, an id is never matched as the prefix of a longer one, and an
-    outcome of the other queue's is no answer at all. A late answer comes back with `late` set on
+    Matched on the answer's fields alone: its queue, the request's id whole, and a state that queue
+    has. So a package answer never answers a write request that happens to carry the same id, and an
+    id is never matched as the prefix of a longer one. A late answer comes back with `late` set on
     the message.
     """
-    if queue == "question":
-        rid = re.escape(request_id)
-        said = re.compile(
-            r"^question " + rid + " " + QUOTED_QUESTION
-            + r', answered(?P<late> late, after you had moved on:)? "(?P<answer>.*)"$',
-            re.S,
-        )
-        dismissed = re.compile(
-            r"^question " + rid + " " + QUOTED_QUESTION + r" was dismissed without an answer$"
-        )
-        said_before = re.compile(r"^question " + rid + r', "(?P<answer>.*)"$', re.S)
-        dismissed_before = "question " + request_id + " was dismissed without an answer"
-        for a in answers:
-            if a["body"] == dismissed_before or dismissed.match(a["body"]):
-                return a, "dismissed", None
-            m = said.match(a["body"]) or said_before.match(a["body"])
-            if m:
-                said_late = dict(a, late=True) if m.groupdict().get("late") else a
-                return said_late, "answered", m.group("answer")
-        return None, None, None
-    shape = re.compile(
-        r"^" + re.escape(queue) + r" request " + re.escape(request_id)
-        + r", (?P<outcome>" + OUTCOMES[queue] + r")$"
-    )
     for a in answers:
-        m = shape.match(a["body"])
-        if m:
-            why = m.groupdict().get("why")
-            return a, ("not installed" if why else m.group("outcome")), why
+        f = a["answers"]
+        if f.get("queue") != queue or f.get("request") != request_id:
+            continue
+        state = f.get("state")
+        if state not in STATES.get(queue, ()):
+            continue
+        if queue == "question":
+            if state == "dismissed":
+                return a, "dismissed", None
+            said = f.get("said")
+            if not isinstance(said, str):
+                continue
+            return (dict(a, late=True) if f.get("late") else a), "answered", said
+        why = f.get("why") if isinstance(f.get("why"), str) else None
+        return a, ("not installed" if state == "not-installed" else state), why
     return None, None, None
 
 
@@ -1831,24 +1814,44 @@ def file_through_launcher(kind, queue, argv):
     refused = at_cap(kind, queue)
     if refused is not None:
         return refused
+    # The launcher says the id of the request it filed, or found already asked, on a pipe of its
+    # own, `$SKEIN_REQUEST_ID_FD` (SKEIN-1517). Its sentences are for the agent and are never read.
+    told, tell = os.pipe()
     try:
         done = subprocess.run(
             ["bash", launcher()] + argv[:1] + [box] + argv[1:],
             capture_output=True,
             text=True,
             timeout=60,
+            pass_fds=(tell,),
+            env=dict(os.environ, SKEIN_REQUEST_ID_FD=str(tell)),
         )
     except (OSError, subprocess.SubprocessError):
+        os.close(tell)
+        os.close(told)
         return {"error": "launcher-failed"}
+    os.close(tell)
+    # Not blocking: the launcher has exited, so what it said is in the pipe, and a process it left
+    # behind holding the pipe open must not hold this tool up waiting for an end of file.
+    os.set_blocking(told, False)
+    got = b""
+    try:
+        while True:
+            chunk = os.read(told, 4096)
+            if not chunk:
+                break
+            got += chunk
+    except BlockingIOError:
+        pass
+    finally:
+        os.close(told)
+    ids = [line.strip() for line in got.decode("utf-8", "replace").splitlines() if line.strip()]
     said = (done.stdout + done.stderr).strip()
     if done.returncode == 3:
         return reply({"error": "refused"}, said)
-    if done.returncode != 0:
+    if done.returncode != 0 or len(ids) != 1:
         return reply({"error": "not-recorded"}, said)
-    m = re.search(r"[Rr]equest (\S+) is ", done.stdout)
-    if not m:
-        return reply({"error": "not-recorded"}, said)
-    rid = m.group(1)
+    rid = ids[0]
     _answer, decision, _why = answer_for(kind, rid, inbox_answers())
     return reply({"id": rid, "state": decision or "waiting"}, said)
 

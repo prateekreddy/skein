@@ -122,6 +122,53 @@ pub struct Message {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub recipient_gone: bool,
+    /// **What an answer answers, as fields** (SKEIN-1517). Only on `kind: "answer"` from skein,
+    /// in a box's own inbox. A box reads these and never `body`, which is the same answer as a
+    /// sentence for a person to read, so rewording the sentence changes nothing a box decides on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Answers>,
+}
+
+/// The request an inbox answer names, and what became of it (SKEIN-1517).
+///
+/// `queue` is `package`, `write`, `disk` or `question`, and `state` is one of [`STATES`] for that
+/// queue. `why` is the reason a package was denied or did not install. For a question, `said` is
+/// the owner's answer, `question` is the question as the answer quotes it ([`one_line_cut`]), and
+/// `late` says the box had moved on before the answer came.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Answers {
+    pub schema: u32,
+    pub request: String,
+    pub queue: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
+}
+
+/// The version of [`Answers`] skein writes.
+pub const ANSWERS_SCHEMA: u32 = 1;
+
+/// Every state an answer can carry, by queue. A closed set: the box's tools match on these words.
+pub const STATES: &[(&str, &[&str])] = &[
+    (
+        "package",
+        &["granted", "denied", "installed", "not-installed"],
+    ),
+    ("write", &["granted", "denied", "revoked"]),
+    ("disk", &["approved", "denied"]),
+    ("question", &["answered", "dismissed"]),
+];
+
+fn state_is_known(queue: &str, state: &str) -> bool {
+    STATES
+        .iter()
+        .any(|(q, states)| *q == queue && states.contains(&state))
 }
 
 /// Where skein puts a message for one box: under its state directory, which is bound **read-only**
@@ -247,48 +294,62 @@ pub fn load_shown_mailbox() -> Vec<ShownMessage> {
 /// The owner's answer to one of a box's own requests, into **that box's** inbox and no other
 /// (SKEIN-1142).
 ///
-/// `queue` is `package` or `write`, `id` is the request's own id, and `outcome` is what happened to
-/// it, in the owner's approved words: `granted` or `denied` when it is decided, `installed` or
-/// `not installed: <why>` when a granted package has been installed or not, and `revoked` when a
-/// granted write is withdrawn. The body is `<queue> request <id>, <outcome>`. The box's
-/// `mailbox.sh` shows it as `• [answer] from you: …`, and the `skein_requests` tool
-/// (`src/plugin/bin/skein-mcp`) reads `kind: "answer"` as the answer to the request it names. That
-/// is the only answer a box can believe: the `state` skein writes back into the box's own request
-/// file is a courtesy, and the box can write that file itself.
+/// `queue` is `package`, `write` or `disk`, `id` is the request's own id, `state` is one of that
+/// queue's [`STATES`], and `why` is the reason a package was denied or did not install. The box
+/// reads the [`Answers`] fields; the body says the same in the owner's approved words for a person
+/// to read, `<queue> request <id>, <outcome>`, where the outcome is the state, `not installed:
+/// <why>` or `denied: <why>`. The box's `mailbox.sh` shows the body as `• [answer] from you: …`.
+/// This is the only answer a box can believe: the `state` skein writes back into the box's own
+/// request file is a courtesy, and the box can write that file itself.
 ///
 /// Refuses anything that would reach more than one inbox. `send_message` reads `""` and
-/// `broadcast` as every box, and an answer is one box's. And an outcome of more than one line,
-/// because the box's inbox shows an answer as one line.
-pub fn send_answer(box_name: &str, queue: &str, id: &str, outcome: &str) -> Result<(), String> {
+/// `broadcast` as every box, and an answer is one box's. And a state the queue does not have, or a
+/// reason of more than one line, because the box's inbox shows an answer as one line.
+pub fn send_answer(
+    box_name: &str,
+    queue: &str,
+    id: &str,
+    state: &str,
+    why: Option<&str>,
+    when: &str,
+) -> Result<(), String> {
     if !crate::util::valid_name(box_name) || box_name == "broadcast" {
         return Err(format!("unusable box name {box_name:?}"));
     }
-    if outcome.is_empty() || outcome.contains('\n') {
-        return Err(format!("unusable outcome {outcome:?}"));
+    if queue == "question" || !state_is_known(queue, state) {
+        return Err(format!("unusable state {state:?} for a {queue} request"));
     }
-    send_message(
-        box_name,
-        "answer",
-        &format!("{queue} request {id}, {outcome}"),
-    )
+    if why.is_some_and(|w| w.is_empty() || w.contains('\n') || w.contains('\r')) {
+        return Err(format!("unusable reason {why:?}"));
+    }
+    let answers = Answers {
+        schema: ANSWERS_SCHEMA,
+        request: id.to_string(),
+        queue: queue.to_string(),
+        state: state.to_string(),
+        why: why.map(str::to_string),
+        said: None,
+        question: None,
+        late: false,
+    };
+    write_answer(box_name, &answers, &stamp_of(when)).map(|_| ())
 }
 
 /// The owner's answer to one of a box's questions (`crate::asks`), into that box's inbox and no
-/// other, as one line that quotes the question it answers (SKEIN-1634):
+/// other (SKEIN-1634). The box reads the [`Answers`] fields: `state` `answered` with the owner's
+/// words in `said`, or `dismissed`; the question as quoted in `question`; and `late` when the box
+/// had started another turn since it asked (`transcript::moved_on_since`), so it can check the
+/// answer still applies before acting on it. The body says the same for a person to read:
 ///
 /// * `question <id> "<question>", answered "<answer>"`;
-/// * `question <id> "<question>", answered late, after you had moved on: "<answer>"` when the box
-///   had started another turn since it asked (`transcript::moved_on_since`), so it can check the
-///   answer still applies before acting on it;
+/// * `question <id> "<question>", answered late, after you had moved on: "<answer>"`;
 /// * `question <id> "<question>" was dismissed without an answer`.
 ///
 /// The question is quoted because an answer can arrive long after it was asked, to an agent that
-/// has asked several, and `q-7f3a…` alone says nothing to it. Quoted as [`quoted_question`] makes
-/// it: one line, at most [`QUOTE_MAX`] characters, and a JSON string, so a `"` in the box's own
-/// words cannot end the quote early and the answer after it is found by its shape. The words are
-/// the box's own and go back only to the box that wrote them. The readers are
-/// `src/plugin/hooks/wake.ts` and the `skein_requests` tool in `src/plugin/bin/skein-mcp`, which
-/// read this line's shapes and the older `question <id>, "<answer>"` ones inboxes still hold.
+/// has asked several, and `q-7f3a…` alone says nothing to it: one line, at most [`QUOTE_MAX`]
+/// characters ([`one_line_cut`]). The words are the box's own and go back only to the box that
+/// wrote them. The readers are `src/plugin/hooks/wake.ts` and the `skein_requests` tool in
+/// `src/plugin/bin/skein-mcp`.
 ///
 /// Refuses what [`send_answer`] refuses, for its reasons: a name that reaches more than one inbox,
 /// and a label of more than one line.
@@ -298,30 +359,267 @@ pub fn send_question_answer(
     question: &str,
     label: Option<&str>,
     late: bool,
+    when: &str,
 ) -> Result<(), String> {
     if !crate::util::valid_name(box_name) || box_name == "broadcast" {
         return Err(format!("unusable box name {box_name:?}"));
     }
-    let quoted = quoted_question(question);
-    let body = match label {
-        Some(l) if l.is_empty() || l.contains('\n') || l.contains('\r') => {
-            return Err(format!("unusable answer {l:?}"))
+    if label.is_some_and(|l| l.is_empty() || l.contains('\n') || l.contains('\r')) {
+        return Err(format!("unusable answer {label:?}"));
+    }
+    let answers = Answers {
+        schema: ANSWERS_SCHEMA,
+        request: id.to_string(),
+        queue: "question".to_string(),
+        state: if label.is_some() {
+            "answered"
+        } else {
+            "dismissed"
         }
-        Some(l) if late => {
-            format!("question {id} {quoted}, answered late, after you had moved on: \"{l}\"")
-        }
-        Some(l) => format!("question {id} {quoted}, answered \"{l}\""),
-        None => format!("question {id} {quoted} was dismissed without an answer"),
+        .to_string(),
+        why: None,
+        said: label.map(str::to_string),
+        question: Some(one_line_cut(question)),
+        late: late && label.is_some(),
     };
-    send_message(box_name, "answer", &body)
+    write_answer(box_name, &answers, &stamp_of(when)).map(|_| ())
+}
+
+/// The sentence an answer is shown to a person in, made from its fields alone, so the pass that
+/// keeps an inbox ([`write_answer`]) writes the same words the decision did:
+///
+/// * `<queue> request <id>, <state>`, with `: <why>` after it when there is a reason, and
+///   `not-installed` said as `not installed`;
+/// * `question <id> "<question>", answered "<answer>"`, the same with `answered late, after you had
+///   moved on:`, or `question <id> "<question>" was dismissed without an answer`, the question
+///   written as a JSON string so a `"` in the box's words cannot end the quote.
+pub fn answer_body(a: &Answers) -> String {
+    let id = &a.request;
+    if a.queue == "question" {
+        let quoted = serde_json::to_string(a.question.as_deref().unwrap_or(""))
+            .unwrap_or_else(|_| "\"\"".into());
+        return match (a.state.as_str(), a.said.as_deref()) {
+            ("answered", Some(l)) if a.late => {
+                format!("question {id} {quoted}, answered late, after you had moved on: \"{l}\"")
+            }
+            ("answered", Some(l)) => format!("question {id} {quoted}, answered \"{l}\""),
+            _ => format!("question {id} {quoted} was dismissed without an answer"),
+        };
+    }
+    let outcome = match (a.state.as_str(), a.why.as_deref()) {
+        ("not-installed", Some(w)) => format!("not installed: {w}"),
+        ("not-installed", None) => "not installed".to_string(),
+        (s, Some(w)) => format!("{s}: {w}"),
+        (s, None) => s.to_string(),
+    };
+    format!("{} request {id}, {outcome}", a.queue)
+}
+
+/// **For tests: the sentence an inbox answer says, once its fields are checked to say the same.**
+/// A test that compares only the sentence would pass with fields that name another request or
+/// state, and the box reads only the fields, so every test that reads an answer's sentence reads it
+/// through here.
+#[cfg(test)]
+pub(crate) fn told(m: &serde_json::Value) -> String {
+    let fields: Answers = serde_json::from_value(m["answers"].clone())
+        .unwrap_or_else(|e| panic!("an answer with no fields ({e}): {m}"));
+    let body = m["body"].as_str().unwrap_or_default().to_string();
+    assert_eq!(
+        answer_body(&fields),
+        body,
+        "the fields say something else: {m}"
+    );
+    body
+}
+
+/// Now, as an inbox message's `ts` writes it: to the second, in UTC.
+fn now_stamp() -> String {
+    Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// `when`, the RFC 3339 time a decision record carries, as an inbox message's `ts` writes it; now
+/// when it is not one.
+pub fn stamp_of(when: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(when)
+        .map(|t| {
+            t.with_timezone(&Utc)
+                .format("%Y-%m-%dT%H:%M:%SZ")
+                .to_string()
+        })
+        .unwrap_or_else(|_| now_stamp())
+}
+
+/// The fields of an answer to request `id` of `queue` in `state`, with nothing else said.
+pub fn answers_to(queue: &str, id: &str, state: &str) -> Answers {
+    Answers {
+        schema: ANSWERS_SCHEMA,
+        request: id.into(),
+        queue: queue.into(),
+        state: state.into(),
+        why: None,
+        said: None,
+        question: None,
+        late: false,
+    }
+}
+
+/// Every record in one of skein's per-box decision directories, `<skein home>/<kind>/<box>/`, read
+/// as `T`. One that cannot be read is skipped: these are skein's own files, and the reader that
+/// must refuse on one is the decision, not the inbox.
+pub fn records<T: serde::de::DeserializeOwned>(kind: &str, box_name: &Name) -> Vec<T> {
+    let dir = crate::config::skein_home()
+        .join(kind)
+        .join(box_name.as_str());
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
+    names.sort();
+    names
+        .iter()
+        .filter_map(|p| crate::util::read_json_or_why::<T>(p).ok().flatten())
+        .collect()
+}
+
+/// **Put one answer in one box's inbox, as the only answer there to its request** (SKEIN-1517).
+///
+/// The inbox holds one answer per request. An answer file for the same request (the same `queue`
+/// and `request`, read from its fields, never from its name) that already says exactly this is
+/// kept, under the name it has, and every other one for that request is removed. Otherwise the
+/// answer is written as `answer.<queue>.<id>.<state>.json` and the others are removed after it.
+///
+/// So the name changes when the state does (`granted`, then `installed`), and the box's
+/// turn-boundary hooks and its wake, which remember what they told by file name, tell each state
+/// once. And an answer written again with the same state, by [`crate::inbox`]'s pass after a loss,
+/// is told again only if it was never told: the name is the same. `ts` is not compared, so the pass
+/// writing from the record's time never rewrites what the decision wrote a moment earlier.
+///
+/// Returns whether a file was written. Refuses what [`send_answer`] refuses.
+/// **Run `f` holding this box's inbox lock** (SKEIN-1517): an flock on [`inbox_lock_path`]. Every
+/// writer of a record that an inbox answer is derived from
+/// holds it across the record write and the answer it sends, and `crate::inbox::keep` holds it
+/// across reading the records and writing the answers. Without it a pass could read a record
+/// (`approved`), an install could then write `installed` and its answer, and the pass would write
+/// `granted` over it: the box, which remembers what it was told by file name, would never be told
+/// `installed` again. Not re-entrant: `f` must not take it again.
+pub fn with_inbox_lock<T>(
+    box_name: &str,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let name = Name::new(box_name).ok_or_else(|| format!("unusable box name {box_name:?}"))?;
+    crate::util::with_lock(&inbox_lock_path(&name), f)
+}
+
+/// Where a box's inbox lock is: `locks/inbox/<box>.lock` under skein's home, **where no box can
+/// reach it**. Not in the box's state directory beside its inbox: that is bound into the box, and
+/// an flock needs only a read-only descriptor, so a box could hold its own lock for ever and hang
+/// every decision on it. skein's home is covered in every box but for each box's own state
+/// (`gitgate::decision_path` rests on the same cover), and the bwrap test
+/// `a_box_on_a_mounted_volume_cannot_read_the_fleets_credentials` lists this path among the ones
+/// a box must not see.
+pub fn inbox_lock_path(name: &Name) -> PathBuf {
+    crate::config::skein_home()
+        .join("locks")
+        .join("inbox")
+        .join(format!("{}.lock", name.as_str()))
+}
+
+/// Whether an answer already in an inbox, `had`, says what `a` says, so it is kept rather than
+/// written again (a file written again is an answer told again). Its sentence is not compared: an
+/// answer moved from before the fields (`type_old_answers`) keeps the sentence it was told in. Nor
+/// is the question it quotes when it has none, which the oldest answers did not quote.
+fn same_answer(had: &Answers, a: &Answers) -> bool {
+    let question_agrees = had.question.is_none() || had.question == a.question;
+    question_agrees
+        && Answers {
+            question: None,
+            ..had.clone()
+        } == Answers {
+            question: None,
+            ..a.clone()
+        }
+}
+
+pub fn write_answer(box_name: &str, a: &Answers, ts: &str) -> Result<bool, String> {
+    if box_name == "broadcast" {
+        return Err(format!("unusable box name {box_name:?}"));
+    }
+    let name = Name::new(box_name).ok_or_else(|| format!("unusable box name {box_name:?}"))?;
+    if !state_is_known(&a.queue, &a.state) {
+        return Err(format!(
+            "unusable state {:?} for a {} request",
+            a.state, a.queue
+        ));
+    }
+    let id_ok = !a.request.is_empty()
+        && a.request.len() <= 64
+        && a.request
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !id_ok {
+        return Err(format!("unusable request id {:?}", a.request));
+    }
+    let dir = owner_inbox(&name);
+    fs::create_dir_all(&dir).map_err(|e| format!("inbox dir: {e}"))?;
+    let mut same = Vec::new();
+    let mut kept = None;
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(Some(m)) = read_message(&path) else {
+                continue;
+            };
+            let Some(f) = m.answers.as_ref().filter(|_| m.kind == "answer") else {
+                continue;
+            };
+            if f.queue != a.queue || f.request != a.request {
+                continue;
+            }
+            if kept.is_none() && same_answer(f, a) && m.to == box_name {
+                kept = Some(path);
+            } else {
+                same.push(path);
+            }
+        }
+    }
+    let wrote = kept.is_none();
+    if wrote {
+        let msg = Message {
+            from: "skein".into(),
+            to: box_name.into(),
+            kind: "answer".into(),
+            branch: String::new(),
+            body: answer_body(a),
+            ts: ts.into(),
+            seen_by: vec![],
+            arrived: String::new(),
+            recipient_gone: false,
+            answers: Some(a.clone()),
+        };
+        let json = serde_json::to_vec(&msg).map_err(|e| e.to_string())?;
+        let file = format!("answer.{}.{}.{}.json", a.queue, a.request, a.state);
+        write_fresh(&dir, &file, &json)?;
+        same.retain(|p| p.file_name().and_then(|n| n.to_str()) != Some(file.as_str()));
+    }
+    for p in same {
+        let _ = fs::remove_file(p);
+    }
+    Ok(wrote)
 }
 
 /// The most of a question an answer quotes, in characters, before it is cut with `…`.
 pub const QUOTE_MAX: usize = 160;
 
 /// A box's question as its answer quotes it: control characters and runs of white space made one
-/// space, cut at [`QUOTE_MAX`] characters, and written as a JSON string.
-pub fn quoted_question(question: &str) -> String {
+/// space, and cut at [`QUOTE_MAX`] characters.
+pub fn one_line_cut(question: &str) -> String {
     let one: String = question
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -329,11 +627,161 @@ pub fn quoted_question(question: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let cut = match one.chars().count() > QUOTE_MAX {
+    match one.chars().count() > QUOTE_MAX {
         true => format!("{}…", one.chars().take(QUOTE_MAX).collect::<String>()),
         false => one,
+    }
+}
+
+/// [`one_line_cut`], written as a JSON string, so a `"` in the box's own words cannot end the
+/// quote early in the body a person reads.
+pub fn quoted_question(question: &str) -> String {
+    serde_json::to_string(&one_line_cut(question)).unwrap_or_else(|_| "\"\"".into())
+}
+
+/// **The one-time move of every inbox's answers to fields** (SKEIN-1517), run at each server
+/// start and a no-op once nothing is left to move.
+///
+/// Before [`Answers`] an answer was only its sentence, and the box's tools matched the sentence.
+/// Those tools now read fields alone, so an answer written before them would read as no answer at
+/// all and its request as waiting for ever. Each one is read here, the last reader of the old
+/// shapes, and written back in place with its fields. An answer whose sentence is none of the
+/// shapes skein ever wrote is left as it is and counted, so the caller can say so once.
+///
+/// Returns how many answers were moved and how many could not be read.
+pub fn type_old_answers() -> (usize, usize) {
+    let (mut moved, mut unread) = (0, 0);
+    let Ok(boxes) = fs::read_dir(crate::fleet::box_state_root()) else {
+        return (0, 0);
     };
-    serde_json::to_string(&cut).unwrap_or_else(|_| "\"\"".into())
+    for b in boxes.flatten() {
+        let dir = b.path().join("inbox");
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !name.ends_with(".json") {
+                continue;
+            }
+            let Ok(Some(mut m)) = read_message(&path) else {
+                continue;
+            };
+            if m.from != "skein" || m.kind != "answer" || m.answers.is_some() {
+                continue;
+            }
+            m.answers = old_answers(&m.body);
+            if m.answers.is_none() {
+                unread += 1;
+                continue;
+            }
+            let written = serde_json::to_vec(&m)
+                .map_err(|e| e.to_string())
+                .and_then(|json| write_fresh(&dir, name, &json));
+            match written {
+                Ok(()) => moved += 1,
+                Err(e) => {
+                    eprintln!(
+                        "skein: an answer in {} was not moved to fields: {e}",
+                        dir.display()
+                    );
+                    unread += 1;
+                }
+            }
+        }
+    }
+    (moved, unread)
+}
+
+/// The fields of an answer written as a sentence before [`Answers`], in every shape skein wrote:
+/// `<queue> request <id>, <outcome>` for the three request queues, and a question's answer with
+/// its question quoted (SKEIN-1634) or without. `None` for anything else.
+fn old_answers(body: &str) -> Option<Answers> {
+    let answer = |queue: &str, id: &str, state: &str| Answers {
+        schema: ANSWERS_SCHEMA,
+        request: id.to_string(),
+        queue: queue.to_string(),
+        state: state.to_string(),
+        why: None,
+        said: None,
+        question: None,
+        late: false,
+    };
+    let id_ok = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 64
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    let quote = |s: &str, prefix: &str| -> Option<String> {
+        s.strip_prefix(prefix)?
+            .strip_suffix('"')
+            .map(str::to_string)
+    };
+    if let Some(rest) = body.strip_prefix("question ") {
+        let (id, rest) = rest.split_at(rest.find([' ', ','])?);
+        if !id_ok(id) {
+            return None;
+        }
+        let dismissed = || Some(answer("question", id, "dismissed"));
+        let said = |said: String, question: Option<String>, late: bool| {
+            Some(Answers {
+                said: Some(said),
+                question,
+                late,
+                ..answer("question", id, "answered")
+            })
+        };
+        if rest == " was dismissed without an answer" {
+            return dismissed();
+        }
+        if let Some(s) = quote(rest, ", \"") {
+            return said(s, None, false);
+        }
+        let quoted = rest.strip_prefix(' ')?;
+        let mut stream = serde_json::Deserializer::from_str(quoted).into_iter::<String>();
+        let question = stream.next()?.ok()?;
+        let tail = &quoted[stream.byte_offset()..];
+        if tail == " was dismissed without an answer" {
+            return Some(Answers {
+                question: Some(question),
+                ..answer("question", id, "dismissed")
+            });
+        }
+        if let Some(s) = quote(tail, ", answered late, after you had moved on: \"") {
+            return said(s, Some(question), true);
+        }
+        if let Some(s) = quote(tail, ", answered \"") {
+            return said(s, Some(question), false);
+        }
+        return None;
+    }
+    for queue in ["package", "write", "disk"] {
+        let Some(rest) = body.strip_prefix(&format!("{queue} request ")) else {
+            continue;
+        };
+        let (id, outcome) = rest.split_once(", ")?;
+        if !id_ok(id) {
+            return None;
+        }
+        let (state, why) = match outcome.split_once(": ") {
+            Some(("not installed", why)) => ("not-installed", Some(why)),
+            Some((state, why)) => (state, Some(why)),
+            None => (outcome, None),
+        };
+        if !state_is_known(queue, state) {
+            return None;
+        }
+        return Some(Answers {
+            why: why.map(str::to_string),
+            ..answer(queue, id, state)
+        });
+    }
+    None
 }
 
 /// Post a message (from `skein`) in the shape mailbox.sh writes so each box's `inbox` picks it up.
@@ -379,6 +827,7 @@ pub fn send_message(to: &str, kind: &str, body: &str) -> Result<(), String> {
         seen_by: vec![],
         arrived: String::new(),
         recipient_gone: false,
+        answers: None,
     };
     let id = format!("{}-skein", now.timestamp_nanos_opt().unwrap_or(0));
     let json = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
@@ -450,7 +899,7 @@ mod tests {
         std::fs::remove_dir_all(home.join("boxes")).unwrap();
         for to in ["broadcast", "", "../other"] {
             assert!(
-                super::send_answer(to, "write", "20260924-1-1", "granted").is_err(),
+                super::send_answer(to, "write", "20260924-1-1", "granted", None, "").is_err(),
                 "an answer to {to:?} was accepted"
             );
         }
@@ -1602,5 +2051,129 @@ mod tests {
             quoted_question(&"é".repeat(QUOTE_MAX)),
             format!("\"{}\"", "é".repeat(QUOTE_MAX))
         );
+    }
+    /// **Every answer skein wrote as a sentence is moved to fields once, and nothing else is
+    /// touched** (SKEIN-1517). The box's tools read fields alone, so an answer the move missed
+    /// would leave its request waiting for ever.
+    ///
+    /// Each shape skein ever wrote is planted in an inbox, with what each must become. So are an
+    /// answer that already has fields (left as it is), a sentence in no shape (counted as unread
+    /// and left), and a box's note (not an answer). A second run finds nothing to move.
+    ///
+    /// What would make it fail: [`type_old_answers`] skipping the write-back or a shape (that
+    /// answer has no fields), reading a question's quote wrong (the `"` inside it, or the late
+    /// form), or rewriting an answer that already had fields.
+    #[test]
+    fn every_old_answer_is_moved_to_its_fields_once() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let inbox = home.join("boxes/web-main/inbox");
+        std::fs::create_dir_all(&inbox).unwrap();
+        let plant = |name: &str, kind: &str, body: &str| {
+            let m = serde_json::json!({"from": "skein", "to": "web-main", "kind": kind,
+                                       "body": body, "ts": "2026-12-01T10:00:00Z"});
+            std::fs::write(inbox.join(name), m.to_string()).unwrap();
+        };
+        let a = |queue: &str, id: &str, state: &str| Answers {
+            schema: ANSWERS_SCHEMA,
+            request: id.into(),
+            queue: queue.into(),
+            state: state.into(),
+            why: None,
+            said: None,
+            question: None,
+            late: false,
+        };
+        let cases: Vec<(&str, Answers)> = vec![
+            ("package request p1, granted", a("package", "p1", "granted")),
+            (
+                "package request p2, denied: not a browser",
+                Answers {
+                    why: Some("not a browser".into()),
+                    ..a("package", "p2", "denied")
+                },
+            ),
+            (
+                "package request p3, installed",
+                a("package", "p3", "installed"),
+            ),
+            (
+                "package request p4, not installed: E: no such package",
+                Answers {
+                    why: Some("E: no such package".into()),
+                    ..a("package", "p4", "not-installed")
+                },
+            ),
+            ("write request w1, revoked", a("write", "w1", "revoked")),
+            ("disk request d-1, approved", a("disk", "d-1", "approved")),
+            (
+                r#"question q-1 "keep the \"old\" table?", answered "Keep it""#,
+                Answers {
+                    said: Some("Keep it".into()),
+                    question: Some("keep the \"old\" table?".into()),
+                    ..a("question", "q-1", "answered")
+                },
+            ),
+            (
+                r#"question q-2 "which port?", answered late, after you had moved on: "7979""#,
+                Answers {
+                    said: Some("7979".into()),
+                    question: Some("which port?".into()),
+                    late: true,
+                    ..a("question", "q-2", "answered")
+                },
+            ),
+            (
+                r#"question q-3 "still wanted?" was dismissed without an answer"#,
+                Answers {
+                    question: Some("still wanted?".into()),
+                    ..a("question", "q-3", "dismissed")
+                },
+            ),
+            (
+                r#"question q-4, "use the new table""#,
+                Answers {
+                    said: Some("use the new table".into()),
+                    ..a("question", "q-4", "answered")
+                },
+            ),
+            (
+                "question q-5 was dismissed without an answer",
+                a("question", "q-5", "dismissed"),
+            ),
+        ];
+        for (n, (body, _)) in cases.iter().enumerate() {
+            plant(&format!("{n:02}-skein.json"), "answer", body);
+        }
+        plant("50-skein.json", "answer", "package request p9, revoked");
+        plant("51-skein.json", "fleet-disk", "package request p1, granted");
+        let mut typed: Message = serde_json::from_value(serde_json::json!({
+            "from": "skein", "kind": "answer", "body": "write request w2, granted",
+            "ts": "2026-12-01T10:00:00Z"}))
+        .unwrap();
+        typed.answers = Some(a("write", "w2", "denied"));
+        std::fs::write(
+            inbox.join("52-skein.json"),
+            serde_json::to_string(&typed).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(type_old_answers(), (cases.len(), 1));
+        let read = |name: &str| read_message(&inbox.join(name)).unwrap().unwrap();
+        for (n, (body, want)) in cases.iter().enumerate() {
+            let m = read(&format!("{n:02}-skein.json"));
+            assert_eq!(m.answers.as_ref(), Some(want), "{body}");
+            assert_eq!(m.body, *body, "the sentence itself was changed");
+        }
+        assert_eq!(read("50-skein.json").answers, None, "a state no queue has");
+        assert_eq!(read("51-skein.json").answers, None, "a note is no answer");
+        assert_eq!(
+            read("52-skein.json").answers,
+            Some(a("write", "w2", "denied")),
+            "an answer that had its fields was rewritten from its sentence"
+        );
+        assert_eq!(type_old_answers(), (0, 1), "the move ran twice");
     }
 }

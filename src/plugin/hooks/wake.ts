@@ -1,12 +1,10 @@
 // An idle agent is woken with the owner's answer to its question (SKEIN-1467), and with mail
 // another box sent it (SKEIN-1468).
 //
-// The owner answers a `skein_ask_person` question in the cockpit, and skein puts one line in the
-// box's owner inbox (`mailbox::send_question_answer`) that quotes the question: `question <id>
-// "<question>", answered "<answer>"`, the same with `answered late, after you had moved on:` when
-// the box had started another turn since it asked, or `question <id> "<question>" was dismissed
-// without an answer`. An inbox written before skein quoted the question holds `question <id>,
-// "<answer>"` and `question <id> was dismissed without an answer`, which are read too. Another box's
+// The owner answers a `skein_ask_person` question in the cockpit, and skein puts one answer in the
+// box's owner inbox (`mailbox::send_question_answer`). It is read by its fields (`answers`: the
+// question's id, `answered` with the owner's words or `dismissed`, the question as quoted, and
+// whether the box had moved on), never by its sentence (SKEIN-1517). Another box's
 // mail goes into the shared mailbox. The
 // turn-boundary hooks deliver both (`mailbox.sh inbox` on UserPromptSubmit, `mailbox.sh stop-check`
 // on Stop), so a busy agent reads them at its next prompt or before it stops. An idle one reads them
@@ -73,15 +71,17 @@ export const UNTOLD_KEY = 'wake.untold'
 const KEEP = 200
 
 /**
- * An answer to a question, as `mailbox::send_question_answer` writes the body, matched whole. The
- * question is a JSON string (`mailbox::quoted_question`), so a `"` in it cannot be taken for its end.
+ * An answer's fields, as `mailbox::Answers` has them (SKEIN-1517). Only these are read: the body is
+ * the same answer as a sentence for a person, and rewording it must change nothing here.
  */
-const QUOTED = '"(?:[^"\\\\]|\\\\.)*"'
-const ANSWERED = new RegExp(`^question (q-[0-9A-Za-z]+) (${QUOTED}), answered( late, after you had moved on:)? "(.*)"$`, 's')
-const DISMISSED = new RegExp(`^question (q-[0-9A-Za-z]+) (${QUOTED}) was dismissed without an answer$`)
-/** The same, as skein wrote them before it quoted the question. */
-const ANSWERED_BEFORE = /^question (q-[0-9A-Za-z]+), "(.*)"$/s
-const DISMISSED_BEFORE = /^question (q-[0-9A-Za-z]+) was dismissed without an answer$/
+export type Answers = {
+  request: string
+  queue: string
+  state: string
+  said?: string
+  question?: string
+  late?: boolean
+}
 
 /** The kind of the note a restarted box is left, as `fleet::versions::RESTARTED_KIND` has it. */
 export const RESTARTED_KIND = 'restarted'
@@ -254,27 +254,23 @@ async function answer($: Engine, path: string, box: string): Promise<string | nu
   // this box's own.
   if (msg.kind === RESTARTED_KIND) return msg.body === '' ? null : `skein: ${msg.body}`
   if (msg.kind !== 'answer') return null
-  return toldAnswer(msg.body)
+  return toldAnswer(msg.answers)
 }
 
-/** What the agent is told of the owner's answer to one of its questions, or null for a body of no
- * answer's shape. The question is the box's own words, quoted as skein quoted it. */
-export function toldAnswer(body: string): string | null {
-  const said = ANSWERED.exec(body)
-  if (said !== null) {
-    const asked = `your question ${said[1]}, ${said[2]}`
-    return said[3] === undefined
-      ? `skein: the owner answered ${asked}: "${said[4]}".`
-      : `skein: the owner answered ${asked}, after you had moved on from it: "${said[4]}". Check it still applies before acting on it.`
-  }
-  const dismissed = DISMISSED.exec(body)
-  if (dismissed !== null) return `skein: the owner dismissed your question ${dismissed[1]}, ${dismissed[2]}, without an answer.`
-  const before = ANSWERED_BEFORE.exec(body)
-  if (before !== null) return `skein: the owner answered your question ${before[1]}: "${before[2]}".`
-  const gone = DISMISSED_BEFORE.exec(body)
-  if (gone !== null) return `skein: the owner dismissed your question ${gone[1]} without an answer.`
-
-  return null
+/** What the agent is told of the owner's answer to one of its questions, from the answer's fields,
+ * or null for anything that is not one. The question is the box's own words, quoted as a JSON
+ * string, as skein's sentence quotes it. */
+export function toldAnswer(fields: unknown): string | null {
+  if (typeof fields !== 'object' || fields === null) return null
+  const a = fields as Partial<Answers>
+  if (a.queue !== 'question' || typeof a.request !== 'string' || a.request === '') return null
+  const asked =
+    typeof a.question === 'string' ? `your question ${a.request}, ${JSON.stringify(a.question)}` : `your question ${a.request}`
+  if (a.state === 'dismissed') return `skein: the owner dismissed ${asked}${typeof a.question === 'string' ? ',' : ''} without an answer.`
+  if (a.state !== 'answered' || typeof a.said !== 'string') return null
+  return a.late === true
+    ? `skein: the owner answered ${asked}, after you had moved on from it: "${a.said}". Check it still applies before acting on it.`
+    : `skein: the owner answered ${asked}: "${a.said}".`
 }
 
 /** The lines of a file; none when it cannot be read. */

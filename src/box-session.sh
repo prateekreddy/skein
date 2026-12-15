@@ -450,6 +450,16 @@ package_body() {
   return 0
 }
 
+# The id of the request a filing call made or found, for the caller that names a file descriptor
+# for it in `$SKEIN_REQUEST_ID_FD`: `skein-mcp`'s request tools (SKEIN-1517). They used to find the
+# id by matching this script's own sentence, so rewording the sentence would have made every request
+# read as not recorded. The sentence is for the agent; the id goes here, and nowhere else is it read.
+# Without the variable, as from the shims, this does nothing.
+tell_request_id() {
+  case "${SKEIN_REQUEST_ID_FD-}" in '' | *[!0-9]*) return 0 ;; esac
+  { printf '%s\n' "$1" >&"$SKEIN_REQUEST_ID_FD"; } 2>/dev/null || true
+}
+
 # `--request-package <box> <argv…>`: file what a box asked `sudo` to install.
 #
 # The parsing lives here rather than in the shim it is called from because a shim generated into a
@@ -587,6 +597,7 @@ request_package() {
     if [ "$existing" = "$want" ]; then
       printf 'skein: already asked for (%s) — request %s is %s.\n' \
         "${packages[*]}" "$(jq -r '.id // "?"' "$f")" "$state"
+      tell_request_id "$(jq -r '.id // ""' "$f")"
       return 0
     fi
   done
@@ -627,12 +638,14 @@ request_package() {
 
   if [ "$kind" = playwright ]; then
     printf 'skein: asked the fleet for %s. Request %s is pending.\n' "${packages[*]}" "$id"
+    tell_request_id "$id"
     printf 'skein: skein fetches it for every box, with no approval needed. Until then, npx playwright install still downloads it for this box alone.\n'
     return 0
   fi
   printf 'skein: asked the fleet for %s (%s). Request %s is pending approval.\n' \
     "$kind" "${packages[*]}" "$id"
   printf 'skein: it installs for every box once approved in the cockpit; nothing is installed yet.\n'
+  tell_request_id "$id"
   return 0
 }
 
@@ -763,6 +776,7 @@ request_write() {
     fi
     printf 'skein: already asked to write %s — request %s is %s.\n' \
       "$repo" "$(jq -r '.id // "?"' "$f")" "$state"
+    tell_request_id "$(jq -r '.id // ""' "$f")"
     return 0
   done
   if [ -n "$ended" ]; then
@@ -786,6 +800,7 @@ request_write() {
   chmod 644 "$dir/$id.json" 2>/dev/null || true
 
   printf 'skein: asked to write %s. Request %s is pending approval in the cockpit.\n' "$repo" "$id"
+  tell_request_id "$id"
   return 0
 }
 

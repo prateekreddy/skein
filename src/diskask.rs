@@ -170,6 +170,23 @@ fn decided_over(mut ask: Ask) -> Ask {
     ask
 }
 
+/// The answer this box's inbox should hold for its disk ask, from the one record [`decide`] keeps,
+/// with when it was decided (SKEIN-1517). Only the latest ask has a record, so only its answer is
+/// kept; an earlier ask's answer, already in the inbox, is left there. `crate::inbox` keeps the
+/// inbox equal to this.
+pub fn recorded_answers(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
+    decision(box_name)
+        .filter(|d| id_is_nameable(&d.id) && matches!(d.state.as_str(), "approved" | "denied"))
+        .map(|d| {
+            (
+                crate::mailbox::answers_to("disk", &d.id, &d.state),
+                crate::mailbox::stamp_of(&d.decided),
+            )
+        })
+        .into_iter()
+        .collect()
+}
+
 /// This box's ask, with the host's answer over it, or `None` when it has none that can be shown.
 ///
 /// The name is minted here because this is where it enters: [`list`] reads it off a directory a box
@@ -276,13 +293,24 @@ pub fn decide(rendered: &Ask, approve: bool) -> Result<Ask, String> {
         decided: chrono::Utc::now().to_rfc3339(),
     };
     let body = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
-    crate::fleet::declared_write(&name, DECISION_FLAG, &body)?;
-    if let Err(e) = crate::mailbox::send_answer(&current.box_name, "disk", &current.id, state) {
-        eprintln!(
-            "skein: the answer to disk ask {} did not reach {}'s inbox: {e}",
-            current.id, current.box_name
-        );
-    }
+    // The record and its answer under the box's inbox lock (`mailbox::with_inbox_lock`).
+    crate::mailbox::with_inbox_lock(&current.box_name, || {
+        crate::fleet::declared_write(&name, DECISION_FLAG, &body)?;
+        if let Err(e) = crate::mailbox::send_answer(
+            &current.box_name,
+            "disk",
+            &current.id,
+            state,
+            None,
+            &record.decided,
+        ) {
+            eprintln!(
+                "skein: the answer to disk ask {} did not reach {}'s inbox: {e}",
+                current.id, current.box_name
+            );
+        }
+        Ok(())
+    })?;
     let mut done = current;
     done.state = record.state;
     done.decided = record.decided;
@@ -344,11 +372,15 @@ mod tests {
         let said: Vec<String> = std::fs::read_dir(&inbox)
             .unwrap()
             .flatten()
-            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .map(|e| {
+                crate::mailbox::told(
+                    &serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap(),
+                )
+            })
             .collect();
         assert!(
             said.iter()
-                .any(|m| m.contains("disk request d-0000aaaa, approved")),
+                .any(|m| m == "disk request d-0000aaaa, approved"),
             "{said:?}"
         );
         assert!(decide(&rendered("web-main", "d-0000aaaa", 20 * 1024), true).is_err());

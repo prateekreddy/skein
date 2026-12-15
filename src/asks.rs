@@ -191,6 +191,32 @@ pub fn decision_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
     })
 }
 
+/// The answer this box's inbox should hold for each of its questions skein has answered or
+/// dismissed, from the records [`answer`] keeps, each with when it was decided (SKEIN-1517).
+/// `crate::inbox` keeps the inbox equal to these, so a lost answer comes back.
+pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::Answers, String)> {
+    crate::mailbox::records::<Ask>("asks", box_name)
+        .into_iter()
+        .filter(|r| id_is_nameable(&r.id))
+        .filter_map(|r| {
+            let fields = match r.state.as_str() {
+                "answered" if !r.answer.is_empty() => crate::mailbox::Answers {
+                    said: Some(r.answer.clone()),
+                    late: r.late,
+                    ..crate::mailbox::answers_to("question", &r.id, "answered")
+                },
+                "dismissed" => crate::mailbox::answers_to("question", &r.id, "dismissed"),
+                _ => return None,
+            };
+            let fields = crate::mailbox::Answers {
+                question: Some(crate::mailbox::one_line_cut(&r.question)),
+                ..fields
+            };
+            Some((fields, crate::mailbox::stamp_of(&r.decided)))
+        })
+        .collect()
+}
+
 // ───────────────────────────── the queue ─────────────────────────────
 
 /// Parse a JSON array of asks. A value that is not an ask is dropped, not fatal.
@@ -359,19 +385,24 @@ pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
     let dir = path.parent().ok_or("no answers directory")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     let body = serde_json::to_vec_pretty(&done).map_err(|e| e.to_string())?;
-    crate::util::write_atomic(&path, dir, &body)?;
-    if let Err(e) = crate::mailbox::send_question_answer(
-        &rendered.box_name,
-        &rendered.id,
-        &rendered.question,
-        label.as_deref(),
-        done.late,
-    ) {
-        eprintln!(
-            "skein: the answer to question {} did not reach {}'s inbox: {e}",
-            rendered.id, rendered.box_name
-        );
-    }
+    // The record and its answer under the box's inbox lock (`mailbox::with_inbox_lock`).
+    crate::mailbox::with_inbox_lock(&rendered.box_name, || {
+        crate::util::write_atomic(&path, dir, &body)?;
+        if let Err(e) = crate::mailbox::send_question_answer(
+            &rendered.box_name,
+            &rendered.id,
+            &rendered.question,
+            label.as_deref(),
+            done.late,
+            &done.decided,
+        ) {
+            eprintln!(
+                "skein: the answer to question {} did not reach {}'s inbox: {e}",
+                rendered.id, rendered.box_name
+            );
+        }
+        Ok(())
+    })?;
     Ok(done)
 }
 
@@ -551,7 +582,7 @@ mod tests {
                 let m: serde_json::Value =
                     serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
                 assert_eq!(m["kind"], "answer");
-                m["body"].as_str().unwrap().to_string()
+                crate::mailbox::told(&m)
             })
             .collect();
         bodies.sort();
@@ -606,7 +637,7 @@ mod tests {
             .map(|e| {
                 let m: serde_json::Value =
                     serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
-                m["body"].as_str().unwrap().to_string()
+                crate::mailbox::told(&m)
             })
             .collect();
         assert_eq!(
@@ -691,7 +722,7 @@ mod tests {
             .map(|e| {
                 let m: serde_json::Value =
                     serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
-                m["body"].as_str().unwrap().to_string()
+                crate::mailbox::told(&m)
             })
             .collect();
         bodies.sort();

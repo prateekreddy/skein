@@ -42,9 +42,27 @@ type Box = {
   fail: number
 }
 
-/** A message as `mailbox::send_message` writes it into an owner inbox. */
-const owner = (body: string, to = BOX) =>
-  JSON.stringify({ from: 'skein', to, kind: 'answer', branch: '', body, ts: '2026-11-02T12:00:00Z', seenBy: [] })
+/** An answer as `mailbox::send_answer` and `send_question_answer` write it into an owner inbox: the
+ * fields a box reads, and a sentence for a person that nothing here may read (SKEIN-1517). */
+const owner = (answers: Record<string, unknown>, to = BOX) =>
+  JSON.stringify({
+    from: 'skein',
+    to,
+    kind: 'answer',
+    branch: '',
+    body: 'the owner’s words for a person, which no tool reads',
+    ts: '2026-11-02T12:00:00Z',
+    seenBy: [],
+    answers: { schema: 1, ...answers },
+  })
+
+/** The owner's answer to question `id`: `said` it, quoting `question` if given, `late` or not. */
+const said = (id: string, words: string, question?: string, late = false) =>
+  ({ request: id, queue: 'question', state: 'answered', said: words, ...(question === undefined ? {} : { question }), ...(late ? { late } : {}) })
+
+/** The owner's dismissal of question `id`, quoting `question` if given. */
+const dismissed = (id: string, question?: string) =>
+  ({ request: id, queue: 'question', state: 'dismissed', ...(question === undefined ? {} : { question }) })
 
 /** A message as `mailbox.sh send` writes it into the shared mailbox. */
 const boxMail = (from: string, body: string, to = BOX, seenBy: string[] = []) =>
@@ -130,7 +148,7 @@ function engine(on: On, store: Record<string, unknown> = {}): Box {
 test('an idle session is woken once with the owner answer, and not again at the next tick', async ($, on) => {
   const b = engine(on)
   await $.session.start(START)
-  b.files.set(`${INBOX}/100-skein.json`, owner('question q-12ab34cd, "use the new table"'))
+  b.files.set(`${INBOX}/100-skein.json`, owner(said('q-12ab34cd', 'use the new table')))
 
   await b.clock.advance(TICK)
   expect(b.submitted).toEqual(['skein: the owner answered your question q-12ab34cd: "use the new table".'])
@@ -147,7 +165,7 @@ test('an answer whose prompt the engine refused is told once at the next idle ti
   const b = engine(on)
   await $.session.start(START)
   b.refuse = 1
-  b.files.set(`${INBOX}/100-skein.json`, owner('question q-12ab34cd, "use the new table"'))
+  b.files.set(`${INBOX}/100-skein.json`, owner(said('q-12ab34cd', 'use the new table')))
 
   await b.clock.advance(TICK)
   expect(b.submitted).toEqual([])
@@ -166,7 +184,7 @@ test('an answer refused before a reload is still told after it', async ($, on) =
   const b = engine(on, store)
   await $.session.start(START)
   b.refuse = 1
-  b.files.set(`${INBOX}/100-skein.json`, owner('question q-12ab34cd, "yes"'))
+  b.files.set(`${INBOX}/100-skein.json`, owner(said('q-12ab34cd', 'yes')))
   await b.clock.advance(TICK)
   expect(b.submitted).toEqual([])
 
@@ -180,7 +198,7 @@ test('an answer whose submit threw is told at the next idle tick', async ($, on)
   const b = engine(on)
   await $.session.start(START)
   b.fail = 1
-  b.files.set(`${INBOX}/100-skein.json`, owner('question q-12ab34cd, "yes"'))
+  b.files.set(`${INBOX}/100-skein.json`, owner(said('q-12ab34cd', 'yes')))
 
   await b.clock.advance(TICK)
   expect(b.submitted).toEqual([])
@@ -197,7 +215,7 @@ test('mail refused once goes out with what arrives next, each line once', async 
   await b.clock.advance(TICK)
   expect(b.submitted).toEqual([])
 
-  b.files.set(`${INBOX}/100-skein.json`, owner('question q-12ab34cd, "yes"'))
+  b.files.set(`${INBOX}/100-skein.json`, owner(said('q-12ab34cd', 'yes')))
   await b.clock.advance(TICK)
   expect(b.submitted.length).toBe(1)
   expect(b.submitted[0]?.split('first').length).toBe(2)
@@ -211,21 +229,21 @@ test('mail refused once goes out with what arrives next, each line once', async 
 test('a dismissal wakes the session too, in its own words', async ($, on) => {
   const b = engine(on)
   await $.session.start(START)
-  b.files.set(`${INBOX}/100-skein.json`, owner('question q-12ab34cd was dismissed without an answer'))
+  b.files.set(`${INBOX}/100-skein.json`, owner(dismissed('q-12ab34cd')))
 
   await b.clock.advance(TICK)
   expect(b.submitted).toEqual(['skein: the owner dismissed your question q-12ab34cd without an answer.'])
 })
 
-// What would make it fail: `answer` not reading the shapes that quote the question (nothing is
-// woken), the late shape told as on time, or the quoted question's own `", answered "` taken for
-// the end of it, so the answer read is the question's tail (SKEIN-1634).
+// What would make it fail: `answer` not reading the question's quoted words (nothing is woken, or
+// it is told without them), the late answer told as on time, or the question quoted other than as a
+// JSON string, so its own `"` ends the quote early (SKEIN-1634).
 test('an answer that quotes its question is told with it, and a late one says so', async ($, on) => {
   const b = engine(on)
   await $.session.start(START)
-  b.files.set(`${INBOX}/100-skein.json`, owner('question q-1 "keep \\"it\\", answered \\"no\\"?", answered "Keep it"'))
-  b.files.set(`${INBOX}/101-skein.json`, owner('question q-2 "which port?", answered late, after you had moved on: "7979"'))
-  b.files.set(`${INBOX}/102-skein.json`, owner('question q-3 "still wanted?" was dismissed without an answer'))
+  b.files.set(`${INBOX}/100-skein.json`, owner(said('q-1', 'Keep it', 'keep "it", answered "no"?')))
+  b.files.set(`${INBOX}/101-skein.json`, owner(said('q-2', '7979', 'which port?', true)))
+  b.files.set(`${INBOX}/102-skein.json`, owner(dismissed('q-3', 'still wanted?')))
 
   await b.clock.advance(TICK)
   expect(b.submitted).toEqual([
@@ -244,7 +262,7 @@ test('a busy session is left alone, and woken once it is idle', async ($, on) =>
   const b = engine(on)
   await $.session.start(START)
   await $.turn.start({ text: 'work on it', turnId: 't1' })
-  b.files.set(`${INBOX}/100-skein.json`, owner('question q-12ab34cd, "yes"'))
+  b.files.set(`${INBOX}/100-skein.json`, owner(said('q-12ab34cd', 'yes')))
 
   await b.clock.advance(TICK * 3)
   expect(b.submitted).toEqual([])
@@ -261,7 +279,7 @@ test('an answer the turn-boundary hooks delivered while the session was busy wak
   const b = engine(on)
   await $.session.start(START)
   await $.turn.start({ text: 'work on it', turnId: 't1' })
-  b.files.set(`${INBOX}/100-skein.json`, owner('question q-12ab34cd, "yes"'))
+  b.files.set(`${INBOX}/100-skein.json`, owner(said('q-12ab34cd', 'yes')))
   await b.clock.advance(TICK)
   // `mailbox.sh stop-check` delivers it as the turn stops, and records it as `mailbox.sh` does.
   b.files.set(SEEN, '100-skein.json\n')
@@ -278,7 +296,7 @@ test('what a session was woken for is not woken for again after a reload, from t
   const store: Record<string, unknown> = {}
   const b = engine(on, store)
   await $.session.start(START)
-  b.files.set(`${INBOX}/100-skein.json`, owner('question q-12ab34cd, "yes"'))
+  b.files.set(`${INBOX}/100-skein.json`, owner(said('q-12ab34cd', 'yes')))
   await b.clock.advance(TICK)
   expect(b.submitted.length).toBe(1)
 
@@ -289,14 +307,20 @@ test('what a session was woken for is not woken for again after a reload, from t
 })
 
 // What would make it fail: an owner line that is no answer to a question waking a session (the
-// owner's answer to a request, a note, or a line addressed to another box). Watched: with the
-// `ANSWERED` test in `answer` replaced by a match on any body, the request's answer woke it.
+// owner's answer to a request, a note, a line addressed to another box, or a question's answer as a
+// sentence with no fields, which `answer` must not read, SKEIN-1517). Watched: with `answer`
+// falling back to the old `question <id>, "<answer>"` sentence when there were no fields, the last
+// line woke it.
 test('the owner lines that are no answer to a question wake nothing', async ($, on) => {
   const b = engine(on)
   await $.session.start(START)
-  b.files.set(`${INBOX}/101-skein.json`, owner('package request p-1, granted'))
+  b.files.set(`${INBOX}/101-skein.json`, owner({ request: 'p-1', queue: 'package', state: 'granted' }))
   b.files.set(`${INBOX}/102-skein.json`, JSON.stringify({ from: 'skein', to: BOX, kind: 'note', body: 'the fleet disk is filling' }))
-  b.files.set(`${INBOX}/103-skein.json`, owner('question q-12ab34cd, "yes"', 'other-box'))
+  b.files.set(`${INBOX}/103-skein.json`, owner(said('q-12ab34cd', 'yes'), 'other-box'))
+  b.files.set(
+    `${INBOX}/104-skein.json`,
+    JSON.stringify({ from: 'skein', to: BOX, kind: 'answer', body: 'question q-12ab34cd, "yes"', ts: '2026-11-02T12:00:00Z' }),
+  )
 
   await b.clock.advance(TICK * 2)
   expect(b.submitted).toEqual([])
@@ -423,7 +447,7 @@ test("what one look finds goes in one prompt, the boxes' mail first and the owne
   await $.session.start(START)
   b.files.set(`${MAILBOX}/200-api.json`, boxMail('api', 'review feat/x'))
   b.files.set(`${MAILBOX}/201-docs.json`, boxMail('docs-main', 'docs merged'))
-  b.files.set(`${INBOX}/100-skein.json`, owner('question q-12ab34cd, "yes"'))
+  b.files.set(`${INBOX}/100-skein.json`, owner(said('q-12ab34cd', 'yes')))
 
   await b.clock.advance(TICK)
   expect(b.submitted).toEqual([
@@ -460,7 +484,7 @@ test('mail a session was woken for is not woken for again after a reload', async
 test('a session that is not interactive is never woken: one writer per box', async ($, on) => {
   const b = engine(on)
   await $.session.start({ ...START, isInteractive: false })
-  b.files.set(`${INBOX}/100-skein.json`, owner('question q-12ab34cd, "yes"'))
+  b.files.set(`${INBOX}/100-skein.json`, owner(said('q-12ab34cd', 'yes')))
   b.files.set(`${MAILBOX}/200-api.json`, boxMail('api', 'review feat/x'))
 
   await b.clock.advance(TICK * 2)

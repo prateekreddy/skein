@@ -254,6 +254,22 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the move of the fleet-wide committer stopped: {e}"),
     }
+    // **Every inbox's answers to fields** (SKEIN-1517): a box's tools read an answer's fields and
+    // never its sentence, so an answer written before the fields existed is given them here, once.
+    // A no-op once every answer has them.
+    match tokio::task::spawn_blocking(skein::mailbox::type_old_answers).await {
+        Ok((_, 0)) => {}
+        Ok((_, unread)) => eprintln!(
+            "skein: {unread} answer(s) in the boxes' inboxes are in no shape skein wrote, so their \
+             boxes will read those requests as still waiting"
+        ),
+        Err(e) => eprintln!("skein: the move of the boxes' answers to fields stopped: {e}"),
+    }
+    // And a revocation a box was told before the records carried one, onto its record, so the
+    // inbox pass below does not put `granted` back (SKEIN-1517). Before that pass starts.
+    if let Err(e) = tokio::task::spawn_blocking(skein::inbox::carry_old_revocations).await {
+        eprintln!("skein: the boxes' old revocations were not carried to their records: {e}");
+    }
     // **The move to HTTPS** (SKEIN-1671): skein speaks only HTTPS to git hosts, so a repo registered
     // by a GitHub SSH address is rewritten to its https one, in `repos.json` and on its mirror,
     // before anything fetches. A no-op once nothing is left to move. A repo on another host's SSH
@@ -446,6 +462,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     tokio::spawn(skein::announce::watch_fleet_disk());
     // Each box's resource signal file, which the box plugin's hooks read (SKEIN-1054).
     tokio::spawn(skein::resource_signal::watch_box_resources());
+    // Each box's inbox, given back any answer skein's records hold and it lacks (SKEIN-1517).
+    tokio::spawn(skein::inbox::watch_inboxes());
     // Each running box's tools prune their own caches once a day: pnpm's store, uv's (SKEIN-1432).
     tokio::spawn(skein::fleet::watch_tool_caches());
     // What each box's own git and gh say about its clean items (a branch, merged or not, work not

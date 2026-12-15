@@ -2050,7 +2050,7 @@ fn a_pair_grant_answers_the_next_box_of_that_repo_as_it_asks() {
         .map(|e| {
             let m: serde_json::Value =
                 serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap();
-            m["body"].as_str().unwrap().to_string()
+            told_by_fields(&m)
         })
         .collect();
     assert_eq!(told, [format!("write request {two}, granted")]);
@@ -2075,4 +2075,18 @@ fn a_pair_grant_answers_the_next_box_of_that_repo_as_it_asks() {
             .exists(),
         "api-main's ask was answered"
     );
+}
+
+/// The sentence an inbox answer says, once its fields are checked to say the same (as
+/// `mailbox::told` does for the unit tests): the box reads only the fields.
+fn told_by_fields(m: &serde_json::Value) -> String {
+    let fields: skein::mailbox::Answers = serde_json::from_value(m["answers"].clone())
+        .unwrap_or_else(|e| panic!("an answer with no fields ({e}): {m}"));
+    let body = m["body"].as_str().unwrap_or_default().to_string();
+    assert_eq!(
+        skein::mailbox::answer_body(&fields),
+        body,
+        "the fields say something else: {m}"
+    );
+    body
 }

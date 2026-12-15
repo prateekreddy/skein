@@ -195,6 +195,39 @@ pub fn with_lock<T>(lock_path: &Path, f: impl FnOnce() -> Result<T, String>) -> 
     out
 }
 
+/// [`with_lock`], waiting at most `within` for the lock. `Ok(None)` when it was still held then, and
+/// `f` did not run: for a caller that serves many holders of many locks and must not let one held
+/// lock stall the rest (`crate::inbox::keep_every_box`).
+pub fn with_lock_within<T>(
+    lock_path: &Path,
+    within: Duration,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    use fs2::FileExt;
+    if let Some(dir) = lock_path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    }
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path)
+        .map_err(|e| format!("opening {}: {e}", lock_path.display()))?;
+    let deadline = std::time::Instant::now() + within;
+    loop {
+        match lock.try_lock_exclusive() {
+            Ok(()) => break,
+            Err(_) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(_) => return Ok(None),
+        }
+    }
+    let out = f();
+    let _ = FileExt::unlock(&lock);
+    out.map(Some)
+}
+
 /// The lock file that guards a declared file: beside it, and named for it.
 ///
 /// One function rather than the same `format!` written wherever a lock is taken, because two

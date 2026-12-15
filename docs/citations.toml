@@ -160,6 +160,11 @@ commit = "9d1ddf5839f74b719a4d7622bfc8943cf52685a6"
 subject = "refactor: a reference names the module it comes from, and the graph says something"
 date = "2026-08-20T13:29:21Z"
 
+[citations."9d8b6f1b"]
+commit = "9d8b6f1bcb13394da8ee376e6f0265ade5616203"
+subject = "test(fleet): the over-cap ask test's reading carries disk_at, which master gained after the cishow lane branched (SKEIN-1885)"
+date = "2026-12-15T04:29:14Z"
+
 [citations."9f302e29"]
 commit = "9f302e299d3bd289c199c1324fa296e46a2d23ca"
 subject = "feat(server)!: the away digest, Session, Diff, per-box resume, Update rules, foreign sandboxes and mailbox sending go (SKEIN-1735)"

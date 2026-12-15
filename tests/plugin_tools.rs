@@ -15,6 +15,61 @@ use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+/// An answer to one of a box's requests as `mailbox::send_answer` writes it into the box's inbox:
+/// the owner's sentence for a person, and the fields the box's tools read (SKEIN-1517). Built from
+/// skein's own `mailbox::Answers`, so a field renamed there is renamed here.
+fn answer_value(queue: &str, id: &str, state: &str, why: Option<&str>, ts: &str) -> Value {
+    let outcome = match (state, why) {
+        ("not-installed", Some(w)) => format!("not installed: {w}"),
+        (s, Some(w)) => format!("{s}: {w}"),
+        (s, None) => s.to_string(),
+    };
+    let fields = skein::mailbox::Answers {
+        schema: skein::mailbox::ANSWERS_SCHEMA,
+        request: id.into(),
+        queue: queue.into(),
+        state: state.into(),
+        why: why.map(str::to_string),
+        said: None,
+        question: None,
+        late: false,
+    };
+    json!({"from": "skein", "kind": "answer", "body": format!("{queue} request {id}, {outcome}"),
+           "ts": ts, "answers": fields})
+}
+
+/// [`answer_value`], as the file's text.
+fn answer_json(queue: &str, id: &str, state: &str, why: Option<&str>, ts: &str) -> String {
+    answer_value(queue, id, state, why, ts).to_string()
+}
+
+/// The owner's answer to one question as `mailbox::send_question_answer` writes it: `said` is the
+/// owner's words, or `None` for a dismissal.
+fn question_json(id: &str, said: Option<&str>) -> String {
+    let body = match said {
+        Some(l) => format!("question {id} \"keep it?\", answered \"{l}\""),
+        None => format!("question {id} \"keep it?\" was dismissed without an answer"),
+    };
+    let fields = skein::mailbox::Answers {
+        schema: skein::mailbox::ANSWERS_SCHEMA,
+        request: id.into(),
+        queue: "question".into(),
+        state: if said.is_some() {
+            "answered"
+        } else {
+            "dismissed"
+        }
+        .into(),
+        why: None,
+        said: said.map(str::to_string),
+        question: Some("keep it?".into()),
+        late: false,
+    };
+    json!({"from": "skein", "kind": "answer", "body": body, "ts": "2026-09-24T11:00:00Z",
+           "answers": fields})
+    .to_string()
+}
+
 const SERVER: &str = include_str!("../src/plugin/bin/skein-mcp");
 
 /// A fake machine: `root` stands in for `/`, `state` is the box's state directory, `fleet` its
@@ -156,14 +211,10 @@ impl Box_ {
         (json, content[1]["text"].as_str().unwrap_or("").to_string())
     }
 
-    /// The owner's answer to one question, where skein puts it: the box's read-only inbox, in
-    /// `mailbox::send_question_answer`'s words.
-    fn answered(&self, n: u32, body: &str) {
-        self.put(
-            &format!("state/inbox/{n}-skein.json"),
-            &json!({"from":"skein","kind":"answer","body":body,"ts":"2026-09-24T11:00:00Z"})
-                .to_string(),
-        );
+    /// One answer from the owner, where skein puts it: the box's read-only inbox, as
+    /// [`answer_json`] or [`question_json`] writes it.
+    fn answered(&self, n: u32, answer: &str) {
+        self.put(&format!("state/inbox/{n}-skein.json"), answer);
     }
 
     /// The same, with `$SKEIN_STATE` at `state`: the directory skein's own code wrote into.
@@ -363,19 +414,36 @@ fn a_box_written_granted_is_never_an_answer() {
         r#"{"id":"20260924-101500-9","box":"example","repo":"thing/example","reason":"a fix",
             "asked":"2026-09-24T10:15:00Z","state":"granted","decided":"2026-09-24T10:16:00Z"}"#,
     );
-    // Not answers: a note of another kind in the answer's own words; an answer naming a longer id;
-    // and a PACKAGE answer naming the write request's id.
-    b.put(
-        "state/inbox/1-skein.json",
-        r#"{"from":"skein","kind":"fleet-disk","body":"package request 20260924-101200-7, granted","ts":"2026-09-24T10:20:00Z"}"#,
+    // Not answers: a note of another kind carrying an answer's fields; an answer naming a longer
+    // id; and a PACKAGE answer naming the write request's id.
+    let mut note = answer_value(
+        "package",
+        "20260924-101200-7",
+        "granted",
+        None,
+        "2026-09-24T10:20:00Z",
     );
+    note["kind"] = json!("fleet-disk");
+    b.put("state/inbox/1-skein.json", &note.to_string());
     b.put(
         "state/inbox/2-skein.json",
-        r#"{"from":"skein","kind":"answer","body":"write request 20260924-101500-90, granted","ts":"2026-09-24T10:21:00Z"}"#,
+        &answer_json(
+            "write",
+            "20260924-101500-90",
+            "granted",
+            None,
+            "2026-09-24T10:21:00Z",
+        ),
     );
     b.put(
         "state/inbox/3-skein.json",
-        r#"{"from":"skein","kind":"answer","body":"package request 20260924-101500-9, granted","ts":"2026-09-24T10:21:30Z"}"#,
+        &answer_json(
+            "package",
+            "20260924-101500-9",
+            "granted",
+            None,
+            "2026-09-24T10:21:30Z",
+        ),
     );
 
     let got = b.call("example", "skein_requests", json!({}));
@@ -398,7 +466,13 @@ fn a_box_written_granted_is_never_an_answer() {
     // wrote into its own file.
     b.put(
         "state/inbox/4-skein.json",
-        r#"{"from":"skein","kind":"answer","body":"package request 20260924-101200-7, denied","ts":"2026-09-24T10:22:00Z"}"#,
+        &answer_json(
+            "package",
+            "20260924-101200-7",
+            "denied",
+            None,
+            "2026-09-24T10:22:00Z",
+        ),
     );
     let got = b.call("example", "skein_requests", json!({}));
     let rows = got["requests"].as_array().unwrap();
@@ -408,6 +482,64 @@ fn a_box_written_granted_is_never_an_answer() {
         "{got}"
     );
     assert_eq!(rows[1]["state"], "waiting", "{got}");
+}
+
+/// **An answer is read from its fields and never from its sentence** (SKEIN-1517). The sentence is
+/// the owner's wording for a person, and rewording it must change nothing a box decides on.
+///
+/// Two package requests. The first has an answer whose fields say `granted` and whose sentence is
+/// nothing skein ever wrote; the second has an answer in the old sentence alone, with no fields,
+/// as every inbox held before them (the server moves those to fields once, at its start).
+///
+/// What would make it fail: `answer_for` matching the sentence again. The second request then reads
+/// `granted`, and the first, whose sentence matches no shape, reads `waiting`.
+#[test]
+fn an_answer_is_read_from_its_fields_and_never_from_its_sentence() {
+    let b = Box_::new("skein-tools-it-fields");
+    for (n, id) in [(1, "20261215-100000-1"), (2, "20261215-100000-2")] {
+        b.put(
+            &format!("fleet/.skein/substrate/requests/example/{id}.json"),
+            &json!({"id": id, "box": "example", "kind": "apt", "packages": ["libnss3"],
+                    "asked": format!("2026-12-15T10:00:0{n}Z")})
+            .to_string(),
+        );
+    }
+    let mut fields_only = answer_value(
+        "package",
+        "20261215-100000-1",
+        "granted",
+        None,
+        "2026-12-15T10:01:00Z",
+    );
+    fields_only["body"] = json!("the owner said something that is no answer's sentence");
+    b.put("state/inbox/1-skein.json", &fields_only.to_string());
+    b.put(
+        "state/inbox/2-skein.json",
+        &json!({"from": "skein", "kind": "answer", "ts": "2026-12-15T10:01:00Z",
+                "body": "package request 20261215-100000-2, granted"})
+        .to_string(),
+    );
+
+    let got = b.call("example", "skein_requests", json!({}));
+    let state = |id: &str| {
+        got["requests"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{got}"))
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("no row for {id}: {got}"))["state"]
+            .clone()
+    };
+    assert_eq!(
+        state("20261215-100000-1"),
+        "granted",
+        "an answer's fields were not read: {got}"
+    );
+    assert_eq!(
+        state("20261215-100000-2"),
+        "waiting",
+        "a sentence with no fields was read as an answer: {got}"
+    );
 }
 
 /// **An install and a revoke are answers too, in the owner's approved words**: `package request
@@ -438,52 +570,76 @@ fn an_install_and_a_revoke_are_answers_skein_requests_reports() {
         "fleet/.skein/gitgate/requests/example/20260924-130000-3.json",
         r#"{"id":"20260924-130000-3","box":"example","repo":"thing/example","reason":"a fix","asked":"2026-09-24T13:00:03Z"}"#,
     );
-    let answer = |n: u32, body: &str, ts: &str| {
+    let answer = |n: u32, queue: &str, id: &str, state: &str, why: Option<&str>, ts: &str| {
         b.put(
             &format!("state/inbox/{n}-skein.json"),
-            &format!(r#"{{"from":"skein","kind":"answer","body":"{body}","ts":"{ts}"}}"#),
+            &answer_json(queue, id, state, why, ts),
         );
     };
     answer(
         1,
-        "package request 20260924-130000-1, granted",
+        "package",
+        "20260924-130000-1",
+        "granted",
+        None,
         "2026-09-24T13:01:00Z",
     );
     answer(
         2,
-        "package request 20260924-130000-2, granted",
+        "package",
+        "20260924-130000-2",
+        "granted",
+        None,
         "2026-09-24T13:01:00Z",
     );
     answer(
         3,
-        "write request 20260924-130000-3, granted",
+        "write",
+        "20260924-130000-3",
+        "granted",
+        None,
         "2026-09-24T13:02:00Z",
     );
     answer(
         4,
-        "package request 20260924-130000-1, installed",
+        "package",
+        "20260924-130000-1",
+        "installed",
+        None,
         "2026-09-24T13:03:00Z",
     );
     answer(
         5,
-        "package request 20260924-130000-2, not installed: E: Unable to locate package libgbm1",
+        "package",
+        "20260924-130000-2",
+        "not-installed",
+        Some("E: Unable to locate package libgbm1"),
         "2026-09-24T13:03:00Z",
     );
     // The same second as the grant: only the file name says which came last.
     answer(
         6,
-        "write request 20260924-130000-3, revoked",
+        "write",
+        "20260924-130000-3",
+        "revoked",
+        None,
         "2026-09-24T13:02:00Z",
     );
     // Newer, and each in the other queue's words: not answers.
     answer(
         7,
-        "package request 20260924-130000-1, revoked",
+        "package",
+        "20260924-130000-1",
+        "revoked",
+        None,
         "2026-09-24T13:09:00Z",
     );
     answer(
         8,
-        "write request 20260924-130000-3, installed",
+        "write",
+        "20260924-130000-3",
+        "installed",
+        None,
         "2026-09-24T13:09:00Z",
     );
 
@@ -554,19 +710,19 @@ fn a_filled_browser_request_says_how_to_link_it_now() {
             ),
         );
     }
-    for (n, body) in [
-        (1, "package request 20261030-100000-1, installed"),
-        (2, "package request 20261030-100000-2, installed"),
+    for (n, id, state, why) in [
+        (1, "20261030-100000-1", "installed", None),
+        (2, "20261030-100000-2", "installed", None),
         (
             3,
-            "package request 20261030-100000-3, not installed: the fetch staged no browser",
+            "20261030-100000-3",
+            "not-installed",
+            Some("the fetch staged no browser"),
         ),
     ] {
         b.put(
             &format!("state/inbox/{n}-skein.json"),
-            &format!(
-                r#"{{"from":"skein","kind":"answer","body":"{body}","ts":"2026-10-30T10:01:00Z"}}"#
-            ),
+            &answer_json("package", id, state, why, "2026-10-30T10:01:00Z"),
         );
     }
     let got = b.call("example", "skein_requests", json!({}));
@@ -679,7 +835,13 @@ fn a_granted_write_with_no_token_placed_is_not_reported_as_granted() {
     );
     b.put(
         "state/inbox/1-skein.json",
-        r#"{"from":"skein","kind":"answer","body":"write request 20260924-101500-9, granted","ts":"2026-09-24T10:20:00Z"}"#,
+        &answer_json(
+            "write",
+            "20260924-101500-9",
+            "granted",
+            None,
+            "2026-09-24T10:20:00Z",
+        ),
     );
     fs::create_dir_all(b.at("tokens")).unwrap();
     *b.git_tokens.borrow_mut() = Some(b.at("tokens"));
@@ -1037,10 +1199,7 @@ fn the_sixth_waiting_question_is_refused_in_the_approved_words() {
     assert_eq!(files, 5, "a refused ask still left a file");
 
     // The owner dismisses one: its slot is free, and the next ask is filed.
-    b.answered(
-        1,
-        &format!("question {} was dismissed without an answer", ids[2]),
-    );
+    b.answered(1, &question_json(&ids[2], None));
     let (got, _) = b.call_said("example", "skein_ask_person", json!({"question": "now?"}));
     assert_eq!(
         got["state"], "waiting",
@@ -1146,9 +1305,9 @@ fn a_question_is_answered_only_from_the_inbox() {
             .to_string(),
         );
     }
-    b.answered(1, r#"question q-1, "Keep it""#);
-    b.answered(2, "question q-2 was dismissed without an answer");
-    b.answered(3, r#"question q-30, "Drop it""#);
+    b.answered(1, &question_json("q-1", Some("Keep it")));
+    b.answered(2, &question_json("q-2", None));
+    b.answered(3, &question_json("q-30", Some("Drop it")));
     let got = b.call("example", "skein_requests", json!({}));
     let rows: Vec<(String, String, Value)> = got["requests"]
         .as_array()
@@ -3281,7 +3440,10 @@ fn the_command_line_requests_is_the_same_tool() {
         &json!({"id":"8","repo":"acme/site","reason":"docs","asked":"2026-09-24T10:01:00Z"})
             .to_string(),
     );
-    b.answered(1, "write request 8, granted");
+    b.answered(
+        1,
+        &answer_json("write", "8", "granted", None, "2026-09-24T11:00:00Z"),
+    );
     let tool = b.call("web-main", "skein_requests", json!({}));
     let out = Command::new("python3")
         .arg(b.at("skein-mcp"))
@@ -3609,4 +3771,72 @@ fn a_disk_ask_the_box_says_is_decided_still_waits() {
         assert_eq!(got["requests"][0]["queue"], "disk", "{got}");
         assert_eq!(got["requests"][0]["state"], "waiting", "{claimed}: {got}");
     }
+}
+
+/// **Five answers lost from a box's inbox do not hold it at the cap: one pass puts them back and a
+/// sixth question goes through** (SKEIN-1517, the first case of SKEIN-1895).
+///
+/// The owner answers five questions, and every answer is deleted from the box's inbox. The box then
+/// counts all five as waiting and is refused a sixth: the loss alone strands it, which is the
+/// failure. One pass of `inbox::keep_every_box` writes the five answers back from skein's records,
+/// and the sixth question is filed.
+///
+/// What would make it fail: the pass returning before it writes, or not reading the question
+/// records (the sixth is refused after it); answers written back in a shape the tool does not read
+/// as an answer (the same).
+#[test]
+fn five_lost_answers_come_back_and_a_sixth_question_goes_through() {
+    let _lock = common::env_lock();
+    let b = Box_::new("skein-tools-it-lostfive");
+    let mut env = common::env_pins();
+    env.set("SKEIN_HOME", b.at("home"));
+    env.set("SKEIN_FLEET_ROOT", b.at("fleet"));
+    b.put(
+        "home/places/example.json",
+        r#"{"sandbox":"example","ns_pid":0,"home":"","tree":""}"#,
+    );
+    for n in 0..5 {
+        let id = format!("q-{n}");
+        let ask = json!({"id": id, "box": "example", "question": format!("question {n}?"),
+                         "options": ["Keep it"], "asked": format!("2026-09-24T10:0{n}:00Z")});
+        b.put(
+            &format!("fleet/.skein/asks/requests/example/{id}.json"),
+            &ask.to_string(),
+        );
+        let ask = skein::asks::Ask {
+            id,
+            box_name: "example".into(),
+            question: format!("question {n}?"),
+            options: vec!["Keep it".into()],
+            ..Default::default()
+        };
+        skein::asks::answer(&ask, &skein::asks::Reply::Answer("Keep it".into())).expect("answered");
+    }
+    let inbox = b.at("home/boxes/example/inbox");
+    let delivered: Vec<_> = fs::read_dir(&inbox).unwrap().flatten().collect();
+    assert_eq!(delivered.len(), 5, "the five answers were not delivered");
+    for e in delivered {
+        fs::remove_file(e.path()).unwrap();
+    }
+    let state = b.at("home/boxes/example");
+    let ask_sixth = || {
+        b.call_in(
+            &state,
+            "example",
+            "skein_ask_person",
+            json!({"question": "a sixth?", "options": ["Keep it"]}),
+        )
+    };
+    let got = ask_sixth();
+    assert_eq!(
+        got["error"], "at-cap",
+        "with five answers lost, the box should count five waiting: {got}"
+    );
+
+    assert_eq!(skein::inbox::keep_every_box(), Ok(5));
+    let got = ask_sixth();
+    assert_eq!(
+        got["state"], "waiting",
+        "the sixth question was refused after the answers came back: {got}"
+    );
 }

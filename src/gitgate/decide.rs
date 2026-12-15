@@ -227,6 +227,7 @@ fn decided_over(asked: Vec<Request>) -> Vec<Request> {
                 asked.state = host.state;
                 asked.decided = host.decided;
                 asked.repo = host.repo;
+                asked.revoked = host.revoked;
                 asked
             }
             None => undecided(asked),
@@ -242,6 +243,7 @@ fn decided_over(asked: Vec<Request>) -> Vec<Request> {
 fn undecided(mut asked: Request) -> Request {
     asked.state = "pending".into();
     asked.decided = String::new();
+    asked.revoked = String::new();
     asked
 }
 
@@ -262,6 +264,52 @@ fn decision_or_why(box_name: &str, id: &str) -> Result<Option<Request>, String> 
 /// file costs a confusing row and never a second answer (SKEIN-1034).
 fn decision(box_name: &str, id: &str) -> Option<Request> {
     decision_or_why(box_name, id).ok().flatten()
+}
+
+/// Record on this request's decision that its grant was taken back, now, unless it already says
+/// so (SKEIN-1517). The decision itself is left as it was. [`super::grants::revoke`] calls this
+/// before it tells the box, so the record says `revoked` before the inbox does.
+///
+/// Returns when the record says it was revoked, which the answer is stamped with. `at` is when,
+/// or now: `crate::inbox::carry_old_revocations` passes the time of a revocation the box was told
+/// before records carried one. The caller holds the box's inbox lock.
+pub fn record_revoked(box_name: &str, id: &str, at: Option<&str>) -> Result<String, String> {
+    let path = decision_path(box_name, id).ok_or_else(|| format!("unusable request id {id:?}"))?;
+    let Some(mut done) = decision_or_why(box_name, id)? else {
+        return Err(format!("no decision is recorded for {id}"));
+    };
+    if !done.revoked.is_empty() {
+        return Ok(done.revoked);
+    }
+    if done.state != "granted" {
+        return Err(format!("write request {id} is {}, not granted", done.state));
+    }
+    done.revoked = at.map_or_else(|| chrono::Utc::now().to_rfc3339(), str::to_string);
+    write_decision(&path, &done)?;
+    Ok(done.revoked)
+}
+
+/// The answer this box's inbox should hold for each write request skein has decided, from the
+/// records [`decide`] keeps, each with when it was decided or revoked (SKEIN-1517): `granted`,
+/// `denied`, or `revoked` once [`record_revoked`] has stamped it. `crate::inbox` keeps the inbox
+/// equal to these.
+pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::Answers, String)> {
+    crate::mailbox::records::<Request>("gitgate", box_name)
+        .into_iter()
+        .filter(|r| id_is_nameable(&r.id))
+        .filter_map(|r| {
+            let (state, when) = match r.state.as_str() {
+                "granted" if !r.revoked.is_empty() => ("revoked", &r.revoked),
+                "granted" => ("granted", &r.decided),
+                "denied" => ("denied", &r.decided),
+                _ => return None,
+            };
+            Some((
+                crate::mailbox::answers_to("write", &r.id, state),
+                crate::mailbox::stamp_of(when),
+            ))
+        })
+        .collect()
 }
 
 fn write_decision(path: &std::path::Path, req: &Request) -> Result<(), String> {
@@ -381,9 +429,11 @@ pub fn decide(
     done.state = state.into();
     done.decided = chrono::Utc::now().to_rfc3339();
     // The answer, where [`list`] reads it and no box can write it (SKEIN-940). A denial had no
-    // record anywhere else.
-    write_decision(&path, &done).map_err(|e| {
-        format!(
+    // record anywhere else. The record and its answer under the box's inbox lock
+    // (`mailbox::with_inbox_lock`).
+    crate::mailbox::with_inbox_lock(&rendered.box_name, || {
+        write_decision(&path, &done).map_err(|e| {
+            format!(
             "{} but skein could not record the answer ({e}), so the request will still be shown as \
              waiting",
             if approve {
@@ -392,22 +442,26 @@ pub fn decide(
                 "the request was denied,"
             }
         )
+        })?;
+        // The answer the box can believe (SKEIN-1142): one message in its own read-only inbox, after
+        // the record above and never instead of it. Best-effort, because the decision is made and
+        // recorded either way; a lost answer leaves the request reading as waiting in the box, which
+        // is the direction that is not a lie.
+        if let Err(e) = crate::mailbox::send_answer(
+            &rendered.box_name,
+            "write",
+            &rendered.id,
+            if approve { "granted" } else { "denied" },
+            None,
+            &done.decided,
+        ) {
+            eprintln!(
+                "skein: the answer to write request {} did not reach {}'s inbox: {e}",
+                rendered.id, rendered.box_name
+            );
+        }
+        Ok(())
     })?;
-    // The answer the box can believe (SKEIN-1142): one message in its own read-only inbox, after
-    // the record above and never instead of it. Best-effort, because the decision is made and
-    // recorded either way; a lost answer leaves the request reading as waiting in the box, which
-    // is the direction that is not a lie.
-    if let Err(e) = crate::mailbox::send_answer(
-        &rendered.box_name,
-        "write",
-        &rendered.id,
-        if approve { "granted" } else { "denied" },
-    ) {
-        eprintln!(
-            "skein: the answer to write request {} did not reach {}'s inbox: {e}",
-            rendered.id, rendered.box_name
-        );
-    }
     // Courtesy only, and it must stay that way: the box reads its own file to learn what happened,
     // and skein never reads that answer back — [`list`] takes the state from the record above.
     // Best-effort, because a box that deletes its request has changed nothing that matters.
@@ -576,7 +630,15 @@ mod tests {
             );
             assert_eq!(m["kind"], "answer", "{m}");
             assert_eq!(m["to"], "web-main", "{m}");
-            assert_eq!(m["body"], format!("write request {id}, {word}"), "{m}");
+            assert_eq!(
+                crate::mailbox::told(m),
+                format!("write request {id}, {word}")
+            );
+            assert_eq!(
+                m["answers"],
+                serde_json::json!({"schema": 1, "request": id, "queue": "write", "state": word}),
+                "{id}: the answer's fields are not the request and the decision"
+            );
         }
         assert!(
             inbox_messages(&home).iter().all(|(to, _)| to == "web-main"),
@@ -622,8 +684,13 @@ mod tests {
         let revoked = |home: &std::path::Path| -> Vec<(String, String)> {
             inbox_messages(home)
                 .into_iter()
-                .filter(|(_, m)| m["body"].as_str().unwrap_or("").ends_with(", revoked"))
-                .map(|(to, m)| (to, m["body"].as_str().unwrap().to_string()))
+                .filter(|(_, m)| m["answers"]["state"] == "revoked")
+                .map(|(to, m)| {
+                    let id = m["answers"]["request"].as_str().unwrap_or("?");
+                    assert_eq!(m["answers"]["queue"], "write", "{m}");
+                    assert!(m["body"].as_str().unwrap().contains(id), "{m}");
+                    (to, crate::mailbox::told(&m))
+                })
                 .collect()
         };
         assert!(revoked(&home).is_empty(), "{:?}", inbox_messages(&home));
@@ -742,9 +809,20 @@ mod tests {
         let told: Vec<String> = inbox_messages(&home)
             .into_iter()
             .filter(|(to, _)| to == "web-two")
-            .map(|(_, m)| m["body"].as_str().unwrap().to_string())
+            .map(|(_, m)| {
+                format!(
+                    "{} | {} {} {}",
+                    m["body"].as_str().unwrap(),
+                    m["answers"]["queue"],
+                    m["answers"]["request"],
+                    m["answers"]["state"]
+                )
+            })
             .collect();
-        assert_eq!(told, ["write request 20261211-100100-2, granted"]);
+        assert_eq!(
+            told,
+            [r#"write request 20261211-100100-2, granted | "write" "20261211-100100-2" "granted""#]
+        );
         assert!(
             answer_by_pairs("no-such-sandbox").is_empty(),
             "answered twice"
@@ -1282,6 +1360,7 @@ mod tests {
             },
             state: state.into(),
             blocked: String::new(),
+            revoked: String::new(),
             access: None,
             refusal: None,
         }
