@@ -2576,8 +2576,10 @@ fn ci_output_is_the_repos_and_never_safe_while_a_job_runs() {
 /// What would make it fail: `clean_rows` dropping `repo_covers` (no line over the cap), the line
 /// shown only for the `repo CI output` kind, the two parts swapped or not adding up to what the box
 /// holds, or the directory taken out of the box's build output over the cap (an ask would then not
-/// see it as room). Watched: see the sabotage notes in the hand-back of SKEIN-1885, recorded here
-/// once run.
+/// see it as room). Watched, in `bin/skein-mcp`: with `clean_rows` not keeping `repo_covers`, the
+/// line's `bytes` was null; with the line shown only for `ci`, the same; with `charged_bytes` set to
+/// the covered part, it read 10G against 6G; with the over-cap rows left out of `bytes_by_kind`,
+/// build output read 4096 against 16G and 4096.
 #[test]
 fn over_the_ci_cap_the_box_sees_its_charged_part_and_its_covered_part() {
     let b = Box_::new("skein-tools-it-clean-cicap");

@@ -441,7 +441,10 @@ mod tests {
     ///
     /// What would make it fail: `box_cleanables` not filling `repo_covers` (`told its covered
     /// part`), filling it with the directory's size (`charged the rest`), or an ask that counts
-    /// only what lies beyond the covered part as room (`the ask is unchanged`).
+    /// only what lies beyond the covered part as room (`the ask is unchanged`). Watched: with
+    /// `box_cleanables` filling `repo_covers` with 0, `told its covered part` failed with 0 against
+    /// 1048576; with the `From` impl dropping the field, the same; with `clearable_bytes` counting
+    /// `bytes` less `repo_covers`, the room assertion failed before the comparison did.
     #[test]
     fn over_its_cap_the_box_is_told_its_covered_part_and_the_ask_is_unchanged() {
         use crate::resource_signal::{CleanItem, CleanList, FleetDisk, Reading};
