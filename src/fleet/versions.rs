@@ -958,12 +958,27 @@ pub fn candidate(tested: &BTreeMap<String, Tested>, published: &[String]) -> Opt
 /// **The rollout without a press** (SKEIN-1617): make [`candidate`] the current Claude Code when it
 /// is not already. Each running box then moves onto it at its own idle moment
 /// ([`restart_onto_rollouts`]). Returns a line for the server's log when it did something.
+///
+/// **Only an entry a box can be given is a candidate** ([`cli_is_bindable`], SKEIN-1967). A current
+/// entry the store holds but no box could run, its command not the link npm made, is then not the
+/// candidate, so this rolls back to the newest one that is, the way it rolls forward. A published
+/// entry is never filled again in place, because boxes may still bind it.
 pub fn roll_forward() -> Option<String> {
     let r = rollouts();
     let current = r.current.get("claude").map(|c| c.entry.clone());
-    let Some(next) = candidate(&r.tested, &depot::published(&AGENT_CLI)) else {
-        return current.map(|c| {
-            format!("no Claude Code version passes skein's test of its mod now; boxes stay on {c}")
+    let bindable: Vec<String> = depot::published(&AGENT_CLI)
+        .into_iter()
+        .filter(|e| cli_entry_parts(e).is_some_and(|(cli, _)| cli_is_bindable(cli, e)))
+        .collect();
+    let Some(next) = candidate(&r.tested, &bindable) else {
+        return current.map(|c| match bindable.contains(&c) {
+            true => format!(
+                "no Claude Code version passes skein's test of its mod now; boxes stay on {c}"
+            ),
+            false => format!(
+                "{c} is rolled out but no box can be given it, and no other Claude Code version \
+                 passes skein's test of its mod now"
+            ),
         });
     };
     if current.as_deref() == Some(next.as_str()) {
@@ -977,14 +992,12 @@ pub fn roll_forward() -> Option<String> {
     })
 }
 
-/// The Claude Code entry every box starting now binds: the current rollout, when the depot holds
-/// it. `None` on a fleet that has never rolled one out.
+/// The Claude Code entry every box starting now binds: what the Update pane says new boxes start
+/// on ([`shown`]), so the current rollout when the depot holds it in a shape a box can be given.
+/// `None` on a fleet that has never rolled one out, and on one whose rollout no box could run,
+/// which [`ensure_claude`] then rolls back.
 pub fn rolled_out_claude() -> Option<String> {
-    rollouts()
-        .current
-        .get("claude")
-        .map(|c| c.entry.clone())
-        .filter(|entry| depot::is_published(&AGENT_CLI, entry))
+    shown(&rollouts(), "claude").starts_on
 }
 
 /// **The one way a box gets Claude Code** (SKEIN-1382): a rolled-out depot entry, and on a fleet
@@ -997,7 +1010,10 @@ pub fn rolled_out_claude() -> Option<String> {
 /// mod against) and the pinned TypeScript into the depot, tests the mod against them, and rolls the
 /// floor out: the same fill, test and [`roll_forward`] the watch runs, minus the registry, since
 /// the watch moves the fleet past the floor on its own clock afterwards. A fleet that has a rollout
-/// does none of it, so every later start costs one read of `versions.json`.
+/// does none of it, so every later start costs one read of `versions.json`. A rollout the store
+/// holds but no box could run counts as none (SKEIN-1967): the start rolls back to the newest
+/// entry that passes and can be given, and the Update pane, which reads the same [`shown`], says
+/// that entry from then on.
 ///
 /// Fails, in a sentence for the person starting the box, when no entry passes: a box started then
 /// would come up without its agent.
@@ -3139,6 +3155,86 @@ mod tests {
             shown.entries
         );
         assert_eq!(wanted_with(&rollouts(), &tree).get("claude"), None);
+    }
+
+    /// **A rollout the store holds but no box could run is rolled back at the next start, and the
+    /// pane and the start then name the same entry** (SKEIN-1967).
+    ///
+    /// The floor is published as npm lays it out and passes; a newer entry passes too but is
+    /// published with no command linked into its package, and is the rollout. Before the start the
+    /// pane says it is missing and no start would hand it over; after it, both say the floor.
+    ///
+    /// What would make it fail: [`roll_forward`] choosing among every published entry rather than
+    /// the bindable ones (the broken entry stays the candidate, nothing moves, and the start fails:
+    /// `rolled back`); [`rolled_out_claude`] reading the record and the store's `is_published` alone
+    /// again (the start hands over the broken entry while the pane says missing: `agree`).
+    #[test]
+    fn a_rollout_no_box_can_run_is_rolled_back_at_the_next_start() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
+            .set("SKEIN_HOME", dir.join("home"));
+        let floor = format!("claude@{}", pinned("claude").unwrap());
+        let broken = format!("claude@{}", above_floor());
+        publish_fixture(&AGENT_CLI, &floor);
+        publish_fixture(&TYPESCRIPT, &typescript_entry());
+        // Published, with a `bin/` but no `bin/claude` linked into its package.
+        let out = tempdir().join("out");
+        std::fs::create_dir_all(out.join(&broken).join("bin")).unwrap();
+        std::fs::write(out.join(&broken).join("bin/x"), "x").unwrap();
+        let staged = depot::verify(&out, &AGENT_CLI).unwrap();
+        depot::publish(&out, &depot::kind_dir(&AGENT_CLI), &staged).unwrap();
+        assert!(depot::is_published(&AGENT_CLI, &broken));
+        update_rollouts(|r| {
+            for e in [&floor, &broken] {
+                r.tested.insert(e.to_string(), passing());
+            }
+            r.current.insert(
+                "claude".into(),
+                Rolled {
+                    entry: broken.clone(),
+                    ..Default::default()
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+        let claude = || {
+            let v = view(&Fake::default())
+                .into_iter()
+                .find(|v| v.component == "claude")
+                .unwrap();
+            (v.status, v.current, v.missing)
+        };
+        assert_eq!(
+            claude(),
+            ("missing", None, Some(broken.clone())),
+            "the pane before the start"
+        );
+        assert_eq!(
+            rolled_out_claude(),
+            None,
+            "agree: a start hands over {broken}"
+        );
+
+        let got = ensure_claude("no-sandbox", &|_| {})
+            .unwrap_or_else(|why| panic!("rolled back: the start found no Claude Code: {why}"));
+        assert_eq!(got, floor, "rolled back: {:?}", rollouts().current);
+        assert_eq!(
+            claude(),
+            ("current", Some(floor.clone()), None),
+            "agree: the pane after the start"
+        );
+        assert_eq!(
+            wanted_with(&rollouts(), &dir.join("no-tree")).get("claude"),
+            Some(&floor)
+        );
+        assert_eq!(
+            rollouts().current["claude"].previous.as_deref(),
+            Some(broken.as_str())
+        );
+        depot::make_writable(&dir);
     }
 
     /// **The newest Claude Code at or above the floor that passes now is the one every box should
