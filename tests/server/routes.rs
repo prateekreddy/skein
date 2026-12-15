@@ -599,6 +599,58 @@ fn a_boxs_settings_say_whether_it_is_covered() {
     );
 }
 
+/// **A test's server does not serve the identity of whoever runs the suite**.
+///
+/// With nothing of a box's own, the committer the settings pane shows is the host's git config
+/// (`fleet::box_identity`). Here the server is started as a runner's machine would start it: none
+/// of the git config pins `common::skein_server` adds, and a `$HOME` whose `.gitconfig` names
+/// somebody. The answer is no committer at all, because a test process reads the host's identity
+/// from `/dev/null` unless it names a config of its own.
+///
+/// What makes this fail: the test-only blanking in `box_identity_with` removed, which serves
+/// `Runner Person`.
+#[test]
+fn a_test_server_does_not_serve_the_identity_of_whoever_runs_it() {
+    let dir = doorway_stopped(Scratch::temp("skein-runner-it"));
+    std::fs::create_dir_all(dir.join("private")).unwrap();
+    std::fs::write(dir.join("private/api-token"), API_TOKEN).unwrap();
+    let runner = dir.join("runner");
+    std::fs::create_dir_all(&runner).unwrap();
+    std::fs::write(
+        runner.join(".gitconfig"),
+        "[user]\n\tname = Runner Person\n\temail = runner@example.invalid\n",
+    )
+    .unwrap();
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", dir.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&dir))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("HOME", &runner)
+            .env("XDG_CONFIG_HOME", &runner)
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("GIT_CONFIG_SYSTEM")
+            .env_remove("GIT_CONFIG_NOSYSTEM")
+            .env_remove("SKEIN_SHARED")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+
+    let (_, body) = http_get(&addr, "/api/boxes/alpha-main/settings");
+    let v: serde_json::Value =
+        serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("null")).unwrap_or_default();
+    assert_eq!(
+        (
+            v["effective_git_name"].as_str(),
+            v["effective_git_email"].as_str()
+        ),
+        (Some(""), Some("")),
+        "a test's server served the committer of the machine running it: {body}"
+    );
+}
+
 /// **The Start uncovered switch grants and revokes through its route, and a box cannot reach it**
 /// (SKEIN-863).
 ///
