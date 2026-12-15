@@ -2156,17 +2156,13 @@ mod tests {
         let note: Vec<u8> = (0..66_000u32).map(|i| b'a' + (i % 26) as u8).collect();
         fs::write(mem_link.join("box-note.md"), &note).unwrap();
 
-        let real_cp = String::from_utf8(
-            Command::new("sh")
-                .args(["-c", "command -v cp"])
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .unwrap()
-        .trim()
-        .to_string();
-        assert!(real_cp.starts_with('/'), "no cp on PATH: {real_cp:?}");
+        let real_cp = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|dir| dir.join("cp"))
+            .find(|cp| cp.is_file())
+            .expect("no cp on PATH")
+            .to_string_lossy()
+            .into_owned();
+        assert!(real_cp.starts_with('/'), "cp is not absolute: {real_cp:?}");
         let fake = kit.dir.join("share-cp");
         fs::create_dir_all(&fake).unwrap();
         fs::write(
