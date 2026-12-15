@@ -1003,8 +1003,15 @@ cat > "$skein_dir/start-door.sh.new" <<'DOOR'
 #
 # Installed by bootstrap.sh, which also runs it. Safe to run at any time: a door that is already
 # open is reloaded across its own socket rather than replaced, so the port is never free.
+#
+# `--quiet` leaves out what it says about the reload: that it sends one, and that there was no
+# doorway to send it to. Only bootstrap.sh's doorway restore passes it, because it has already said
+# what happens next, and there "nothing to reload" read like a second failure (SKEIN-1888).
 
 set -eu
+
+quiet=''
+if [ "${1-}" = --quiet ]; then quiet=yes; fi
 
 fleet_root="${SKEIN_FLEET_ROOT:-/boxes}"
 skein_dir="$fleet_root/.skein"
@@ -1358,11 +1365,14 @@ if [ -n "$on_old" ]; then
 fi
 
 if [ -n "$on_new" ] || [ -n "$on_old" ]; then
-  say "the cockpit is already running; sending it the reload it uses to swap binaries"
+  if [ -z "$quiet" ]; then
+    say "the cockpit is already running; sending it the reload it uses to swap binaries"
+  fi
   # SIGUSR1 re-execs the doorway across the SAME descriptor, so the socket is never closed and the
   # port is never free. Killing and restarting here would reopen exactly the window the doorway
   # exists to close (architecture §9.4).
-  if ! skein_door_reload "$stamp" "$port" "$doorway" "$sock" "$legacy_sock" >/dev/null; then
+  if ! skein_door_reload "$stamp" "$port" "$doorway" "$sock" "$legacy_sock" >/dev/null \
+    && [ -z "$quiet" ]; then
     say "no doorway holds :$port by its stamp at $stamp, and the supervisor is not running one, so"
     say "there is nothing to reload; the supervisor starts the doorway on disk the next time round"
     say "its loop"
@@ -1689,9 +1699,9 @@ if [ -n "$expected" ] && [ "$answering" = "$expected" ] && [ -f "$doorway.staged
     "$skein_dir/start-door.sh"
     if ! await_expected && [ -f "$doorway.previous" ]; then
       say "the new doorway did not bring the build back within ${answer_wait}s; putting the doorway"
-      say "it replaced back in place and reloading once more"
+      say "it replaced back in place, where the cockpit's supervisor starts it"
       mv "$doorway.previous" "$doorway"
-      "$skein_dir/start-door.sh" || true
+      "$skein_dir/start-door.sh" --quiet || true
       if await_expected; then
         printf 'state=doorway-restored\nserving=%s\nserving_build=%s\n' "$release" "$expected" \
           > "$skein_dir/release-state.new"
