@@ -57,11 +57,13 @@ State comes in four kinds, and each has its own rule:
 
 `src/state/` is where facts about a box are being gathered one noun at a time, with paths passed in
 rather than read from the environment. Each noun keeps what was decided, what should hold and what
-is observed, and derives the one status people see from the three. It holds two so far. A box's git
+is observed, and derives the one status people see from the three. A box's git
 write access (`src/state/access.rs`): "granted" is never stored, and `access::derive`
 (`src/state/access.rs:168`) says it only for a token that is in the box and unexpired. A box's disk
 allowance (`src/state/disk.rs`): an ask reads "approved" only while the allowance in force covers
-what was asked.
+what was asked. A box's status (`src/state/box_status.rs`): the word a board row shows is
+derived from the box's turn state, whether its process is up, its start records and its registry
+entry's age, in one function, and stored nowhere.
 
 ### 2.2 Request
 
