@@ -34,9 +34,10 @@ search first.
 ## Shared folders
 
 - `~/shared` is durable and live across this repo's boxes: notes, and files the project keeps out
-  of git, such as a `.env`, to copy into your checkout. Never put your own logins, skein's tokens,
-  agent state, caches, repositories, build outputs, sockets or locks there.
-- Claude's memory is shared by the repo's boxes; a settled project decision belongs in the repo.
+  of git, such as a `.env`, to copy into your checkout. Never put logins, tokens, agent state,
+  caches, repositories, build outputs, sockets or locks there. Before editing a file another box may
+  edit, run `skein-claim <path>`; `--release <path>` when done.
+- A settled project decision belongs in the repo, not in Claude's memory.
 - Reach a running box with `SendMessage` (`ListAgents` names them). For a box of this repo that is
   not running,
   `${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/mailbox.sh send --to <box>` leaves
@@ -48,8 +49,8 @@ search first.
 Run builds, test suites and browser runs as `skein-job run -- <cmd>`. It waits until
 the fleet grants it cores, then runs the command here and exits with its status.
 
-- Wrap the outermost command once, and not what mostly waits, such as a dev server.
-- Do not hard-code `-j`: the command is told its grant.
+- Wrap the outermost command once, not what mostly waits, such as a dev server. Do not hard-code
+  `-j`: the command is told its grant.
 - The wait counts against your command's timeout: give a long job one that covers the queue, or run
   it in the background.
 - Boxes share one network, so a fixed port such as Vite's 4173 may be another box's server: serve on
@@ -57,8 +58,8 @@ the fleet grants it cores, then runs the command here and exits with its status.
 
 ## Asking the owner
 
-When only the owner can decide, ask with `skein_ask_person`. The answer comes later as mail; one
-marked `answered late` came after you had moved on, so check it still applies.
+When only the owner can decide, ask with `skein_ask_person`. The answer comes later as mail; check
+one marked `answered late` still applies.
 
 ## Git
 
