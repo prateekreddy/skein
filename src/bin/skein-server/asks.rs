@@ -45,6 +45,7 @@ pub(super) async fn api_ask_answer(Path(id): Path<String>, Json(r): Json<AnswerR
         (false, Some(a)) => skein::asks::Reply::Answer(a),
         _ => return (StatusCode::BAD_REQUEST, "an answer or a dismissal").into_response(),
     };
+    let (box_name, asked) = (r.box_name.clone(), id.clone());
     let rendered = skein::asks::Ask {
         id,
         box_name: r.box_name,
@@ -72,6 +73,13 @@ pub(super) async fn api_ask_answer(Path(id): Path<String>, Json(r): Json<AnswerR
         Ok(Err(e)) => {
             // Refused is usually answered already, so the cached queue is stale (SKEIN-1769).
             skein::queue::forget_decisions();
+            // The box withdrew or replaced it first (SKEIN-1517): said as fields, so the card says
+            // it in the owner's own time (`inboxStale`, cockpit/src/inbox.mjs).
+            if let Some(end) = skein::asks::stale(&box_name, &asked) {
+                let said = serde_json::json!({"stale": end.state, "box": box_name, "by": end.by,
+                    "at": end.at, "error": e});
+                return (StatusCode::CONFLICT, Json(said)).into_response();
+            }
             (StatusCode::BAD_REQUEST, e).into_response()
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),

@@ -595,7 +595,12 @@ pub(crate) fn decisions(
                 repo: repo(&a.box_name),
                 headline: a.question,
                 state: "waiting".into(),
-                waiting_secs: seconds_since(&a.asked),
+                // A question that replaced another keeps that card's place (SKEIN-1517).
+                waiting_secs: seconds_since(if a.since.is_empty() {
+                    &a.asked
+                } else {
+                    &a.since
+                }),
                 url: "/#askq".into(),
                 fix: String::new(),
                 if_declined: String::new(),

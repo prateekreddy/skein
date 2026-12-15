@@ -90,6 +90,17 @@ pub struct Envelope {
     /// The box's own clock, shown to people and trusted for nothing.
     pub at: String,
     pub body: serde_json::Value,
+    /// The request of the same kind from this box that this one replaces (§4 of the design).
+    pub supersedes: Option<String>,
+    /// On a `withdraw` alone: the request of this box's it takes back.
+    pub withdraws: Option<String>,
+}
+
+impl Envelope {
+    /// The request this envelope ends if skein takes it: the one it supersedes or withdraws.
+    pub fn names(&self) -> Option<&str> {
+        self.supersedes.as_deref().or(self.withdraws.as_deref())
+    }
 }
 
 /// Read the envelope in the file `<stem>.json`, or say why it is not one.
@@ -127,16 +138,33 @@ pub fn read_envelope(stem: &str, text: &str) -> Result<Envelope, String> {
         Some(serde_json::Value::String(at)) => at.as_str(),
         Some(_) => return Err("its at is not text".into()),
     };
-    if let Some(old) = o.get("supersedes") {
-        if !old.as_str().is_some_and(id_is_nameable) {
-            return Err("its supersedes is not a request id".into());
+    let named = |field: &str| -> Result<Option<String>, String> {
+        match o.get(field) {
+            None => Ok(None),
+            Some(v) => match v.as_str().filter(|s| id_is_nameable(s)) {
+                Some(s) if s == id => Err(format!("its {field} names itself")),
+                Some(s) => Ok(Some(s.to_string())),
+                None => Err(format!("its {field} is not a request id")),
+            },
         }
+    };
+    let supersedes = named("supersedes")?;
+    let withdraws = named("withdraws")?;
+    match (kind == "withdraw", &supersedes, &withdraws) {
+        (true, Some(_), _) => return Err("a withdraw supersedes nothing".into()),
+        (true, _, None) => {
+            return Err("a withdraw names the request it takes back in withdraws".into())
+        }
+        (false, _, Some(_)) => return Err("only a withdraw has withdraws".into()),
+        _ => {}
     }
     Ok(Envelope {
         id: id.to_string(),
         kind: kind.to_string(),
         at: at.to_string(),
         body: o.get("body").cloned().unwrap_or_default(),
+        supersedes,
+        withdraws,
     })
 }
 
@@ -261,16 +289,91 @@ pub fn box_dirs(root: &Path) -> Vec<Name> {
     out
 }
 
+/// What a kind's judge makes of an envelope it takes ([`copy_box`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Take {
+    /// A request of its own, and nothing else changes.
+    New,
+    /// A request that also ends the one it names ([`Envelope::names`]): a supersede of one still
+    /// waiting, or a withdrawal. skein records the end beside its copy of that request
+    /// ([`ended`]), as `superseded` or `withdrawn`, before it keeps the copy of this one.
+    EndsWhatItNames,
+}
+
+/// How one of a box's requests ended without a decision: `withdrawn` or `superseded`, `by` the
+/// envelope that ended it, `at` when skein took that envelope. Kept as `<id>.ended` beside the
+/// copy, written by skein alone and under [`with_requests_lock`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Ended {
+    pub state: String,
+    pub by: String,
+    pub at: String,
+}
+
+/// How request `id` of this box ended without a decision, if it did.
+pub fn ended(box_name: &str, id: &str) -> Option<Ended> {
+    if !crate::util::valid_name(box_name) || !id_is_nameable(id) {
+        return None;
+    }
+    let bytes = std::fs::read(copies_dir(box_name).join(format!("{id}.ended"))).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// **Run `f` under the lock every one of this box's requests is decided under** (SKEIN-1517, §4
+/// of the design): the copy lock, which [`copy_box`] holds while it copies. A decision takes it
+/// around reading whether the request still stands and writing what was decided, and the copying
+/// of a withdrawal or a supersede holds it around reading whether the request is decided and
+/// writing that it ended, so of a press and a withdrawal one is written first and the other reads
+/// it. One lock for the box rather than one per request: a box's requests are few, and nothing
+/// holds it for more than a few small writes. Not re-entrant: `f` must not copy.
+pub fn with_requests_lock<T>(
+    box_name: &Name,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    crate::util::with_lock(&copy_lock(box_name), f)
+}
+
+/// What one [`copy_box`] did.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Pass {
+    /// How many envelopes were new, copied or refused.
+    pub copied: usize,
+    /// The ids whose file in the outbox the box wrote again after skein had read it, and that the
+    /// box has not yet been told of ([`told_rewrite`]).
+    pub rewritten: Vec<String>,
+}
+
+/// Record that the box was told its rewrite of request `id` changes nothing (SKEIN-1907), so it is
+/// told once: a marker, `<id>.rewritten`, beside the copy.
+pub fn told_rewrite(box_name: &Name, id: &str) -> Result<(), String> {
+    if !id_is_nameable(id) {
+        return Err(format!("unusable request id {id:?}"));
+    }
+    let dir = copies_dir(box_name.as_str());
+    let at = chrono::Utc::now().to_rfc3339();
+    crate::util::write_atomic(&dir.join(format!("{id}.rewritten")), &dir, at.as_bytes())
+}
+
 /// **Copy what is new in one box's outbox**, oldest first by the box's own clock, under the box's
-/// copy lock. Returns how many envelopes were copied or refused.
+/// copy lock ([`with_requests_lock`]).
 ///
 /// `judge` is the kind's reader: it takes an envelope that read as one, or refuses it. It is called
-/// once per new envelope, in order, so it can count (the question cap).
+/// once per new envelope, in order, so it can count (the question cap). An envelope that names
+/// another request (a supersede or a withdrawal) comes after every envelope with the same time
+/// that names none, so a request and its replacement filed in one second are copied in the order
+/// they were meant. When the judge says the envelope ends what it names, the end is written
+/// before the copy: a stop between the two leaves the envelope uncopied, to be judged again on the
+/// next pass, and the judge reads an end made by this same envelope as its own.
+///
+/// It also finds each envelope the box wrote again, under an id skein already holds, with other
+/// bytes. That rewrite is never read (§2.2: the copy is the request), and it is not refused in the
+/// inbox either, where its refusal would replace the answer to the request it rewrote. It is
+/// returned in [`Pass::rewritten`], for the caller to tell the box once.
 pub fn copy_box(
     box_name: &Name,
-    mut judge: impl FnMut(&Envelope) -> Result<(), Refusal>,
-) -> Result<usize, String> {
-    crate::util::with_lock(&copy_lock(box_name), || {
+    mut judge: impl FnMut(&Envelope) -> Result<Take, Refusal>,
+) -> Result<Pass, String> {
+    with_requests_lock(box_name, || {
         let name = box_name.as_str();
         let (read, unread) = crate::boxfile::drop_box_dir(
             Path::new(&box_outbox_dir(name)),
@@ -281,6 +384,20 @@ pub fn copy_box(
             dir.join(format!("{id}.json")).exists() || dir.join(format!("{id}.refused")).exists()
         };
         let stem = |file: &str| file.strip_suffix(".json").unwrap_or(file).to_string();
+        let mut pass = Pass::default();
+        for (file, text) in &read {
+            let id = stem(file);
+            if !id_is_nameable(&id) || !have(&id) || dir.join(format!("{id}.rewritten")).exists() {
+                continue;
+            }
+            if std::fs::read_to_string(dir.join(format!("{id}.json")))
+                .ok()
+                .as_ref()
+                != Some(text)
+            {
+                pass.rewritten.push(id);
+            }
+        }
         let mut fresh: Vec<(String, Option<String>)> = read
             .into_iter()
             .map(|(file, text)| (stem(&file), Some(text)))
@@ -289,17 +406,18 @@ pub fn copy_box(
             .filter(|(id, _)| id_is_nameable(id) && !have(id))
             .collect();
         if fresh.is_empty() {
-            return Ok(0);
+            return Ok(pass);
         }
-        let at = |text: &Option<String>| {
-            text.as_deref()
+        let order = |text: &Option<String>| {
+            let v = text
+                .as_deref()
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
-                .and_then(|v| v["at"].as_str().map(str::to_string))
-                .unwrap_or_default()
+                .unwrap_or_default();
+            let names = v.get("supersedes").is_some() || v.get("withdraws").is_some();
+            (v["at"].as_str().unwrap_or_default().to_string(), names)
         };
-        fresh.sort_by_cached_key(|(id, text)| (at(text), id.clone()));
+        fresh.sort_by_cached_key(|(id, text)| (order(text), id.clone()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-        let mut copied = 0;
         for (id, text) in fresh {
             let verdict = match &text {
                 None => Err(Refusal::envelope(format!(
@@ -308,20 +426,43 @@ pub fn copy_box(
                 ))),
                 Some(text) => read_envelope(&id, text)
                     .map_err(Refusal::envelope)
-                    .and_then(|env| judge(&env)),
+                    .and_then(|env| Ok((judge(&env)?, env))),
             };
-            // The refusal first: a copy with no refusal beside it reads as taken, so a stop between
-            // the two writes must leave the refusal, never the copy alone.
-            if let Err(refusal) = &verdict {
-                let bytes = serde_json::to_vec(refusal).map_err(|e| e.to_string())?;
-                crate::util::write_atomic(&dir.join(format!("{id}.refused")), &dir, &bytes)?;
+            match &verdict {
+                // The refusal first: a copy with no refusal beside it reads as taken, so a stop
+                // between the two writes must leave the refusal, never the copy alone.
+                Err(refusal) => {
+                    let bytes = serde_json::to_vec(refusal).map_err(|e| e.to_string())?;
+                    crate::util::write_atomic(&dir.join(format!("{id}.refused")), &dir, &bytes)?;
+                }
+                Ok((Take::EndsWhatItNames, env)) => {
+                    if let Some(target) = env.names() {
+                        let end = Ended {
+                            state: if env.kind == "withdraw" {
+                                "withdrawn"
+                            } else {
+                                "superseded"
+                            }
+                            .into(),
+                            by: env.id.clone(),
+                            at: chrono::Utc::now().to_rfc3339(),
+                        };
+                        let bytes = serde_json::to_vec(&end).map_err(|e| e.to_string())?;
+                        crate::util::write_atomic(
+                            &dir.join(format!("{target}.ended")),
+                            &dir,
+                            &bytes,
+                        )?;
+                    }
+                }
+                Ok((Take::New, _)) => {}
             }
             if let Some(text) = &text {
                 crate::util::write_atomic(&dir.join(format!("{id}.json")), &dir, text.as_bytes())?;
             }
-            copied += 1;
+            pass.copied += 1;
         }
-        Ok(copied)
+        Ok(pass)
     })
 }
 
@@ -407,23 +548,60 @@ mod tests {
         .to_string()
     }
 
-    /// Every answer in the box's inbox, as its file's name and its fields.
-    fn inbox(f: &Fixture) -> Vec<(String, crate::mailbox::Answers)> {
+    /// Every message in the box's inbox, as its file's name and what it holds.
+    fn messages(f: &Fixture) -> Vec<(String, serde_json::Value)> {
         let mut out: Vec<_> = std::fs::read_dir(f.home.join("boxes/web-main/inbox"))
             .unwrap()
             .flatten()
             .map(|e| {
-                let m: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(e.path()).unwrap()).unwrap();
-                crate::mailbox::told(&m);
                 (
                     e.file_name().into_string().unwrap(),
-                    serde_json::from_value(m["answers"].clone()).unwrap(),
+                    serde_json::from_slice(&std::fs::read(e.path()).unwrap()).unwrap(),
                 )
             })
             .collect();
-        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out.sort_by(|a: &(String, serde_json::Value), b| a.0.cmp(&b.0));
         out
+    }
+
+    /// Every answer in the box's inbox, as its file's name and its fields.
+    fn inbox(f: &Fixture) -> Vec<(String, crate::mailbox::Answers)> {
+        messages(f)
+            .into_iter()
+            .filter(|(_, m)| m["kind"] == "answer")
+            .map(|(name, m)| {
+                crate::mailbox::told(&m);
+                (name, serde_json::from_value(m["answers"].clone()).unwrap())
+            })
+            .collect()
+    }
+
+    /// The state the box's inbox answers request `id` with, or "" when it holds no answer to it.
+    fn state_of(f: &Fixture, id: &str) -> String {
+        inbox(f)
+            .into_iter()
+            .find(|(_, a)| a.request == id)
+            .map(|(_, a)| a.state)
+            .unwrap_or_default()
+    }
+
+    /// The box files a withdrawal of request `of`, as `skein_withdraw` writes it.
+    fn withdraw(id: &str, of: &str) {
+        file(
+            id,
+            &serde_json::json!({"schema": 1, "id": id, "kind": "withdraw",
+                "at": "2026-12-15T10:05:00Z", "withdraws": of})
+            .to_string(),
+        );
+    }
+
+    /// The box files a question that replaces question `old`, as `skein_ask_person` writes it.
+    fn supersede(id: &str, old: &str, question: &str) {
+        let mut env: serde_json::Value =
+            serde_json::from_str(&question_envelope(id, question)).unwrap();
+        env["supersedes"] = old.into();
+        env["at"] = "2026-12-15T10:06:00Z".into();
+        file(id, &env.to_string());
     }
 
     /// **An envelope in a box's outbox becomes one question the owner sees, `received` once, and
@@ -621,5 +799,241 @@ mod tests {
             ("keep the table?", "2026-12-15T09:00:00Z")
         );
         assert_eq!(inbox(&f)[0].1.state, "received");
+    }
+
+    /// What the cockpit's Inbox makes of the questions it is shown: the rows waiting on the owner.
+    fn waiting_rows() -> Vec<String> {
+        crate::queue::decisions(
+            crate::asks::shown(questions()),
+            vec![],
+            vec![],
+            &Default::default(),
+        )
+        .into_iter()
+        .map(|r| r.id)
+        .collect()
+    }
+
+    fn press(id: &str) -> Result<crate::asks::Ask, String> {
+        let q = question("web-main", id).expect("skein holds the question");
+        crate::asks::answer(&q, &crate::asks::Reply::Answer("Keep it".into()))
+    }
+
+    /// **A waiting question the box withdraws leaves the owner's Inbox, its inbox answer reads
+    /// `withdrawn`, a press on its card afterwards is refused naming the withdrawal, and its slot is
+    /// free again** (SKEIN-1517, slice 4).
+    ///
+    /// What would make it fail: the copy ignoring `withdraws` (the card stays, the answer goes
+    /// through); the end not recorded where the inbox and the list read it (`received` stays, the
+    /// list says waiting); the press not checking for the end (it is answered); a withdrawn
+    /// question still counted against the limit (the fifth new one is refused).
+    #[test]
+    fn a_withdrawn_question_leaves_the_inbox_and_a_press_on_it_is_refused() {
+        let f = fixture();
+        file("q-0e000001", &question_envelope("q-0e000001", "keep it?"));
+        assert!(pass().is_empty());
+        assert_eq!(waiting_rows(), ["q-0e000001"]);
+
+        withdraw("x-0e000001", "q-0e000001");
+        assert!(pass().is_empty());
+        assert_eq!(waiting_rows(), Vec::<String>::new(), "the card stayed");
+        let shown = crate::asks::shown(questions());
+        assert_eq!(
+            (shown[0].state.as_str(), shown[0].by.as_str()),
+            ("withdrawn", "x-0e000001"),
+            "{shown:?}"
+        );
+        let told = inbox(&f);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(
+            (told[0].1.state.as_str(), told[0].1.by.as_deref()),
+            ("withdrawn", Some("x-0e000001")),
+            "{told:?}"
+        );
+        let refused = press("q-0e000001").expect_err("a withdrawn question was answered");
+        assert!(
+            refused.starts_with("web-main withdrew question q-0e000001 at ")
+                && refused.ends_with(". Nothing was sent."),
+            "{refused}"
+        );
+        assert_eq!(state_of(&f, "q-0e000001"), "withdrawn");
+        assert_eq!(
+            crate::asks::stale("web-main", "q-0e000001").map(|e| e.state),
+            Some("withdrawn".into())
+        );
+
+        for i in 2..=6 {
+            let id = format!("q-0e00000{i}");
+            file(&id, &question_envelope(&id, "keep it?"));
+        }
+        assert!(pass().is_empty());
+        assert_eq!(
+            state_of(&f, "q-0e000006"),
+            "received",
+            "a withdrawn question kept its slot"
+        );
+    }
+
+    /// **A question answered before the box's withdrawal is read keeps its answer, and the
+    /// withdrawal is answered `refused`, naming what the question was decided as** (SKEIN-1517).
+    ///
+    /// What would make it fail: a withdrawal taken whatever the question's state (the answer is
+    /// replaced by `withdrawn`); the refusal not answered, or not naming the answer.
+    #[test]
+    fn a_withdrawal_after_the_answer_is_refused_and_the_answer_stands() {
+        let f = fixture();
+        file("q-0f000001", &question_envelope("q-0f000001", "keep it?"));
+        assert!(pass().is_empty());
+        press("q-0f000001").expect("answered");
+        withdraw("x-0f000001", "q-0f000001");
+        assert!(pass().is_empty());
+
+        assert_eq!(state_of(&f, "q-0f000001"), "answered");
+        let refusal = inbox(&f)
+            .into_iter()
+            .find(|(_, a)| a.request == "x-0f000001")
+            .map(|(_, a)| a)
+            .expect("the withdrawal was not answered");
+        assert_eq!(
+            (refusal.queue.as_str(), refusal.state.as_str()),
+            ("withdraw", "refused")
+        );
+        let why = refusal.why.unwrap_or_default();
+        assert!(
+            why.starts_with("question q-0f000001 was already answered at ")
+                && why.ends_with(", before skein read your withdrawal"),
+            "{why}"
+        );
+        assert_eq!(crate::outbox::ended("web-main", "q-0f000001"), None);
+    }
+
+    /// **A question that supersedes a waiting one takes its card and its slot, the card keeps its
+    /// place and shows the old version, and a press on the old card is refused; one that names a
+    /// question already answered asks again as a new one** (SKEIN-1517).
+    ///
+    /// What would make it fail: the supersede counted against the limit (refused at five waiting);
+    /// the old one left waiting (two cards); the new one not carrying what it replaced or when the
+    /// old card was first asked; a press on the old version answered; a supersede of an answered
+    /// question taking its card instead of asking again; one naming no question taken.
+    #[test]
+    fn a_superseding_question_takes_the_old_card_and_slot() {
+        let f = fixture();
+        for i in 1..=5 {
+            let id = format!("q-1000000{i}");
+            file(
+                &id,
+                &question_envelope(&id, "keep the table?")
+                    .replace("10:00:00", &format!("10:00:0{i}")),
+            );
+        }
+        assert!(pass().is_empty());
+        supersede("q-10000006", "q-10000001", "keep the fixtures table?");
+        assert!(pass().is_empty());
+
+        assert_eq!(
+            state_of(&f, "q-10000006"),
+            "received",
+            "a supersede counted against the limit"
+        );
+        assert_eq!(state_of(&f, "q-10000001"), "superseded");
+        let rows = waiting_rows();
+        assert_eq!(rows.len(), 5, "{rows:?}");
+        assert!(!rows.contains(&"q-10000001".to_string()), "{rows:?}");
+        let new = question("web-main", "q-10000006").unwrap();
+        assert_eq!(new.supersedes, "q-10000001");
+        assert_eq!(new.since, "2026-12-15T10:00:01Z", "the card lost its place");
+        assert!(!new.changed.is_empty());
+        assert_eq!(
+            new.before.as_ref().map(|b| b.question.as_str()),
+            Some("keep the table?")
+        );
+        let refused = press("q-10000001").expect_err("the old version was answered");
+        assert!(
+            refused.starts_with("web-main replaced question q-10000001 with q-10000006 at "),
+            "{refused}"
+        );
+        press("q-10000006").expect("the new version is answered");
+
+        supersede("q-10000007", "q-10000006", "keep it after all?");
+        supersede("q-10000008", "q-0nothing", "keep it after all?");
+        assert!(pass().is_empty());
+        assert_eq!(state_of(&f, "q-10000006"), "answered");
+        let again = question("web-main", "q-10000007").unwrap();
+        assert_eq!(again.supersedes, "", "it took an answered question's card");
+        assert_eq!(
+            again.again.map(|a| (a.id, a.state)),
+            Some(("q-10000006".into(), "answered".into()))
+        );
+        assert_eq!(state_of(&f, "q-10000007"), "received");
+        assert_eq!(state_of(&f, "q-10000008"), "refused");
+    }
+
+    /// **A box that writes an envelope again under an id skein already copied is told once, in a
+    /// note, that the rewrite changes nothing, and the request's own answer stands** (SKEIN-1907).
+    ///
+    /// What would make it fail: the rewrite ignored silently (no note); a note on every pass; the
+    /// rewrite answered under the request's id (its `received` replaced by a refusal).
+    #[test]
+    fn a_rewrite_under_a_copied_id_is_told_once_and_its_answer_stands() {
+        let f = fixture();
+        file("q-11000001", &question_envelope("q-11000001", "keep it?"));
+        assert!(pass().is_empty());
+        file("q-11000001", &question_envelope("q-11000001", "DROP it?"));
+        assert!(pass().is_empty());
+        assert!(pass().is_empty());
+
+        let notes: Vec<serde_json::Value> = messages(&f)
+            .into_iter()
+            .map(|(_, m)| m)
+            .filter(|m| m["kind"] != "answer")
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0]["kind"], crate::asks::REWRITTEN_KIND);
+        assert_eq!(notes[0]["body"], crate::asks::rewrite_note("q-11000001"));
+        assert_eq!(state_of(&f, "q-11000001"), "received");
+        assert_eq!(inbox(&f).len(), 1);
+        assert_eq!(
+            question("web-main", "q-11000001").unwrap().question,
+            "keep it?"
+        );
+    }
+
+    /// **A withdrawal copied while the owner's answer is being written waits for it, and is refused:
+    /// the question ends one way, never both** (SKEIN-1517, §4: the decision and the copied
+    /// withdrawal are written under the request's lock, and whichever is written first wins).
+    ///
+    /// The press is held after it has read that the question stands and before it writes, and the
+    /// box's withdrawal is copied from another thread in that gap.
+    ///
+    /// What would make it fail: the press not holding the requests lock across its check and its
+    /// write, or the copy not taking it, so the withdrawal is copied in the gap: the question is
+    /// then answered and withdrawn at once, and the box is told `withdrawn` for a question the
+    /// owner answered.
+    #[test]
+    fn a_withdrawal_racing_a_press_ends_the_question_one_way() {
+        let f = fixture();
+        file("q-12000001", &question_envelope("q-12000001", "keep it?"));
+        assert!(pass().is_empty());
+        let copier: std::sync::Arc<std::sync::Mutex<Option<std::thread::JoinHandle<Vec<String>>>>> =
+            Default::default();
+        let held = copier.clone();
+        *crate::asks::WHILE_DECIDING.lock().unwrap() = Some(Box::new(move || {
+            withdraw("x-12000001", "q-12000001");
+            *held.lock().unwrap() = Some(std::thread::spawn(crate::inbox::read_outboxes));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }));
+        let pressed = press("q-12000001");
+        *crate::asks::WHILE_DECIDING.lock().unwrap() = None;
+        let copied = copier.lock().unwrap().take().expect("the hook ran");
+        assert!(copied.join().unwrap().is_empty());
+
+        assert!(pressed.is_ok(), "{pressed:?}");
+        assert_eq!(
+            crate::outbox::ended("web-main", "q-12000001"),
+            None,
+            "an answered question was also withdrawn"
+        );
+        assert_eq!(state_of(&f, "q-12000001"), "answered");
+        assert_eq!(state_of(&f, "x-12000001"), "refused");
     }
 }

@@ -33,6 +33,7 @@ fn answer_value(queue: &str, id: &str, state: &str, why: Option<&str>, ts: &str)
         said: None,
         question: None,
         late: false,
+        by: None,
     };
     json!({"from": "skein", "kind": "answer", "body": format!("{queue} request {id}, {outcome}"),
            "ts": ts, "answers": fields})
@@ -64,6 +65,7 @@ fn question_json(id: &str, said: Option<&str>) -> String {
         said: said.map(str::to_string),
         question: Some("keep it?".into()),
         late: false,
+        by: None,
     };
     json!({"from": "skein", "kind": "answer", "body": body, "ts": "2026-09-24T11:00:00Z",
            "answers": fields})
