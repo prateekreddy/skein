@@ -780,6 +780,10 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
+        // The login reads which Claude Code is rolled out; here, none.
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", dir.join("skein"))
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         let home = dir.join("sandbox-home");
         // Where a box's PATH looks first, because that is the PATH the login hands its runtime.
         let bin = home.join(".local/bin");
@@ -820,6 +824,66 @@ mod tests {
             host_argv.last(),
             argv.last(),
             "the login through `sbx exec` runs a different command from the in-fleet one"
+        );
+    }
+
+    /// **The login runs the Claude Code every box runs, and says so when there is none**
+    /// (SKEIN-1382). A `claude` in the sandbox's own `~/.local/bin` is what the login found first
+    /// before; with a rollout, the rolled-out entry's runs instead. With neither, the login says the
+    /// fleet has none yet rather than leaving bash's "command not found".
+    ///
+    /// What makes it fail: the entry's `bin` not put first on the PATH (the sandbox's stub answers);
+    /// the guard dropped (bash's own error, not the sentence).
+    #[cfg(unix)]
+    #[test]
+    fn the_login_runs_the_rolled_out_claude_and_says_when_there_is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let dir = dir.as_ref() as &std::path::Path;
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", dir.join("skein"))
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let home = dir.join("sandbox-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let run = || {
+            let (program, argv) = login_argv("skein-fleet", "claude");
+            let out = std::process::Command::new(program)
+                .args(&argv)
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", crate::place::FLEET_PATH)
+                .output()
+                .expect("run the login command");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let stub = |at: &std::path::Path, says: &str| {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, format!("#!/bin/sh\necho {says}\n")).unwrap();
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        if crate::place::box_path("$HOME")
+            .split(':')
+            .any(|d| !d.contains("$HOME") && std::path::Path::new(d).join("claude").exists())
+        {
+            eprintln!("this machine has a claude on the box PATH; the none half is not exercised");
+        } else {
+            assert_eq!(run(), NO_CLAUDE_TO_LOG_IN, "none");
+        }
+
+        stub(&home.join(".local/bin/claude"), "the-sandbox-own");
+        crate::testutil::plant_claude_rollout();
+        let entry = super::super::versions::rolled_out_claude().expect("planted");
+        stub(
+            &super::super::depot::kind_dir(&super::super::versions::AGENT_CLI)
+                .join(&entry)
+                .join("bin/claude"),
+            "the-rolled-out-one",
+        );
+        assert_eq!(
+            run(),
+            "the-rolled-out-one",
+            "the login ran another claude than the one every box runs"
         );
     }
 
