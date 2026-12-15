@@ -1560,6 +1560,8 @@ mod tests {
         "asks",
         // The fleet's Playwright browsers (SKEIN-1341).
         "browsers",
+        // The link naming the build the doorway starts (SKEIN-1557).
+        "current",
         // The fleet's agent CLI and Rust toolchain versions (SKEIN-1372).
         "depot",
         "detached",
@@ -1568,7 +1570,10 @@ mod tests {
         "jobs",
         "plugin",
         "plugin-turn-state",
+        // The link naming the build before it, and each build's own directory (SKEIN-1557).
+        "previous",
         "private",
+        "releases",
         "src",
         "substrate",
         "toolchain",
