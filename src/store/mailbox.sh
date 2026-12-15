@@ -133,6 +133,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?'; }
 # lists them for a question or a disk ask, and the compaction keeper lists a rule ask still waiting.
 # Every other answer is mail: an answer from the owner, and skein's refusal, which the agent cannot
 # know until it is told. Design §2.7 of docs/designs/one-outbox.md gives the table, kind by kind.
+# A write's `revoked` is either (SKEIN-1517, slice 8): the owner's Revoke is mail, and a grant the
+# box gave back by withdrawing it is not. skein tells the two apart by `by`, which names the box's
+# withdrawal on the second alone (`gitgate::revoke_as`).
 for_me_unseen='
   (.from // "") != $v
   and (.to // "") == $v
@@ -142,6 +145,7 @@ owner_for_me='
   ((.to // "broadcast") as $to | $to == "broadcast" or $to == $v)
   and ((.answers.queue? // "") != "permission")
   and ((.answers.state? // "") as $s | $s != "received" and $s != "withdrawn" and $s != "superseded")
+  and (((.answers.state? // "") == "revoked" and (.answers.by? // "") != "") | not)
 '
 # An address no reader delivers: the three that were retired, and none at all.
 retired_address='

@@ -235,7 +235,7 @@ pub fn judge(
                 ))
             }
             Ok(Some(d)) if d.state == "granted" && d.revoked.is_empty() => {
-                if let Err(why) = super::revoke(box_name, &d.repo) {
+                if let Err(why) = super::grants::revoke_as(box_name, &d.repo, Some(&env.id)) {
                     return refused(format!(
                         "skein could not give back the grant write request {target} was given \
                          ({why})"
@@ -539,8 +539,14 @@ fn decision(box_name: &str, id: &str) -> Option<Request> {
 ///
 /// Returns when the record says it was revoked, which the answer is stamped with. `at` is when,
 /// or now: `crate::inbox::carry_old_revocations` passes the time of a revocation the box was told
-/// before records carried one. The caller holds the box's inbox lock.
-pub fn record_revoked(box_name: &str, id: &str, at: Option<&str>) -> Result<String, String> {
+/// before records carried one. `by` is the box's withdrawal that gave the grant back, or `None`
+/// for the owner's revoke ([`super::grants::revoke_as`]). The caller holds the box's inbox lock.
+pub fn record_revoked(
+    box_name: &str,
+    id: &str,
+    at: Option<&str>,
+    by: Option<&str>,
+) -> Result<String, String> {
     let path = decision_path(box_name, id).ok_or_else(|| format!("unusable request id {id:?}"))?;
     let Some(mut done) = decision_or_why(box_name, id)? else {
         return Err(format!("no decision is recorded for {id}"));
@@ -552,6 +558,7 @@ pub fn record_revoked(box_name: &str, id: &str, at: Option<&str>) -> Result<Stri
         return Err(format!("write request {id} is {}, not granted", done.state));
     }
     done.revoked = at.map_or_else(|| chrono::Utc::now().to_rfc3339(), str::to_string);
+    done.revoked_by = by.unwrap_or_default().to_string();
     write_decision(&path, &done)?;
     Ok(done.revoked)
 }
@@ -572,8 +579,14 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
                     "denied" => ("denied", &r.decided),
                     _ => return None,
                 };
+                // A grant the box gave back names its withdrawal, as `revoke_as` first wrote it.
+                let by =
+                    (state == "revoked" && !r.revoked_by.is_empty()).then(|| r.revoked_by.clone());
                 Some((
-                    crate::mailbox::answers_to(KIND, &r.id, state),
+                    crate::mailbox::Answers {
+                        by,
+                        ..crate::mailbox::answers_to(KIND, &r.id, state)
+                    },
                     crate::mailbox::stamp_of(when),
                 ))
             })
@@ -1399,6 +1412,7 @@ mod tests {
             state: state.into(),
             blocked: String::new(),
             revoked: String::new(),
+            revoked_by: String::new(),
             access: None,
             refusal: None,
         })
@@ -1688,6 +1702,71 @@ mod tests {
             .map(|(_, r, _)| r.why)
             .expect("a second withdrawal is refused");
         assert!(why.contains("already taken back"), "{why}");
+    }
+
+    /// **A grant the box gave back says so; one the owner took back does not** (one-outbox §2.7).
+    ///
+    /// Both read `revoked`. The box's own give-back tells its agent only what it did, so its
+    /// answer names the withdrawal in `by`, and the box's `mailbox.sh` leaves it out of the mail;
+    /// the owner's Revoke is news, and carries no `by`. Read from the box's inbox, as the hooks read
+    /// it, and from `recorded_answers`, which puts a lost answer back: a `by` only the first write
+    /// carried would turn the give-back into the owner's revoke the first time the answer is lost.
+    ///
+    /// What would make it fail: `judge` revoking without naming the withdrawal (`revoke` in place of
+    /// `revoke_as`), `record_revoked` dropping `by`, or `recorded_answers` not reading it back.
+    #[test]
+    fn a_grant_the_box_gave_back_names_its_withdrawal_and_the_owners_revoke_does_not() {
+        let (_lock, dir, _env) = fresh_fleet();
+        let name = crate::util::Name::new("web-main").unwrap();
+        let inbox = dir.join("home/boxes/web-main/inbox");
+        std::fs::create_dir_all(&inbox).unwrap();
+        let given_back = asked_by("web-main", "w-55555555", "acme/thing", "pending");
+        decide(&given_back, true, Some(24)).expect("granted");
+        let taken = asked_by("web-main", "w-66666666", "acme/other", "pending");
+        decide(&taken, true, Some(24)).expect("granted");
+
+        withdrawal("web-main", "x-55555555", &given_back.id);
+        crate::inbox::copy_box(&name).expect("copied");
+        super::super::revoke("web-main", "acme/other").expect("revoked by the owner");
+
+        let told = || -> Vec<(String, String, Option<String>)> {
+            let mut out: Vec<_> = std::fs::read_dir(&inbox)
+                .unwrap()
+                .flatten()
+                .filter_map(|f| {
+                    let m: serde_json::Value =
+                        serde_json::from_str(&std::fs::read_to_string(f.path()).ok()?).ok()?;
+                    serde_json::from_value::<crate::mailbox::Answers>(m["answers"].clone()).ok()
+                })
+                .filter(|a| a.queue == "write" && a.state == "revoked")
+                .map(|a| (a.request, a.state, a.by))
+                .collect();
+            out.sort();
+            out
+        };
+        let want = vec![
+            (
+                given_back.id.clone(),
+                "revoked".to_string(),
+                Some("x-55555555".to_string()),
+            ),
+            (taken.id.clone(), "revoked".to_string(), None),
+        ];
+        assert_eq!(told(), want, "as the box's inbox has them");
+        let file = inbox.join(format!("answer.write.{}.revoked.json", given_back.id));
+        let m: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(
+            m["body"],
+            "write request w-55555555, revoked by x-55555555: your withdrawal gave its grant back"
+        );
+        let mut recorded: Vec<_> = recorded_answers(&name)
+            .into_iter()
+            .filter(|(a, _)| a.state == "revoked")
+            .map(|(a, _)| (a.request, a.state, a.by))
+            .collect();
+        recorded.sort();
+        assert_eq!(recorded, want, "as a lost answer would be written again");
     }
 
     /// The fleet of 2026-11-13: no GitHub App, and no stored token covering the repository a box

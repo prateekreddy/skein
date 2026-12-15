@@ -51,6 +51,11 @@ pub struct Request {
     /// **As [`list`] returns it, this is the host's**, like `state`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub revoked: String,
+    /// The id of the box's own withdrawal that gave the grant back (SKEIN-1517, slice 8), or empty
+    /// when the owner revoked it. The box's inbox answer carries it as `by`, which is how the box
+    /// tells what it did from what the owner did. **The host's**, like `revoked`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub revoked_by: String,
     /// Why a pending request cannot be granted yet: one sentence for the cockpit, empty when there
     /// is nothing to say. **Set by [`list`] from the host's own state and never read from the
     /// box's file**, which may say anything here.

@@ -151,7 +151,8 @@ pub struct Answers {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
     /// For `withdrawn` and `superseded`: the id of the box's envelope that ended the request, its
-    /// withdrawal or the request that replaced it (SKEIN-1517).
+    /// withdrawal or the request that replaced it (SKEIN-1517). For a write's `revoked`: the box's
+    /// withdrawal that gave the grant back, and none when the owner revoked it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
 }
@@ -179,7 +180,8 @@ pub const STATES: &[(&str, &[&str])] = &[
     ),
     // A write request, filed in the box's outbox (`crate::gitgate`, SKEIN-1517 slice 8): `granted`
     // and later `revoked`, or `denied`; `withdrawn` or `superseded` when the box ended it while it
-    // waited. A granted one the box withdraws is `revoked`: it gave the grant back.
+    // waited. A granted one the box withdraws is `revoked`, with `by` naming the withdrawal: it
+    // gave the grant back.
     (
         "write",
         &[
@@ -557,7 +559,15 @@ pub fn answer_body(a: &Answers) -> String {
                     a.why.as_deref().unwrap_or("no reason given")
                 )
             }
-            // `granted`, `denied` and `revoked` in the words every request is answered in.
+            // The box's own withdrawal gave the grant back (`gitgate::revoke_as`).
+            "revoked" if a.by.is_some() => {
+                return format!(
+                    "write request {id}, revoked by {}: your withdrawal gave its grant back",
+                    a.by.as_deref().unwrap_or_default()
+                )
+            }
+            // `granted`, `denied` and the owner's `revoked` in the words every request is answered
+            // in.
             _ => {}
         }
     }
@@ -1647,10 +1657,15 @@ mod tests {
     /// `docs/designs/one-outbox.md`). `received` says skein has what the box filed, and
     /// `withdrawn` and `superseded` are what the box's own withdrawal or newer ask made.
     ///
+    /// A write's `revoked` is both (SKEIN-1517, slice 8): the owner's Revoke is mail, and a grant
+    /// the box's own withdrawal gave back, whose answer names that withdrawal in `by`, is not.
+    ///
     /// What would make it fail: `owner_for_me` letting a `received`, `withdrawn` or `superseded`
-    /// answer through (`stop-check` blocks on it, the first assertion); or leaving out an answer
-    /// that is mail, the owner's or a refusal, by any of the kinds (the second). Watched: with the
-    /// state clause removed from `owner_for_me`, `stop-check` blocked on all seven.
+    /// answer through, or a `revoked` that names the box's withdrawal (`stop-check` blocks on it,
+    /// the first assertion); or leaving out an answer that is mail, the owner's or a refusal, by
+    /// any of the kinds, the owner's `revoked` among them (the second). Watched: with the state
+    /// clause removed from `owner_for_me`, `stop-check` blocked on all seven; with the `by` clause
+    /// removed, on the box's own give-back.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_answer_that_asks_nothing_of_the_agent_is_no_mail_and_holds_up_no_stop() {
@@ -1673,8 +1688,12 @@ mod tests {
         };
         let inbox = home.join(".box-script").join("state").join("inbox");
         fs::create_dir_all(&inbox).unwrap();
-        let answer = |queue: &str, id: &str, state: &str| {
-            let a = answers_to(queue, id, state);
+        let answers = |queue: &str, id: &str, state: &str, by: Option<&str>| Answers {
+            by: by.map(str::to_string),
+            ..answers_to(queue, id, state)
+        };
+        let answer = |queue: &str, id: &str, state: &str, by: Option<&str>| {
+            let a = answers(queue, id, state, by);
             let m = serde_json::json!({"from": "skein", "to": "boxB", "kind": "answer",
                 "body": answer_body(&a), "ts": "2026-12-15T10:00:00Z", "answers": a});
             fs::write(
@@ -1684,16 +1703,21 @@ mod tests {
             .unwrap();
         };
         let quiet = [
-            ("question", "q-1", "received"),
-            ("question", "q-2", "withdrawn"),
-            ("question", "q-3", "superseded"),
-            ("disk", "d-1", "received"),
-            ("disk", "d-2", "withdrawn"),
-            ("disk", "d-3", "superseded"),
-            ("rule", "p-1", "received"),
+            ("question", "q-1", "received", None),
+            ("question", "q-2", "withdrawn", None),
+            ("question", "q-3", "superseded", None),
+            ("disk", "d-1", "received", None),
+            ("disk", "d-2", "withdrawn", None),
+            ("disk", "d-3", "superseded", None),
+            ("rule", "p-1", "received", None),
+            ("write", "w-1", "received", None),
+            ("write", "w-2", "withdrawn", Some("x-2")),
+            ("write", "w-3", "superseded", Some("w-9")),
+            // A grant the box's own withdrawal gave back (`gitgate::revoke_as`).
+            ("write", "w-4", "revoked", Some("x-4")),
         ];
-        for (q, id, st) in quiet {
-            answer(q, id, st);
+        for (q, id, st, by) in quiet {
+            answer(q, id, st, by);
         }
         let stop = run("stop-check");
         assert_eq!(
@@ -1707,30 +1731,35 @@ mod tests {
             .is_empty());
 
         let told = [
-            ("question", "q-4", "dismissed"),
-            ("question", "q-5", "refused"),
-            ("disk", "d-4", "approved"),
-            ("disk", "d-5", "denied"),
-            ("disk", "d-6", "refused"),
-            ("rule", "p-2", "approved"),
-            ("rule", "p-3", "refused"),
-            ("package", "k-1", "installed"),
-            ("withdraw", "x-1", "refused"),
+            ("question", "q-4", "dismissed", None),
+            ("question", "q-5", "refused", None),
+            ("disk", "d-4", "approved", None),
+            ("disk", "d-5", "denied", None),
+            ("disk", "d-6", "refused", None),
+            ("rule", "p-2", "approved", None),
+            ("rule", "p-3", "refused", None),
+            ("package", "k-1", "installed", None),
+            ("withdraw", "x-1", "refused", None),
+            ("write", "w-5", "granted", None),
+            ("write", "w-6", "denied", None),
+            // The owner's Revoke, which names no withdrawal.
+            ("write", "w-7", "revoked", None),
+            ("write", "w-8", "refused", None),
         ];
-        for (q, id, st) in told {
-            answer(q, id, st);
+        for (q, id, st, by) in told {
+            answer(q, id, st, by);
         }
         let stop = run("stop-check");
         assert_eq!(stop.status.code(), Some(2), "stop-check let an answer by");
         let said = String::from_utf8_lossy(&stop.stderr).to_string();
-        for (q, id, st) in told {
-            let a = answers_to(q, id, st);
+        for (q, id, st, by) in told {
+            let a = answers(q, id, st, by);
             assert!(
                 said.contains(&answer_body(&a)),
                 "{q} {id} {st} was not mail: {said}"
             );
         }
-        for (q, id, _) in quiet {
+        for (q, id, _, _) in quiet {
             assert!(!said.contains(id), "{q} {id} was mail: {said}");
         }
     }

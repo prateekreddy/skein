@@ -271,7 +271,7 @@ pub fn carry_old_revocations() -> usize {
                     .into_iter()
                     .any(|(a, _)| a.request == id && a.state == "revoked");
                 let at = (!ts.is_empty()).then_some(ts.as_str());
-                crate::gitgate::record_revoked(name.as_str(), &id, at).map(|_| !had)
+                crate::gitgate::record_revoked(name.as_str(), &id, at, None).map(|_| !had)
             });
             match carried {
                 Ok(true) => stamped += 1,
