@@ -1560,7 +1560,10 @@ mod tests {
         // The fallback is what makes this safe for a cross-runtime takeover, whose target has no
         // native transcript of its own and must not be left with a failed command.
         assert!(
-            restored.contains("|| claude"),
+            restored
+                .split("--continue || ")
+                .nth(1)
+                .is_some_and(|fallback| fallback.contains("claude --name")),
             "a box with nothing to continue must still start: {restored}"
         );
         env::remove_var("SKEIN_HOME");
@@ -2974,10 +2977,14 @@ mod tests {
         // The raw template, `{box}` unresolved — `for_box` fills it in at the call sites above,
         // where the name is known. Asserted as a template on purpose: the placeholder being here is
         // what gives `for_box` something to do, and its absence would silently un-name every box.
-        assert_eq!(
-            agent_resume_cmd("claude"),
-            "claude --name '{box}' --plugin-dir {plugin} --continue || claude --name '{box}' \
-             --plugin-dir {plugin}"
+        // What the fallback says when it runs is `runtime`'s
+        // `a_failed_continue_says_so_in_the_pane_and_to_the_new_session`.
+        let resume = agent_resume_cmd("claude");
+        assert!(
+            resume.starts_with("claude --name '{box}' --plugin-dir {plugin} --continue || ")
+                && resume
+                    .contains("claude --name '{box}' --plugin-dir {plugin} --append-system-prompt"),
+            "{resume}"
         );
         assert_eq!(agent_resume_cmd("shell"), "shell");
         // shell requires the same durable-session substrate; it never opens a reload-fragile shell.

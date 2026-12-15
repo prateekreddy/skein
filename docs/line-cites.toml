@@ -1881,11 +1881,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"could not be written on this machine: {e}. Nothing of this file was kept, and the files \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/runtime.rs:54"]
-line = "pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &["
+["src/runtime.rs:70"]
+line = "pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[RuntimeAdapter {"
 cited_by = ["docs/decisions/harness-as-a-plugin.md"]
 
-["src/runtime.rs:116"]
+["src/runtime.rs:149"]
 line = "format!(\"unsupported runtime {id:?}; available: {available}\")"
 cited_by = ["docs/recovery-survey.md"]
 
