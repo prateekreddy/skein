@@ -261,7 +261,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        let inbox = home.join("boxes/web-main/inbox");
+        let inbox = crate::state::boxes::inbox(&home, "web-main");
         std::fs::create_dir_all(&inbox).unwrap();
         let ask = crate::asks::Ask {
             id: "q-1e5e0000".into(),
@@ -319,7 +319,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         for b in ["web-main", "api-main"] {
-            std::fs::create_dir_all(home.join("boxes").join(b).join("inbox")).unwrap();
+            std::fs::create_dir_all(crate::state::boxes::of_box(&home, b).join("inbox")).unwrap();
         }
         let ask = crate::asks::Ask {
             id: "q-10c40000".into(),
@@ -329,7 +329,7 @@ mod tests {
             ..Default::default()
         };
         crate::asks::answer(&ask, &crate::asks::Reply::Answer("Keep it".into())).expect("answered");
-        let inbox = home.join("boxes/api-main/inbox");
+        let inbox = crate::state::boxes::inbox(&home, "api-main");
         for e in std::fs::read_dir(&inbox).unwrap().flatten() {
             std::fs::remove_file(e.path()).unwrap();
         }

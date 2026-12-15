@@ -312,7 +312,7 @@ fn stamped_launcher() -> String {
     BOX_SESSION_SH.replace(LAUNCHER_REVISION_MARK, &launcher_revision())
 }
 
-/// What the launcher left in `file` in `name`'s host state directory at its last start, trimmed,
+/// What the launcher left at `path` in a box's host state directory at its last start, trimmed,
 /// or empty when there is nothing there to read.
 ///
 /// A start-time result the launcher could not know before it ran, kept where a box cannot rewrite
@@ -321,12 +321,11 @@ fn stamped_launcher() -> String {
 /// the host and in the sandbox, so this is a read, not a crossing. Looked for twice, 10 ms apart,
 /// because the launcher renames the file into place on the virtiofs share, where a file being
 /// replaced can briefly fail to open (SKEIN-1553).
-pub(super) fn launcher_left(name: &Name, file: &str) -> String {
-    let path = std::path::Path::new(&box_state(name)).join(file);
-    std::fs::read_to_string(&path)
+pub(super) fn launcher_left(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path)
         .or_else(|_| {
             std::thread::sleep(Duration::from_millis(10));
-            std::fs::read_to_string(&path)
+            std::fs::read_to_string(path)
         })
         .map(|said| said.trim().to_string())
         .unwrap_or_default()
@@ -338,7 +337,8 @@ pub(super) fn launcher_left(name: &Name, file: &str) -> String {
 /// answer, or no file. It used to be printed as a `SKEIN_SIGNALS` line and parsed back out of the
 /// start's output (SKEIN-1518, slice 5).
 pub fn signals_said(name: &Name) -> Option<String> {
-    Some(launcher_left(name, "signals.state")).filter(|said| !said.is_empty())
+    let path = crate::state::boxes::signals_state(&skein_home(), name.as_str());
+    Some(launcher_left(&path)).filter(|said| !said.is_empty())
 }
 
 /// What a running box's row says of the signal wall when its record holds no `SKEIN_SIGNALS`
@@ -949,7 +949,7 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&home));
         let inputs = crate::place::WallsBorn {
             fleet_root: "/boxes".into(),
             root: "/boxes/web-main".into(),
@@ -1024,7 +1024,10 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let files = kit_files();
         assert_eq!(files[0].0, "skein-startup.sh");
         let older: Vec<String> = files
@@ -1074,7 +1077,10 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let files = kit_files();
         let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
         for expected in [
@@ -1225,7 +1231,10 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let born_uncovered = crate::place::PlaceRecord {
             launcher: launcher_revision(),
             exposure: Some("uncovered".into()),

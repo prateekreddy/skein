@@ -2104,6 +2104,7 @@ mod tests {
     #[test]
     fn a_link_to_the_default_fleet_root_names_it() {
         let scratch = tempdir();
+        // state-paths: the default fleet root `/boxes`, spelled under a scratch directory
         let default = scratch.join("boxes");
         let other = scratch.join("elsewhere");
         fs::create_dir_all(&default).unwrap();

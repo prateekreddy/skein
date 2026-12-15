@@ -117,13 +117,13 @@ pub const CLEAN_SIBLINGS_FRESH: Duration = Duration::from_secs(180);
 
 /// Where the file lives for one box, given that box's state directory.
 pub fn signal_path(state: &Path) -> PathBuf {
-    state.join("signals").join("resources.json")
+    crate::state::boxes::signal_in(state)
 }
 
 /// Where one box's own spend lives, beside [`signal_path`] in the same read-only directory
 /// (SKEIN-1384).
 pub fn usage_path(state: &Path) -> PathBuf {
-    signal_path(state).with_file_name("usage.json")
+    crate::state::boxes::usage_in(state)
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -5489,7 +5489,7 @@ mod tests {
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         let ts = format!("{}T00:00:01Z", Utc::now().format("%Y-%m-%d"));
         let put = |rel: &str, body: String| {
-            let p = home.join("boxes").join(rel);
+            let p = crate::state::boxes::of_box(&home, rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
         };
@@ -5505,7 +5505,7 @@ mod tests {
             "beta/claude-projects/-w/s2.jsonl",
             turn_line("m3", &ts, 10_000, 0),
         );
-        std::fs::create_dir_all(home.join("boxes/gamma")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::of_box(&home, "gamma")).unwrap();
         let report = crate::usage::refresh().expect("the fixture fleet reads");
         (pins, report)
     }
@@ -5605,7 +5605,7 @@ mod tests {
         };
         assert!(crate::usage::price_of("claude-sonnet-5-6", false).is_none());
         let put = |rel: &str, body: String| {
-            let p = home.join("boxes").join(rel);
+            let p = crate::state::boxes::of_box(&home, rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
         };

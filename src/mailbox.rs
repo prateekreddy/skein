@@ -266,7 +266,7 @@ fn state_is_known(queue: &str, state: &str) -> bool {
 /// Takes a [`Name`] because the name becomes a path component (SKEIN-537): the check is at
 /// [`send_message`], where every caller's name enters, and this cannot be reached without it.
 pub fn owner_inbox(box_name: &Name) -> PathBuf {
-    PathBuf::from(crate::fleet::box_state(box_name)).join("inbox")
+    crate::state::boxes::inbox(&crate::config::skein_home(), box_name.as_str())
 }
 
 /// What a message says it is from, as a surface should show it.
@@ -1056,15 +1056,18 @@ mod tests {
         crate::testutil::register_store(&store, &["web", "other"]);
         // The control: a broadcast here does reach both boxes.
         super::send_message("broadcast", "note", "control").unwrap();
-        assert!(home.join("boxes/other-box/inbox").exists());
-        std::fs::remove_dir_all(home.join("boxes")).unwrap();
+        assert!(crate::state::boxes::inbox(&home, "other-box").exists());
+        std::fs::remove_dir_all(crate::state::boxes::root(&home)).unwrap();
         for to in ["broadcast", "", "../other"] {
             assert!(
                 super::send_answer(to, "write", "20260924-1-1", "granted", None, "").is_err(),
                 "an answer to {to:?} was accepted"
             );
         }
-        assert!(!home.join("boxes").exists(), "an inbox was written");
+        assert!(
+            !crate::state::boxes::root(&home).exists(),
+            "an inbox was written"
+        );
     }
     use super::*;
     #[allow(unused_imports)]
@@ -2391,7 +2394,7 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        let inbox = home.join("boxes/web-main/inbox");
+        let inbox = crate::state::boxes::inbox(&home, "web-main");
         std::fs::create_dir_all(&inbox).unwrap();
         let a = |queue: &str, id: &str, state: &str| Answers {
             schema: ANSWERS_SCHEMA,

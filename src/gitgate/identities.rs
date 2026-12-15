@@ -1067,7 +1067,10 @@ mod tests {
     #[test]
     fn before_the_file_the_read_token_and_the_app_are_one_identity_and_a_write_keeps_them() {
         let (_lock, home, mut env) = fresh_home();
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         set_read_pat("skein-test-read").unwrap();
         let mut config = crate::config::load_config();
         config.github_app_id = "12345".into();
@@ -1113,7 +1116,10 @@ mod tests {
     #[test]
     fn a_new_token_goes_to_the_identity_of_its_repository() {
         let (_lock, home, mut env) = fresh_home();
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         std::fs::write(
             home.join("identities.json"),
             r#"{"identities":[{"id":"me","name":"me"},{"id":"work","name":"work"}]}"#,

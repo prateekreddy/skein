@@ -1358,7 +1358,7 @@ mod tests {
     /// Every message file in each box's owner inbox under `home`, as `(box, message)`.
     fn inbox_messages(home: &std::path::Path) -> Vec<(String, serde_json::Value)> {
         let mut out: Vec<(String, String, serde_json::Value)> = Vec::new();
-        let Ok(boxes) = std::fs::read_dir(home.join("boxes")) else {
+        let Ok(boxes) = std::fs::read_dir(crate::state::boxes::root(home)) else {
             return Vec::new();
         };
         for b in boxes.flatten() {
@@ -1408,7 +1408,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/other-box/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "other-box")).unwrap();
         // The sandbox this skein stands in, so the crossing needs no hop and the seam's stand-in is
         // what runs.
         std::fs::write(
@@ -1954,8 +1954,8 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        std::fs::create_dir_all(home.join("boxes/other-box/inbox")).unwrap();
-        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "other-box")).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::inbox(&home, "web-main")).unwrap();
 
         for (id, approve, word) in [
             ("20260924-100000-1", true, "granted"),

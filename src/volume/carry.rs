@@ -158,7 +158,7 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
             .iter()
             .map(|c| bytes_under(c, &HashSet::new()))
             .sum::<u64>();
-        let state = home.join("boxes").join(&key);
+        let state = crate::state::boxes::of_box(&home, &key);
         let held: u64 = ["claude-projects", "rules.jsonl", "repo-id"]
             .iter()
             .map(|part| bytes_under(&state.join(part), &HashSet::new()))
