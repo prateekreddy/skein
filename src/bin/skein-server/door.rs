@@ -92,6 +92,23 @@ pub(super) async fn gate(
         // and not on being served: `open_to_all` would otherwise promote anything that can spell
         // `GET /`, which is every flooder, and the doorstep would bound nothing.
         let _ = KNOCK.try_with(|knock| knock.prove());
+        // A change the command line asked for is said in the server's log, with the verb that
+        // asked (SKEIN-1519): the log is then where "who wrote this" is answered, now that the
+        // terminal's verbs write through here. Only after the token, so a stranger cannot write
+        // lines into it, and only a verb's characters, so nobody can write a line that is not one.
+        if let Some(verb) = request
+            .headers()
+            .get(skein::fleet::VERB_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty() && v.len() <= 32)
+            .filter(|v| v.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'))
+        {
+            eprintln!(
+                "skein-server: `skein {verb}` from the command line: {} {}",
+                request.method(),
+                request.uri().path()
+            );
+        }
         return next.run(request).await;
     }
     if open_to_all(request.uri().path()) {

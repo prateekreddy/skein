@@ -294,6 +294,19 @@ fn print_help() {
     print!("{HELP}");
 }
 
+/// What `POST /api/repos` answers that `skein add` reads: the repo it registered. The rest of the
+/// answer is the cockpit's (the slug and the token note for its dialog).
+#[derive(serde::Deserialize)]
+struct AddedRepo {
+    repo: skein::repos::Repo,
+}
+
+/// What `POST /api/repos/:id/record-arrival` answers: the code that starts the repo where it went.
+#[derive(serde::Deserialize)]
+struct Answered {
+    answer: String,
+}
+
 /// `skein add <git-url> [--id <id>]` — register a repo so skein can launch + observe boxes for it
 /// with zero repo-side setup. skein makes and manages the repo's store, under its own home.
 fn cmd_add(source: &str, opts: &[String]) -> Result<(), String> {
@@ -317,7 +330,17 @@ fn cmd_add(source: &str, opts: &[String]) -> Result<(), String> {
                 .into(),
         );
     }
-    let repo = skein::repos::add_repo(source, id.as_deref())?;
+    let repo = match skein::fleet::server_for("add")? {
+        Some(server) => {
+            let added: AddedRepo = server.call(
+                "POST",
+                "/api/repos",
+                serde_json::json!({ "source": source, "id": id.unwrap_or_default() }),
+            )?;
+            added.repo
+        }
+        None => skein::repos::add_repo(source, id.as_deref())?,
+    };
     println!("{BOLD}added{RESET} {CYAN}{}{RESET}", repo.id);
     println!("  {DIM}source{RESET}  {}", repo.source);
     println!(
@@ -381,11 +404,24 @@ fn cmd_add_local(args: &[String]) -> Result<(), String> {
             }
         }
     }
-    let start = match copy.as_deref() {
-        Some(from) => skein::repos::LocalStart::Copy(from),
-        None => skein::repos::LocalStart::Empty,
+    let added: skein::repos::MachineOnlyAdded = match skein::fleet::server_for("add")? {
+        Some(server) => server.call(
+            "POST",
+            "/api/repos",
+            serde_json::json!({ "local": {
+                "name": name,
+                "start": if copy.is_some() { "copy" } else { "empty" },
+                "from": copy.as_deref().unwrap_or_default(),
+            } }),
+        )?,
+        None => {
+            let start = match copy.as_deref() {
+                Some(from) => skein::repos::LocalStart::Copy(from),
+                None => skein::repos::LocalStart::Empty,
+            };
+            skein::repos::add_machine_only_repo(name, start)?
+        }
     };
-    let added = skein::repos::add_machine_only_repo(name, start)?;
     let repo = &added.repo;
     println!(
         "{BOLD}added{RESET} {CYAN}{}{RESET}, which lives only on this machine",
@@ -481,22 +517,31 @@ fn human_bytes(bytes: u64) -> String {
 /// one. It used to unregister alone, and every box of the repo was left running with no repo, to
 /// lose its token at the next refresh. The boxes are the ones the cockpit's page would list.
 fn cmd_remove(id: &str, confirm: Option<&str>) -> Result<(), String> {
-    let boxes: Vec<String> = skein::board::load_views()
-        .into_iter()
-        .filter(|v| v.repo == id)
-        .map(|v| v.name)
-        .collect();
-    let removed = skein::repos::remove_repo_and_boxes(
-        id,
-        &boxes,
-        confirm,
-        skein::repos::Confirm::Flag,
-        |name| {
-            eprintln!("{DIM}skein:{RESET} deleting {name}…");
-            skein::sandbox::destroy_box(&skein::util::Name::checked(name)?)
-        },
-    )
-    .map_err(|refused| refused.why().to_string())?;
+    let removed: skein::repos::RemovedRepo = match skein::fleet::server_for("remove")? {
+        Some(server) => server.call(
+            "DELETE",
+            &format!("/api/repos/{}", skein::fleet::path_segment(id)),
+            serde_json::json!({ "name": confirm.unwrap_or_default(), "confirm": "flag" }),
+        )?,
+        None => {
+            let boxes: Vec<String> = skein::board::load_views()
+                .into_iter()
+                .filter(|v| v.repo == id)
+                .map(|v| v.name)
+                .collect();
+            skein::repos::remove_repo_and_boxes(
+                id,
+                &boxes,
+                confirm,
+                skein::repos::Confirm::Flag,
+                |name| {
+                    eprintln!("{DIM}skein:{RESET} deleting {name}…");
+                    skein::sandbox::destroy_box(&skein::util::Name::checked(name)?)
+                },
+            )
+            .map_err(|refused| refused.why().to_string())?
+        }
+    };
     let repo = removed.repo;
     let gone = match removed.deleted.len() {
         0 => String::new(),
@@ -520,21 +565,14 @@ fn cmd_remove(id: &str, confirm: Option<&str>) -> Result<(), String> {
 /// every running box of the repo stopped, then the GitHub tokens taken out of every box of it
 /// (SKEIN-1667). Nothing else is deleted.
 fn cmd_archive(id: &str) -> Result<(), String> {
-    let live = skein::fleet::fleet_liveness();
-    let boxes: Vec<String> = skein::board::load_views()
-        .into_iter()
-        .filter(|v| v.repo == id)
-        .map(|v| v.name)
-        .collect();
-    let running: Vec<String> = boxes
-        .iter()
-        .filter(|name| live.get(*name).copied().unwrap_or(false))
-        .cloned()
-        .collect();
-    let archived = skein::repos::archive_repo(id, &boxes, &running, |name| {
-        eprintln!("{DIM}skein:{RESET} stopping {name}…");
-        skein::sandbox::stop_box(&skein::util::Name::checked(name)?)
-    })?;
+    let archived: skein::repos::ArchivedRepo = match skein::fleet::server_for("archive")? {
+        Some(server) => server.call(
+            "POST",
+            &format!("/api/repos/{}/archive", skein::fleet::path_segment(id)),
+            serde_json::json!({ "archived": true }),
+        )?,
+        None => archive_here(id)?,
+    };
     let stopped = match archived.stopped.len() {
         0 => String::new(),
         n => format!(", {n} box{} stopped", if n == 1 { "" } else { "es" }),
@@ -550,9 +588,39 @@ fn cmd_archive(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// [`cmd_archive`] with no server to ask: what `POST /api/repos/:id/archive` does, in this process.
+fn archive_here(id: &str) -> Result<skein::repos::ArchivedRepo, String> {
+    let live = skein::fleet::fleet_liveness();
+    let boxes: Vec<String> = skein::board::load_views()
+        .into_iter()
+        .filter(|v| v.repo == id)
+        .map(|v| v.name)
+        .collect();
+    let running: Vec<String> = boxes
+        .iter()
+        .filter(|name| live.get(*name).copied().unwrap_or(false))
+        .cloned()
+        .collect();
+    skein::repos::archive_repo(id, &boxes, &running, |name| {
+        eprintln!("{DIM}skein:{RESET} stopping {name}…");
+        skein::sandbox::stop_box(&skein::util::Name::checked(name)?)
+    })
+}
+
 /// `skein unarchive <repo>` — its boxes may start again. None is started here.
 fn cmd_unarchive(id: &str) -> Result<(), String> {
-    skein::repos::set_archived(id, false)?;
+    match skein::fleet::server_for("unarchive")? {
+        Some(server) => {
+            server.call::<skein::repos::ArchivedRepo>(
+                "POST",
+                &format!("/api/repos/{}/archive", skein::fleet::path_segment(id)),
+                serde_json::json!({ "archived": false }),
+            )?;
+        }
+        None => {
+            skein::repos::set_archived(id, false)?;
+        }
+    }
     println!(
         "{BOLD}unarchived{RESET} {CYAN}{id}{RESET} {DIM}(its boxes start again when started){RESET}"
     );
@@ -563,7 +631,20 @@ fn cmd_unarchive(id: &str) -> Result<(), String> {
 /// given the code the import there ended with, and say the code that starts it there
 /// (`docs/designs/move-a-repo.md` §6).
 fn cmd_repo_arrived(id: &str, code: &str) -> Result<(), String> {
-    let answer = skein::repos::confirm_arrival(id, code)?;
+    let answer = match skein::fleet::server_for("repo-arrived")? {
+        Some(server) => {
+            let said: Answered = server.call(
+                "POST",
+                &format!(
+                    "/api/repos/{}/record-arrival",
+                    skein::fleet::path_segment(id)
+                ),
+                serde_json::json!({ "code": code }),
+            )?;
+            said.answer
+        }
+        None => skein::repos::confirm_arrival(id, code)?,
+    };
     println!(
         "{BOLD}recorded{RESET} {CYAN}{id}{RESET} as moved: it is not unarchived here from now on.\n\
          On the machine it went to, run:\n  skein unarchive {id} --arrived {answer}"
@@ -574,7 +655,17 @@ fn cmd_repo_arrived(id: &str, code: &str) -> Result<(), String> {
 /// `skein unarchive <repo> --arrived <code>`: start a repo moved here once the machine it left has
 /// recorded it, and the boxes that were running there.
 fn cmd_finish_arrival(id: &str, code: &str) -> Result<(), String> {
-    let arrived = skein::sandbox::start_arrived_repo(id, code)?;
+    let arrived: skein::repos::Arrived = match skein::fleet::server_for("unarchive")? {
+        Some(server) => server.call(
+            "POST",
+            &format!(
+                "/api/repos/{}/finish-arrival",
+                skein::fleet::path_segment(id)
+            ),
+            serde_json::json!({ "code": code }),
+        )?,
+        None => skein::sandbox::start_arrived_repo(id, code)?,
+    };
     let started = match arrived.started.len() {
         0 => String::new(),
         n => format!(", {n} box{} started", if n == 1 { "" } else { "es" }),
@@ -588,7 +679,18 @@ fn cmd_finish_arrival(id: &str, code: &str) -> Result<(), String> {
 
 /// `skein bring-back <repo> [--confirm <repo>]`: run the copy a move left here again.
 fn cmd_bring_back(id: &str, confirm: Option<&str>) -> Result<(), String> {
-    skein::repos::bring_back(id, confirm)?;
+    match skein::fleet::server_for("bring-back")? {
+        Some(server) => {
+            server.call::<skein::repos::Repo>(
+                "POST",
+                &format!("/api/repos/{}/bring-back", skein::fleet::path_segment(id)),
+                serde_json::json!({ "name": confirm.unwrap_or_default() }),
+            )?;
+        }
+        None => {
+            skein::repos::bring_back(id, confirm)?;
+        }
+    }
     println!(
         "{BOLD}brought back{RESET} {CYAN}{id}{RESET} {DIM}(its boxes start again when started){RESET}"
     );
@@ -598,8 +700,17 @@ fn cmd_bring_back(id: &str, confirm: Option<&str>) -> Result<(), String> {
 /// `skein delete-copy <repo> [--confirm <repo>]`: list what the copy a move left here holds, and
 /// delete it when the repo's name is given again.
 fn cmd_delete_copy(id: &str, confirm: Option<&str>) -> Result<(), String> {
-    let boxes = skein::volume::repo_boxes(id);
-    let deleted = skein::sandbox::delete_copy_left_behind(id, &boxes, confirm)?;
+    let deleted: skein::repos::DeletedCopy = match skein::fleet::server_for("delete-copy")? {
+        Some(server) => server.call(
+            "POST",
+            &format!("/api/repos/{}/delete-copy", skein::fleet::path_segment(id)),
+            serde_json::json!({ "name": confirm.unwrap_or_default() }),
+        )?,
+        None => {
+            let boxes = skein::volume::repo_boxes(id);
+            skein::sandbox::delete_copy_left_behind(id, &boxes, confirm)?
+        }
+    };
     println!(
         "{BOLD}deleted{RESET} the copy of {CYAN}{id}{RESET} left here: {} path(s)",
         deleted.removed.len()
@@ -1911,7 +2022,16 @@ fn cmd_fleet_owner(rest: &[String]) -> Result<(), String> {
 
 fn cmd_stop(name: &skein::util::Name) -> Result<(), String> {
     eprintln!("{DIM}skein:{RESET} stopping {name}…");
-    skein::sandbox::stop_box(name)?;
+    match skein::fleet::server_for("stop")? {
+        Some(server) => {
+            server.call::<serde_json::Value>(
+                "POST",
+                &format!("/api/boxes/{}/stop", skein::fleet::path_segment(name)),
+                serde_json::json!({}),
+            )?;
+        }
+        None => skein::sandbox::stop_box(name)?,
+    }
     eprintln!(
         "{DIM}skein:{RESET} {name} is stopped — its checkout, branch and conversation are untouched"
     );

@@ -135,7 +135,7 @@ pub fn confirm_arrival(id: &str, given: &str) -> Result<String, String> {
 
 /// What starting a repo that arrived did: the record as it now stands, the boxes started, and the
 /// ones that would not.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Arrived {
     pub repo: Repo,
     pub started: Vec<String>,
@@ -295,7 +295,7 @@ pub fn sized(bytes: u64) -> String {
 }
 
 /// What deleting the copy left behind did.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeletedCopy {
     pub repo: Repo,
     pub removed: Vec<(PathBuf, u64)>,

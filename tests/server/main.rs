@@ -23,6 +23,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 mod asks;
+mod cliclient;
 mod door;
 mod fixture;
 mod fleet;

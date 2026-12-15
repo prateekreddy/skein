@@ -23,7 +23,7 @@ pub enum LocalStart<'a> {
 
 /// What [`add_machine_only_repo`] did: the repo it registered, and whether its master copy was
 /// one already on disk, kept from a repo of this name removed earlier.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MachineOnlyAdded {
     pub repo: Repo,
     /// Set when no new master copy was made: says what was kept instead.
