@@ -94,7 +94,7 @@ Archiving exists and does what a move needs first (SKEIN-1657). It writes the fl
 anything, so no box can start in between; every start refuses an archived repo's box
 (`src/repos/list.rs:569`, called from the create route, the restart, `fleet::start_box` and
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
-(`src/repos/list.rs:604`).
+(`src/repos/list.rs:603`).
 
 A move adds one field beside the flag (`src/repos/record.rs:116`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
@@ -210,7 +210,7 @@ That last case is the one an order cannot close, and it is your decision, never 
 over is never automatic (DECISIONS.md, H, 2026-11-23).
 
 As built (SKEIN-1749): asking the target is not built, even for a move that went to a paired
-machine over the link, so **Bring it back here** (`skein bring-back <id>`, `src/repos/moved.rs:223`)
+machine over the link, so **Bring it back here** (`skein bring-back <id>`, `src/repos/moved.rs:224`)
 is always the confirm-in-words case and takes the repo's name given
 again. **Delete the copy here** (`skein delete-copy <id>`) lists each path with its size and takes
 the name given again; its boxes go first as a box's Delete does, the row last. The repo page's two
