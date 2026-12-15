@@ -1160,6 +1160,16 @@ class Health(http.server.BaseHTTPRequestHandler):
 if BUILD.startswith("broken"):
     print("stand-in " + BUILD + " refusing to start", flush=True)
     raise SystemExit(1)
+# Which doorway started this one (SKEIN-1877): the `# fixture-doorway:` line of the script its
+# parent runs, or "as built" when it has none, appended to `$SKEIN_HOME/starts` with the build.
+try:
+    argv = open("/proc/%d/cmdline" % os.getppid()).read().split("\0")
+    said = [l for l in open(argv[1]).read().splitlines() if l.startswith('# fixture-doorway: ')]
+    under = said[0][len('# fixture-doorway: '):] if said else "as built"
+except (OSError, IndexError):
+    under = "unknown"
+with open(os.path.join(os.environ["SKEIN_HOME"], "starts"), "a") as f:
+    f.write(BUILD + " under " + under + "\n")
 if os.environ.get("LISTEN_FDS") == "1":
     server = http.server.HTTPServer(("", 0), Health, bind_and_activate=False)
     server.socket.close()
@@ -1198,6 +1208,12 @@ impl Install {
         fs::create_dir_all(home.join("private")).unwrap();
         fs::write(home.join("private/api-token"), format!("{TOKEN}\n")).unwrap();
         fs::write(root.join("server.py.in"), SERVER).unwrap();
+        // The doorway the fixture's checkout carries: the real one, until a test changes it.
+        fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/src/server-doorway.py"),
+            root.join("doorway.py"),
+        )
+        .unwrap();
         fs::write(root.join("meminfo"), "MemTotal: 4194304 kB\n").unwrap();
 
         let src = fleet_root.join(".skein/src");
@@ -1206,8 +1222,9 @@ impl Install {
             fs::write(&at, format!("#!/bin/sh\n{body}\n")).unwrap();
             fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
         };
-        // `git`: any call leaves a checkout carrying the REAL doorway, and the two questions the
-        // script asks of it are answered with the revision this run is "at".
+        // `git`: any call leaves a checkout carrying the doorway in `doorway.py` (the real one,
+        // unless a test changed it), and the two questions the script asks of it are answered
+        // with the revision this run is "at".
         stub(
             "git",
             format!(
@@ -1215,7 +1232,7 @@ impl Install {
                  cat '{doorway}' > '{src}/src/server-doorway.py'\n\
                  case \"$*\" in *rev-parse*|*describe*) cat '{rev}' ;; esac\nexit 0",
                 src = src.display(),
-                doorway = concat!(env!("CARGO_MANIFEST_DIR"), "/src/server-doorway.py"),
+                doorway = root.join("doorway.py").display(),
                 rev = root.join("rev").display(),
             ),
         );
@@ -1662,6 +1679,219 @@ fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
         "the links were left on the old build, so the retry would not try the new one first: \
          current -> {:?}",
         fleet.link("current")
+    );
+}
+
+/// What `release-state` says, one `key=value` a line, or empty when there is none.
+fn release_state(fleet: &Install) -> String {
+    fs::read_to_string(fleet.fleet_root.join(".skein/release-state")).unwrap_or_default()
+}
+
+/// **Roll back, then forward, with the doorway serving each build in turn** (SKEIN-1877).
+///
+/// Two good builds installed, then the two calls `update::roll_back` makes once it has found this
+/// server behind the doorway: `fleet::roll_releases` and `fleet::reload_server`. The test process
+/// is no doorway's child, so the doorway check before them cannot pass here; that check, and the
+/// route itself on a real server, are `tests/server/routes.rs`'s
+/// `the_roll_back_route_refuses_a_server_no_doorway_started_and_moves_nothing`.
+///
+/// What would make it fail: a roll that does not swap the links (the doorway restarts the same
+/// build, and the first wait fails); `release-state` not written as the person's roll back, or not
+/// removed by the roll forward; the forward not recognised after a roll back (it would write
+/// `rolled-back-by-person` again, naming the newer build as the one gone back to); a stale press
+/// accepted (the `Moved` assertion); or the reload restarting the doorway rather than re-execing it
+/// (the pid).
+#[test]
+fn rolling_back_and_forward_serves_each_build_in_turn() {
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(ok, "the first install did not succeed:\n{said}");
+    let (ok, said) = fleet.bootstrap("bbbb222", 20);
+    assert!(ok, "the second install did not succeed:\n{said}");
+    let door = fleet.door_pid().expect("the installs opened a door");
+
+    // This process, pointed at the fixture fleet the way the server behind its doorway is.
+    let mut pins = env_pins();
+    pins.set("SKEIN_HOME", &fleet.home);
+    pins.set("SKEIN_FLEET_ROOT", &fleet.fleet_root);
+    pins.set("SKEIN_SERVER_PORT", fleet.port.to_string());
+    fs::write(
+        fleet.home.join("config.json"),
+        format!("{{\n  \"fleet_sandbox\": \"{FLEET}\"\n}}\n"),
+    )
+    .unwrap();
+    let _real = skein::place::seam::real_crossings();
+
+    assert_eq!(
+        skein::fleet::previous_release().map(|r| r.name),
+        Some("aaaa111".to_string()),
+        "the build before is not what a Roll back would offer"
+    );
+    assert_eq!(
+        skein::fleet::roll_releases("aaaa111"),
+        Ok(skein::fleet::Rolled::Back)
+    );
+    assert!(
+        skein::fleet::reload_server(FLEET),
+        "no doorway took the reload"
+    );
+    assert!(
+        fleet.wait_answering("aaaa111"),
+        "after the roll back the cockpit answers as {:?}, not the build before",
+        fleet.answering()
+    );
+    assert_eq!(
+        (fleet.link("current"), fleet.link("previous")),
+        (
+            "releases/aaaa111".to_string(),
+            "releases/bbbb222".to_string()
+        ),
+        "the roll back did not leave the newer build as previous, to roll forward to"
+    );
+    let state = release_state(&fleet);
+    for line in [
+        "state=rolled-back-by-person",
+        "serving=aaaa111",
+        "previous=bbbb222",
+    ] {
+        assert!(
+            state.lines().any(|l| l == line),
+            "release-state does not say {line:?}:\n{state}"
+        );
+    }
+    // A page read before the roll offers the old `previous`, which is the build now serving.
+    assert_eq!(
+        skein::fleet::roll_releases("aaaa111"),
+        Err(skein::fleet::RollRefused::Moved),
+        "a press naming a build that is no longer `previous` was accepted"
+    );
+
+    assert_eq!(
+        skein::fleet::roll_releases("bbbb222"),
+        Ok(skein::fleet::Rolled::Forward)
+    );
+    assert!(
+        skein::fleet::reload_server(FLEET),
+        "no doorway took the second reload"
+    );
+    assert!(
+        fleet.wait_answering("bbbb222"),
+        "after the roll forward the cockpit answers as {:?}, not the newer build",
+        fleet.answering()
+    );
+    assert_eq!(
+        (fleet.link("current"), fleet.link("previous")),
+        (
+            "releases/bbbb222".to_string(),
+            "releases/aaaa111".to_string()
+        )
+    );
+    assert_eq!(
+        release_state(&fleet),
+        "",
+        "the roll forward left release-state, so the pane still says the cockpit was rolled back"
+    );
+    assert_eq!(
+        fleet.door_pid(),
+        Some(door),
+        "a roll replaced the doorway rather than reloading it across its socket"
+    );
+}
+
+/// **The new doorway goes live only after the new build answered, and the old one is kept**
+/// (SKEIN-1877, choice b). The fixture's checkout carries a doorway marked `v2`; each stand-in
+/// server records which doorway started it.
+///
+/// An update whose build never answers leaves the doorway that fell back where it is, with the new
+/// one only staged. An update whose build answers starts it behind the doorway that was already
+/// there, and only then reloads into `v2`, keeping the one it replaced as `.previous`.
+///
+/// What would make it fail: bootstrap.sh renaming the new doorway into place before the first
+/// reload, as it did (the first `bbbb222` start is under `v2`, and after `broken2` the doorway on
+/// disk is `v2`); no second reload (no start under `v2`); or the old file not kept (`.previous`).
+#[test]
+fn the_new_doorway_goes_live_only_after_the_new_build_answered() {
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(ok, "the first install did not succeed:\n{said}");
+    let first = fs::read_to_string(fleet.doorway()).unwrap();
+    assert!(
+        !first.contains("# fixture-doorway: v2"),
+        "the first install's doorway is already marked"
+    );
+    let marked = format!("{first}\n# fixture-doorway: v2\n");
+    fs::write(root.join("doorway.py"), &marked).unwrap();
+
+    let (ok, said) = fleet.bootstrap("broken2", 30);
+    assert!(
+        !ok,
+        "an update whose build exits at start succeeded:\n{said}"
+    );
+    assert!(
+        fleet.wait_answering("aaaa111"),
+        "the cockpit did not fall back to aaaa111:\n{said}"
+    );
+    assert_eq!(
+        fs::read_to_string(fleet.doorway()).unwrap(),
+        first,
+        "the new doorway was put in place by an update whose build never answered"
+    );
+
+    let (ok, said) = fleet.bootstrap("bbbb222", 30);
+    assert!(ok, "the update to a build that answers failed:\n{said}");
+    let starts = || fs::read_to_string(fleet.home.join("starts")).unwrap_or_default();
+    let mut seen = starts();
+    for _ in 0..100 {
+        if seen.lines().any(|l| l == "bbbb222 under v2") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        seen = starts();
+    }
+    let mine: Vec<&str> = seen.lines().filter(|l| l.starts_with("bbbb222 ")).collect();
+    assert_eq!(
+        mine.first().copied(),
+        Some("bbbb222 under as built"),
+        "the new build was first started by the new doorway, so a doorway that never served \
+         decided whether it answered:\n{seen}\n{said}"
+    );
+    assert_eq!(
+        mine.last().copied(),
+        Some("bbbb222 under v2"),
+        "the new doorway never went live after the new build answered:\n{seen}\n{said}"
+    );
+    assert_eq!(
+        fs::read_to_string(fleet.doorway()).unwrap(),
+        marked,
+        "the new doorway is not the one on disk"
+    );
+    assert_eq!(
+        fs::read_to_string(fleet.fleet_root.join(".skein/server-doorway.py.previous"))
+            .unwrap_or_default(),
+        first,
+        "the doorway it replaced was not kept as server-doorway.py.previous"
+    );
+    assert!(
+        !fleet
+            .fleet_root
+            .join(".skein/server-doorway.py.staged")
+            .exists(),
+        "the staged doorway was left behind"
+    );
+    assert!(
+        fleet.wait_answering("bbbb222"),
+        "the cockpit is not on the new build under the new doorway: {:?}",
+        fleet.answering()
     );
 }
 
