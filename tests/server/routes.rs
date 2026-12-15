@@ -445,16 +445,25 @@ fn a_stalled_fleet_read_does_not_hold_up_other_requests() {
         let (st, _) = http_get(&slow_addr, "/api/boxes");
         (st, t0.elapsed())
     });
-    std::thread::sleep(Duration::from_millis(300)); // let the snapshot reach the queue
-    let t0 = Instant::now();
-    let (st, _) = http_get(&addr, "/vendor/xterm.js");
-    let cheap = t0.elapsed();
+    // Long enough for the snapshot to reach the queue.
+    std::thread::sleep(Duration::from_millis(300));
+    // Waited for here rather than inside `http_get`, whose retries would outlast the stall and
+    // fail naming the socket instead of the freeze.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cheap_addr = addr.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(http_get(&cheap_addr, "/vendor/xterm.js").0);
+    });
+    let st = rx
+        .recv_timeout(Duration::from_millis(1000))
+        .unwrap_or_else(|_| {
+            panic!(
+                "cheap: a request was held for over a second while a fleet snapshot was stalled; \
+                 load_views is running on the sole async worker rather than the blocking pool \
+                 (the idle-terminal freeze)"
+            )
+        });
     assert_eq!(st, 200);
-    assert!(
-        cheap < Duration::from_millis(1000),
-        "cheap: a request was held for {cheap:?} while a fleet snapshot was stalled; load_views is \
-         running on the sole async worker rather than the blocking pool (the idle-terminal freeze)"
-    );
     std::thread::sleep(Duration::from_millis(1500));
     drop(release);
     let (st, took) = slow.join().expect("the snapshot request");
