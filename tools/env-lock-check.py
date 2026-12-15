@@ -1539,7 +1539,9 @@ SELF_CHECK_RETIRED_TREE = {
     "src/e.mjs": 'const x = process.env.OLD_ONE;\n',
     "src/f.rs": 'fn f() { let _ = std::env::var("OLD_ONE_STILL_LIVE"); }\n',
 }
-SELF_CHECK_RETIRED_EXPECT = {"src/a.rs:1", "src/b.rs:1", "src/c.sh:2", "src/d.py:2", "src/e.mjs:1"}
+# (file, line) pairs, kept apart rather than spelled `file:line`: a spelled one reads as a citation
+# of this tree to `prose-check.py`, and these files exist only in the self-check's temp directory.
+SELF_CHECK_RETIRED_EXPECT = {("src/a.rs", 1), ("src/b.rs", 1), ("src/c.sh", 2), ("src/d.py", 2), ("src/e.mjs", 1)}
 
 
 def self_check_retired():
@@ -1551,12 +1553,15 @@ def self_check_retired():
             with open(path, "w", encoding="utf-8") as f:
                 f.write(body)
         got, _ = retired_findings(root, {"OLD_ONE": "self-check"})
-    where = {g.split(": ")[0] for g in got}
+    where = set()
+    for g in got:
+        path, line = g.split(": ")[0].rsplit(":", 1)
+        where.add((path, int(line)))
     problems = []
-    for miss in sorted(SELF_CHECK_RETIRED_EXPECT - where):
-        problems.append(f"rule four: a read of a retired name at {miss} was not seen")
-    for extra in sorted(where - SELF_CHECK_RETIRED_EXPECT):
-        problems.append(f"rule four: {extra} was called a read and is not one")
+    for path, line in sorted(SELF_CHECK_RETIRED_EXPECT - where):
+        problems.append(f"rule four: a read of a retired name in {path}, line {line}, was not seen")
+    for path, line in sorted(where - SELF_CHECK_RETIRED_EXPECT):
+        problems.append(f"rule four: {path}, line {line}, was called a read and is not one")
     return problems
 
 
