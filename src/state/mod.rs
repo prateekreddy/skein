@@ -3,8 +3,10 @@
 //!
 //! [`access`] is the first noun, a box's git write access; [`disk`] the second, a box's disk
 //! allowance and its ask for more; [`release`] the build of skein itself that serves, and what
-//! happened to the one before it.
+//! happened to the one before it; [`box_status`] the one word a board row shows for a box, derived
+//! from what is observed about it.
 
 pub mod access;
+pub mod box_status;
 pub mod disk;
 pub mod release;

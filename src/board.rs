@@ -29,6 +29,7 @@ use crate::signals::{
     engine_stop_line, engine_task, hook_health, is_generic_wait, launch_line, session_signal,
     turn_state, EngineRead, Pause, StatusFrom, TurnState,
 };
+use crate::state::box_status;
 use crate::util::{first_line, shorten, Name};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -141,8 +142,6 @@ pub fn load_views() -> Vec<BoxView> {
                 // checkout that is not the box's own, and its going must not open that door.
                 .or_else(|| repo.is_none().then(|| git_branch_for(&dir)).flatten())
                 .unwrap_or_default();
-            // Reuse the registry-derived state logic; status (turn-state) is the registry's specific
-            // datum, lastSeen is only a fallback when sbx liveness is absent.
             // Turn-state: what skein's plugin wrote about the box, its engine where it has a word
             // and its hook edge where it has none, or the launch shell's word that the agent is
             // gone. The box's screen is not read (SKEIN-1523). `turn_state` is the one reader.
@@ -157,72 +156,50 @@ pub fn load_views() -> Vec<BoxView> {
                 branch: branch.clone(),
                 dir: dir.clone(),
                 last_seen: r.map(|x| x.last_seen.clone()).unwrap_or_default(),
-                status: status.unwrap_or_default(),
             };
             // Liveness through `box_liveness`, never straight off the `sbx ls` row — for a box in
             // the fleet the two disagree, and the row wins in the worst possible way.
             //
             // A migrated box's old sandbox is STOPPED, not destroyed (that is deliberate: it is the
             // undo). It keeps the box's name, so `sbx ls` still lists it, `s` is `Some`, and its
-            // `live` is `Stopped` — which `state_with` turns into `stale`, discarding a perfectly
-            // fresh `waiting` the box's own hooks just wrote. Every migrated box read `stale` on the
-            // board while working, and the per-box session view — which already went through
-            // `box_liveness` — disagreed with the board about the same box at the same moment.
+            // `live` is `Stopped` — which reads as `stale`, discarding a perfectly fresh `waiting`
+            // the box's own hooks just wrote. Every migrated box read `stale` on the board while
+            // working, and the per-box session view — which already went through `box_liveness` —
+            // disagreed with the board about the same box at the same moment.
             //
             // `box_liveness` knows a placed box's liveness is its tmux server in the shared sandbox,
             // and falls back to exactly this row for a box that is still its own VM.
             let live = box_liveness(&name);
-            let (mut state, mut tier) = sb.state_with(live);
-            // The cold-start demotion that used to sit here — heartbeat older than half an hour
-            // reads as "stale" — was the per-VM path's only defence against an old outcome file
-            // resurrecting a destroyed box. It went with `sbx ls` (SKEIN-484). In the fleet a box
-            // exists because a placement says so, liveness comes from the sweep through
-            // `box_liveness` below, and a quiet heartbeat means a box that is not talking rather
-            // than one that is gone — so demoting on age here would have been wrong anyway.
-            // Self-box stays live when sbx can't confirm it (e.g. skein running outside sbx).
-            if live.is_none()
-                && sb.status.is_empty()
-                && self_box.as_deref() == Some(name.as_str())
-                && tier > 3
-            {
-                state = "live".into();
-                tier = 3;
-            }
-            // A start beats everything the box's signals say: a box being started has, at most, the
-            // last session's words, and a restart is a new session. A failed start beats them only
-            // while the box is not running, since a box that is up is up whatever its last start
-            // said; the reason travels on the row, where it used to be only in a terminal that
-            // reconnected after the create (`fleet::last_start_failure`).
-            // The step travels with either: where a start is, or where it stopped and what to do
-            // (SKEIN-1595).
-            let mut failure = None;
-            let mut start = None;
-            if crate::fleet::start_in_progress(&name) {
-                state = "starting".into();
-                tier = 3;
-                start = crate::fleet::start_step_now(&name);
-            } else if live != Some(Liveness::Running) {
-                if let Some(why) = crate::fleet::start_failure_now(&name) {
-                    state = "failed".into();
-                    tier = 0;
-                    failure = Some(why);
-                    start = crate::fleet::failed_start_step(&name);
-                }
-            } else if crate::fleet::last_failed_step(&name)
-                .is_some_and(|step| step >= crate::fleet::StartStep::Provision)
-            {
-                // **A running box whose last start or relaunch brought it up and then failed**
-                // (SKEIN-1922): up, so its state stays what its signals say, but without its kit or
-                // hooks, so those signals may be missing and the row says why beside them. Nothing
-                // else does: `hook_health` reads `never` only for a box no hook has ever reported
-                // for, and a relaunched box has its last start's logs; and its record names the
-                // kit it last finished provisioning with (SKEIN-1923), which may well be this
-                // build's, so its cover need not be `older`. `skein doctor`'s `starts` line reads
-                // this row (`health::unfinished_of`). A failure at an earlier step left whatever
-                // was running alone, and is not this box's to show.
-                failure = crate::fleet::start_failure_now(&name);
-                start = crate::fleet::failed_start_step(&name);
-            }
+            // The row's status is the box status noun's (`state::box_status`): what is observed
+            // about the box, gathered here, and one derivation. A start's records are read as
+            // `fleet::start` keeps them; a failure after the box came up (SKEIN-1922) is said
+            // beside the status its signals give, and `skein doctor`'s `starts` line reads the
+            // same row (`health::unfinished_of`).
+            let starting = crate::fleet::start_in_progress(&name);
+            let shown = box_status::derive(&box_status::Observed {
+                turn: status.unwrap_or_default(),
+                live: match live {
+                    Some(Liveness::Running) => box_status::Live::Running,
+                    Some(Liveness::Stopped) => box_status::Live::Stopped,
+                    None => box_status::Live::Unknown,
+                },
+                last_seen_secs: sb.age_secs(),
+                self_box: self_box.as_deref() == Some(name.as_str()),
+                starting,
+                start_failure: if starting {
+                    None
+                } else {
+                    crate::fleet::start_failure_now(&name)
+                },
+                failed_after_up: crate::fleet::last_failed_step(&name)
+                    .is_some_and(|step| step >= crate::fleet::StartStep::Provision),
+            });
+            let (state, tier) = (shown.state, shown.tier);
+            let (failure, start) = match shown.start {
+                box_status::Start::None => (None, None),
+                box_status::Start::Running => (None, crate::fleet::start_step_now(&name)),
+                box_status::Start::Failed(why) => (why, crate::fleet::failed_start_step(&name)),
+            };
             // The narrative signal (box-session.sh): a cheap per-box file read, no model call.
             // Headline = the blocking prompt when waiting on you, else the gist of the last
             // message; pause classifies *why* it stopped so the inbox can rank and label it.
