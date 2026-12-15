@@ -852,4 +852,102 @@ mod tests {
         assert_eq!(fleet_path(b, home, "/fleet/api-a/tree"), None);
         assert_eq!(fleet_path(b, None, "/home/agent/wt"), None);
     }
+
+    /// **The real tick, over a registry of two repos, shows each box its own repo's boxes only**
+    /// (SKEIN-1871). The test above hands `write_views` a lookup it made up; this one runs
+    /// [`super::super::write_every_box`], the resource tick itself, so the repo each box is put in
+    /// is the one `repos::repo_for_box` gives from the registry and the fleet's repo records.
+    ///
+    /// Repos `web` and `api` are registered. `web-a` and `web-b` are `web`'s by their names;
+    /// `api-a` is `api`'s by its name; `web-c` was made in `api`, so its record outranks the
+    /// prefix and it is `api`'s. `api-a` has a worktree on `lane/secret-feature` and a job `j-api`
+    /// in the queue, neither of which a `web` box may be shown; `web-a` has `lane/pay` and `j-web`,
+    /// which an `api` box may not.
+    ///
+    /// What would make it fail: `repo_for_box` putting every box in one repo (each view then lists
+    /// all four boxes and the other repo's worktree and job), or the tick asking another lookup
+    /// than `repo_for_box` (`web-c`, by its prefix, then lands in `web`). Watched: with
+    /// `repo_for_box` made to return the first registered repo for every box, `web-a`'s view
+    /// listed `api-a` and this failed; with the fleet's repo record ignored, `web-a`'s view listed
+    /// `web-c` and this failed. The test above passed under both.
+    #[test]
+    fn the_tick_over_two_registered_repos_shows_each_box_its_own_repos_boxes() {
+        let _lock = crate::testutil::env_lock();
+        let f = Fleet::new();
+        let home = f.dir.join("home");
+        let fleet = f.root();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/nonexistent/cgroup");
+        env.set("SKEIN_WARDEN", "127.0.0.1:1");
+        // The fleet's memory and disk reading answers nothing: the view does not use it.
+        let _crossing =
+            crate::place::seam::install(Box::new(|_argv: &[String]| Some(vec!["true".into()])));
+
+        let repo = |id: &str| {
+            let store = home.join("stores").join(id);
+            std::fs::create_dir_all(&store).unwrap();
+            crate::repos::Repo {
+                id: id.into(),
+                source: format!("https://example.com/{id}.git"),
+                store: store.to_string_lossy().into_owned(),
+                ..Default::default()
+            }
+        };
+        crate::repos::save_repos(&[repo("web"), repo("api")]).unwrap();
+        crate::fleet::record_repo("web-c", "api").unwrap();
+
+        // Each box: a state directory where the tick finds it, and a checkout in the fleet.
+        let boxes = ["web-a", "web-b", "web-c", "api-a"];
+        for b in boxes {
+            std::fs::create_dir_all(home.join("boxes").join(b)).unwrap();
+            let git = f.box_dir(b).join("tree/.git");
+            std::fs::create_dir_all(&git).unwrap();
+            std::fs::write(git.join("HEAD"), "ref: refs/heads/master\n").unwrap();
+        }
+        let web_wt = f.worktree("web-a", "pay", "lane/pay");
+        let api_wt = f.worktree("api-a", "secret-feature", "lane/secret-feature");
+        crate::jobs::write_json(
+            &crate::jobs::queue_path(),
+            &crate::jobs::Queue {
+                schema: 1,
+                jobs: vec![
+                    job("web-a", "j-web", "waiting", &web_wt),
+                    job("api-a", "j-api", "waiting", &api_wt),
+                ],
+            },
+        )
+        .unwrap();
+
+        super::super::write_every_box().expect("the tick writes every box");
+
+        // The tick lists boxes in the state directory's order, so the names are compared sorted.
+        let sorted = |v: &RepoView| -> Vec<String> {
+            let mut n: Vec<String> = names(v).into_iter().map(str::to_string).collect();
+            n.sort();
+            n
+        };
+        let view = |b: &str| -> (RepoView, String) {
+            let text = std::fs::read_to_string(view_path(&home.join("boxes").join(b)))
+                .unwrap_or_else(|e| panic!("{b} has no view: {e}"));
+            (serde_json::from_str(&text).unwrap(), text)
+        };
+        for b in ["web-a", "web-b"] {
+            let (v, text) = view(b);
+            assert_eq!((v.repo.as_str(), v.box_name.as_str()), ("web", b), "{v:?}");
+            assert_eq!(sorted(&v), vec!["web-a", "web-b"], "{v:?}");
+            for other in ["api-a", "web-c", "secret-feature", "j-api"] {
+                assert!(!text.contains(other), "{b}'s view names {other}: {text}");
+            }
+        }
+        for b in ["api-a", "web-c"] {
+            let (v, text) = view(b);
+            assert_eq!((v.repo.as_str(), v.box_name.as_str()), ("api", b), "{v:?}");
+            assert_eq!(sorted(&v), vec!["api-a", "web-c"], "{v:?}");
+            for other in ["web-a", "web-b", "lane/pay", "j-web"] {
+                assert!(!text.contains(other), "{b}'s view names {other}: {text}");
+            }
+        }
+    }
 }
