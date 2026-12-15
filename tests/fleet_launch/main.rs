@@ -35,7 +35,6 @@ use skein::place::{forget_place, own_sandbox, place_of, record_place, shared_rec
 use skein::probes::ensure_probe_in;
 use skein::repos::{branch_of, save_repos, Repo};
 use skein::sandbox::{destroy_box, stop_box};
-use skein::sbx::{fleet_boxes, Liveness};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

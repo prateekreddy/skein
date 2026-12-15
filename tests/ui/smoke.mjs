@@ -72,7 +72,7 @@ async function makeFixture() {
     [BOX]: { branch: "main", dir: ws, lastSeen: new Date().toISOString(), status: "" },
     [STOPPED]: { branch: "master", dir: bare, lastSeen: new Date().toISOString(), status: "" },
   }));
-  // Stand-in for sbx: the cockpit asks it for the fleet, and must never reach the real one.
+  // Stand-in for sbx, on `$PATH` so that nothing can reach the real one.
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
   const sbx = path.join(bin, "sbx");
@@ -164,7 +164,6 @@ const { log } = await startServer({
   door,
   token: apiToken(),
   env: {
-    SKEIN_LS_CMD: `${fx.sbx} ls --json`,   // verbatim through `sh -c` — the args matter
     SKEIN_HOME: path.join(fx.root, "home"),   // keep probe/kit installs out of the real store
     // The fixture's own fleet root. `fleet_liveness` scans `<root>/<box>/session.sock` and asks
     // tmux, so this is what makes the box read as Running — pointed at the real /boxes it would

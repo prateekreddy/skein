@@ -348,19 +348,10 @@ fn wait_for_door(port: u16) -> bool {
 /// by the time this ran, on the unwind path where it matters most. The field is dropped after the
 /// body, which is what makes that true. A test that wants a stand-in still installs one:
 /// [`record_fleet_scope`] is consulted first, so it wins wherever it is asked for.
-struct Staged(EnvPins, skein::place::seam::Real);
-
-impl Staged {
-    /// Pin one more variable for the life of this staging, restored with the rest.
-    ///
-    /// Here rather than on the [`EnvPins`] `stage` returns, so that the restore happens **after**
-    /// `unstage` rather than before it: the one caller pins `$SKEIN_LS_CMD`, and `unstage` removes
-    /// that name itself only once `stop_server` has run.
-    fn pin(&mut self, name: &str, value: impl AsRef<std::ffi::OsStr>) -> &mut Staged {
-        self.0.set(name, value);
-        self
-    }
-}
+///
+/// The pins are held, never read: they are here for their drop, which puts the environment back
+/// after `unstage` has used it.
+struct Staged(#[allow(dead_code)] EnvPins, skein::place::seam::Real);
 
 impl Drop for Staged {
     fn drop(&mut self) {
@@ -528,17 +519,9 @@ fn the_door_is_open_before_the_launcher_that_makes_boxes_possible() {
     let _env = env_lock();
     let root = scratch();
     let (port, pins) = stage(&root);
-    let mut teardown = Staged(pins, skein::place::seam::real_crossings());
+    let _teardown = Staged(pins, skein::place::seam::real_crossings());
     // Recording only: every fleet-scope command is logged and nothing is run.
     let _recorder = record_fleet_scope(root.join("fleet-scope.log"), false);
-    // The fleet already exists, so nothing is created and the warden is never asked. Pinned through
-    // the staging rather than beside it, so `unstage` still removes this name with `stop_server`
-    // behind it before the prior value comes back.
-    teardown.pin(
-        "SKEIN_LS_CMD",
-        format!("echo '[{{\"name\":\"{FLEET}\",\"status\":\"running\"}}]'"),
-    );
-    skein::sbx::forget_fleet_boxes();
 
     let _ = ensure_fleet(FLEET);
 

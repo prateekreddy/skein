@@ -790,7 +790,6 @@ mod tests {
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", home.join("home"))
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
-            .set("SKEIN_LS_CMD", "printf '[]'")
             // Where nothing listens, so a route that got past its mint could not report anywhere.
             .set("SKEIN_WARDEN", "127.0.0.1:1");
         // A box beside the climb's target, with a setting of each kind, so a stray write has

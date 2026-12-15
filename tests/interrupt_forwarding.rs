@@ -178,7 +178,6 @@ fn start_skein_add(scratch: &Path) -> Child {
         // Nothing in this test is about the warden or the fleet, and both would otherwise be
         // answered by whatever is really running on this box.
         .env("SKEIN_WARDEN", "127.0.0.1:1")
-        .env("SKEIN_LS_CMD", "echo '[]'")
         .env_remove("SANDBOX_VM_ID")
         .env_remove("SKEIN_SELF")
         .stdin(Stdio::null())

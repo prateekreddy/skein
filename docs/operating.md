@@ -519,7 +519,6 @@ can just run `skein` / `skein-server` with no prefix:
 | `SKEIN_LAUNCH_CMD` | launch-a-box template — `{branch}`/`{name}` substituted; a relative path resolves against the server's working directory. **Optional**: unset, skein builds the launch itself (below), so the repo needs no launch script | _(native builder)_ |
 | `SKEIN_ATTACH_CMD` | agent-terminal attach — `{name}`/`{dir}` substituted | the box's `skein-agent` tmux session (`agent_session_name`, `src/runtime.rs`) |
 | `SKEIN_SHELL_CMD` | shell-terminal command (the **Shell** tab) — `{name}`/`{dir}` substituted | the box's `skein-shell` tmux session (`shell_argv`, `src/sandbox.rs`) |
-| `SKEIN_LS_CMD` | fleet-liveness probe (run via `sh -c`); must emit the `sbx ls --json` shape. A running box shows `live` regardless of `lastSeen`; on any failure skein falls back to `lastSeen` | none: inside the fleet `sbx ls` cannot be asked, and boxes are read from their placement records (`src/sbx.rs`) |
 | `SKEIN_RESUME_CMD` | one-click "continue" template — `{name}`/`{prompt}`/`{runtime}` substituted | runtime adapter's native headless resume |
 | `SKEIN_NO_API_AUTH` | `1`, `true`, `yes` or `on` turns off the API token check, so every route answers whoever reaches the port (`switch_set` and `authorised`, `src/apiauth.rs`). For a `skein-server` run outside a fleet, by an owner who has some other boundary. **Refused inside a fleet**: a server under the fleet's doorway or inside a box serves only the reason why, because every box shares the cockpit's network (`off_switch_refused`, `src/apiauth.rs`; [Opening the cockpit](../README.md#opening-the-cockpit)) | off |
 | `SKEIN_WARDEN` | `host:port` of the host warden. Set it when the warden was started on another port; the warden's own start line prints the export (`Warden::configured`, `src/warden_client.rs`) | `host.docker.internal:7879` |
@@ -590,9 +589,7 @@ The subtle case was the 2s fleet-snapshot tick (`load_views` — `sbx ls` + a pe
 1-2s for a busy fleet). Run inline it caused a periodic "typing lags **only when the box is
 idle**" freeze — mid-stream the output flood hid the gap, but at rest a lone keystroke's
 echo waited out the stall. Every `skein::` call in `src/bin/skein-server/` is on `spawn_blocking`
-for this reason; the regression is guarded by
-`slow_fleet_snapshot_does_not_starve_concurrent_requests` in `tests/server/routes.rs` (pins the
-server to one worker, makes `load_views` sleep, and asserts a concurrent request isn't
-blocked). Separately, each accepted connection sets `TCP_NODELAY` (our own accept loop, not
+for this reason. The test that guarded it made `load_views` sleep through the `$SKEIN_LS_CMD`
+listing, and went with that listing (SKEIN-1513); nothing guards it now. Separately, each accepted connection sets `TCP_NODELAY` (our own accept loop, not
 `axum::serve`) so Nagle's algorithm can't coalesce single-keystroke packets. Both matter:
 the socket must be fed promptly *and* flushed promptly.

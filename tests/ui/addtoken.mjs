@@ -166,7 +166,6 @@ const { log } = await startServer({
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: fx.fleet,
     SKEIN_GITHUB_API: api.url,
-    SKEIN_LS_CMD: "echo []",
     SKEIN_SELF: "",
     GH_TOKEN: "",
     PATH: `${fx.bin}:${process.env.PATH}`,

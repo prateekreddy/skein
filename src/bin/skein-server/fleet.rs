@@ -300,7 +300,6 @@ pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
     let proposed = skein::fleet::proposed_fleet_size(&host);
     Json(serde_json::json!({
         "sandbox": sandbox,
-        "why": skein::sbx::fleet_failure(),
         "lifecycle_refusal": refusal,
         "host": host,
         "proposed": proposed,

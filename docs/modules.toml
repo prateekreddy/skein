@@ -34,7 +34,8 @@ extraction into a destination module set; that plan left the document with its r
 history is in docs/decisions/five-nouns-replace-the-primitives.md.)
 
 The `place -> fleet` reference that used to be named here is gone (SKEIN-22), and the knot did not
-change size — `place` is still in it through `config -> runtime -> repos -> place`. Worth knowing
+change size then — `place` stayed in it through `config -> runtime -> repos -> place`, and the last
+`repos -> place` edge went with the `sbx ls` listing (SKEIN-1513). Worth knowing
 before anyone spends a day on a single edge: in a component this dense, removing one is a local
 tidy, not a structural change.
 
@@ -501,7 +502,7 @@ depends_on = ["secret", "util"]
 # its session loaded and so is past Claude Code's trust and login prompts (SKEIN-1628). The same
 # reader the board uses, so the check and the row cannot disagree about whether the mod reported.
 # Nothing in `signals` depends on `health`.
-depends_on = ["board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "repos", "resource_signal", "runtime", "sbx", "signals", "util", "warden_client"]
+depends_on = ["board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "repos", "resource_signal", "runtime", "signals", "util", "warden_client"]
 
 [current.help]
 # What `skein help` prints, and nothing else: a constant, so no edges. In the library rather than
@@ -667,7 +668,6 @@ depends_on = [
   "fleet",
   "gitgate",
   "kit",
-  "place",
   "registry",
   "runtime",
   "sbx",
@@ -720,7 +720,7 @@ depends_on = ["config", "diff", "fleet", "kit", "operation", "place", "registry"
 [current.sbx]
 # `boxfile` for `branch_at`, which reads `.git` and `HEAD` out of a box's tree, a directory the box
 # writes (SKEIN-1301).
-depends_on = ["boxfile", "fleet", "place", "registry", "util"]
+depends_on = ["boxfile", "fleet", "place", "registry"]
 
 [current.sharedhome]
 # `probes` for box-self.sh (SKEIN-1174): the import runs in a box and asks it which store is the

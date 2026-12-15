@@ -84,8 +84,7 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
     // A peer's registration, which every other box sees through the peer network's bind.
     fs::create_dir_all(sandbox_home.join(".claude/sessions")).unwrap();
     fs::write(sandbox_home.join(".claude/sessions/4242.json"), "{}").unwrap();
-    pins.set("HOME", &sandbox_home)
-        .set("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"));
+    pins.set("HOME", &sandbox_home);
     let mut config = load_config();
     config.fleet_sandbox = FLEET.into();
     // A machine that holds no repos still takes a visiting box: it is skein's own.

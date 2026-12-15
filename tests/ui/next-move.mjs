@@ -85,7 +85,6 @@ const { check, report } = ledger();
 const env = home => ({
   SKEIN_HOME: home,
   SKEIN_FLEET_ROOT: fleet,
-  SKEIN_LS_CMD: `${sbx} ls --json`,
   SKEIN_ATTACH_CMD: "exec cat",
   SKEIN_SHELL_CMD: "exec cat",
   PATH: `${bin}:${process.env.PATH}`,

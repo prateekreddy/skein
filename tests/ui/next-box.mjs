@@ -88,7 +88,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_LS_CMD: `${sbx} ls --json`,
     SKEIN_ATTACH_CMD: `printf '${AGENT_READY}\\r\\n'; exec cat`,
     SKEIN_SHELL_CMD: `printf '${SHELL_READY}\\r\\n'; exec cat`,
     PATH: `${bin}:${process.env.PATH}`,

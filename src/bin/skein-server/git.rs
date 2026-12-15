@@ -591,7 +591,6 @@ mod tests {
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
-            .set("SKEIN_LS_CMD", "echo []")
             .set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
         skein::repos::save_repos(&[skein::repos::Repo {
             id: "alpha".into(),
@@ -742,7 +741,6 @@ mod tests {
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
-            .set("SKEIN_LS_CMD", "echo []")
             .set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
         skein::repos::save_repos(&[
             skein::repos::Repo {

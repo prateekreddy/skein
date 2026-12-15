@@ -339,7 +339,12 @@ mod tests {
                 "{level:?} does not serialise as {name}: {json}"
             );
             // The page compares a check's level with the name, in the page or in the bundle it
-            // calls: first run's sandbox check, the identities page's token checks (SKEIN-1731).
+            // calls: the identities page's token checks (SKEIN-1731). Nothing compares with
+            // `satisfied` since the first run's sandbox check went with the `sbx` row
+            // (SKEIN-1513), so only its wire name is held.
+            if level == Level::Satisfied {
+                continue;
+            }
             let compared = format!("level === \"{name}\"");
             assert!(
                 crate::cockpit::NEXT.contains(&compared)

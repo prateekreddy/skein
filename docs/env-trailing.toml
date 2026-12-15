@@ -8,13 +8,10 @@
 vars = ["SKEIN_ALLOWED_ORIGINS"]
 
 [leaks."src/board::a_box_started_under_an_older_launcher_says_so_on_its_row"]
-vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_LS_CMD"]
-
-[leaks."src/board::the_board_marks_a_box_that_still_owns_a_whole_vm"]
-vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_LS_CMD"]
+vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
 [leaks."src/board::the_board_shows_boxes_in_the_shared_sandbox_and_not_the_sandbox_itself"]
-vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_LS_CMD"]
+vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
 [leaks."src/config::a_config_that_does_not_parse_is_reported_rather_than_silently_defaulted"]
 vars = ["SKEIN_HOME"]
@@ -32,7 +29,7 @@ vars = ["SKEIN_HOME"]
 vars = ["SKEIN_HOME"]
 
 [leaks."src/files::file_api_lists_reads_and_guards_the_workspace"]
-vars = ["SKEIN_HOME", "SKEIN_LS_CMD"]
+vars = ["SKEIN_HOME"]
 
 [leaks."src/fleet/checkout::a_box_cloned_from_the_host_still_pushes_to_the_remote"]
 vars = ["SKEIN_FLEET_ROOT"]
@@ -269,19 +266,10 @@ vars = ["SKEIN_HOME"]
 vars = ["SKEIN_HOME"]
 
 [leaks."src/sandbox::stopping_or_destroying_an_unplaced_box_refuses_instead_of_running_sbx"]
-vars = ["SKEIN_HOME", "SKEIN_LS_CMD"]
+vars = ["SKEIN_HOME"]
 
 [leaks."src/sbx::a_box_in_the_fleet_can_still_be_found_by_name"]
-vars = ["SKEIN_HOME", "SKEIN_LS_CMD"]
-
-[leaks."src/sbx::a_fleet_that_could_not_be_listed_says_why_not"]
-vars = ["SKEIN_HOME", "SKEIN_LS_CMD"]
-
-[leaks."src/sbx::a_migrated_boxs_stopped_old_sandbox_does_not_make_it_look_dead"]
-vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_LS_CMD"]
-
-[leaks."src/sbx::in_the_fleet_the_machine_listing_is_a_question_skein_cannot_put"]
-vars = ["SKEIN_LS_CMD"]
+vars = ["SKEIN_HOME"]
 
 [leaks."src/sharedhome::shared_home_import_is_dry_run_first_explicit_and_filtered"]
 vars = ["FAKE_BOX_HOME", "FAKE_BOX_WORK", "SKEIN_HOME"]

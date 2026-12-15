@@ -112,7 +112,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_LS_CMD: `${sbx} ls --json`,
     SKEIN_ATTACH_CMD: `exec ${attach}`,
     PATH: `${bin}:${process.env.PATH}`,
     // Set and empty, so a server started inside a box does not add that box to the fixture's

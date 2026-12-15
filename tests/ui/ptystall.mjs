@@ -111,7 +111,6 @@ const port = door.port;
 const serverEnv = {
   SKEIN_HOME: home,
   SKEIN_FLEET_ROOT: path.join(fx, "fleet"),
-  SKEIN_LS_CMD: `${sbx} ls --json`,
   SKEIN_LAUNCH_CMD: LAUNCH_CMD,
   PATH: `${bin}:${process.env.PATH}`,
 };

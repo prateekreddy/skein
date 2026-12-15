@@ -116,7 +116,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_LS_CMD: "echo []",
     SKEIN_SELF: "",
   },
 });

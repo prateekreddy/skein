@@ -1704,8 +1704,8 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
     // failing, so this can be reading a stale list. Safe in the direction that matters — a box created
     // since the snapshot has a placement record, which is checked first.
     // **In-fleet there is no second register to consult, and `None` was the wrong answer.**
-    // `fleet_boxes` returns `None` in here by design, `?` turned that into "cannot tell", and the
-    // caller reads that as "go ahead and try" — so a box whose start FAILED got no refusal at all
+    // The `sbx ls` listing returned `None` in here by design, `?` turned that into "cannot tell",
+    // and the caller reads that as "go ahead and try" — so a box whose start FAILED got no refusal at all
     // and its terminal reconnected for ever behind the real error. That is the exact case this
     // function was written for.
     //
@@ -3371,8 +3371,8 @@ mod tests {
 
     /// The repairs that asked `sbx ls` about the host stop skipping themselves inside (SKEIN-469).
     ///
-    /// `sbx::fleet_boxes` answers `None` in-fleet on purpose — `sbx ls` is a question about the
-    /// HOST's machine, which nothing in here can reach. Five callers read that `None` as "I could
+    /// The `sbx ls` listing answered `None` in-fleet on purpose — it is a question about the HOST's
+    /// machine, which nothing in here can reach — and it is gone now (SKEIN-1513). Five callers read that `None` as "I could
     /// not see the fleet" and declined to act, which is the right reflex for a wedged daemon and
     /// exactly wrong for a deployment where the answer is knowable without asking: **this process is
     /// running inside the sandbox it is asking about.**

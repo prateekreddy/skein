@@ -196,15 +196,15 @@ reaches = { doorway = 1, fleet = 5, github = 1, health = 2, machine = 3, place =
 # was deleted and the check says `unknown` without asking.
 #
 # `sbx` — the module — came off this list with its `Command::new("sbx")` arm (SKEIN-1201). It was
-# unreachable: `fleet_boxes` returned before it whenever `$SKEIN_LS_CMD` was unset, because in the
+# unreachable: the listing returned before it whenever `$SKEIN_LS_CMD` was unset, because in the
 # fleet `sbx ls` asks about a host this process is not standing on. The listing it would have made
-# is `warden/sightings`', from the host side.
+# is `warden/sightings`', from the host side, and the rest of skein's listing went with SKEIN-1513.
 #
-# `health`'s two are not reaches at all: they are the check's own name, once in `CHECK_LABELS`
-# (its wire key and its label) and once in `checks_with_banner` — the table was one line until
-# SKEIN-1186 gave the labels a table of their own. A third used to be `program_on_path("sbx")`, and SKEIN-576 deleted the question along with the
-# answer: whether `sbx` is on `$PATH` decides nothing from inside the fleet, since `sbx ls` asks
-# about the HOST's machine and this process is not standing on it.
+# `health` came off this list with its `sbx` row (SKEIN-1513). Its two were not reaches at all:
+# they were the check's own name, in `CHECK_LABELS` and in `checks_with_banner`. A third used to be
+# `program_on_path("sbx")`, and SKEIN-576 deleted the question along with the answer: whether `sbx`
+# is on `$PATH` decides nothing from inside the fleet, since `sbx ls` asks about the HOST's machine
+# and this process is not standing on it.
 #
 # `bin/skein` came off this list with the deployment flag (SKEIN-576). Its one reach was `sbx` in
 # the tool list `skein doctor` checks for, and that list dropped it wherever its absence was
@@ -226,7 +226,7 @@ reaches = { doorway = 1, fleet = 5, github = 1, health = 2, machine = 3, place =
 # those scripts is a line handed to a person to type on the host: `bootstrap.sh`'s `say` lines and
 # the `cat >&2` heredoc that closes the install. The scripts run inside the sandbox, which has no
 # `sbx` to run.
-reaches = { health = 2, "warden/sightings" = 1 }
+reaches = { "warden/sightings" = 1 }
 
 [ssh]
 # Not a Source: the road an `http` reach to another of the person's machines may take (SKEIN-1752,

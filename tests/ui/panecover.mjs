@@ -106,7 +106,6 @@ const fx = makeFixture();
 const env = {
   SKEIN_HOME: fx.home,
   SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
-  SKEIN_LS_CMD: `${fx.sbx} ls --json`,
   SKEIN_ATTACH_CMD: ATTACH_CMD,
   PATH: `${fx.bin}:${process.env.PATH}`,
 };

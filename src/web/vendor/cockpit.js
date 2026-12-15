@@ -1710,15 +1710,13 @@ const FLEETSET_HOST_SIZE = "This line creates the sandbox at the size in Setting
 // The host line, from `GET /api/fleet/plan`: `lifecycle_refusal` is the rebuild route's refusal,
 // which carries the `sbx` lines to run on the host, shown as it is so what somebody is told to type
 // and what skein would have run cannot drift; `size` is what that line is sized by, said only when
-// there is a line; `why` is why sbx could not be asked about the sandbox. Each is "" when the plan
-// has none.
+// there is a line. Each is "" when the plan has none.
 function fleetHostLine(plan) {
   const p = plan || {};
   const line = typeof p.lifecycle_refusal === "string" ? p.lifecycle_refusal : "";
   return {
     line,
     size: line ? FLEETSET_HOST_SIZE : "",
-    why: typeof p.why === "string" ? p.why : "",
   };
 }
 

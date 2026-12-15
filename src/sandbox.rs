@@ -2289,10 +2289,6 @@ mod tests {
         let _warden = crate::testutil::no_warden();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        // sbx answers, and lists nothing — so the refusal is the "no such box" one rather than
-        // "cannot tell", and this test does not depend on whether the machine running it has sbx.
-        env::set_var("SKEIN_LS_CMD", "printf '[]'");
-
         for why in [
             stop_box(&crate::util::Name::new("web-main").unwrap()).unwrap_err(),
             destroy_box(&crate::util::Name::new("web-main").unwrap()).unwrap_err(),
@@ -2308,7 +2304,6 @@ mod tests {
             );
         }
 
-        env::remove_var("SKEIN_LS_CMD");
         env::remove_var("SKEIN_HOME");
     }
 

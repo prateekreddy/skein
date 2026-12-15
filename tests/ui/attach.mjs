@@ -89,7 +89,8 @@ function fleetPathDirs() {
 // `--dev-bind / /` so the box sees the same filesystem: an upload then lands where the assertions
 // read it, which is the whole point of the suite.
 //
-// The stub survives for one job it can still do: `SKEIN_LS_CMD` is its own seam and still runs it.
+// The stub stays on the fixture's `$PATH` only so that nothing can reach a real `sbx`: the listing
+// it answered went with `$SKEIN_LS_CMD` (SKEIN-1513).
 async function fixture() {
   const root = freshFixture(fixtureRoot(), "skein-attach");
   const ws = path.join(root, "workspace");
@@ -282,7 +283,6 @@ const { log } = await startServer({
   door,
   tries: 150,
   env: {
-    SKEIN_LS_CMD: `${fx.sbx} ls --json`,
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
     // The one deviation from what a browser does. A browser authenticates with the `HttpOnly`

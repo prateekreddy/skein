@@ -136,8 +136,7 @@ function makeFixture(root) {
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
   fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-  // The stand-in for sbx. The terminal route asks the fleet for the box's directory on its way
-  // past, and without a stub that question reaches whatever `sbx` this machine happens to have.
+  // The stand-in for sbx, on `$PATH` so that nothing reaches whatever `sbx` this machine has.
   // `#!/bin/bash` with the interpreter spelled absolutely, because one of the two servers below
   // runs with a `$PATH` that resolves nothing at all.
   const bin = path.join(root, "bin");
@@ -173,7 +172,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
-    SKEIN_LS_CMD: `${fx.sbx} ls --json`,
     SKEIN_LAUNCH_CMD: HOLD_CMD,
     // `{name}` arrives single-quoted, which `case` matches as the bare word; outside the double
     // quotes, or its quotes would be part of the path.
@@ -202,7 +200,6 @@ const { log: log2 } = await startServer({
   env: {
     SKEIN_HOME: fx2.home,
     SKEIN_FLEET_ROOT: path.join(fx2.root, "fleet"),
-    SKEIN_LS_CMD: `${fx2.sbx} ls --json`,
     SKEIN_LAUNCH_CMD: HOLD_CMD,
     // Through `sh` as well, so a try the pane makes on its own — which reconnects rather than
     // re-launching — meets the same spawn failure rather than an `sbx` stub that starts (SKEIN-883).

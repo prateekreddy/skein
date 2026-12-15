@@ -682,7 +682,6 @@ mod tests {
         )
         .unwrap();
         register_store(&home, &["bx"]);
-        pins.set("SKEIN_LS_CMD", "false");
         assert!(
             list_box_files("bx", "").is_ok(),
             "the checkout still falls back to the host clone"
@@ -759,12 +758,11 @@ mod tests {
         )
         .unwrap();
         register_store(&dir_tmp, &["bx"]);
-        env::set_var("SKEIN_LS_CMD", "false"); // no sbx here — registry is the lookup path
 
         let l = list_box_files("bx", "").unwrap();
         assert!(
             l.note.contains("host clone"),
-            "no sbx here, so this is the host clone and has to say so: {:?}",
+            "the box is not running, so this is the host clone and has to say so: {:?}",
             l.note
         );
         let names: Vec<&str> = l.value.entries.iter().map(|e| e.name.as_str()).collect();
@@ -787,7 +785,6 @@ mod tests {
         assert!(list_box_files("bx", "esc").is_err());
         assert!(read_box_file("../bx", "README.md").is_err());
 
-        env::remove_var("SKEIN_LS_CMD");
         std::env::remove_var("SKEIN_HOME");
     }
 }

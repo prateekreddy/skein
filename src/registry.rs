@@ -210,15 +210,14 @@ impl Sandbox {
         self.age_secs().map(ago).unwrap_or_else(|| "?".into())
     }
 
-    /// State, refined by what sbx itself reports about the box's run state (`fleet_boxes`).
-    /// `live` is this box's entry from that map:
-    ///   - `Some(Running)`: the sandbox is up. An explicit agent turn-status still wins (it's more
+    /// State, refined by the box's run state (`sbx::box_liveness`, read off its placement record).
+    ///   - `Some(Running)`: the box is up. An explicit agent turn-status still wins (it's more
     ///     specific); otherwise the box is `live` — *never* aged to `idle`/`stale`. This is the fix
-    ///     for "goes idle while still working": liveness is "is the sandbox running", which sbx
-    ///     knows directly, not "did a hook fire in the last 120s".
+    ///     for "goes idle while still working": liveness is "is the box's session running", not
+    ///     "did a hook fire in the last 120s".
     ///   - `Some(Stopped)`: halted — show stale regardless of a now-meaningless registry status.
-    ///   - `None`: sbx couldn't be consulted, or doesn't list this box (e.g. a direct-mode box) —
-    ///     fall back to the `lastSeen`-derived `state()`.
+    ///   - `None`: cannot tell, as for a box skein never placed — fall back to the
+    ///     `lastSeen`-derived `state()`.
     pub fn state_with(&self, live: Option<Liveness>) -> (String, u8) {
         match live {
             Some(Liveness::Running) if self.status.is_empty() => ("live".into(), 3),
