@@ -599,7 +599,9 @@ depends_on = ["kit", "registry", "repos", "runtime", "tracking", "util"]
 # it the rows' keys, so `reply` does not depend on the queue.
 # `outbox` for the requests whose copies skein cannot read (SKEIN-1947): every kind reads its
 # requests through `outbox::copied`, which leaves such a copy out, so the queue asks
-# `outbox::fleet_unreadable` which, and draws each as a row naming its box and file.
+# `outbox::fleet_unreadable` which, and draws each as a row naming its box and file; and why the
+# fleet's outbox or skein's copies could not be listed, as a row naming the directory (SKEIN-1949,
+# SKEIN-1952).
 depends_on = ["asks", "board", "box_rules", "ci", "diskask", "gitgate", "health", "outbox", "permask", "place", "reply", "substrate"]
 
 [current.registry]
