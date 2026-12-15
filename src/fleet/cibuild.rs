@@ -383,9 +383,11 @@ mod tests {
     /// What would make it fail: ignoring the cap (`exempt` true whatever the size: the box is then
     /// never asked), charging the whole directory over the cap (the box is then charged `before`),
     /// or listing it as the repo's over the cap (its kind is then `repo CI output`, which no ask
-    /// counts as room). Watched: with `exempt` computed as `!dirs.is_empty()` alone, the kind
-    /// assertion failed with `Some("repo CI output")`; with `covered_part` returning 0 over the
-    /// cap, the `over + 1 == before` assertion failed with 5 against 5.
+    /// counts as room). Watched: with `exempt` computed as `!dirs.is_empty()` alone, `!exempt`
+    /// failed; with `exempt_ci_dirs` listing the directories whatever `exempt` says, the kind
+    /// assertion failed with `Some("repo CI output")`; with `covered_part` returning 0 over the cap,
+    /// `over + 1 == before` failed with 6 against 5, and with `charge_ci_builds` taking off
+    /// `d.bytes`, with 3 against 5.
     #[test]
     fn over_its_cap_the_box_is_charged_the_excess_and_asked_for_it() {
         let _lock = env_lock();
@@ -450,11 +452,14 @@ mod tests {
     /// What would make it fail, by assertion: giving the box less than all of it under the cap
     /// (`master under the cap`); charging the whole directory over the cap, or taking all of it
     /// off (`master over the cap`); letting the others' figures move with master's build
-    /// (`not charged for master's growth`); a split that is not by what each holds, an even one or
-    /// the whole cap to each box (`the split`). Watched: with `covered_part` returning 0 over the
-    /// cap, `master over the cap` failed with 1 against 9; with `charge_ci_builds` taking off
-    /// `d.bytes`, the same with 11 against 9; with each box's part the whole cap up to what it
-    /// holds, `the split` failed on master's part 6 MiB, and with an even split on 3 MiB.
+    /// (`not charged for master's growth`); a split that is not by what each holds (`the split`,
+    /// or `master over the cap` for one that shorts a lone CI box). Watched, each one failing the assertion named:
+    /// `covered_part` returning 0 over the cap, `master over the cap` with 20 against 12;
+    /// `charge_ci_builds` taking off `d.bytes`, the same with 10 against 12; each box's part the
+    /// whole cap up to what it holds, `the split` with master's part 8 MiB; an even split, half the
+    /// cap each, `master over the cap` with 16 against 12, since a lone CI box then gets half;
+    /// master's excess added to every other box, `synapse-two not charged for master's growth`
+    /// with 4 against 2.
     #[test]
     fn the_cap_is_shared_by_what_each_box_holds_and_each_is_charged_only_beyond_its_part() {
         let _lock = env_lock();
