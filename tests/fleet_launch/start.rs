@@ -163,6 +163,12 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         None,
         "nothing is placed under this name yet, so the warm answer must not mention it"
     );
+    // The disk gate too, which `Act::StartBox` declares beside liveness (SKEIN-1887). Its answer is
+    // remembered for five minutes, so without the settle the read below is this one again.
+    assert!(
+        !skein::fleet::fleet_disk_usage().contains_key(name),
+        "nothing is placed under this name yet, so the warm disk answer must not charge it"
+    );
 
     start_box(
         &skein::util::Name::new(name).unwrap(),
@@ -179,6 +185,14 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         fleet_liveness().get(name).copied(),
         Some(true),
         "starting a box must settle the liveness gate, or the board serves the pre-start picture"
+    );
+    // Drop `BoxDisk` from `Act::StartBox.disturbs()` and this reads back the warm map above: no
+    // figure at all for a box whose tree was just cloned onto the shared disk. `start_box` settles
+    // the declaration through `fleet::performing`, so the list is what this exercises.
+    assert!(
+        skein::fleet::fleet_disk_usage().contains_key(name),
+        "starting a box must settle the disk gate, which `Act::StartBox` declares, or the new box \
+         has no disk figure for five minutes"
     );
 
     // The placement must carry a real HOME: `Place::wrap` exports it, and an empty one sends every

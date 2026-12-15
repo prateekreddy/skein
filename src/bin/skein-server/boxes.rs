@@ -132,7 +132,8 @@ pub(super) async fn api_create_box(
     }
 }
 
-/// Follow a create act to its end, and keep the reason when its command never ran.
+/// Follow a create act to its end, settle in this server what it disturbed, and keep the reason
+/// when its command never ran.
 ///
 /// **The transcript is not the record.** An act holds what the command said for `act::RETENTION`
 /// and then forgets it, and it is only ever in this server's memory — so a create that died because
@@ -155,6 +156,9 @@ fn keep_a_launch_that_never_ran(id: String, name: String) {
                 Err(_) => break,
             }
         }
+        // The create ran in a child, whose settle reached the child's gates; these are this
+        // server's, which the board reads (SKEIN-1887). However it ended, as the child's does.
+        skein::fleet::settle(skein::act::Act::StartBox);
         let Some(look) = skein::act::look(&id) else {
             return;
         };

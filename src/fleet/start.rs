@@ -514,7 +514,9 @@ pub fn start_box(
     // On the board from this moment, as starting: a box being created has no placement until late
     // in the start, and until this it had no row at all for the minutes the clone takes (SKEIN-1580).
     let starting = Starting::begin(name);
-    let out = disturbing_liveness(|| {
+    // What it settles is `Act::StartBox`'s declaration, the box's liveness and its disk: a tree
+    // that was not there is there now.
+    let out = performing(crate::act::Act::StartBox, || {
         start_box_inner(name, repo, branch, agent_command, purpose, &starting)
     });
     // Kept, because the person who needs it is not looking at this terminal. Creating a box from the

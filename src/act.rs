@@ -113,14 +113,25 @@ impl Act {
     /// `Say` and `Interrupt` disturb nothing here. Saying so is the point: "nothing" is a
     /// declaration, and an Act that quietly declared nothing because nobody thought about it is the
     /// case this list exists to make visible.
+    ///
+    /// **This list is what settles them**, not a description of something else that does:
+    /// `fleet::performing` and `fleet::settle` read it, so a gate dropped from a row is a gate that
+    /// act stops settling (SKEIN-1887).
     pub fn disturbs(self) -> &'static [crate::signal::Remembered] {
         use crate::signal::Remembered::*;
         match self {
             // The turn state comes back as an edge from the box, not from a gate skein holds.
             Act::Say | Act::Interrupt => &[],
-            // A file in the box is bytes on the shared disk.
-            Act::Upload => &[BoxDisk],
-            // Attaching reads; it changes nothing anybody has remembered.
+            // A file in the box is bytes on the shared disk — the box's `/tmp` is under the fleet
+            // root the disk walk measures — and still nothing is settled, on purpose. The disk
+            // figure is a five-minute signal because nobody watches it move (`fleet_disk_measured`),
+            // and settling it here would make the next board read wait on a walk of the whole
+            // fleet once per file of a folder drop. Production never settled it; the row used to
+            // say `BoxDisk` while nothing read it (SKEIN-1887).
+            Act::Upload => &[],
+            // Attaching reads; it changes nothing anybody has remembered. A box whose session is
+            // gone is started again on the way in, and that start settles liveness itself, at the
+            // two points inside `ensure_box_session_telling` where it changes it.
             Act::Attach => &[],
             // A box that was not there is there now: the sweep has not seen it, and its tree is new
             // on the disk.
@@ -753,9 +764,9 @@ mod tests {
                 crate::signal::Remembered::BoxDisk
             ]
         );
-        assert_eq!(
-            Act::Upload.disturbs(),
-            &[crate::signal::Remembered::BoxDisk]
+        assert!(
+            Act::Upload.disturbs().is_empty(),
+            "an upload settles no gate: the disk figure is a five-minute signal"
         );
         assert!(Act::Attach.disturbs().is_empty(), "attaching reads");
     }
