@@ -1,5 +1,6 @@
-//! The fleet's own copy of a login, kept on the host so it outlives the sandbox: syncing it,
-//! capturing it, deciding which way a login moves, and the `skein login` command lines.
+//! The fleet's own copy of a login, kept on the host volume so it outlives the sandbox: saving it
+//! there, putting it back into a rebuilt sandbox, deciding which way a login moves, and the
+//! `skein login` command lines.
 
 use super::*;
 
@@ -924,6 +925,108 @@ mod tests {
 
         std::env::remove_var("SKEIN_HOME");
         std::env::remove_var("SKEIN_FLEET_ROOT");
+    }
+
+    /// **A fleet that is saved, destroyed and created again on the host comes back logged in**
+    /// (SKEIN-714).
+    ///
+    /// The item was filed when the only thing that copied the login out was a resize nobody could
+    /// reach, so `skein save`, `sbx rm -f` and `sbx create` left the login inside the sandbox that
+    /// was deleted. Today the kept copy is under `$SKEIN_HOME/private/fleet-home`, on the volume
+    /// the create line mounts first ([`fleet_serve_mounts`]) and a destroy does not touch; the
+    /// minute's [`heal_logins`] writes it; and the first box start in a new sandbox,
+    /// [`ensure_fleet`], puts it back. This drives that whole sequence against one pinned
+    /// `$SKEIN_HOME` and two sandbox HOMEs, the second empty, as a rebuilt one is.
+    ///
+    /// The crossing is stood in for so each script runs under the fixture's sandbox HOME: the login
+    /// scripts for real, every other provisioning step as `true`. The credential is a fixture, and
+    /// what is asserted is file presence and that the bytes match, never what they say.
+    ///
+    /// **What would make it fail:** [`ensure_fleet`] no longer restoring the kept copy (the last
+    /// assertion), or the tick no longer saving it to the volume (the first).
+    #[test]
+    fn a_fleet_rebuilt_on_the_host_comes_back_with_its_login() {
+        use std::sync::{Arc, Mutex};
+        let _g = env_lock();
+        // The host volume, which `sbx rm -f` leaves alone.
+        let volume = tempdir();
+        // The first sandbox's own HOME, and the rebuilt one's: VM-local, so not the same directory.
+        let first = tempdir();
+        let rebuilt = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &volume);
+        env.set("SKEIN_FLEET_ROOT", volume.join("fleet"));
+        std::fs::create_dir_all(volume.join("fleet")).unwrap();
+        std::fs::write(
+            volume.join("config.json"),
+            r#"{"fleet_sandbox":"skein-fleet"}"#,
+        )
+        .unwrap();
+
+        let sandbox_home = Arc::new(Mutex::new(first.to_path_buf()));
+        let ran = Arc::new(Mutex::new(0usize));
+        let (at, count) = (sandbox_home.clone(), ran.clone());
+        let _stood_in = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            let script = argv.last().cloned().unwrap_or_default();
+            if !script.contains(LOGIN_FILES[0]) {
+                return Some(vec!["true".to_string()]);
+            }
+            *count.lock().unwrap() += 1;
+            Some(vec![
+                "env".to_string(),
+                format!("HOME={}", at.lock().unwrap().display()),
+                "bash".into(),
+                "-c".into(),
+                script,
+            ])
+        }));
+
+        // `skein login` in the first sandbox, then the minute's tick.
+        let logged_in = first.join(LOGIN_FILES[0]);
+        std::fs::create_dir_all(logged_in.parent().unwrap()).unwrap();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        std::fs::write(
+            &logged_in,
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"skein-test-sk-before-rebuild","refreshToken":"r","refreshTokenExpiresAt":{}}}}}"#,
+                now_ms + 86_400_000
+            ),
+        )
+        .unwrap();
+        heal_logins().expect("the tick could not run");
+        let kept = fleet_home_dir().join(LOGIN_FILES[0]);
+        assert!(
+            kept.starts_with(volume.as_ref() as &std::path::Path) && kept.exists(),
+            "the tick did not keep the login on the volume, so a rebuild has nothing to put back"
+        );
+
+        // `sbx rm -f` and `sbx create`: the first sandbox's HOME is gone, the new one is empty, and
+        // the volume is the same.
+        drop(first);
+        *sandbox_home.lock().unwrap() = rebuilt.to_path_buf();
+        assert_eq!(
+            signed_in_runtimes(),
+            ["claude"],
+            "the rebuilt fleet reported itself signed out before any box started"
+        );
+
+        // The first box start in the new sandbox.
+        *ran.lock().unwrap() = 0;
+        let _ = ensure_fleet("skein-fleet");
+        let restored = rebuilt.join(LOGIN_FILES[0]);
+        assert!(
+            restored.exists(),
+            "a fleet rebuilt on the host came back with no login: the first box start did not put \
+             the kept copy back, so the person has to `skein login` again"
+        );
+        assert!(
+            std::fs::read(&restored).unwrap() == std::fs::read(&kept).unwrap(),
+            "the login put back into the rebuilt sandbox is not the one the volume kept"
+        );
+        assert!(
+            *ran.lock().unwrap() >= 1,
+            "no login script reached the rebuilt sandbox, so the restore above was not this one's"
+        );
     }
 
     /// **A login that could not be read or put back says what tries again** (SKEIN-752): the
