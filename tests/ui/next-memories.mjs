@@ -39,7 +39,6 @@ import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 
 const API_TOKEN = "d".repeat(64);
 const FLEET = "skein-next-memories";
@@ -66,10 +65,6 @@ fs.writeFileSync(mem("alpha", "Aside.md"), "A note the index does not name.\n");
 fs.writeFileSync(mem("beta", "beta-only.md"), "This is beta's and nobody else's.\n");
 // Beside the memory directory, where a name with `..` in it would reach.
 fs.writeFileSync(path.join(storeOf("alpha"), "secret"), "the token\n");
-const bin = path.join(root, "bin");
-fs.mkdirSync(bin);
-const sbx = path.join(bin, "sbx");
-writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
 // The history skein keeps for a repo, read with git itself: `<who> <subject>`, newest first.
 const historyOf = id => {
   try {
@@ -87,8 +82,6 @@ const { log } = await startServer({
     SKEIN_FLEET_ROOT: fleet,
     SKEIN_ATTACH_CMD: "exec cat",
     SKEIN_SHELL_CMD: "exec cat",
-    PATH: `${bin}:${process.env.PATH}`,
-    SKEIN_SELF: "",
   },
 });
 

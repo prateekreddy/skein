@@ -368,7 +368,7 @@ impl Drop for Staged {
 ///
 /// No `sbx` is put on `$PATH`. It used to be a recording fake here, and nothing in this file's
 /// paths runs `sbx` any more: a fleet-scope command is the `nsenter` alone (9545e959), the
-/// listing is `$SKEIN_LS_CMD` (d7b2d9f8), and the cockpit's port is a line a person runs
+/// `sbx ls` listing is gone (SKEIN-1513), and the cockpit's port is a line a person runs
 /// (7b390149) — so what it recorded was nothing.
 fn stage(root: &Path) -> (u16, EnvPins) {
     fs::write(root.join("fleet-scope.log"), "").unwrap();
@@ -399,9 +399,7 @@ fn unstage() {
     let _ = Command::new("tmux")
         .args(["-S", &server_tmux_sock(), "kill-server"])
         .status();
-    for var in ["SKEIN_SERVER_PORT", "SKEIN_LS_CMD"] {
-        std::env::remove_var(var);
-    }
+    std::env::remove_var("SKEIN_SERVER_PORT");
 }
 
 /// An observer that adopts descriptor 3 the way `doorway.rs` does, records which socket it was
@@ -920,10 +918,6 @@ fn a_test_that_panics_still_takes_its_supervisor_down() {
         "the loop's own exit condition is still on disk, so anything that re-runs the supervisor \
          brings it back"
     );
-
-    for var in ["SKEIN_SERVER_PORT", "SKEIN_LS_CMD"] {
-        std::env::remove_var(var);
-    }
 }
 
 /// `skein cockpit-stop` (`fleet::stop_serving`): the server goes and **the door stays open**.

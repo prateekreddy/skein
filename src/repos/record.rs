@@ -71,9 +71,8 @@ pub struct Repo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kinds: Option<Vec<String>>,
     /// **Which GitHub identity this repo belongs to**, by id (`gitgate::Identity`, SKEIN-1599):
-    /// the account its boxes act as on GitHub. `None` for a repo given none yet. Set by the
-    /// one-time move to identities from the token that served the repo (`gitgate::migrate_identities`);
-    /// when a repo is added with a token, to that token's identity; when one is added with none, to
+    /// the account its boxes act as on GitHub. `None` for a repo given none yet. Set when a
+    /// repo is added with a token, to that token's identity; when one is added with none, to
     /// the one identity that can reach it, if exactly one can (`gitgate::choose_identity`,
     /// SKEIN-1638); and when a token is chosen on its card, to that token's identity. Read by what
     /// chooses a repo's credential: `gitgate::mint_token_from` tries this identity's App first, then

@@ -2275,8 +2275,6 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
-        // sbx answers, and has no sandbox by that name: the "box does not exist" branch.
-        std::env::set_var("SKEIN_LS_CMD", "echo '[]'");
 
         let bare = absent_box_reason("web-main").expect("an unplaced box has a reason");
         assert!(
@@ -2299,7 +2297,6 @@ mod tests {
         forget_start_failure("web-main");
         assert_eq!(last_start_failure("web-main"), None);
 
-        std::env::remove_var("SKEIN_LS_CMD");
         std::env::remove_var("SKEIN_HOME");
     }
 
@@ -3391,8 +3388,6 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
-        // An `sbx ls` that answers nothing, so anything still consulting it cannot pass by luck.
-        std::env::set_var("SKEIN_LS_CMD", "exit 1");
 
         let mine = fleet_sandbox();
         assert!(
@@ -3420,7 +3415,6 @@ mod tests {
         // protected is now the answer for every name but this fleet's, which the second assertion
         // above holds shut.
 
-        std::env::remove_var("SKEIN_LS_CMD");
         std::env::remove_var("SKEIN_HOME");
     }
 

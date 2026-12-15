@@ -89,7 +89,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_SELF: "",
     // No machine port: this suite's server answers no other machine, as a fresh install does.
     SKEIN_MACHINE_ADDR: "",
   },

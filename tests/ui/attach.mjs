@@ -87,10 +87,8 @@ function fleetPathDirs() {
 // runs it here — so a fixture that kept it would be watching a fake while the real crossing failed
 // at the guard. bwrap supplies the namespace, exactly as `place`'s own crossing test does, with
 // `--dev-bind / /` so the box sees the same filesystem: an upload then lands where the assertions
-// read it, which is the whole point of the suite.
-//
-// The stub stays on the fixture's `$PATH` only so that nothing can reach a real `sbx`: the listing
-// it answered went with `$SKEIN_LS_CMD` (SKEIN-1513).
+// read it, which is the whole point of the suite. The stub stayed for the `sbx ls` listing until
+// that went too (SKEIN-1513).
 async function fixture() {
   const root = freshFixture(fixtureRoot(), "skein-attach");
   const ws = path.join(root, "workspace");
@@ -100,15 +98,6 @@ async function fixture() {
   fs.mkdirSync(path.join(root, "boxhome"), { recursive: true });
   fs.mkdirSync(path.join(root, "fleet", BOX), { recursive: true });
   fs.writeFileSync(path.join(home, "config.json"), "{}");
-  const bin = path.join(root, "bin");
-  fs.mkdirSync(bin);
-  const sbx = path.join(bin, "sbx");
-  writeExecutable(sbx, `#!/usr/bin/env bash
-case "$1" in
-  ls) echo '[{"name":"${BOX}","status":"running","agent":"claude","workspace":"${ws}"}]'; exit 0 ;;
-esac
-exit 0
-`);
 
   // **The one case the box has to fake, and it is faked INSIDE the box.**
   //
@@ -185,7 +174,7 @@ exec /usr/bin/bash "$@"
     sock: path.join(root, "fleet", BOX, "session.sock"),
     generation: box.generation, ns_start: box.ns_start,
   }));
-  return { root, ws, home, sbx, stalls, stub, boxlike: box.child };
+  return { root, ws, home, stalls, stub, boxlike: box.child };
 }
 
 // The page's world, cut down to exactly what `attachFiles` touches: the functions are lifted from

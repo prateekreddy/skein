@@ -57,10 +57,7 @@ fn the_board_will_not_show_one_boxs_hook_signals_as_another_boxs_row() {
     // Bound after `root`, so every variable stops naming it before the directory goes.
     let mut pins = env_pins();
     pins.set("SKEIN_HOME", root.join("skein"))
-        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-        // This suite may itself be running inside a box, which the board promotes onto itself.
-        .unset("SANDBOX_VM_ID")
-        .unset("SKEIN_SELF");
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"));
     let reg = root.join("sandboxes.json");
     // No `status` in the registry rows, so the ONLY turn state available is the one skein's own
     // probe wrote — which makes "the misfiling was refused" show up as a row with no state at all

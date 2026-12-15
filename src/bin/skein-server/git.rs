@@ -327,21 +327,25 @@ pub(super) async fn api_github_app_setup(Json(r): Json<AppSetupReq>) -> Response
 ///
 /// The one loop: the server's twenty-minute tick, a token stored, and a token forgotten all come
 /// here. Four copies of it each threw the answer away, so "Forget" said done while a box's copy of
-/// the token could still be on disk and nobody would be told. Skein's boxes only — a sandbox skein
-/// did not place has none of this mounted.
+/// the token could still be on disk and nobody would be told. Placed boxes only, read from the
+/// placement records rather than the board: a box whose create failed has a row and no box to
+/// hold a token, and a record that will not read still names a box skein placed.
 ///
 /// **An archived repo's boxes too** (SKEIN-1667): `refresh_tokens` places nothing in one and takes
 /// out what it holds, so a server that stopped between the archive and its withdrawal leaves
 /// nothing behind for longer than a tick. Skipping them here (SKEIN-1657) left the tokens already
 /// placed on disk until they expired, and a stored token does not expire.
 pub(super) fn refresh_every_box() -> Vec<String> {
-    load_views()
-        .iter()
-        .filter(|v| !v.foreign)
-        .flat_map(|view| {
-            skein::gitgate::refresh_tokens(&view.name)
+    let placed = match skein::place::placed_boxes(&skein::place::fleet_sandbox()) {
+        Ok(placed) => placed,
+        Err(why) => return vec![format!("skein cannot list its placement records: {why}")],
+    };
+    placed
+        .names()
+        .flat_map(|name| {
+            skein::gitgate::refresh_tokens(name)
                 .into_iter()
-                .map(move |problem| format!("{}: {problem}", view.name))
+                .map(move |problem| format!("{name}: {problem}"))
         })
         .collect()
 }

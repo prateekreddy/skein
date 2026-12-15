@@ -181,7 +181,7 @@ function drawFirstRun() {
   const rows = walk.steps.map(s => `<div class="frstep ${s.state}" data-step="${s.key}">`
     + `<div class="frline"><span class="frn">${s.state === "done" ? "✓" : s.n}</span><span class="frt">${esc(s.title)}</span><span class="frnote">${esc(s.note)}</span></div>`
     + (s.state === "now" ? `<div class="frbody">${frBody(s, walk)}</div>` : "") + `</div>`).join("");
-  const box = NX.boxes.find(b => !b.foreign);
+  const box = NX.boxes[0];
   const html = `<div class="phead"><h1>Set up skein</h1><span class="dim" id="frhead">${esc(walk.head)}</span></div>`
     + (FR.error ? `<div class="frsaid bad">${esc(FR.error)}</div>` : "")
     + `<div class="frpage"><div class="frmain">${rows}`

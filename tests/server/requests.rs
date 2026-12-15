@@ -511,7 +511,6 @@ fn the_grants_route_derives_granted_from_what_is_placed() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env_remove("SKEIN_SELF")
             .env_remove("SANDBOX_VM_ID")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),

@@ -65,10 +65,8 @@ function makeFixture() {
   ]));
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
-  const sbx = path.join(bin, "sbx");
-  writeExecutable(sbx, "#!/usr/bin/env bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
   writeExecutable(path.join(bin, "gh"), "#!/bin/sh\nexit 1\n");
-  return { root, home, bin, sbx };
+  return { root, home, bin };
 }
 
 const { check, report } = ledger();

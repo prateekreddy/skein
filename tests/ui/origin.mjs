@@ -36,7 +36,6 @@ import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
 import { ledger, seeing, settler } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 
 const BOX = "origin-box";
 const FLEET = "skein-origin-fleet";
@@ -55,11 +54,7 @@ function makeFixture() {
   // Placed, so `absent_box_reason` lets the control's attach through; unstamped, so
   // `ensure_box_session` leaves it alone (as in panecover.mjs).
   fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
-  const bin = path.join(root, "bin");
-  fs.mkdirSync(bin);
-  const sbx = path.join(bin, "sbx");
-  writeExecutable(sbx, "#!/usr/bin/env bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
-  return { root, home, bin, sbx, attaches: path.join(root, "attaches") };
+  return { root, home, attaches: path.join(root, "attaches") };
 }
 
 const { check, results, report } = ledger();
@@ -72,7 +67,6 @@ const env = {
   SKEIN_HOME: fx.home,
   SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
   SKEIN_ATTACH_CMD: ATTACH_CMD,
-  PATH: `${fx.bin}:${process.env.PATH}`,
 };
 // Not the operator's: a setting inherited from whoever runs this would decide the case under test.
 delete process.env.SKEIN_ALLOWED_ORIGINS;

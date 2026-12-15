@@ -59,7 +59,6 @@ import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 
 const API_TOKEN = "y".repeat(64);
 const FLEET = "skein-next-layout";
@@ -76,10 +75,6 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{
   id: "alpha", source: "/src/alpha", work: path.join(root, "work", "alpha"), store: path.join(root, "store", "alpha"),
   agent: "claude", check: "", plane_project: "", sync_connection: "", review_queue: false,
 }]));
-const bin = path.join(root, "bin");
-fs.mkdirSync(bin);
-const sbx = path.join(bin, "sbx");
-writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
 const listeners = [];
 for (const name of BOXES) {
   fs.writeFileSync(path.join(home, "places", `${name}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
@@ -105,9 +100,6 @@ const { log } = await startServer({
     SKEIN_FLEET_ROOT: fleet,
     SKEIN_ATTACH_CMD: "exec cat",
     SKEIN_SHELL_CMD: "exec cat",
-    PATH: `${bin}:${process.env.PATH}`,
-    // Set and empty, so a server started inside a box does not add that box to the fixture's fleet.
-    SKEIN_SELF: "",
   },
 });
 const base = `http://127.0.0.1:${door.port}`;

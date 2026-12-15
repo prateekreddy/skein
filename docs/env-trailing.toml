@@ -143,13 +143,13 @@ vars = ["SKEIN_HOME"]
 vars = ["SKEIN_HOME"]
 
 [leaks."src/fleet/start::a_repair_that_cannot_ask_sbx_asks_where_it_is_running_instead"]
-vars = ["SKEIN_HOME", "SKEIN_LS_CMD"]
+vars = ["SKEIN_HOME"]
 
 [leaks."src/fleet/start::nothing_here_attaches_to_a_boxs_own_tmux_socket"]
 vars = ["SKEIN_FLEET_ROOT"]
 
 [leaks."src/fleet/start::the_reason_a_box_never_started_survives_the_terminal_that_was_told_it"]
-vars = ["SKEIN_HOME", "SKEIN_LS_CMD"]
+vars = ["SKEIN_HOME"]
 
 [leaks."src/fleet/transcript::a_migrated_boxs_conversation_follows_it_to_the_new_checkout"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]

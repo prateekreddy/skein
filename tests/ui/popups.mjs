@@ -102,14 +102,12 @@ function makeFixture() {
   // The stand-in for sbx, so nothing the page asks reaches whatever `sbx` this machine has.
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
-  const sbx = path.join(bin, "sbx");
-  writeExecutable(sbx, "#!/usr/bin/env bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
   // A `gh` with no login, so this machine's own cannot answer for a token.
   writeExecutable(path.join(bin, "gh"), "#!/bin/sh\nexit 1\n");
   // A `git` that refuses to clone and writes down that it was asked (SKEIN-1855); the `clones` check
   // at the end says none was.
   const clones = refuseClones(bin, root);
-  return { root, home, bin, sbx, clones };
+  return { root, home, bin, clones };
 }
 
 const { check, report } = ledger();

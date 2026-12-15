@@ -32,7 +32,6 @@ use crate::signals::{
 use crate::util::{first_line, shorten, Name};
 use serde::Serialize;
 use std::collections::BTreeSet;
-use std::env;
 
 /// The fleet, enriched and sorted "who needs me first" (tier asc, then name).
 ///
@@ -44,12 +43,6 @@ pub fn load_views() -> Vec<BoxView> {
     // `placed_boxes` unconditional here rather than one arm of a fork.
     let fleet = fleet_sandbox();
     let reg = all_sandboxes();
-    // skein-server may run *inside* one box; that box is provably up, so keep it live even when its
-    // liveness cannot be read. Set $SKEIN_SELF to override the detected vmid.
-    let self_box = env::var("SKEIN_SELF")
-        .or_else(|_| env::var("SANDBOX_VM_ID"))
-        .ok()
-        .filter(|s| !s.is_empty());
 
     // Whichever register applies. In the fleet the placement records ARE it — a box exists because
     // skein placed it — and a registry entry for a destroyed box must not resurrect one, which is
@@ -91,13 +84,8 @@ pub fn load_views() -> Vec<BoxView> {
     // start, and one whose create failed never gets one, so without these the board said nothing
     // about either — a box that was asked for and is not there (SKEIN-1580).
     names.extend(crate::fleet::boxes_with_start_records());
-    // skein-server may run inside one box, which is provably up whatever any register says.
-    if let Some(self_name) = &self_box {
-        names.insert(self_name.clone());
-    }
-    // Last, and after the self-box: the sandbox that hosts the boxes is not one of them, and it
-    // would otherwise appear as a box that is permanently stale with no repo and no branch. skein
-    // running *in* the fleet sandbox is the case that reaches this by the other route.
+    // Last: the sandbox that hosts the boxes is not one of them, and it would otherwise appear as a
+    // box that is permanently stale with no repo and no branch.
     names.remove(&fleet);
     // One measurement for the whole board, not one per row: it is a single `du` in the sandbox, and
     // asking per box would be one round trip each for a number they all read from the same walk.
@@ -169,15 +157,6 @@ pub fn load_views() -> Vec<BoxView> {
             // exists because a placement says so, liveness comes from the sweep through
             // `box_liveness` below, and a quiet heartbeat means a box that is not talking rather
             // than one that is gone — so demoting on age here would have been wrong anyway.
-            // Self-box stays live when its liveness cannot be read.
-            if live.is_none()
-                && sb.status.is_empty()
-                && self_box.as_deref() == Some(name.as_str())
-                && tier > 3
-            {
-                state = "live".into();
-                tier = 3;
-            }
             // A start beats everything the box's signals say: a box being started has, at most, the
             // last session's words, and a restart is a new session. A failed start beats them only
             // while the box is not running, since a box that is up is up whatever its last start
@@ -341,13 +320,6 @@ pub fn load_views() -> Vec<BoxView> {
                 engine_seen,
                 failure,
                 start,
-                // The placement record is the whole test: writing one is what makes a sandbox a box
-                // skein owns. This used to be conditional on a fleet being configured, because an
-                // unconfigured host gave every box its own VM and labelling all of them would have
-                // marked the normal case as the odd one. There is no such host now.
-                // A record that is there and unreadable is still skein's: not foreign, so the
-                // row is not hidden behind the `foreign:` filter.
-                foreign: record.is_none() && unreadable.is_none(),
                 // Same record, same tick. `uncapped …` is the launcher's own word for it and the
                 // rest of the line is the reason; empty means no launcher answered, which is not
                 // the same as capped and must not read as it.
@@ -536,17 +508,6 @@ pub struct BoxView {
     /// start refused before it had one, and otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<crate::fleet::StartView>,
-    /// This sandbox is not a box skein placed — so skein can see it, and can do nothing with it.
-    ///
-    /// Two kinds land here and they need no telling apart: a sandbox someone created with `sbx`
-    /// directly, and a box from a skein old enough to give every box its own microVM. Neither has a
-    /// placement record, a store skein provisioned, or the tmux contract the cockpit attaches through.
-    ///
-    /// The board *hides* these by default and reveals them on the `foreign:` filter, because they are
-    /// on the list only as an artefact of how the list is built. Showing them made a first run on a
-    /// machine with other sandboxes look like a fleet full of broken boxes.
-    #[serde(default)]
-    pub foreign: bool,
     /// `"older"` when this box was started by a launcher that is not the one skein installs now,
     /// and empty when it was started by the current one.
     ///
@@ -653,6 +614,7 @@ mod tests {
     use crate::place::{record_place, PlaceRecord};
     use crate::repos::REPOS_CACHE;
     use crate::testutil::*;
+    use std::env;
     use std::fs;
 
     // A fleet box is not a sandbox, so `sbx ls` never mentions it. Until the placement records were
@@ -711,8 +673,7 @@ mod tests {
     /// what a crash between `write_atomic`'s write and its rename leaves; `places` as a plain file
     /// is a listing that fails the same way for root and for anyone else.
     ///
-    /// What would make it fail: not putting the unreadable names on the board (no row); leaving
-    /// `foreign` as `record.is_none()` (the row is hidden behind the `foreign:` filter); not
+    /// What would make it fail: not putting the unreadable names on the board (no row); not
     /// standing the checkouts in for an unlistable `places` (no row in the second half).
     #[test]
     fn a_box_skein_cannot_read_the_placement_of_has_a_row_that_says_so() {
@@ -737,10 +698,6 @@ mod tests {
             headline.contains("cannot read this box's placement record")
                 && headline.contains("demo-torn.json"),
             "the row does not say its record could not be read, or which file: {headline:?}"
-        );
-        assert!(
-            !torn.foreign,
-            "a box skein placed and cannot read was filed as foreign, which hides it"
         );
         assert!(
             views.iter().any(|v| v.name == "demo-fine"),

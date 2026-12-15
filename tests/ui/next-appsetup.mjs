@@ -90,7 +90,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_SELF: "",
     SKEIN_GITHUB_API: github.url,
   },
 });

@@ -532,16 +532,10 @@ pub(crate) fn decision(box_name: &str, id: &str) -> Option<Request> {
 /// so (SKEIN-1517). The decision itself is left as it was. [`super::grants::revoke`] calls this
 /// before it tells the box, so the record says `revoked` before the inbox does.
 ///
-/// Returns when the record says it was revoked, which the answer is stamped with. `at` is when,
-/// or now: `crate::inbox::carry_old_revocations` passes the time of a revocation the box was told
-/// before records carried one. `by` is the box's withdrawal that gave the grant back, or `None`
+/// Returns when the record says it was revoked, which the answer is stamped with. `by` is the
+/// box's withdrawal that gave the grant back, or `None`
 /// for the owner's revoke ([`super::grants::revoke_as`]). The caller holds the box's inbox lock.
-pub fn record_revoked(
-    box_name: &str,
-    id: &str,
-    at: Option<&str>,
-    by: Option<&str>,
-) -> Result<String, String> {
+pub fn record_revoked(box_name: &str, id: &str, by: Option<&str>) -> Result<String, String> {
     let path = decision_path(box_name, id).ok_or_else(|| format!("unusable request id {id:?}"))?;
     let Some(mut done) = decision_or_why(box_name, id)? else {
         return Err(format!("no decision is recorded for {id}"));
@@ -552,7 +546,7 @@ pub fn record_revoked(
     if done.state != "granted" {
         return Err(format!("write request {id} is {}, not granted", done.state));
     }
-    done.revoked = at.map_or_else(|| chrono::Utc::now().to_rfc3339(), str::to_string);
+    done.revoked = chrono::Utc::now().to_rfc3339();
     done.revoked_by = by.unwrap_or_default().to_string();
     write_decision(&path, &done)?;
     Ok(done.revoked)

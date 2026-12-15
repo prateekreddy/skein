@@ -20,9 +20,9 @@ ruled out above: every identity is an account of the person's own, assigned by t
   and reused for every repository ticked on it, never pasted again per repository.
 
 The record exists, and the credentials kept before it were moved into it once, keeping every
-secret file where it was. That move's reader of the older file is gone (SKEIN-1513); what is left
-of it, `migrate_identities`, files the read token and the App into the first identities at server
-start.
+secret file where it was. That move is gone (SKEIN-1513), with its reader of the older file: every
+install has the record, and one that does not yet is given the read token and the App in one
+identity by its first write.
 
 There is no such setting today. The one that existed chose the identity of the AI review engine,
 and it left with that engine ([`review-engine-removed.md`](review-engine-removed.md)).

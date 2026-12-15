@@ -66,7 +66,6 @@ import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
 import { ledger, settler } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 
 // The sandbox every placement in this fixture names, and the one the config declares. They have to
 // be the same string or `place::placed_boxes` filters the record out and the box never reaches the
@@ -136,14 +135,11 @@ function makeFixture(root) {
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
   fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-  // The stand-in for sbx, on `$PATH` so that nothing reaches whatever `sbx` this machine has.
-  // `#!/bin/bash` with the interpreter spelled absolutely, because one of the two servers below
-  // runs with a `$PATH` that resolves nothing at all.
+  // An empty directory: the second server below runs with it as the whole of its `$PATH`, so that
+  // `$PATH` resolves nothing at all.
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
-  const sbx = path.join(bin, "sbx");
-  writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
-  return { root, home, bin, sbx };
+  return { root, home, bin };
 }
 
 /** Write the placement record that makes `fleet::absent_box_reason` stop refusing a box.
@@ -179,7 +175,6 @@ const { log } = await startServer({
       + `${UNRESTORED}|${SPENT}) [ -e "${path.join(fx.root, "fixed")}"-{name} ] || { printf '${NO_SESSION}\\r\\n'; exit 1; } ;; `
       + `${FINISHED}) printf 'finished\\r\\n'; exit 0 ;; `
       + `esac; printf '${ATTACHED}\\r\\n'; exec sleep 300`,
-    PATH: `${fx.bin}:${process.env.PATH}`,
   },
 });
 for (const b of [UNRESTORED, SPENT, FINISHED]) placeBox(fx.home, b);
@@ -188,8 +183,8 @@ const fixCause = box => fs.writeFileSync(`${path.join(fx.root, "fixed")}-${box}`
 
 // The second server exists for one reason: `pump_pty`'s spawn failure is only reachable when the
 // program behind the terminal cannot be started, and every seam this fixture has (`$SKEIN_LAUNCH_CMD`,
-// `$SKEIN_ATTACH_CMD`) is handed to `sh`. So this one runs with a `$PATH` holding nothing but its own
-// `sbx` stub: `sh` does not resolve, `spawn_command` fails with ENOENT, and the pane meets the one
+// `$SKEIN_ATTACH_CMD`) is handed to `sh`. So this one runs with a `$PATH` holding nothing but an empty
+// directory of its own: `sh` does not resolve, `spawn_command` fails with ENOENT, and the pane meets the one
 // class of refusal skein cannot watch its way out of.
 const fx2 = makeFixture(freshFixture(fixtureRoot(), "skein-recovery-nosh"));
 const door2 = await openDoor();
@@ -202,7 +197,7 @@ const { log: log2 } = await startServer({
     SKEIN_FLEET_ROOT: path.join(fx2.root, "fleet"),
     SKEIN_LAUNCH_CMD: HOLD_CMD,
     // Through `sh` as well, so a try the pane makes on its own — which reconnects rather than
-    // re-launching — meets the same spawn failure rather than an `sbx` stub that starts (SKEIN-883).
+    // re-launching — meets the same spawn failure rather than a stub that starts (SKEIN-883).
     SKEIN_ATTACH_CMD: HOLD_CMD,
     PATH: fx2.bin,
   },

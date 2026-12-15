@@ -95,7 +95,6 @@ import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mj
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 import { execFileSync } from "node:child_process";
 
 const API_TOKEN = "c".repeat(64);
@@ -150,8 +149,6 @@ for (const [file, bytes] of [
 }
 const bin = path.join(root, "bin");
 fs.mkdirSync(bin);
-const sbx = path.join(bin, "sbx");
-writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
 // The remote a one-time copy is made of (SKEIN-1674), reached through the URL the dialog is given:
 // the server's git config sends `https://git.example.test/` to a directory here, so nothing reaches
 // a network (moved here from addlocal.mjs, which drove the old page's dialog).
@@ -186,7 +183,6 @@ const { log } = await startServer({
     SKEIN_ATTACH_CMD: "exec cat",
     SKEIN_SHELL_CMD: "exec cat",
     PATH: `${bin}:${process.env.PATH}`,
-    SKEIN_SELF: "",
     GIT_CONFIG_GLOBAL: gitconfig,
     GIT_CONFIG_NOSYSTEM: "1",
   },

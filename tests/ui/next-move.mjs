@@ -38,7 +38,6 @@ import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mj
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 import { noCloneAsked, refuseClones } from "./harness/refusing-git.mjs";
 
 const API_TOKEN = "d".repeat(64);
@@ -49,8 +48,6 @@ const fleet = path.join(root, "fleet");
 fs.mkdirSync(fleet, { recursive: true });
 const bin = path.join(root, "bin");
 fs.mkdirSync(bin);
-const sbx = path.join(bin, "sbx");
-writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
 // Both servers run this `git`, which refuses a clone and writes it down; the last check says none
 // was asked for (SKEIN-1858).
 const clones = refuseClones(bin, root);
@@ -88,7 +85,6 @@ const env = home => ({
   SKEIN_ATTACH_CMD: "exec cat",
   SKEIN_SHELL_CMD: "exec cat",
   PATH: `${bin}:${process.env.PATH}`,
-  SKEIN_SELF: "",
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
 });

@@ -135,11 +135,7 @@ fn a_board_tick_forks_exactly_what_its_signals_declare() {
             format!("{}:{real_path}", root.join("bin").display()),
         )
         .set("SKEIN_HOME", root.join("skein"))
-        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-        // This suite may itself be running inside a box, and the self-box is promoted onto the
-        // board whatever sbx says — an extra row, and the count is per box.
-        .unset("SANDBOX_VM_ID")
-        .unset("SKEIN_SELF");
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"));
     let reg = root.join("sandboxes.json");
     registry(&reg, true);
     // The boxes' repo, whose store is where their registry rows and signals are read from.

@@ -57,9 +57,7 @@ fn fleet_with_the_box(root: &Scratch, pins: &mut common::EnvPins) -> std::path::
     let status = root.join("status");
     fs::create_dir_all(&status).unwrap();
     pins.set("SKEIN_HOME", root.join("skein"))
-        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-        .unset("SANDBOX_VM_ID")
-        .unset("SKEIN_SELF");
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"));
     // The box's repo, whose store is `root`: where its registry row and `status/` are read from.
     common::register_store(root, &["thing"]);
     let reg = root.join("sandboxes.json");

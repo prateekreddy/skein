@@ -227,19 +227,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     if let Err(e) = skein::fleet::ensure_fleet_kit() {
         eprintln!("{}", fleet_kit_not_written(&e));
     }
-    // **The one-time move to GitHub identities** (SKEIN-1599), before any route can store a token:
-    // a token stored first would move everything offline, with every credential in one identity.
-    // A no-op once `identities.json` exists. It asks GitHub who each token is, so it is off the
-    // async runtime; every secret stays where it is, and a failure leaves the old file in use.
-    match tokio::task::spawn_blocking(skein::gitgate::migrate_identities).await {
-        Ok(Ok(Some(said))) => eprintln!("skein: {said}"),
-        Ok(Ok(None)) => {}
-        Ok(Err(e)) => eprintln!(
-            "skein: your GitHub credentials were not moved to identities ({e}); the stored \
-             tokens are still used as before, and the move is tried again at the next start"
-        ),
-        Err(e) => eprintln!("skein: the move to GitHub identities stopped: {e}"),
-    }
     // **Every inbox's answers to fields** (SKEIN-1517): a box's tools read an answer's fields and
     // never its sentence, so an answer written before the fields existed is given them here, once.
     // A no-op once every answer has them.
@@ -250,11 +237,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
              boxes will read those requests as still waiting"
         ),
         Err(e) => eprintln!("skein: the move of the boxes' answers to fields stopped: {e}"),
-    }
-    // And a revocation a box was told before the records carried one, onto its record, so the
-    // inbox pass below does not put `granted` back (SKEIN-1517). Before that pass starts.
-    if let Err(e) = tokio::task::spawn_blocking(skein::inbox::carry_old_revocations).await {
-        eprintln!("skein: the boxes' old revocations were not carried to their records: {e}");
     }
     // **The move to HTTPS** (SKEIN-1671): skein speaks only HTTPS to git hosts, so a repo registered
     // by a GitHub SSH address is rewritten to its https one, in `repos.json` and on its mirror,
