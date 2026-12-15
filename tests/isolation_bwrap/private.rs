@@ -15,8 +15,8 @@ use super::*;
 /// The fix is a directory rather than a list, so the next secret is covered by having been put in
 /// the right place rather than by somebody remembering to add a line here.
 ///
-/// **What would make this fail**: deleting the `--tmpfs "$private"` line from the isolation block
-/// in `box-session.sh`. Both files then read back through the `--ro-bind` of `.skein` as `see`.
+/// **What would make this fail**: deleting the `private/` tmpfs from the walls
+/// (`fleet::walls::cover`). Both files then read back through the `--ro-bind` of `.skein` as `see`.
 #[test]
 fn a_box_cannot_read_what_skein_keeps_under_private() {
     if !bwrap_works() {
@@ -88,7 +88,7 @@ fn a_box_cannot_read_what_skein_keeps_under_private() {
 /// questions — a read-only mount refuses neither `connect()` nor `bind()` — and only the second one
 /// is the boundary.
 ///
-/// **What would make this fail**: deleting the `--tmpfs "$private"` line. The ordinary box then
+/// **What would make this fail**: deleting the `private/` tmpfs from the walls. The ordinary box then
 /// connects, and the assertion below prints `connected`.
 #[test]
 fn a_box_cannot_connect_to_the_fleet_agents_socket() {
@@ -150,9 +150,8 @@ fn a_box_cannot_connect_to_the_fleet_agents_socket() {
 ///
 /// **What would make this fail**, run rather than reasoned about: changing `server_tmux_sock_in`
 /// back to `format!("{fleet_root}/.skein/server.tmux")`. The workshop leg still says `connected`
-/// and the ordinary box says `connected` too, where it must say `refused`. Deleting the
-/// `--tmpfs "$private"` line from the launcher's isolation block does the same thing by the other
-/// route.
+/// and the ordinary box says `connected` too, where it must say `refused`. Deleting the `private/`
+/// tmpfs from the walls (`fleet::walls::cover`) does the same thing by the other route.
 #[test]
 fn a_box_cannot_connect_to_the_fleets_tmux_socket() {
     if !bwrap_works() {
@@ -226,11 +225,19 @@ fn the_per_file_token_cover_is_gone_from_the_launcher() {
         !src.contains("--ro-bind \"$root/no-fleet-token\""),
         "the launcher still binds the per-file token cover"
     );
-    // The replacement, named: one tmpfs over one directory, applied by the isolation block so a
-    // privileged box skips it exactly as it skips everything else there.
-    let block = isolation_block();
+    // The replacement, named: one tmpfs over one directory, one of the walls skein decides
+    // (SKEIN-1518, slice 8), so a privileged box skips it exactly as it skips every other wall.
+    let walls = skein::fleet::cover(&skein::fleet::CoverOf {
+        name: "web-main",
+        fleet_root: "/boxes",
+        root: "/boxes/web-main",
+        state: "/s/boxes/web-main",
+        ..Default::default()
+    });
     assert!(
-        block.contains("--tmpfs \"$private\""),
+        walls
+            .iter()
+            .any(|w| w.mount == skein::fleet::Mount::Tmpfs("/boxes/.skein/private".into())),
         "nothing covers `.skein/private/`, so every secret in it is readable from every box"
     );
 }

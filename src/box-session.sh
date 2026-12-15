@@ -2283,11 +2283,9 @@ open_new "$state" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && l
 # root as the sandbox does, read-write, and none of the binds it does get is under `requests/`.
 # A covered box sees `.skein` read-only, so the cover below binds each of these back read-write,
 # and that bind, the half that decides who a request is from, is the cover's and unchanged.
-drop_boxes=()
 for asking in jobs ports claims; do
   drop="${SKEIN_FLEET_ROOT:-/boxes}/.skein/$asking/requests/$box"
   mkdir -p "$drop" 2>/dev/null || true
-  [ -d "$drop" ] && drop_boxes+=("$drop")
 done
 unset asking drop
 
@@ -2332,276 +2330,63 @@ mkdir -p "$outbox" 2>/dev/null || true
 #
 # A box keeps: its own root, its own host state, and the fleet root's scripts (read-only — the
 # launcher, the credential helper and the substrate queue all live there).
-if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then
-  fleet_root_dir="${SKEIN_FLEET_ROOT:-/boxes}"
-  state_parent="$(dirname "$state")"
-
-  # --- first, any mount this box's own directories live INSIDE (SKEIN-219) ------------------------
-  #
-  # A mount that CONTAINS the fleet root or the state parent cannot be covered by the loop further
-  # down: bwrap applies its arguments in order, so a tmpfs over `~/.skein` written after the binds
-  # of `~/.skein/boxes/<box>` throws them away, and the box comes up with no state at all. That is
-  # why the loop skips ancestors — and skipping is not covering. The fleet skein-server runs inside
-  # is mounted at exactly such an ancestor (delivery §3 4c: the volume holding `credentials/`,
-  # `private/api-token` and `private/github-pats/`), so from every box on that fleet the fleet's own credentials
-  # were one `cat` away. Measured, not reasoned: `tests/isolation_bwrap/` runs bwrap and reads
-  # them back.
-  #
-  # Ordering rather than enumeration, so nothing has to be listed: cover the ancestor HERE, before
-  # the two entitlements are bound back below. bwrap resolves every `--bind` source against the
-  # original filesystem, so those binds still name the real directories through the tmpfs — the
-  # same property the covers below already rely on. Equality is left to the loop: a mount that IS
-  # the fleet root or the state parent is already covered by the two covers that follow.
-  if [ -n "${SKEIN_FLEET_MOUNTS-}" ]; then
-    while IFS= read -r fleet_mount; do
-      [ -n "$fleet_mount" ] || continue
-      [ -d "$fleet_mount" ] || continue
-      for owned in "$fleet_root_dir" "$state_parent"; do
-        case "$owned" in
-          "$fleet_mount"/*) binds+=(--tmpfs "$fleet_mount") ; break ;;
-        esac
-      done
-    done <<SKEIN_ANCESTOR_MOUNTS
-$SKEIN_FLEET_MOUNTS
-SKEIN_ANCESTOR_MOUNTS
-  fi
-
-  binds+=(--tmpfs "$fleet_root_dir")
-  [ -d "$fleet_root_dir/.skein" ] && binds+=(--ro-bind "$fleet_root_dir/.skein" "$fleet_root_dir/.skein")
-
-  # --- the one directory under `.skein` that is skein's alone (SKEIN-516 Rule 1) -----------------
-  #
-  # `.skein` is bound back READABLE just above, which is right for the launcher, the credential
-  # helper and the toolchain and wrong for everything skein authenticates with. What used to stand
-  # between a box and those bytes was one empty file bound over one name — so the fleet agent's
-  # token was covered and the review call's GitHub credential, written to the same directory by the
-  # same argument, was not. An enumeration protects what somebody remembered.
-  #
-  # So it is a DIRECTORY that is covered, not a list of files: what skein puts under `private/` —
-  # the fleet agent's token, the socket the fleet agent listens on, and the credential a model call
-  # acts with while the call is in flight — goes away with one `--tmpfs`. Anything skein puts there
-  # later is covered the day it is written, with nobody remembering to add it, which is the property
-  # the per-file cover could not have. That argument is the point of this block and it stands.
-  #
-  # **`server.tmux` is under the cover too now, and it is the reason to say what this block is for**
-  # (SKEIN-529). It is the socket the cockpit's own tmux server is supervised on, and for most of a
-  # year it sat BESIDE `private/` at the top of `.skein`, in the half every box can read — so every
-  # box could `connect()` to it, tmux admits a client whose peer uid matches its own, which every
-  # box's does, and a tmux client is a place the server runs a command (`MSG_SHELL`, `MSG_EXEC`).
-  # `0600` separates nothing under one fleet-wide uid. What had kept it out there was not a judgement
-  # about the risk: the path is spelled again in `bootstrap.sh`, and moving one spelling without the
-  # other gives a fleet two tmux servers contending for the cockpit's port. They moved together.
-  #
-  # Nothing in a box wants it. Every caller reaches that socket at *sandbox* scope, outside every
-  # box's namespace, where this tmpfs is not applied at all.
-  #
-  # A `--tmpfs` and not a `--ro-bind` of an empty directory, because a socket is not stopped by a
-  # read-only mount: `connect()` on a unix socket asks nothing of the filesystem's write
-  # permission, so the fleet agent's socket would still be reachable from every box (kernel
-  # `sb_permission` returns EROFS for regular files, directories and symlinks — not for sockets).
-  # A tmpfs replaces the directory rather than restricting it, and a name that is not there cannot
-  # be connected to. That is the whole of what moving `server.tmux` in here bought: the same
-  # reasoning, now applied where the mount actually is rather than beside it.
-  #
-  # Created here, outside the namespace, for the same two reasons the request drop-boxes below are:
-  # bwrap needs a source that exists, and it cannot make one under the read-only mount it just
-  # applied. Ordering, as everywhere in this block — the later, narrower mount is the one that wins.
-  private="$fleet_root_dir/.skein/private"
-  mkdir -p "$private" 2>/dev/null || true
-  chmod 700 "$private" 2>/dev/null || true
-  [ -d "$private" ] && binds+=(--tmpfs "$private")
-  unset private
-
-  # --- the three drop-boxes a box may WRITE into, inside the read-only `.skein` ------------------
-  #
-  # Read-only `.skein` is right for everything in it except the one thing a box is supposed to put
-  # there: a request for its owner to approve. `--request-package` (which the sudo shim calls on
-  # every `sudo apt-get install`) and `--request-write` (which the git shim calls on a refused push,
-  # and which the handoff brief tells the agent to run by hand) both begin with
-  # `mkdir -p .../requests` — under a read-only mount. Both therefore failed, always, and said so
-  # politely: "skein could not file the request from here". Measured on a fleet of eleven boxes
-  # running for weeks: neither request directory existed, because the only thing that creates them
-  # is the half that cannot write.
-  #
-  # So the *directories* are bound read-write and nothing else is. They are created before this
-  # block, by the drop-box loop above it, because that runs outside the namespace where `.skein` is
-  # still writable — and because bwrap needs a source that exists. Applied after the `--ro-bind`
-  # above, since bwrap takes its arguments in order and the later, narrower mount is the one that
-  # wins.
-  #
-  # **`requests/<box>/`, not `requests/`, and the difference is who a request is from.** Unmasking
-  # the queue as one shared directory is the second of the three steps architecture §8.4 puts in
-  # order — "bind the artifact, make the request path per box, *then* unmask" — and it was the step
-  # that got skipped. With one directory every box could delete, rewrite or flip the state of every
-  # other box's pending request, and could file one in another box's name; the only thing standing
-  # against the last of those was `$SKEIN_BOX`, which is an environment variable of a process the
-  # box owns. On the old gitgate queue that was not an attribution nicety: the grant is built from
-  # the request's box, and the refresher writes the minted GitHub token into the box the grant
-  # names. A git write is an envelope in the box's outbox now, which holds it the same way.
-  #
-  # Per box, the identity of a request is the directory it is in — a fact about the mount namespace
-  # rather than a value the box supplied — and no box has a writable path to any other's. Boxes can
-  # still READ each other's asks through the read-only queue root, which is deliberate: they share a
-  # uid, `substrate.rs` says at length that this gate is a chokepoint and not a wall, and the boxes
-  # read each other's ports and claims. A package request and a git write are no longer filed here
-  # at all: each is an envelope in the outbox, and the same package asked by two boxes is merged on
-  # the host.
-  #
-  # Each is bound the same way for the same reason: the directory is who asked. `jobs` is
-  # `skein-job`'s queue for a slot. `asks`, `substrate` and `gitgate` were three more until what a
-  # box filed in them moved into the outbox below (SKEIN-1517, slices 5, 7 and 8): questions,
-  # permission prompts and rule asks, then packages, disk asks and the restart and measure asks,
-  # then git writes. `ports`
-  # (`skein-port`, SKEIN-1880) and `claims` (`skein-claim`, SKEIN-1873) are not asks at all: skein
-  # never reads them, and the boxes read each other's, which is why each box's must be its own to
-  # write and every other box's readable.
-  #
-  # What a box gains is exactly the ability to ask, which is what the cockpit's approval panels were
-  # built for. It gains no ability to answer: the grants, the decisions and the package manifest all
-  # live elsewhere under `.skein` and stay read-only.
-  for drop in "${drop_boxes[@]}"; do
-    binds+=(--bind "$drop" "$drop")
-  done
-  unset drop
-
-  # --- the outbox: every box's hidden, this box's own bound back writable (SKEIN-1517) ----------
-  #
-  # Unlike the drop-boxes above, whose queue roots every box can READ, no box sees another box's
-  # outbox at all: a tmpfs covers `.skein/outbox`, this box's own directory is bound back over it,
-  # and the tmpfs is then made read-only, so the box cannot make itself a directory under another
-  # box's name either (it would land in this namespace alone, and a tool that wrote there would say
-  # "asked" for a question nobody can see). docs/designs/one-outbox.md §2.3 is the design.
-  #
-  # The box's own directory is bound only when it is a directory and not a link. bwrap follows a
-  # link in a bind's source, so a link planted at `outbox/<box>` would bind its target, which could
-  # be anything under `.skein`, writable into the box.
-  outbox_root="$fleet_root_dir/.skein/outbox"
-  if [ -d "$outbox_root" ]; then
-    binds+=(--tmpfs "$outbox_root")
-    [ -d "$outbox" ] && [ ! -L "$outbox" ] && binds+=(--bind "$outbox" "$outbox")
-    binds+=(--remount-ro "$outbox_root")
-  fi
-  unset outbox_root
-
-  binds+=(--bind "$root" "$root")
-  # The state parent is a separate mount (the host's `~/.skein/boxes`), so it needs its own cover.
-  # Guarded on the two being different directories: if a fleet ever put box state inside the fleet
-  # root, a tmpfs over it here would erase the bind just made above.
-  #
-  # READ-ONLY, and the box loses nothing by it. Architecture §5 divides a box's durable state by who
-  # writes it, and this directory holds two kinds:
-  #
-  #   * **recorded** — `claude-projects/`, the box's own conversation. Bound read-WRITE a hundred
-  #     lines above, at `$HOME/.claude/projects`, which is where the agent actually writes it. A
-  #     separate mount of the same directory, so read-only here costs nothing there.
-  #   * **artifact** — `git-tokens/`, which the HOST mints and places and this box only ever reads.
-  #     A box that could write it could write itself a token for a repository it was not given.
-  #
-  # Nothing in a box writes here through this path. The launcher's own `mkdir`/`chmod` on the token
-  # directory run before `exec bwrap`, outside this namespace, and the resize archives are written
-  # by the sandbox at fleet scope. Read-only is also what keeps `declared/` gone rather than merely
-  # moved: SKEIN-7 took the four security-deciding files out of this directory, and this makes
-  # putting one back impossible rather than unfashionable.
-  if [ -d "$state_parent" ] && [ "$state_parent" != "$fleet_root_dir" ]; then
-    binds+=(--tmpfs "$state_parent" --ro-bind "$state" "$state")
-  fi
-
-  # --- and every OTHER host path the sandbox mounts ----------------------------------------------
-  #
-  # The two covers above are written against paths skein chose, so they could be spelled here. The
-  # rest cannot: `fleet_mounts()` also binds in every repo's store and every repo's work tree, and
-  # for a repo added by path those are wherever the person keeps their code. No rule written over
-  # `~/.skein` reaches `/home/you/code/thing`, so the cover has to be told what to cover.
-  #
-  # Hence an INVERSION rather than a list of things to hide: tmpfs each mount, then bind back the
-  # two paths this box is entitled to. Anything skein starts mounting later is covered the day it
-  # appears, with nobody remembering to add it — which is the property a hide-list cannot have.
-  #
-  # What the box loses, and each of these was reachable read-write until now:
-  #   * every OTHER repo's store — its memory, its mailbox, its skills, its boot records;
-  #   * every other repo's work tree on the host;
-  #   * its own repo's work tree, at all — not read-write, not read-only. It was bound read-only
-  #     for exactly one thing, a list of gitignored files to put in each checkout, and that list is
-  #     gone (SKEIN-1619): a file a project keeps out of git goes in `~/shared`. Nothing a box does
-  #     needs the tree its user works in, and a box that cannot see it cannot have
-  #     `core.fsmonitor` in its `.git/config` executed as the host user either.
-  #
-  # Absent variable ⇒ no cover, deliberately. A launcher already installed in a running sandbox
-  # predates this and passes nothing, and the two wrong guesses are not symmetric: covering with
-  # nothing bound back takes the store away from every box in that sandbox and none of them
-  # provisions, while covering nothing is exactly where the fleet already was.
-  if [ -n "${SKEIN_FLEET_MOUNTS-}" ]; then
-    while IFS= read -r fleet_mount; do
-      [ -n "$fleet_mount" ] || continue
-      [ -d "$fleet_mount" ] || continue
-      # The two covers above are already in `binds`, and a tmpfs over one of them — or over
-      # anything they sit inside — lands AFTER them in the argument list and throws their binds
-      # away. The box would come up with no root of its own and no state, which is a worse failure
-      # than the exposure this loop exists to close. Ancestors and not just equality: a store or a
-      # work tree at `~/.skein` would be an ancestor of `~/.skein/boxes`.
-      #
-      # Skipped HERE because it was already covered THERE: the block above tmpfs'd every ancestor
-      # before the entitlements were bound back, which is the only order in which both hold
-      # (SKEIN-219). Skipping without that block is what left a volume-mounted fleet's credentials
-      # readable from every box.
-      skip=
-      for owned in "$fleet_root_dir" "$state_parent"; do
-        case "$owned" in
-          "$fleet_mount"|"$fleet_mount"/*) skip=1 ;;
-        esac
-      done
-      [ -n "$skip" ] && continue
-      binds+=(--tmpfs "$fleet_mount")
-    done <<SKEIN_MOUNTS
-$SKEIN_FLEET_MOUNTS
-SKEIN_MOUNTS
-    # After every tmpfs, never between them: a bind whose destination is under a mount covered later
-    # in the argument list is thrown away by the tmpfs that follows it. Two repos sharing a parent
-    # directory is enough to hit that, and the symptom is one box of the pair starting fine.
-    [ -n "${SKEIN_BOX_STORE-}" ] && [ -d "$SKEIN_BOX_STORE" ] &&
-      binds+=(--bind "$SKEIN_BOX_STORE" "$SKEIN_BOX_STORE")
-    # And the repo's shared working files, which for a store skein manages sit BESIDE the store
-    # (`store/shared-home`), under the same cover, so they are bound back the same way (SKEIN-1324,
-    # docs/decisions/shared-home-outside-claude.md). The shape is box-self.sh's `skein_shared_home`:
-    # `store/data`, or `store/.claude` from before SKEIN-1330. A store of any other shape keeps them
-    # inside itself and needs nothing more. Never a link.
-    case "${SKEIN_BOX_STORE-}" in
-      */./* | */../* | *//*) ;;
-      /*/repos/*/store/data | /*/repos/*/store/.claude)
-        box_shared_home="${SKEIN_BOX_STORE%/*}/shared-home"
-        [ "$(basename "$(dirname "${SKEIN_BOX_STORE%/store/*}")")" = repos ] &&
-          [ -d "$box_shared_home" ] && [ ! -L "$box_shared_home" ] &&
-          binds+=(--bind "$box_shared_home" "$box_shared_home")
-        unset box_shared_home
-        ;;
-    esac
-    # And, for a box of a repo that lives only on this machine, the repo's master copy
-    # (SKEIN-1660): the bare repository that is `origin` in its checkout, where a GitHub repo's
-    # box has a URL, so a push from inside the box has somewhere to land. skein names it only for
-    # such a box (`repos::box_master_copy`). It is not the repo's mirror, which stays under the
-    # cover for every box: skein runs git in a mirror, and only ever fetches from a master copy,
-    # because the boxes bound it can write its config. Only the shape skein makes,
-    # `repos/<id>/master`, and never a link.
-    #
-    # Its `config` is bound again over that, read-only (SKEIN-1674). skein has just set
-    # `receive.denyNonFastForwards` and `receive.denyDeletes` in it (`repos::guard_master_copy`),
-    # and a push to a path is received by git run in this box, which obeys that file; read-only, the
-    # box cannot unset them, and as a mount point it cannot be renamed over or removed. A master
-    # copy whose `config` is not a plain file is not bound at all: no push lands rather than an
-    # unrefused one.
-    case "${SKEIN_BOX_MASTER-}" in
-      */./* | */../* | *//*) ;;
-      /*/repos/*/master)
-        [ -d "$SKEIN_BOX_MASTER" ] && [ ! -L "$SKEIN_BOX_MASTER" ] &&
-          [ -f "$SKEIN_BOX_MASTER/config" ] && [ ! -L "$SKEIN_BOX_MASTER/config" ] &&
-          binds+=(--bind "$SKEIN_BOX_MASTER" "$SKEIN_BOX_MASTER"
-            --ro-bind "$SKEIN_BOX_MASTER/config" "$SKEIN_BOX_MASTER/config")
-        ;;
-    esac
-  fi
-  unset fleet_root_dir state_parent fleet_mount owned skip
+# --- The walls: the spec's mount cover, applied (SKEIN-1518, slice 8) ----------------------------
+#
+# skein decides the cover (`fleet::walls::cover`, rendered by `BoxSpec::render`) and hands it over in
+# `SKEIN_BOX_WALLS`: one bwrap mount per line, in the order bwrap must apply them, with what must
+# hold in this sandbox for each. The reasons for every wall are beside it there. What is left here
+# is what only the sandbox can answer at the start: whether each source is there, a directory, and
+# not a link. A wall whose checks fail is left out; `made:` makes the directory it names first,
+# readable by this uid alone, as `private/` was made here before it was covered.
+#
+# Fields are tab-separated, and every one is non-empty, so `read -a` keeps them in place. A line
+# this launcher cannot read stops the start, as does `refuse` (a cover skein could not write as a
+# line): a cover left out is a path left uncovered. And a box that is not the workshop box is given
+# walls or does not start, because no walls at all is the widest box there is.
+if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ] && [ -z "${SKEIN_BOX_WALLS-}" ]; then
+  echo "skein: $box was handed no walls, so it does not start: a box that is not the workshop box is always covered by something" >&2
+  exit 1
 fi
-unset drop_boxes outbox
+while IFS=$'\t' read -r -a wall; do
+  [ "${#wall[@]}" -gt 0 ] || continue
+  if [ "${#wall[@]}" -lt 3 ] || [ "${wall[0]}" = refuse ]; then
+    echo "skein: $box's walls could not be applied (${wall[*]}), so it does not start" >&2
+    exit 1
+  fi
+  wall_ok=1
+  for wall_check in "${wall[@]:3}"; do
+    wall_at="${wall_check#*:}"
+    case "$wall_check" in
+      dir:?*) [ -d "$wall_at" ] || wall_ok= ;;
+      own:?*) [ -d "$wall_at" ] && [ ! -L "$wall_at" ] || wall_ok= ;;
+      file:?*) [ -f "$wall_at" ] && [ ! -L "$wall_at" ] || wall_ok= ;;
+      made:?*)
+        mkdir -p "$wall_at" 2>/dev/null || true
+        chmod 700 "$wall_at" 2>/dev/null || true
+        [ -d "$wall_at" ] || wall_ok=
+        ;;
+      *)
+        echo "skein: $box's walls ask a check this launcher does not know ($wall_check), so it does not start" >&2
+        exit 1
+        ;;
+    esac
+  done
+  [ -n "$wall_ok" ] || continue
+  case "${wall[0]}" in
+    tmpfs) binds+=(--tmpfs "${wall[1]}") ;;
+    remount-ro) binds+=(--remount-ro "${wall[1]}") ;;
+    bind) binds+=(--bind "${wall[1]}" "${wall[2]}") ;;
+    ro-bind) binds+=(--ro-bind "${wall[1]}" "${wall[2]}") ;;
+    *)
+      echo "skein: $box's walls name a mount this launcher does not know (${wall[0]}), so it does not start" >&2
+      exit 1
+      ;;
+  esac
+done <<SKEIN_WALLS
+${SKEIN_BOX_WALLS-}
+SKEIN_WALLS
+unset wall wall_ok wall_check wall_at outbox
+unset SKEIN_BOX_WALLS
 # Which store is this box's, recorded where every script skein ships into the box looks first
 # (`skein_box_store` in box-self.sh, SKEIN-1174): the checkout's git directory, beside the kit's
 # own markers there. Every one of them used to work it out from `.claude/skein` instead, and a repo
@@ -2744,7 +2529,7 @@ unset skein_bin_at
 
 # Not a box's to pass on: the mount set names every repo on the host, which is the shape of the
 # fleet, and the box has no use for it after this point.
-unset SKEIN_FLEET_MOUNTS SKEIN_BOX_STORE
+unset SKEIN_BOX_STORE
 
 # --- The fleet agent's token is not a box's to hold ----------------------------------------------
 #
@@ -2894,8 +2679,8 @@ fi
 unset shell_env_file
 
 # The sentence a box that is not covered says at every start: the workshop box, and a box no
-# manifest reached (SKEIN-836). skein decides it, from the same `SKEIN_BOX_PRIVILEGED` and
-# `SKEIN_FLEET_MOUNTS` the isolation block above covers by, and puts it in front of whoever started
+# manifest reached (SKEIN-836). skein decides it, from the same workshop switch and mount manifest
+# the walls above are decided from (`fleet::walls::cover`), and puts it in front of whoever started
 # the box (`BoxSpec::notice`, src/fleet/spec.rs, SKEIN-1518). It is no longer printed on stdout for
 # skein to parse back: that stream also carries what the box's own login profile prints, so a line
 # there was one a box could forge (SKEIN-1498). Here it goes two places: the box's own pane (SURFACE

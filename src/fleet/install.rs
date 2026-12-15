@@ -627,10 +627,23 @@ mod tests {
             );
         }
 
-        // The launcher's side of the same claim, so this test fails if the ro-bind is dropped.
+        // The walls' side of the same claim, so this test fails if the ro-bind is dropped
+        // (`fleet::walls::cover`, SKEIN-1518 slice 8).
+        let skein = format!("{}/.skein", fleet_root());
+        let walls = cover(&CoverOf {
+            name: "web-main",
+            fleet_root: &fleet_root(),
+            root: &format!("{}/web-main", fleet_root()),
+            state: "/s/boxes/web-main",
+            ..Default::default()
+        });
         assert!(
-            BOX_SESSION_SH.contains("--ro-bind \"$fleet_root_dir/.skein\" \"$fleet_root_dir/.skein\""),
-            "box-session.sh no longer binds the fleet root's .skein read-only, so everything under \
+            walls.iter().any(|w| w.mount
+                == Mount::RoBind {
+                    from: skein.clone(),
+                    to: skein.clone()
+                }),
+            "a box's walls no longer bind the fleet root's .skein read-only, so everything under \
              it — the server binary, its source and the toolchain that built it — is writable by \
              every box"
         );

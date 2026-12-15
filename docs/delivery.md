@@ -382,7 +382,7 @@ and `tokens/` — step 1's exposure, back — and `fleet_serve_mounts` refused u
 Ordering closed it (SKEIN-219). `box-session.sh` now tmpfses every ancestor mount **before** the
 fleet root and the state parent are bound back; bwrap resolves each `--bind` source against the
 original filesystem, so those binds still land through the cover. Enumeration was never needed —
-the ancestor is derived from `$SKEIN_FLEET_MOUNTS`, so a volume mounted somewhere new is covered
+the ancestor is derived from the mount manifest (`fleet::walls::cover`), so a volume mounted somewhere new is covered
 the day it appears. Proved rather than argued:
 `tests/isolation_bwrap/cover.rs::a_box_on_a_mounted_volume_cannot_read_the_fleets_credentials` builds a
 volume-shaped fleet, runs real bwrap, and reads those three paths back as `gone` while the box's

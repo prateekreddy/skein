@@ -1835,22 +1835,28 @@ fn isolation_binds_with(
 ) -> String {
     let src = fs::read_to_string(script("box-session.sh")).unwrap();
     let lines: Vec<&str> = src.lines().collect();
-    // From the drop-box loop, which makes every box's `requests/<box>/` before the cover binds
-    // them (SKEIN-1463), to the cover's own `fi`.
+    // From the drop-box loop, which makes every box's `requests/<box>/` before the walls bind
+    // them (SKEIN-1463), to the end of the walls the launcher applies (SKEIN-1518, slice 8). The
+    // walls are skein's, rendered from the box's spec as `BoxSpec::render` hands them over.
     let from = lines
         .iter()
-        .position(|l| *l == "drop_boxes=()")
+        .position(|l| *l == "for asking in jobs ports claims; do")
         .expect("the drop-box loop moved");
-    let cover = from
+    let to = from
         + lines[from..]
             .iter()
-            .position(|l| l.starts_with(r#"if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then"#))
-            .expect("the isolation block moved");
-    let to = lines[cover..]
-        .iter()
-        .position(|l| *l == "fi")
-        .map(|i| cover + i)
-        .expect("the isolation block has no end");
+            .position(|l| *l == "unset SKEIN_BOX_WALLS")
+            .expect("the walls the launcher applies moved");
+    let spec = skein::fleet::BoxSpec {
+        privileged,
+        mounts: mounts.to_string(),
+        store: store.to_string(),
+        fleet_root: fleet.to_string_lossy().into_owned(),
+        root: fleet.join("web-main").to_string_lossy().into_owned(),
+        state: state_parent.join("web-main").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let walls = skein::fleet::render_walls(&spec.walls("web-main"));
     let block = lines[from..=to].join("\n");
 
     let out = Command::new("bash")
@@ -1859,13 +1865,13 @@ fn isolation_binds_with(
             // `box` as well as `root` and `state`: the drop-box loop names `requests/$box`, because
             // the directory a request lands in is what says which box filed it.
             "set -uo pipefail; binds=(); box=web-main; root={}; state={}; export SKEIN_FLEET_ROOT={} SKEIN_BOX_PRIVILEGED={} \
-             SKEIN_FLEET_MOUNTS={} SKEIN_BOX_STORE={}; \
+             SKEIN_BOX_WALLS={} SKEIN_BOX_STORE={}; \
              {block}; printf '%s\\n' \"${{binds[@]-}}\"",
             fleet.join("web-main").display(),
             state_parent.join("web-main").display(),
             fleet.display(),
             if privileged { "1" } else { "0" },
-            skein::util::sh_quote(mounts),
+            skein::util::sh_quote(&walls),
             skein::util::sh_quote(store),
         ))
         .stdout(Stdio::piped())

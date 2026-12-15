@@ -193,7 +193,7 @@ fn in_repo_box_of_kinds(
          export HOME={home}\n\
          home_at=\"$HOME\"\n\
          export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED=0 \
-         SKEIN_FLEET_MOUNTS={mounts} SKEIN_BOX_STORE={store}\n\
+         SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store}\n\
          {iso}\n\
          {cache}\n\
          {tools}\n\
@@ -207,7 +207,7 @@ fn in_repo_box_of_kinds(
         state = q(&f.state_parent.join(name)),
         home = q(&root.join("home")),
         fleet = q(&f.fleet_root),
-        mounts = skein::util::sh_quote(&f.mounts(Born::Covered)),
+        walls = f.walls(name, Born::Covered, &store.to_string_lossy(), ""),
         store = q(&store),
         iso = isolation_block(),
         cache = repo_cache_block(),

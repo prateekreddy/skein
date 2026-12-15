@@ -11,9 +11,9 @@
 //! person read as skein's (SKEIN-1498). Now the placement record and the notice are read off the
 //! spec, and the launcher is told the sentence rather than choosing it.
 //!
-//! The walls themselves are still the launcher's: it covers by `SKEIN_BOX_PRIVILEGED` and
-//! `SKEIN_FLEET_MOUNTS`, and [`BoxSpec::exposure`] reads the same two values, so what the spec says
-//! and what bwrap builds cannot drift apart without `tests/isolation_bwrap/cover.rs` seeing it.
+//! The mount cover is the spec's too since slice 8 ([`BoxSpec::walls`], `fleet::walls`), decided
+//! from `privileged` and `mounts`, the same two values [`BoxSpec::exposure`] reads, so what the
+//! spec says the cover is and the walls the launcher applies are one value's.
 
 use super::*;
 use crate::place::{INHERITED_ENV, VISITING_REMOVES};
@@ -52,6 +52,8 @@ pub struct BoxSpec {
     pub kinds: Option<String>,
     /// A visiting box's tools area, by repo id. Empty for every other box.
     pub tools: String,
+    /// `$SKEIN_FLEET_ROOT`, which every box's root and the fleet's `.skein` are under.
+    pub fleet_root: String,
     /// The box's own root, pidfile and host state directory.
     pub root: String,
     pub pidfile: String,
@@ -111,6 +113,7 @@ impl BoxSpec {
             versions: super::versions::wanted_versions(name),
             kinds: box_kinds(name).map(|k| k.join(" ")),
             tools: visiting.map(|v| v.repo_id).unwrap_or_default(),
+            fleet_root: fleet_root(),
             root: box_root(name),
             pidfile: box_pidfile(name),
             state: box_state(name),
@@ -175,6 +178,22 @@ impl BoxSpec {
         }
     }
 
+    /// **The walls** (slice 8): the mount cover this box gets, in the order bwrap applies it
+    /// ([`cover`]). Rendered for the launcher as `SKEIN_BOX_WALLS`; the launcher checks each
+    /// wall's source in the sandbox and applies it.
+    pub fn walls(&self, name: &str) -> Vec<Wall> {
+        cover(&CoverOf {
+            name,
+            fleet_root: &self.fleet_root,
+            root: &self.root,
+            state: &self.state,
+            mounts: &self.mounts,
+            store: &self.store,
+            master: &self.master,
+            privileged: self.privileged,
+        })
+    }
+
     /// What this box is born as. Every box is scoped to its own repository on GitHub since the
     /// fleet-wide scope went (SKEIN-1643).
     pub fn born(&self) -> BornAs {
@@ -234,7 +253,7 @@ impl BoxSpec {
             "{filter}SKEIN_FLEET_LIMITS={fleet_q} SKEIN_FLEET_GUARANTEES={guard_q} \
              SKEIN_CGROUP_ROOT={cgroup_q} SKEIN_BOX_REPO={repo_q} \
              SKEIN_BOX_PRIVILEGED={priv_q} \
-             SKEIN_FLEET_MOUNTS={mounts_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
+             SKEIN_BOX_WALLS={walls_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
              SKEIN_BOX_TELEMETRY={telemetry_q} SKEIN_BOX_NOTICE={notice_q} \
              SKEIN_FLEET_NAME={fleetname_q} SKEIN_BOX_VERSIONS={versions_q} {kinds_env}\
              SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} {identity}\
@@ -247,7 +266,7 @@ impl BoxSpec {
                 .iter()
                 .map(|(k, v)| format!("{k}={} ", sh_quote(v)))
                 .collect::<String>(),
-            mounts_q = sh_quote(&self.mounts),
+            walls_q = sh_quote(&render_walls(&self.walls(name))),
             store_q = sh_quote(&self.store),
             master_q = sh_quote(&self.master),
             telemetry_q = flag(self.telemetry),
@@ -295,6 +314,9 @@ mod tests {
         BoxSpec {
             privileged,
             mounts: mounts.to_string(),
+            fleet_root: "/boxes".to_string(),
+            root: "/boxes/web-main".to_string(),
+            state: "/s/boxes/web-main".to_string(),
             ..BoxSpec::default()
         }
     }
@@ -332,9 +354,10 @@ mod tests {
         assert!(!loose.contains('\n') && !workshop.contains('\n'));
     }
 
-    /// **The rendered command hands the launcher the notice the spec decided, and the cover inputs
-    /// it was decided from.** What would make it fail: `render` dropping `SKEIN_BOX_NOTICE`, or
-    /// passing a privileged flag the spec did not compute its exposure from.
+    /// **The rendered command hands the launcher the notice the spec decided, and the walls
+    /// decided from the same inputs.** What would make it fail: `render` dropping
+    /// `SKEIN_BOX_NOTICE` or `SKEIN_BOX_WALLS`, or passing a privileged flag the spec did not
+    /// compute its exposure from.
     #[test]
     fn the_rendered_start_carries_the_notice_and_the_inputs_it_came_from() {
         // `render` names the launcher under the fleet root, which a test must pin.
@@ -346,13 +369,23 @@ mod tests {
         let name = Name::new("web-main").unwrap();
         let loose = spec(false, "").render(&name, "skein-shell", "exec bash -l");
         assert!(loose.contains("SKEIN_BOX_PRIVILEGED='0' "), "{loose}");
-        assert!(loose.contains("SKEIN_FLEET_MOUNTS='' "), "{loose}");
+        assert!(
+            loose.contains("SKEIN_BOX_WALLS='tmpfs\t/boxes\t/boxes\n"),
+            "{loose}"
+        );
+        assert!(!loose.contains("/repos"), "{loose}");
         assert!(
             loose.contains("SKEIN_BOX_NOTICE='web-main came up UNCOVERED"),
             "{loose}"
         );
         let covered = spec(false, "/repos\n").render(&name, "skein-shell", "exec bash -l");
         assert!(covered.contains("SKEIN_BOX_NOTICE='' "), "{covered}");
+        assert!(
+            covered.contains("tmpfs\t/repos\t/repos\tdir:/repos\n"),
+            "{covered}"
+        );
+        let workshop = spec(true, "/repos\n").render(&name, "skein-shell", "exec bash -l");
+        assert!(workshop.contains(" SKEIN_BOX_WALLS='' "), "{workshop}");
     }
 
     /// **The spec decides who the box is, and the rendered start hands the launcher exactly

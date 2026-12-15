@@ -38,7 +38,7 @@ fn clean_in_box_with(
          root={root}\n\
          state={state}\n\
          export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED=0 \
-         SKEIN_FLEET_MOUNTS={mounts} SKEIN_BOX_STORE={store}\n\
+         SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store}\n\
          {iso}\n\
          {cache}\n\
          binds+=(--bind {home_from} {boxhome} {extra})\n\
@@ -48,7 +48,7 @@ fn clean_in_box_with(
         root = q(&root),
         state = q(&state),
         fleet = q(&f.fleet_root),
-        mounts = skein::util::sh_quote(&f.mounts(Born::Covered)),
+        walls = f.walls("web-main", Born::Covered, &f.store().to_string_lossy(), ""),
         store = q(&f.store()),
         iso = isolation_block(),
         cache = super::repocache::repo_cache_block(),

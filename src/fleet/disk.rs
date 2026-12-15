@@ -3114,10 +3114,7 @@ mod tests {
         for (file, anchors) in [
             (
                 "src/box-session.sh",
-                &[
-                    "${SKEIN_FLEET_ROOT:-/boxes}/.skein/",
-                    "$fleet_root_dir/.skein/",
-                ][..],
+                &["${SKEIN_FLEET_ROOT:-/boxes}/.skein/"][..],
             ),
             (
                 "bootstrap.sh",

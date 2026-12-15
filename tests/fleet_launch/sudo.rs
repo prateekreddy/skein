@@ -75,7 +75,7 @@ fn code_before_comment(line: &str) -> String {
     line.to_string()
 }
 
-/// The terminator a line opens a heredoc with, if it opens one: `<<'SHIM'`, `<<SKEIN_MOUNTS`.
+/// The terminator a line opens a heredoc with, if it opens one: `<<'SHIM'`, `<<SKEIN_WALLS`.
 fn heredoc_terminator(code: &str) -> Option<String> {
     let at = code.find("<<")?;
     let rest = code[at + 2..].trim_start_matches('-').trim_start();

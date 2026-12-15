@@ -113,7 +113,8 @@ pub const INHERITED_ENV: &[&str] = &[
     "SKEIN_FLEET_GUARANTEES",
     "SKEIN_BOX_REPO",
     "SKEIN_BOX_PRIVILEGED",
-    "SKEIN_FLEET_MOUNTS",
+    // The box's walls, the spec's mount cover (SKEIN-1518, slice 8), applied by the launcher.
+    "SKEIN_BOX_WALLS",
     "SKEIN_BOX_STORE",
     "SKEIN_FLEET_NAME",
     // The master copy of a repo that lives only on this machine, for its own boxes (SKEIN-1660).
@@ -938,8 +939,9 @@ mod tests {
                 // the launcher and held by no box.
                 "SKEIN_BOX_VERSIONS",
                 "SKEIN_BOX_VISITING",
+                // SKEIN-1518, slice 8: the box's walls, applied by the launcher.
+                "SKEIN_BOX_WALLS",
                 "SKEIN_FLEET_LIMITS",
-                "SKEIN_FLEET_MOUNTS",
                 "SKEIN_NPM_PREFIX",
                 // The test seam for the sandbox's persistent-environment file, read and unset by
                 // the launcher now that the filter runs in front of it (SKEIN-1518).

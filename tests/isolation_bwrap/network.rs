@@ -375,7 +375,7 @@ fn a_box_reaches_another_repos_running_box_by_message_and_nothing_else_of_that_r
          root={root}\n\
          state={state}\n\
          export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED=0 \
-         SKEIN_FLEET_MOUNTS={mounts} SKEIN_BOX_STORE={store}\n\
+         SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store}\n\
          {cover}\n\
          {peers}\n\
          exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} -- \
@@ -389,7 +389,7 @@ fn a_box_reaches_another_repos_running_box_by_message_and_nothing_else_of_that_r
         root = q(&fleet.fleet_root.join("web-main")),
         state = q(&fleet.state_parent.join("web-main")),
         fleet = q(&fleet.fleet_root),
-        mounts = skein::util::sh_quote(&fleet.mounts(Born::Covered)),
+        walls = fleet.walls("web-main", Born::Covered, &fleet.store().to_string_lossy(), ""),
         store = q(&fleet.store()),
         cover = isolation_block(),
         peers = peer_network_block(),
