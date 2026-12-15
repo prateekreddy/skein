@@ -1500,7 +1500,8 @@ fn the_roll_back_route_refuses_a_server_no_doorway_started_and_moves_nothing() {
 
     let (status, body) = http_get(&addr, "/api/update");
     assert_eq!(status, 200, "GET /api/update: {body}");
-    let update: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let update: serde_json::Value =
+        serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("")).expect("JSON");
     assert_eq!(
         update["skein"]["previous"],
         serde_json::json!({ "name": "aaaa111", "build": "aaaa111" }),
@@ -1517,7 +1518,8 @@ fn the_roll_back_route_refuses_a_server_no_doorway_started_and_moves_nothing() {
         status, 200,
         "POST /api/update/rollback is not served: {body}"
     );
-    let said: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let said: serde_json::Value =
+        serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("")).expect("JSON");
     assert_eq!(
         (said["ok"].clone(), said["why"].clone()),
         (serde_json::json!(false), serde_json::json!("no-doorway")),
