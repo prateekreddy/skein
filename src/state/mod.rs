@@ -5,9 +5,11 @@
 //! allowance and its ask for more; [`login`] another, which sign-in screen a box's Claude Code
 //! will open on, from the files in its home; [`release`] the build of skein itself that serves,
 //! and what happened to the one before it; [`versions`] the entry each component's new boxes
-//! start on.
+//! start on; [`box_status`] the one word a board row shows for a box, derived from what is
+//! observed about it.
 
 pub mod access;
+pub mod box_status;
 pub mod disk;
 pub mod login;
 pub mod release;

@@ -232,7 +232,8 @@ depends_on = []
 # `jobs` for the heavy-work queue, read once per board: a row says the jobs of its box that run with
 # no turn of its agent watching them (SKEIN-1523). `jobs` reads nothing of the board, so the edge
 # closes no cycle.
-depends_on = ["diff", "fleet", "jobs", "place", "registry", "repos", "runtime", "sbx", "signals", "util"]
+# `state` for the box status noun (SKEIN-1516): the row's word is `state::box_status::derive`'s.
+depends_on = ["diff", "fleet", "jobs", "place", "registry", "repos", "runtime", "sbx", "signals", "state", "util"]
 
 [current.boxfile]
 # Nothing: it opens a file a box wrote and reads it, and knowing whose file it is belongs to the
@@ -655,7 +656,9 @@ depends_on = []
 [current.registry]
 # `reports` and `boxfile` for each box's entry, in its own reports and written by the box
 # (SKEIN-1948); `mailbox` went with the store's `sandboxes.json`, which skein no longer reads.
-depends_on = ["boxfile", "reports", "repos", "sbx", "util"]
+# `state` for `NOT_REPORTING`, the box status noun's word, kept here for the readers that name it
+# through this module. `sbx` went with the status derivation it was read for (SKEIN-1516).
+depends_on = ["boxfile", "reports", "repos", "state", "util"]
 
 [current.repos]
 # `deployment` and `gitgate` both left with the fleet-wide GitHub secret (docs/decisions/five-nouns-replace-the-primitives.md §13a). The
