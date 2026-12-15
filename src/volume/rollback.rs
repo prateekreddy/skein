@@ -156,14 +156,19 @@ pub(super) fn record_arrival(into: &Path, created: &str) -> Result<(), String> {
     let path = dot.join(ARRIVED);
     write_atomic(&path, &dot, &json)?;
     // Which backup this is, for a move's cutover to match against the one its source wrote after
-    // stopping its boxes (`fence::ensure_moved_out`).
-    write_atomic(&dot.join(fence::ARRIVED_FROM), &dot, created.as_bytes())?;
+    // stopping its boxes (`fence::ensure_moved_out`). Dated the same way, or a resumed restore
+    // would differ from one run once by when it ran.
+    let from = dot.join(fence::ARRIVED_FROM);
+    write_atomic(&from, &dot, created.as_bytes())?;
     let when = created
         .split(' ')
         .next()
         .and_then(|stamp| chrono::DateTime::parse_from_rfc3339(stamp).ok())
         .map_or(0, |t| u64::try_from(t.timestamp()).unwrap_or(0));
-    set_mtime(&path, when).map_err(|e| format!("dating {}: {e}", path.display()))
+    for path in [&path, &from] {
+        set_mtime(path, when).map_err(|e| format!("dating {}: {e}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// `a`, `a and b`, `a, b and c`.

@@ -803,7 +803,7 @@ mod linux {
             // A rollback's bundle is the one other thing it writes there, and its test reads it.
             // So is the record of a source stopped for a move, which `send --stop` writes.
             let volume = print_of(&self.volume, &|rel| {
-                ownership_record(rel) || rel.starts_with("rollback") || rel == MOVING_OUT
+                ownership_record(rel) || rel.starts_with("rollback") || rel == Path::new(MOVING_OUT)
             });
             let mut volume = volume;
             // The volume's own directory is where the record is renamed into.
