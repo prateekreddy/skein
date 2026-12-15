@@ -277,7 +277,8 @@ pub fn decide(rendered: &Ask, approve: bool) -> Result<Ask, String> {
     };
     let body = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
     crate::fleet::declared_write(&name, DECISION_FLAG, &body)?;
-    if let Err(e) = crate::mailbox::send_answer(&current.box_name, "disk", &current.id, state) {
+    if let Err(e) = crate::mailbox::send_answer(&current.box_name, "disk", &current.id, state, None)
+    {
         eprintln!(
             "skein: the answer to disk ask {} did not reach {}'s inbox: {e}",
             current.id, current.box_name

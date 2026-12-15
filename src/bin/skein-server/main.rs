@@ -254,6 +254,17 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the move of the fleet-wide committer stopped: {e}"),
     }
+    // **Every inbox's answers to fields** (SKEIN-1517): a box's tools read an answer's fields and
+    // never its sentence, so an answer written before the fields existed is given them here, once.
+    // A no-op once every answer has them.
+    match tokio::task::spawn_blocking(skein::mailbox::type_old_answers).await {
+        Ok((_, 0)) => {}
+        Ok((_, unread)) => eprintln!(
+            "skein: {unread} answer(s) in the boxes' inboxes are in no shape skein wrote, so their \
+             boxes will read those requests as still waiting"
+        ),
+        Err(e) => eprintln!("skein: the move of the boxes' answers to fields stopped: {e}"),
+    }
     // **The move to HTTPS** (SKEIN-1671): skein speaks only HTTPS to git hosts, so a repo registered
     // by a GitHub SSH address is rewritten to its https one, in `repos.json` and on its mirror,
     // before anything fetches. A no-op once nothing is left to move. A repo on another host's SSH

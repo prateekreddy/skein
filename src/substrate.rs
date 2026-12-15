@@ -554,11 +554,8 @@ fn decide_once(
         &rendered.box_name,
         "package",
         &rendered.id,
-        &match (approve, why) {
-            (true, _) => "granted".to_string(),
-            (false, None) => "denied".to_string(),
-            (false, Some(why)) => format!("denied: {why}"),
-        },
+        if approve { "granted" } else { "denied" },
+        if approve { None } else { why },
     ) {
         eprintln!(
             "skein: the answer to package request {} did not reach {}'s inbox: {e}",
@@ -653,15 +650,15 @@ fn log_script(box_name: &str, id: &str, state: &str, tail: &str) -> String {
     )
 }
 
-/// What an install's outcome says to the box that asked, in the owner's approved words:
-/// `installed`, or `not installed: <why>`.
+/// What an install's outcome says to the box that asked, as an answer's state and reason:
+/// `installed`, or `not-installed` with why, which the box's inbox shows as `not installed: <why>`.
 ///
 /// `<why>` is the last line of the install's own output with something on it, which is where apt
 /// and npm put the reason (`E: Unable to locate package …`), cut to 300 characters so an answer
 /// stays one line. An install that failed and said nothing has only its state to give, `failed`.
-fn install_outcome(state: &str, log: &str) -> String {
+fn install_outcome(state: &str, log: &str) -> (&'static str, Option<String>) {
     if state == "installed" {
-        return "installed".into();
+        return ("installed", None);
     }
     let why: String = log
         .lines()
@@ -671,7 +668,7 @@ fn install_outcome(state: &str, log: &str) -> String {
         .chars()
         .take(300)
         .collect();
-    format!("not installed: {why}")
+    ("not-installed", Some(why))
 }
 
 /// Install an approved request, then record the outcome on it.
@@ -758,8 +755,9 @@ pub fn install(sandbox: &str, box_name: &str, id: &str) -> Result<Request, Strin
     write_decision(&path, &done)?;
     // The answer the box can believe, after the record and for `decide`'s reason (SKEIN-1142): the
     // owner's words, `installed` or `not installed: <why>`.
+    let (answer, why) = install_outcome(state, &tail);
     if let Err(e) =
-        crate::mailbox::send_answer(&req.box_name, "package", id, &install_outcome(state, &tail))
+        crate::mailbox::send_answer(&req.box_name, "package", id, answer, why.as_deref())
     {
         eprintln!(
             "skein: the answer to package request {id} did not reach {}'s inbox: {e}",
@@ -783,7 +781,11 @@ pub fn install(sandbox: &str, box_name: &str, id: &str) -> Result<Request, Strin
     }
     match outcome {
         Ok(ran) if ran.code == 0 => Ok(done.clone()),
-        Ok(_) => Err(format!("{}\n{}", install_outcome(state, &tail), done.log)),
+        Ok(_) => Err(format!(
+            "not installed: {}\n{}",
+            install_outcome(state, &tail).1.unwrap_or_default(),
+            done.log
+        )),
         Err(e) => Err(format!("{e}\n{}", done.log)),
     }
 }
@@ -1082,20 +1084,23 @@ mod tests {
     fn why_an_install_failed_is_the_last_line_it_said() {
         assert_eq!(
             install_outcome("installed", "anything\nat all"),
-            "installed"
+            ("installed", None)
         );
         assert_eq!(
             install_outcome(
                 "failed",
                 "Reading package lists...\nE: no such package\n\n  \n"
             ),
-            "not installed: E: no such package"
+            ("not-installed", Some("E: no such package".to_string()))
         );
-        assert_eq!(install_outcome("failed", ""), "not installed: failed");
+        assert_eq!(
+            install_outcome("failed", ""),
+            ("not-installed", Some("failed".to_string()))
+        );
         let long = "x".repeat(400);
         assert_eq!(
             install_outcome("failed", &long),
-            format!("not installed: {}", "x".repeat(300))
+            ("not-installed", Some("x".repeat(300)))
         );
     }
 

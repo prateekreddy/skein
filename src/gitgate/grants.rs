@@ -173,7 +173,7 @@ pub fn revoke(box_name: &str, repo: &str) -> Result<(), String> {
     })?;
     if removed {
         for id in super::decide::granted_request_ids(box_name, repo) {
-            if let Err(e) = crate::mailbox::send_answer(box_name, "write", &id, "revoked") {
+            if let Err(e) = crate::mailbox::send_answer(box_name, "write", &id, "revoked", None) {
                 eprintln!(
                     "skein: the answer to write request {id} did not reach {box_name}'s inbox: {e}"
                 );

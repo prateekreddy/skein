@@ -402,6 +402,7 @@ pub fn decide(
         "write",
         &rendered.id,
         if approve { "granted" } else { "denied" },
+        None,
     ) {
         eprintln!(
             "skein: the answer to write request {} did not reach {}'s inbox: {e}",
