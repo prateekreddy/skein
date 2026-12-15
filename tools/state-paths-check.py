@@ -51,7 +51,9 @@ OWNED = {
             "browsers.json", "substrate.json", "queue-refs.json", "github-app-reads.json",
             "disk-announced.json", "usage.json", "usage-digests.json", "update.log",
             "update.done", "update.run", "first-tasks", "fleet-kit", "moves", ".skein-unsealed",
-            ".skein-import-files", "locks",
+            ".skein-import-files", "locks", "private", "warden", "rules", "repo-folders",
+            "memory-history", "gitgate", "gitconfig", "substrate", "jobs", "outbox", "repos",
+            "asks", "launch", "server.log", "server-started.json",
         )
     },
 }

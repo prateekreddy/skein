@@ -1793,8 +1793,11 @@ mod tests {
         // another size.
         let cap = super::super::server::SERVER_LOG_MAX;
         assert!(
-            supervise.contains(&volume.join("server.log").display().to_string())
-                && supervise.contains(&format!(" {cap} env SKEIN_HOME=")),
+            supervise.contains(
+                &crate::state::home::server_log(&volume)
+                    .display()
+                    .to_string()
+            ) && supervise.contains(&format!(" {cap} env SKEIN_HOME=")),
             "start-door.sh's supervisor does not log into the volume's server.log under \
              fleet::SERVER_LOG_MAX ({cap}):\n{supervise}"
         );

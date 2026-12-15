@@ -284,6 +284,37 @@ pub fn repo_store(home: &Path, id: &str) -> PathBuf {
     repo(home, id).join("store")
 }
 
+/// The file a server start writes once it holds its socket and is about to serve: which process,
+/// on which address, and what that start's fleet repair came to.
+pub const START_RECORD: &str = "server-started.json";
+
+/// [`START_RECORD`] under the home.
+pub fn start_record(home: &Path) -> PathBuf {
+    home.join(START_RECORD)
+}
+
+/// The server's own log: `server.log`.
+pub fn server_log(home: &Path) -> PathBuf {
+    home.join("server.log")
+}
+
+/// What one box is launched with, which only the host reads: `launch/<name>.json`.
+pub fn launch_spec(home: &Path, name: &str) -> PathBuf {
+    home.join("launch").join(format!("{name}.json"))
+}
+
+/// skein's decisions on box `name`'s questions: `asks/<name>/`.
+pub fn asks_box(home: &Path, name: &str) -> PathBuf {
+    home.join("asks").join(name)
+}
+
+/// One kind's per-box decision directory, `<kind>/<name>/`, for a reader that goes over every kind
+/// (`asks`, `gitgate`, `substrate`): [`asks_box`], [`gitgate_box`] and [`substrate_box`] each say
+/// one.
+pub fn decisions_of(home: &Path, kind: &str, name: &str) -> PathBuf {
+    home.join(kind).join(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1850,7 +1850,12 @@ mod tests {
         let store = home.join("repo-store").join(".claude");
         // The screen observer's old pane file is still in the store's `status/`.
         fs::create_dir_all(store.join("status")).unwrap();
-        fs::create_dir_all(home.join("launch")).unwrap();
+        fs::create_dir_all(
+            crate::state::home::launch_spec(&home, "x")
+                .parent()
+                .unwrap(),
+        )
+        .unwrap();
         save_repos(&[Repo {
             id: "demo".into(),
             source: "s".into(),

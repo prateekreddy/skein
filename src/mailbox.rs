@@ -848,9 +848,8 @@ pub fn answers_to(queue: &str, id: &str, state: &str) -> Answers {
 /// as `T`. One that cannot be read is skipped: these are skein's own files, and the reader that
 /// must refuse on one is the decision, not the inbox.
 pub fn records<T: serde::de::DeserializeOwned>(kind: &str, box_name: &Name) -> Vec<T> {
-    let dir = crate::config::skein_home()
-        .join(kind)
-        .join(box_name.as_str());
+    let dir =
+        crate::state::home::decisions_of(&crate::config::skein_home(), kind, box_name.as_str());
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
     };
