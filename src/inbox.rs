@@ -2,11 +2,11 @@
 //! `docs/designs/one-outbox.md`).
 //!
 //! A box learns that a request of its own was answered from one place: the answer in its read-only
-//! inbox (`crate::mailbox::write_answer`, one file per request). That file used to be written once,
-//! when the owner decided, and nothing wrote it again. So an answer that was lost — removed by
-//! hand, never written because the disk was full, or written to an inbox that was then cleared —
-//! left the request reading as waiting in the box for ever, and five such questions held the box at
-//! `skein_ask_person`'s cap with nobody left to answer (SKEIN-1895).
+//! inbox (`crate::mailbox::write_answer`, one file per request). An answer can be lost: removed by
+//! hand, never written because the disk was full, or written to an inbox that was then cleared.
+//! Written once and never again, it would leave the request reading as waiting in the box for ever,
+//! and five such questions would hold the box at `skein_ask_person`'s cap with nobody left to
+//! answer (SKEIN-1895). So this pass writes it again.
 //!
 //! The records are skein's own and are kept on the host: questions in `asks/<box>/`, packages in
 //! `substrate/<box>/`, writes in `gitgate/<box>/`, the disk ask and what skein did with a restart
@@ -82,8 +82,8 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
             crate::fleet::self_asks::judge(name, env)
         } else {
             // A question, or a withdrawal no other kind reads. Any other kind is refused there too
-            // (`asks::question_of`): none reaches it since slice 8, but a kind added to
-            // `outbox::KINDS` before its judge would, and is refused with a reason, not taken.
+            // (`asks::question_of`): every kind in `outbox::KINDS` has its judge above, but a kind
+            // added there before its judge would reach here, and is refused with a reason.
             questions.judge(name, env)
         }
     })?;
@@ -228,11 +228,11 @@ pub fn keep_every_box() -> Result<usize, String> {
     }
 }
 
-/// **Once, at start: a revocation a box was told before records carried one is put on the record**
-/// (SKEIN-1517). Until slice 2 a revoked write's record kept saying `granted`, and only the inbox
-/// said `revoked`; the pass, which writes what the records say, would put `granted` back. Each
-/// typed `write` answer in a box's inbox that says `revoked` stamps its granted record with the
-/// answer's time. Returns how many records were stamped. A no-op once every one carries it.
+/// **Once, at start: a revocation the box was told and its record does not carry is put on the
+/// record** (SKEIN-1517). A write record can say `granted` while the box's inbox says `revoked`;
+/// the pass writes what the records say, so it would put `granted` back. Each typed `write` answer
+/// in a box's inbox that says `revoked` stamps its granted record with the answer's time. Returns
+/// how many records were stamped. A no-op once every one carries it.
 pub fn carry_old_revocations() -> usize {
     let root = crate::fleet::box_state_root();
     let Ok(entries) = std::fs::read_dir(&root) else {
@@ -356,8 +356,8 @@ mod tests {
     }
 
     /// **The first pass after the deploy tells no box an answer again** (SKEIN-1517): over an inbox
-    /// of answers in every old shape, moved to their fields once, with the records skein kept
-    /// before this slice, the pass rewrites no file. A rewritten file is an answer told again.
+    /// of answers in every older shape, moved to their fields once, with records in their older
+    /// shape too, the pass rewrites no file. A rewritten file is an answer told again.
     ///
     /// The records are as they were: a revoked write's still says `granted`, and only its inbox
     /// said `revoked`, which [`carry_old_revocations`] puts on the record. The oldest question

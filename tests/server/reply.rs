@@ -490,8 +490,8 @@ fn an_answer_quotes_what_it_answers_and_is_late_once_the_session_that_asked_has_
 /// request goes through the launcher's `--request-package`, the path the sudo shim takes. The
 /// reports are found the way the box finds them, by box-self.sh from the box's name.
 ///
-/// **What would make it fail**: either envelope writer stamping `CLAUDE_CODE_SESSION_ID`, as both
-/// did before SKEIN-1951 (the asks after the `/clear` are marked late); `live_session` reading
+/// **What would make it fail**: either envelope writer stamping `CLAUDE_CODE_SESSION_ID` (the asks
+/// after the `/clear` are marked late, SKEIN-1951); `live_session` reading
 /// anything but the engine signal the host judges by, or failing to find it (no session: the
 /// first answer is not late).
 #[test]
