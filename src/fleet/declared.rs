@@ -399,7 +399,7 @@ mod tests {
             "the refusal does not name the cockpit's switch: {refusal}"
         );
         let (repo, flag, switch) = (
-            refusal.find("`skein add").unwrap(),
+            refusal.find("Add a repo").unwrap(),
             refusal.find("--uncovered").unwrap(),
             refusal.find("Start uncovered").unwrap(),
         );

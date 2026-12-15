@@ -269,7 +269,7 @@ pub fn send_repo_sealed(
     Ok(format!(
         "Packed and sealed {id} into {} ({}). It was read back with the passphrase and matches. \
          Nothing readable of it is left beside it.\nCarry it to the other machine and import it \
-         there: in its cockpit, Settings, Import a repo from a file, or `skein receive-repo <file>`. \
+         there: in its cockpit, Settings, Import a repo from a file. \
          The same passphrase opens it.\n{id} stays here, archived, until you delete it or bring it \
          back.",
         sealed.display(),

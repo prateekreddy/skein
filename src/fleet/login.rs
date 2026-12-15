@@ -1002,7 +1002,8 @@ mod tests {
             "the line does not name what the launcher and the heal actually notice: {line}"
         );
         assert!(
-            line.contains("revoked") && line.contains("skein login"),
+            line.contains("revoked")
+                && line.contains("the fleet's own login needs signing in again"),
             "the line does not say a revoked copy goes unnoticed, or what to do about it: {line}"
         );
 

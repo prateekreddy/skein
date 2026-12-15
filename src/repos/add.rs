@@ -326,18 +326,15 @@ fn add_repo_with_token_with(
 }
 
 /// Why a repo was refused for want of an id, and the two ways to give one (SKEIN-752). The add
-/// dialog sends no id, so the address is the one it can fix; `skein add` takes `--id` as well.
+/// dialog sends no id, so the address is the one it can fix; a command takes `--id` as well, and is
+/// named only by its flag, since no shell the person has holds a `skein` (SKEIN-1939).
 fn no_id_in_source(source: &str) -> String {
     let source = source.trim();
-    let shown = match source.is_empty() {
-        true => "<git-url>",
-        false => source,
-    };
     format!(
         "skein names a repo after the last part of its address, and {source:?} has none to name \
          it by, so nothing was added.\n  Give the repository's own address, which ends in its \
-         name (https://github.com/<owner>/<repo>.git), or name it yourself: `skein add {shown} \
-         --id <name>`."
+         name (https://github.com/<owner>/<repo>.git), or, adding it from a command, name it \
+         yourself with `--id <name>` (the add dialog names a repo after its address only)."
     )
 }
 
@@ -371,7 +368,8 @@ fn id_collision(repos: &[Repo], id: &str, source: &str) -> Option<String> {
         return Some(format!(
             "the repo id {id:?} is already a repo that lives only on this machine, so adding \
              {source} under it would fetch into its master copy, the only copy of its history. \
-             Nothing was changed.\n  Choose another id for this one: `skein add {source} --id <id>`"
+             Nothing was changed.\n  It needs another id: from a command, `--id <id>` gives \
+             one; the add dialog names a repo after its address and cannot."
         ));
     }
     // An SSH address held from before skein spoke only HTTPS is compared as its https form, so the
@@ -394,7 +392,8 @@ fn id_collision(repos: &[Repo], id: &str, source: &str) -> Option<String> {
     Some(format!(
         "the repo id {id:?} is already {theirs}, so adding {source} under it would replace that \
          repo and leave its store, memory and boxes pointing at the wrong one. Nothing was \
-         changed.\n  Choose another id for this one: `skein add {source} --id {suggested}`"
+         changed.\n  It needs another id, such as {suggested}: from a command, `--id {suggested}` \
+         gives it; the add dialog names a repo after its address and cannot."
     ))
 }
 
@@ -551,8 +550,8 @@ mod tests {
             "skein names a repo after the last part of its address, and \
              \"https://127.0.0.1:1/owner/.git\" has none to name it by, so nothing was added.\n  \
              Give the repository's own address, which ends in its name \
-             (https://github.com/<owner>/<repo>.git), or name it yourself: `skein add \
-             https://127.0.0.1:1/owner/.git --id <name>`."
+             (https://github.com/<owner>/<repo>.git), or, adding it from a command, name it \
+             yourself with `--id <name>` (the add dialog names a repo after its address only)."
         );
         assert!(load_repos().is_empty(), "the registry changed");
         assert_eq!(

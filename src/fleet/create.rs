@@ -226,10 +226,9 @@ fn destroy_costs(sandbox: &str) -> String {
          nowhere else — which is what makes builds fast — so `sbx rm -f` deletes it along with \
          every uncommitted and unpushed change in it. {scale} Nothing here has copied any of it \
          out, and nothing will as a side effect of showing you this.\n\nSave that work first if \
-         any of it matters: `skein save` copies every box's whole tree onto the host and tells you \
-         where each one went, and the cockpit's fleet settings offers the same as a button. It \
-         destroys nothing, stops no box, and can be run while agents are working — it is a step of \
-         its own, and it is the one to take before the line below."
+         any of it matters: push each box's branch, or copy its tree out of the sandbox. Nothing \
+         in the cockpit does that for you — it is a step of its own, and it is the one to take \
+         before the line below."
     )
 }
 
@@ -240,8 +239,8 @@ fn destroy_costs(sandbox: &str) -> String {
 fn uncounted(why: &str) -> String {
     format!(
         "skein could not count the boxes in it ({why}) — and could not ask is not the same as \
-         nothing to lose, so read this as every box. `skein save` does not need that count: it \
-         copies every checkout on disk, whether or not a record names it."
+         nothing to lose, so read this as every box, and save each one's work before the line \
+         below."
     )
 }
 
@@ -647,8 +646,7 @@ pub fn ensure_fleet_steps(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), Stri
         return Err(format!(
             "{sandbox} is not the fleet sandbox this skein is running inside, and from in here \
              there is no way to see another. If it does not exist, creating one is a deliberate \
-             act on the host and not something starting a box does for you — `skein doctor` \
-             prints the `sbx create` line to run there."
+             act on the host, the install's own, and not something starting a box does for you."
         ));
     }
     step("checking the sandbox's packages");
@@ -1424,13 +1422,11 @@ mod tests {
             "the refusal states the loss and offers nothing to do about it: {rebuild}"
         );
         // **And the offer names something a person can do**, on the surface they are reading it on.
-        // A sentence saying a save "is a step of its own" with no verb and no button behind it is
-        // an offer nobody can accept — which is what this said until [`save_boxes`] landed with it
-        // (SKEIN-680). `tools/verb-check.py` is the other half: it fails the gates if this names a
-        // verb the CLI's dispatch has not got.
+        // It named `skein save` and a button in the fleet settings: there is no `skein` on the host
+        // or in a box, and /next has no such button (SKEIN-1939), so it says the step in words.
         assert!(
-            rebuild.contains("`skein save`") && rebuild.contains("button"),
-            "the refusal offers a save and names no way to take it, on either surface: {rebuild}"
+            rebuild.contains("push each box's branch, or copy its tree out of the sandbox"),
+            "the refusal offers a save and names no way to take it: {rebuild}"
         );
         // The destroy line as `Act::command` renders it, not as this test would spell it. That
         // renderer quotes every argument (`sbx 'rm' '-f' 'x'`), and a hand-written `rm -f` here
@@ -1560,10 +1556,8 @@ mod tests {
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");
         assert!(
-            rebuild.contains(
-                "`skein save` does not need that count: it copies every checkout on disk, \
-                 whether or not a record names it"
-            ),
+            rebuild
+                .contains("read this as every box, and save each one's work before the line below"),
             "{rebuild}"
         );
     }

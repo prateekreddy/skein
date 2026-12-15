@@ -266,8 +266,8 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
     if !repo.archived || !repo.moving.as_ref().is_some_and(|m| !m.arrived) {
         return Err(format!(
             "{id} is not stopped for a move, so it was not packed: a box of it could be running \
-             while its files are read. `skein send-repo {id} <file>` stops it first. Nothing was \
-             written."
+             while its files are read. Move to another machine…, on its page, stops it first. \
+             Nothing was written."
         ));
     }
     let home = resolved(&skein_home().to_string_lossy());
@@ -525,8 +525,8 @@ pub fn import_refusal(
     // takes back what it placed ([`discard`]).
     if fs::symlink_metadata(import.receipt()).is_ok() {
         return Some(format!(
-            "{machine} holds part of an earlier import of {id}, kept so that running `skein \
-             receive-repo` there again with the same file finishes it, so it was not moved. Finish \
+            "{machine} holds part of an earlier import of {id}, kept so that importing the \
+             same file there again finishes it, so it was not moved. Finish \
              that import there, or remove {} there, then move it again.",
             kept_import(&import)
         ));
@@ -766,16 +766,16 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
     }
     let Some(note) = manifest.repo.clone() else {
         return Err(format!(
-            "{file} holds a whole skein, not one repo, so nothing was imported. Restore it with \
-             `skein migrate receive {file} --into <empty-dir>`."
+            "{file} holds a whole skein, not one repo, so nothing was imported: a whole skein \
+             is restored into an empty home, not imported into a running one."
         ));
     };
     let id = note.row.id.clone();
     if !valid_name(&id) {
         return Err(format!(
             "{file} names the repo {:?}, which is not a usable id. Nothing was imported. Pack \
-             the repo again on the machine it left, with `skein send-repo <id> <file>`, and \
-             import that file.",
+             the repo again on the machine it left, with Move to another machine… on its page, \
+             and import that file.",
             plain(&id)
         ));
     }
@@ -786,8 +786,8 @@ fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
     {
         return Err(format!(
             "{file} names the box {:?}, which is not a box of {id}. Nothing was imported. Pack \
-             {id} again on the machine it left, with `skein send-repo {id} <file>`, and import \
-             that file.",
+             {id} again on the machine it left, with Move to another machine… on its page, and \
+             import that file.",
             plain(key)
         ));
     }
@@ -951,7 +951,7 @@ fn land<R: std::io::Read + std::io::Seek>(
         Err(Stop::Bad(why)) => {
             return Err(Unlanded::Discard(format!(
                 "refused: {why}. {id} is not registered here. Pack it again on the machine it \
-                 left, with `skein send-repo {id} <file>`, and import that file."
+                 left, with Move to another machine… on its page, and import that file."
             )))
         }
     };
@@ -962,7 +962,7 @@ fn land<R: std::io::Read + std::io::Seek>(
     let checked = check_copy(note, import).map_err(|why| {
         format!(
             "{id} did not check out here: {why}. It is not registered, so nothing of it can \
-             start. On the machine it left, `skein unarchive {id}` calls the move off."
+             start. On the machine it left, Unarchive, on its page, calls the move off."
         )
     })?;
 
@@ -993,9 +993,9 @@ fn land<R: std::io::Read + std::io::Seek>(
     Ok(format!(
         "Imported {id} with {boxes_said}.\n{total} of {total} unit(s) checked by SHA-256 ({} \
          placed now, {} already in place); {checked}.{remotes_said}\nIt is archived here until \
-         the machine it left records the move. On that machine run:\n  skein repo-arrived {id} \
-         {code}\nIt answers with a code; then here run:\n  skein unarchive {id} --arrived \
-         <that code>\n{start_said} {settled_said} Tokens and logins never travel.\n{}",
+         the machine it left records the move. On that machine, type this code into Record the \
+         arrival, on {id}'s page:\n  {code}\nIt answers with a code, which Start it here, on \
+         {id}'s page here, takes.\n{start_said} {settled_said} Tokens and logins never travel.\n{}",
         outcome.taken,
         outcome.skipped,
         left_out_text(&outcome.closing.left_out),

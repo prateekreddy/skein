@@ -78,7 +78,6 @@ fn fleet_disk_health() -> HealthCheck {
     let days = crate::config::load_config().stale_build_days;
     disk_verdict(
         &r,
-        &crate::place::fleet_sandbox(),
         |_: ()| biggest_first(),
         crate::fleet::substrate_strays,
         crate::fleet::orphaned_builds,
@@ -207,7 +206,6 @@ fn over_by(r: &crate::fleet::FleetResources) -> u64 {
 /// were wrong by the size of the biggest item in them.
 pub(super) fn disk_verdict(
     r: &crate::fleet::FleetResources,
-    sandbox: &str,
     biggest: impl FnOnce(()) -> Vec<(String, u64)>,
     strays: impl FnOnce() -> Result<Vec<crate::fleet::Stray>, String>,
     orphans: impl FnOnce() -> Result<Vec<crate::fleet::OrphanedBuild>, String>,
@@ -302,12 +300,13 @@ pub(super) fn disk_verdict(
             .collect::<Vec<_>>()
             .join(", ");
         fixes.push(match named.is_empty() {
-            true => "stop a box you are not using (`skein ls` shows what is running) or clear \
-                     its build output — one filesystem serves every box"
+            true => "stop a box you are not using with Stop, in Settings on its page (the rail \
+                     shows which boxes are running), or clear its build output — one filesystem \
+                     serves every box"
                 .to_string(),
             false => format!(
-                "the largest boxes are {named} — `skein stop <box>` keeps its checkout, branch \
-                 and conversation, or clear its build output in place"
+                "the largest boxes are {named} — Stop, in Settings on a box's page, keeps its \
+                 checkout, branch and conversation, or clear its build output in place"
             ),
         });
         costs.push(
@@ -318,9 +317,16 @@ pub(super) fn disk_verdict(
         );
     }
     if images_pct >= DISK_FULL_PCT {
-        fixes.push(format!(
-            "the image store is Docker's: `sbx exec {sandbox} docker system prune -af` frees it"
-        ));
+        fixes.push(
+            // Every box's `docker` is a shim over the one daemon in the sandbox, and it refuses a
+            // prune that reaches the other boxes unless `SKEIN_DOCKER_ANY_BOX=1` says that is meant
+            // (`box-session.sh`), so a box's Shell tab is where the page can run this. It was
+            // `sbx exec {sandbox} …`, typed on the host (SKEIN-1939).
+            "the image store is Docker's, one daemon shared by every box: \
+             `SKEIN_DOCKER_ANY_BOX=1 docker system prune -af`, in any box's Shell tab, frees it — \
+             and deletes every box's unused images and build cache, so it is the person's to run"
+                .to_string(),
+        );
         costs.push(
             "when the image store fills, Docker cannot pull or build an image, so every box's \
              container builds and containerised tests fail"
@@ -456,7 +462,6 @@ mod tests {
                 || -> Result<Vec<crate::fleet::Stray>, String> { Ok(Vec::new()) };
             disk_verdict(
                 &r,
-                "fleet",
                 |_: ()| Vec::new(),
                 nothing_stranded,
                 no_orphans,
@@ -509,7 +514,6 @@ mod tests {
         // Room left: said, and nothing to do about it.
         let easy = disk_verdict(
             &full(20_000, 20_000),
-            "fleet",
             boxes,
             nothing_stranded,
             no_orphans,
@@ -527,7 +531,6 @@ mod tests {
         // boxes" is not something anybody can act on at the moment they read it.
         let tight = disk_verdict(
             &full(54_140, 20_000),
-            "fleet",
             boxes,
             nothing_stranded,
             no_orphans,
@@ -556,7 +559,6 @@ mod tests {
         // recipe is printed rather than driven.
         let images = disk_verdict(
             &full(20_000, 45_000),
-            "fleet",
             boxes,
             nothing_stranded,
             no_orphans,
@@ -565,9 +567,9 @@ mod tests {
         );
         assert_eq!(images.level, Level::Unsatisfied, "{}", images.detail);
         assert!(
-            images
-                .fix
-                .contains("sbx exec fleet docker system prune -af"),
+            images.fix.contains(
+                "`SKEIN_DOCKER_ANY_BOX=1 docker system prune -af`, in any box's Shell tab"
+            ),
             "the image store's fix is not the one that clears it: {}",
             images.fix
         );
@@ -584,7 +586,6 @@ mod tests {
         // Both, and both sentences.
         let both = disk_verdict(
             &full(54_140, 45_000),
-            "fleet",
             boxes,
             nothing_stranded,
             no_orphans,
@@ -606,15 +607,7 @@ mod tests {
             images_used: 0,
             ..Default::default()
         };
-        let one = disk_verdict(
-            &shared,
-            "fleet",
-            boxes,
-            nothing_stranded,
-            no_orphans,
-            no_stale,
-            5,
-        );
+        let one = disk_verdict(&shared, boxes, nothing_stranded, no_orphans, no_stale, 5);
         assert!(
             one.detail.contains("no separate image store"),
             "{}",
@@ -633,7 +626,6 @@ mod tests {
         env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         let blind = disk_verdict(
             &crate::fleet::FleetResources::default(),
-            "fleet",
             boxes,
             nothing_stranded,
             no_orphans,
@@ -691,7 +683,6 @@ mod tests {
             let r = fleet(60_168, used);
             let verdict = disk_verdict(
                 &r,
-                "fleet",
                 |_: ()| Vec::new(),
                 nothing_stranded,
                 no_orphans,
@@ -762,7 +753,7 @@ mod tests {
             ])
         };
 
-        let v = disk_verdict(&full, "fleet", boxes, stranded, no_orphans, no_stale, 5);
+        let v = disk_verdict(&full, boxes, stranded, no_orphans, no_stale, 5);
         assert_eq!(v.level, Level::Unsatisfied, "{}", v.detail);
         assert!(
             v.fix.contains("target-phase3-agent (12.0G)")
@@ -814,7 +805,6 @@ mod tests {
         // not what somebody staring at a full disk came for.
         let refused = disk_verdict(
             &full,
-            "fleet",
             boxes,
             || {
                 Err(
@@ -848,7 +838,6 @@ mod tests {
         };
         let quiet = disk_verdict(
             &easy,
-            "fleet",
             boxes,
             || panic!("the substrate was walked for a fleet that has room left"),
             || panic!("the boxes were walked for orphaned builds on a fleet with room left"),
@@ -902,15 +891,7 @@ mod tests {
         );
 
         // Nothing to reclaim: the fleet is still full, and skein has nothing to add about builds.
-        let silent = disk_verdict(
-            &full,
-            "fleet",
-            boxes,
-            nothing_stranded,
-            no_orphans,
-            no_stale,
-            5,
-        );
+        let silent = disk_verdict(&full, boxes, nothing_stranded, no_orphans, no_stale, 5);
         assert_eq!(silent.level, Level::Unsatisfied, "{}", silent.detail);
         assert!(
             !silent.fix.contains("rm -rf") && !silent.fix.contains("find "),
@@ -949,7 +930,7 @@ mod tests {
                 },
             ])
         };
-        let v = disk_verdict(&full, "fleet", boxes, nothing_stranded, orphans, stale, 5);
+        let v = disk_verdict(&full, boxes, nothing_stranded, orphans, stale, 5);
 
         assert!(
             v.fix.contains(&dead) && v.fix.contains("which is not on disk"),
@@ -1004,7 +985,6 @@ mod tests {
         // A sweep that refuses is silence, and it does not take the other readings with it.
         let refused = disk_verdict(
             &full,
-            "fleet",
             boxes,
             nothing_stranded,
             || Err("skein can see no boxes at all, so it is refusing".to_string()),

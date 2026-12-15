@@ -600,8 +600,8 @@ mod tests {
     fn over() -> HealthCheck {
         HealthCheck::unsatisfied(
             "the boxes' disk is 90% full (52.9G of 58.6G)",
-            "the largest boxes are proj-s6 (14.0G), example-work (10.4G) — `skein stop <box>` \
-             keeps its checkout, branch and conversation",
+            "the largest boxes are proj-s6 (14.0G), example-work (10.4G) — Stop, in Settings on a \
+             box's page, keeps its checkout, branch and conversation",
             "builds die part way in every box",
         )
     }
@@ -1082,7 +1082,10 @@ mod tests {
     fn what_is_delivered_carries_the_fix_and_says_nothing_will_be_deleted_for_you() {
         let plain = compose(&over(), &asked(3_140));
         assert!(plain.contains("90% full"), "{plain}");
-        assert!(plain.contains("`skein stop <box>`"), "{plain}");
+        assert!(
+            plain.contains("Stop, in Settings on a box's page"),
+            "{plain}"
+        );
         assert!(plain.contains("Nothing has been deleted"), "{plain}");
         assert!(
             !plain.contains("skein will not run it"),
@@ -1092,7 +1095,7 @@ mod tests {
         // A destructive recipe is printed and said to be one.
         let prune = HealthCheck::unsatisfied(
             "the image store is 91% full",
-            "`sbx exec fleet docker system prune -af` frees it",
+            "`SKEIN_DOCKER_ANY_BOX=1 docker system prune -af`, in any box's Shell tab, frees it",
             "image builds fail",
         )
         .destroys();

@@ -411,8 +411,8 @@ impl Place {
         if generation.is_empty() || *ns_start == 0 {
             return format!(
                 "echo \"skein: {name} was placed before skein checked anchors, so its address \
-                 cannot be proved to be its own; restart it with: skein restart {name}\" >&2; \
-                 exit 78\n"
+                 cannot be proved to be its own; {}\" >&2; exit 78\n",
+                crate::place::stop_and_reopen(name)
             );
         }
         // Cut after the LAST `) ` rather than taking whitespace field 22: `comm` is the process's
@@ -436,17 +436,18 @@ impl Place {
              skein_start=\"$(sed -n 's/.*) //p' /proc/{ns_pid}/stat 2>/dev/null | cut -d' ' -f20)\"\n\
              if [ \"$skein_gen\" != {gen_q} ]; then\n\
              \x20 echo \"skein: the sandbox has restarted since {name} was placed, so {name} is \
-             gone and so is everything else that was running in it — start them again with: skein \
-             start <box>\" >&2\n\
+             gone and so is everything else that was running in it — opening the Agent tab of \
+             a box starts it again\" >&2\n\
              \x20 exit 78\n\
              fi\n\
              if [ \"$skein_start\" != {start_q} ]; then\n\
              \x20 echo \"skein: {name} is gone — pid {ns_pid} has been reused by another process \
-             since skein recorded it, so entering it would be entering some other box; restart it \
-             with: skein restart {name}\" >&2\n\
+             since skein recorded it, so entering it would be entering some other box; {stop}\" \
+             >&2\n\
              \x20 exit 78\n\
              fi\n",
             gen_q = sh_quote(generation),
+            stop = crate::place::stop_and_reopen(name),
             start_q = sh_quote(&ns_start.to_string()),
         )
     }
@@ -1062,7 +1063,7 @@ mod tests {
             "an unprovable address must not reach nsenter at all: {crossing}"
         );
         assert!(
-            crossing.contains("skein restart web-main"),
+            crossing.contains("stop web-main with Stop, in Settings on its page"),
             "and it names the fix: {crossing}"
         );
         std::env::remove_var("SKEIN_HOME");
@@ -1360,7 +1361,7 @@ mod tests {
             "an address that cannot be proved built an nsenter anyway: {joined}"
         );
         assert!(
-            joined.contains("skein restart demo"),
+            joined.contains("stop demo with Stop, in Settings on its page"),
             "the refusal does not say what would fix it: {joined}"
         );
         std::env::remove_var("SKEIN_HOME");

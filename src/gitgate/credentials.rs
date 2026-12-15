@@ -1747,7 +1747,7 @@ impl GhToken {
             GhToken::Environment => "$GH_TOKEN",
             GhToken::ReadToken => "the read token in Settings",
             GhToken::WritePat => "a repository write token you stored",
-            GhToken::GhCli => "the host's `gh` login",
+            GhToken::GhCli => "the fleet sandbox's `gh` login",
             GhToken::None => "no token at all",
         }
     }

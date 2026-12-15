@@ -468,6 +468,28 @@ pub fn located(name: &Name) -> Result<Place, String> {
     place_of(name).ok_or_else(|| unplaced(name))
 }
 
+/// **How a person restarts the whole of box `name` from the cockpit**, for every sentence read on
+/// the page or in a box that needs a whole-box restart (SKEIN-1939). There is no `skein` on the
+/// host or in a box shell, so "`skein restart <box>`" was a step nobody reading it could take.
+///
+/// Not "Restart, on its page": that button restarts the whole box only for a row that says it
+/// started under an older cover, whose last start did not finish, or that waits at the sign-in
+/// screen with a working fleet login (`boxRestartPlan`, cockpit/src/boxview.mjs), and the agent
+/// alone for every other box (`restart-agent`, `sandbox::restart_agent_session`), which keeps the
+/// namespace, launcher, ceiling and kit the fault is about. Stop ends the box through the sandbox
+/// rather than through the box's own address (`sandbox::stop_box`), so it works on a box whose
+/// address cannot be proved; and a stopped box's Agent tab, opened, is `fleet::ensure_box_session`,
+/// which launches it under the current launcher and provisions it again.
+///
+/// Here, beside [`unplaced`], because the crossing's own refusals (`place::argv`) say it too, and
+/// `place` sits below `fleet`.
+pub fn stop_and_reopen(name: &str) -> String {
+    format!(
+        "stop {name} with Stop, in Settings on its page, then open its Agent tab, which starts it \
+         again"
+    )
+}
+
 /// Why `place_of` said no, phrased for whoever is reading the failure.
 ///
 /// It answers two questions in one `Option`: the name is unusable, or the name is fine and skein has
@@ -479,7 +501,7 @@ pub fn unplaced(name: &str) -> String {
         false => crate::util::box_name_refusal(name),
         true => format!(
             "skein has not placed a box called {name}, so it does not know where it runs \
-             (its start may have failed, or it may be a sandbox skein did not create). `skein ls` \
+             (its start may have failed, or it may be a sandbox skein did not create). The rail \
              lists the boxes there are"
         ),
     }
@@ -567,7 +589,7 @@ mod tests {
             "a name that cannot be a box must be refused as a name, with the grammar: {bad}"
         );
         assert!(
-            unrecorded.contains("`skein ls`") && bad.contains("`skein ls`"),
+            unrecorded.contains("The rail lists") && bad.contains("The rail lists"),
             "each refusal names where the boxes there are can be read: {unrecorded} / {bad}"
         );
     }

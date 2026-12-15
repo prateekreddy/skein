@@ -1820,7 +1820,7 @@ pub fn ago(secs: i64) -> String {
 pub fn box_name_refusal(name: &str) -> String {
     format!(
         "invalid box name {name:?}: a box name is at most 128 letters, digits, `.`, `_` and `-`, \
-         and may not begin with `-` or `.` or hold `..`. `skein ls` lists the boxes there are"
+         and may not begin with `-` or `.` or hold `..`. The rail lists the boxes there are"
     )
 }
 

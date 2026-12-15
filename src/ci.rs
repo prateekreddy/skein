@@ -167,7 +167,7 @@ fn credential_words(source: crate::gitgate::GhToken) -> &'static str {
         WritePat => "its own token under Settings → GitHub identities",
         ReadToken => "the read-only token under Settings → GitHub identities",
         Environment => "$GH_TOKEN",
-        GhCli => "the host's `gh` login",
+        GhCli => "the fleet sandbox's `gh` login",
         None => "",
     }
 }

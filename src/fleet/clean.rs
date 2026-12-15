@@ -1475,7 +1475,7 @@ mod tests {
             .expect_err("`..` is never a box name");
         assert_eq!(why, crate::util::box_name_refusal("../web-main"));
         assert!(why.contains("a box name is at most 128 letters"), "{why}");
-        assert!(why.contains("`skein ls` lists the boxes"), "{why}");
+        assert!(why.contains("The rail lists the boxes"), "{why}");
     }
 
     // --------------------------------------------------------------------------------------------

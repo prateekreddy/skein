@@ -312,8 +312,9 @@ fn a_second_repo_with_the_same_last_segment_is_refused_over_http_and_from_the_cl
         format!(r#"[{{"id":"tools","source":"{FIRST}","store":"/var/tmp/skein-it-kept-store"}}]"#),
     )
     .unwrap();
-    let refused =
-        |why: &str| why.contains(FIRST) && why.contains(&format!("`skein add {SECOND} --id <id>`"));
+    // Both repos, and the flag that gives another id. Not a `skein add` line (SKEIN-1939): no shell
+    // the person has holds a `skein`, so the sentence names the flag and says the dialog cannot.
+    let refused = |why: &str| why.contains(FIRST) && why.contains(SECOND) && why.contains("`--id ");
 
     let (child, addr) = serving(
         skein_server()

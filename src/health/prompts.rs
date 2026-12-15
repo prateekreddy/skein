@@ -175,13 +175,15 @@ pub fn trust_health(asking: &[(String, TrustPrompt)]) -> HealthCheck {
         said.join("; "),
         match why {
             TrustPrompt::Untrusted => format!(
-                "answer Yes in {first}'s terminal (it is the tree skein cloned for it), or `skein \
-                 restart {first}`, which writes the trust again and says why if it cannot"
+                "answer Yes in {first}'s terminal (it is the tree skein cloned for it), or {}: \
+                 its start writes the trust again and says why if it cannot",
+                crate::place::stop_and_reopen(first)
             ),
             TrustPrompt::IgnoresTrust => format!(
                 "answer Yes in {first}'s terminal at each start, or remove \
                  CLAUDE_CODE_IGNORE_PERSISTED_TRUST from wherever {first}'s agent gets its \
-                 environment and `skein restart {first}`"
+                 environment and {}",
+                crate::place::stop_and_reopen(first)
             ),
         },
         costs,
@@ -190,7 +192,7 @@ pub fn trust_health(asking: &[(String, TrustPrompt)]) -> HealthCheck {
 
 /// **The agent-login check**: the boxes whose Claude Code will open on a sign-in screen.
 /// `fleet_live` is the shared-login half: whether the fleet itself holds a login that works, which
-/// decides whether a restart can fix the box or `skein login` has to come first.
+/// decides whether a restart can fix the box or the fleet's own login has to come first.
 pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> HealthCheck {
     let Some((first, _)) = asking.first() else {
         return HealthCheck::satisfied("no box is waiting at Claude Code's sign-in screen");
@@ -203,13 +205,16 @@ pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> Healt
     let check = HealthCheck::unsatisfied(
         format!("{detail}, so Claude Code will ask to sign in before starting"),
         match fleet_live {
+            // Restart on the box's page, or on this row in the Inbox, is the whole box here: a box
+            // at the sign-in screen while the fleet holds a working login is `loginRestartAlso`'s
+            // `login`, which `boxRestartPlan` restarts whole (cockpit/src/login.mjs).
             true => format!(
-                "`skein restart {first}` — the fleet holds a working login, and a start hands it \
-                 to the box"
+                "Restart, on {first}'s page or on this row of the Inbox — the fleet holds a \
+                 working login, and a start hands it to the box"
             ),
             false => format!(
-                "`skein login`, then `skein restart {first}` — the fleet holds no working login, \
-                 so there is none to hand the box"
+                "Log in to claude, on this row of the Inbox, then Restart on {first}'s page — \
+                 the fleet holds no working login, so there is none to hand the box"
             ),
         },
         match fleet_live {
@@ -379,13 +384,21 @@ mod tests {
         assert!(healed.is_fault());
         assert!(healed.detail.contains("web-main"), "{}", healed.detail);
         assert!(
-            healed.fix.contains("skein restart web-main"),
+            healed
+                .fix
+                .starts_with("Restart, on web-main's page or on this row of the Inbox"),
             "{}",
             healed.fix
         );
-        assert!(!healed.fix.contains("skein login"), "{}", healed.fix);
+        assert!(!healed.fix.contains("Log in"), "{}", healed.fix);
         let none = login_health(&asking, false);
-        assert!(none.fix.starts_with("`skein login`"), "{}", none.fix);
+        assert!(
+            none.fix.starts_with(
+                "Log in to claude, on this row of the Inbox, then Restart on web-main's"
+            ),
+            "{}",
+            none.fix
+        );
         assert!(!none.fix.contains('\n'), "one line: {}", none.fix);
     }
 
