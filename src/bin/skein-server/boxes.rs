@@ -158,7 +158,7 @@ fn keep_a_launch_that_never_ran(id: String, name: String) {
         }
         // The create ran in a child, whose settle reached the child's gates; these are this
         // server's, which the board reads (SKEIN-1887). However it ended, as the child's does.
-        skein::fleet::settle(skein::act::Act::StartBox);
+        skein::fleet::settle(skein::operation::BoxLifecycle::Start);
         let Some(look) = skein::act::look(&id) else {
             return;
         };

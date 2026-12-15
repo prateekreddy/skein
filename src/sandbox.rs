@@ -323,7 +323,9 @@ fn box_write_script(dir: &str, path: &str) -> String {
 /// two mechanisms, the real one untested; the tests now place the box and stand in for the
 /// crossing with `place::seam`, so they run the path a person's Stop runs (SKEIN-1200).
 pub fn stop_box(name: &Name) -> Result<(), String> {
-    crate::fleet::disturbing_liveness(|| stop_box_inner(name))
+    crate::fleet::performing(crate::operation::BoxLifecycle::Stop, || {
+        stop_box_inner(name)
+    })
 }
 
 fn stop_box_inner(name: &Name) -> Result<(), String> {
@@ -665,15 +667,10 @@ pub fn destroy_box(name: &Name) -> Result<Option<String>, String> {
     // Asked before, because afterwards there is no placement either way, and the log must not say
     // a checkout went when there never was a placed one to remove (SKEIN-1627).
     let placed = shared_record(name).is_some();
-    // Its disk as well as its liveness: the tree is gone, so the `du` figures now attribute space to
-    // a box that is not there and hide the room that just came back.
-    let gone = crate::fleet::disturbing(
-        &[
-            crate::fleet::Remembered::BoxLiveness,
-            crate::fleet::Remembered::BoxDisk,
-        ],
-        || destroy_box_inner(name),
-    );
+    // Its disk as well as its liveness, as `BoxLifecycle::Destroy` declares: the tree is gone.
+    let gone = crate::fleet::performing(crate::operation::BoxLifecycle::Destroy, || {
+        destroy_box_inner(name)
+    });
     // Into the log skein does not own (§9.5 R6). This is the most consequential thing skein does
     // without asking the warden to do it — a box and every uncommitted thing in it — and the whole
     // point of a host-side log is that a skein which later goes wrong cannot edit the line saying

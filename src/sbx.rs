@@ -949,7 +949,7 @@ mod tests {
     fn in_the_fleet_the_machine_listing_is_a_question_skein_cannot_put() {
         let _g = crate::testutil::env_lock();
         env::remove_var("SKEIN_LS_CMD");
-        crate::fleet::disturbing_liveness(|| ());
+        crate::fleet::forget_fleet_liveness();
         FLEET_GATE.invalidate();
 
         assert!(

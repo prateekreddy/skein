@@ -514,9 +514,9 @@ pub fn start_box(
     // On the board from this moment, as starting: a box being created has no placement until late
     // in the start, and until this it had no row at all for the minutes the clone takes (SKEIN-1580).
     let starting = Starting::begin(name);
-    // What it settles is `Act::StartBox`'s declaration, the box's liveness and its disk: a tree
-    // that was not there is there now.
-    let out = performing(crate::act::Act::StartBox, || {
+    // What it settles is `BoxLifecycle::Start`'s declaration, the box's liveness and its disk: a
+    // tree that was not there is there now.
+    let out = performing(crate::operation::BoxLifecycle::Start, || {
         start_box_inner(name, repo, branch, agent_command, purpose, &starting)
     });
     // Kept, because the person who needs it is not looking at this terminal. Creating a box from the
@@ -1716,7 +1716,7 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
                 ));
                 // Settled however the stop ends: a stop that timed out may still have ended the
                 // server, and a bare invalidate after the `?` was skipped on exactly that path.
-                disturbing_liveness(|| {
+                performing(crate::operation::BoxLifecycle::Stop, || {
                     fleet.exec(&stop_script(name, &record), Duration::from_secs(30))
                 })?;
                 progress = None; // the stop just changed both of its answers
@@ -1761,43 +1761,46 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     // very next caller through this again, and a step after the launch that fails — the anchor
     // unread, the stamp refused, the record unwritten — leaves a new server the sweep has not
     // seen. A bare invalidate after the record was skipped on every one of those `?`s.
-    disturbing_liveness(|| -> Result<(), String> {
-        let out = fleet.exec(
-            &session_script_telling(name, "skein-shell", "exec bash -l", tell),
-            Duration::from_secs(120),
-        )?;
-        for notice in notices_from_launch(&out) {
-            tell(&notice);
-        }
-        // The anchor is a new process, so the old record addresses nothing. Re-record before
-        // anyone tries to enter the namespace — that is the whole point of doing this here.
-        let ns_pid = anchor_from_launch(&out)?;
-        let (generation, ns_start) = stamp_anchor(&record.sandbox, name, ns_pid)?;
-        record_place(
-            name,
-            &PlaceRecord {
-                ns_pid,
-                generation,
-                ns_start,
-                // A new namespace, made by the launcher `install_launcher` just refreshed above —
-                // so the record's old cover is as dead as its old pid, and carrying it over would
-                // leave a just-restarted box still asking to be restarted.
-                launcher: launcher_from_launch(&out),
-                ceiling: limits_from_launch(&out),
-                scoped: scope_from_launch(&out),
-                exposure: exposure_from_launch(&out),
-                telemetry: telemetry_from_launch(&out),
-                versions: super::versions::versions_from_launch(&out),
-                // The provision below runs this build's kit; a box with no repository is not
-                // provisioned, so it keeps the kit it had (SKEIN-1327).
-                kit: match repo_for_box(name) {
-                    Some(_) => Some(kit_revision()),
-                    None => record.kit.clone(),
+    performing(
+        crate::operation::BoxLifecycle::Relaunch,
+        || -> Result<(), String> {
+            let out = fleet.exec(
+                &session_script_telling(name, "skein-shell", "exec bash -l", tell),
+                Duration::from_secs(120),
+            )?;
+            for notice in notices_from_launch(&out) {
+                tell(&notice);
+            }
+            // The anchor is a new process, so the old record addresses nothing. Re-record before
+            // anyone tries to enter the namespace — that is the whole point of doing this here.
+            let ns_pid = anchor_from_launch(&out)?;
+            let (generation, ns_start) = stamp_anchor(&record.sandbox, name, ns_pid)?;
+            record_place(
+                name,
+                &PlaceRecord {
+                    ns_pid,
+                    generation,
+                    ns_start,
+                    // A new namespace, made by the launcher `install_launcher` just refreshed above —
+                    // so the record's old cover is as dead as its old pid, and carrying it over would
+                    // leave a just-restarted box still asking to be restarted.
+                    launcher: launcher_from_launch(&out),
+                    ceiling: limits_from_launch(&out),
+                    scoped: scope_from_launch(&out),
+                    exposure: exposure_from_launch(&out),
+                    telemetry: telemetry_from_launch(&out),
+                    versions: super::versions::versions_from_launch(&out),
+                    // The provision below runs this build's kit; a box with no repository is not
+                    // provisioned, so it keeps the kit it had (SKEIN-1327).
+                    kit: match repo_for_box(name) {
+                        Some(_) => Some(kit_revision()),
+                        None => record.kit.clone(),
+                    },
+                    ..record.clone()
                 },
-                ..record.clone()
-            },
-        )
-    })?;
+            )
+        },
+    )?;
     // What was observed is that the tmux server was gone, not *why*. A cycled sandbox is the common
     // cause and the one this exists for, but it is not the only one — a killed server or an OOM'd
     // box reach here identically — and asserting it sends anyone debugging to look for a restart
