@@ -133,5 +133,6 @@ sb_permission = "somebody else's name: the Linux LSM hook that returns EROFS for
 
 a_box_cannot_read_the_fleet_agents_token = "past tense, deliberately: `tests/git_write_request.rs` records that this test lived there and moved to `tests/isolation_bwrap/private.rs::a_box_cannot_read_what_skein_keeps_under_private`. A note saying where a test went has to be able to say what it was called (SKEIN-640)."
 
+DOER_DEADLINE = "the warden's bound on how long a doer's `sbx` command could run before a host that contradicted its outcome could send it back to a person. Gone with the doers it bounded (SKEIN-1515); docs/decisions/the-warden-is-a-separate-host-service.md is the design as it was decided, and names it as it stood then."
 # ---- the module, not the name: `"mod::name"` entries, read by the module rule ----------------
 error_type = "the field name an older StopFailure payload was assumed to carry its kind in. `src/probe/box-status.sh` read it as a fallback until the no-compatibility rule dropped that (SKEIN-1704, lane tidy5); the engine's payload names it `error`. Named in the PAST TENSE by `docs/decisions/move-forward-not-compatible.md`, which cites dropping it as one of the rule's first applications, and by `docs/inventory.md`'s §9.1 measurement, which records what the probe read when it was measured."
