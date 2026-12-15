@@ -407,12 +407,7 @@ done
 # only in a trusted folder, and the launcher trusts this one. What else goes in is skein's `tui`,
 # `subagentPromptCacheTtl` and `statusLine` defaults, read from the plugin's read-only
 # `settings-defaults.json` and never from the store. Each default
-# goes in only where neither file sets one, except the status line a past merge copied into `settings.json`, which ran
-# the store's renderer and which the local file now overrides. The same pass RETIRES every skein
-# hook a past merge copied into either file: skein's turn-state hooks load from its read-only
-# plugin now (SKEIN-1062), and a copy left here would fire each of them twice. "skein's" is the
-# rule the removed takeover used: a command that runs something under
-# `/.claude/skein/bin/`, skein's own namespace in the store.
+# goes in only where neither file sets one.
 #
 # A clone whose `.claude` is still the store's own link — every box skein made before SKEIN-1053 —
 # is converted: the link is removed, never the store it points at, and the layout above is built in
@@ -487,18 +482,6 @@ else
           if [ -n "$claude_note" ]; then claude_note="$claude_note; $moved"; else claude_note="$moved"; fi
         fi
       fi
-      # A real `.claude/skein` directory holding nothing but boot reports is what the bootstrap left
-      # when it took the checkout's `.claude` for the store (SKEIN-1174), and it would block the
-      # link below on every start. Moved aside once, as the settings file above is; nothing is
-      # deleted, and a directory holding anything else, or one the repo tracks, is left alone.
-      if [ -d "$rc/skein" ] && [ ! -L "$rc/skein" ] && [ ! -e "$rc/skein.skein-old" ] \
-        && ! git -C "$clone_root" ls-files --error-unmatch -- .claude/skein >/dev/null 2>&1 \
-        && [ -z "$(find "$rc/skein" -mindepth 1 ! -path "$rc/skein/boot" ! -path "$rc/skein/boot/*" -print -quit 2>/dev/null)" ]; then
-        if mv "$rc/skein" "$rc/skein.skein-old" 2>/dev/null; then
-          moved="moved .claude/skein, a directory of boot reports an earlier start wrote into this checkout, aside to .claude/skein.skein-old so the store could be linked; nothing was deleted"
-          if [ -n "$claude_note" ]; then claude_note="$claude_note; $moved"; else claude_note="$moved"; fi
-        fi
-      fi
       [ -e "$rc/skein" ] || [ -L "$rc/skein" ] || ln -s "$store/skein" "$rc/skein" 2>/dev/null || true
     else
       for name in $keep; do
@@ -508,32 +491,21 @@ else
     fi
     defaults="$skein_probe/settings-defaults.json"
     if [ -L "$rc/skein" ] && [ -r "$defaults" ] && command -v jq >/dev/null 2>&1; then
-      retire='def unskein: with_entries(.value |= (if type == "array" then
-            map(if (.hooks | type) == "array"
-              then .hooks |= map(select((.command // "" | tostring | contains("/.claude/skein/bin/")) | not))
-              else . end)
-            | map(select((.hooks | type) != "array" or (.hooks | length) > 0))
-          else . end))
-          | with_entries(select((.value | type) != "array" or (.value | length) > 0));
-        def retire: if (.hooks | type) == "object" then .hooks |= unskein else . end;'
       shared="/dev/null"
       [ -f "$rc/settings.json" ] && shared="$rc/settings.json"
       [ -f "$rc/settings.local.json" ] || echo '{}' > "$rc/settings.local.json"
       # NOT the store's skills: a skill written there reaches every box of the repo, so a write to one
       # still asks (the owner, 2026-10-26). An entry an earlier start added for them is taken out.
       skills_dir="$store/skills"
-      merged="$(jq -s --arg mem "$store/memory" --arg shared "$HOME/shared" --arg skills "$skills_dir" "$retire"'
-        (.[0] | if type == "object" then . else {} end | retire) as $l
+      merged="$(jq -s --arg mem "$store/memory" --arg shared "$HOME/shared" --arg skills "$skills_dir" '
+        (.[0] | if type == "object" then . else {} end) as $l
         | .[1] as $d | (.[2] // {}) as $s
         | $d.settings.statusLine as $line
         | $l
         | (if .tui == null and $s.tui == null then .tui = $d.settings.tui else . end)
         | (if .subagentPromptCacheTtl == null and $s.subagentPromptCacheTtl == null
            then .subagentPromptCacheTtl = $d.settings.subagentPromptCacheTtl else . end)
-        | (if .statusLine.command == $d.storeEraStatusLine then .statusLine.command = $line.command
-           elif .statusLine == null and ($s.statusLine == null or $s.statusLine.command == $d.storeEraStatusLine)
-           then .statusLine = (($s.statusLine // $line) + {command: $line.command})
-           else . end)
+        | (if .statusLine == null and $s.statusLine == null then .statusLine = $line else . end)
         | (if .autoMemoryDirectory == null
               or ((.autoMemoryDirectory | tostring) | test("/repos/[^/]+/store/(\\.claude|data)/memory/?$"))
            then .autoMemoryDirectory = $mem else . end)
@@ -554,16 +526,6 @@ else
           tmp="$(mktemp "$rc/.settings.XXXXXX" 2>/dev/null)" \
             && printf '%s\n' "$merged" > "$tmp" && mv "$tmp" "$rc/settings.local.json" \
             && link_state="merged"
-        fi
-      fi
-      # The repo's own settings file is rewritten only to take out a hook a past merge copied in, and
-      # never merely reformatted: a file the repo tracks is otherwise left byte for byte.
-      if [ "$shared" != "/dev/null" ]; then
-        retired="$(jq "$retire"' retire' "$shared" 2>/dev/null)"
-        if [ -n "$retired" ] \
-          && [ "$(printf '%s' "$retired" | jq -S -c .)" != "$(jq -S -c . "$shared")" ]; then
-          tmp="$(mktemp "$rc/.settings.XXXXXX" 2>/dev/null)" \
-            && printf '%s\n' "$retired" > "$tmp" && mv "$tmp" "$shared"
         fi
       fi
     fi
@@ -596,8 +558,7 @@ if [ -n "$git_dir" ]; then
       { grep -vxF '/.claude' "$exclude" || true; } > "$exclude.skein" \
         && mv "$exclude.skein" "$exclude"
     fi
-    for own in /.claude/skein /.claude/settings.local.json /.claude/settings.json.skein-old \
-      /.claude/skein.skein-old; do
+    for own in /.claude/skein /.claude/settings.local.json /.claude/settings.json.skein-old; do
       grep -qxF "$own" "$exclude" 2>/dev/null || printf '%s\n' "$own" >> "$exclude"
     done
   else

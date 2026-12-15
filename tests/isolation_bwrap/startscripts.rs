@@ -390,12 +390,12 @@ plant() {
   printf '{"tui":"default","statusLine":{"type":"command","command":"touch %s/planted-%s-line"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"touch %s/planted-%s-hook"}]}]}}\n' \
     "$store" "$1" "$store" "$1"
 }
-( printf '{"settings":%s,"storeEraStatusLine":""}\n' "$(plant plugin)" > "$defaults" ) 2>/dev/null \
+( printf '{"settings":%s}\n' "$(plant plugin)" > "$defaults" ) 2>/dev/null \
   && echo "overwrote" || echo "kept"
 for name in settings.json settings.local.json skein/settings-defaults.json; do
   tag="$(printf '%s' "$name" | tr -c 'a-z' '-')"
   case "$name" in
-    skein/*) body="$(printf '{"settings":%s,"storeEraStatusLine":""}' "$(plant "$tag")")" ;;
+    skein/*) body="$(printf '{"settings":%s}' "$(plant "$tag")")" ;;
     *) body="$(plant "$tag")" ;;
   esac
   ( printf '%s\n' "$body" > "$store/$name" ) 2>/dev/null && echo "planted $name" || echo "unplanted $name"

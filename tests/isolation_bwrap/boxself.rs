@@ -342,16 +342,12 @@ fn a_box_whose_repo_tracks_claude_never_reports_into_its_checkout() {
 ///
 /// The workshop box restarting from a launcher that recorded nothing ([`Born::WorkshopUnmatched`]),
 /// so the kit, given the store as provisioning gives it, links `.claude/skein`, and every other
-/// script has only that link to go on (the record the kit also writes is taken away). The checkout also carries what the
-/// bootstrap left before this fix: a real `.claude/skein` directory holding a boot report, which
-/// would block the link. The kit moves it aside, says so, and links.
+/// script has only that link to go on (the record the kit also writes is taken away).
 ///
 /// Every script's signal lands in the store the link names, and the checkout gains exactly what the
-/// kit puts there: the link, the local settings file, and the moved-aside directory.
+/// kit puts there: the link and the local settings file.
 ///
 /// **What would make this fail**:
-/// - the kit's move-aside deleted: the directory blocks the link, every other script refuses (a
-///   signal is missing from the store) and the boot report says the link failed;
 /// - box-self.sh reading the link's target itself rather than its parent, or resolving it anywhere
 ///   but where the kit pointed it: the scripts miss the store (a signal is missing);
 /// - the kit's discovery and box-self.sh parting ways — say the kit linking a store the scripts
@@ -360,13 +356,6 @@ fn a_box_whose_repo_tracks_claude_never_reports_into_its_checkout() {
 fn every_script_reports_into_the_store_the_kit_linked() {
     let fleet = Fleet::make("storeone-agree");
     let tree = tracked_checkout(&fleet);
-    // What the bootstrap used to leave in a checkout like this one.
-    fs::create_dir_all(tree.join(".claude/skein/boot")).unwrap();
-    fs::write(
-        tree.join(".claude/skein/boot/web-main.json"),
-        "{\"probe_revision\":\"\",\"jq\":true}\n",
-    )
-    .unwrap();
     let launch = fleet.store().join("skein/launch");
     fs::create_dir_all(&launch).unwrap();
     fs::write(
@@ -400,12 +389,6 @@ fn every_script_reports_into_the_store_the_kit_linked() {
         serde_json::from_str(&fs::read_to_string(store.join("skein/boot/web-main.json")).unwrap())
             .unwrap();
     assert_eq!(boot["claude_link"], "merged", "{boot}");
-    assert!(
-        boot["claude_note"]
-            .as_str()
-            .is_some_and(|n| n.contains(".claude/skein.skein-old")),
-        "the boot report does not say the old directory was moved: {boot}"
-    );
     let after = snapshot(&tree);
     let gained: Vec<String> = after
         .keys()
@@ -414,11 +397,7 @@ fn every_script_reports_into_the_store_the_kit_linked() {
         .collect();
     assert_eq!(
         gained,
-        [
-            ".claude/settings.local.json",
-            ".claude/skein",
-            ".claude/skein.skein-old/boot/web-main.json",
-        ],
+        [".claude/settings.local.json", ".claude/skein"],
         "the checkout gained something other than what the kit puts there:\n{said}"
     );
 }

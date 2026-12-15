@@ -1447,20 +1447,16 @@ mod tests {
         );
     }
 
-    /// **The default status line a past merge copied into a repo's `settings.json` is overridden
-    /// in the box's local file, without touching the repo's file; a status line or `tui` the repo
-    /// chose itself is left to win** (SKEIN-1153's first case).
+    /// **A status line or `tui` the repo chose itself is left to win** (SKEIN-1153): skein's
+    /// defaults go into the box's local file only where neither file sets one, because
+    /// `settings.local.json` outranks `settings.json` in Claude Code. A status line in the repo's
+    /// file is the repo's, whatever it runs: the kit no longer recognises skein's store-era default
+    /// there and overrides it (SKEIN-1513).
     ///
-    /// The past default runs the store's copy of the renderer, which a sibling box can rewrite.
-    /// `settings.local.json` outranks `settings.json` in Claude Code, so setting skein's current
-    /// default there replaces it with no diff in a file the repo may have committed.
-    ///
-    /// What would make it fail: the past default not recognised (the local file gets no status
-    /// line, and the store's renderer keeps running); the interval the person set beside it lost;
-    /// or skein's defaults set whenever the local file has none (the repo's own status line and
-    /// `tui` are then overridden: the last assertion).
+    /// What would make it fail: skein's defaults set whenever the local file has none (the repo's
+    /// own status line and `tui` are then overridden).
     #[test]
-    fn a_past_default_status_line_is_overridden_locally_and_a_repos_own_is_kept() {
+    fn a_repos_own_status_line_and_tui_are_kept() {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
@@ -1470,30 +1466,6 @@ mod tests {
         env.set("SKEIN_HOME", &*skein_home);
         env.set("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
         let defaults = crate::probes::settings_defaults();
-        let past = serde_json::json!({
-            "statusLine": {
-                "type": "command",
-                "command": defaults["storeEraStatusLine"],
-                "refreshIntervalMs": 5_000
-            }
-        })
-        .to_string();
-        let kit = KitBox::new("claude", Some(&past));
-        kit.start();
-        assert_eq!(
-            fs::read_to_string(kit.claude("settings.json")).unwrap(),
-            past
-        );
-        assert_eq!(
-            kit.json("settings.local.json")["statusLine"],
-            serde_json::json!({
-                "type": "command",
-                "command": defaults["settings"]["statusLine"]["command"],
-                "refreshIntervalMs": 5_000
-            }),
-            "the past default status line was not overridden with skein's current one"
-        );
-
         let own = "{\"tui\":\"default\",\"statusLine\":{\"type\":\"command\",\"command\":\"bash tools/line.sh\"}}\n";
         let kit = KitBox::new("claude", Some(own));
         kit.start();
@@ -1630,8 +1602,7 @@ mod tests {
                 "*.example",
                 "/.claude/skein",
                 "/.claude/settings.local.json",
-                "/.claude/settings.json.skein-old",
-                "/.claude/skein.skein-old"
+                "/.claude/settings.json.skein-old"
             ],
             "the clone's exclude is not what skein put in .claude"
         );
