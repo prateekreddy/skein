@@ -640,7 +640,7 @@ fn hooks_json(entries: [(&'static str, String, Option<&'static str>); 24]) -> se
 
 /// The commands the narrow plugin carries in its `bin`, so every agent in a box has them on its
 /// PATH and not only Claude's ([`plugin_install_under`]).
-const NARROW_BIN: &[&str] = &["bin/skein-lock", "bin/skein-port"];
+const NARROW_BIN: &[&str] = &["bin/skein-lock", "bin/skein-port", "bin/skein-claim"];
 
 /// Every file of both plugin variants as `fleet::install_launcher` writes them: (absolute path,
 /// bytes). The full plugin is [`crate::runtime::PLUGIN_FILES`] with the turn-state hooks added to its
@@ -680,8 +680,8 @@ pub fn plugin_install_under(fleet_root: &str) -> Vec<(String, String)> {
         }
     }
     out.push((format!("{narrow}/hooks/hooks.json"), pretty(&turn_state)));
-    // The repo's install lock (SKEIN-1436) and the port claim (SKEIN-1880), for every agent and not
-    // only Claude's. Claude Code puts a plugin's `bin` on its PATH, so a Claude session has the full
+    // The repo's install lock (SKEIN-1436), the port claim (SKEIN-1880) and the shared-file claim
+    // (SKEIN-1873), for every agent and not only Claude's. Claude Code puts a plugin's `bin` on its PATH, so a Claude session has the full
     // variant's copy; for everything else in the box (a Codex session, the owner's own shell) the
     // launcher binds this variant's `bin`, installed whatever the switch says, read-only at
     // `~/.skein-bin` on every box's PATH (`box-session.sh`, `place::box_path`).
@@ -3566,5 +3566,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// **The narrow plugin carries `skein-claim`, byte for byte the full plugin's** (SKEIN-1873),
+    /// so a Codex session and the owner's own shell, which have only the narrow variant's `bin` on
+    /// their PATH, can claim a shared file and see who else has.
+    ///
+    /// What would make it fail: `bin/skein-claim` missing from [`NARROW_BIN`] — *"the narrow
+    /// plugin has no bin/skein-claim"*.
+    #[test]
+    fn the_narrow_plugin_carries_skein_claim() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", "/fleet-root-example");
+        env.set("SKEIN_HOME", &home);
+        let path = format!(
+            "{}/bin/skein-claim",
+            crate::runtime::turn_state_plugin_dir()
+        );
+        let shipped = crate::runtime::PLUGIN_FILES
+            .iter()
+            .find(|(rel, _)| *rel == "bin/skein-claim")
+            .map(|(_, body)| *body)
+            .expect("the full plugin ships skein-claim");
+        let installed = plugin_install();
+        let body = installed
+            .iter()
+            .find(|(p, _)| *p == path)
+            .map(|(_, body)| body.as_str());
+        assert_eq!(
+            body,
+            Some(shipped),
+            "the narrow plugin has no bin/skein-claim, or not the shipped one, so no agent but \
+             Claude's can run it"
+        );
     }
 }
