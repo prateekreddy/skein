@@ -49,6 +49,8 @@
 //   the stream carries or names is asked again".
 // - the `reconcilers` listener left out of `follow`: "the loops skein runs are drawn from the
 //   event"; `loadReconcilers` left out of `behind`: "ticks missed: …".
+// - `flReconcilers` drawing `r.keeps` where `r.said` goes: "the Fleet page lists each loop with how
+//   its last pass went, in its own words".
 // - the `/api/mailbox` entry gone from `NX_STALE`: "a stale mailbox is read again while its reader
 //   is open"; reading whether or not it is open: "… and not while it is closed".
 // - `ibHeadline` counting `NX.queue` (or `takeQueue` not keeping the standing): "the headline is
@@ -63,6 +65,7 @@
 import { grab, harness, nextPage } from "./lift.mjs";
 import { boardAfter, gaugesFrom, staleAsks, streamRetryIn } from "../../cockpit/src/stream.mjs";
 import { inboxHeadline } from "../../cockpit/src/inbox.mjs";
+import { fleetReconcilers } from "../../cockpit/src/fleet.mjs";
 
 const t = harness();
 
@@ -213,6 +216,17 @@ const loops = [{ name: "logins", keeps: "a login everywhere", last: "ok", last_e
 const fleetDrawn = p.asked.fleet;
 p.last().fire("reconcilers", { event: "reconcilers", reconcilers: loops });
 t.check("the loops skein runs are drawn from the event", [p.NX.reconcilers, p.asked.fleet - fleetDrawn, p.asked.reconcilers], [loops, 1, 0]);
+
+// What the Fleet page draws of them, under the heavy jobs: one line each, its name, what it keeps,
+// how its last pass went and when. Fails on: the list not drawn, a failure without its own words.
+const drawLoops = reconcilers => new Function("NX", "fleetReconcilers", `${grab("esc", nextPage)}\n${grab("flReconcilers", nextPage)}\nreturn flReconcilers();`)(
+  { reconcilers }, (list, now) => fleetReconcilers(list, now));
+const loopsHtml = drawLoops([...loops, { name: "pairs", keeps: "granted", last: "failed", failures: 2, error: "no <token>", last_ended: "2026-12-15T12:00:00Z" }]);
+t.check("the Fleet page lists each loop with how its last pass went, in its own words",
+  [(loopsHtml.match(/data-reconciler=/g) || []).length, loopsHtml.includes("a login everywhere"),
+    loopsHtml.includes("failed (2 times in a row): no &lt;token&gt;"), loopsHtml.includes("last ran")],
+  [2, true, true, true]);
+t.check("and nothing at all while there are none", drawLoops(null), "");
 
 p.MB.open = true;
 p.last().fire("stale", { event: "stale", route: "/api/mailbox" });
