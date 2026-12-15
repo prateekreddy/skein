@@ -28,31 +28,30 @@ fn a_box_can_write_its_own_request_queue_and_no_other_boxs() {
     let fleet = Fleet::make("queues");
     let report = fleet.seen_by_box(Born::Covered);
 
-    for queue in ["gitgate"] {
-        let root = fleet.fleet_root.join(format!(".skein/{queue}/requests"));
-        assert_eq!(
-            verdict(&report, &root.join("web-main")),
-            "write",
-            "the box cannot file a {queue} request at all, which is the defect the unmask was for:\n{report}"
-        );
-        // The whole finding. `see` and not `gone`: boxes share a uid and the queue root is
-        // deliberately readable, so a box can still READ a neighbour's ask — that is what lets a
-        // repeated ask collapse across boxes. What it must not do is write one.
-        assert_eq!(
-            verdict(&report, &root.join("other-main")),
-            "see",
-            "a box can write another box's {queue} drop-box, so it can rewrite, delete or \
-             impersonate that box's pending requests:\n{report}"
-        );
-        // And it cannot make itself a drop-box under someone else's name either, which is the
-        // half a per-directory check would miss.
-        assert_eq!(
-            verdict(&report, &root),
-            "see",
-            "the {queue} queue root is writable, so a box can create or remove another box's \
-             drop-box:\n{report}"
-        );
-    }
+    let queue = "gitgate";
+    let root = fleet.fleet_root.join(format!(".skein/{queue}/requests"));
+    assert_eq!(
+        verdict(&report, &root.join("web-main")),
+        "write",
+        "the box cannot file a {queue} request at all, which is the defect the unmask was for:\n{report}"
+    );
+    // The whole finding. `see` and not `gone`: boxes share a uid and the queue root is
+    // deliberately readable, so a box can still READ a neighbour's ask — that is what lets a
+    // repeated ask collapse across boxes. What it must not do is write one.
+    assert_eq!(
+        verdict(&report, &root.join("other-main")),
+        "see",
+        "a box can write another box's {queue} drop-box, so it can rewrite, delete or \
+         impersonate that box's pending requests:\n{report}"
+    );
+    // And it cannot make itself a drop-box under someone else's name either, which is the
+    // half a per-directory check would miss.
+    assert_eq!(
+        verdict(&report, &root),
+        "see",
+        "the {queue} queue root is writable, so a box can create or remove another box's \
+         drop-box:\n{report}"
+    );
 }
 
 /// **A box started now writes no ask queue and no package queue, its own or another's**

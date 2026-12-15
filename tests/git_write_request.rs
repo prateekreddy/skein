@@ -1718,23 +1718,29 @@ fn a_box_sees_its_own_directories_and_no_other_boxs() {
         has("--ro-bind", fleet.join(".skein").to_string_lossy().as_ref()),
         "the fleet root holds the launcher and the credential helper: {binds}"
     );
-    // The two drop-boxes: **this box's own directory under each queue, never the queue root.**
+    // The write drop-box: **this box's own directory under the queue, never the queue root.**
     // Architecture §8.4 orders it — bind the artifact, make the request path per box, then unmask —
     // and unmasking the root alone gave every box a writable path to every other box's pending
     // requests, and a way to file one in a neighbour's name. On the gitgate queue that is a live
-    // GitHub token landing in a box of the requester's choosing.
-    for queue in ["substrate", "gitgate"] {
-        let root = fleet.join(format!(".skein/{queue}/requests"));
-        assert!(
-            has("--bind", root.join("web-main").to_string_lossy().as_ref()),
-            "the {queue} queue must give this box a drop-box of its own: {binds}"
-        );
-        assert!(
-            !has("--bind", root.to_string_lossy().as_ref()),
-            "the whole {queue} queue was bound writable, so every box can write every other box's \
-             requests: {binds}"
-        );
-    }
+    // GitHub token landing in a box of the requester's choosing. The package queue was the second
+    // until a box's packages moved into its outbox (SKEIN-1517, slice 7), and is bound for no box
+    // started now.
+    let packages = fleet.join(".skein/substrate/requests");
+    assert!(
+        !binds.contains(packages.to_string_lossy().as_ref()),
+        "the package queue is still bound into a box started now: {binds}"
+    );
+    let queue = "gitgate";
+    let root = fleet.join(format!(".skein/{queue}/requests"));
+    assert!(
+        has("--bind", root.join("web-main").to_string_lossy().as_ref()),
+        "the {queue} queue must give this box a drop-box of its own: {binds}"
+    );
+    assert!(
+        !has("--bind", root.to_string_lossy().as_ref()),
+        "the whole {queue} queue was bound writable, so every box can write every other box's \
+         requests: {binds}"
+    );
     // The whole point. Naming a sibling anywhere in the list would mean it survived the tmpfs.
     assert!(
         !binds.contains("other-box"),
