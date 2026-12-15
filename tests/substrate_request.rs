@@ -860,23 +860,33 @@ fn a_queue_a_box_cannot_write_does_not_claim_a_request_was_filed() {
         "a request was written into an outbox that is supposed to be unwritable, or past it"
     );
 
-    // And the shim's own text, which is where the defect was visible. It must not send anybody
-    // back round the loop by telling them to run the install again.
-    let shim =
-        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh"))
-            .unwrap();
-    let advice = shim
-        .split_once("WHYNOFILE")
-        .expect("the could-not-file advice is gone")
-        .1;
-    let advice = advice.split_once("WHYNOFILE").expect("unterminated").0;
+    // And what the shim a box gets says, which is where the defect was visible: the written shim,
+    // run as an agent typing `sudo` runs it, against the same unwritable outbox. It must not send
+    // anybody back round the loop by telling them to run the install again.
+    let shim = generated_shim(&f);
+    fs::set_permissions(&outbox, fs::Permissions::from_mode(0o555)).unwrap();
+    let ran = Command::new("sh")
+        .arg(&shim)
+        .args(["apt-get", "install", "-y", "ripgrep"])
+        .env("SKEIN_FLEET_ROOT", &f.root)
+        .env_remove("SKEIN_BOX")
+        .output()
+        .expect("sh to run the shim");
+    let _ = fs::set_permissions(&outbox, fs::Permissions::from_mode(0o755));
+    let advice = String::from_utf8_lossy(&ran.stderr).into_owned();
+    assert_eq!(ran.status.code(), Some(1), "{advice}");
     assert!(
         advice.contains("could NOT file") && advice.contains("will not file one either"),
         "the advice for a failed filing must say it failed: {advice}"
     );
     assert!(
         !advice.contains("Ask for it by running the install you wanted"),
-        "the advice for a failed filing tells the agent to run the command that just failed"
+        "the advice for a failed filing tells the agent to run the command that just failed: \
+         {advice}"
+    );
+    assert!(
+        f.queued().is_empty() && f.loose().is_empty(),
+        "the shim filed past an unwritable outbox"
     );
 }
 
