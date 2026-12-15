@@ -1088,16 +1088,22 @@ fn freed_note(prev: Option<&Signals>, r: &Reading, out: &Signals) -> Option<Note
 fn with_facts(name: &Name, items: Vec<crate::fleet::Cleanable>) -> Vec<CleanItem> {
     use crate::fleet::tidy;
     let box_dir = PathBuf::from(crate::fleet::box_root(name));
-    let moved = crate::repos::repo_for_box(name)
-        .is_some_and(|repo| crate::fleet::repo_tools_dir(&repo.id).is_dir());
+    // The kinds whose caches the launcher moved into the repo's tools area: none without an area,
+    // else the kinds it was handed for the box (SKEIN-1897). A node repo's cargo cache is in use.
+    let moved = match crate::repos::repo_for_box(name)
+        .is_some_and(|repo| crate::fleet::repo_tools_dir(&repo.id).is_dir())
+    {
+        true => crate::fleet::cache_kinds(name),
+        false => Vec::new(),
+    };
     let pairs: Vec<(&str, &str)> = items.iter().map(|c| (c.path.as_str(), c.kind)).collect();
-    let mut facts = tidy::facts(&box_dir, &pairs, moved, None, &mut Default::default(), 0);
+    let mut facts = tidy::facts(&box_dir, &pairs, &moved, None, &mut Default::default(), 0);
     for (path, asked) in tidy::found(name) {
         if let Some(f) = facts.remove(&path) {
             facts.insert(path, f.with_git(&asked));
         }
     }
-    tidy::want(name, &box_dir, &pairs, moved);
+    tidy::want(name, &box_dir, &pairs, &moved);
     let at = |s: i64| {
         DateTime::from_timestamp(s, 0)
             .map(stamp)
@@ -5187,6 +5193,56 @@ mod tests {
         put(root.join("web-main/home/.cache/pip/http/x"));
         std::fs::create_dir_all(root.join("web-two/home")).unwrap();
         pins
+    }
+
+    /// **In a node repo with a tools area, the box's npm cache is listed as moved and its cargo
+    /// cache as its own** (SKEIN-1897). The launcher points `npm_config_cache` into the area for a
+    /// node repo and leaves `CARGO_HOME` the box's `~/.cargo` unless the repo is rust too, so the
+    /// cargo registry here is the one the box uses, and calling it moved would have it cleaned.
+    ///
+    /// What would make it fail: `moved` read as "the repo has an area" whatever its kinds (the
+    /// registry says moved); the kinds not read from the box's checkout (the npm cache says
+    /// nothing); `.npm/_cacache` given another kind in `MOVED_TO_REPO_TOOLS`.
+    #[test]
+    fn a_node_repos_cargo_cache_is_listed_as_live_and_its_npm_cache_as_moved() {
+        let _lock = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let _pins = repo_fleet(dir.as_ref());
+        let base: &Path = dir.as_ref();
+        let root = base.join("fleet");
+        let home = root.join("web-main").join("home");
+        let put = |p: PathBuf| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, vec![7u8; 16 * 1024]).unwrap();
+        };
+        put(home.join(".cargo/registry/cache/x"));
+        put(home.join(".npm/_cacache/content/x"));
+        put(root.join("web-main/tree/package.json"));
+        std::fs::create_dir_all(crate::fleet::repo_tools_dir("web")).unwrap();
+        let list = clean_list(
+            &crate::util::Name::new("web-main").unwrap(),
+            None,
+            &[("web-main".to_string(), true)].into_iter().collect(),
+            at(0),
+            &mut BTreeMap::new(),
+            &mut BTreeMap::new(),
+            &mut Some(crate::fleet::BoxProcesses::default()),
+        )
+        .expect("a box with a directory is listed");
+        let fact = |shown: &str| {
+            list.items
+                .iter()
+                .find(|i| i.shown == shown)
+                .unwrap_or_else(|| panic!("{shown} is not listed: {:?}", list.items))
+                .fact
+                .clone()
+        };
+        assert_eq!(
+            fact("~/.cargo/registry"),
+            "",
+            "a node repo's cargo cache, which the box still uses, is called moved"
+        );
+        assert_eq!(fact("~/.npm/_cacache"), crate::fleet::tidy::MOVED_FACT);
     }
 
     /// **The fact the repo cache's clean turns on is read every tick, and "when it was last true"
