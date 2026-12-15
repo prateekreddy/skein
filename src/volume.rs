@@ -50,8 +50,77 @@ pub use seal::{
 };
 pub use send::{migrate_send, SendOptions};
 
-/// The volume layout this binary understands.
+/// The volume schema this build writes until its update is sealed, and so the one the build before
+/// it reads.
+///
+/// **The sealing rule** (TARGET.md 1c): a new build writes only what the previous build reads, so
+/// the doorway's fall-back and a person's Roll back both land on a volume they can open. A change
+/// to a declared file's shape, or to a box's layout on the volume, is a [`Migration`] in
+/// [`PENDING`]; it runs, and `VERSION` moves past this number, only when the owner seals the
+/// update from the Update pane. This number moves to the last sealed `to` in a later build, once
+/// the build before that one is no longer something to roll back to.
 pub const SCHEMA: u32 = 1;
+
+/// One schema change this build carries and holds until the owner seals the update.
+pub struct Migration {
+    /// The schema the volume is at once this has run: one more than the entry before it, and
+    /// [`SCHEMA`] + 1 for the first.
+    pub to: u32,
+    /// What it changes, as a phrase the Update pane lists.
+    pub what: &'static str,
+    /// The change itself, run once at sealing, before `VERSION` moves to `to`.
+    pub run: fn(&Path) -> Result<(), String>,
+}
+
+/// The pending markers: one per migration this build holds, oldest first. Empty while there is
+/// nothing to seal.
+pub const PENDING: &[Migration] = &[];
+
+/// The newest schema a build with `pending` reads: [`SCHEMA`], or the last pending `to`.
+fn newest(pending: &[Migration]) -> u32 {
+    pending.last().map_or(SCHEMA, |m| m.to)
+}
+
+/// The migrations this volume has not had yet: what sealing would run. Empty once sealed, and on a
+/// build with nothing pending.
+pub fn unsealed(home: &Path) -> Vec<&'static Migration> {
+    unsealed_in(home, PENDING)
+}
+
+fn unsealed_in<'a>(home: &Path, pending: &'a [Migration]) -> Vec<&'a Migration> {
+    let at = schema_of(home).unwrap_or(SCHEMA);
+    pending.iter().filter(|m| m.to > at).collect()
+}
+
+/// Why a seal did nothing.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotSealed {
+    /// `to` is not what this build would seal to: the page read another build's answer.
+    Moved,
+    /// A migration or the write of `VERSION` failed. `VERSION` names the last step that finished.
+    Failed(String),
+}
+
+/// Seal the update: run every pending migration this volume has not had, moving `VERSION` after
+/// each, and answer the schema it is at. One way: after it, a build that reads only [`SCHEMA`]
+/// refuses this volume. `to` is the schema the Update pane offered, so a stale page cannot seal
+/// something it was not shown. Sealing a volume already at `to` does nothing.
+pub fn seal_update(home: &Path, to: u32) -> Result<u32, NotSealed> {
+    seal_in(home, PENDING, to)
+}
+
+fn seal_in(home: &Path, pending: &[Migration], to: u32) -> Result<u32, NotSealed> {
+    if pending.is_empty() || to != newest(pending) {
+        return Err(NotSealed::Moved);
+    }
+    refuse_schema(home, pending).map_err(NotSealed::Failed)?;
+    for m in unsealed_in(home, pending) {
+        (m.run)(home).map_err(|e| NotSealed::Failed(format!("{}: {e}", m.what)))?;
+        write_atomic(&version_path(home), home, format!("{}\n", m.to).as_bytes())
+            .map_err(NotSealed::Failed)?;
+    }
+    Ok(schema_of(home).unwrap_or(SCHEMA))
+}
 
 /// `VERSION` on the volume.
 fn version_path(home: &Path) -> PathBuf {
@@ -175,9 +244,16 @@ pub fn refuse_unusable(home: &Path) -> Result<(), String> {
             migrating_path(home).display()
         ));
     }
+    refuse_schema(home, PENDING)
+}
+
+/// The schema half of [`refuse_unusable`], for a build holding `pending`: it reads [`SCHEMA`] and
+/// every pending `to`, sealed or not.
+fn refuse_schema(home: &Path, pending: &[Migration]) -> Result<(), String> {
+    let newest = newest(pending);
     match schema_of(home) {
-        Some(found) if found > SCHEMA => Err(format!(
-            "{} was written by a newer skein (volume schema {found}; this one understands {SCHEMA}).\n\
+        Some(found) if found > newest => Err(format!(
+            "{} was written by a newer skein (volume schema {found}; this one understands {newest}).\n\
              Upgrade skein, or point $SKEIN_HOME at another volume. Reading it anyway would drop \
              every field this binary does not know at the next write.",
             home.display()
@@ -276,10 +352,13 @@ pub fn repoint_here() -> Result<String, String> {
     ))
 }
 
-/// Write the schema version onto a volume.
+/// Write the schema version onto a volume: [`SCHEMA`], never a pending one, which only
+/// [`seal_update`] writes. A volume already sealed past it keeps its number, so a move does not
+/// unseal it.
 pub fn stamp(home: &Path) -> Result<(), String> {
     fs::create_dir_all(home).map_err(|e| format!("mkdir {}: {e}", home.display()))?;
-    write_atomic(&version_path(home), home, format!("{SCHEMA}\n").as_bytes())?;
+    let at = schema_of(home).map_or(SCHEMA, |n| n.max(SCHEMA));
+    write_atomic(&version_path(home), home, format!("{at}\n").as_bytes())?;
     remember_here(home)
 }
 
@@ -1335,6 +1414,101 @@ mod tests {
         fs::remove_file(version_path(&home)).unwrap();
         ensure_volume().unwrap();
         assert_eq!(schema_of(&home), Some(SCHEMA));
+    }
+
+    /// A pending migration for the sealing tests: a box layout change, written as a marker file so
+    /// the test can see whether it ran.
+    fn moves_the_layout(home: &Path) -> Result<(), String> {
+        fs::write(home.join("layout-moved"), "").map_err(|e| e.to_string())
+    }
+    const HELD: &[Migration] = &[Migration {
+        to: SCHEMA + 1,
+        what: "boxes keep their files in a new place",
+        run: moves_the_layout,
+    }];
+
+    /// The sealing rule, unsealed (TARGET.md 1c): a build holding a schema change opens and stamps
+    /// the volume without moving its number or running the change, so the build before it still
+    /// opens the volume, which is what Roll back and the doorway's fall-back start.
+    #[test]
+    fn a_pending_schema_change_runs_unsealed_without_moving_the_number() {
+        let home = tempdir();
+        stamp(&home).unwrap();
+        refuse_schema(&home, HELD).expect("the new build opens the volume");
+        stamp(&home).unwrap();
+        assert_eq!(schema_of(&home), Some(SCHEMA), "unsealed, the number moved");
+        assert!(
+            !home.join("layout-moved").exists(),
+            "unsealed, the change ran"
+        );
+        assert_eq!(unsealed_in(&home, HELD).len(), 1);
+    }
+
+    /// Roll back before sealing: the build before, which holds nothing pending, opens and stamps
+    /// the volume the new build ran on, and rolling forward again still has the seal to offer.
+    #[test]
+    fn rolling_back_before_sealing_opens_the_volume_and_leaves_the_seal_to_come() {
+        let home = tempdir();
+        stamp(&home).unwrap();
+        refuse_schema(&home, HELD).unwrap();
+        stamp(&home).unwrap();
+        // The build before.
+        refuse_schema(&home, &[]).expect("the build before refuses an unsealed volume");
+        stamp(&home).unwrap();
+        assert_eq!(schema_of(&home), Some(SCHEMA));
+        // Forward again, and sealed.
+        assert_eq!(unsealed_in(&home, HELD).len(), 1);
+        assert_eq!(seal_in(&home, HELD, SCHEMA + 1), Ok(SCHEMA + 1));
+    }
+
+    /// Sealing runs the change and moves the number, once, and only to what the pane offered.
+    /// After it the build before refuses the volume, which is why the card calls it one way.
+    #[test]
+    fn sealing_moves_the_number_and_the_build_before_refuses_the_volume() {
+        let home = tempdir();
+        stamp(&home).unwrap();
+        assert_eq!(seal_in(&home, HELD, SCHEMA + 2), Err(NotSealed::Moved));
+        assert_eq!(seal_in(&home, &[], SCHEMA + 1), Err(NotSealed::Moved));
+        assert_eq!(
+            schema_of(&home),
+            Some(SCHEMA),
+            "a refused seal moved the number"
+        );
+
+        assert_eq!(seal_in(&home, HELD, SCHEMA + 1), Ok(SCHEMA + 1));
+        assert_eq!(schema_of(&home), Some(SCHEMA + 1));
+        assert!(
+            home.join("layout-moved").exists(),
+            "sealing did not run the change"
+        );
+        assert!(unsealed_in(&home, HELD).is_empty());
+        refuse_schema(&home, HELD).expect("the sealing build opens what it sealed");
+        // A move stamps its copy; a sealed volume keeps its number.
+        stamp(&home).unwrap();
+        assert_eq!(
+            schema_of(&home),
+            Some(SCHEMA + 1),
+            "stamping unsealed a sealed volume"
+        );
+        // Sealing again does nothing.
+        fs::remove_file(home.join("layout-moved")).unwrap();
+        assert_eq!(seal_in(&home, HELD, SCHEMA + 1), Ok(SCHEMA + 1));
+        assert!(
+            !home.join("layout-moved").exists(),
+            "a second seal ran the change again"
+        );
+
+        let why = refuse_schema(&home, &[]).expect_err("the build before opened a sealed volume");
+        assert!(why.contains("newer skein"), "{why}");
+    }
+
+    /// The shape [`seal_update`] relies on: pending numbers start one above [`SCHEMA`] and go up by
+    /// one, so the last is what a seal moves to and the first is the one the build before refuses.
+    #[test]
+    fn pending_migrations_count_up_from_the_schema_this_build_writes() {
+        for (i, m) in PENDING.iter().enumerate() {
+            assert_eq!(m.to, SCHEMA + 1 + i as u32, "{}", m.what);
+        }
     }
 
     /// A volume that was moved refuses to be used by the path that no longer holds it.

@@ -1471,6 +1471,44 @@ fn the_repo_switch_for_jobs_on_other_machines_is_saved_both_ways() {
     assert!(!saved(), "the switch did not turn off");
 }
 
+/// **Seal update is a route the real server serves, and it seals nothing this build did not hold**
+/// (TARGET.md 1c). A build holding no schema change offers no seal (`/api/update`'s `seal` is null)
+/// and refuses one as `moved`, so a page left open from another build cannot move the volume.
+///
+/// **What makes it fail**: the route not registered (a 404 or 405, not the refusal); `seal_offer`
+/// offering a seal with nothing held; `seal_update` sealing to a number it was not holding.
+#[test]
+fn the_seal_route_is_served_and_seals_nothing_this_build_did_not_hold() {
+    let home = token_home("seal");
+    let (child, addr) = serving_alone(&home);
+    let _kid = Kid(child);
+
+    let (status, body) = http_get(&addr, "/api/update");
+    assert_eq!(status, 200, "GET /api/update: {body}");
+    let update: serde_json::Value =
+        serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("")).expect("JSON");
+    assert_eq!(
+        update["seal"],
+        serde_json::Value::Null,
+        "a seal offered with nothing held: {body}"
+    );
+
+    let (status, body) = http_post(
+        &addr,
+        "/api/update/seal",
+        "Content-Type: application/json\r\n",
+        br#"{"to":2}"#,
+    );
+    assert_eq!(status, 200, "POST /api/update/seal is not served: {body}");
+    let said: serde_json::Value =
+        serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("")).expect("JSON");
+    assert_eq!(
+        (said["ok"].clone(), said["why"].clone()),
+        (serde_json::json!(false), serde_json::json!("moved")),
+        "a seal this build did not hold was made: {body}"
+    );
+}
+
 /// **Roll back is a route the real server serves, and it moves nothing unless a doorway would
 /// reload it** (SKEIN-1877). This server was started by the test, not by a doorway, so a reload
 /// would replace nothing that is answering: `update::roll_back` refuses as a restart does, before

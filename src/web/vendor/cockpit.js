@@ -4960,7 +4960,7 @@ function txFindRanges(text, q) {
 //
 // The routes: GET `/api/update` (`update::Reading`), POST `/api/update/start`, GET
 // `/api/update/log?from=`, POST `/api/update/cancel {run}`, GET and POST `/api/update/restart`, POST
-// `/api/update/rollback {to}`, GET
+// `/api/update/rollback {to}`, POST `/api/update/seal {to}`, GET
 // `/api/fleet/versions`, POST `/api/fleet/versions/rollout {component, entry}` and
 // `/api/fleet/versions/clean {kind, names}`.
 
@@ -5002,6 +5002,16 @@ const UPD_WORDS = {
   rollMoved: "Not rolled: the builds changed after this page read them, so nothing was done. The pane now shows them as they are.",
   rollNothing: "Not rolled: there is no other build to go to.",
   rollFailed: why => `Could not roll: ${why}`,
+  // The sealing rule (TARGET.md 1c): an update that changes how skein keeps its data holds the
+  // change back until the person seals it, so the build before can still open the data. From
+  // `/api/update`'s `seal`; said only while there is something to seal.
+  sealHeld: changes => `This update holds back ${changes.length === 1 ? "a change" : `${changes.length} changes`} to how skein keeps your data: ${changes.join("; ")}.`,
+  sealWhy: "Until you seal it, skein keeps writing what the build before reads, so Roll back stays safe. Seal it once you are happy with this build.",
+  seal: "Seal update",
+  askSeal: "Seal this update? It is one way: skein makes the changes above, and from then on the build before cannot open your data, so rolling back to it stops working.",
+  sealed: "Sealed. The build before can no longer open your data.",
+  sealMoved: "Not sealed: the build changed after this page read it, so nothing was done. The pane now shows it as it is.",
+  sealFailed: why => `Could not seal: ${why}`,
   rows: {
     running: "the binary answering this page",
     dirty: "built from an edited tree",
@@ -5173,6 +5183,21 @@ function updRollRefused(r) {
   if (r.why === "moved") return { tone: "warn", text: UPD_WORDS.rollMoved, cmd: "", declined: "" };
   if (r.why === "nothing-to-roll-to") return { tone: "", text: UPD_WORDS.rollNothing, cmd: "", declined: "" };
   return { tone: "warn", text: UPD_WORDS.rollFailed(r.error || r.why || "no reason given"), cmd: "", declined: "" };
+}
+
+// The seal card, from `/api/update`'s `seal` (`{to, changes}` or null): `{ to, text, why, ask }`,
+// `to` the schema the press names to the server, or null when there is nothing to seal.
+function updSeal(seal) {
+  if (!seal || !seal.to || !Array.isArray(seal.changes) || !seal.changes.length) return null;
+  return { to: seal.to, text: UPD_WORDS.sealHeld(seal.changes), why: UPD_WORDS.sealWhy, ask: UPD_WORDS.askSeal };
+}
+
+// What a seal press said: `{ tone, text }`.
+function updSealSaid(r) {
+  r = r || {};
+  if (r.ok) return { tone: "ok", text: UPD_WORDS.sealed };
+  if (r.why === "moved") return { tone: "warn", text: UPD_WORDS.sealMoved };
+  return { tone: "warn", text: UPD_WORDS.sealFailed(r.error || r.why || "no reason given") };
 }
 
 // Whether the remote is settled either way. The check runs on skein's clock and behind the

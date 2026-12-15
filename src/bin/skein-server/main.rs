@@ -773,6 +773,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/update/restart", get(api_holder).post(api_restart))
         // The Update pane's Roll back and Roll forward (SKEIN-1877).
         .route("/api/update/rollback", post(api_rollback))
+        .route("/api/update/seal", post(api_seal))
         .route("/api/login/:runtime/terminal", get(login_terminal))
         .route("/api/boxes/:name/terminal", get(terminal));
 

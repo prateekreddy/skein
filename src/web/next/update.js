@@ -22,6 +22,8 @@ const UPD = {
   restart: null,    // what Restart on new build last said: { tone, text, cmd, busy }
   rollAsk: false,   // the Roll back confirmation is open (SKEIN-1877)
   roll: null,       // what Roll back or forward last said: { tone, text, cmd, declined, busy }
+  sealAsk: false,   // the Seal update confirmation is open (TARGET.md 1c)
+  sealSaid: null,   // what Seal update last said: { tone, text, busy }
   versions: null,   // the last `/api/fleet/versions`
   ask: null,        // the confirmation open in a version row: { act, c, k, e }
   busy: "",         // the version row whose press is in flight
@@ -119,6 +121,7 @@ function drawUpdate() {
     + `</tbody></table>`
     + restart
     + updRollHtml(u)
+    + updSealHtml(s.seal)
     + `<div class="updrow"><button type="button" class="btn" id="updgo"${running || UPD.starting ? " disabled" : ""}>`
     + `${esc(UPD.starting ? UPD_WORDS.starting : running ? UPD_WORDS.updating : UPD_WORDS.update)}</button>`
     + `<span class="dim">${esc(UPD_WORDS.updateSays)}</span></div>`
@@ -149,6 +152,35 @@ function updRollHtml(u) {
       + (r.declined ? `<div class="dim">${esc(r.declined)}</div>` : "") + `</div>`;
   }
   return html;
+}
+
+// Seal update (TARGET.md 1c): the schema changes this build held back, the one-way button, its
+// confirmation drawn in its place, and what the press said. Offered from `updSeal`.
+function updSealHtml(seal) {
+  const o = updSeal(seal), r = UPD.sealSaid;
+  let html = "";
+  if (o) {
+    html += `<div class="updnote warn" id="updseal"><span id="updsealline">${esc(o.text)}</span><span class="dim">${esc(o.why)}</span></div>`;
+    html += UPD.sealAsk
+      ? `<div class="updask" role="group" aria-label="Confirm" id="updsealask"><span>${esc(o.ask)}</span>`
+        + `<span class="updacts"><button type="button" class="btn" id="updsealkeep">${esc(UPD_WORDS.keep)}</button>`
+        + `<button type="button" class="btn primary" id="updsealgo"${r && r.busy ? " disabled" : ""}>${esc(UPD_WORDS.seal)}</button></span></div>`
+      : `<div class="updrow"><button type="button" class="btn" id="updsealbtn">${esc(UPD_WORDS.seal)}</button></div>`;
+  }
+  if (r && !r.busy) html += `<div class="updnote ${esc(r.tone || "")}" id="updsealsaid">${esc(r.text)}</div>`;
+  return html;
+}
+
+async function pressSeal() {
+  const o = updSeal(UPD.state && UPD.state.seal);
+  if (!o) return;
+  UPD.sealSaid = { busy: true };
+  drawUpdate();
+  let r;
+  try { r = await updSend("/api/update/seal", { method: "POST", body: { to: o.to } }); } catch (e) { r = { ok: false, error: e.message }; }
+  UPD.sealAsk = false;
+  UPD.sealSaid = updSealSaid(r);
+  loadUpdate(false);
 }
 
 function updStallHtml() {
@@ -362,6 +394,9 @@ updEl.addEventListener("click", e => {
   if (e.target.closest("#updroll")) { UPD.rollAsk = true; UPD.roll = null; drawUpdate(); return; }
   if (e.target.closest("#updrollkeep")) { UPD.rollAsk = false; drawUpdate(); return; }
   if (e.target.closest("#updrollgo")) { pressRoll(); return; }
+  if (e.target.closest("#updsealbtn")) { UPD.sealAsk = true; UPD.sealSaid = null; drawUpdate(); return; }
+  if (e.target.closest("#updsealkeep")) { UPD.sealAsk = false; drawUpdate(); return; }
+  if (e.target.closest("#updsealgo")) { pressSeal(); return; }
   if (e.target.closest("#updcancel")) { pressCancelUpdate(); return; }
   if (e.target.closest("#updrestart")) { pressRestartBuild(); return; }
   const copy = e.target.closest("#updcopy");

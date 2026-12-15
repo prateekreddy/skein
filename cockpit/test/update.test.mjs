@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  UPD_WORDS, updFellBack, updQuiet, updRestartRefused, updRev, updRoll, updRollRefused, updRolledBack, updDoorwayRestored, updBoxesOld, updSettled, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
+  UPD_WORDS, updFellBack, updQuiet, updRestartRefused, updRev, updRoll, updRollRefused, updRolledBack, updSeal, updSealSaid, updDoorwayRestored, updBoxesOld, updSettled, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
 } from "../src/update.mjs";
 
 test("not knowing the remote is never being behind", () => {
@@ -231,4 +231,20 @@ test("server new, boxes old: running boxes on the build before's launcher or kit
   }
   assert.equal(updBoxesOld(boxes.slice(3), null), null);
   assert.equal(updBoxesOld(null, null), null);
+});
+
+test("the seal card is offered only while a schema change is held, and its confirmation says it is one way", () => {
+  // Fails if a build holding nothing offers a seal, or if the press names a schema other than the
+  // one the server offered: a stale page would then seal what it was not shown.
+  assert.equal(updSeal(null), null);
+  assert.equal(updSeal({ to: 2, changes: [] }), null);
+  const o = updSeal({ to: 2, changes: ["boxes keep their files in a new place"] });
+  assert.equal(o.to, 2);
+  assert.equal(o.text, "This update holds back a change to how skein keeps your data: boxes keep their files in a new place.");
+  assert.match(o.ask, /one way/);
+  assert.match(o.ask, /build before cannot open your data/);
+  assert.match(updSeal({ to: 3, changes: ["a", "b"] }).text, /holds back 2 changes/);
+  assert.deepEqual(updSealSaid({ ok: true, schema: 2 }), { tone: "ok", text: UPD_WORDS.sealed });
+  assert.equal(updSealSaid({ ok: false, why: "moved" }).text, UPD_WORDS.sealMoved);
+  assert.equal(updSealSaid({ ok: false, why: "failed", error: "disk full" }).text, "Could not seal: disk full");
 });

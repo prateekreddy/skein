@@ -29,14 +29,16 @@ pub(super) async fn api_update() -> Json<serde_json::Value> {
             skein::update::available(token),
             skein::update::running(&skein::place::fleet_sandbox()),
             source.key(),
+            seal_offer(),
         )
     })
     .await;
     Json(match found {
-        Ok((skein, running, token_source)) => serde_json::json!({
+        Ok((skein, running, token_source, seal)) => serde_json::json!({
             "skein": skein,
             "running": running,
             "token_source": token_source,
+            "seal": seal,
         }),
         Err(e) => serde_json::json!({ "error": e.to_string() }),
     })
@@ -151,6 +153,46 @@ pub(super) async fn api_rollback(Json(body): Json<RollTo>) -> Json<serde_json::V
 pub(super) struct RollTo {
     #[serde(default)]
     to: String,
+}
+
+/// The seal the Update pane offers (TARGET.md 1c): `{to, changes}`, `to` the schema sealing moves the
+/// volume to and `changes` what each held migration does, or null when this build holds nothing the
+/// volume has not had.
+fn seal_offer() -> serde_json::Value {
+    let held = skein::volume::unsealed(&skein::config::skein_home());
+    match held.last() {
+        Some(last) => serde_json::json!({
+            "to": last.to,
+            "changes": held.iter().map(|m| m.what).collect::<Vec<_>>(),
+        }),
+        None => serde_json::Value::Null,
+    }
+}
+
+/// Seal the update: run the schema changes this build held and move the volume's number, after
+/// which the build before cannot open it — see `volume::seal_update`. `to` is the schema the pane
+/// offered, so a stale page cannot seal what it was not shown.
+pub(super) async fn api_seal(Json(body): Json<SealTo>) -> Json<serde_json::Value> {
+    let out = tokio::task::spawn_blocking(move || {
+        skein::volume::seal_update(&skein::config::skein_home(), body.to)
+    })
+    .await;
+    Json(match out {
+        Ok(Ok(schema)) => serde_json::json!({ "ok": true, "schema": schema }),
+        Ok(Err(skein::volume::NotSealed::Moved)) => {
+            serde_json::json!({ "ok": false, "why": "moved" })
+        }
+        Ok(Err(skein::volume::NotSealed::Failed(e))) => {
+            serde_json::json!({ "ok": false, "why": "failed", "error": e })
+        }
+        Err(e) => serde_json::json!({ "ok": false, "why": "failed", "error": e.to_string() }),
+    })
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct SealTo {
+    #[serde(default)]
+    to: u32,
 }
 
 /// Who holds the cockpit's port, asked by whichever server answers — `GET /api/update/restart`,
