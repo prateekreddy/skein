@@ -4599,6 +4599,10 @@ exec bwrap \
     elif [ -d "${SKEIN_FLEET_ROOT:-/boxes}/.skein/toolchain/rustup" ]; then
       export RUSTUP_HOME="${SKEIN_FLEET_ROOT:-/boxes}/.skein/toolchain/rustup" CARGO_HOME="$HOME/.cargo" \
         CARGO_INSTALL_ROOT="$HOME/.local"
+    else
+      # No rustup home anywhere, yet the toolchain bin may still be bound read-only over
+      # ~/.cargo/bin, so cargo install needs ~/.local here too (SKEIN-1897). An area below moves it.
+      export CARGO_INSTALL_ROOT="$HOME/.local"
     fi
     # This repo tools area, shared by its boxes (SKEIN-1431, bound at ~/.repo-tools at fleet scope
     # above): every download cache under cache/, and every tool manager pointed into it, so what an
