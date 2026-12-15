@@ -16,7 +16,7 @@
 # link at an entry's name, whoever made it; a link into the store whose entry is gone is removed, so
 # Playwright downloads that version privately instead of failing on it. Only names shaped like a
 # Playwright browser directory, `<name>-<revision>` in lower case, are linked: a name in the store
-# becomes a path in every box. With no store here (a per-VM sandbox) it does nothing.
+# becomes a path in every box. With no store of browsers beside it, it does nothing.
 #
 # brace-free, like the kit beside it. Safe to run any number of times, and it always exits 0.
 set -u

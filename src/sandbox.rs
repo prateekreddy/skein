@@ -5,7 +5,7 @@
 //! backs a box is a change to `place` rather than to every feature that touches one.
 
 use crate::fleet::box_root;
-use crate::kit::{ensure_kit, ensure_store};
+use crate::kit::ensure_store;
 use crate::place::{forget_place, own_sandbox, place_of, shared_record};
 use crate::registry::{parse_registry, store_for_box};
 use crate::repos::{agent_for_box, launch_spec, repo_for_box, write_launch_spec_for_agent, Repo};
@@ -96,9 +96,6 @@ pub(crate) fn repo_launch_command_as(
     // on its repo's base branch (rebuild 0.3), and its name says nothing about a branch, so there is
     // nothing to fall back to and nothing is guessed.
     let branch = branch.trim().to_string();
-    if let Err(e) = ensure_kit() {
-        eprintln!("skein: ensure_kit: {e}");
-    }
     if let Err(e) = ensure_store(Path::new(&repo.store)) {
         eprintln!("skein: ensure_store: {e}");
     }

@@ -780,12 +780,12 @@ mod tests {
     /// agent saw only its name.
     ///
     /// And the kit says it nowhere else: `agent-guide.sh` carries no guide text of its own (for a
-    /// session with no hooks module it copies this same file, SKEIN-1661), and the kit spec has no
-    /// `memory:` block, the two places the guide was said again.
+    /// session with no hooks module it copies this same file, SKEIN-1661), where the guide was once
+    /// said again.
     ///
     /// What would make it fail: a section deleted or a name reworded out of the guide; a second
     /// `guide/` file shipped, or the guide not shipped; a block of text put back into the kit's
-    /// guide writer, or a `memory:` block back in the kit spec.
+    /// guide writer.
     #[test]
     fn the_box_guide_has_one_source_and_names_what_a_box_cannot_find_out() {
         let guides: Vec<_> = PLUGIN_FILES
@@ -826,12 +826,6 @@ mod tests {
         assert!(
             !writer.contains("<<"),
             "the kit's guide writer writes a text of its own again"
-        );
-        assert!(
-            !include_str!("kit/spec.yaml")
-                .lines()
-                .any(|l| l.starts_with("memory:")),
-            "the kit spec carries a `memory:` block, a second copy of the guide"
         );
     }
 

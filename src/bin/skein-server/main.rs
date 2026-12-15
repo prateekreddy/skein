@@ -220,14 +220,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     if let Err(e) = skein::probes::ensure_probe_all() {
         eprintln!("{}", probe_not_installed(&e));
     }
-    // Install skein's own sbx kit (idempotent) so launching a box needs no repo-side kit.
     // The fleet's own kit, refreshed here so an upgraded skein updates the startup hook its
     // sandbox will run — the file is read by sbx at the next start, not by this process.
     if let Err(e) = skein::fleet::ensure_fleet_kit() {
         eprintln!("{}", fleet_kit_not_written(&e));
-    }
-    if let Err(e) = skein::kit::ensure_kit() {
-        eprintln!("{}", kit_not_written(&e));
     }
     // **The one-time move to GitHub identities** (SKEIN-1599), before any route can store a token:
     // a token stored first would move everything offline, with every credential in one identity.
@@ -1196,15 +1192,6 @@ fn fleet_kit_not_written(e: &str) -> String {
     )
 }
 
-/// See [`probe_not_installed`].
-fn kit_not_written(e: &str) -> String {
-    format!(
-        "skein: kit not installed ({e}); boxes will fail to provision. Fix what it names, then \
-         restart skein's server, which installs it again as it starts; `skein doctor` says \
-         whether it is there"
-    )
-}
-
 /// See [`probe_not_installed`]. The `repairs` check carries the same failure to the Inbox
 /// (`health::record_fleet_heal`), so this line says so rather than being the only word on it.
 fn fleet_not_healed(e: &str) -> String {
@@ -1252,15 +1239,14 @@ mod tests {
         );
     }
 
-    /// **The probe and the box kit, not installed, say to restart the server** (SKEIN-752).
+    /// **The probe, not installed, says to restart the server** (SKEIN-752).
     ///
-    /// **What would make this fail:** either line going back to naming what broke and what it
+    /// **What would make this fail:** the line going back to naming what broke and what it
     /// costs, and stopping there.
     #[test]
     fn an_install_that_failed_at_startup_says_the_restart_installs_it() {
         let restart = "restart skein's server, which installs it again as it starts";
         assert!(probe_not_installed("e").contains(restart));
-        assert!(kit_not_written("e").contains(restart));
     }
 
     /// **The fleet kit and the fleet repair say what runs them again** (SKEIN-752).

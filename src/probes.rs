@@ -1898,15 +1898,12 @@ mod tests {
             );
         }
 
-        // A legacy box sets no SKEIN_BOX and is alone in its VM: there the VM name IS the box name,
-        // and it has to keep working exactly as before.
+        // A box that sets no SKEIN_BOX reports nothing, even where skein's launcher is not
+        // installed. That sandbox was a box alone in its VM, whose name was the box's, until the
+        // per-VM model went (SKEIN-1513); now it is only a process that cannot say which box it is.
         //
-        // `SKEIN_FLEET_ROOT` at an empty directory is what MAKES this a legacy box rather than a
-        // wish that it is one. The probe decides from whether skein's launcher is installed in this
-        // sandbox, and this suite may itself be running inside a fleet sandbox where it IS — in
-        // which case, without this, the run below is a shared box with no identity and the script
-        // is right to write nothing. The variable is the host's own
-        // (`fleet::fleet_root`), read the same way and meaning the same thing on both sides.
+        // What would make it fail: box-self.sh's per-VM arm put back (`SANDBOX_VM_ID` taken for the
+        // name where no launcher is installed), which files `status/old-style-box.json`.
         let elsewhere = tempdir();
         let out = box_shell(&store_tmp)
             .arg(&script)
@@ -1919,7 +1916,10 @@ mod tests {
             .output()
             .expect("run box-status.sh");
         assert!(out.status.success());
-        assert_eq!(status("old-style-box")["status"], "waiting");
+        assert!(
+            !store.join("status").join("old-style-box.json").exists(),
+            "a process with no SKEIN_BOX reported under the sandbox's name"
+        );
         std::env::remove_var("SKEIN_HOME");
     }
 
@@ -1978,11 +1978,10 @@ mod tests {
             std::env::var("PATH").unwrap_or_default()
         );
 
-        // Which world the observer is in is the fleet launcher's presence, as it is for every
-        // script skein ships into a box (`skein_box_name` in box-self.sh): installed in the one
-        // sandbox that holds boxes, never in a per-VM one. A shared sandbox also has the attach's
-        // SKEIN_TMUX_SOCK; a per-VM one has neither. Both roots are this fixture's, so the answer
-        // does not depend on whether this suite happens to run inside a fleet.
+        // Two roots, one with skein's launcher installed and the attach's SKEIN_TMUX_SOCK, one with
+        // neither, both this fixture's. Neither decides who the observer is: SKEIN_BOX does
+        // (`skein_box_name` in box-self.sh). The second was a box alone in its VM until the per-VM
+        // model went (SKEIN-1513).
         let shared_root = home.join("shared-sandbox");
         fs::create_dir_all(shared_root.join(".skein")).unwrap();
         fs::write(shared_root.join(".skein/box-session.sh"), "#!/bin/sh\n").unwrap();
@@ -2058,12 +2057,13 @@ mod tests {
             );
         }
 
-        // 3. A legacy box — no SKEIN_BOX and no launcher, alone in its VM, where the VM name IS the
-        //    box name. Unchanged: refusing here would take the screen away from every box that has
-        //    not been migrated, to prevent a collision that cannot happen with one box per VM.
+        // 3. No SKEIN_BOX and no launcher: nothing is written either. Fails if box-self.sh's
+        //    per-VM arm is put back, which took the sandbox's name where no launcher was installed.
         run(None, false);
-        let legacy = obs("skein-fleet").expect("a legacy box must still report under its VM name");
-        assert_eq!(legacy.box_name, "skein-fleet");
+        assert!(
+            obs("skein-fleet").is_none(),
+            "a process with no SKEIN_BOX filed its screen under the sandbox's name"
+        );
 
         // 4. The reader's half. `alpha`'s own observation is hers; read under any other name it is
         //    refused rather than classified, and `screen_health` says which fault it is — "none"
@@ -2234,16 +2234,14 @@ mod tests {
     /// `skein/boot/skein-fleet.json` (sandbox-bootstrap.sh) — and a `skein-fleet` row in one
     /// registry. `skein-fleet` is `config::default_fleet_sandbox`; no box has ever been called that.
     ///
-    /// Three worlds, because the fix is a three-way decision and two of the three are ways to be
-    /// wrong:
+    /// Three worlds:
     ///   1. **the box says who it is** — SKEIN_BOX wins over everything else in the environment;
     ///   2. **a shared sandbox that cannot say** — no SKEIN_BOX, and skein's launcher installed in
     ///      this sandbox. Nothing is written. A signal that is absent reads as a box that has not
     ///      reported, which is true; a signal under the wrong name is well-formed, fresh, and
     ///      renders as another box's state with nothing to mark it;
-    ///   3. **a legacy box alone in its VM** — no SKEIN_BOX and no launcher, where the sandbox's
-    ///      name IS the box's. Unchanged, because refusing here would take every unmigrated box's
-    ///      signals away to prevent a collision that cannot happen with one box per VM.
+    ///   3. **no SKEIN_BOX and no launcher** — once a box alone in its VM, which reported under the
+    ///      sandbox's name, until the per-VM model went (SKEIN-1513). Nothing is written here either.
     ///
     /// The invariant is checked over the whole store rather than per script: after every run, no
     /// file anywhere under it may be named after the sandbox or the host. That is what makes this a
@@ -2264,10 +2262,8 @@ mod tests {
         let bin = store.join("skein").join("bin");
         let project_dir = checkout_linked_to(&store);
 
-        // A sandbox that holds boxes is one skein installed its launcher into
-        // (`fleet::box_session_path`), and that is the only thing a HOOK can read to tell the two
-        // worlds apart — it is not started by the attach, so `SKEIN_TMUX_SOCK`, which box-pane.sh
-        // uses for exactly this question, never reaches it. Two roots here, one of each kind.
+        // Two roots, one with skein's launcher installed (`fleet::box_session_path`) and one
+        // without, so that the answer is shown not to depend on it.
         let fleet_root = home.join("boxes");
         fs::create_dir_all(fleet_root.join(".skein")).unwrap();
         fs::write(
@@ -2275,30 +2271,7 @@ mod tests {
             "#!/bin/sh\n",
         )
         .unwrap();
-        // **What the two sides have to agree on is the path, and both halves of it are read here
-        // rather than restated.** box-self.sh, which every shipped script asks, spells the launcher
-        // `"${SKEIN_FLEET_ROOT:-/boxes}/.skein/box-session.sh"`, so the root's default is the
-        // shell's own literal, compared with `util::DEFAULT_FLEET_ROOT`, and the suffix is
-        // `box_session_path`'s, read under this test's fixture root.
-        //
-        // It once pinned `$SKEIN_FLEET_ROOT` at `/boxes` for the second half, trusting that nothing
-        // read the root while it was set. A test may not pin the live fleet root (SKEIN-676), and
-        // the fixture root shows the suffix just as well.
-        assert!(
-            BOX_SELF_SH.contains(&format!(
-                "\"${{SKEIN_FLEET_ROOT:-{}}}/.skein/box-session.sh\"",
-                crate::util::DEFAULT_FLEET_ROOT
-            )),
-            "the probes no longer look for the launcher where this test says they do, so what it \
-             compares the host against is a path nothing uses"
-        );
         std::env::set_var("SKEIN_FLEET_ROOT", &fleet_root);
-        assert_eq!(
-            crate::fleet::box_session_path(),
-            format!("{}/.skein/box-session.sh", fleet_root.display()),
-            "the probes decide which world they are in by looking for the launcher at this path; \
-             if the host puts it somewhere else, every hook in a fleet box takes the legacy arm"
-        );
         let vm_root = home.join("no-fleet-here");
         fs::create_dir_all(&vm_root).unwrap();
 
@@ -2522,18 +2495,19 @@ mod tests {
                 );
             }
 
-            // 3. A legacy box: no SKEIN_BOX, no launcher in this sandbox, so the sandbox's name IS
-            //    the box's. Unchanged — this is the path that has always worked.
+            // 3. No SKEIN_BOX and no launcher in this sandbox. Fails if box-self.sh's per-VM arm
+            //    is put back: the script files under `old-style-box`, the sandbox's name.
             let before = files(&store);
             let out = run(script, args, stdin, None, "old-style-box", &vm_root);
             assert!(out.status.success(), "{script}: {out:?}");
             let after = files(&store);
-            assert!(
-                after != before,
-                "{script} stopped reporting for a legacy box, which is a certain loss traded \
-                 against a collision that cannot happen with one box per VM"
-            );
-            no_sandbox_named(&after, script, "skein-fleet");
+            no_sandbox_named(&after, script, "old-style-box");
+            if *script != "sandbox-bootstrap.sh" {
+                assert_eq!(
+                    after, before,
+                    "{script} wrote something with no SKEIN_BOX, in a sandbox with no launcher"
+                );
+            }
         }
 
         // The sandbox's brief was there the whole time and nothing ever took it. A consumed one

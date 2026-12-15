@@ -113,11 +113,11 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, String> {
 /// kit and the attach shell run them: the ten probes, the mailbox, the bootstrap, and — each by the
 /// production string that runs it — the tracker's refresh, the attach shell's guide refresh and the
 /// shared-home import. `$7` is `kit` to
-/// run the kit first, the way `fleet::provision_script` runs it but with no `$SKEIN_STORE`, as a
-/// restart does. Each line of output is `<script> <exit>`; the stderr of the three that speak is
-/// kept in `$HOME/said`.
+/// run the kit first, the way `fleet::provision_script` runs it, with `$8` as its `$SKEIN_STORE`;
+/// every other script runs with none. Each line of output is `<script> <exit>`; the stderr of the
+/// three that speak is kept in `$HOME/said`.
 const HOPS: &str = r#"
-tree="$1"; probe="$2"; home="$3"; guide="$4"; import="$5"; refresh="$6"; kit="$7"
+tree="$1"; probe="$2"; home="$3"; guide="$4"; import="$5"; refresh="$6"; kit="$7"; store="$8"
 export HOME="$home" SKEIN_BOX=web-main SANDBOX_VM_ID=skein-fleet CLAUDE_PROJECT_DIR="$tree"
 # The sandbox's own, which the launcher does not let into a box (`inherited_env`); left set, the
 # tracker's scripts would take it for the project.
@@ -130,9 +130,12 @@ printf '%s\n%s\n' '{"type":"user","message":{"role":"user","content":"hi"}}' \
 printf 'something of mine\n' > "$HOME/imported-thing.md"
 cd "$tree" || exit 1
 if [ "$kit" = kit ]; then
-  SKEIN_STARTUP_MARKERS="$HOME/.tmp" SKEIN_PROVISION=1 WORKSPACE_DIR="$tree" \
+  SKEIN_STARTUP_MARKERS="$HOME/.tmp" SKEIN_PROVISION=1 WORKSPACE_DIR="$tree" SKEIN_STORE="$store" \
     bash "$(dirname "$(dirname "$probe")")/skein-startup.sh" </dev/null >"$HOME/kit.out" 2>&1
   echo "kit $?"
+  # The kit records the store it was given, as the launcher does; taken away, so the scripts below
+  # have only the link, the fallback this run is for.
+  rm -f "$tree/.git/skein-store"
   own="^(bash|timeout -k [0-9]+ [0-9]+ bash) $(dirname "$probe")/[^ ]*sync-install\.sh"
   for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; done
 fi
@@ -217,6 +220,7 @@ fn run_hops(fleet: &Fleet, born: Born, workspace: bool, kit: bool) -> Option<Str
             import,
             refresh,
             if kit { "kit" } else { "" }.to_string(),
+            fleet.store().to_string_lossy().into_owned(),
         ],
     );
     let said = fs::read_to_string(home.join("said")).unwrap_or_default();
@@ -337,8 +341,8 @@ fn a_box_whose_repo_tracks_claude_never_reports_into_its_checkout() {
 /// bootstrap, the tracker's refresh, the guide refresh and the shared-home import, on one checkout.
 ///
 /// The workshop box restarting from a launcher that recorded nothing ([`Born::WorkshopUnmatched`]),
-/// so the kit finds the store by its launch spec in the workspace mount and links `.claude/skein`,
-/// and every other script has only that link to go on. The checkout also carries what the
+/// so the kit, given the store as provisioning gives it, links `.claude/skein`, and every other
+/// script has only that link to go on (the record the kit also writes is taken away). The checkout also carries what the
 /// bootstrap left before this fix: a real `.claude/skein` directory holding a boot report, which
 /// would block the link. The kit moves it aside, says so, and links.
 ///

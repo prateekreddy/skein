@@ -266,7 +266,7 @@ depends_on = ["agentpath", "announce", "apiauth", "board", "config", "fence", "f
 # arrived, `doorway` decides whether this process is entitled to be the thing they arrive at. Both
 # are pre-auth and both are one edge from the only file that holds a socket.
 # `warden_client` because every other dependency this server needs is checked at boot — probes, the
-# kit, the launcher, the gh token, the ssh key — and the warden was not, so a host without one heard
+# fleet kit, the launcher, the gh token, the ssh key — and the warden was not, so a host without one heard
 # about it from a 500 when somebody pressed Launch. It is one call at startup, to say so.
 #
 # `announce` because a warning nothing sends is not a warning (SKEIN-734). That module decided who
@@ -311,7 +311,7 @@ depends_on = ["agentpath", "announce", "apiauth", "board", "config", "fence", "f
 # `ci` for the twenty-minute GitHub tick, which reads CI on each repo's default branch (SKEIN-1554).
 # `operation` for one name: the create follower settles `BoxLifecycle::Start` in this server when
 # the child `skein start` ends, because a gate is one process's memory (SKEIN-1887, SKEIN-1893).
-depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "inbox", "jobs", "kit", "knock", "machine", "mailbox", "memories", "operation", "permask", "place", "probes", "queue", "remotejob", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "permask", "place", "probes", "queue", "remotejob", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -592,8 +592,9 @@ depends_on = ["board", "config", "dockerd", "fleet", "gitgate", "github", "kit",
 # `repos` and `util` went with local-path repos. `kit` reached for `Repo` to read a checkout
 # (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout
 # was; a repo is a remote now, no checkout is reachable from inside the fleet, and both functions
-# were already reduced to warning that the files had not arrived.
-depends_on = ["config", "probes"]
+# were already reduced to warning that the files had not arrived. `config` went with the per-VM
+# model's kit spec (SKEIN-1513), the one thing here that was written under `$SKEIN_HOME`.
+depends_on = ["probes"]
 
 [current.machine]
 # This answers questions about the MACHINE, and a module that also knew about boxes would drift

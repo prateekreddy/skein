@@ -7,7 +7,7 @@ use super::*;
 /// (`jobs::VISITING`), so no repo the person adds may take it.
 pub const VISITING_PREFIX: &str = "visiting-";
 
-/// Add a repo to skein: mirror its remote, provision its shared store and skein's kit, seed gh
+/// Add a repo to skein: mirror its remote, provision its shared store, seed gh
 /// auth, and record it in `repos.json`. Returns the stored `Repo`. This is the whole
 /// `skein add <git-url>` flow; the box launch then needs nothing from the repo.
 pub fn add_repo(source: &str, id: Option<&str>) -> Result<Repo, String> {
@@ -164,14 +164,13 @@ fn add_repo_with_token_with(
         return Err(why);
     }
     // **A store the fleet would refuse to mount is refused here, before anything is written** —
-    // the kit, the store, the mirror, `repos.json`. The mounter's rule is the one asked
+    // the store, the mirror, `repos.json`. The mounter's rule is the one asked
     // (`fleet::volume_exposure`), not a copy of it (SKEIN-943, from when `--store` could name any
     // path). skein's own store is under `repos/`, which the fleet does mount, so it passes the
     // same question rather than being excused from it.
     if let Some(why) = store_refusal(&store, &id) {
         return Err(why);
     }
-    ensure_kit()?;
     ensure_store(&store)?;
 
     let mut repo = Repo {

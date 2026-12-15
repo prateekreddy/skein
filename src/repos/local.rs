@@ -142,7 +142,7 @@ pub fn box_master_copy(box_name: &str) -> String {
 }
 
 /// **Add a repo that lives only on this machine** (SKEIN-1660): make its master copy at
-/// [`master_path`], mirror that as any repo's remote is mirrored, provision its store and kit,
+/// [`master_path`], mirror that as any repo's remote is mirrored, provision its store,
 /// and record it with [`Repo::machine_only`] set and no `source`.
 ///
 /// **This is not the local-path repo that was removed** (`f9174ae4`). That one registered a
@@ -241,7 +241,6 @@ fn add_machine_only_repo_with(
     // The mirror of it, which is what a box is cloned from and what skein reads: before the repo
     // is registered, as a remote's is, so a repo that looks added has boxes that can start.
     ensure_mirror(&repo).map_err(undo)?;
-    ensure_kit().map_err(undo)?;
     ensure_store(&store).map_err(undo)?;
     let repo = update_repos(|repos| {
         if let Some(why) = crate::config::holds_refusal() {

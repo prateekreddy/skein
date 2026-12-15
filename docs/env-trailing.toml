@@ -187,7 +187,7 @@ vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 [leaks."src/health/sandbox::the_wardens_own_variable_set_on_a_client_is_pointed_out"]
 vars = ["SKEIN_WARDEN", "SKEIN_WARDEN_PORT"]
 
-[leaks."src/kit::ensure_store_and_kit_provision_layout"]
+[leaks."src/kit::ensure_store_provisions_layout"]
 vars = ["SKEIN_HOME"]
 
 [leaks."src/kit::ensure_store_scaffolds_without_clobbering_user_data"]

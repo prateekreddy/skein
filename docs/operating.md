@@ -33,13 +33,13 @@ skein repos                                    # list managed repos
 ```
 
 …or in the cockpit: **⌘K → "Add a repo…"**. Adding a repo provisions a shared store at
-`~/.skein/repos/<id>/store/data` from scratch (memory, mailbox, skills and skein's turn-state probe) and installs skein's own sbx kit; how its boxes
+`~/.skein/repos/<id>/store/data` from scratch (memory, mailbox, skills and skein's turn-state probe); how its boxes
 push is the credential you pick under Settings → GitHub & keys (below). Boxes are then named `<repo>-<branch>`; create
 one from the **New box** dialog (which gains a repo selector once you manage more than one).
 
-The registry lives at `~/.skein/repos.json` (override the home with `$SKEIN_HOME`). The kit is
-embedded in the binary and written to `~/.skein/kit/` — no repo-side `dev-sandbox/kit` needed. The
-agent runs inside a `skein-agent` tmux session, so reconnecting (attach) re-joins the **same** live
+The registry lives at `~/.skein/repos.json` (override the home with `$SKEIN_HOME`). The kit that
+provisions a box is embedded in the binary and installed under the fleet root — no repo-side kit
+needed. The agent runs inside a `skein-agent` tmux session, so reconnecting (attach) re-joins the **same** live
 terminal instead of spawning a parallel `claude --continue`.
 
 **Branch names with slashes just work.** Type `feat/auth` in the New box dialog: the sbx box is
