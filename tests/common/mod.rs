@@ -1250,10 +1250,9 @@ pub const NO_WARDEN: &str = "127.0.0.1:1";
 /// matches the AST shape of the chained call rather than the intent behind it.
 fn skein_server_binary() -> &'static str {
     let Some(path) = option_env!("CARGO_BIN_EXE_skein-server") else {
-        // Not spelling the variable's name again here: `harness.rs`'s
-        // `every_skein_server_a_test_starts_is_pinned_away_from_a_real_warden` counts exactly one
-        // line under `tests/` that names it, and a second mention in this message would be a
-        // second place — see that test before changing this string.
+        // Not spelling the variable's name again here: `tools/spawn-check.py` allows exactly one
+        // code line under `tests/` that names it, and a second mention in this message would be a
+        // second place.
         panic!(
             "cargo did not set the environment variable this reads — this function is only for \
              a `skein` package test binary, which cargo always sets it for; see this function's \
