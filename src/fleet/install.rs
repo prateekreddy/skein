@@ -47,6 +47,8 @@ pub struct ReleaseState {
     /// `rolled-back` when the build before it is serving, `stopped` when neither answered, and
     /// [`ROLLED_BACK_BY_PERSON`] when a person rolled back: then `serving` is the build they went
     /// back to and `previous` the newer one they left, which a second roll brings forward again.
+    /// [`DOORWAY_RESTORED`] when the new build answered but the new doorway did not, and
+    /// `bootstrap.sh` put the doorway before it back: `serving` is the new build.
     pub state: String,
     /// The release that never answered, and the build it says it is.
     pub failed: String,
@@ -101,6 +103,11 @@ pub fn recorded_release_state() -> Option<ReleaseState> {
 /// `release-state`'s `state` when a person rolled back from the cockpit (SKEIN-1877), distinct
 /// from the doorway's `rolled-back`, which it writes when a new build never answered.
 pub const ROLLED_BACK_BY_PERSON: &str = "rolled-back-by-person";
+
+/// `release-state`'s `state` when an update's new build answered and its new doorway did not, so
+/// `bootstrap.sh` renamed `server-doorway.py.previous` back into place and reloaded it (SKEIN-1886).
+/// Only the doorway is the old one; the build serving is the new one.
+pub const DOORWAY_RESTORED: &str = "doorway-restored";
 
 /// A release one of the two links names: its directory's name and the build it says it is.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
