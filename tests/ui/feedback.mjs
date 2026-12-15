@@ -110,12 +110,16 @@ await page.route(`**/api/boxes/${BOX}/settings`, r => r.request().method() === "
   ? r.fulfill({ json: { agent: "claude", own_git_name: "", own_git_email: "", effective_git_name: "A Dev", effective_git_email: "dev@example.test",
     own_disk: "", effective_disk_mb: 10240, connection: "", has_tracking_override: false, repo_connection: "", privileged: false } })
   : r.fallback());
-// A question and a package request waiting, as the queue and their lists spell them.
+// A question and a package request waiting, as the queue and their lists spell them, each with the
+// ref its answer is sent by (`POST /api/queue/:ref`, SKEIN-1563).
 const asked = "2026-10-22T10:00:00Z";
 const QUEUE = [
-  { source: "question", name: BOX, repo: "acme", id: "q-1", headline: "Which port?", asked, waiting_secs: 60 },
-  { source: "package", name: BOX, repo: "acme", id: "p-1", headline: "apt: libnss3", asked, waiting_secs: 60 },
+  { source: "question", name: BOX, repo: "acme", id: "q-1", ref: "q2rfx", headline: "Which port?", asked, waiting_secs: 60 },
+  { source: "package", name: BOX, repo: "acme", id: "p-1", ref: "p2rfx", headline: "apt: libnss3", asked, waiting_secs: 60 },
 ];
+// Where each one's answer goes.
+const QUESTION_ANSWER = /\/api\/queue\/q2rfx$/;
+const PACKAGE_ANSWER = /\/api\/queue\/p2rfx$/;
 await page.route("**/api/queue", r => r.fulfill({ json: { waiting: QUEUE } }));
 await page.route("**/api/fleet/asks", r => r.fulfill({ json: [{ id: "q-1", box: BOX, question: "Which port?", options: [], asked, state: "waiting" }] }));
 await page.route("**/api/fleet/substrate", r => r.request().method() === "GET"
@@ -220,7 +224,7 @@ await check("a refused Fleet setting says the server's whole reason on its row, 
 // Fails if `ibSend` drops the refusal's body for its own words ("Not recorded (HTTP 500)"), or
 // leaves `IB.said` undrawn: the item looks as if nothing was pressed.
 await check("a refused answer to a question says the server's reason on the item, its lines kept", async () => {
-  await page.route(/\/api\/fleet\/asks\/[^/]+$/, r => r.fulfill({ status: 500, body: "the box's drop-box is full\nempty it and answer again" }));
+  await page.route(QUESTION_ANSWER, r => r.fulfill({ status: 500, body: "the box's drop-box is full\nempty it and answer again" }));
   try {
     await inboxItem("Which port?");
     await page.locator("#inboxreply").fill("8080");
@@ -228,17 +232,17 @@ await check("a refused answer to a question says the server's reason on the item
     await until(() => (document.querySelector("#inboxdetail .idsaid")?.textContent || "").includes("the box's drop-box is full"));
     const lines = await brokenLines("#inboxdetail .idsaid");
     if (lines) throw new Error(lines);
-  } finally { await page.unroute(/\/api\/fleet\/asks\/[^/]+$/); }
+  } finally { await page.unroute(QUESTION_ANSWER); }
 });
 
 // The same reader, on the other kind of request.
 await check("a refused package approval says the server's reason on the item", async () => {
-  await page.route(/\/api\/fleet\/substrate\/[^/]+$/, r => r.fulfill({ status: 409, body: "apt is busy in the sandbox" }));
+  await page.route(PACKAGE_ANSWER, r => r.fulfill({ status: 409, body: "apt is busy in the sandbox" }));
   try {
     await inboxItem("apt: libnss3");
     await page.locator("#inboxdetail button.opt", { hasText: "Approve" }).first().click();
     await until(() => (document.querySelector("#inboxdetail .idsaid")?.textContent || "").includes("apt is busy in the sandbox"));
-  } finally { await page.unroute(/\/api\/fleet\/substrate\/[^/]+$/); }
+  } finally { await page.unroute(PACKAGE_ANSWER); }
 });
 
 // Fails if `showFiles` leaves the pane as it was while it asks: blank, or the last box's.
@@ -270,7 +274,7 @@ const inFlight = () => page.evaluate(() => {
 // Fails if `ibSend` loses its `IB.sending` guard and the buttons stay live (two POSTs), or if the
 // detail is not drawn from it (the redraw in the middle brings Send back live).
 await check("a double click on Send sends one answer, and the item says sending until it lands", async () => {
-  const posts = await holdPosts(/\/api\/fleet\/asks\/[^/]+$/);
+  const posts = await holdPosts(QUESTION_ANSWER);
   try {
     await inboxItem("Which port?");
     await page.locator("#inboxreply").fill("8080");
@@ -281,12 +285,12 @@ await check("a double click on Send sends one answer, and the item says sending 
     await page.waitForTimeout(1200);
     if (posts.length !== 1) throw new Error(`${posts.length} answers sent`);
     if (!during.buttons || during.live || !during.sending) throw new Error(`while sending: ${JSON.stringify(during)}`);
-  } finally { await page.unroute(/\/api\/fleet\/asks\/[^/]+$/); }
+  } finally { await page.unroute(QUESTION_ANSWER); }
 });
 
 // The same guard on an approval, which installs fleet-wide.
 await check("a double click on Approve sends one approval, and the item says sending", async () => {
-  const posts = await holdPosts(/\/api\/fleet\/substrate\/[^/]+$/);
+  const posts = await holdPosts(PACKAGE_ANSWER);
   try {
     await inboxItem("apt: libnss3");
     await page.locator("#inboxdetail button.opt", { hasText: "Approve" }).first().dblclick();
@@ -295,7 +299,7 @@ await check("a double click on Approve sends one approval, and the item says sen
     await page.waitForTimeout(1200);
     if (posts.length !== 1) throw new Error(`${posts.length} approvals sent`);
     if (!during.buttons || during.live || !during.sending) throw new Error(`while sending: ${JSON.stringify(during)}`);
-  } finally { await page.unroute(/\/api\/fleet\/substrate\/[^/]+$/); }
+  } finally { await page.unroute(PACKAGE_ANSWER); }
 });
 
 // ---------- a refusal is not a success (SKEIN-1266) ----------

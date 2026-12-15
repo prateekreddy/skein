@@ -519,6 +519,8 @@ pub(crate) fn unread_rows(unread: Vec<Unread>) -> Vec<Row> {
                 .collect();
             Row {
                 source: Source::Unread,
+                r#ref: String::new(),
+                says: String::new(),
                 need: Need::You,
                 repo: String::new(),
                 name: parts.join("; "),
