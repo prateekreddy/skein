@@ -402,7 +402,7 @@ impl Import {
                     .iter()
                     .map(|part| home.join("boxes").join(key).join(part))
                     .collect();
-                paths.push(crate::state::declared::of_box(&home, key));
+                paths.push(crate::state::declared::of_box(home, key));
                 paths
             }
             Some(("box", key)) if of_box(key) => vec![self.fleet.join(key)],
