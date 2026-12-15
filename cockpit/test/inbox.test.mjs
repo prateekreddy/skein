@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDecided, inboxIdentityQuestion, inboxItems, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
   inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWriteBlocked,
+  INBOX_STILL_MS, inboxChanged, inboxStale, inboxSuccessor,
 } from "../src/inbox.mjs";
 
 // Rows spelled the way `queue::Row` serialises them.
@@ -480,4 +481,61 @@ test("an item carrying boxes to restart offers a restart of each, which the page
   assert.deepEqual(got.choices.map(c => [c.label, c.restart, !!c.send]), [["Restart web-main", "web-main", false], ["Restart api-fix", "api-fix", false]]);
   assert.equal(got.reply, false);
   assert.deepEqual(inboxAnswers({ source: "setup", check: "agent_login", restarts: [] }, null).choices, []);
+});
+
+// The owner's clock, as the page passes it: the time of day, in UTC here so the test is the same
+// in every zone.
+const hhmm = iso => new Date(iso).toISOString().slice(11, 16);
+
+// What would make it fail: a refused press for a withdrawn or replaced question said as the
+// server's bare words, or without who and when; a withdrawn question's typed answer kept (the
+// owner's answer 4); any other refusal read as a stale card.
+test("a press on a question the box withdrew or replaced says who and when, and that nothing was sent", () => {
+  assert.deepEqual(inboxStale({ stale: "withdrawn", box: "web-main", by: "x-1", at: "2026-12-15T10:03:20Z" }, hhmm),
+    { text: "web-main withdrew this at 10:03. Nothing was sent.", withdrawn: true, by: "" });
+  assert.deepEqual(inboxStale({ stale: "superseded", box: "web-main", by: "q-2", at: "2026-12-15T10:05:00Z" }, hhmm),
+    { text: "web-main changed this at 10:05. Nothing was sent; answer its new version.", withdrawn: false, by: "q-2" });
+  assert.equal(inboxStale({ error: "question q-1 is already answered" }, hhmm), null);
+  assert.equal(inboxStale(null, hhmm), null);
+});
+
+// What would make it fail: a changed card's answers enabled before it has stood still for five
+// seconds, or left disabled after; the old version or the time it changed not shown; a question
+// that asks again after an answer drawn as changed, or not said as asking again.
+test("a changed card says so, shows its old version, and waits five seconds before it can be answered", () => {
+  const changed = Date.parse("2026-12-15T10:05:00Z");
+  const record = { id: "q-2", box: "web-main", supersedes: "q-1", changed: "2026-12-15T10:05:00Z",
+    before: { question: "keep the table?", options: ["Keep it"] } };
+  const early = inboxChanged(record, changed + 1000, hhmm);
+  assert.equal(early.text, "Changed by the box at 10:05");
+  assert.deepEqual(early.before, { question: "keep the table?", options: ["Keep it"] });
+  assert.equal(early.still, false);
+  assert.equal(early.waitMs, INBOX_STILL_MS - 1000);
+  assert.equal(inboxChanged(record, changed + INBOX_STILL_MS, hhmm).still, true);
+  assert.deepEqual(inboxChanged({ id: "q-3", again: { id: "q-2", state: "answered", at: "2026-12-15T09:40:00Z" } }, changed, hhmm),
+    { text: "Asks again; the last request was answered at 09:40", before: null, still: true, waitMs: 0 });
+  assert.equal(inboxChanged({ id: "q-4" }, changed, hhmm), null);
+});
+
+// What would make it fail: the selection jumping to the top when the box replaces the question the
+// owner was on, or following a question of another box that happens to name the same id.
+test("the card that replaced a question takes over its selection", () => {
+  const items = inboxItems([
+    row("question", { id: "q-9", name: "web-two" }),
+    row("question", { id: "q-2", name: "web-main" }),
+  ]);
+  const lists = { asks: [{ id: "q-9", box: "web-two", supersedes: "q-1" }, { id: "q-2", box: "web-main", supersedes: "q-1" }] };
+  assert.equal(inboxSuccessor(items, "question/web-main/q-1", lists), "question/web-main/q-2");
+  assert.equal(inboxSuccessor(items, "question/web-main/q-7", lists), null);
+  assert.equal(inboxSuccessor(items, "package/web-main/q-1", lists), null);
+});
+
+// What would make it fail: a withdrawn question missing from what was decided today, said without
+// the box that withdrew it, or a replaced one listed as though decided.
+test("answered today lists a question the box withdrew, and not one it replaced", () => {
+  const decided = inboxDecided({ asks: [
+    { id: "q-1", box: "web-main", question: "keep it?", state: "withdrawn", decided: "2026-12-15T10:03:00Z" },
+    { id: "q-2", box: "web-main", question: "keep it?", state: "superseded", decided: "2026-12-15T10:04:00Z" },
+  ] });
+  assert.deepEqual(decided.map(d => [d.what, d.text, d.box]), [["Withdrawn by web-main", "keep it?", "web-main"]]);
 });

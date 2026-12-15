@@ -117,6 +117,8 @@ CAP = 5
 MAX_ASK_BYTES = 2048
 # A tracker item's readable id, as `asks::tracker_item` accepts it.
 TRACKER_ITEM = re.compile(r"^[A-Z][A-Z0-9]{0,11}-[0-9]{1,9}$")
+# A request id, as `outbox::id_is_nameable` accepts one: what `supersedes` and a withdrawal name.
+REQUEST_ID = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._-]{1,64}$")
 
 # A disk ask's reason, at most, in bytes: `diskask::MAX_WHY`, which does not show a longer one.
 MAX_DISK_WHY = 300
@@ -1610,8 +1612,13 @@ STATES = {
     "package": ("granted", "denied", "installed", "not-installed"),
     "write": ("granted", "denied", "revoked"),
     "disk": ("approved", "denied"),
-    "question": ("received", "answered", "dismissed", "refused"),
+    "question": ("received", "answered", "dismissed", "refused", "withdrawn", "superseded"),
+    "withdraw": ("refused",),
 }
+
+# How long `skein_requests` keeps listing a question this box withdrew or replaced: a day after
+# skein took the withdrawal or the replacement, then it is left out (SKEIN-1517).
+ENDED_LISTED_SECS = 24 * 3600
 
 
 def answer_for(queue, request_id, answers):
@@ -1631,7 +1638,7 @@ def answer_for(queue, request_id, answers):
         if state not in STATES.get(queue, ()):
             continue
         if queue == "question":
-            if state in ("dismissed", "received"):
+            if state in ("dismissed", "received", "withdrawn", "superseded"):
                 return a, state, None
             if state == "refused":
                 why = f.get("why")
@@ -1729,9 +1736,13 @@ def waiting_in(kind, queue, answers):
     return [rid for _, rid in sorted(rows)]
 
 
-def at_cap(kind, queue):
-    """The refusal for a box that already has `CAP` waiting in this queue, or None."""
-    waiting = waiting_in(kind, queue, inbox_answers())
+def at_cap(kind, queue, replacing=None):
+    """The refusal for a box that already has `CAP` waiting in this queue, or None.
+
+    `replacing` is a waiting request the new one supersedes: it gives up its slot to the new one,
+    so it is not counted (§4 of docs/designs/one-outbox.md, flooding).
+    """
+    waiting = [rid for rid in waiting_in(kind, queue, inbox_answers()) if rid != replacing]
     if len(waiting) < CAP:
         return None
     # The ending names what frees a slot in THIS queue: the owner answers or dismisses a question,
@@ -1744,12 +1755,41 @@ def at_cap(kind, queue):
     )
 
 
+def age_of_stamp(ts):
+    """Seconds since an inbox answer's `ts` (`%Y-%m-%dT%H:%M:%SZ`), or None when it is not one."""
+    try:
+        then = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+    return (datetime.now(timezone.utc) - then).total_seconds()
+
+
+def own_withdrawals(answers):
+    """This box's withdrawals that skein refused, by the request each named: {id: (withdrawal, why)}.
+
+    A withdrawal is an envelope of its own in the outbox. One skein took has no answer of its own,
+    because the request it named reads `withdrawn`; one that came too late is answered `refused`
+    with what became of the request, which `skein_requests` says beside that request.
+    """
+    out = {}
+    for name, env in read_dir_json(own_outbox()):
+        target = env.get("withdraws")
+        if env.get("kind") != "withdraw" or not isinstance(target, str):
+            continue
+        wid = str(env.get("id") or name[: -len(".json")])
+        _answer, decision, why = answer_for("withdraw", wid, answers)
+        if decision == "refused":
+            out[target] = (wid, why if isinstance(why, str) else "")
+    return out
+
+
 def requests(_args):
     box = os.environ.get("SKEIN_BOX", "")
     if not BOX_NAME.match(box) or ".." in box:
         return {"error": "no-box-name", "requests": []}
     fleet = os.environ.get("SKEIN_FLEET_ROOT") or "/boxes"
     answers = inbox_answers()
+    too_late = own_withdrawals(answers)
     out = []
     for kind, queue, fields in QUEUES:
         for rid, r in own_requests(kind, queue):
@@ -1765,6 +1805,17 @@ def requests(_args):
             if decision == "received":
                 row["received"] = True
                 decision = None
+            # A question this box withdrew or replaced is listed for a day, then left out.
+            if decision in ("withdrawn", "superseded"):
+                age = age_of_stamp(answer.get("ts"))
+                if age is None or age > ENDED_LISTED_SECS:
+                    continue
+                by = answer["answers"].get("by")
+                if isinstance(by, str) and by:
+                    row["by"] = by
+            if rid in too_late:
+                wid, why = too_late[rid]
+                row["withdrawal"] = {"id": wid, "state": "refused", "why": why}
             row["state"] = decision or "waiting"
             row["answer"] = answer
             if kind == "write" and decision == "granted":
@@ -2098,7 +2149,24 @@ def ask_person(args):
     outbox = own_outbox()
     if d is None or outbox is None:
         return {"error": "no-box-name"}
-    refused = at_cap("question", "asks")
+    # The question this one replaces (SKEIN-1517): one of this box's own, which skein marks
+    # superseded and whose card this one takes while it still waits. Replacing a waiting question
+    # gives its slot to this one, so it never counts against the limit.
+    supersedes = args.get("supersedes", "")
+    if not isinstance(supersedes, str) or (supersedes and not REQUEST_ID.fullmatch(supersedes)):
+        return reply({"error": "supersedes-must-be-an-id"}, "skein: supersedes is the id of one of your questions, such as q-3f9a2c1d.")
+    if supersedes and supersedes not in [rid for rid, _ in own_requests("question", "asks")]:
+        return reply(
+            {"error": "no-such-question", "id": supersedes},
+            "skein: you have no question %s to replace. skein_requests lists yours." % supersedes,
+        )
+    if supersedes and not (os.path.isdir(outbox) and os.access(outbox, os.W_OK)):
+        return reply(
+            {"error": "no-outbox"},
+            "skein: this box started before it had an outbox, so a question cannot be replaced from it. "
+            "Ask the new question without supersedes.",
+        )
+    refused = at_cap("question", "asks", replacing=supersedes or None)
     if refused is not None:
         return refused
     # The question goes into this box's outbox as an envelope (SKEIN-1517). The launcher made the
@@ -2128,24 +2196,82 @@ def ask_person(args):
     ask = {"question": question, "options": options, "recommended": recommended, "item": item}
     if outbox is not None:
         body = {"schema": 1, "id": rid, "kind": "question", "at": asked, "body": ask}
+        if supersedes:
+            body["supersedes"] = supersedes
     else:
         body = dict(ask, id=rid, box=os.environ.get("SKEIN_BOX", ""), asked=asked)
+    if not write_envelope(d, rid, body):
+        return {"error": "not-recorded", "queue": d}
+    if supersedes:
+        return reply(
+            {"id": rid, "state": "waiting", "supersedes": supersedes},
+            "skein: asked the person (question %s, replacing %s). If %s was still waiting, its card now "
+            "shows this one; if it was already answered, this is asked as a new question. The answer "
+            "arrives in your inbox." % (rid, supersedes, supersedes),
+        )
+    return reply(
+        {"id": rid, "state": "waiting"},
+        "skein: asked the person (question %s). The answer arrives in your inbox; nothing is answered yet." % rid,
+    )
+
+
+def write_envelope(d, rid, envelope):
+    """Write one envelope into the outbox `d` as `<rid>.json`, named only once complete: skein reads
+    this directory, and a half-written envelope would be refused. Whether it was written."""
     tmp = os.path.join(d, ".tmp." + rid)
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(body, f)
-        # Named only once complete: skein reads this directory, and a half-written envelope would
-        # be refused rather than a question that arrives a moment later.
+            json.dump(envelope, f)
         os.replace(tmp, os.path.join(d, rid + ".json"))
     except OSError:
         try:
             os.unlink(tmp)
         except OSError:
             pass
-        return {"error": "not-recorded", "queue": d}
+        return False
+    return True
+
+
+def withdraw(args):
+    """Take back one of this box's requests (SKEIN-1517): a `withdraw` envelope in the outbox.
+
+    Never a deletion: a file gone from the outbox looks exactly like one lost by accident, and skein
+    has its own copy anyway. skein takes the withdrawal while the request still waits, and its
+    answer then reads `withdrawn`; a request already decided keeps its decision, and the withdrawal
+    is answered `refused` saying what it was decided as. Either way `skein_requests` says.
+    """
+    rid = args.get("id")
+    if not isinstance(rid, str) or not REQUEST_ID.fullmatch(rid):
+        return reply({"error": "id-must-be-an-id"}, "skein: id is the id of one of your requests, such as q-3f9a2c1d.")
+    outbox = own_outbox()
+    if outbox is None:
+        return {"error": "no-box-name"}
+    if not (os.path.isdir(outbox) and os.access(outbox, os.W_OK)):
+        return reply(
+            {"error": "no-outbox"},
+            "skein: this box started before it had an outbox, so nothing can be withdrawn from it.",
+        )
+    filed = {str(env.get("id") or name[: -len(".json")]): env for name, env in read_dir_json(outbox)}
+    target = filed.get(rid)
+    if target is None or target.get("kind") == "withdraw":
+        return reply(
+            {"error": "no-such-request", "id": rid},
+            "skein: you have no request %s to withdraw. skein_requests lists yours." % rid,
+        )
+    for _ in range(20):
+        wid = "x-" + os.urandom(4).hex()
+        if wid not in filed:
+            break
+    else:
+        return {"error": "not-recorded", "queue": outbox}
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if not write_envelope(outbox, wid, {"schema": 1, "id": wid, "kind": "withdraw", "at": at, "withdraws": rid}):
+        return {"error": "not-recorded", "queue": outbox}
     return reply(
-        {"id": rid, "state": "waiting"},
-        "skein: asked the person (question %s). The answer arrives in your inbox; nothing is answered yet." % rid,
+        {"id": wid, "withdraws": rid},
+        "skein: asked skein to withdraw %s %s (%s). If it was still waiting, its card leaves the owner's "
+        "Inbox; if it was already decided, it stays decided. skein_requests says which."
+        % (str(target.get("kind") or "request"), rid, wid),
     )
 
 
@@ -2542,7 +2668,8 @@ TOOLS = [
         "name": "skein_requests",
         "description": "This box's own package, repository-write and disk requests and questions, "
         "and the owner's answer to each, from the inbox only the owner can write. A filled browser "
-        "request says how to link the browser into this box now.",
+        "request says how to link the browser into this box now. A question you withdrew or "
+        "replaced is listed for a day, and one withdrawn too late says what it was decided as.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
@@ -2584,7 +2711,9 @@ TOOLS = [
         "inbox, and is one of your options or the owner's own words. At most 5 may wait at once. "
         "Give `recommended`, one of the options word for word, when you would pick one; it is shown "
         "first. Give `item`, the tracker item the question is about (such as SKEIN-12), and the "
-        "answer is also posted on it as a comment.",
+        "answer is also posted on it as a comment. Give `supersedes`, the id of one of your "
+        "questions, to replace it: while it still waits the owner sees this one in its place, "
+        "and it does not count against the 5.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2592,8 +2721,22 @@ TOOLS = [
                 "options": {"type": "array", "items": {"type": "string"}},
                 "recommended": {"type": "string"},
                 "item": {"type": "string"},
+                "supersedes": {"type": "string"},
             },
             "required": ["question"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "skein_withdraw",
+        "description": "Take back one of your own requests by its id, such as a question that no "
+        "longer matters. If the owner has not answered it yet, it leaves their Inbox and reads "
+        "withdrawn; if they already have, their answer stands. skein_requests says which.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"id": {"type": "string"}},
+            "required": ["id"],
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
@@ -2646,6 +2789,7 @@ HANDLERS = {
     "skein_request_package": request_package,
     "skein_request_write": request_write,
     "skein_ask_person": ask_person,
+    "skein_withdraw": withdraw,
     "skein_request_disk": request_disk,
     "skein_lane": lane,
 }
@@ -2698,11 +2842,14 @@ def run_once(argv):
         result = clean({"paths": argv[1:]})
     elif argv == ["requests"]:
         result = requests({})
+    elif len(argv) == 2 and argv[0] == "withdraw":
+        result = withdraw({"id": argv[1]})
     elif argv[:1] == ["lane"] and lane_argv(argv[1:]) is not None:
         result = lane(lane_argv(argv[1:]))
     else:
         sys.stderr.write(
-            "usage: skein-mcp clean [PATH...] | skein-mcp requests | skein-mcp lane list | "
+            "usage: skein-mcp clean [PATH...] | skein-mcp requests | skein-mcp withdraw ID | "
+            "skein-mcp lane list | "
             "skein-mcp lane drop NAME | "
             "skein-mcp lane create NAME --item ITEM --base REF --rules FILE [--branch BRANCH]\n"
         )

@@ -70,6 +70,44 @@ pub struct Ask {
     /// (`transcript::moved_on_since`), and its line said so. The host's, for `state`'s reason.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
+    /// For `withdrawn` and `superseded`: the box's envelope that ended it, its withdrawal or the
+    /// question that replaced it (SKEIN-1517). The host's, from `outbox::ended`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
+    /// The question this one replaced while that one was still waiting, so this one took its card
+    /// (§4 of `docs/designs/one-outbox.md`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub supersedes: String,
+    /// For one that replaced another: when skein copied it, which is when the card changed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub changed: String,
+    /// For one that replaced another: the version it replaced, as the owner was shown it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Before>,
+    /// When the card was first asked: `asked` of the first question in a run of replacements. The
+    /// Inbox orders by it, so a changed card keeps its place (the owner's answer 3).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub since: String,
+    /// For one that names a question already decided or ended: what became of that one, so its
+    /// card says it asks again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again: Option<Again>,
+}
+
+/// The version of a question that a newer one replaced.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Before {
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
+/// The earlier question one asks again: its id, what became of it, and when.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Again {
+    pub id: String,
+    pub state: String,
+    pub at: String,
 }
 
 impl Ask {
@@ -220,8 +258,10 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
         .collect()
 }
 
-/// `received` for each question skein copied from this box's outbox that the owner has not yet
-/// answered or dismissed (SKEIN-1517): the box can tell "skein has it" from "skein never saw it".
+/// For each question skein copied from this box's outbox that the owner has not answered or
+/// dismissed (SKEIN-1517): `withdrawn` or `superseded` when the box's own envelope ended it, with
+/// the envelope that did, and `received` otherwise, so the box can tell "skein has it" from "skein
+/// never saw it".
 fn received_answers(
     box_name: &crate::util::Name,
 ) -> impl Iterator<Item = (crate::mailbox::Answers, String)> {
@@ -233,12 +273,25 @@ fn received_answers(
             if decided(&name, &ask.id) {
                 return None;
             }
+            let (fields, at) = match crate::outbox::ended(&name, &ask.id) {
+                Some(end) => (
+                    crate::mailbox::Answers {
+                        by: Some(end.by),
+                        ..crate::mailbox::answers_to("question", &ask.id, &end.state)
+                    },
+                    end.at,
+                ),
+                None => (
+                    crate::mailbox::answers_to("question", &ask.id, "received"),
+                    c.copied,
+                ),
+            };
             Some((
                 crate::mailbox::Answers {
                     question: Some(crate::mailbox::one_line_cut(&ask.question)),
-                    ..crate::mailbox::answers_to("question", &ask.id, "received")
+                    ..fields
                 },
-                crate::mailbox::stamp_of(&c.copied),
+                crate::mailbox::stamp_of(&at),
             ))
         })
 }
@@ -306,12 +359,105 @@ fn decided(box_name: &str, id: &str) -> bool {
     decision_path(box_name, id).is_some_and(|p| p.exists())
 }
 
-/// The questions skein holds a copy of for one box, whatever the owner did with them.
+/// The questions skein holds a copy of for one box, whatever the owner did with them, each that
+/// names an earlier one carrying what became of it: the card it took over ([`Ask::supersedes`],
+/// [`Ask::before`], [`Ask::changed`], [`Ask::since`]), or what it asks again ([`Ask::again`]).
 fn copied_questions(box_name: &str) -> Vec<Ask> {
-    crate::outbox::copied(box_name)
+    let mut asks: Vec<(Ask, Option<String>, String)> = crate::outbox::copied(box_name)
         .iter()
-        .filter_map(|c| question_of(box_name, &c.envelope).ok())
-        .collect()
+        .filter_map(|c| {
+            let ask = question_of(box_name, &c.envelope).ok()?;
+            Some((ask, c.envelope.supersedes.clone(), c.copied.clone()))
+        })
+        .collect();
+    let at: std::collections::HashMap<String, usize> = asks
+        .iter()
+        .enumerate()
+        .map(|(i, (a, _, _))| (a.id.clone(), i))
+        .collect();
+    // The first question of a run of replacements, each of which took the last one's card.
+    let took = |old: &str, new: &str| {
+        crate::outbox::ended(box_name, old).is_some_and(|e| e.state == "superseded" && e.by == new)
+    };
+    let since = |asks: &[(Ask, Option<String>, String)], mut i: usize| {
+        for _ in 0..asks.len() {
+            match asks[i]
+                .1
+                .as_deref()
+                .and_then(|old| at.get(old).map(|j| (old, *j)))
+            {
+                Some((old, j)) if took(old, &asks[i].0.id) => i = j,
+                _ => break,
+            }
+        }
+        asks[i].0.asked.clone()
+    };
+    let sinces: Vec<String> = (0..asks.len()).map(|i| since(&asks, i)).collect();
+    for i in 0..asks.len() {
+        let Some(old) = asks[i].1.clone() else {
+            continue;
+        };
+        let Some(&j) = at.get(&old) else {
+            continue;
+        };
+        let (before, id) = (asks[j].0.clone(), asks[i].0.id.clone());
+        let a = &mut asks[i];
+        if took(&old, &id) {
+            a.0.supersedes = old;
+            a.0.changed = a.2.clone();
+            a.0.since = sinces[i].clone();
+            a.0.before = Some(Before {
+                question: before.question,
+                options: before.options,
+            });
+        } else if let Some((state, when)) = decision(box_name, &old)
+            .map(|d| (d.state, d.decided))
+            .or_else(|| crate::outbox::ended(box_name, &old).map(|e| (e.state, e.at)))
+        {
+            a.0.again = Some(Again {
+                id: old,
+                state,
+                at: when,
+            });
+        }
+    }
+    asks.into_iter().map(|(a, _, _)| a).collect()
+}
+
+/// Where one of a box's requests stands, as the judge of a supersede or a withdrawal reads it.
+enum Standing {
+    /// skein holds no question of this box's by that id.
+    Unknown,
+    /// skein refused it when it copied it.
+    Refused,
+    Waiting,
+    /// The owner answered or dismissed it: the state, and when.
+    Decided(String, String),
+    Ended(crate::outbox::Ended),
+}
+
+fn standing(box_name: &str, id: &str) -> Standing {
+    if crate::outbox::refused(box_name)
+        .iter()
+        .any(|(r, _, _)| r == id)
+    {
+        return Standing::Refused;
+    }
+    if question(box_name, id).is_none() {
+        return Standing::Unknown;
+    }
+    if let Some(d) = decision(box_name, id) {
+        return Standing::Decided(d.state, d.decided);
+    }
+    match crate::outbox::ended(box_name, id) {
+        Some(e) => Standing::Ended(e),
+        None => Standing::Waiting,
+    }
+}
+
+/// How the end of a request was, said to the box: `answered at 2026-12-15T10:02:11Z`.
+fn how_it_ended(state: &str, at: &str) -> String {
+    format!("{state} at {}", crate::mailbox::stamp_of(at))
 }
 
 /// One question as skein copied it, when skein received it.
@@ -329,30 +475,139 @@ pub fn copy_box(box_name: &crate::util::Name) -> Result<usize, String> {
     carry_old_questions(box_name);
     let name = box_name.as_str();
     let mut waiting = None;
-    crate::outbox::copy_box(box_name, |env| {
-        let ask = question_of(name, env)?;
-        if decided(name, &ask.id) {
-            return Ok(());
-        }
+    let pass = crate::outbox::copy_box(box_name, |env| {
         // Counted once, inside the copy lock, and then kept as this pass takes more.
         let n = waiting.get_or_insert_with(|| {
             copied_questions(name)
                 .iter()
-                .filter(|a| !decided(name, &a.id))
+                .filter(|a| !decided(name, &a.id) && crate::outbox::ended(name, &a.id).is_none())
                 .count()
         });
-        if *n >= CAP {
-            return Err(crate::outbox::Refusal {
-                queue: "question".into(),
-                why: format!(
-                    "you already have {CAP} questions waiting; ask again once one is answered or \
-                     dismissed"
-                ),
-            });
+        judge(name, env, n)
+    })?;
+    for id in pass.rewritten {
+        tell_rewrite(box_name, &id);
+    }
+    Ok(pass.copied)
+}
+
+/// **The judge of one envelope from a box's outbox**, under its copy lock: a question, or a
+/// withdrawal of one. `waiting` is how many of the box's questions wait, kept as this pass takes
+/// more and ends some.
+fn judge(
+    name: &str,
+    env: &crate::outbox::Envelope,
+    waiting: &mut usize,
+) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
+    use crate::outbox::{Refusal, Take};
+    if env.kind == "withdraw" {
+        // Counted off only when it ends one still counted: not on a second look at its own end.
+        let counted = env
+            .withdraws
+            .as_deref()
+            .is_some_and(|t| crate::outbox::ended(name, t).is_none());
+        let take = judge_withdrawal(name, env)?;
+        if counted {
+            *waiting = waiting.saturating_sub(1);
         }
-        *n += 1;
-        Ok(())
-    })
+        return Ok(take);
+    }
+    let ask = question_of(name, env)?;
+    if decided(name, &ask.id) {
+        return Ok(Take::New);
+    }
+    let refused = |why: String| Refusal {
+        queue: "question".into(),
+        why,
+    };
+    if let Some(old) = &env.supersedes {
+        match standing(name, old) {
+            Standing::Unknown | Standing::Refused => {
+                return Err(refused(format!(
+                    "it supersedes {old}, which is not a question skein has from you"
+                )))
+            }
+            // A supersede holds the old one's slot, so it never adds to the limit (§4, flooding).
+            Standing::Waiting => return Ok(Take::EndsWhatItNames),
+            Standing::Ended(e) if e.state == "superseded" && e.by == ask.id => {
+                return Ok(Take::EndsWhatItNames)
+            }
+            // Already decided or ended: this is a new question that asks again.
+            Standing::Decided(..) | Standing::Ended(_) => {}
+        }
+    }
+    if *waiting >= CAP {
+        return Err(refused(format!(
+            "you already have {CAP} questions waiting; ask again once one is answered or dismissed"
+        )));
+    }
+    *waiting += 1;
+    Ok(Take::New)
+}
+
+/// A withdrawal of one of the box's questions: taken while the question still waits, and refused
+/// with what became of it otherwise (§4 of the design).
+fn judge_withdrawal(
+    name: &str,
+    env: &crate::outbox::Envelope,
+) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
+    use crate::outbox::{Refusal, Take};
+    let target = env.withdraws.as_deref().unwrap_or_default();
+    let refused = |why: String| {
+        Err(Refusal {
+            queue: "withdraw".into(),
+            why,
+        })
+    };
+    match standing(name, target) {
+        Standing::Waiting => Ok(Take::EndsWhatItNames),
+        Standing::Ended(e) if e.by == env.id => Ok(Take::EndsWhatItNames),
+        Standing::Unknown => refused(format!("skein has no request {target} from you")),
+        Standing::Refused => refused(format!(
+            "request {target} was refused, so it never reached the owner"
+        )),
+        Standing::Decided(state, at) => refused(format!(
+            "question {target} was already {}, before skein read your withdrawal",
+            how_it_ended(&state, &at)
+        )),
+        Standing::Ended(e) if e.state == "superseded" => refused(format!(
+            "question {target} was already replaced by {}; withdraw that one instead",
+            e.by
+        )),
+        Standing::Ended(e) => refused(format!(
+            "question {target} was already {}",
+            how_it_ended(&e.state, &e.at)
+        )),
+    }
+}
+
+/// **Tell a box, once, that its rewrite of request `id` changes nothing** (SKEIN-1907).
+///
+/// skein reads an envelope once, and the copy is the request (§2.2 of the design), so a box that
+/// writes the file again has changed nothing and must be told so, or it believes the owner sees its
+/// new words. It is told by a note in its inbox, kind [`REWRITTEN_KIND`], and not by an answer:
+/// the inbox holds one answer per request, so a refusal of the rewrite under the same id would
+/// replace the request's own answer, and the box would lose `received` or the owner's words.
+/// Marked told only once the note is written, so a note that could not be written is tried again
+/// on the next pass.
+fn tell_rewrite(box_name: &crate::util::Name, id: &str) {
+    let said = crate::mailbox::send_message(box_name.as_str(), REWRITTEN_KIND, &rewrite_note(id))
+        .and_then(|()| crate::outbox::told_rewrite(box_name, id));
+    if let Err(e) = said {
+        eprintln!("skein: {box_name} was not told its rewrite of {id} changes nothing: {e}");
+    }
+}
+
+/// The kind of the note that tells a box its rewrite of a request changes nothing.
+pub const REWRITTEN_KIND: &str = "rewritten";
+
+/// The note's words.
+pub fn rewrite_note(id: &str) -> String {
+    format!(
+        "request {id}: you wrote its file again after skein had read it, and skein reads a request \
+         once, so the rewrite changes nothing. To change a question, ask again with \
+         skein_ask_person and supersedes {id}; to take it back, use skein_withdraw {id}."
+    )
 }
 
 /// [`copy_box`] for every box with an outbox, or a question still in its old drop-box. Each with how
@@ -493,9 +748,11 @@ fn decided_over(asked: Vec<Ask>) -> Vec<Ask> {
                 a
             }
             None => {
-                a.state = "waiting".into();
+                let end = crate::outbox::ended(&a.box_name, &a.id);
+                a.state = end.as_ref().map_or("waiting", |e| e.state.as_str()).into();
                 a.answer = String::new();
-                a.decided = String::new();
+                a.decided = end.as_ref().map(|e| e.at.clone()).unwrap_or_default();
+                a.by = end.map(|e| e.by).unwrap_or_default();
                 a.late = false;
                 a
             }
@@ -566,6 +823,52 @@ pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
         Reply::Dismiss => None,
     };
     let path = decision_path(&rendered.box_name, &rendered.id).ok_or("unusable question id")?;
+    let name = crate::util::Name::new(&rendered.box_name).ok_or("unusable box name")?;
+    // The question as skein copied it, which is where when it was asked is read from, and any
+    // withdrawal or replacement the box has filed since.
+    if let Err(e) = copy_box(&name) {
+        eprintln!("skein: {name}'s outbox was not read: {e}");
+    }
+    // Whether it still stands, and the record of what was decided, under the lock a withdrawal or
+    // a replacement is copied under (§4 of the design): of the two, whichever is written first
+    // wins, and the other reads it.
+    crate::outbox::with_requests_lock(&name, || decide_locked(rendered, &label, &path))
+}
+
+/// For tests: run inside [`answer`]'s lock, after it has read that the question still stands and
+/// before it writes the answer, where a withdrawal copied at the same moment would fall.
+#[cfg(test)]
+pub(crate) static WHILE_DECIDING: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> =
+    std::sync::Mutex::new(None);
+
+/// Why a press on this question is refused because the box ended it: the sentence for a caller
+/// that is not the cockpit, which says it in the owner's own time from [`stale`].
+fn stale_why(box_name: &str, id: &str, end: &crate::outbox::Ended) -> String {
+    match end.state.as_str() {
+        "withdrawn" => format!(
+            "{box_name} withdrew question {id} at {}. Nothing was sent.",
+            crate::mailbox::stamp_of(&end.at)
+        ),
+        _ => format!(
+            "{box_name} replaced question {id} with {} at {}. Nothing was sent.",
+            end.by,
+            crate::mailbox::stamp_of(&end.at)
+        ),
+    }
+}
+
+/// How the box ended question `id` without a decision, if it did: what a refused press was
+/// refused for, which the route gives the cockpit as fields to say in the owner's own time.
+pub fn stale(box_name: &str, id: &str) -> Option<crate::outbox::Ended> {
+    crate::outbox::ended(box_name, id)
+}
+
+/// [`answer`], under the box's requests lock.
+fn decide_locked(
+    rendered: &Ask,
+    label: &Option<String>,
+    path: &std::path::Path,
+) -> Result<Ask, String> {
     match decision_or_why(&rendered.box_name, &rendered.id) {
         Ok(None) => {}
         Ok(Some(already)) => {
@@ -582,11 +885,12 @@ pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
             ))
         }
     }
-    // The question as skein copied it, which is where when it was asked is read from.
-    if let Some(name) = crate::util::Name::new(&rendered.box_name) {
-        if let Err(e) = copy_box(&name) {
-            eprintln!("skein: {name}'s outbox was not read: {e}");
-        }
+    if let Some(end) = crate::outbox::ended(&rendered.box_name, &rendered.id) {
+        return Err(stale_why(&rendered.box_name, &rendered.id, &end));
+    }
+    #[cfg(test)]
+    if let Some(hook) = WHILE_DECIDING.lock().unwrap().as_ref() {
+        hook();
     }
     let mut done = rendered.clone();
     done.state = if label.is_some() {
@@ -608,7 +912,7 @@ pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
     let body = serde_json::to_vec_pretty(&done).map_err(|e| e.to_string())?;
     // The record and its answer under the box's inbox lock (`mailbox::with_inbox_lock`).
     crate::mailbox::with_inbox_lock(&rendered.box_name, || {
-        crate::util::write_atomic(&path, dir, &body)?;
+        crate::util::write_atomic(path, dir, &body)?;
         if let Err(e) = crate::mailbox::send_question_answer(
             &rendered.box_name,
             &rendered.id,

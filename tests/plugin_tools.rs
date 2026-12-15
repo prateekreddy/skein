@@ -33,6 +33,7 @@ fn answer_value(queue: &str, id: &str, state: &str, why: Option<&str>, ts: &str)
         said: None,
         question: None,
         late: false,
+        by: None,
     };
     json!({"from": "skein", "kind": "answer", "body": format!("{queue} request {id}, {outcome}"),
            "ts": ts, "answers": fields})
@@ -64,6 +65,7 @@ fn question_json(id: &str, said: Option<&str>) -> String {
         said: said.map(str::to_string),
         question: Some("keep it?".into()),
         late: false,
+        by: None,
     };
     json!({"from": "skein", "kind": "answer", "body": body, "ts": "2026-09-24T11:00:00Z",
            "answers": fields})
@@ -1057,6 +1059,7 @@ fn it_speaks_mcp_over_stdio() {
             "skein_request_package",
             "skein_request_write",
             "skein_ask_person",
+            "skein_withdraw",
             "skein_request_disk",
             "skein_lane"
         ]
@@ -1066,6 +1069,7 @@ fn it_speaks_mcp_over_stdio() {
     for t in replies[1]["result"]["tools"].as_array().unwrap() {
         let reads = !t["name"].as_str().unwrap().starts_with("skein_request_")
             && t["name"] != "skein_ask_person"
+            && t["name"] != "skein_withdraw"
             && t["name"] != "skein_clean"
             && t["name"] != "skein_lane"
             && t["name"] != "skein_resources";
@@ -1392,6 +1396,152 @@ fn an_outbox_question_reads_received_as_waiting_and_refused_with_its_reason() {
                 null,
                 "keep it?"
             ]),
+        ],
+        "{got}"
+    );
+}
+
+/// **A box replaces a question with `skein_ask_person`'s `supersedes` and takes one back with
+/// `skein_withdraw`, each an envelope in its outbox; `skein_requests` lists a withdrawn or replaced
+/// question for a day, and says what a question withdrawn too late was decided as** (SKEIN-1517,
+/// slice 4).
+///
+/// What would make it fail: a replacement counted against the limit (refused with five waiting);
+/// `supersedes` or `withdraws` not written into the envelope; a request the box never filed
+/// accepted; a withdrawn or replaced question dropped at once, or kept past a day; a refused
+/// withdrawal not said beside the question it named.
+#[test]
+fn a_box_withdraws_and_replaces_its_questions_and_lists_them_for_a_day() {
+    let b = Box_::new("skein-tools-it-withdraw");
+    let outbox = "fleet/.skein/outbox/example";
+    fs::create_dir_all(b.at(outbox)).unwrap();
+    let stamp = |ago: i64| {
+        (chrono::Utc::now() - chrono::Duration::seconds(ago))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string()
+    };
+    let told = |n: u32, id: &str, queue: &str, state: &str, extra: Value, ago: i64| {
+        let mut fields = json!({"schema": 1, "request": id, "queue": queue, "state": state});
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        b.answered(
+            n,
+            &json!({"from": "skein", "to": "example", "kind": "answer", "body": "-",
+                    "ts": stamp(ago), "answers": fields})
+            .to_string(),
+        );
+    };
+    for i in 1..=5 {
+        let id = format!("q-{i}");
+        b.put(
+            &format!("{outbox}/{id}.json"),
+            &json!({"schema": 1, "id": id, "kind": "question",
+                    "at": format!("2026-12-15T10:0{i}:00Z"),
+                    "body": {"question": "keep it?", "options": ["Keep it"]}})
+            .to_string(),
+        );
+        told(i, &id, "question", "received", json!({}), 60);
+    }
+
+    let got = b.call(
+        "example",
+        "skein_ask_person",
+        json!({"question": "keep the fixtures table?", "supersedes": "q-1"}),
+    );
+    let new = got["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{got}"))
+        .to_string();
+    assert_eq!(got["supersedes"], "q-1", "{got}");
+    let filed: Value =
+        serde_json::from_str(&fs::read_to_string(b.at(&format!("{outbox}/{new}.json"))).unwrap())
+            .unwrap();
+    assert_eq!(
+        (&filed["kind"], &filed["supersedes"]),
+        (&json!("question"), &json!("q-1"))
+    );
+    let nothing = b.call(
+        "example",
+        "skein_ask_person",
+        json!({"question": "x?", "supersedes": "q-9"}),
+    );
+    assert_eq!(nothing["error"], "no-such-question", "{nothing}");
+
+    let got = b.call("example", "skein_withdraw", json!({"id": "q-2"}));
+    let wid = got["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{got}"))
+        .to_string();
+    let filed: Value =
+        serde_json::from_str(&fs::read_to_string(b.at(&format!("{outbox}/{wid}.json"))).unwrap())
+            .unwrap();
+    assert_eq!(
+        (&filed["kind"], &filed["withdraws"], filed.get("body")),
+        (&json!("withdraw"), &json!("q-2"), None)
+    );
+    for id in ["q-9", wid.as_str()] {
+        let refused = b.call("example", "skein_withdraw", json!({"id": id}));
+        assert_eq!(refused["error"], "no-such-request", "{id}: {refused}");
+    }
+
+    // What skein answered: q-1 replaced an hour ago, q-2 withdrawn now, q-3 withdrawn two days
+    // ago, and q-4 answered before the box's withdrawal of it was read.
+    told(1, "q-1", "question", "superseded", json!({"by": new}), 3600);
+    told(2, "q-2", "question", "withdrawn", json!({"by": wid}), 5);
+    told(
+        3,
+        "q-3",
+        "question",
+        "withdrawn",
+        json!({"by": "x-old"}),
+        2 * 86400,
+    );
+    told(
+        4,
+        "q-4",
+        "question",
+        "answered",
+        json!({"said": "Keep it", "question": "keep it?"}),
+        60,
+    );
+    b.put(
+        &format!("{outbox}/x-late.json"),
+        &json!({"schema": 1, "id": "x-late", "kind": "withdraw", "at": "2026-12-15T10:09:00Z",
+                "withdraws": "q-4"})
+        .to_string(),
+    );
+    told(
+        6,
+        "x-late",
+        "withdraw",
+        "refused",
+        json!({"why": "question q-4 was already answered at 2026-12-15T10:08:00Z, before skein read your withdrawal"}),
+        30,
+    );
+
+    let got = b.call("example", "skein_requests", json!({}));
+    let rows: Vec<Value> = got["requests"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{got}"))
+        .iter()
+        .filter(|r| r["id"].as_str().is_some_and(|id| id.len() == 3))
+        .map(|r| json!([r["id"], r["state"], r["by"], r["withdrawal"]]))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            json!(["q-1", "superseded", new, null]),
+            json!(["q-2", "withdrawn", wid, null]),
+            json!([
+                "q-4",
+                "answered",
+                null,
+                {"id": "x-late", "state": "refused",
+                 "why": "question q-4 was already answered at 2026-12-15T10:08:00Z, before skein read your withdrawal"}
+            ]),
+            json!(["q-5", "waiting", null, null]),
         ],
         "{got}"
     );

@@ -16,7 +16,10 @@ const IB = {
   said: "",             // what the last answer's refusal said, shown on its item
   typed: new Map(),     // item key -> the reply being written, kept across redraws
   restart: null,        // { key, name, plan, asking, busy }: a box's Restart asked or under way
+  stillTimer: 0,        // a redraw for when a changed card has stood still (INBOX_STILL_MS)
 };
+// A time on a card, in the reader's own clock: 10:05.
+const ibWhen = iso => localStamp(iso, true);
 const ibEl = document.getElementById("inbox");
 const ibList = document.getElementById("inboxlist");
 const ibDetail = document.getElementById("inboxdetail");
@@ -77,14 +80,25 @@ function renderInbox() {
   // A request whose record is not in hand has nothing to press, so the lists are read again when
   // the set of requests changes, and at most every 20 seconds besides.
   const ids = items.filter(i => i.id).map(i => i.key).join(" ");
-  if (ids !== IB.listsFor || Date.now() - IB.listsAt > 20000) {
+  const newSet = ids !== IB.listsFor;
+  if (newSet || Date.now() - IB.listsAt > 20000) {
     IB.listsFor = ids;
     IB.listsAt = Date.now();
     loadInboxLists();
   }
   if (!ibSelected(items)) {
-    IB.sel = items.length ? items[0].key : null;
-    IB.open = false;
+    // A question the box replaced is followed to the card that took its place, with what was
+    // being typed into it (SKEIN-1517).
+    const next = inboxSuccessor(items, IB.sel, IB.lists);
+    if (next && IB.typed.has(IB.sel)) { IB.typed.set(next, IB.typed.get(IB.sel)); IB.typed.delete(IB.sel); }
+    if (next) IB.sel = next;
+    // The set just changed and its records are being read: the card that took over may be among
+    // them, so the selection waits for them rather than jumping to the top.
+    else if (newSet && IB.sel && IB.sel.startsWith("question/")) { /* drawn again once read */ }
+    else {
+      IB.sel = items.length ? items[0].key : null;
+      IB.open = false;
+    }
   }
   ibEl.classList.toggle("calm", !n);
   ibEl.classList.toggle("open", IB.open && !!IB.sel);
@@ -96,7 +110,7 @@ function renderInbox() {
   }
   ibPut(ibList, items.map(i => `<button type="button" class="qrow${i.key === IB.sel ? " on" : ""}" data-item="${esc(i.key)}">`
     + `<span class="qtop"><span class="tag${i.bad ? " bad" : ""}">${esc(i.tag)}</span>`
-    + `<span class="from">${esc([i.box || i.check, i.repo, ibItemOf(i)].filter(Boolean).join(" · "))}</span>`
+    + `<span class="from">${esc([i.box || i.check, i.repo, ibItemOf(i), ibChangedOf(i)].filter(Boolean).join(" · "))}</span>`
     + (i.secs === null ? `<span class="age"></span>` : agedSpan(i.secs, NX.queueAt, "age")) + `</span>`
     + `<span class="qtext">${esc(i.text)}</span>`
     // A failed check says what clears it in the list itself, so the list reads as what to do.
@@ -108,6 +122,8 @@ function renderInbox() {
 
 // The tracker item a question names, for its row, once its record is read.
 const ibItemOf = i => i.source === "question" ? inboxQuestion(inboxRecord(i, IB.lists)).item : "";
+// A question that took over another's card is marked changed in the list, where it kept its place.
+const ibChangedOf = i => i.source === "question" && (inboxRecord(i, IB.lists) || {}).supersedes ? "changed" : "";
 
 // Screen 14: nothing waiting is said, then what is working and what was decided today.
 function ibCalmHtml() {
@@ -136,7 +152,13 @@ function renderInboxDetail(item) {
   if (!item) { ibPut(ibDetail, ""); ibDetail.dataset.item = ""; return; }
   const record = inboxRecord(item, IB.lists);
   const answers = inboxAnswers(item, record);
-  const busy = IB.sending === item.key || (IB.restart && IB.restart.key === item.key) ? " disabled" : "";
+  // A card that changed in the last few seconds keeps its answers disabled until it stands still,
+  // and is drawn again then.
+  const changed = item.source === "question" ? inboxChanged(record, Date.now(), ibWhen) : null;
+  if (changed && !changed.still && !IB.stillTimer) {
+    IB.stillTimer = setTimeout(() => { IB.stillTimer = 0; renderInbox(); }, changed.waitMs + 50);
+  }
+  const busy = IB.sending === item.key || (IB.restart && IB.restart.key === item.key) || (changed && !changed.still) ? " disabled" : "";
   const b = item.box ? boxNamed(item.box) : null;
   const head = `<div class="phead idhead"><span class="tag${item.bad ? " bad" : ""}">${esc(item.tag)}</span>`
     + (item.box ? `<button type="button" class="idbox" data-open="${esc(item.box)}">${esc(item.box)}</button>` : `<span class="mono">${esc(item.check)}</span>`)
@@ -146,6 +168,14 @@ function renderInboxDetail(item) {
     + (item.box ? `<button type="button" class="btn" data-open="${esc(item.box)}">Open box</button>` : "")
     + `<button type="button" class="btn quiet idclose" data-close>Close <kbd>esc</kbd></button></div>`;
   let body = `<h2 class="idask">${esc(item.text)}</h2>`;
+  if (changed) {
+    const b4 = changed.before;
+    body += `<div class="idwhy idchanged"><span class="lab">${esc(changed.text)}</span>`
+      + (b4 ? `<details><summary>Its earlier version</summary><pre class="idinput idbefore">${esc(b4.question)}</pre>`
+        + (b4.options.length ? `<span class="dim">${esc(b4.options.join(" · "))}</span>` : "") + `</details>` : "")
+      + (changed.still ? "" : `<span class="dim">Your answers wait until it has stood still for five seconds.</span>`)
+      + `</div>`;
+  }
   if (item.why) body += `<div class="idwhy"><span class="lab">Its reason, in its own words</span><span>${esc(item.why)}</span></div>`;
   const about = item.source === "question" ? inboxQuestion(record).item : "";
   if (about) body += `<div class="idwhy iditem"><span class="lab">Tracker item</span><span><span class="mono">${esc(about)}</span>. Your answer is posted there as a comment as well.</span></div>`;
@@ -281,7 +311,12 @@ async function ibSend(item, send) {
     const r = await fetch(send.url, { method: send.method, headers: { "content-type": "application/json" }, body: JSON.stringify(send.body) });
     if (!r.ok) {
       const why = (await r.text().catch(() => "")).trim();
-      IB.said = { key: item.key, text: why || `Not recorded (HTTP ${r.status}).` };
+      let refusal = null;
+      try { refusal = JSON.parse(why); } catch { /* a refusal in words */ }
+      // The box withdrew or replaced the question before the press (SKEIN-1517).
+      const stale = inboxStale(refusal, ibWhen);
+      if (stale && stale.withdrawn) IB.typed.delete(item.key);
+      IB.said = { key: item.key, text: stale ? stale.text : why || `Not recorded (HTTP ${r.status}).` };
     } else {
       // Where a question's answer went, said once it is there (SKEIN-1375).
       const said = inboxAnswerSaid(item.box, (await r.json().catch(() => null) || {}).posted);

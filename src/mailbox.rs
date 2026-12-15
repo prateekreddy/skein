@@ -149,6 +149,10 @@ pub struct Answers {
     pub question: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
+    /// For `withdrawn` and `superseded`: the id of the box's envelope that ended the request, its
+    /// withdrawal or the request that replaced it (SKEIN-1517).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// The version of [`Answers`] skein writes.
@@ -164,11 +168,22 @@ pub const STATES: &[(&str, &[&str])] = &[
     ("disk", &["approved", "denied"]),
     (
         "question",
-        &["received", "answered", "dismissed", "refused"],
+        &[
+            "received",
+            "answered",
+            "dismissed",
+            "refused",
+            "withdrawn",
+            "superseded",
+        ],
     ),
     // An envelope in a box's outbox that skein refused before it could tell what it asked
     // (`crate::outbox`, SKEIN-1517): it could not be read, or names no kind skein reads there yet.
     ("envelope", &["refused"]),
+    // A box's withdrawal of one of its requests that came too late, or named nothing it can take
+    // back (SKEIN-1517). One that worked has no answer of its own: the request it took back reads
+    // `withdrawn`.
+    ("withdraw", &["refused"]),
 ];
 
 fn state_is_known(queue: &str, state: &str) -> bool {
@@ -337,6 +352,7 @@ pub fn send_answer(
         said: None,
         question: None,
         late: false,
+        by: None,
     };
     write_answer(box_name, &answers, &stamp_of(when)).map(|_| ())
 }
@@ -387,6 +403,7 @@ pub fn send_question_answer(
         said: label.map(str::to_string),
         question: Some(one_line_cut(question)),
         late: late && label.is_some(),
+        by: None,
     };
     write_answer(box_name, &answers, &stamp_of(when)).map(|_| ())
 }
@@ -409,6 +426,15 @@ pub fn answer_body(a: &Answers) -> String {
             ("refused", _) => format!(
                 "question {id}, refused: {}",
                 a.why.as_deref().unwrap_or("no reason given")
+            ),
+            ("withdrawn", _) => {
+                format!(
+                    "question {id} {quoted}, withdrawn: you took it back before the owner answered"
+                )
+            }
+            ("superseded", _) => format!(
+                "question {id} {quoted}, superseded by {}: the owner is asked that one instead",
+                a.by.as_deref().unwrap_or("a newer question")
             ),
             ("answered", Some(l)) if a.late => {
                 format!("question {id} {quoted}, answered late, after you had moved on: \"{l}\"")
@@ -471,6 +497,7 @@ pub fn answers_to(queue: &str, id: &str, state: &str) -> Answers {
         said: None,
         question: None,
         late: false,
+        by: None,
     }
 }
 
@@ -720,6 +747,7 @@ fn old_answers(body: &str) -> Option<Answers> {
         said: None,
         question: None,
         late: false,
+        by: None,
     };
     let id_ok = |id: &str| {
         !id.is_empty()
@@ -2105,6 +2133,7 @@ mod tests {
             said: None,
             question: None,
             late: false,
+            by: None,
         };
         let cases: Vec<(&str, Answers)> = vec![
             ("package request p1, granted", a("package", "p1", "granted")),

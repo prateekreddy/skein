@@ -364,6 +364,9 @@ export function inboxDecided(lists) {
     // `late`: the box had gone on to another turn when the answer reached it, and was told so.
     if (a.state === "answered") add(`Answered "${a.answer || ""}"${a.late ? ", after the box had moved on" : ""}`, a.question || "", a.box, a.decided);
     else if (a.state === "dismissed") add("Dismissed", a.question || "", a.box, a.decided);
+    // Taken back by the box before anyone answered (SKEIN-1517). A replaced one is not listed:
+    // its newer version is the card, and its answer is that one's.
+    else if (a.state === "withdrawn") add(`Withdrawn by ${a.box || "the box"}`, a.question || "", a.box, a.decided);
   }
   for (const p of (lists && lists.packages) || []) {
     const what = { approved: "Approved", installed: "Approved", failed: "Approved", denied: "Denied" }[p.state];
@@ -448,4 +451,67 @@ export function inboxStep(items, key, d) {
   const i = items.findIndex(x => x.key === key);
   if (i < 0) return items[0].key;
   return items[Math.max(0, Math.min(items.length - 1, i + d))].key;
+}
+
+// How long a card that changed keeps its answers disabled: until it has stood still this long, so
+// a box rewriting its question in a loop cannot have its newest version answered unseen
+// (docs/designs/one-outbox.md §4, flooding).
+export const INBOX_STILL_MS = 5000;
+
+// What a question's card says about the question it replaced or asks again (SKEIN-1517), or null
+// when it is neither. `now` is milliseconds; `when` turns an RFC 3339 time into the owner's own
+// clock time, such as 10:05.
+//
+// * `changed`: it took a waiting question's card. Its words, the version it replaced, and whether
+//   it has stood still for INBOX_STILL_MS (`still`), with how long until it has (`waitMs`).
+// * `again`: it names one already answered, dismissed, withdrawn or replaced, so it is a new
+//   question asked again.
+export function inboxChanged(record, now, when) {
+  if (!record) return null;
+  if (record.supersedes) {
+    const at = new Date(record.changed || "").getTime();
+    const waitMs = Number.isNaN(at) ? 0 : Math.max(0, at + INBOX_STILL_MS - now);
+    const before = record.before && typeof record.before === "object" ? record.before : null;
+    return {
+      text: `Changed by the box at ${Number.isNaN(at) ? "an unknown time" : when(record.changed)}`,
+      before: before ? { question: String(before.question || ""), options: Array.isArray(before.options) ? before.options.map(String) : [] } : null,
+      still: waitMs === 0,
+      waitMs,
+    };
+  }
+  const again = record.again && typeof record.again === "object" ? record.again : null;
+  if (again && again.state) {
+    const at = new Date(again.at || "").getTime();
+    return { text: `Asks again; the last request was ${again.state}${Number.isNaN(at) ? "" : ` at ${when(again.at)}`}`,
+      before: null, still: true, waitMs: 0 };
+  }
+  return null;
+}
+
+// What the card says when its answer was refused because the box withdrew or replaced the question
+// first (the answer route's 409, `{ stale, box, by, at }`), or null for any other refusal. `when`
+// is `inboxChanged`'s. A withdrawn question's typed answer goes with its card (the owner's answer
+// 4); a replaced one's card is its newer version, `by`.
+export function inboxStale(refusal, when) {
+  if (!refusal || typeof refusal !== "object") return null;
+  const box = String(refusal.box || "The box");
+  const at = new Date(refusal.at || "").getTime();
+  const time = Number.isNaN(at) ? "" : ` at ${when(refusal.at)}`;
+  if (refusal.stale === "withdrawn") return { text: `${box} withdrew this${time}. Nothing was sent.`, withdrawn: true, by: "" };
+  if (refusal.stale === "superseded") {
+    return { text: `${box} changed this${time}. Nothing was sent; answer its new version.`, withdrawn: false, by: String(refusal.by || "") };
+  }
+  return null;
+}
+
+// The item that took over a question's card, when the item `key` names is gone from `items`: the
+// question of the same box whose record says it supersedes that one. Its key, or null. So the
+// selection, and what the owner was typing, stay on the card as it changes (the owner's answer 3).
+export function inboxSuccessor(items, key, lists) {
+  const m = /^question\/([^/]*)\/(.+)$/.exec(String(key || ""));
+  if (!m || !Array.isArray(items)) return null;
+  const [, box, id] = m;
+  const next = items.find(i => i.source === "question" && i.box === box
+    && (inboxRecord(i, lists) || {}).supersedes === id);
+  return next ? next.key : null;
 }
