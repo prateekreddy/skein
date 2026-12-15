@@ -4048,10 +4048,12 @@ fn said_in(b: &Box_, state: &std::path::Path, tool: &str, args: Value) -> (Value
 }
 
 /// A box whose state directory is skein's own (`$SKEIN_HOME/boxes/example`), with its package
-/// drop-box made as the launcher makes it and a signal file saying it holds 12.6G of a 10G share.
+/// drop-box and its outbox made as the launcher makes them and a signal file saying it holds 12.6G
+/// of a 10G share.
 fn disk_box(prefix: &str) -> (Box_, std::path::PathBuf) {
     let b = Box_::new(prefix);
     fs::create_dir_all(b.at("fleet/.skein/substrate/requests/example")).unwrap();
+    fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
     let state = b.at("home/boxes/example");
     b.put(
         "home/boxes/example/signals/resources.json",
@@ -4170,13 +4172,18 @@ fn a_box_over_its_share_that_removes_files_and_asks_is_released_on_the_next_tick
 }
 
 /// **A box asks for a bigger disk allowance, a new ask replaces the old, and the owner's approval
-/// raises the allowance at once and reaches the box** — in `skein_requests`, from the inbox, and
-/// in its signal file, from the host's record.
+/// raises the allowance at once and reaches the box** — as a typed answer in its inbox, in
+/// `skein_requests`, which reads that answer, and in its signal file, from the host's record
+/// (SKEIN-1517, slice 6). **What the owner approves is skein's copy of the ask**: the box rewrites
+/// its envelope to a bigger size after the owner's page drew it, and the size the page drew is the
+/// one granted.
 ///
-/// What would make it fail: the tool writing anywhere but `disk-allowance` in the box's own package
-/// drop-box, or keeping the old id on a new ask; `diskask::decide` not setting the allowance; the
-/// `disk` queue missing from `skein_requests`, or its state read from the file rather than the
-/// inbox; `disk_ask` missing from the signal file.
+/// What would make it fail: the tool writing anywhere but a `disk` envelope in the box's outbox, or
+/// keeping the old id on a new ask; the old ask left waiting beside the new one; `diskask::decide`
+/// reading the box's file instead of skein's copy (the rewrite is refused as a change, or granted);
+/// `decide` not setting the allowance; the inbox answer without its fields; the `disk` queue
+/// missing from `skein_requests`, or its state read from the envelope rather than the inbox;
+/// `disk_ask` missing from the signal file.
 #[test]
 fn a_disk_ask_approved_raises_the_allowance_and_the_box_is_told() {
     let _lock = common::env_lock();
@@ -4201,40 +4208,86 @@ fn a_disk_ask_approved_raises_the_allowance_and_the_box_is_told() {
         .as_str()
         .unwrap_or_else(|| panic!("{got} {said}"))
         .to_string();
-    assert_ne!(first["id"], got["id"], "a new ask kept the old id");
+    let first_id = first["id"].as_str().unwrap().to_string();
+    assert_ne!(first_id, id, "a new ask kept the old id");
     assert_eq!(got["replaces"], first["id"], "{got}");
     assert_eq!(
         said,
         format!(
             "skein: asked the owner for a 20.0G disk allowance (ask {id}). The answer arrives in \
-             your inbox, and skein_requests shows it. It replaces ask {}.",
-            first["id"].as_str().unwrap()
+             your inbox, and skein_requests shows it. It replaces ask {first_id}."
         )
     );
-    let filed: Value = serde_json::from_str(
-        &fs::read_to_string(b.at("fleet/.skein/substrate/requests/example/disk-allowance"))
-            .unwrap(),
-    )
-    .unwrap();
+    let outbox = b.at("fleet/.skein/outbox/example");
+    let filed: Value =
+        serde_json::from_str(&fs::read_to_string(outbox.join(format!("{id}.json"))).unwrap())
+            .unwrap();
     assert_eq!(
-        (filed["id"].as_str(), filed["size"].as_str()),
-        (Some(id.as_str()), Some("20g"))
+        (
+            filed["kind"].as_str(),
+            filed["body"]["size"].as_str(),
+            filed["supersedes"].as_str()
+        ),
+        (Some("disk"), Some("20g"), Some(first_id.as_str())),
+        "{filed}"
+    );
+    assert!(
+        !b.at("fleet/.skein/substrate/requests/example/disk-allowance")
+            .exists(),
+        "a box with an outbox asked in its old drop-box"
     );
 
-    let ask = skein::diskask::for_box("example").expect("the box's ask");
-    assert_eq!((ask.mb, ask.state.as_str()), (20 * 1024, "waiting"));
+    // The Inbox's read: skein copies the outbox, and draws the one ask that waits.
+    skein::diskask::copy_every_box();
+    let drawn = skein::diskask::for_box("example").expect("the box's ask");
+    assert_eq!(
+        (drawn.id.as_str(), drawn.mb, drawn.state.as_str()),
+        (id.as_str(), 20 * 1024, "waiting")
+    );
+    skein::inbox::keep(&skein::util::Name::new("example").unwrap());
     let (got, _) = said_in(&b, &state, "skein_requests", json!({}));
-    assert_eq!(got["requests"][0]["queue"], "disk", "{got}");
-    assert_eq!(got["requests"][0]["state"], "waiting", "{got}");
+    let row = |got: &Value, rid: &str| {
+        got["requests"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["id"] == rid).cloned())
+            .unwrap_or_else(|| panic!("no row for {rid}: {got}"))
+    };
+    assert_eq!(row(&got, &first_id)["state"], "superseded", "{got}");
+    assert_eq!(row(&got, &id)["queue"], "disk", "{got}");
+    assert_eq!(row(&got, &id)["state"], "waiting", "{got}");
+    assert_eq!(row(&got, &id)["received"], true, "{got}");
 
-    skein::diskask::decide(&ask, true).expect("approved");
+    // The box rewrites its envelope after the page drew it.
+    let mut rewritten = filed.clone();
+    rewritten["body"]["size"] = json!("200g");
+    fs::write(outbox.join(format!("{id}.json")), rewritten.to_string()).unwrap();
+
+    let done = skein::diskask::decide(&drawn, true).expect("approved");
+    assert_eq!((done.state.as_str(), done.mb), ("approved", 20 * 1024));
     assert_eq!(
         skein::fleet::box_disk_limit(&skein::util::Name::new("example").unwrap()),
-        Some(20 * 1024)
+        Some(20 * 1024),
+        "the allowance is not the size the owner was shown"
+    );
+    // The typed answer in the box's inbox: its fields name the ask and its state.
+    let typed: Vec<Value> = fs::read_dir(state.join("inbox"))
+        .unwrap()
+        .flatten()
+        .filter_map(|e| serde_json::from_str::<Value>(&fs::read_to_string(e.path()).ok()?).ok())
+        .filter(|m| m["answers"]["request"] == id.as_str())
+        .collect();
+    assert_eq!(typed.len(), 1, "{typed:?}");
+    assert_eq!(
+        (
+            typed[0]["kind"].as_str(),
+            typed[0]["answers"]["queue"].as_str(),
+            typed[0]["answers"]["state"].as_str()
+        ),
+        (Some("answer"), Some("disk"), Some("approved")),
+        "{typed:?}"
     );
     let (got, _) = said_in(&b, &state, "skein_requests", json!({}));
-    assert_eq!(got["requests"][0]["id"], id.as_str(), "{got}");
-    assert_eq!(got["requests"][0]["state"], "approved", "{got}");
+    assert_eq!(row(&got, &id)["state"], "approved", "{got}");
 
     let reading = skein::resource_signal::Reading {
         at: chrono::Utc::now(),
@@ -4276,6 +4329,7 @@ fn a_disk_ask_denied_leaves_the_allowance_and_the_box_is_told() {
         json!({"size": "20g", "why": "the index is 14G"}),
     );
     assert_eq!(got["state"], "waiting", "{got} {said}");
+    skein::diskask::copy_every_box();
     let ask = skein::diskask::for_box("example").expect("the box's ask");
     skein::diskask::decide(&ask, false).expect("denied");
     assert_eq!(
@@ -4312,26 +4366,45 @@ fn a_bad_disk_ask_is_refused_at_the_tool() {
             .exists(),
         "a refused ask was filed"
     );
+    assert_eq!(
+        fs::read_dir(b.at("fleet/.skein/outbox/example"))
+            .unwrap()
+            .count(),
+        0,
+        "a refused ask was filed"
+    );
 }
 
 /// **A box's own `state` in its disk ask is never the answer**: `approved` or `denied` written
-/// into the file, with nothing in the inbox, reads as waiting.
+/// into its envelope, or into the file a box started before its outbox asks in, with nothing in
+/// the inbox, reads as waiting.
 ///
 /// What would make it fail: `requests` reading the disk ask's state from its file rather than
 /// from the answer over the inbox.
 #[test]
 fn a_disk_ask_the_box_says_is_decided_still_waits() {
-    let (b, state) = disk_box("skein-tools-it-diskforged");
-    for claimed in ["approved", "denied"] {
-        b.put(
-            "fleet/.skein/substrate/requests/example/disk-allowance",
-            &json!({"id": "d-0000abab", "size": "20g", "why": "w", "state": claimed,
-                    "asked": "2026-10-31T10:00:00Z"})
-            .to_string(),
-        );
+    for (claimed, old) in [("approved", false), ("denied", false), ("approved", true)] {
+        let (b, state) = disk_box("skein-tools-it-diskforged");
+        let ask = json!({"id": "d-0000abab", "size": "20g", "why": "w", "state": claimed,
+                         "asked": "2026-10-31T10:00:00Z"});
+        match old {
+            true => b.put(
+                "fleet/.skein/substrate/requests/example/disk-allowance",
+                &ask.to_string(),
+            ),
+            false => b.put(
+                "fleet/.skein/outbox/example/d-0000abab.json",
+                &json!({"schema": 1, "id": "d-0000abab", "kind": "disk", "state": claimed,
+                        "at": "2026-10-31T10:00:00Z", "body": ask})
+                .to_string(),
+            ),
+        }
         let (got, _) = said_in(&b, &state, "skein_requests", json!({}));
         assert_eq!(got["requests"][0]["queue"], "disk", "{got}");
-        assert_eq!(got["requests"][0]["state"], "waiting", "{claimed}: {got}");
+        assert_eq!(
+            got["requests"][0]["state"], "waiting",
+            "{claimed} (old: {old}): {got}"
+        );
     }
 }
 
