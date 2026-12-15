@@ -48,8 +48,11 @@ pub struct HealthCheck {
     /// answer is a place in the UI rather than a command, because "Settings → Fleet → memory" is
     /// the honest recipe for a setting and inventing a CLI for it would not be.
     ///
-    /// Empty for a satisfied or unknown check — there is nothing to fix, and nothing known to be
-    /// wrong. **Never empty for an unsatisfied one**, which the tests enforce rather than trust.
+    /// Empty for a satisfied check, and for an unknown one unless a step would settle the question:
+    /// `signals` for a box whose record does not say which side of the wall it is on, where a
+    /// restart writes the answer (SKEIN-1915). Such a step is reported, never driven, as nothing
+    /// acts on `Unknown` ([`Level`]). **Never empty for an unsatisfied one**, which the tests
+    /// enforce rather than trust.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub fix: String,
     /// **What leaving the fault costs** — the third part every command skein proposes carries
@@ -60,8 +63,8 @@ pub struct HealthCheck {
     /// person who cannot see the cost of "no" has not been given a choice, and a fault whose cost
     /// is unsaid reads as equally urgent as every other one on the list.
     ///
-    /// Empty exactly when `fix` is: a satisfied or unknown check proposes nothing, so there is
-    /// nothing to decline. **Never empty for an unsatisfied one** — [`HealthCheck::unsatisfied`]
+    /// Empty exactly when `fix` is: a check that proposes nothing has nothing to decline, and an
+    /// unknown one that proposes a step says what not taking it leaves unknown. **Never empty for an unsatisfied one** — [`HealthCheck::unsatisfied`]
     /// and [`HealthCheck::fails_also`] take it as an argument, and
     /// `every_fault_names_only_listed_commands_and_says_what_leaving_it_costs` builds every fault
     /// and reads what it says.
@@ -260,9 +263,9 @@ mod tests {
             !HealthCheck::unknown("x").is_fault(),
             "a question skein could not put is not an answer it got"
         );
-        // Only a fault carries a way out. A satisfied check has nothing to fix, and an unknown one
-        // has nothing KNOWN to fix — offering a remedy for a question skein could not put is how a
-        // diagnostic sends somebody to change a working setting.
+        // A satisfied check has nothing to fix, and an unknown one has nothing KNOWN to fix —
+        // offering a remedy for a question skein could not put is how a diagnostic sends somebody
+        // to change a working setting. An unknown one built with a step is below.
         assert!(HealthCheck::satisfied("x").fix.is_empty());
         assert!(HealthCheck::unknown("x").fix.is_empty());
         // Nor anything to decline: what leaving a fault costs is said only where a fault is.
@@ -278,6 +281,34 @@ mod tests {
         let destructive = HealthCheck::unsatisfied("x", "do y", "z stops").destroys();
         assert!(destructive.destructive && destructive.is_fault());
         assert!(!HealthCheck::unsatisfied("x", "do y", "z stops").destructive);
+    }
+
+    /// **An unknown check may carry the step that would settle it, and then also what not taking it
+    /// leaves unknown; it is still no fault** (SKEIN-1915). `signals` over a running box whose
+    /// record does not say which side of the wall it is on is the one built that way.
+    ///
+    /// **What would make this fail:** the unrecorded box counted as behind the wall or as a fault,
+    /// its restart dropped, or a step offered with nothing said about declining it.
+    #[test]
+    fn an_unknown_check_with_a_step_says_what_declining_it_leaves_and_is_no_fault() {
+        let wall = crate::health::SignalWall {
+            unscoped: Vec::new(),
+            unrecorded: vec!["acme-fox".to_string()],
+            workshop: Vec::new(),
+        };
+        let check = crate::health::signals_health(&wall);
+        assert_eq!(check.level, Level::Unknown, "{}", check.detail);
+        assert!(!check.is_fault());
+        assert!(
+            check.fix.contains("`skein restart acme-fox`"),
+            "{}",
+            check.fix
+        );
+        assert!(
+            check.if_declined.contains("acme-fox"),
+            "a step with nothing said about declining it: {:?}",
+            check.if_declined
+        );
     }
 
     /// The three states reach the cockpit under the names it renders.
