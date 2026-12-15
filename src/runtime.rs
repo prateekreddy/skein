@@ -335,6 +335,9 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
     // The repo's install lock (SKEIN-1431): `skein-lock [name] -- <argv>` runs the command under
     // an flock in the repo's tools area, which every box of the repo shares.
     ("bin/skein-lock", include_str!("plugin/bin/skein-lock")),
+    // The port claim (SKEIN-1872): `skein-port 4173` prints the port this box should serve on, so
+    // two boxes in the fleet's one network namespace never share one test server.
+    ("bin/skein-port", include_str!("plugin/bin/skein-port")),
     // The hooks module (SKEIN-1359): the file `hooks/hooks.json` names under `modules`, and one
     // file per feature it imports. Every file under `src/plugin/hooks/` is listed here, which
     // `every_hooks_module_file_ships` holds; the tests, the `$.state` contract and the tsconfig

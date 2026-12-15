@@ -71,6 +71,7 @@ exits with its status.
   whole CI run `--class ci`, training `--class train` and a WebKit build `--class webkit`.
 - The wait counts against your command's timeout: give a long job one that covers the queue too, or
   run it in the background.
+- Boxes share one network, so a fixed port such as Vite's 4173 may be another box's server: serve on `PORT=$(skein-port 4173)` with `--strictPort`, and point the test runner at `$PORT`.
 - Its last stderr line says what the job used. A job the owner stops from the cockpit exits 137: do
   not just run it again.
 - When skein needs this box to use less disk, memory or processes, it says so beside your prompt and
