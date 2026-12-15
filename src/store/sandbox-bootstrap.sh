@@ -138,6 +138,10 @@ done
 # name is a box the board can be asked to show and nothing will ever clean up — `delist_box` and
 # `destroy_box` remove a box's rows BY NAME, and no box is named after the sandbox. One is already
 # on disk, in sync's registry, from before this guard existed.
+#
+# Twice (SKEIN-1948). The entry skein reads is this box's own reports' `registry.json`, which no
+# other box can write. The store's `sandboxes.json` is every box of the repo's to write, so skein
+# reads nothing from it; it is kept for `mailbox.sh`, which asks it who in the repo can be mailed.
 branch="$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
 reg="$store/sandboxes.json"
 ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?')"
@@ -152,6 +156,18 @@ if [ -n "$vmid" ] && command -v jq >/dev/null 2>&1; then
           '.[$v] = ((.[$v] // {started:$t}) + {branch:$b, dir:$d, lastSeen:$t})' \
           "$reg" > "$tmp" 2>/dev/null; then mv "$tmp" "$reg"; else rm -f "$tmp"; fi
   ) 9>"$store/.sandboxes.lock" 2>/dev/null || true
+  # The same entry in this box's own reports, under box-status.sh's lock for it. None when the
+  # launcher made no reports for this box (one started before SKEIN-1896).
+  if own="$(skein_box_reports)"; then
+    (
+      flock -w 5 9 || exit 0
+      [ -s "$own/registry.json" ] || echo '{}' > "$own/registry.json"
+      tmp="$(mktemp "$own/.reg.XXXXXX")" || exit 0
+      if jq --arg b "$branch" --arg d "$root" --arg t "$ts" \
+            '({started:$t} + .) + {branch:$b, dir:$d, lastSeen:$t}' \
+            "$own/registry.json" > "$tmp" 2>/dev/null; then mv "$tmp" "$own/registry.json"; else rm -f "$tmp"; fi
+    ) 9>"$own/registry.lock" 2>/dev/null || true
+  fi
 fi
 
 # --- materialise the settings' enabled plugins (backgrounded) ------------------------------------

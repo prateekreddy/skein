@@ -510,9 +510,9 @@ pub fn registry_health() -> HealthCheck {
         .or_else(|| std::env::var_os("SKEIN_SHARED"))
         .is_some_and(|v| !v.is_empty());
     match load_registry() {
-        Ok((boxes, path)) => {
-            HealthCheck::satisfied(format!("{} ({} boxes)", path.display(), boxes.len()))
-        }
+        // Not how many boxes it lists: any box of the repo can write that file, and the boxes skein
+        // knows are each one's own reports (SKEIN-1948, `registry::all_sandboxes`).
+        Ok((_, path)) => HealthCheck::satisfied(path.display().to_string()),
         Err(error) if repos_registered => HealthCheck::satisfied(format!(
             "not in use — {} repos are managed directly ({error})",
             crate::repos::load_repos().len()

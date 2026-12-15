@@ -1,4 +1,5 @@
-//! A box writes its own reports, and can neither write nor see another box's (SKEIN-1896).
+//! A box writes its own reports, and can neither write nor see another box's (SKEIN-1896,
+//! SKEIN-1948).
 
 use super::*;
 
@@ -15,11 +16,17 @@ use super::*;
 /// root, and tries to make reports under a third name. Read back from outside: `web-main`'s own
 /// turn state arrived, `other-main`'s is the byte-for-byte file it wrote, and nothing else exists.
 ///
+/// The same for its hook heartbeat (SKEIN-1948), whose existence alone is what tells the board a
+/// box's hooks were ever wired (`signals::hook_health`): it was in the store's `hook-log/`, so a
+/// box could make a neighbour whose hooks never fired look healthy. The probe as `other-main`
+/// leaves none, nor does an append by hand, and nothing is written into the store's `hook-log/`.
+///
 /// **What would make it fail**: the launcher binding `.skein/reports` writable instead of
 /// `.skein/reports/<box>` (the hand-written forgery lands, and so does the probe's, as
 /// `other-main`'s `working`); no tmpfs over `.skein/reports` (`other-main`'s file is listed); the
 /// tmpfs left writable (a third box's reports can be made); `box-status.sh` writing anywhere but
-/// the box's own reports (`web-main` reports nothing).
+/// the box's own reports (`web-main` reports nothing); `box-status.sh`'s heartbeat put back in
+/// the store (`hook-log/other-main.jsonl` appears there).
 #[test]
 fn a_box_cannot_write_another_boxs_turn_state() {
     if !bwrap_works() {
@@ -62,7 +69,8 @@ done
 echo "listed other-main: [$(ls -A "$r/other-main" 2>/dev/null | tr '\n' ' ')]"
 echo "listed reports: [$(ls -A "$r" 2>/dev/null | tr '\n' ' ')]"
 if printf '{"status":"working","box":"other-main"}' >"$r/other-main/turn.json" 2>/dev/null; then echo "wrote other-main"; else echo "could not write other-main"; fi
-if mkdir "$r/third-main" 2>/dev/null; then echo "made third-main"; else echo "could not make third-main"; fi"#,
+if mkdir "$r/third-main" 2>/dev/null; then echo "made third-main"; else echo "could not make third-main"; fi
+if printf '{"script":"box-status","ok":true}\n' >>"$r/other-main/hook-log.jsonl" 2>/dev/null; then echo "beat for other-main"; else echo "could not beat for other-main"; fi"#,
         &[
             tree.to_string_lossy().into_owned(),
             probe,
@@ -106,5 +114,23 @@ if mkdir "$r/third-main" 2>/dev/null; then echo "made third-main"; else echo "co
     assert!(
         !reports.join("third-main").exists(),
         "a box made reports under another name:\n{said}"
+    );
+
+    // The heartbeat (SKEIN-1948): this box's own arrived, and nothing beat for the neighbour.
+    assert!(
+        reports.join("web-main/hook-log.jsonl").exists(),
+        "the box's own hook heartbeat did not arrive:\n{said}"
+    );
+    assert!(
+        !reports.join("other-main/hook-log.jsonl").exists(),
+        "a box wrote another box's hook heartbeat:\n{said}"
+    );
+    assert!(
+        said.contains("could not beat for other-main"),
+        "a box could append to another box's hook heartbeat:\n{said}"
+    );
+    assert!(
+        !store.join("hook-log").exists(),
+        "a heartbeat went into the repo's store, which every box of the repo can write:\n{said}"
     );
 }

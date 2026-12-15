@@ -408,7 +408,7 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 /// narrative signal and its current task.
 ///
 /// The last two are live for the same reason the rest are, and a later box of the same name is
-/// who reads them (SKEIN-761). `hook-log/<name>.jsonl` is read only for whether it exists
+/// who reads them (SKEIN-761). The `hook-log.jsonl` report is read only for whether it exists
 /// (`signals::hook_health`), so a dead box's heartbeat told a new box's row its hooks were wired
 /// before one had fired. `skein/boot/<name>.json`, which the kit writes at each start, is read
 /// as this box's start (`signals::probe_is_stale`, the store health check), and a destroyed box's
@@ -431,9 +431,15 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 ///
 /// Best-effort — a missing file is fine, and this is called for a box that may already be gone.
 ///
-/// Deliberately NOT deleted here: journals/<name>.md, diffs/<name>.* and telemetry/<name>.jsonl. A --clone's own working tree (and its .skein/journal.md) dies with the
-/// box, so the store copies are the only durable record of what that box did — they feed the
-/// cross-run workflow/process learn-loop and must outlive the box, not just its live session.
+/// Its `diff.json`, `journal.md` and `registry.json` reports too (SKEIN-1948): each is what the
+/// board shows of this box, its badge, what it says comes next, its branch, and a later box of the
+/// name would show the dead box's.
+///
+/// Deliberately NOT deleted here: the store's journals/<name>.md, diffs/<name>.* and
+/// telemetry/<name>.jsonl, which skein does not read. A --clone's own working tree (and its
+/// .skein/journal.md) dies with the box, so the store copies are the only durable record of what
+/// that box did — they feed the cross-run workflow/process learn-loop and must outlive the box, not
+/// just its live session.
 /// Nor `skein/handoff-snapshots/<name>/`: nothing has written there since SKEIN-1289 (a takeover's
 /// snapshot went to the box's host-only state directory after SKEIN-1258, and none is made since
 /// SKEIN-1511) and nothing reads it, so a
@@ -441,7 +447,6 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 /// inspect or delete (`src/store/README.md`), not this box's state.
 fn forget_box_files(store: &Path, name: &str) {
     for p in [
-        store.join("hook-log").join(format!("{name}.jsonl")),
         store
             .join("skein")
             .join("boot")
@@ -468,6 +473,11 @@ fn forget_box_files(store: &Path, name: &str) {
         LAUNCH,
         SESSION,
         TASK,
+        HOOK_LOG,
+        DIFF,
+        JOURNAL,
+        REGISTRY,
+        REGISTRY_LOCK,
     ] {
         let _ = fs::remove_file(report(name, file));
     }
@@ -1874,14 +1884,17 @@ mod tests {
             r#"{"demo-task":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
-        fs::create_dir_all(store.join("hook-log")).unwrap();
         fs::create_dir_all(store.join("skein").join("boot")).unwrap();
         let files = |name: &str| {
             use crate::reports::*;
             fs::create_dir_all(box_reports_dir(name)).unwrap();
             [
                 // SKEIN-761: the heartbeat and the boot report are live too.
-                store.join("hook-log").join(format!("{name}.jsonl")),
+                report(name, HOOK_LOG),
+                // SKEIN-1948: the badge, the journal and the registry entry are this box's too.
+                report(name, DIFF),
+                report(name, JOURNAL),
+                report(name, REGISTRY),
                 store
                     .join("skein")
                     .join("boot")

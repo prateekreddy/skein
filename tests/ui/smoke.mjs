@@ -65,10 +65,13 @@ async function makeFixture() {
   fs.symlinkSync(path.join(ws, "docs"), path.join(ws, "linked"));  // a symlink to a directory
   const bare = path.join(root, "bare-clone");
   fs.mkdirSync(bare, { recursive: true });
-  fs.writeFileSync(path.join(root, "sandboxes.json"), JSON.stringify({
-    [BOX]: { branch: "main", dir: ws, lastSeen: new Date().toISOString(), status: "" },
-    [STOPPED]: { branch: "master", dir: bare, lastSeen: new Date().toISOString(), status: "" },
-  }));
+  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
+  // Each box's registry entry, in its own reports under the fleet root (SKEIN-1948).
+  for (const [name, entry] of [[BOX, { branch: "main", dir: ws }], [STOPPED, { branch: "master", dir: bare }]]) {
+    const reports = path.join(root, "fleet", ".skein", "reports", name);
+    fs.mkdirSync(reports, { recursive: true });
+    fs.writeFileSync(path.join(reports, "registry.json"), JSON.stringify({ ...entry, lastSeen: new Date().toISOString() }));
+  }
   // Stand-in for sbx: the cockpit asks it for the fleet, and must never reach the real one.
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);

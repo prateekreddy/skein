@@ -110,9 +110,6 @@ fn store_freshly_created(store: &Path) -> Result<bool, String> {
         "handoffs",
         // narrative signal per box (box-session.sh): the headline / fork-detector / digest source
         "sessions",
-        // per-box hook heartbeats (every probe appends one line per firing) — how the cockpit
-        // distinguishes "hooks broken" from "box quiet"; see hook_health in load_views
-        "hook-log",
         "skein/launch",
         "skein/bin",
         "memory",

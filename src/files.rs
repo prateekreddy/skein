@@ -673,15 +673,16 @@ mod tests {
         fs::create_dir_all(&ws).unwrap();
         fs::write(ws.join("README.md"), "# hi").unwrap();
         let reg = home.join("sandboxes.json");
+        fs::write(&reg, "{}").unwrap();
+        pins.set("SKEIN_REGISTRY", &reg);
+        // The checkout the box registered, in its own reports (SKEIN-1948).
+        pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        fs::create_dir_all(crate::reports::box_reports_dir("bx")).unwrap();
         fs::write(
-            &reg,
-            format!(
-                r#"{{"bx":{{"branch":"b","dir":"{}","lastSeen":"","status":""}}}}"#,
-                ws.display()
-            ),
+            crate::reports::report("bx", crate::reports::REGISTRY),
+            format!(r#"{{"branch":"b","dir":"{}","lastSeen":""}}"#, ws.display()),
         )
         .unwrap();
-        pins.set("SKEIN_REGISTRY", &reg);
         pins.set("SKEIN_LS_CMD", "false");
         assert!(
             list_box_files("bx", "").is_ok(),
@@ -750,10 +751,15 @@ mod tests {
         // one pointing INSIDE it is an ordinary directory, and must list as one
         let _ = std::os::unix::fs::symlink(dir.join("docs"), dir.join("linked"));
         let reg = dir.parent().unwrap().join("sandboxes.json");
+        fs::write(&reg, "{}").unwrap();
+        // The checkout the box registered, in its own reports (SKEIN-1948).
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir_tmp.join("fleet"));
+        fs::create_dir_all(crate::reports::box_reports_dir("bx")).unwrap();
         fs::write(
-            &reg,
+            crate::reports::report("bx", crate::reports::REGISTRY),
             format!(
-                r#"{{"bx":{{"branch":"b","dir":"{}","lastSeen":"2026-01-01T00:00:00Z","status":""}}}}"#,
+                r#"{{"branch":"b","dir":"{}","lastSeen":"2026-01-01T00:00:00Z"}}"#,
                 dir.display()
             ),
         )

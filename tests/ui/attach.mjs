@@ -98,9 +98,11 @@ async function fixture() {
   fs.mkdirSync(path.join(home, "places"), { recursive: true });
   fs.mkdirSync(path.join(root, "boxhome"), { recursive: true });
   fs.mkdirSync(path.join(root, "fleet", BOX), { recursive: true });
-  fs.writeFileSync(path.join(root, "sandboxes.json"), JSON.stringify({
-    [BOX]: { branch: "main", dir: ws, lastSeen: new Date().toISOString(), status: "" },
-  }));
+  fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
+  // The box's registry entry, in its own reports under the fleet root (SKEIN-1948).
+  fs.mkdirSync(path.join(root, "fleet", ".skein", "reports", BOX), { recursive: true });
+  fs.writeFileSync(path.join(root, "fleet", ".skein", "reports", BOX, "registry.json"),
+    JSON.stringify({ branch: "main", dir: ws, lastSeen: new Date().toISOString() }));
   fs.writeFileSync(path.join(home, "config.json"), "{}");
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);

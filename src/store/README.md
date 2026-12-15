@@ -87,8 +87,9 @@ Managed by skein (don't edit):
     skein/         the probe + machinery scripts + launch specs.
                    skein/imports/ contains audit receipts for explicit shared-home imports.
     mailbox/  status/  tasks/  journals/   per-box runtime. journals/<vmid>.md is a Stop-hook copy
-                   of that box's own .skein/journal.md — the only way the host can see it for a
-                   clone-mode box (its private clone isn't otherwise visible to the host at all).
+                   of that box's own .skein/journal.md, kept as the repo's record of past runs.
+                   skein reads none of it: every box of the repo can write here, so the copy the
+                   board reads is the one in the box's own reports (SKEIN-1948).
     telemetry/     telemetry/<vmid>.jsonl — one line per turn, appended by box-token-usage.sh:
                    {ts, input, output, cache_read, cache_creation, total, duration_secs, tools}:
                    token usage + tool-call counts (e.g. {"Bash":2,"Read":1}) summed from the turn's
@@ -97,7 +98,7 @@ Managed by skein (don't edit):
                    journal.md's free prose) so cost/usage stays reviewable across a box's whole
                    lifetime — feeds the same cross-run learn-loop as journals/diffs. Never deleted
                    when a box is torn down (a --clone's own transcript dies with it; this is the
-                   only durable record).
+                   only durable record). skein reads none of it.
     sessions/      sessions/<vmid>.json — the box's narrative signal (box-session.sh): the last
                    assistant message at Stop, or the prompt it's blocked on at Notification. This
                    is what the cockpit's inbox headline, fork-detector, and session digest read.
@@ -106,10 +107,10 @@ Managed by skein (don't edit):
     tasks/         tasks/<vmid>.json — the box's in-progress TodoWrite item (box-task.sh), what its
                    row says it is doing. Overwritten at each TodoWrite, and removed when the box is
                    destroyed, for the reason sessions/ is.
-    hook-log/      hook-log/<vmid>.jsonl — one heartbeat line per probe firing (appended before any
-                   real work, size-rotated). How the cockpit tells "hooks broken" apart from "box
-                   quiet": a Running box with no heartbeat and no status has dark hooks and gets a
-                   "⚠ no signals" badge.
+    hook-log/      no longer written or read (SKEIN-1948): each box's heartbeat is in its own
+                   reports, <fleet root>/.skein/reports/<box>/, which no other box can write. skein
+                   moves what is left here once, at its start. The same holds for diffs/, the
+                   board's diff badge.
     handoffs/      briefs from the removed takeover (SKEIN-1511), with one-shot pending copies
                    runtime. Native provider transcripts remain separate; replacement boxes receive
                    a bounded context export while the original remains natively resumable.
@@ -124,7 +125,11 @@ Managed by skein (don't edit):
                    gitignored files into every checkout. Ones left in an old store are yours:
                    move what you still want from shared-rw/ to ../shared-home/.
 
-Everything under `journals/`, `diffs/`, and `telemetry/` deliberately **outlives** the box
-that wrote it — skein's box-teardown path only ever cleans up *live* state (turn-status, launch
-spec, hook-log heartbeat, boot report, narrative signal, current task), never these per-box histories. That's what makes them useful for reviewing past runs, not
-just the live one.
+Everything under `journals/` and `telemetry/` deliberately **outlives** the box that wrote it —
+skein's box-teardown path only ever cleans up *live* state (launch spec, boot report, and the box's
+own reports), never these per-box histories. That's what makes them useful for reviewing past runs,
+not just the live one.
+
+`sandboxes.json` is each box's entry as it started, kept for `mailbox.sh` inside a box to know who
+it can mail. skein reads none of it: the registry it shows is each box's own reports'
+`registry.json` (SKEIN-1948).

@@ -1879,6 +1879,12 @@ mod tests {
             // A UserPromptSubmit hook's stdout is injected into the prompt, so it must stay empty.
             assert!(out.stdout.is_empty(), "{box_name} {mode} wrote to stdout");
         };
+        // Each box's own reports, which the launcher makes and the probe never does (SKEIN-1896),
+        // under the fleet root `box_shell` gives the script.
+        let reports = store_tmp.join(".box-script/fleet/.skein/reports");
+        for name in ["alpha", "beta"] {
+            fs::create_dir_all(reports.join(name)).unwrap();
+        }
         report("alpha", "working");
         report("beta", "waiting");
 
@@ -1892,18 +1898,15 @@ mod tests {
         assert_eq!(status("alpha")["status"], "working");
         assert_eq!(status("beta")["status"], "waiting");
         assert!(
-            !store.join("status").join("skein-fleet.json").exists()
-                && !reports.join("skein-fleet").exists(),
+            !reports.join("skein-fleet").exists(),
             "a box must never report under the name of the sandbox holding it"
         );
         // The heartbeat is per box too: hook health that pools every box into one log cannot say
-        // WHICH box's probes have gone quiet, which is the only question it is asked.
+        // WHICH box's probes have gone quiet, which is the only question it is asked. In each
+        // box's own reports, where no other box can write it (SKEIN-1948).
         for name in ["alpha", "beta"] {
             assert!(
-                store
-                    .join("hook-log")
-                    .join(format!("{name}.jsonl"))
-                    .exists(),
+                reports.join(name).join("hook-log.jsonl").exists(),
                 "{name} left no heartbeat"
             );
         }
@@ -2589,6 +2592,10 @@ mod tests {
         ensure_store(&store).unwrap();
         fs::create_dir_all(tree.join(".claude")).unwrap();
         std::os::unix::fs::symlink(store.join("skein"), tree.join(".claude/skein")).unwrap();
+        // The box's own reports, which the launcher makes, under the fleet root `box_shell` gives
+        // the script: where the badge goes (SKEIN-1948).
+        let reports = home.join(".box-script/fleet/.skein/reports/b1");
+        fs::create_dir_all(&reports).unwrap();
         let out = box_shell(&home)
             .arg(store.join("skein").join("bin").join("box-diff.sh"))
             .env("SKEIN_BOX", "b1")
@@ -2597,17 +2604,16 @@ mod tests {
             .expect("run box-diff.sh");
         assert!(out.status.success());
         let stat: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(store.join("diffs").join("b1.json")).unwrap())
-                .unwrap();
+            serde_json::from_str(&fs::read_to_string(reports.join("diff.json")).unwrap()).unwrap();
         assert_eq!(
             stat["files"], 1,
             "only the box's own file, not develop's two: {stat}"
         );
         // The shortstat is all it writes: the patch and the commit list had no reader (SKEIN-1803).
-        for gone in ["b1.patch", "b1.commits"] {
+        for gone in ["diffs/b1.patch", "diffs/b1.commits", "diffs/b1.json"] {
             assert!(
-                !store.join("diffs").join(gone).exists(),
-                "box-diff.sh still writes {gone}, which nothing reads"
+                !store.join(gone).exists(),
+                "box-diff.sh still writes {gone} into the store, which nothing reads"
             );
         }
     }
