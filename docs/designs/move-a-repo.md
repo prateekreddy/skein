@@ -86,7 +86,7 @@ move recorded by a command run beside the server.
 The source asks the target for room, both switches and whether it already has a repo with this id
 or a box with any of these keys. Each refusal is said in the dialog and nothing is touched. On the
 source it lists the repo's boxes, which are running, which are mid-turn, the heavy jobs running
-(`src/jobs.rs:2162` is what stops one), and the containers.
+(`src/jobs.rs:2163` is what stops one), and the containers.
 
 ### 2. Stop the repo here: archive it, and mark where it is going
 
