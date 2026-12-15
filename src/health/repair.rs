@@ -11,9 +11,10 @@
 //!
 //! **Read where the repairs keep their outcome, never re-run.** The fleet repair runs once per
 //! start and its outcome is recorded here by the server ([`record_fleet_heal`]); the watchdog keeps
-//! its own state, which [`crate::dockerd::snapshot`] reads. A process that runs neither — `skein
-//! doctor` — has nothing to report, and says so as `unknown` rather than `satisfied`: it did not
-//! look.
+//! its own state, which [`crate::dockerd::snapshot`] reads. A process that ran no fleet repair —
+//! `skein doctor` — reads the last server start's from [`START_RECORD`] instead, and says when it
+//! was and whether that server is the one running now (SKEIN-1905); with no record to read it says
+//! `unknown` rather than `satisfied`: it did not look.
 
 use super::*;
 use std::sync::Mutex;
@@ -99,10 +100,108 @@ pub fn repairs_health() -> HealthCheck {
                     .collect::<Vec<_>>()
             })
         });
-    repairs_from(heal.as_ref(), ssh.as_ref(), &crate::dockerd::snapshot())
+    // Only a process that ran no repair of its own reads the record: the server's own report is
+    // about the repair it ran, which is the one the record says too.
+    let last = heal.is_none().then(last_start);
+    repairs_from(
+        heal.as_ref(),
+        last.as_ref(),
+        ssh.as_ref(),
+        &crate::dockerd::snapshot(),
+    )
 }
 
-/// The check, from the fleet repair's outcome (`None`: not run in this process), the move to
+/// The last server start's fleet repair, as [`record_start`] wrote it: for a process that ran none
+/// of its own, which is `skein doctor` (SKEIN-1905).
+#[derive(Debug, Clone)]
+pub(crate) struct LastStart {
+    /// What the repair came to, in the server's words.
+    pub outcome: Result<(), String>,
+    /// When the record was written, as `2026-12-15 09:41 UTC, 3m ago`.
+    pub when: String,
+    /// The server process that wrote it.
+    pub pid: u32,
+    /// Whether that process is a skein server running now; `None` where this machine has no
+    /// `/proc` to ask.
+    pub running: Option<bool>,
+}
+
+impl LastStart {
+    /// `at 2026-12-15 09:41 UTC, 3m ago, by pid 812, the server running now`.
+    fn said(&self) -> String {
+        let whose = match self.running {
+            Some(true) => "the server running now",
+            Some(false) => "a server that is no longer running",
+            None => "and whether it is still running could not be read here",
+        };
+        format!("at {}, by pid {}, {whose}", self.when, self.pid)
+    }
+}
+
+/// Read [`START_RECORD`] under `$SKEIN_HOME`. `Err` says why there is nothing to report, in words
+/// that finish "…and {err}".
+pub(crate) fn last_start() -> Result<LastStart, String> {
+    let at = crate::config::skein_home().join(START_RECORD);
+    let text = fs::read_to_string(&at).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            format!("no server start has recorded one at {}", at.display())
+        }
+        _ => format!(
+            "the record of the last start, {}, could not be read ({e})",
+            at.display()
+        ),
+    })?;
+    let unreadable = |what: &str| {
+        format!(
+            "the record of the last start, {}, {what}: {}",
+            at.display(),
+            text.trim()
+        )
+    };
+    let record: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| unreadable(&format!("is not JSON ({e})")))?;
+    let pid = record["pid"]
+        .as_u64()
+        .and_then(|p| u32::try_from(p).ok())
+        .ok_or_else(|| unreadable("names no process"))?;
+    let outcome = match record["fleet_repair"]["ok"].as_bool() {
+        Some(true) => Ok(()),
+        Some(false) => Err(record["fleet_repair"]["error"]
+            .as_str()
+            .unwrap_or("the server recorded no reason")
+            .to_string()),
+        None => return Err(unreadable("says nothing about the fleet repair")),
+    };
+    let written = fs::metadata(&at)
+        .and_then(|m| m.modified())
+        .map_err(|e| unreadable(&format!("has no time it was written ({e})")))?;
+    let stamp: chrono::DateTime<chrono::Utc> = written.into();
+    let age = std::time::SystemTime::now()
+        .duration_since(written)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Ok(LastStart {
+        outcome,
+        when: format!("{}, {}", stamp.format("%Y-%m-%d %H:%M UTC"), ago(age)),
+        pid,
+        running: a_server_runs_as(pid),
+    })
+}
+
+/// Whether `pid` is a skein server running now: a process by that number whose name is
+/// `skein-server`. A pid alone is not enough, since a number is reused once its process is gone.
+fn a_server_runs_as(pid: u32) -> Option<bool> {
+    if !Path::new("/proc/self/comm").exists() {
+        return None;
+    }
+    Some(
+        fs::read_to_string(format!("/proc/{pid}/comm"))
+            .is_ok_and(|name| name.trim().starts_with("skein-server")),
+    )
+}
+
+/// The check, from the fleet repair's outcome (`None`: not run in this process), the last server
+/// start's record of it (read only when this process ran none; `Err` says why there is none), the move to
 /// HTTPS's (`None` likewise; `Ok` holds the repos it could not move that are still registered so),
 /// and the docker watchdog's snapshot (`null`: not running in this process).
 ///
@@ -111,9 +210,17 @@ pub fn repairs_health() -> HealthCheck {
 /// are said, the fleet repair first because it ran first.
 pub(crate) fn repairs_from(
     heal: Option<&Result<(), String>>,
+    last: Option<&Result<LastStart, String>>,
     ssh: Option<&Result<Vec<crate::repos::SshLeft>, String>>,
     docker: &serde_json::Value,
 ) -> HealthCheck {
+    // The repair this process ran, or else the one the last server start recorded, with when and
+    // whose to say beside it.
+    let recorded = match (heal, last) {
+        (None, Some(Ok(l))) => Some(l),
+        _ => None,
+    };
+    let heal = heal.or(recorded.map(|l| &l.outcome));
     let docker_failed = docker
         .get("failed")
         .and_then(|f| f.as_str())
@@ -123,11 +230,20 @@ pub(crate) fn repairs_from(
     // Each failure's diagnosis, its way out, and what leaving it costs.
     let mut faults: Vec<(String, String, String)> = Vec::new();
     if let Some(Err(e)) = heal {
+        let started = match recorded {
+            None => "When skein started, it tried to bring the fleet sandbox's box launcher and \
+                     shared memory ceilings up to date with this build"
+                .to_string(),
+            Some(l) => format!(
+                "When skein's server last started ({}), it tried to bring the fleet sandbox's \
+                 box launcher and shared memory ceilings up to date with its build",
+                l.said()
+            ),
+        };
         faults.push((
             format!(
-                "When skein started, it tried to bring the fleet sandbox's box launcher and \
-                 shared memory ceilings up to date with this build, and that failed: {}. Boxes \
-                 may start with the old launcher or run under the old ceilings until it works.",
+                "{started}, and that failed: {}. Boxes may start with the old launcher or run \
+                 under the old ceilings until it works.",
                 e.trim().trim_end_matches('.')
             ),
             "restart skein's server, which runs this repair again as it starts; until then, \
@@ -213,9 +329,13 @@ pub(crate) fn repairs_from(
     }
     let restarts = docker.get("restarts").and_then(|n| n.as_u64()).unwrap_or(0);
     let said: Vec<String> = [
-        heal.map(|_| {
-            "the fleet sandbox was brought up to date with this build when skein started"
-                .to_string()
+        heal.map(|_| match recorded {
+            None => "the fleet sandbox was brought up to date with this build when skein started"
+                .to_string(),
+            Some(l) => format!(
+                "the fleet sandbox was brought up to date when skein's server last started ({})",
+                l.said()
+            ),
         }),
         ssh.map(|_| "every repo is reached over HTTPS".to_string()),
         docker_watched.then(|| match restarts {
@@ -228,10 +348,15 @@ pub(crate) fn repairs_from(
     .flatten()
     .collect();
     match said.is_empty() {
-        true => HealthCheck::unknown(
-            "no repair has run in this process: skein's server makes them, and this report was \
-             not built by it",
-        ),
+        true => HealthCheck::unknown(match last {
+            Some(Err(why)) => format!(
+                "no repair has run in this process: skein's server makes them as it starts, and \
+                 {why}"
+            ),
+            _ => "no repair has run in this process: skein's server makes them, and this report \
+                  was not built by it"
+                .to_string(),
+        }),
         false => HealthCheck::satisfied(said.join("; ")),
     }
 }
@@ -254,7 +379,7 @@ mod tests {
     #[test]
     fn a_failed_repair_says_what_it_tried_and_what_happened() {
         let heal = Err("reapplying the shared ceilings in fleet: exit 1".to_string());
-        let check = repairs_from(Some(&heal), None, &watched("", 0));
+        let check = repairs_from(Some(&heal), None, None, &watched("", 0));
         assert!(
             check.is_fault(),
             "a failed fleet repair is not a fault: {check:?}"
@@ -278,6 +403,7 @@ mod tests {
         let check = repairs_from(
             Some(&Ok(())),
             None,
+            None,
             &watched("sudo: a password is required", 2),
         );
         assert!(
@@ -296,7 +422,7 @@ mod tests {
         assert!(!check.fix.is_empty());
 
         // Both at once: both said, each with its own way out.
-        let check = repairs_from(Some(&heal), None, &watched("no such file", 0));
+        let check = repairs_from(Some(&heal), None, None, &watched("no such file", 0));
         assert!(check.detail.contains("exit 1.") && check.detail.contains("no such file."));
         assert!(
             check.fix.contains("restart skein's server")
@@ -362,7 +488,7 @@ mod tests {
     /// reporting `satisfied` for something it never looked at.
     #[test]
     fn a_repair_that_worked_or_never_ran_here_is_not_a_fault() {
-        let check = repairs_from(Some(&Ok(())), None, &watched("", 3));
+        let check = repairs_from(Some(&Ok(())), None, None, &watched("", 3));
         assert_eq!(check.level, Level::Satisfied, "{check:?}");
         assert!(
             check.detail.contains("restarted it 3 times"),
@@ -371,8 +497,110 @@ mod tests {
         );
         assert!(check.fix.is_empty());
 
-        let check = repairs_from(None, None, &serde_json::Value::Null);
+        let check = repairs_from(None, None, None, &serde_json::Value::Null);
         assert_eq!(check.level, Level::Unknown, "{check:?}");
+    }
+
+    /// **`skein doctor` reports the last server start's repair from its record: when, what it came
+    /// to, and whether that server is the one running now** (SKEIN-1905). It used to say `unknown`
+    /// for a repair the server had recorded.
+    ///
+    /// The "server" is a shell script named `skein-server` that waits on its stdin, so its process
+    /// name is the one a real server has; it ends when its stdin closes or it is killed, and the
+    /// guard does both on every way out. What would make this fail: the record not read (the
+    /// check stays `unknown`), its error, time or pid not said, the liveness read from the pid
+    /// alone (the dead server still reads as running), or a missing record not naming its path.
+    #[test]
+    fn doctor_reports_the_last_starts_repair_and_whose_it_was() {
+        struct Server(std::process::Child);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let script = home.join("skein-server");
+        std::fs::write(&script, "#!/bin/sh\nread x\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let server = Server(
+            std::process::Command::new(&script)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let pid = server.0.id();
+        let record = |repair: serde_json::Value| {
+            std::fs::write(
+                home.join(START_RECORD),
+                json!({ "pid": pid, "addr": "127.0.0.1:7878", "build": "b", "fleet_repair": repair })
+                    .to_string(),
+            )
+            .unwrap();
+        };
+        let error = "/x/.skein/box-session.sh should be a file of mode 755 that skein installs in \
+                     the directory /x/.skein, but /x/.skein is not a directory (mkdir: Already exists)";
+        record(json!({ "ok": false, "error": error }));
+        // The script has to be running, not just spawned, for its name to be read.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while a_server_runs_as(pid) != Some(true) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let check = repairs_health();
+        assert!(check.is_fault(), "{check:?}");
+        assert!(
+            check
+                .detail
+                .starts_with("When skein's server last started (at ")
+                && check.detail.contains(&format!(
+                    "s ago, by pid {pid}, the server running now), it tried to bring"
+                ))
+                && check
+                    .detail
+                    .contains(&format!("and that failed: {error}. Boxes")),
+            "{}",
+            check.detail
+        );
+
+        drop(server);
+        let check = repairs_health();
+        assert!(
+            check.detail.contains(&format!(
+                "by pid {pid}, a server that is no longer running)"
+            )),
+            "{}",
+            check.detail
+        );
+
+        record(json!({ "ok": true }));
+        let check = repairs_health();
+        assert_eq!(check.level, Level::Satisfied, "{check:?}");
+        assert!(
+            check.detail.starts_with(
+                "the fleet sandbox was brought up to date when skein's server last started (at "
+            ),
+            "{}",
+            check.detail
+        );
+
+        std::fs::remove_file(home.join(START_RECORD)).unwrap();
+        let check = repairs_health();
+        assert_eq!(check.level, Level::Unknown, "{check:?}");
+        assert!(
+            check.detail.contains(&format!(
+                "no server start has recorded one at {}",
+                home.join(START_RECORD).display()
+            )),
+            "{}",
+            check.detail
+        );
     }
 
     /// The watchdog's snapshot carries the failure under the name this check reads, and clears it
@@ -406,14 +634,14 @@ mod tests {
         watch.look();
         alive.store(false, Ordering::SeqCst);
         watch.look();
-        let check = repairs_from(None, None, &watch.snapshot());
+        let check = repairs_from(None, None, None, &watch.snapshot());
         assert!(
             check.is_fault() && check.detail.contains("sudo: a password is required"),
             "{check:?}"
         );
         spawn_ok.store(true, Ordering::SeqCst);
         watch.look();
-        let check = repairs_from(None, None, &watch.snapshot());
+        let check = repairs_from(None, None, None, &watch.snapshot());
         assert!(
             !check.is_fault(),
             "a daemon brought back still reads as failed: {check:?}"
