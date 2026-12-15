@@ -1,5 +1,10 @@
 # A privileged host act is done by a warden that can, or the person is prompted
 
+**Superseded on 2026-12-15 by [warden-audits-and-observes.md](warden-audits-and-observes.md).** The
+warden no longer creates, destroys or publishes anything. It audits and observes, and keeps an SSH
+tunnel open pending the owner's answer on SKEIN-1515. What follows is the record as it was, kept for
+its reasoning. Its `file:line` citations name the code as it stood then.
+
 **Decision.** The host warden (`warden/`) and prompting the person to type a command are two live
 routes to the same privileged host acts: creating and destroying the fleet, publishing or
 unpublishing a port, and keeping an SSH tunnel to another of the person's machines (SKEIN-1752) and ending it when that machine is forgotten (SKEIN-1794). The rule is per act, not a mode: a running warden that has the capability
@@ -31,11 +36,11 @@ day are the ones who never turned it on (`src/warden_client.rs:1199-1206`).
 
 **Enforced at.**
 
-- `src/warden_client.rs:1230` — `perform`, the rule, which every privileged caller goes through:
-  `src/machine/tunnel.rs:314`. The resize's destroy was another until it was deleted, never having
+- `src/warden_client.rs:836` — `perform`, the rule, which every privileged caller goes through:
+  `src/machine/tunnel.rs:317`. The resize's destroy was another until it was deleted, never having
   been reachable past its refusal (SKEIN-1811), and the fleet create another until its route,
   which nothing posted to, was deleted (SKEIN-1826).
-- `src/warden_client.rs:1153` — `Prompt`, whose three fields are the three parts.
-- `src/warden_client.rs:1946` — the test that every act's prompt carries all three, and renders the
+- `src/warden_client.rs:806` — `Prompt`, whose three fields are the three parts.
+- `src/warden_client.rs:1331` — the test that every act's prompt carries all three, and renders the
   cost of declining where it can be seen.
 - `docs/architecture.md:612` — §8, the warden's design.

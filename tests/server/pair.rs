@@ -991,7 +991,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     );
 
     // Forgotten with no warden to ask: the person is given the line that ends their ssh, with why
-    // and what declining costs (SKEIN-1794, `docs/decisions/warden-or-prompt.md`).
+    // and what declining costs (SKEIN-1794, `docs/decisions/warden-audits-and-observes.md`).
     let mini_id = fleet_id(&mini_home);
     let (status, gone) = http_delete(&max, &format!("/api/machine/peers/{mini_id}"));
     assert_eq!(status, 200, "{gone}");
@@ -1097,7 +1097,7 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
                         }
                     }
                 }
-                let reply = r#"{"state":"ran","ok":true,"said":"kept"}"#;
+                let reply = r#"{"ok":true,"said":"kept"}"#;
                 let _ = write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",

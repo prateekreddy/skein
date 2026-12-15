@@ -339,7 +339,7 @@ await check("the walk says the sandbox answers, because it does", async () => {
 });
 
 // **The warden is on the walk as information, never as a step** (SKEIN-1184,
-// docs/decisions/warden-or-prompt.md). Without one skein shows the person the command, so a fleet
+// docs/decisions/warden-audits-and-observes.md). Without one skein shows the person the command, so a fleet
 // without one is ready.
 //
 // Fails on: `frChecks` leaving the warden's line out, or a warden step added to

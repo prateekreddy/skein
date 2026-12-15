@@ -149,7 +149,7 @@ async function fsForget(id) {
       let answer = {};
       try { answer = JSON.parse(text); } catch { /* said as a forget without its told */ }
       if (answer.dismissed) F.said = "";
-      else { F.said = fleetForgetDone(peer, answer); F.tone = answer.told && answer.told.told === "unreachable" ? "bad" : "ok"; F.tunnel = fleetForgetTunnel(answer); }
+      else { F.said = fleetForgetDone(peer, answer); F.tone = answer.told && answer.told.told === "unreachable" ? "bad" : "ok"; F.tunnel = fleetForgetTunnel(answer); fsForgetWatch(); }
       F.id = "";
     }
   } catch (e) {
@@ -271,11 +271,33 @@ function fsTunnelPromptHtml(p, key) {
 // What became of a forgotten machine's tunnel, and the line to end its ssh when nobody did.
 function fsForgetTunnelHtml() {
   const T = FS.forget.tunnel;
-  if (!T) return "";
+  if (!T) return `<div id="fsforgettunnel"></div>`;
   return `<div id="fsforgettunnel"><div class="bssaid ${T.tone}">${esc(T.said)}</div>`
     + fsTunnelPromptHtml(T.prompt, "forget")
     + (T.prompt && T.prompt.wardenSaid ? `<div class="bshint dim">The warden was asked first: ${esc(T.prompt.wardenSaid)}</div>` : "")
     + `</div>`;
+}
+
+// After the line to end a forgotten machine's ssh is shown, the page looks through the tunnel every
+// two seconds and replaces the line once nothing answers (SKEIN-1515), the way a join waits for a
+// tunnel to come up. Only while Fleet is on screen and the line is still the one shown.
+let fsForgetTimer = 0;
+function fsForgetWatch() {
+  if (fsForgetTimer || !(FS.forget.tunnel && FS.forget.tunnel.watch)) return;
+  fsForgetTimer = setInterval(async () => {
+    const T = FS.forget.tunnel;
+    if (!T || !T.watch || !fsEl || fsEl.hidden) { clearInterval(fsForgetTimer); fsForgetTimer = 0; return; }
+    const r = await fetch("/api/machine/tunnel/up", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(T.watch),
+    }).then(x => x.json()).catch(() => null);
+    if (FS.forget.tunnel !== T) return;
+    const w = fleetForgetTunnelWatched(r);
+    if (!w.done) return;
+    FS.forget.tunnel = { said: w.said, prompt: null, tone: w.tone };
+    clearInterval(fsForgetTimer); fsForgetTimer = 0;
+    const el = document.getElementById("fsforgettunnel");
+    if (el) el.outerHTML = fsForgetTunnelHtml();
+  }, 2000);
 }
 
 function fsTunnelsInner() {

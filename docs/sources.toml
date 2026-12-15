@@ -174,10 +174,9 @@ reaches = {}
 reaches = { doorway = 1, fleet = 5, github = 1, health = 2, machine = 2, place = 1, repos = 1, tracking = 3, "warden/serve" = 2, warden_client = 3 }
 
 [sbx]
-# The warden's two are the point of the whole component: `warden/doer` is where `sbx create` and
-# `sbx rm -f` are spelled, and nothing reaches them without a human at the host approving the
-# operation (§8.1). `warden/sightings` is the read-only listing (`sbx ls --json`), which decides
-# nothing.
+# The warden's one is the read-only listing, `warden/sightings` (`sbx ls --json`), which decides
+# nothing. `warden/doer` spelled `sbx create` and `sbx rm -f` until SKEIN-1515 deleted them: the
+# warden runs no `sbx` that changes anything.
 #
 # The three skein units were invisible until the pattern was corrected: skein does not spawn `sbx`
 # with `Command::new` — it goes through `run_capture_for` and friends — so the checker had been
@@ -225,7 +224,7 @@ reaches = { doorway = 1, fleet = 5, github = 1, health = 2, machine = 2, place =
 # those scripts is a line handed to a person to type on the host: `bootstrap.sh`'s `say` lines and
 # the `cat >&2` heredoc that closes the install. The scripts run inside the sandbox, which has no
 # `sbx` to run.
-reaches = { health = 2, "warden/doer" = 1, "warden/sightings" = 1 }
+reaches = { health = 2, "warden/sightings" = 1 }
 
 [ssh]
 # Not a Source: the road an `http` reach to another of the person's machines may take (SKEIN-1752,

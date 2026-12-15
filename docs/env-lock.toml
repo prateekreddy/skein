@@ -25,8 +25,6 @@
 #   * `src/knock::the_grace_is_overridable_for_tests_and_sane_without_one` — took the lock. Its old
 #     comment argued that being the only reader made it safe; that argument is now the reason
 #     recorded against it, not a licence.
-#   * `warden/src/doer::a_doer_without_an_approver_...` — took the crate's own lock. It mutates
-#     `$PATH`, which decides what every spawn in the process resolves to.
 #
 # Keep the file. An allow-list that a gate reads is the thing that makes the next entry a decision
 # somebody makes on purpose; deleting it would make the next unlocked write silent again.

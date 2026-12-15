@@ -1,26 +1,19 @@
-//! `skein-warden` — the host service that owns fleet create and destroy (architecture §8).
+//! `skein-warden` — the host service that audits and observes, and keeps SSH tunnels open
+//! (architecture §8, SKEIN-1515).
 //!
 //! Run it on the host, outside the fleet. It listens on loopback and on each Docker bridge, and
 //! never on `0.0.0.0`; see [`skein_warden::serve`] for the measurement that decided that.
 //!
 //! Its state lives under the volume root — `{$SKEIN_HOME | ~/.skein}/warden/`, the derivation
 //! [`skein_warden::home`] explains, `$SKEIN_WARDEN_HOME` overriding for tests and development —
-//! and it is **a thing to back up** (§8.2): the outcome store is what makes a retried destroy
-//! safe, and the audit log is the only account of the fleet's privileged operations that skein
-//! did not write itself.
+//! and its audit log is the only account of the fleet's privileged operations that skein did not
+//! write itself.
 
 use skein_warden::approval::Console;
 use skein_warden::audit::Log;
 use skein_warden::doer::{Approver, Unattended};
-use skein_warden::outcome::Store;
 use skein_warden::serve::{bind, Warden};
 use std::sync::Arc;
-use std::time::Duration;
-
-/// How long an outcome is kept. Past it an operation id is answered `unknown` rather than re-run,
-/// for as long as the host is as that operation would have left it; see the note in `outcome.rs`
-/// on why age drops the answer and keeps the id.
-const RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 fn main() {
     use skein_warden::serve::WHERE_SKEIN_LOOKS;
@@ -69,7 +62,6 @@ fn main() {
     // than exited leaves its `ssh` running, and the next one's `ssh` for the same tunnel would
     // fail to bind the port the orphan still holds. After the bind, so a second warden that cannot
     // take the port exits without touching the first one's tunnels.
-    #[cfg(any(feature = "tunnel", feature = "untunnel"))]
     for ended in skein_warden::tunnel::reap_left_behind() {
         eprintln!("skein-warden: ended {ended}, which a warden before this one left running");
     }
@@ -81,7 +73,7 @@ fn main() {
         .collect::<Vec<_>>();
 
     // The controlling terminal, if there is one. `/dev/tty` failing to open is not an error to
-    // handle — it is the answer "nobody is here", and a warden with nobody at it refuses every doer
+    // handle — it is the answer "nobody is here", and a warden with nobody at it refuses every tunnel
     // rather than finding some other way to say yes. See `approval.rs`.
     let (approver, surface): (Box<dyn Approver>, &str) = match Console::at_the_terminal() {
         Some(console) => (Box::new(console), "this terminal"),
@@ -89,27 +81,18 @@ fn main() {
     };
 
     let warden = Arc::new(Warden {
-        store: Store::new(record.join("outcomes"), RETENTION),
         log: Log::new(record.join("audit.jsonl")),
         approver,
-        doorway: skein_warden::flooding::Doorway::new(),
         secret: skein_warden::secret::Secret::kept_in(&home),
     });
 
     eprintln!(
-        "skein-warden: listening on {} — capabilities: {}",
+        "skein-warden: listening on {} — it records what skein reports, lists this host's \
+         sandboxes, and keeps the SSH tunnels you approve",
         match addrs.is_empty() {
             true => "?".to_string(),
             false => addrs.join(", "),
         },
-        match skein_warden::capability::linked().as_slice() {
-            [] => "none built".to_string(),
-            linked => linked
-                .iter()
-                .map(|c| c.name())
-                .collect::<Vec<_>>()
-                .join(", "),
-        }
     );
 
     // **And the pairing said at the moment somebody moves the VOLUME.**
@@ -153,8 +136,9 @@ fn main() {
         );
     }
     eprintln!(
-        "skein-warden: state in {} — back this up; it is what makes a retried destroy safe",
-        home.display()
+        "skein-warden: secret in {}, record in {}",
+        home.display(),
+        record.display()
     );
     // Said at start, because the two failures look identical from a client: a warden that refuses
     // everything and a warden nobody is talking to both read as "the warden is not working".
@@ -173,7 +157,7 @@ fn main() {
     match surface {
         "none" => eprintln!(
             "skein-warden: no controlling terminal, so there is nobody to approve anything and \
-             every doer refuses. Run it where a person can answer it."
+             every tunnel is refused. Run it where a person can answer it."
         ),
         at => eprintln!(
             "skein-warden: approvals are asked at {at}, and answered by typing the operation id"

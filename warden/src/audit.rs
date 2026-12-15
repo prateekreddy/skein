@@ -1,8 +1,7 @@
 //! The audit sink: what the warden was asked, what was approved, by whom (§5, §14).
 //!
-//! **Never compilable-out.** §8.3 makes this and fleet observation the deliberate exception to
-//! §12.10: a capability that *performs* something may be left unbuilt; one that only *reports* may
-//! not, or the design loses the ability to see and to account for itself.
+//! **One of the two things the warden is for** (§8.3, SKEIN-1515): it audits and it observes. A
+//! warden that could not account for itself would have lost the reason to run one.
 //!
 //! It takes skein's own approval decisions as well as the warden's, and the reason is one sentence:
 //! **skein cannot audit itself.** A log skein writes is a log a compromised skein edits. This one is
@@ -48,11 +47,9 @@ pub const THE_WARDEN: &str = "warden";
 
 /// Move a record left under the volume to the host-side home the warden keeps now (SKEIN-218).
 ///
-/// The audit log and the outcomes lived under [`crate::home()`] — which follows the volume root,
-/// for the secret's sake — until delivery 4c made that volume something skein reads and writes
-/// from inside the fleet. Two things are wrong with leaving them there, and only one of them is
-/// about history: an audit log the audited thing can rewrite is not a record, and an OUTCOME the
-/// audited thing can write is an *answer the warden will then serve* as its own.
+/// The audit log lived under [`crate::home()`] — which follows the volume root, for the secret's
+/// sake — until delivery 4c made that volume something skein reads and writes from inside the
+/// fleet, and an audit log the audited thing can rewrite is not a record.
 ///
 /// So the move is part of the fix, not a courtesy. It runs only for a fully derived pair of homes:
 /// under either override the operator has said where these go, and moving somebody's production
@@ -76,7 +73,6 @@ pub fn adopt_left_behind(volume_home: &Path, record: &Path) {
         &volume_home.join("audit.jsonl"),
         &record.join("audit.jsonl"),
     );
-    move_outcomes(&volume_home.join("outcomes"), &record.join("outcomes"));
 }
 
 /// One file, if it is there and nothing is at the destination.
@@ -103,23 +99,6 @@ fn move_file(old: &Path, new: &Path) {
             new.display()
         ),
     }
-}
-
-/// The outcomes directory: flat, `<id>.json` per answer, so a file-by-file fallback is the whole
-/// of it. Merged into whatever is already at the destination rather than refused, because an id
-/// that exists at both ends is the same operation and the destination's copy is the newer one.
-fn move_outcomes(old: &Path, new: &Path) {
-    let Ok(entries) = std::fs::read_dir(old) else {
-        return;
-    };
-    if std::fs::create_dir_all(new).is_err() {
-        return;
-    }
-    for entry in entries.flatten() {
-        move_file(&entry.path(), &new.join(entry.file_name()));
-    }
-    // Only when it is empty — a directory that still holds something is one this did not finish.
-    let _ = std::fs::remove_dir(old);
 }
 
 /// The host-side log.
@@ -243,7 +222,7 @@ mod tests {
         assert_eq!(entries.len(), 2);
     }
 
-    /// A record left on the volume is moved off it, outcomes included (SKEIN-218).
+    /// A record left on the volume is moved off it (SKEIN-218).
     #[test]
     fn a_record_left_on_the_volume_does_not_stay_there() {
         let _g = crate::env_lock();
@@ -259,8 +238,6 @@ mod tests {
         let record = scratch("host-record");
         std::fs::create_dir_all(&volume).unwrap();
         std::fs::write(volume.join("audit.jsonl"), "{\"what\":\"approved\"}\n").unwrap();
-        std::fs::create_dir_all(volume.join("outcomes")).unwrap();
-        std::fs::write(volume.join("outcomes/op-1.json"), "{}").unwrap();
 
         adopt_left_behind(&volume, &record);
 
@@ -268,16 +245,11 @@ mod tests {
             !volume.join("audit.jsonl").exists(),
             "the log is still on the volume, where the audited thing can rewrite it"
         );
-        assert!(
-            !volume.join("outcomes/op-1.json").exists(),
-            "an outcome is still on the volume, where skein could write one the warden then serves"
-        );
         assert_eq!(
             std::fs::read_to_string(record.join("audit.jsonl")).unwrap(),
             "{\"what\":\"approved\"}\n",
             "the history did not travel"
         );
-        assert!(record.join("outcomes/op-1.json").exists());
 
         // An overridden home is the operator saying where these live; nothing is moved out of it.
         let over = scratch("overridden");

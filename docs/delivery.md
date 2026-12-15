@@ -153,11 +153,14 @@ at that point, and they were the two `ports` calls — `existing_forwards` reads
 `fleet` no longer contains a call that changes anything on the host.
 **It is none now**: the login lost its host arm (SKEIN-576), and the read, which could not run in
 the fleet, went too (SKEIN-1811).
+**And the warden's doers are gone too** (SKEIN-1515): the create, destroy, publish and unpublish
+endpoints, the outcome store, the compiled-out capabilities and the doorway were deleted, and the
+warden audits and observes and keeps an SSH tunnel open
+(`docs/decisions/warden-audits-and-observes.md`). What this step built is history from here on.
 
-**This is an operational change and not only an internal one: a host with no warden running cannot
-create or resize a fleet.** Deliberately — an unreachable warden does not fall back to running `sbx`
-here, because that fallback would be taken on exactly the day something was wrong. The failure names
-the fix and gives the line to run by hand.
+**This was an operational change and not only an internal one: a host with no warden running could
+not create or resize a fleet.** That stopped being true when create and resize became the person's
+lines (SKEIN-1811, SKEIN-1826). skein still never falls back to running `sbx` itself.
 
 Three things this step found that the plan did not have. The **create environment** was going to be
 lost in the move (`DOCKER_SANDBOXES_ROOT_SIZE` is the difference between a 20 GB fleet and a 200 GB
@@ -412,7 +415,7 @@ assumed, because "the API is a stable seam" is true of transport and false of se
 avoidable risk in the plan.
 
 **What runs in parallel from the start:** the component library, the GitHub module (already
-self-contained since `gh` was dropped), and the warden's two removable capability modules.
+self-contained since `gh` was dropped), and the warden.
 
 **Where parallel branches meet, expect `line-cite-check` to be red at the merge and green on every
 branch that went into it** (SKEIN-937). Line shifts compose; citations are addresses; so the red
@@ -718,11 +721,11 @@ check is a claim about some build, and twice they have been pinned on the wrong 
    `skein-server` still holding :7878 with no doorway above it means `PR_SET_PDEATHSIG` did not take
    in that image; nothing on the port for two seconds or more means the supervisor's delay is not
    conditional in that shell.
-2. **A squatter is refused, not published to.** Bind :7878 from inside a box, then restart
-   `skein-server` with a warden answering: its log carries the refusal naming architecture §9.4,
-   and the warden is asked for no `sbx ports … --publish`. *Failure means* the check was a TCP connect, which a squatter accepts exactly
-   as the doorway does. skein publishes nothing itself (SKEIN-576), and undoing a mapping is a line a
-   person runs.
+2. **A squatter is not taken for the doorway.** Bind :7878 from inside a box, then restart
+   `skein-server`: `door_holds_port` answers no, because the doorway's stamp is not on the port.
+   *Failure means* the check was a TCP connect, which a squatter accepts exactly as the doorway
+   does. skein publishes nothing itself (SKEIN-576), and since SKEIN-1515 nothing asks the warden
+   to publish either: the create line's `-p 7878:7878` is the only publish.
 3. **The volume a serving fleet mounts is covered.** From inside any ordinary box (the workshop box
    is exempt by design), `cat "$SKEIN_HOME/private/api-token"`, `ls "$SKEIN_HOME/credentials"` and `ls
    "$SKEIN_HOME/private/github-pats"` all fail, while the box's own store, checkout and git token still
@@ -733,12 +736,12 @@ check is a claim about some build, and twice they have been pinned on the wrong 
    names both filesystems with their percentages, and past 85% names what to clear on each. Compare
    with `du -sxm` over the boxes and `df -Pm /` in the sandbox: a disagreement larger than a box's
    churn means the in-fleet walk measures something `du` does not.
-5. **The warden's record is off the volume.** On the host, the audit log and outcomes are under
-   `~/.skein-warden/` and the warden directory under `$SKEIN_HOME` holds the secret and nothing else.
+5. **The warden's record is off the volume.** On the host, the audit log and its tunnels' pids are
+   under `~/.skein-warden/` and the warden directory under `$SKEIN_HOME` holds the secret and nothing else.
    *Failure means* the record sits where the thing being audited can rewrite it. And skein and the
    warden each read their own environment: point one at a volume with `SKEIN_HOME` and not the
    other, and every request is refused for a mismatched secret, which reads as a broken warden
-   rather than as a disagreement — skein then prompts for each privileged command instead.
+   rather than as a disagreement — skein then shows the tunnel's line instead.
 6. **Turn state is attributed to its box.** A running box's `<store>/status/<box>.mod.json` carries
    `"box":"<that box>"`, and one naming another box or none is read as no signal. Its hook edge,
    `<store>/status/<box>.json`, carries the same; one without it is accepted on purpose, so a box on

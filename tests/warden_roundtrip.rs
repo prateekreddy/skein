@@ -1,10 +1,10 @@
-//! skein asks, a person approves, `sbx` runs — the whole of delivery step 3, end to end.
+//! skein and the real warden, end to end: what skein reports is recorded, what the host has is
+//! seen, a tunnel is kept after a person approves it, and the fleet's own acts are never sent.
 //!
-//! Both callers exercised, which was the argument for building the warden before anything moved.
-//! Nothing here is stubbed except `sbx` itself: the warden is the real binary, built and started;
-//! the approval is a real one typed at a real terminal; and skein reaches it through
-//! `warden_client`, the same path `ensure_fleet` takes and `resize_fleet` took until SKEIN-1811
-//! deleted it.
+//! Nothing here is stubbed except `sbx` and `ssh` themselves: the warden is the real binary, built
+//! and started; an approval is a real one typed at a real terminal; and skein reaches it through
+//! `warden_client`. The `sbx` doers are gone (SKEIN-1515): the warden audits and observes, and
+//! keeps a tunnel open.
 //!
 //! **Under a pty, and that is the point rather than a detail.** The warden's approval surface is
 //! `/dev/tty` — it opens it, or it decides nobody is there and refuses everything (§8.1). A test
@@ -165,7 +165,7 @@ impl Read for Draining {
 }
 
 #[test]
-fn skein_asks_the_warden_a_person_approves_and_sbx_runs_once() {
+fn skein_reports_and_looks_through_the_warden_and_never_sends_it_the_fleet() {
     // No longer alone in its file: the tunnel test below sets the same variables.
     let _env = common::env_lock();
     if !have("cargo") {
@@ -219,17 +219,11 @@ fn skein_asks_the_warden_a_person_approves_and_sbx_runs_once() {
     let mut cmd = CommandBuilder::new(warden_bin.to_str().unwrap());
     cmd.env("SKEIN_WARDEN_PORT", ASK_THE_OS);
     cmd.env("SKEIN_WARDEN_HOME", root.join("state").to_str().unwrap());
-    // **The listing follows the create**, because the retry below is answered from the record only
-    // while the sandbox the create made is still on the host (SKEIN-1493). It was a fixed
-    // `printf '[]'`: a host on which the fleet never appears, where the honest answer to the retry
-    // is to ask again. `recording_sbx` keeps no host, so the listing is read off what it logged.
+    // A host with the fleet on it. `sbx` itself is the recording stand-in, so a doer that ran
+    // anything would show in its log.
     cmd.env(
         "SKEIN_WARDEN_LS_CMD",
-        format!(
-            "if grep -q '^argv create' '{log}' 2>/dev/null; then \
-             printf '[{{\"name\":\"skein-fleet\"}}]'; else printf '[]'; fi",
-            log = log.display()
-        ),
+        r#"printf '[{"name":"skein-fleet"}]'"#,
     );
     cmd.env(
         "PATH",
@@ -241,7 +235,7 @@ fn skein_asks_the_warden_a_person_approves_and_sbx_runs_once() {
     );
     let mut child = pty.slave.spawn_command(cmd).expect("start the warden");
     let mut screen = pty.master.try_clone_reader().expect("read the pty");
-    let mut keyboard = pty.master.take_writer().expect("write to the pty");
+    let _keyboard = pty.master.take_writer().expect("write to the pty");
 
     let mut seen = String::new();
     // **The message says which failure this was** (SKEIN-436). It used to blame the terminal for
@@ -297,93 +291,76 @@ fn skein_asks_the_warden_a_person_approves_and_sbx_runs_once() {
          this box is the normal state"
     );
 
-    // ---- skein's side: the same call `ensure_fleet` makes ----
+    // ---- skein's side ----
     //
     // The secret is read from the warden's home, so skein has to be looking at the same one — which
-    // is the join this test now covers. `warden_client` takes the path from the environment rather
-    // than from `config`, deliberately: a client that had to ask `config` anything is a client the
-    // thing it is talking about could shape. It holds `env_lock` for the whole run, so setting it here
-    // races nothing.
-    // Bound after `root`, so both names stop pointing into the scratch tree before it is removed.
+    // is the join this test covers. It holds `env_lock` for the whole run, so setting it here races
+    // nothing.
     let mut pins = env_pins();
     pins.set("SKEIN_WARDEN_HOME", root.join("state"));
-    // `$SKEIN_HOME` for the same reason and under the same lock: `create_argv` below
-    // resolves it, and `config::skein_home` refuses an unpinned test rather than answering with the
-    // real `~/.skein` (SKEIN-626). Inside this scratch, so what the argv is built from is this
-    // test's, not the machine's.
     pins.set("SKEIN_HOME", root.join("skein-home"));
-    // And `$SKEIN_FLEET_ROOT` with it. `create_argv` is documented to stay pure of the fleet root
-    // and resolves only `fleet_kit_dir` under `$SKEIN_HOME`, so this pin
-    // changes no argv today; unpinned it would be `/boxes`, and the argv this test asserts on is
-    // exactly the one that creates a fleet sandbox.
     pins.set("SKEIN_FLEET_ROOT", root.join("boxes"));
     let warden = skein::warden_client::Warden::at("127.0.0.1", port);
-    // The REAL argv, from the function that builds it, rather than a hand-written stand-in. A
-    // fixture holding part of an argv is what let the warden prepend a second verb and a second
-    // name to every create while three assertions in this file stayed green (SKEIN-456).
+
+    // It observes: what `sbx ls` lists on the host, through the warden.
+    let seen_by_skein = warden.look().expect("the warden answered the listing");
+    assert_eq!(seen_by_skein.sandboxes, ["skein-fleet"]);
+
+    // It audits: what skein reports lands in the warden's log, as a claim by skein.
+    warden
+        .record("op-rt", "destroyed box", "rt-box")
+        .expect("the warden recorded the report");
+    let audit = std::fs::read_to_string(root.join("state/audit.jsonl")).unwrap_or_default();
+    assert!(
+        audit.contains("\"what\":\"destroyed box\"") && audit.contains("\"reported_by\":\"skein\""),
+        "what skein reported is not in the warden's log:\n{audit}"
+    );
+
+    // **The fleet's create and destroy are never sent to it** (SKEIN-1515): each is the person's
+    // line, and nothing reaches the warden's terminal or `sbx`.
     let argv = skein::fleet::create_argv("skein-fleet", &["/h/.skein".to_string()]);
-    let env: Vec<(String, String)> = vec![("DOCKER_SANDBOXES_ROOT_SIZE".into(), "200g".into())];
-
-    let asking = {
-        let (argv, env) = (argv.clone(), env.clone());
-        std::thread::spawn(move || {
-            skein::warden_client::Warden::at("127.0.0.1", port).create("skein-fleet", &argv, &env)
-        })
-    };
-
-    // ---- the person's side ----
+    for act in [
+        skein::warden_client::Act::Create {
+            sandbox: "skein-fleet".into(),
+            argv: argv.clone(),
+            env: Vec::new(),
+        },
+        skein::warden_client::Act::Destroy {
+            sandbox: "skein-fleet".into(),
+        },
+    ] {
+        match skein::warden_client::perform_through(&warden, &act) {
+            skein::warden_client::Performed::Prompt(prompt) => assert!(
+                prompt.command.contains("sbx ") && prompt.warden_said.is_none(),
+                "{prompt:?}"
+            ),
+            other => panic!("{act:?} was done by the warden: {other:?}"),
+        }
+    }
+    // And the endpoints themselves are gone, which is what a skein older than this would meet.
+    for gone in ["create", "destroy", "publish", "unpublish"] {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let secret = std::fs::read_to_string(root.join("state/secret")).unwrap_or_default();
+        write!(
+            stream,
+            "POST /v1/{gone} HTTP/1.1\r\nHost: x\r\n{}: {}\r\nContent-Length: 2\r\n\r\n{{}}",
+            skein::warden_client::SECRET_HEADER,
+            secret.trim()
+        )
+        .unwrap();
+        let mut said = String::new();
+        let _ = stream.read_to_string(&mut said);
+        assert!(
+            said.starts_with("HTTP/1.1 404"),
+            "/v1/{gone} answered: {said}"
+        );
+    }
     assert!(
-        wait_for(&mut screen, &mut seen, "Type the operation id"),
-        "no approval was put to the terminal:\n{seen}"
-    );
-    // What is on the screen is what will run — including the environment, which is most of what
-    // this command does. An approval that showed the argv and not the disk size would be showing a
-    // 20 GB create as a 200 GB one.
-    assert!(
-        seen.contains("DOCKER_SANDBOXES_ROOT_SIZE=200g"),
-        "the environment was not in what the person was shown:\n{seen}"
-    );
-    // The whole line, not a phrase inside it. `contains("sbx create skein-fleet")` was true of
-    // `sbx create skein-fleet create --name skein-fleet …`, which is what the warden really ran and
-    // what sbx rejects — its usage is `sbx create [flags] AGENT PATH [PATH...]`, so the second word
-    // is read as the agent.
-    assert!(
-        seen.contains(&format!("sbx {}", argv.join(" "))),
-        "what the person was shown is not the argv skein sent:\n  sent: sbx {}\n{seen}",
-        argv.join(" ")
+        !seen.contains("Type the operation id"),
+        "something was put to the person at the warden's terminal:\n{seen}"
     );
 
-    let operation =
-        skein::warden_client::operation_id_with_env("create", "skein-fleet", &argv, &env);
-    assert!(
-        seen.contains(&operation),
-        "the id on the screen is not the id skein asked under:\n{seen}"
-    );
-    writeln!(keyboard, "{operation}").unwrap();
-    keyboard.flush().unwrap();
-
-    let answered = asking.join().unwrap().expect("the warden answered");
-    assert_eq!(
-        answered.happened(),
-        Some(true),
-        "an approved create did not happen: {}",
-        answered.detail()
-    );
-
-    // ---- and the retry, which is the whole of §8.2 ----
-    // Same call, same derived id, no second prompt and no second `sbx` — the sandbox is on the
-    // host, so the record of making it is still the answer.
-    let again = warden
-        .create("skein-fleet", &argv, &env)
-        .expect("the warden answered the retry");
-    assert!(
-        matches!(again, skein::warden_client::Answered::Replayed(_)),
-        "a retry was treated as new work: {again:?}"
-    );
-
-    // And the other half: a caller that cannot read the secret is refused, on the endpoint that
-    // only reports. After 4c the narrow bind stops being the boundary, and this is what replaces it
-    // — so the test is over the same socket the approved create just went through.
+    // And a caller that cannot read the secret is refused, on the endpoint that only reports.
     std::env::set_var("SKEIN_WARDEN_HOME", root.join("nowhere"));
     let stranger = skein::warden_client::Warden::at("127.0.0.1", port).look();
     std::env::remove_var("SKEIN_WARDEN_HOME");
@@ -394,22 +371,11 @@ fn skein_asks_the_warden_a_person_approves_and_sbx_runs_once() {
     );
 
     let _ = child.kill();
+    let _ = child.wait();
     let ran = std::fs::read_to_string(&log).unwrap_or_default();
-    let creates = ran.lines().filter(|l| l.starts_with("argv create")).count();
-    assert_eq!(
-        creates, 1,
-        "sbx ran {creates} times for one operation:\n{ran}"
-    );
-    // And it ran the argv skein sent, whole. A count of lines *starting* `argv create` cannot tell
-    // that apart from a doubled one, because a doubled argv starts with `create` too.
-    let sent = format!("argv {}", argv.join(" "));
     assert!(
-        ran.lines().any(|l| l == sent),
-        "sbx was run with an argv that is not the one skein sent:\n  sent: {sent}\n  ran:\n{ran}"
-    );
-    assert!(
-        ran.contains("disk 200g"),
-        "the environment did not reach the command:\n{ran}"
+        !ran.lines().any(|l| l.starts_with("argv")),
+        "sbx ran something other than a listing:\n{ran}"
     );
 }
 
@@ -587,14 +553,15 @@ fn a_forgotten_tunnel_ends_its_ssh_and_a_killed_wardens_ssh_is_ended_by_the_next
         "the kept ssh is not running the line skein sent"
     );
     let closing = {
-        let (route, home) = (route.clone(), home.clone());
+        let (route, home, line) = (route.clone(), home.clone(), line.clone());
         std::thread::spawn(move || {
             skein::machine::tunnel::close_through(
                 &skein::warden_client::Warden::at("127.0.0.1", port),
                 &home,
                 &route,
                 "mini-01",
-                None,
+                // Nothing answers through a stand-in `ssh`, so the look is the stand-in's pid.
+                &|| running_with(first, &line),
             )
         })
     };

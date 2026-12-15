@@ -92,11 +92,6 @@ commit = "3a462f2818932834688db81dd36d9c31950b788c"
 subject = "fix(gitgate): the grant records the box that was on screen, not the one in the file"
 date = "2026-08-20T15:11:08Z"
 
-[citations."48d2f7c1"]
-commit = "48d2f7c12fb8946f0a3fa65f04bc057ad015a49b"
-subject = "docs(architecture): one warden count, everywhere"
-date = "2026-08-20T12:29:17Z"
-
 [citations."53e4d198"]
 commit = "53e4d19869cc69bc75b1ef520f8865317dd29627"
 subject = "docs: citations follow the take-over merge, and the designs' base sha is recorded"

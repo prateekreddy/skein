@@ -336,8 +336,7 @@ pub const SCRIPT: Tool = Tool {
 /// there is a `/proc` — that were once excused guard by guard in `tools/noskip-check.py` instead
 /// (SKEIN-898); see the end of this file.
 ///
-/// A binary of the workspace's other packages is keyed by its file stem like any `tests/*.rs` —
-/// `compiled_out` is `warden/tests/compiled_out.rs`.
+/// A binary of the workspace's other packages is keyed by its file stem like any `tests/*.rs`.
 ///
 /// [`LIB`] is in here and is not a `tests/*.rs`. It is the largest test surface in the tree and it
 /// was in no list at all until SKEIN-790 — see that constant for why that mattered.
@@ -448,10 +447,6 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // The reader is compared against an oracle taken from real transcripts, which no runner has.
     ("usage", &[TRANSCRIPTS]),
     ("warden_roundtrip", &[CARGO]),
-    ("warden_failures", &[CARGO]),
-    // `warden/tests/compiled_out.rs`, in the workspace's other package: it builds a second warden
-    // without `destroy` (SKEIN-1148 made its skips count; `integration_sources` reads that dir too).
-    ("compiled_out", &[CARGO]),
 ];
 
 /// **A disk with room, for a skein this suite spawns** — `(name, value)` for `Command::env`, read
@@ -1216,8 +1211,8 @@ pub const NO_WARDEN: &str = "127.0.0.1:1";
 /// A function rather than `const SKEIN_SERVER: &str = env!("CARGO_BIN_EXE_skein-server");`, which
 /// this held until SKEIN-556. `env!` expands at compile time, and Cargo only defines
 /// `CARGO_BIN_EXE_skein-server` for a test target of the package that actually builds a binary
-/// named `skein-server` — the `skein` package. `warden/tests/compiled_out.rs` reaches this file
-/// across the crate boundary with `#[path]` (see its module doc comment), and the `warden`
+/// named `skein-server` — the `skein` package. `warden/tests/compiled_out.rs` reached this file
+/// across the crate boundary with `#[path]` until SKEIN-1515 deleted it, and the `warden`
 /// package does not build that binary, so the old `const` failed every build of `warden`'s tests
 /// before any test in either package ran, whether or not the failing one called anything here.
 /// `option_env!` does not error where `env!` does — it reads `None` instead — so resolving the

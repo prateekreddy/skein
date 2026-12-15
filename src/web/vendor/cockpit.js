@@ -968,7 +968,7 @@ function boxRestartPlan(box, groupOf, also = []) {
 //   5 repo      `GET /api/repos`: one that is not archived.
 //   6 box       `GET /api/boxes`: one skein made.
 //
-// The warden is not a step and is never asked about (docs/decisions/warden-or-prompt.md): with
+// The warden is not a step and is never asked about (docs/decisions/warden-audits-and-observes.md): with
 // none, skein shows the person the command instead, so a fleet without one is ready.
 
 const FIRST_RUN_STEPS = [
@@ -1905,19 +1905,39 @@ function fleetJoinTunnelSaid() {
 }
 
 // What became of the tunnel to a machine just forgotten, from the forget answer's `tunnel`
-// (`{ ended, said }` or `{ ended: false, prompt }`, SKEIN-1794): a sentence, and the line for the
-// person when the ssh is still running and nobody ended it. Null for a machine not reached
-// through SSH. The line is offered, not demanded: an ssh left running carries nothing to a machine
-// that is forgotten (`Act::Untunnel`'s cost of no), so it is not said as a fault (SKEIN-452).
+// (`{ ended, said }` or `{ ended: false, prompt, address, local_port }`, SKEIN-1794): a sentence,
+// and the line for the person when something still answers through it. Null for a machine not
+// reached through SSH. The line is offered, not demanded: an ssh left running carries nothing to
+// a machine that is forgotten (`Act::Untunnel`'s cost of no), so it is not said as a fault
+// (SKEIN-452). `watch` is where the page looks to see it end (SKEIN-1515): the server judged
+// "ended" by looking through the tunnel, and the page judges the person's ending the same way.
 function fleetForgetTunnel(answer) {
   const t = answer && answer.tunnel;
   if (!t || typeof t !== "object") return null;
   const said = typeof t.said === "string" ? t.said.trim().replace(/\.$/, "") : "";
   const prompt = fleetTunnelPrompt(t.prompt);
-  if (prompt) return { said: "Its ssh is still running on this Mac. To end it, run this in a terminal here:", prompt, tone: "" };
-  if (t.ended === true) return { said: "Its tunnel is closed: the warden ended the ssh.", prompt: null, tone: "ok" };
+  if (prompt) {
+    const watch = typeof t.address === "string" && t.address && Number.isInteger(t.local_port)
+      ? { address: t.address, local_port: t.local_port } : null;
+    return {
+      said: watch
+        ? "Its ssh is still running on this Mac. To end it, run this in a terminal here; this page notices when it has ended:"
+        : "Its ssh is still running on this Mac. To end it, run this in a terminal here:",
+      prompt, tone: "", watch,
+    };
+  }
+  if (t.ended === true) return { said: said ? `Its tunnel is closed: ${said}.` : "Its tunnel is closed.", prompt: null, tone: "ok" };
   if (t.ended === false) return { said: said ? `Its tunnel stays open: ${said}.` : "Its tunnel stays open.", prompt: null, tone: "ok" };
   return { said: `Whether its tunnel was closed is not known${said ? `: ${said}` : ""}.`, prompt: null, tone: "bad" };
+}
+
+// What the page says while it waits for a forgotten machine's ssh to end, from
+// `POST /api/machine/tunnel/up` (`{ up, said }`): `done`, with the sentence that replaces the
+// line, once nothing answers through it. Anything but `up: false` keeps the line on screen.
+function fleetForgetTunnelWatched(res) {
+  const r = res || {};
+  if (r.up === false) return { done: true, said: "Its ssh has ended: nothing answers through the tunnel any more.", tone: "ok" };
+  return { done: false };
 }
 
 // What the page says while it waits for a tunnel it asked the person to open, from
