@@ -373,8 +373,8 @@ either clears that or shows what GitHub answered.
 
 **A per-repo PAT can be shared, and sharing widens every box that holds it.** When you add a repo,
 the dialog offers "paste a new token" or "use the token another repo has", and an existing repo's
-card offers the second too (SKEIN-1241). It adds the repo to that token's list in
-`github-pats.json` — one token, one file, so replacing it on any of their cards reaches them all —
+card offers the second too (SKEIN-1241). It ticks the repo on that token in
+`identities.json` — one token, one file, so replacing it on any of their cards reaches them all —
 after GitHub has said the token can push to that repo; from a card, the token the repo had of its
 own is forgotten. The cost, which the dialog and the card state before you confirm: a box is
 handed its repo's token, and a box can read anything it holds, so the boxes of every repo sharing a
