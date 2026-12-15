@@ -4803,6 +4803,12 @@ const UPD_WORDS = {
   restartable: "A newer build is installed than the one answering this page. Restart to run it.",
   unbuilt: "The running binary is not the checkout beside it: a build that did not finish, or one from an edited tree.",
   newest: "This is the newest skein.",
+  // The last update's build never answered and the doorway started the one before it (SKEIN-1869).
+  // Said until an install succeeds, which removes `release-state`. The build from before releases
+  // were kept has no revision to name it by, so it gets a sentence without the slot.
+  fellBack: (failed, serving) => `The last update's build, ${failed}, did not start, so the cockpit is on the build before it, ${serving}.`,
+  fellBackToBefore: failed => `The last update's build, ${failed}, did not start, so the cockpit is on the build that was installed before it.`,
+  fellBackWhy: why => `The doorway gave up on it because ${why}. What it printed is in skein's server.log. Update skein tries the update again.`,
   rows: {
     running: "the binary answering this page",
     dirty: "built from an edited tree",
@@ -4886,6 +4892,20 @@ function updVerdict(u) {
   if (u.restartable) return { tone: "warn", text: UPD_WORDS.restartable };
   if (u.unbuilt) return { tone: "warn", text: UPD_WORDS.unbuilt };
   return { tone: "ok", text: UPD_WORDS.newest };
+}
+
+// The lasting line for an update whose build never answered, from `/api/update`'s `release`
+// (`fleet::ReleaseState`): `{ text, why }`, or null when the cockpit did not fall back. Only
+// `rolled-back` is said here: with `stopped` nothing serves this page, and the doorway's own page
+// says it. `before-releases` is the release name bootstrap.sh gives an install from before releases
+// were kept, whose build has no revision to put in the slot.
+function updFellBack(r) {
+  if (!r || r.state !== "rolled-back") return null;
+  const failed = r.failed_build || r.failed || UPD_WORDS.unknown;
+  const text = r.serving === "before-releases"
+    ? UPD_WORDS.fellBackToBefore(failed)
+    : UPD_WORDS.fellBack(failed, r.serving_build || r.serving || UPD_WORDS.unknown);
+  return { text, why: r.failed_why ? UPD_WORDS.fellBackWhy(r.failed_why) : "" };
 }
 
 // Whether the remote is settled either way. The check runs on skein's clock and behind the

@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  UPD_WORDS, updQuiet, updRestartRefused, updRev, updSettled, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
+  UPD_WORDS, updFellBack, updQuiet, updRestartRefused, updRev, updSettled, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
 } from "../src/update.mjs";
 
 test("not knowing the remote is never being behind", () => {
@@ -108,4 +108,23 @@ test("each version's state is said in words", () => {
   assert.equal(updVersionStatus({}), "not tested yet");
   assert.equal(updVersionStatus({ tested: { ok: true } }), "passed its tests");
   assert.equal(updVersionStatus({ tested: { ok: false } }), "failed its tests");
+});
+
+test("an update whose build never answered is said until an install succeeds (SKEIN-1869)", () => {
+  // Fails if the line keys on anything but `state=rolled-back`: drawn for no `release` (an install
+  // that succeeded removed the file), it says the cockpit fell back when it did not; drawn for
+  // `stopped`, it says a build is serving when none is.
+  const fell = { state: "rolled-back", failed: "b2c3d4e", failed_build: "b2c3d4e-dirty", failed_why: "it exited with status 1 before answering", serving: "a1b2c3d", serving_build: "a1b2c3d" };
+  assert.deepEqual(updFellBack(fell), {
+    text: "The last update's build, b2c3d4e-dirty, did not start, so the cockpit is on the build before it, a1b2c3d.",
+    why: "The doorway gave up on it because it exited with status 1 before answering. What it printed is in skein's server.log. Update skein tries the update again.",
+  });
+  assert.equal(updFellBack(null), null);
+  assert.equal(updFellBack(undefined), null);
+  assert.equal(updFellBack({ ...fell, state: "stopped" }), null);
+  // The build from before releases were kept has no revision: its sentence has no slot for one.
+  assert.equal(
+    updFellBack({ ...fell, serving: "before-releases", serving_build: "the build installed before this update" }).text,
+    "The last update's build, b2c3d4e-dirty, did not start, so the cockpit is on the build that was installed before it.",
+  );
 });

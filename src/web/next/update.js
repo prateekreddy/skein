@@ -71,6 +71,7 @@ function drawUpdate() {
   }
   const s = UPD.state, u = s.skein || {};
   const v = updVerdict(u);
+  const fell = updFellBack(u.release);
   const rev = r => { const c = updRev(r); return c ? `<code>${esc(c)}</code>` : `<span class="dim">${esc(UPD_WORDS.unknown)}</span>`; };
   const row = (key, label, r, says) => `<tr data-rev="${key}"><th>${label}</th><td>${rev(r)}</td><td class="dim">${says}</td></tr>`;
   const running = !!s.running;
@@ -85,6 +86,8 @@ function drawUpdate() {
   const keepScroll = log && log.scrollTop + log.clientHeight < log.scrollHeight - 4 ? log.scrollTop : null;
   updEl.innerHTML = head + `<div class="updbody">`
     + `<div class="updnote ${esc(v.tone)}" id="updverdict">${esc(v.text)}</div>`
+    + (fell ? `<div class="updnote warn" id="updfellback"><span id="updfellbackline">${esc(fell.text)}</span>`
+      + (fell.why ? `<span class="dim">${esc(fell.why)}</span>` : "") + `</div>` : "")
     + (u.token_refused ? `<div class="updnote warn" id="updtoken">${esc(UPD_WORDS.tokenRefused(s.token_source))}</div>` : "")
     + `<table class="updrevs"><tbody>`
     + row("running", "running", u.running, esc(UPD_WORDS.rows.running) + (u.dirty ? `, ${esc(UPD_WORDS.rows.dirty)}` : ""))
