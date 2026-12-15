@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{skein_server, Scratch};
+use common::{free_port, skein_server, Scratch};
 use skein::doorway::{FIRST, INHERITED_ONLY};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -54,14 +54,6 @@ impl Drop for Kid {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// Block until something answers an HTTP request on `addr`, failing at once if the child exits.
