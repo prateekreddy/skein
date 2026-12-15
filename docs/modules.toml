@@ -688,7 +688,10 @@ depends_on = [
 # file so the box sees it, and for when to say it can ask (SKEIN-1425).
 # `repos` for `repo_for_box`: which repo's tools area a box's list carries, measured once a tick per
 # repo however many of its boxes are listed (SKEIN-1432). `fleet` already reads the same registry.
-depends_on = ["announce", "diskask", "fleet", "health", "repos", "usage", "util"]
+# `jobs` for the queue, its waiting order and a job's command in two words: each box's view of its
+# own repo's boxes (`repo_view`, SKEIN-1390) shows their jobs and places in the queue as the box's
+# own `jobs.json` does. `jobs` reads this module's file as plain JSON, so the edge closes no cycle.
+depends_on = ["announce", "diskask", "fleet", "health", "jobs", "repos", "usage", "util"]
 
 [current.runtime]
 # `config` for one read: the fleet's box-plugin switch (SKEIN-1058). `for_box` is where every start

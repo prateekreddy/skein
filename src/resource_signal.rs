@@ -47,6 +47,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod repo_view;
+
 /// How long an `oom-kill` note stands after the last kill: long enough for the agent's next turn
 /// and for a person to open the cockpit, and short enough that the fault clears by itself.
 pub const OOM_NOTE_FOR: Duration = Duration::from_secs(60 * 60);
@@ -2299,6 +2301,8 @@ pub fn write_every_box() -> Result<usize, String> {
     let at = Utc::now();
     let mut written = 0;
     let mut failed = Vec::new();
+    // Each box with the signals just written for it, for its repo's view after the loop.
+    let mut members: Vec<(Name, PathBuf, Option<Signals>)> = Vec::new();
     for (name, path, prev) in boxes {
         let reading = Reading {
             at,
@@ -2337,10 +2341,41 @@ pub fn write_every_box() -> Result<usize, String> {
             })
             .collect();
         let disk_ask = crate::diskask::for_box(&name).map(DiskAskView::from);
-        match write_box_with(&path, &reading, updates, disk_ask) {
+        let wrote = write_box_with(&path, &reading, updates, disk_ask);
+        match &wrote {
             Ok(_) => written += 1,
             Err(e) => failed.push(format!("{name}: {e}")),
         }
+        members.push((name, path, wrote.ok()));
+    }
+    // Each box's view of its own repo's boxes (SKEIN-1390), from this tick's figures, liveness and
+    // process table, and one reading of the queue.
+    let procs = procs
+        .unwrap_or_else(crate::fleet::box_processes)
+        .with_jobs(Vec::new());
+    let views: Vec<repo_view::Member> = members
+        .iter()
+        .map(|(name, state, signals)| repo_view::Member {
+            name,
+            state,
+            signals: signals.as_ref(),
+        })
+        .collect();
+    let box_dir = |n: &Name| PathBuf::from(crate::fleet::box_root(n));
+    let home = |n: &Name| crate::fleet::running_record(n).map(|r| r.home);
+    if let Err(e) = repo_view::write_views(
+        &views,
+        &|n| crate::repos::repo_for_box(n).map(|r| r.id),
+        &repo_view::Places {
+            box_dir: &box_dir,
+            home: &home,
+        },
+        &liveness,
+        &crate::jobs::read_queue(&crate::jobs::queue_path()),
+        &procs,
+        at,
+    ) {
+        failed.push(format!("repo views: {e}"));
     }
     match failed.is_empty() {
         true => Ok(written),

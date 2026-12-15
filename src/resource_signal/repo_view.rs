@@ -1,0 +1,855 @@
+//! Each box's view of its own repo's boxes (SKEIN-1390): for every box of the repo, its
+//! worktrees, its jobs and their place in the queue, its CPU and its disk against its allowance.
+//!
+//! **Why.** A coordinator box could not see another box's working directory or processes (`ps`
+//! shows `agent` for every one), so it counted lanes from self-reports. The owner decided on
+//! 2026-10-30: "same repo, read-only", which is "within one repo, a single trust domain"
+//! (docs/decisions/repos-are-the-trust-boundary.md).
+//!
+//! **Where it lives.** `<box_state>/signals/repo.json` ([`view_path`]), in every box of the repo,
+//! beside `resources.json` and `jobs.json`: the state directory the launcher binds read-only into
+//! that one box (`--ro-bind "$state" "$state"`). Not the repo's store, which every box of the repo
+//! has read-write (`--bind "$SKEIN_BOX_STORE"`) and whose `status/` holds the boxes' own reports:
+//! a view there could be rewritten by any of them, and its reader could not tell skein's word from
+//! a box's. Here, a file found is one skein wrote. A box is given the view of the repo
+//! `repos::repo_for_box` says it is in, and that view is built from that repo's boxes only; a box
+//! in no repo gets none, and a file left from before is removed.
+//!
+//! **What is measured and what is the box's own word.** Measured by skein: whether the box runs
+//! (`fleet_liveness`), its CPU and disk (this tick's `resources.json`, the same figures), each job
+//! and its place in the queue (the queue skein alone writes), and whether a process of the box is
+//! in a worktree (`fleet::BoxProcesses::holders`, by device and inode through the process's own
+//! root). The box's own word, read from plain files and never by running git (the box writes its
+//! `.git`): which worktrees there are and their branches (`.git/HEAD`, `.git/worktrees/*/gitdir`
+//! and `HEAD`), and a worktree's tracker item, from the lane record `skein_lane` keeps in the
+//! box's `~/.local/state/skein/lanes/`. A worktree made by hand has no item, and none is guessed
+//! from its branch or name.
+//!
+//! **A worktree's `state`, and what each is derived from.**
+//!
+//! * `box-stopped`: the box is not running. `unknown`: skein cannot tell whether it runs.
+//! * `job-running`: one of the box's skein-jobs is granted (or sent to another machine) with its
+//!   working directory in this worktree, by the queue.
+//! * `job-waiting`: one waits in the queue with its working directory here; its place is on the job.
+//! * `in-use`: no job, and a process of the box runs from, works in or holds a file open in it.
+//! * `idle`: none of those.
+//!
+//! Writing, reviewing and waiting for CI are **not** derived: nothing skein reads tells an edit
+//! from a review, and CI's state is on GitHub, which this tick does not ask. A job's `class`
+//! (`build`, `test`, `ci`, `webkit`, `train`) is the box's own label for it.
+
+use super::Signals;
+use crate::util::Name;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Component, Path, PathBuf};
+
+/// The file's format. A reader refuses a higher one.
+pub const SCHEMA: u32 = 1;
+
+/// The most worktrees listed for one box, and the most lane records read: a bound on a list a box
+/// can make as long as it likes.
+pub const MAX_WORKTREES: usize = 64;
+
+/// The largest git file (`HEAD`, `gitdir`) or lane record read. Real ones are a line, or a page.
+const MAX_FILE: u64 = 64 * 1024;
+
+/// `skein_lane`'s record schema (`LANE_SCHEMA` in `src/plugin/bin/skein-mcp`). A record of any
+/// other is not read, as the tool itself does not read a newer one.
+const LANE_SCHEMA: u64 = 1;
+
+/// Where one box's view of its repo lives, given that box's state directory.
+pub fn view_path(state: &Path) -> PathBuf {
+    super::signal_path(state).with_file_name("repo.json")
+}
+
+/// `repo.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RepoView {
+    pub schema: u32,
+    /// RFC3339, when skein wrote it: the tick's, the same as `resources.json`'s `at`.
+    pub at: String,
+    /// The repo's id.
+    pub repo: String,
+    /// The box this copy was written into.
+    #[serde(rename = "box")]
+    pub box_name: String,
+    /// Every box of the repo with a state directory, by name.
+    pub boxes: Vec<BoxRow>,
+}
+
+/// One box of the repo.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BoxRow {
+    pub name: String,
+    /// Whether it runs; `None` when skein cannot tell.
+    pub running: Option<bool>,
+    /// Cores in use, averaged since the previous tick (`resources.json`'s `cpu.cores`). `None`
+    /// before a second reading and while the box is stopped.
+    pub cpu_cores: Option<f64>,
+    /// MiB it holds on the fleet's disk, and its allowance (`resources.json`'s `disk`).
+    pub disk_mb: Option<u64>,
+    pub disk_limit_mb: Option<u64>,
+    /// Its checkout first, then each linked worktree.
+    pub worktrees: Vec<Worktree>,
+    /// Its skein-jobs waiting or running, in the queue's order.
+    pub jobs: Vec<JobRow>,
+}
+
+/// One worktree of a box's checkout.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Worktree {
+    /// As the box spells it: the path a reader in any box of the repo sees its own at.
+    pub path: String,
+    /// The box's main checkout rather than a linked worktree.
+    pub main: bool,
+    /// The branch checked out, from its `HEAD`. Empty when detached or unreadable.
+    pub branch: String,
+    /// The lane `skein_lane` made it for, and that lane's tracker item. Empty for a worktree
+    /// made any other way.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lane: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub item: String,
+    /// `job-running`, `job-waiting`, `in-use`, `idle`, `box-stopped` or `unknown` (the module
+    /// doc says what each is read from).
+    pub state: String,
+    /// The first of the box's processes found in it, as `cargo (pid 1234)`. Empty when none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub held_by: String,
+}
+
+/// One of a box's jobs waiting or running.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct JobRow {
+    pub id: String,
+    pub class: String,
+    /// Its command in two words (`jobs::short_command`), never its whole argv, as another box's
+    /// jobs are shown in a box's own `jobs.json`.
+    pub command: String,
+    /// `waiting`, `granted`, `sending` or `sent`.
+    pub state: String,
+    /// Its place among every waiting job in the fleet, from 1, as its own box's `jobs.json` says
+    /// it. `None` once it is not waiting.
+    pub position: Option<usize>,
+    pub cores: u32,
+    pub granted_cores: u32,
+    /// Why it has not started, as the queue says it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    /// The worktree its working directory is in, as [`Worktree::path`]. Empty when in none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub worktree: String,
+}
+
+/// One box of the tick: its name, its state directory and the signals just written for it.
+pub(crate) struct Member<'a> {
+    pub name: &'a Name,
+    pub state: &'a Path,
+    pub signals: Option<&'a Signals>,
+}
+
+/// Where the tick reads a box's own files: its directory in the fleet, and the HOME its processes
+/// see, when known (a running box's place record).
+pub(crate) struct Places<'a> {
+    pub box_dir: &'a dyn Fn(&Name) -> PathBuf,
+    pub home: &'a dyn Fn(&Name) -> Option<String>,
+}
+
+/// Write every member's view of its repo. `repo_of` names a box's repo, `None` for a box in none,
+/// whose file is removed. `procs` is the tick's process table; its queue jobs are not used here,
+/// since the queue is read whole from `queue`.
+pub(crate) fn write_views(
+    members: &[Member],
+    repo_of: &dyn Fn(&str) -> Option<String>,
+    places: &Places,
+    liveness: &HashMap<String, bool>,
+    queue: &crate::jobs::Queue,
+    procs: &crate::fleet::BoxProcesses,
+    at: DateTime<Utc>,
+) -> Result<usize, String> {
+    let mut by_repo: BTreeMap<String, Vec<&Member>> = BTreeMap::new();
+    let mut failed = Vec::new();
+    for m in members {
+        match repo_of(m.name) {
+            Some(repo) => by_repo.entry(repo).or_default().push(m),
+            None => {
+                let path = view_path(m.state);
+                if let Err(e) = std::fs::remove_file(&path) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        failed.push(format!("{}: {e}", path.display()));
+                    }
+                }
+            }
+        }
+    }
+    let order = crate::jobs::waiting_order(queue);
+    let mut written = 0;
+    for (repo, boxes) in by_repo {
+        let rows: Vec<BoxRow> = boxes
+            .iter()
+            .map(|m| box_row(m, places, liveness, queue, &order, procs))
+            .collect();
+        for m in &boxes {
+            let view = RepoView {
+                schema: SCHEMA,
+                at: super::stamp(at),
+                repo: repo.clone(),
+                box_name: m.name.to_string(),
+                boxes: rows.clone(),
+            };
+            match crate::jobs::write_json(&view_path(m.state), &view) {
+                Ok(()) => written += 1,
+                Err(e) => failed.push(format!("{}: {e}", m.name)),
+            }
+        }
+    }
+    match failed.is_empty() {
+        true => Ok(written),
+        false => Err(failed.join("; ")),
+    }
+}
+
+fn box_row(
+    m: &Member,
+    places: &Places,
+    liveness: &HashMap<String, bool>,
+    queue: &crate::jobs::Queue,
+    order: &[usize],
+    procs: &crate::fleet::BoxProcesses,
+) -> BoxRow {
+    let name = m.name.as_str();
+    let running = liveness.get(name).copied();
+    let box_dir = (places.box_dir)(m.name);
+    let home = (places.home)(m.name);
+    let found = worktrees(&box_dir, home.as_deref());
+    let lanes = lanes(&box_dir);
+    let fleet: Vec<String> = found
+        .iter()
+        .map(|f| f.fleet.display().to_string())
+        .collect();
+    let fleet: Vec<&str> = fleet.iter().map(String::as_str).collect();
+    let held = procs.holders(name, &fleet);
+
+    let place = |i: usize| order.iter().position(|&o| o == i).map(|p| p + 1);
+    let jobs: Vec<JobRow> = queue
+        .jobs
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j.box_name == name && active(&j.state))
+        .map(|(i, j)| JobRow {
+            id: j.id.clone(),
+            class: j.class.clone(),
+            command: crate::jobs::short_of(j),
+            state: j.state.clone(),
+            position: (j.state == "waiting").then(|| place(i)).flatten(),
+            cores: j.cores,
+            granted_cores: j.granted_cores,
+            reason: j.reason.clone(),
+            worktree: deepest(&found, &j.cwd)
+                .map(|f| f.seen.clone())
+                .unwrap_or_default(),
+        })
+        .collect();
+
+    let worktrees = found
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let held_by = held.get(fleet[i]).cloned().unwrap_or_default();
+            let here = |state: &str| {
+                jobs.iter()
+                    .any(|j| j.worktree == f.seen && (j.state == state))
+            };
+            let state = match running {
+                None => "unknown",
+                Some(false) => "box-stopped",
+                Some(true) if here("granted") || here("sending") || here("sent") => "job-running",
+                Some(true) if here("waiting") => "job-waiting",
+                Some(true) if !held_by.is_empty() => "in-use",
+                Some(true) => "idle",
+            };
+            let (lane, item) = lanes.get(&f.seen).cloned().unwrap_or_default();
+            Worktree {
+                path: f.seen.clone(),
+                main: f.main,
+                branch: f.branch.clone(),
+                lane,
+                item,
+                state: state.to_string(),
+                held_by: match running {
+                    Some(true) => held_by,
+                    _ => String::new(),
+                },
+            }
+        })
+        .collect();
+
+    let signals = m.signals;
+    BoxRow {
+        name: name.to_string(),
+        running,
+        cpu_cores: signals
+            .and_then(|s| s.cpu.cores)
+            .filter(|_| running == Some(true)),
+        disk_mb: signals.and_then(|s| s.disk.mb),
+        disk_limit_mb: signals.and_then(|s| s.disk.limit_mb),
+        worktrees,
+        jobs,
+    }
+}
+
+/// A job whose wrapper is still there: the queue's `Job::is_active`.
+fn active(state: &str) -> bool {
+    matches!(state, "waiting" | "granted" | "sending" | "sent")
+}
+
+/// One worktree as found on disk.
+#[derive(Debug, Clone, PartialEq)]
+struct Found {
+    /// Where skein reads it.
+    fleet: PathBuf,
+    /// Where the box sees it.
+    seen: String,
+    main: bool,
+    branch: String,
+}
+
+/// The worktree a box-spelled working directory is in: the deepest one containing it.
+fn deepest<'a>(found: &'a [Found], cwd: &str) -> Option<&'a Found> {
+    found
+        .iter()
+        .filter(|f| Path::new(cwd).starts_with(&f.seen))
+        .max_by_key(|f| f.seen.len())
+}
+
+/// Box `box_dir`'s checkout, `<box>/tree`, and every linked worktree its `.git/worktrees` names,
+/// read from plain files. A worktree is listed only where it sits in the box's own directory,
+/// every component a real directory: a `.git` or a worktree the box made a link to somewhere else
+/// (another box's checkout among them) is not followed.
+fn worktrees(box_dir: &Path, home: Option<&str>) -> Vec<Found> {
+    let tree = box_dir.join("tree");
+    let git = tree.join(".git");
+    if !real_dirs(box_dir, &git) {
+        return Vec::new();
+    }
+    let mut out = vec![Found {
+        seen: tree.display().to_string(),
+        fleet: tree,
+        main: true,
+        branch: branch(&git.join("HEAD")),
+    }];
+    let linked = git.join("worktrees");
+    if !real_dirs(box_dir, &linked) {
+        return out;
+    }
+    let mut ids: Vec<PathBuf> = std::fs::read_dir(&linked)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| is_real_dir(p))
+        .collect();
+    ids.sort();
+    for id in ids.into_iter().take(MAX_WORKTREES) {
+        let Some(gitdir) = small_file(&id.join("gitdir")) else {
+            continue;
+        };
+        let Some(seen) = gitdir.trim().strip_suffix("/.git").map(str::to_string) else {
+            continue;
+        };
+        let Some(fleet) = fleet_path(box_dir, home, &seen) else {
+            continue;
+        };
+        if !real_dirs(box_dir, &fleet) {
+            continue;
+        }
+        out.push(Found {
+            fleet,
+            seen,
+            main: false,
+            branch: branch(&id.join("HEAD")),
+        });
+    }
+    out
+}
+
+/// The branch a `HEAD` file names, or empty for a detached or unreadable one. The box's word:
+/// only plain characters, and no longer than git allows a ref.
+fn branch(head: &Path) -> String {
+    small_file(head)
+        .and_then(|t| {
+            t.trim()
+                .strip_prefix("ref: refs/heads/")
+                .map(str::to_string)
+        })
+        .filter(|b| b.len() <= 255 && b.chars().all(|c| !c.is_control()))
+        .unwrap_or_default()
+}
+
+/// Each lane `skein_lane` recorded in box `box_dir`, by its worktree as the box spells it: (lane,
+/// tracker item). The records are the box's own (`~/.local/state/skein/lanes/<name>.json`); one
+/// that is not schema [`LANE_SCHEMA`], or whose name or item is not plain, is left out.
+fn lanes(box_dir: &Path) -> HashMap<String, (String, String)> {
+    let dir = box_dir.join("home/.local/state/skein/lanes");
+    let mut out = HashMap::new();
+    if !real_dirs(box_dir, &dir) {
+        return out;
+    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    files.sort();
+    for f in files.into_iter().take(MAX_WORKTREES) {
+        let Some(rec) =
+            small_file(&f).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        else {
+            continue;
+        };
+        if rec.get("schema").and_then(|s| s.as_u64()) != Some(LANE_SCHEMA) {
+            continue;
+        }
+        let text = |k: &str| rec.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        let (Some(name), Some(item), Some(worktree)) =
+            (text("name"), text("item"), text("worktree"))
+        else {
+            continue;
+        };
+        if crate::util::valid_name(&name) && crate::util::valid_name(&item) {
+            out.insert(worktree, (name, item));
+        }
+    }
+    out
+}
+
+/// Where skein reads a path box `box_dir` spells `seen`: its own spelling under the box's
+/// directory, which the box sees at the same path; `/var/tmp`, the box's `vartmp`; and its HOME,
+/// the box's `home`. `None` for anything else, or a path with `.` or `..` in it.
+fn fleet_path(box_dir: &Path, home: Option<&str>, seen: &str) -> Option<PathBuf> {
+    let p = Path::new(seen);
+    if !p.is_absolute()
+        || p.components()
+            .any(|c| !matches!(c, Component::RootDir | Component::Normal(_)))
+    {
+        return None;
+    }
+    if p.starts_with(box_dir) {
+        return Some(p.to_path_buf());
+    }
+    if let Ok(rest) = p.strip_prefix("/var/tmp") {
+        return Some(box_dir.join("vartmp").join(rest));
+    }
+    let home = home.filter(|h| h.starts_with('/') && *h != "/")?;
+    p.strip_prefix(home)
+        .ok()
+        .map(|rest| box_dir.join("home").join(rest))
+}
+
+/// Whether `path` is under `box_dir` with every component from `box_dir` down a real directory,
+/// never a link.
+fn real_dirs(box_dir: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(box_dir) else {
+        return false;
+    };
+    if !is_real_dir(box_dir) {
+        return false;
+    }
+    let mut at = box_dir.to_path_buf();
+    for part in rel.components() {
+        let Component::Normal(p) = part else {
+            return false;
+        };
+        at.push(p);
+        if !is_real_dir(&at) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_real_dir(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
+/// A regular file's text, never through a link and never one over [`MAX_FILE`].
+fn small_file(p: &Path) -> Option<String> {
+    let m = std::fs::symlink_metadata(p).ok()?;
+    (m.is_file() && m.len() <= MAX_FILE)
+        .then(|| std::fs::read_to_string(p).ok())
+        .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fleet of boxes in a temporary directory: each with a state directory, a checkout with
+    /// `.git`, and whatever worktrees and lane records a test gives it.
+    struct Fleet {
+        dir: crate::testutil::TempDir,
+    }
+
+    impl Fleet {
+        fn new() -> Fleet {
+            Fleet {
+                dir: crate::testutil::tempdir(),
+            }
+        }
+
+        fn root(&self) -> PathBuf {
+            self.dir.join("fleet")
+        }
+
+        fn box_dir(&self, name: &str) -> PathBuf {
+            self.root().join(name)
+        }
+
+        fn state(&self, name: &str) -> PathBuf {
+            self.dir.join("states").join(name)
+        }
+
+        /// A box with a checkout on `master`.
+        fn add(&self, name: &str) {
+            let git = self.box_dir(name).join("tree/.git");
+            std::fs::create_dir_all(&git).unwrap();
+            std::fs::write(git.join("HEAD"), "ref: refs/heads/master\n").unwrap();
+            for d in ["home", "vartmp"] {
+                std::fs::create_dir_all(self.box_dir(name).join(d)).unwrap();
+            }
+            std::fs::create_dir_all(self.state(name)).unwrap();
+        }
+
+        /// A linked worktree `.worktrees/<wt>` of box `name`'s checkout, on `branch`.
+        fn worktree(&self, name: &str, wt: &str, branch: &str) -> String {
+            let tree = self.box_dir(name).join("tree");
+            let at = tree.join(".worktrees").join(wt);
+            std::fs::create_dir_all(&at).unwrap();
+            let meta = tree.join(".git/worktrees").join(wt);
+            std::fs::create_dir_all(&meta).unwrap();
+            std::fs::write(at.join(".git"), format!("gitdir: {}\n", meta.display())).unwrap();
+            std::fs::write(meta.join("gitdir"), format!("{}/.git\n", at.display())).unwrap();
+            std::fs::write(meta.join("HEAD"), format!("ref: refs/heads/{branch}\n")).unwrap();
+            at.display().to_string()
+        }
+
+        fn lane(&self, name: &str, lane: &str, item: &str, worktree: &str) {
+            let d = self.box_dir(name).join("home/.local/state/skein/lanes");
+            std::fs::create_dir_all(&d).unwrap();
+            let rec = serde_json::json!({
+                "schema": 1, "name": lane, "item": item, "worktree": worktree,
+                "branch": format!("lane/{lane}"), "phase": "created",
+            });
+            std::fs::write(d.join(format!("{lane}.json")), rec.to_string()).unwrap();
+        }
+
+        fn view(&self, name: &str) -> Option<RepoView> {
+            let text = std::fs::read_to_string(view_path(&self.state(name))).ok()?;
+            Some(serde_json::from_str(&text).unwrap())
+        }
+
+        /// One tick over `boxes`, each in the repo `repos` names (absent: in none).
+        fn tick(
+            &self,
+            boxes: &[&str],
+            repos: &[(&str, &str)],
+            liveness: &[(&str, bool)],
+            queue: &crate::jobs::Queue,
+            signals: &[(&str, Signals)],
+        ) -> Result<usize, String> {
+            let names: Vec<Name> = boxes.iter().map(|b| Name::new(b).unwrap()).collect();
+            let states: Vec<PathBuf> = boxes.iter().map(|b| self.state(b)).collect();
+            let signals: HashMap<&str, &Signals> = signals.iter().map(|(n, s)| (*n, s)).collect();
+            let members: Vec<Member> = names
+                .iter()
+                .zip(&states)
+                .map(|(name, state)| Member {
+                    name,
+                    state,
+                    signals: signals.get(name.as_str()).copied(),
+                })
+                .collect();
+            let repos: HashMap<String, String> = repos
+                .iter()
+                .map(|(b, r)| (b.to_string(), r.to_string()))
+                .collect();
+            let root = self.root();
+            let box_dir = move |n: &Name| root.join(n.as_str());
+            let home = |_: &Name| Some("/home/agent".to_string());
+            let liveness: HashMap<String, bool> =
+                liveness.iter().map(|(b, l)| (b.to_string(), *l)).collect();
+            write_views(
+                &members,
+                &|b| repos.get(b).cloned(),
+                &Places {
+                    box_dir: &box_dir,
+                    home: &home,
+                },
+                &liveness,
+                queue,
+                &crate::fleet::BoxProcesses::default(),
+                DateTime::parse_from_rfc3339("2026-12-15T10:00:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc),
+            )
+        }
+    }
+
+    fn job(box_name: &str, id: &str, state: &str, cwd: &str) -> crate::jobs::Job {
+        crate::jobs::Job {
+            id: id.into(),
+            box_name: box_name.into(),
+            repo: String::new(),
+            class: "test".into(),
+            command: "cargo test --lib".into(),
+            cwd: cwd.into(),
+            state: state.into(),
+            cores: 2,
+            ..Default::default()
+        }
+    }
+
+    fn names(view: &RepoView) -> Vec<&str> {
+        view.boxes.iter().map(|b| b.name.as_str()).collect()
+    }
+
+    /// **A box of one repo is shown its own repo's boxes and never another repo's** (SKEIN-1390,
+    /// the owner's "same repo"; docs/decisions/repos-are-the-trust-boundary.md level 2).
+    ///
+    /// Two repos in one fleet, `web` with two boxes and `api` with one, each box with a worktree
+    /// on a branch and a job in the queue. Fails if the view is built from the whole fleet rather
+    /// than the box's repo, if one repo's view is written into another repo's box, or if a box in
+    /// no repo keeps a view. Watched: with `write_views` putting every box with a repo under `web`,
+    /// `web-a`'s view listed `api-a` and this failed; with the removal for a box in no repo taken
+    /// out, `loose` kept its old file and this failed.
+    #[test]
+    fn a_boxs_view_holds_its_own_repos_boxes_and_no_other_repos() {
+        let f = Fleet::new();
+        for b in ["web-a", "web-b", "api-a", "loose"] {
+            f.add(b);
+        }
+        let web_wt = f.worktree("web-a", "pay", "lane/pay");
+        let api_wt = f.worktree("api-a", "secret-feature", "lane/secret-feature");
+        let queue = crate::jobs::Queue {
+            schema: 1,
+            jobs: vec![
+                job("web-a", "j1", "waiting", &web_wt),
+                job("api-a", "j2", "waiting", &api_wt),
+            ],
+        };
+        // A box in no repo once had a view: it must not keep it.
+        std::fs::create_dir_all(view_path(&f.state("loose")).parent().unwrap()).unwrap();
+        std::fs::write(view_path(&f.state("loose")), "{}").unwrap();
+
+        let wrote = f.tick(
+            &["web-a", "web-b", "api-a", "loose"],
+            &[("web-a", "web"), ("web-b", "web"), ("api-a", "api")],
+            &[("web-a", true), ("web-b", true), ("api-a", true)],
+            &queue,
+            &[],
+        );
+        assert_eq!(wrote, Ok(3));
+
+        for b in ["web-a", "web-b"] {
+            let v = f.view(b).expect("a web box has a view");
+            assert_eq!(v.repo, "web");
+            assert_eq!(v.box_name, b);
+            assert_eq!(names(&v), vec!["web-a", "web-b"], "{v:?}");
+            let text = std::fs::read_to_string(view_path(&f.state(b))).unwrap();
+            for other in ["api-a", "secret-feature", "j2"] {
+                assert!(!text.contains(other), "{b}'s view names {other}: {text}");
+            }
+        }
+        let api = f.view("api-a").expect("the api box has a view");
+        assert_eq!(api.repo, "api");
+        assert_eq!(names(&api), vec!["api-a"], "{api:?}");
+        let text = std::fs::read_to_string(view_path(&f.state("api-a"))).unwrap();
+        for other in ["web-a", "web-b", "lane/pay", "j1"] {
+            assert!(!text.contains(other), "api-a's view names {other}: {text}");
+        }
+        assert!(
+            !view_path(&f.state("loose")).exists(),
+            "a box in no repo keeps no view"
+        );
+    }
+
+    /// **Each box's row carries its worktrees with their branches and lane items, its jobs with
+    /// their place in the queue, and its CPU and disk** — and each worktree's state is what the
+    /// queue and liveness say, never a guess.
+    ///
+    /// Fails if a job is not put in the worktree its working directory is in (the deepest, so the
+    /// main checkout does not take a linked worktree's job), if its place is not the queue's own
+    /// order, if a lane's item is lost or one is invented for a worktree made by hand, or if a
+    /// stopped box is shown a CPU figure or a worktree state other than `box-stopped`. Watched:
+    /// with `deepest` taking the shortest match, the main checkout read `job-waiting` and the
+    /// lane `idle`, and this failed; with the lane record's item dropped, `item` read empty.
+    #[test]
+    fn a_row_is_the_boxs_worktrees_jobs_cpu_and_disk() {
+        let f = Fleet::new();
+        f.add("web-a");
+        f.add("web-b");
+        let lane = f.worktree("web-a", "pay", "lane/pay");
+        let by_hand = f.worktree("web-a", "scratch", "try-thing");
+        f.lane("web-a", "pay", "WEB-12", &lane);
+        let queue = crate::jobs::Queue {
+            schema: 1,
+            jobs: vec![
+                job("web-b", "j0", "waiting", "/elsewhere"),
+                job("web-a", "j1", "waiting", &format!("{lane}/crates/x")),
+                job("web-a", "j2", "granted", &by_hand),
+                job("web-a", "j3", "done", &by_hand),
+            ],
+        };
+        let sig = |cores: f64, mb: u64| Signals {
+            cpu: super::super::CpuLevel {
+                cores: Some(cores),
+                usage_usec: None,
+            },
+            disk: super::super::DiskLevel {
+                mb: Some(mb),
+                limit_mb: Some(10240),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        f.tick(
+            &["web-a", "web-b"],
+            &[("web-a", "web"), ("web-b", "web")],
+            &[("web-a", true), ("web-b", false)],
+            &queue,
+            &[("web-a", sig(2.5, 9000)), ("web-b", sig(0.7, 100))],
+        )
+        .unwrap();
+
+        let v = f.view("web-b").unwrap();
+        let a = &v.boxes[0];
+        assert_eq!(a.name, "web-a");
+        assert_eq!(a.running, Some(true));
+        assert_eq!(a.cpu_cores, Some(2.5));
+        assert_eq!((a.disk_mb, a.disk_limit_mb), (Some(9000), Some(10240)));
+        let wt: Vec<(&str, bool, &str, &str, &str)> = a
+            .worktrees
+            .iter()
+            .map(|w| {
+                (
+                    w.path.as_str(),
+                    w.main,
+                    w.branch.as_str(),
+                    w.item.as_str(),
+                    w.state.as_str(),
+                )
+            })
+            .collect();
+        let tree = f.box_dir("web-a").join("tree").display().to_string();
+        assert_eq!(
+            wt,
+            vec![
+                (tree.as_str(), true, "master", "", "idle"),
+                (lane.as_str(), false, "lane/pay", "WEB-12", "job-waiting"),
+                (by_hand.as_str(), false, "try-thing", "", "job-running"),
+            ]
+        );
+        let jobs: Vec<(&str, &str, Option<usize>, &str)> = a
+            .jobs
+            .iter()
+            .map(|j| {
+                (
+                    j.id.as_str(),
+                    j.state.as_str(),
+                    j.position,
+                    j.worktree.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            jobs,
+            vec![
+                ("j1", "waiting", Some(2), lane.as_str()),
+                ("j2", "granted", None, by_hand.as_str()),
+            ],
+            "the ended job is not listed, and j0 of web-b goes first"
+        );
+        assert_eq!(a.jobs[0].command, "cargo test");
+
+        let b = &v.boxes[1];
+        assert_eq!(b.running, Some(false));
+        assert_eq!(b.cpu_cores, None, "a stopped box shows no CPU figure");
+        assert_eq!(b.disk_mb, Some(100), "a stopped box still holds its disk");
+        assert_eq!(b.worktrees[0].state, "box-stopped");
+        assert_eq!(b.jobs[0].position, Some(1));
+    }
+
+    /// **A worktree or `.git` the box made a link to elsewhere is not followed**: the box's
+    /// checkout and lane records are its own word, and a link is how one box's word would name
+    /// another box's checkout, of another repo, into its repo's view.
+    ///
+    /// Fails if `worktrees` or `lanes` follows a link out of the box's own directory. Watched:
+    /// with `real_dirs` answering true for any path under the box, the linked worktree pointing
+    /// into `api-a`'s checkout was listed with `api-a`'s branch, and this failed.
+    #[test]
+    fn a_link_out_of_the_box_is_not_followed() {
+        let f = Fleet::new();
+        f.add("web-a");
+        f.add("api-a");
+        let theirs = f.worktree("api-a", "secret-feature", "lane/secret-feature");
+        // web-a's own worktree entry whose directory is a link to api-a's worktree.
+        let tree = f.box_dir("web-a").join("tree");
+        let at = tree.join(".worktrees/peek");
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&theirs, &at).unwrap();
+        let meta = tree.join(".git/worktrees/peek");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("gitdir"), format!("{}/.git\n", at.display())).unwrap();
+        std::fs::write(meta.join("HEAD"), "ref: refs/heads/lane/secret-feature\n").unwrap();
+        // And a lanes directory that is a link to api-a's.
+        f.lane("api-a", "secret", "API-9", &theirs);
+        std::fs::create_dir_all(f.box_dir("web-a").join("home/.local/state")).unwrap();
+        std::os::unix::fs::symlink(
+            f.box_dir("api-a").join("home/.local/state/skein"),
+            f.box_dir("web-a").join("home/.local/state/skein"),
+        )
+        .unwrap();
+
+        f.tick(
+            &["web-a"],
+            &[("web-a", "web")],
+            &[("web-a", true)],
+            &crate::jobs::Queue::default(),
+            &[],
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(view_path(&f.state("web-a"))).unwrap();
+        let v = f.view("web-a").unwrap();
+        assert_eq!(v.boxes[0].worktrees.len(), 1, "{text}");
+        assert!(!text.contains("secret"), "{text}");
+        assert!(!text.contains("API-9"), "{text}");
+    }
+
+    /// **A path the box spells under `/var/tmp` or its HOME is read in the box's own directory**,
+    /// where `skein_lane` makes its worktrees (`/var/tmp/skein-lanes`). Fails if those spellings
+    /// are read at the sandbox's own `/var/tmp` or HOME, or a `..` is let through.
+    #[test]
+    fn a_boxs_own_spellings_are_read_in_its_directory() {
+        let b = Path::new("/fleet/web-a");
+        let home = Some("/home/agent");
+        assert_eq!(
+            fleet_path(b, home, "/var/tmp/skein-lanes/pay"),
+            Some(PathBuf::from("/fleet/web-a/vartmp/skein-lanes/pay"))
+        );
+        assert_eq!(
+            fleet_path(b, home, "/home/agent/wt"),
+            Some(b.join("home").join("wt"))
+        );
+        assert_eq!(
+            fleet_path(b, home, "/fleet/web-a/tree/.worktrees/x"),
+            Some(PathBuf::from("/fleet/web-a/tree/.worktrees/x"))
+        );
+        assert_eq!(fleet_path(b, home, "/fleet/web-a/../api-a/tree"), None);
+        assert_eq!(fleet_path(b, home, "/fleet/api-a/tree"), None);
+        assert_eq!(fleet_path(b, None, "/home/agent/wt"), None);
+    }
+}
