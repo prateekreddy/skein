@@ -28,10 +28,9 @@ use std::time::{Duration, Instant};
 /// the command was reached, and then the script waits. Removing the gate lets it finish, so a test
 /// never has to signal a process it did not spawn.
 fn fake_sbx(dir: &Path, log: &Path, gate: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir).unwrap();
     let p = dir.join("sbx");
-    std::fs::write(
+    crate::common::write_executable(
         &p,
         format!(
             "#!/bin/sh\nprintf 'argv %s\\n' \"$*\" >> '{log}'\n\
@@ -40,9 +39,7 @@ fn fake_sbx(dir: &Path, log: &Path, gate: &Path) {
             log = log.display(),
             gate = gate.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 }
 
 /// An `sbx` with a host behind it: `create` makes a sandbox, `rm -f` removes it, and `ls --json`
@@ -57,7 +54,6 @@ fn fake_sbx(dir: &Path, log: &Path, gate: &Path) {
 /// Every path is this test's own scratch spelled out, and the name is `${3:?}`: a script that
 /// removes a file must not be able to name anything else when an argument is missing.
 fn sbx_with_a_host(dir: &Path, log: &Path, host: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir).unwrap();
     std::fs::create_dir_all(host).unwrap();
     let script = r#"#!/bin/sh
@@ -80,8 +76,7 @@ esac
     .replace("@HOST@", &host.display().to_string())
     .replace("@LOG@", &log.display().to_string());
     let p = dir.join("sbx");
-    std::fs::write(&p, script).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::write_executable(&p, script);
 }
 
 /// The warden, built into cargo's own scratch beside this checkout's build output.

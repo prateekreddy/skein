@@ -104,16 +104,14 @@ fn fixture(tag: &str) -> Fixture {
         fs::create_dir_all(dir).unwrap();
     }
     let docker = bin.join("docker");
-    fs::write(
+    crate::common::write_executable(
         &docker,
         format!(
             "#!/bin/sh\ncase \"$1 $2\" in\n\"volume ls\") printf 'pgdata\\n{ANON}\\n' ;;\n\
              \"image ls\") printf '<none>\\tlocal-app:dev\\t2.0GB\\n' ;;\n\
              \"system df\") echo '{{}}' ;;\n\"ps -aq\") ;;\n*) exit 1 ;;\nesac\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let tree = root.join("box-one/tree");
     fs::create_dir_all(&tree).unwrap();
@@ -1009,8 +1007,7 @@ fn send_leaves_the_source_byte_identical_and_runs_nothing_from_a_box() {
     let tree = fx.root.join("box-one/tree");
     let marker = fx.base.join("hook-ran");
     let hook = fx.base.join("monitor.sh");
-    write(&hook, &format!("#!/bin/sh\ntouch {}\n", marker.display()));
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::write_executable(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display()));
     git_in(&tree, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
     git_in(&tree, &["status", "--short"]);
     assert!(marker.exists(), "the planted command does not fire");

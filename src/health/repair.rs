@@ -525,11 +525,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         let script = home.join("skein-server");
-        std::fs::write(&script, "#!/bin/sh\nread x\n").unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::testutil::write_executable(&script, "#!/bin/sh\nread x\n");
         let server = Server(
             std::process::Command::new(&script)
                 .stdin(std::process::Stdio::piped())

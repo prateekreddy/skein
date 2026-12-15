@@ -367,11 +367,10 @@ mod tests {
     /// A `git` on `$PATH` that records the environment it was spawned with and then answers exactly
     /// what git answers when it has no credential and no terminal to ask at. Returns the log.
     fn recording_git(home: &Path, env: &mut crate::testutil::EnvPins) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let bin = home.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let log = home.join("git-spawns.log");
-        fs::write(
+        crate::testutil::write_executable(
             bin.join("git"),
             format!(
                 "#!/bin/sh\n{{ echo \"ARGV: $*\"; env; echo '--- end ---'; }} >> '{}'\n\
@@ -379,9 +378,7 @@ mod tests {
                  disabled\" >&2\nexit 128\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+        );
         env.set(
             "PATH",
             format!("{}:{}", bin.display(), env::var("PATH").unwrap_or_default()),
@@ -692,7 +689,6 @@ mod tests {
     ///    makes ssh run; removing the transport branch of [`git_refusal`] loses the sentence.
     #[test]
     fn fleet_side_git_never_speaks_ssh() {
-        use std::os::unix::fs::PermissionsExt;
         let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
@@ -717,15 +713,13 @@ mod tests {
         let log = home.join("ssh-spawns.log");
         let bin = home.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        fs::write(
+        crate::testutil::write_executable(
             bin.join("ssh"),
             format!(
                 "#!/bin/sh\necho \"ssh: $*\" >> '{}'\nexit 255\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+        );
         env.set(
             "PATH",
             format!("{}:{}", bin.display(), env::var("PATH").unwrap_or_default()),

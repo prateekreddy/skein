@@ -330,10 +330,8 @@ mod tests {
 
     /// Write `body` as an executable script at `dir/name`.
     fn stub(dir: &std::path::Path, name: &str, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::write_executable(&path, format!("#!/bin/sh\n{body}\n"));
     }
 
     /// **A launch does not reinstall a runtime a box already has** (SKEIN-1413).

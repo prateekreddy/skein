@@ -144,18 +144,10 @@ fn nothing_the_server_starts_inherits_the_socket_activation_variables() {
     // Written aside and renamed into place: the server goes on starting fleet-scope commands after
     // it answers (its ticks), and a record read while its `env` was still writing it would be empty.
     let shim = shims.join("env");
-    std::fs::write(
-        &shim,
-        format!(
+    crate::common::write_executable(&shim, format!(
             "#!/bin/sh\n'{real_env}' > '{seen}'/.env.$$ && mv '{seen}'/.env.$$ '{seen}'/env.$$\nexit 1\n",
             seen = seen.to_string_lossy()
-        ),
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+        ));
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
     let addr = listener.local_addr().unwrap().to_string();

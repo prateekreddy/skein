@@ -594,7 +594,6 @@ mod tests {
     /// only ever showed it was not FOUND.
     #[test]
     fn reading_a_branch_does_not_need_git_on_the_path() {
-        use std::os::unix::fs::PermissionsExt;
         let _g = env_lock();
         let root = tempdir();
         let repo = root.join("repo");
@@ -609,17 +608,12 @@ mod tests {
         // just run in it. Matching on the path is what keeps another test's git — which lands here
         // too, since this `PATH` is the whole process's — from being read as evidence about this
         // one.
-        fs::write(
-            decoy.join("git"),
-            format!(
+        crate::testutil::write_executable(decoy.join("git"), format!(
                 "#!/bin/sh\ncase \"$* $PWD\" in *{repo}*) : > {forked} ;; esac\nPATH={real} exec git \"$@\"\n",
                 repo = crate::util::sh_quote(repo.to_str().unwrap()),
                 forked = crate::util::sh_quote(forked.to_str().unwrap()),
                 real = crate::util::sh_quote(&real),
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(decoy.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+            ));
 
         // `/bin:/usr/bin` is what glibc falls back to when `PATH` is unset — the smallest tail that
         // leaves every other test in this process able to start a program.

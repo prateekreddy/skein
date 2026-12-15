@@ -982,12 +982,10 @@ mod tests {
     fn fixture_entry(out: &Path, name: &str) {
         std::fs::create_dir_all(out.join(name).join("chrome-linux")).unwrap();
         std::fs::write(out.join(name).join("INSTALLATION_COMPLETE"), "").unwrap();
-        std::fs::write(out.join(name).join("chrome-linux/chrome"), "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(
+        crate::testutil::write_executable(
             out.join(name).join("chrome-linux/chrome"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
+            "#!/bin/sh\n",
+        );
     }
 
     /// **A bad version or browser name is refused, by the shape check every path shares.**

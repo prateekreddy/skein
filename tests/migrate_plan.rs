@@ -52,8 +52,7 @@ fn record(home: &Path, name: &str) {
 fn stub_docker(bin: &Path, body: &str) {
     fs::create_dir_all(bin).unwrap();
     let path = bin.join("docker");
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::write_executable(&path, format!("#!/bin/sh\n{body}\n"));
 }
 
 fn answering_docker() -> String {
@@ -398,8 +397,7 @@ fn a_command_in_a_boxs_git_config_does_not_run() {
     let tree = fx.root.join("checkout-unrecorded/tree");
     let marker = fx.base.join("config-ran");
     let hook = tree.join("monitor.sh");
-    write(&hook, &format!("#!/bin/sh\ntouch {}\n", marker.display()));
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::write_executable(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display()));
     git(&tree, &["config", "core.fsmonitor", hook.to_str().unwrap()]);
 
     git(&tree, &["status", "--short"]);

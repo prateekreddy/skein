@@ -852,12 +852,11 @@ mod tests {
         cgroup(&root, &format!("{ctr}/init.scope"), "301\n");
 
         let bin = dir.join("bin");
-        write(
-            &bin.join("sbx"),
+        std::fs::create_dir_all(&bin).unwrap();
+        crate::testutil::write_executable(
+            bin.join("sbx"),
             "#!/bin/sh\n[ \"$1\" = exec ] || exit 64\nshift 2\nexec \"$@\"\n",
         );
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(bin.join("sbx"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = format!(
             "{}:{}",
             bin.display(),
@@ -955,6 +954,7 @@ mod tests {
         cgroup(&root, &format!("{ctr}/init.scope"), "9000301\n");
 
         let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
         let sudo_log = dir.join("sudo.log");
         let kill_log = dir.join("kill.log");
         for (name, body) in [
@@ -977,10 +977,7 @@ mod tests {
                 ),
             ),
         ] {
-            write(&bin.join(name), &body);
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))
-                .unwrap();
+            crate::testutil::write_executable(bin.join(name), &body);
         }
         let path = format!(
             "{}:{}",

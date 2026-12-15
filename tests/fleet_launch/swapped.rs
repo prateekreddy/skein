@@ -41,8 +41,7 @@ impl Swap {
         // The credential helper the scoped block wires into the box's gitconfig. Without it the
         // `git config --file` writes are skipped entirely, and a test of them would test nothing.
         let helper = s.fleet().join(".skein/git-credential-skein");
-        fs::write(&helper, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::common::write_executable(&helper, "#!/bin/sh\nexit 0\n");
         s
     }
 

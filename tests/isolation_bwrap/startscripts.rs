@@ -165,9 +165,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
         for (path, body) in install {
             let path = Path::new(&path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, body).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::common::write_executable(path, body);
         }
         let probe = format!(
             "{}/probe",
@@ -437,9 +435,7 @@ echo "status [$(git status --porcelain | tr '\n' ' ')]"
         for (path, body) in install {
             let path = Path::new(&path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, body).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::common::write_executable(path, body);
         }
         let defaults = format!(
             "{}/probe/settings-defaults.json",
@@ -638,9 +634,7 @@ fn restart_workshop(
     for (path, body) in install {
         let path = Path::new(&path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, body).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::common::write_executable(path, body);
     }
     let tree = fleet.fleet_root.join("web-main/tree");
     fs::create_dir_all(tree.join(".claude")).unwrap();

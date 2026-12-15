@@ -1946,8 +1946,6 @@ mod tests {
     ///     which is the only thing that helps when the writer was some other, older probe.
     #[test]
     fn a_screen_observation_is_filed_under_its_own_box_and_says_which() {
-        use std::os::unix::fs::PermissionsExt;
-
         let _g = env_lock();
         // Nothing in this process reads the fleet root: each run below names its own, so which
         // world the observer is in is this fixture's. Cleared so a previous holder of the lock
@@ -1970,8 +1968,7 @@ mod tests {
         let bin = home.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let stub = bin.join("tmux");
-        fs::write(&stub, "#!/bin/sh\nexit 1\n").unwrap();
-        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::write_executable(&stub, "#!/bin/sh\nexit 1\n");
         let path = format!(
             "{}:{}",
             bin.display(),
@@ -2121,8 +2118,6 @@ mod tests {
     /// which is what an older bash looks like to the script.
     #[test]
     fn a_screen_observation_parses_whatever_tmux_says_and_on_a_bash_without_epochseconds() {
-        use std::os::unix::fs::PermissionsExt;
-
         let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
@@ -2137,19 +2132,14 @@ mod tests {
         let bin = home.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let stub = bin.join("tmux");
-        fs::write(
-            &stub,
-            "#!/bin/sh\n\
+        crate::testutil::write_executable(&stub, "#!/bin/sh\n\
              case \"$*\" in\n\
              *display-message*)\n\
              \x20 n=$(cat \"$FAKE_COUNT\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"$FAKE_COUNT\"\n\
              \x20 if [ \"$n\" -gt 1 ]; then cat \"$FAKE_OBS\" > \"$FAKE_SNAP\"; exit 1; fi\n\
              \x20 printf '%s|%s|claude|40|Claude Code\\n' \"$FAKE_ACTIVITY\" \"$FAKE_DEAD\" ;;\n\
              *capture-pane*) printf '> hello\\n' ;;\n\
-             esac\n",
-        )
-        .unwrap();
-        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+             esac\n");
         let path = format!(
             "{}:{}",
             bin.display(),
@@ -2355,11 +2345,7 @@ mod tests {
         ];
         let stub_bin = home.join("stub-bin");
         fs::create_dir_all(&stub_bin).unwrap();
-        fs::write(stub_bin.join("tmux"), "#!/bin/sh\nexit 1\n").unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(stub_bin.join("tmux"), fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::testutil::write_executable(stub_bin.join("tmux"), "#!/bin/sh\nexit 1\n");
         let path = format!(
             "{}:{}",
             stub_bin.display(),

@@ -88,16 +88,13 @@ impl Box_ {
     /// Put a `sleep` first on the scripts' `PATH` that writes `body` to `file` and returns: the file
     /// a host rename was half-way through placing, there by the second look (SKEIN-1553).
     fn arrives_during_the_wait(&self, file: &std::path::Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let bin = self.root.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let sleep = bin.join("sleep");
-        fs::write(
+        crate::common::write_executable(
             &sleep,
             format!("#!/bin/sh\nprintf '%s' '{body}' > '{}'\n", file.display()),
-        )
-        .unwrap();
-        fs::set_permissions(&sleep, fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 
     /// `PATH` for the scripts: this box's `bin` first when [`Box_::arrives_during_the_wait`] made one.

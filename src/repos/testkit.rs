@@ -60,18 +60,15 @@ pub(super) fn origin_repo(dir: &Path) {
 /// hand git a real token, and a recorded environment would print it. Both are removed, and a
 /// `gh` with no login goes first on `$PATH`.
 pub(super) fn no_host_credential(home: &Path, env: &mut crate::testutil::EnvPins) {
-    use std::os::unix::fs::PermissionsExt;
     env.unset("GH_TOKEN").unset("GITHUB_TOKEN");
     let bin = home.join("no-gh-login");
     fs::create_dir_all(&bin).unwrap();
-    fs::write(
+    crate::testutil::write_executable(
         bin.join("gh"),
         "#!/bin/sh
 exit 1
 ",
-    )
-    .unwrap();
-    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    );
     env.set(
         "PATH",
         format!("{}:{}", bin.display(), env::var("PATH").unwrap_or_default()),

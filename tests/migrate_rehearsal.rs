@@ -392,8 +392,8 @@ mod linux {
     }
 
     fn executable(path: &Path, text: &str) {
-        write(path, text);
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::common::write_executable(path, text);
     }
 
     fn said(out: &Output) -> String {

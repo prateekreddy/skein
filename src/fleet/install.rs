@@ -531,13 +531,12 @@ mod tests {
     /// then neither marks nor makes, and the first assertion names the argv.
     #[test]
     fn the_sudo_stand_in_runs_the_command_whatever_options_come_first() {
-        use std::os::unix::fs::PermissionsExt;
         let scratch = tempdir();
         let bin = scratch.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let saw = scratch.join("saw-mkdir");
         let sudo = bin.join("sudo");
-        std::fs::write(
+        crate::testutil::write_executable(
             &sudo,
             format!(
                 "#!/bin/sh\n{}\n",
@@ -546,9 +545,7 @@ mod tests {
                     saw.display()
                 ))
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         for (argv, made) in [
             ("sudo -n mkdir -p made-with-n", "made-with-n"),
@@ -648,7 +645,6 @@ mod tests {
     /// `curl` refuses, because nothing before the build may download, and the others succeed.
     /// [`sudo_refuses`] is the other half, for a test that has no `sudo` of its own.
     fn apt_has_nothing_to_do(bin: &std::path::Path, log: &std::path::Path) {
-        use std::os::unix::fs::PermissionsExt;
         for (name, exit) in [
             ("cc", 0),
             ("tmux", 0),
@@ -657,33 +653,28 @@ mod tests {
             ("curl", 1),
         ] {
             let at = bin.join(name);
-            std::fs::write(
+            crate::testutil::write_executable(
                 &at,
                 format!(
                     "#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> {log}\nexit {exit}\n",
                     log = log.display()
                 ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
         }
     }
 
     /// A `sudo` that records and refuses, so a test whose fleet root is writable can say it never
     /// escalated: the line it leaves in `log` is what [`never_escalated`] looks for.
     fn sudo_refuses(bin: &std::path::Path, log: &std::path::Path) {
-        use std::os::unix::fs::PermissionsExt;
         let at = bin.join("sudo");
-        std::fs::write(
+        crate::testutil::write_executable(
             &at,
             format!(
                 "#!/bin/sh\nprintf 'sudo %s\\n' \"$*\" >> {log}\necho 'sudo: the stand-in \
                  refuses: a unit test does not escalate' >&2\nexit 1\n",
                 log = log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 
     /// Assert that nothing in `ran` (a stub log) is a `sudo`, naming what was asked if one is.
@@ -712,10 +703,8 @@ mod tests {
         bin: &std::path::Path,
         scratch: &std::path::Path,
     ) -> Vec<(&'static str, String)> {
-        use std::os::unix::fs::PermissionsExt;
         let at = bin.join("nproc");
-        std::fs::write(&at, "#!/bin/sh\necho 4\n").unwrap();
-        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::write_executable(&at, "#!/bin/sh\necho 4\n");
         // 4 GiB exactly, against a declared 4g: the gate allows the VM's own overhead below the
         // number asked for, and nothing above it.
         let meminfo = scratch.join("meminfo");
@@ -743,7 +732,6 @@ mod tests {
     /// not. Without the second, a gate that refused every install would pass this test.
     #[test]
     fn an_install_whose_size_was_never_stated_refuses_before_it_builds() {
-        use std::os::unix::fs::PermissionsExt;
         let scratch = crate::testutil::tempdir();
 
         // Each case gets its own fleet root, so `fleet-size` written by one cannot answer for the
@@ -755,15 +743,13 @@ mod tests {
             let log = root.join("ran.log");
             let stub = |name: &str, body: &str| {
                 let at = bin.join(name);
-                std::fs::write(
+                crate::testutil::write_executable(
                     &at,
                     format!(
                         "#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> {log}\n{body}\n",
                         log = log.display()
                     ),
-                )
-                .unwrap();
-                std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+                );
             };
             stub("nproc", &format!("echo {cpus}"));
             apt_has_nothing_to_do(&bin, &log);
@@ -909,16 +895,10 @@ mod tests {
         // question the script asks of it; `cargo` produces the file the script will install.
         let stub = |name: &str, body: &str| {
             let at = bin.join(name);
-            std::fs::write(
-                &at,
-                format!(
+            crate::testutil::write_executable(&at, format!(
                     "#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> {log}\nCARGO_HOME_SEEN=\"$CARGO_HOME\"\nprintf '{name}-cargo-home %s\\n' \"$CARGO_HOME_SEEN\" >> {log}\n{body}\n",
                     log = log.display(),
-                ),
-            )
-            .unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+                ));
         };
         stub(
             "git",
@@ -1105,7 +1085,6 @@ mod tests {
     /// existence *inside* the block being tested.
     #[test]
     fn a_rustup_shim_that_cannot_choose_a_toolchain_is_not_a_cargo() {
-        use std::os::unix::fs::PermissionsExt;
         let scratch = crate::testutil::tempdir();
 
         // One arm. `emits` is the rustup-init that this arm's `curl` will print down the pipe —
@@ -1118,8 +1097,7 @@ mod tests {
             let src = root.join(".skein/src");
 
             let write = |at: std::path::PathBuf, body: String| {
-                std::fs::write(&at, body).unwrap();
-                std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::testutil::write_executable(&at, body);
             };
             // The image's shim: it is on the PATH, it is called cargo, and it cannot build.
             write(
@@ -1297,15 +1275,13 @@ mod tests {
 
         let stub = |name: &str, body: &str| {
             let at = bin.join(name);
-            std::fs::write(
+            crate::testutil::write_executable(
                 &at,
                 format!(
                     "#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> {log}\n{body}\n",
                     log = log.display(),
                 ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
         };
         // The stub is what a real sudo would be: it runs the command. It only has to lift the write
         // bit first, because everything downstream of the mkdir — the chown to our own uid, the
@@ -1404,8 +1380,6 @@ mod tests {
     /// from the log; it reproduces the failure, with the sandbox's own words in it.
     #[test]
     fn the_image_is_given_everything_the_install_runs_before_it_runs_it() {
-        use std::os::unix::fs::PermissionsExt;
-
         let scratch = crate::testutil::tempdir();
         let bin = scratch.join("bin");
         let sys = scratch.join("sys");
@@ -1482,15 +1456,13 @@ mod tests {
         };
         let stub = |name: &str, log: &std::path::Path, body: &str| {
             let at = bin.join(name);
-            std::fs::write(
+            crate::testutil::write_executable(
                 &at,
                 format!(
                     "#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> {log}\n{body}\n",
                     log = log.display(),
                 ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
         };
 
         // ---- an image with no compiler ----
@@ -1673,8 +1645,6 @@ mod tests {
     ///      are exactly what came apart to produce this whole class of bug.
     #[test]
     fn the_door_is_a_file_the_install_runs_rather_than_a_passage_of_the_install() {
-        use std::os::unix::fs::PermissionsExt;
-
         let scratch = crate::testutil::tempdir();
         let root = scratch.join("fleet");
         let bin = root.join("bin");
@@ -1685,8 +1655,7 @@ mod tests {
         std::fs::create_dir_all(&volume).unwrap();
 
         let write = |at: std::path::PathBuf, body: String| {
-            std::fs::write(&at, body).unwrap();
-            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testutil::write_executable(&at, body);
         };
         let stub = |name: &str, body: &str| {
             write(
@@ -1862,8 +1831,6 @@ mod tests {
     /// supervisor is given. Asserting the volume is present would pass just as well with both.
     #[test]
     fn the_servers_home_is_the_mounted_volume_and_not_the_sandboxs_own() {
-        use std::os::unix::fs::PermissionsExt;
-
         let scratch = crate::testutil::tempdir();
         let bin = scratch.join("bin");
         let sys = scratch.join("sys");
@@ -1900,15 +1867,13 @@ mod tests {
 
         let stub = |name: &str, log: &std::path::Path, body: &str| {
             let at = bin.join(name);
-            std::fs::write(
+            crate::testutil::write_executable(
                 &at,
                 format!(
                     "#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> {log}\n{body}\n",
                     log = log.display(),
                 ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
         };
 
         // A decoy `$HOME`, which is what the old default would have used. Everything the sandbox

@@ -1291,7 +1291,6 @@ mod tests {
         /// `None` for a repo with no `.claude` at all (case 1). Call with `$SKEIN_HOME` pinned:
         /// `ensure_store` reads `repos.json` through it.
         fn new(agent: &str, ships: Option<&str>) -> KitBox {
-            use std::os::unix::fs::PermissionsExt;
             let dir = tempdir();
             let root = dir.join("fleet");
             let store = dir.join("repos/web/store/data");
@@ -1308,8 +1307,7 @@ mod tests {
             for (path, body) in install {
                 let path = Path::new(&path);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
-                fs::write(path, body).unwrap();
-                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+                crate::testutil::write_executable(path, body);
             }
             ensure_store(&store).unwrap();
             fs::write(
@@ -1834,7 +1832,7 @@ mod tests {
         assert!(real_cp.starts_with('/'), "cp is not absolute: {real_cp:?}");
         let fake = kit.dir.join("share-cp");
         fs::create_dir_all(&fake).unwrap();
-        fs::write(
+        crate::testutil::write_executable(
             fake.join("cp"),
             format!(
                 "#!/bin/sh\n\
@@ -1844,12 +1842,7 @@ mod tests {
                  find \"$last\" -type f -exec sh -c \
                  'for f; do head -c \"$(wc -c < \"$f\")\" /dev/zero > \"$f\"; done' sh {{}} +\n"
             ),
-        )
-        .unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(fake.join("cp"), fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        );
         let path = format!(
             "{}:{}",
             fake.display(),

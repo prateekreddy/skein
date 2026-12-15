@@ -478,12 +478,13 @@ mod tests {
         assert_eq!(moved_back("notes").len(), 2);
 
         // A hook a box planted in the master copy, which the restore must not run.
-        use std::os::unix::fs::PermissionsExt;
         let ran = home.join("hook-ran");
         for hook in ["pre-receive", "post-receive", "reference-transaction"] {
             let at = master.join("hooks").join(hook);
-            fs::write(&at, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
-            fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testutil::write_executable(
+                &at,
+                format!("#!/bin/sh\ntouch '{}'\n", ran.display()),
+            );
         }
         let gone = moved_back("notes")
             .into_iter()

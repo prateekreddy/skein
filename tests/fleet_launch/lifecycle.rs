@@ -18,13 +18,11 @@ use super::*;
 /// private home over `$HOME`, so a launch that replaced the home rather than binding into it takes
 /// this path with it and `command -v claude` stops answering.
 pub(super) fn sandbox_home_with_agent(root: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let home = root.join("sandbox-home");
     let bin = home.join(".local/bin");
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(home.join(".claude")).unwrap();
-    fs::write(bin.join("claude"), "#!/bin/sh\necho 'stub agent'\n").unwrap();
-    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::write_executable(bin.join("claude"), "#!/bin/sh\necho 'stub agent'\n");
     home
 }
 

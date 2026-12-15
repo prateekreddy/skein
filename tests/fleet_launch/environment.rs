@@ -1509,7 +1509,6 @@ fn a_crossing_into_a_box_with_no_model_scratch_set_has_none() {
 ///     the read-only one.
 #[test]
 fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
-    use std::os::unix::fs::PermissionsExt;
     // Every `git` below reads `$HOME/.gitconfig` and `$XDG_CONFIG_HOME/git/config`, which twenty
     // tests in this binary pin for as long as they hold this lock (SKEIN-1868).
     let _env = env_lock();
@@ -1536,40 +1535,34 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
     fs::write(tokens.join("other%2Fwrite"), "skein-test-pat-grant").unwrap();
     fs::write(tokens.join("read/other"), "skein-test-pat-read-other").unwrap();
     let helper = root.join("git-credential-skein");
-    fs::write(
+    crate::common::write_executable(
         &helper,
         fs::read_to_string(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/git-credential-skein.sh"),
         )
         .unwrap(),
-    )
-    .unwrap();
+    );
     let real = root.join("gh.real");
-    fs::write(&real, "#!/bin/sh\nprintf '%s\\n' \"${GH_TOKEN-none}\"\n").unwrap();
+    crate::common::write_executable(&real, "#!/bin/sh\nprintf '%s\\n' \"${GH_TOKEN-none}\"\n");
     let shim = root.join("gh");
-    fs::write(
+    crate::common::write_executable(
         &shim,
         format!(
             "#!/bin/sh\nskein_gh={}\nskein_gh_helper={}\nskein_gh_own=example/thing\n{shim_body}\n",
             skein::util::sh_quote(&real.to_string_lossy()),
             skein::util::sh_quote(&helper.to_string_lossy()),
         ),
-    )
-    .unwrap();
+    );
     // A machine-only repository's box: the launcher is given no owner/name of its own.
     let local_shim = root.join("gh-local");
-    fs::write(
+    crate::common::write_executable(
         &local_shim,
         format!(
             "#!/bin/sh\nskein_gh={}\nskein_gh_helper={}\nskein_gh_own=''\n{shim_body}\n",
             skein::util::sh_quote(&real.to_string_lossy()),
             skein::util::sh_quote(&helper.to_string_lossy()),
         ),
-    )
-    .unwrap();
-    for f in [&helper, &real, &shim, &local_shim] {
-        fs::set_permissions(f, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     let plain = root.join("plain");
     fs::create_dir_all(&plain).unwrap();
     let checkout = |name: &str, origin: &str| {
@@ -1867,7 +1860,6 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
 ///     not naming `skein_ask_person`, the tool to ask with (SKEIN-1620).
 #[test]
 fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
-    use std::os::unix::fs::PermissionsExt;
     let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
@@ -1898,8 +1890,7 @@ fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
         ("cargo", "echo skein-test-cargo"),
         ("rustup", "echo skein-test-rustup \"$@\""),
     ] {
-        fs::write(bin.join(tool), format!("#!/bin/sh\n{says}\n")).unwrap();
-        fs::set_permissions(bin.join(tool), fs::Permissions::from_mode(0o755)).unwrap();
+        crate::common::write_executable(bin.join(tool), format!("#!/bin/sh\n{says}\n"));
     }
 
     let shared_bin = bin.display().to_string();
@@ -2029,7 +2020,6 @@ fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
 /// `~/.local/bin`, which every box runs, rather than the box's copy-on-write view of it.
 #[test]
 fn cargo_install_in_a_box_lands_on_its_path() {
-    use std::os::unix::fs::PermissionsExt;
     let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     let real_cargo = PathBuf::from(env!("CARGO"));
@@ -2061,16 +2051,14 @@ fn cargo_install_in_a_box_lands_on_its_path() {
         if fleet_rustup {
             fs::create_dir_all(toolchain.join("rustup")).unwrap();
         }
-        fs::write(
+        crate::common::write_executable(
             bin.join("cargo"),
             format!(
                 "#!/bin/sh\nRUSTC='{}' exec '{}' \"$@\"\n",
                 real_rustc.display(),
                 real_cargo.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let krate = root.join("hello");
         fs::create_dir_all(krate.join("src")).unwrap();
@@ -2542,7 +2530,6 @@ fn a_crossing_into_a_box_with_no_repo_cache_carries_none_of_its_names() {
 /// before the crossing's.
 #[test]
 fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
-    use std::os::unix::fs::PermissionsExt;
     let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     let real_cargo = PathBuf::from(env!("CARGO"));
@@ -2578,7 +2565,7 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
     let bin = toolchain.join("cargo/bin");
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(toolchain.join("rustup")).unwrap();
-    fs::write(
+    crate::common::write_executable(
         bin.join("cargo"),
         format!(
             "#!/bin/sh\n[ -d \"${{RUSTUP_HOME-}}\" ] || \
@@ -2587,9 +2574,7 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
             real_rustc.display(),
             real_cargo.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let report: String = skein::place::session_exports()
         .iter()

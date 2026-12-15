@@ -61,9 +61,7 @@ mkdir -p "$(dirname "$plant")" 2>/dev/null
         for (path, body) in skein::probes::plugin_install_under(&root) {
             let path = Path::new(&path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, body).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::common::write_executable(path, body);
         }
         // The checkout every box of `web` works in links the repo's store at `.claude`, as the
         // kit links it; the probes find the store from there.

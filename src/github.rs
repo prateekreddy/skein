@@ -1618,7 +1618,6 @@ mod tests {
     /// stand-in's backgrounded `sleep` then outlives the deadline and `gone` fires naming it.
     #[test]
     fn a_request_that_misses_its_deadline_takes_its_grandchildren_with_it() {
-        use std::os::unix::fs::PermissionsExt as _;
         let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
@@ -1627,10 +1626,7 @@ mod tests {
 
         let escapee = crate::place::grouptest::escapee(dir, "github-curl");
         let curl = stand_in.join("curl");
-        std::fs::write(&curl, format!("#!/bin/sh\n{}\n", escapee.script()))
-            .expect("writing the stand-in");
-        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755))
-            .expect("making the stand-in runnable");
+        crate::testutil::write_executable(&curl, format!("#!/bin/sh\n{}\n", escapee.script()));
         // Pinned rather than set: `EnvPins` puts both back from `Drop`, so a failing assertion
         // below does not leave a `curl` that sleeps for ten minutes on the next test's `$PATH`.
         let mut pins = crate::testutil::env_pins();
@@ -2789,8 +2785,7 @@ mod tests {
         // `/bin/sleep` by path: the PATH below holds nothing but this stub, and a bare `sleep` would
         // exit 127 at once — which the old probe counted as present, so the test would pass for
         // the wrong reason.
-        std::fs::write(&stub, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::write_executable(&stub, "#!/bin/sh\nexec /bin/sleep 30\n");
         let unrunnable = crate::testutil::tempdir();
         std::fs::write(unrunnable.join("curl"), "not a program\n").unwrap();
         std::fs::set_permissions(

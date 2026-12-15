@@ -1595,18 +1595,15 @@ mod tests {
     /// (SKEIN-1408). Pinned as `$SKEIN_TEST_DOCKER`, which `fleet::docker_program` refuses a test
     /// without.
     fn recording_docker(dir: &std::path::Path, pins: &mut crate::testutil::EnvPins) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let docker = dir.join("docker");
-        fs::write(
+        crate::testutil::write_executable(
             &docker,
             format!(
                 "#!/bin/sh\necho \"$*\" >> {log}\n\
                  case \"$*\" in \"ps --format\"*) echo stray-db ;; esac\n",
                 log = sh_quote(&dir.join("docker.log").to_string_lossy()),
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         pins.set("SKEIN_TEST_DOCKER", &docker);
         docker
     }
@@ -3387,7 +3384,6 @@ mod tests {
     /// the shell: it then says the CLI is missing at once, exits 1, and no session is created.
     #[test]
     fn an_agent_cli_missing_for_a_few_seconds_is_waited_for_and_the_agent_starts() {
-        use std::os::unix::fs::PermissionsExt;
         let _g = env_lock();
         let dir = tempdir();
         env::set_var("SKEIN_HOME", &*dir);
@@ -3416,8 +3412,7 @@ mod tests {
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir_all(&home).unwrap();
         let script = |path: &Path, body: &str| {
-            fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testutil::write_executable(path, format!("#!/bin/sh\n{body}\n"));
         };
         let asked = dir.join("tmux-asked");
         let made = dir.join("session-made");
@@ -3436,8 +3431,7 @@ mod tests {
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(3));
                 let staged = bin.join(".claude.new");
-                fs::write(&staged, "#!/bin/sh\nexit 0\n").unwrap();
-                fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).unwrap();
+                crate::testutil::write_executable(&staged, "#!/bin/sh\nexit 0\n");
                 fs::rename(&staged, bin.join("claude")).unwrap();
             })
         };
@@ -3487,7 +3481,6 @@ mod tests {
     /// the machine (SKEIN-1710).
     #[test]
     fn an_agent_that_exits_is_recorded_by_the_shell_that_ran_it() {
-        use std::os::unix::fs::PermissionsExt;
         let _g = env_lock();
         let dir = tempdir();
         // Where `box_shell` points the script's world: its fleet root and its checkout.
@@ -3510,8 +3503,7 @@ mod tests {
 
         let script = |path: &Path, body: &str| {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, body).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testutil::write_executable(path, body);
         };
         // The two helpers only: with the whole plugin there the shell would also start the screen
         // observer, detached, and this test is not about it.
@@ -3657,7 +3649,6 @@ mod tests {
     /// `missing` case dropped from `box-launch.sh`.
     #[test]
     fn an_agent_cli_never_found_is_recorded_by_the_attach_shell() {
-        use std::os::unix::fs::PermissionsExt;
         let _g = env_lock();
         let dir = tempdir();
         let fleet = dir.join(".box-script/fleet");
@@ -3685,8 +3676,7 @@ mod tests {
 
         let script = |path: &Path, body: &str| {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, body).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testutil::write_executable(path, body);
         };
         let probe = fleet.join(".skein/plugin-turn-state/probe");
         script(&probe.join("box-launch.sh"), crate::probes::PROBE_LAUNCH_SH);
@@ -3783,7 +3773,6 @@ mod tests {
     /// marker (the second session opens on it too).
     #[test]
     fn a_first_task_is_the_first_sessions_prompt_as_typed_and_no_later_ones() {
-        use std::os::unix::fs::PermissionsExt;
         let _g = env_lock();
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
@@ -3794,8 +3783,7 @@ mod tests {
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir_all(&home).unwrap();
         let script = |path: &Path, body: &str| {
-            fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testutil::write_executable(path, format!("#!/bin/sh\n{body}\n"));
         };
         let argv = dir.join("claude-argv");
         script(
@@ -3922,7 +3910,6 @@ mod tests {
 
     #[test]
     fn a_first_task_is_kept_until_an_agent_starts_with_it() {
-        use std::os::unix::fs::PermissionsExt;
         let _g = env_lock();
         let dir = tempdir();
         let mut pins = crate::testutil::env_pins();
@@ -3933,8 +3920,7 @@ mod tests {
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir_all(&home).unwrap();
         let script = |path: &Path, body: &str| {
-            fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testutil::write_executable(path, format!("#!/bin/sh\n{body}\n"));
         };
         script(
             &bin.join("tmux"),

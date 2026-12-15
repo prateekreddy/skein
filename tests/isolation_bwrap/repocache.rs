@@ -486,7 +486,6 @@ fn a_link_where_the_area_should_be_is_refused() {
 /// this shipped with first ("the repo's own claude").
 #[test]
 fn a_claude_installed_into_the_area_does_not_shadow_the_fleets() {
-    use std::os::unix::fs::PermissionsExt;
     if !bwrap_works() || !Path::new("/usr/local/share").is_dir() {
         skip("bwrap cannot make a user namespace here, or there is no /usr/local/share to cover, so which claude a repo's box runs is unchecked");
         return;
@@ -494,8 +493,7 @@ fn a_claude_installed_into_the_area_does_not_shadow_the_fleets() {
     let f = Fleet::make("repotoolsclaude");
     let fleet_bin = f.dir.join("fleet-npm-bin");
     fs::create_dir_all(&fleet_bin).unwrap();
-    fs::write(fleet_bin.join("claude"), "#!/bin/sh\necho fleet-claude\n").unwrap();
-    fs::set_permissions(fleet_bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::write_executable(fleet_bin.join("claude"), "#!/bin/sh\necho fleet-claude\n");
     let web_area = f.fleet_root.join(".repo-tools/web");
     let probe = "mkdir -p \"$NPM_CONFIG_PREFIX/bin\" && \
                  printf '#!/bin/sh\\necho repo-claude\\n' > \"$NPM_CONFIG_PREFIX/bin/claude\" && \
@@ -604,9 +602,7 @@ fn every_agent_in_a_box_has_skein_lock_and_cannot_change_it() {
     for (path, body) in skein::probes::plugin_install_under(&root) {
         let p = std::path::Path::new(&path);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, body).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::common::write_executable(p, body);
     }
     let probe = "command -v skein-lock >/dev/null && skein-lock -- echo lock-ran || echo lock-missing\n\
                  { printf x > \"$HOME/.skein-bin/skein-lock\"; } 2>/dev/null && echo wrote || echo kept";
@@ -639,9 +635,7 @@ fn every_agent_in_a_box_has_skein_port_and_claims_land_in_its_port_queue() {
     for (path, body) in skein::probes::plugin_install_under(&root) {
         let p = std::path::Path::new(&path);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, body).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::common::write_executable(p, body);
     }
     // The fixture makes every drop-box; this test is about the launcher making this one.
     let queue = f.fleet_root.join(".skein/ports/requests/web-main");
@@ -674,10 +668,8 @@ printf 'tool %s\n' "$(skein-test-tool 2>/dev/null || echo none)"
 
 /// One executable file at `path`, saying `said`.
 fn stub(path: &Path, said: &str) {
-    use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, format!("#!/bin/sh\necho {said}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::write_executable(path, format!("#!/bin/sh\necho {said}\n"));
 }
 
 /// **A repo's kinds decide which of its caches its boxes are pointed at, and no box gets a

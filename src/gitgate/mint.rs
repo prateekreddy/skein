@@ -2722,13 +2722,10 @@ mod tests {
     fn openssl_exiting_before_it_reads_the_claim_still_names_the_next_step() {
         let dir = crate::testutil::tempdir();
         let stub = dir.join("openssl");
-        std::fs::write(
+        crate::testutil::write_executable(
             &stub,
             "#!/bin/sh\nexec 0<&-\necho 'unable to load key file' >&2\nexit 1\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         // A pipe holds 64 KiB on Linux and less on macOS; a megabyte cannot be absorbed by it.
         let claim = "x".repeat(1 << 20);
         let why = sign_jwt_with(&stub.to_string_lossy(), &claim, "/no/such.pem")

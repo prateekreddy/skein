@@ -899,12 +899,7 @@ fn one_gate_repo(scratch: &Scratch) -> (std::path::PathBuf, std::path::PathBuf) 
         "the gate list was not cut down, so this would run every gate"
     );
     let at = repo.join("tools/gates.sh");
-    std::fs::write(&at, stubbed).unwrap();
-    std::process::Command::new("chmod")
-        .arg("+x")
-        .arg(&at)
-        .status()
-        .unwrap();
+    crate::common::write_executable(&at, stubbed);
 
     let log = scratch.join("noskip.log");
     std::fs::write(

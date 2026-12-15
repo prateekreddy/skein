@@ -920,9 +920,7 @@ mod tests {
         let ran_planted = dir.join("planted-ran");
         let read_env = dir.join("bash-env-read");
         let write_exec = |at: &std::path::Path, body: String| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(at, body).unwrap();
-            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testutil::write_executable(at, body);
         };
         write_exec(
             &planted.join("python3"),
