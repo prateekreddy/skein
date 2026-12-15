@@ -238,9 +238,9 @@ await check("what is typed reaches the box and its answer comes back", async () 
 // terminal route reads (`{ resize: { cols, rows } }`, box.js), or not sending one when the window
 // changes; the PTY then keeps the size it was opened at.
 await check("the box's terminal is the size the window gives it", async () => {
-  await page.setViewportSize({ width: 1100, height: 700 });
   const size = () => page.evaluate(n => { const t = terms.get(n).term; return `${t.rows} ${t.cols}`; }, "alpha-main");
   const before = await size();
+  await page.setViewportSize({ width: 1100, height: 700 });
   if (!(await until(async () => (await size()) !== before))) throw new Error(`the terminal stayed ${before} in a smaller window`);
   await page.locator("#place-box .thost.on .xterm").click();
   let want = "";

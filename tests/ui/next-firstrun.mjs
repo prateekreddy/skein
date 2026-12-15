@@ -147,7 +147,11 @@ await check("a fleet with no box opens on the walk, at the machine", async () =>
   const health = await page.evaluate(() => fetch("/api/health").then(r => r.json()));
   const said = health.warden && health.warden.detail;
   if (!said) throw new Error(`the health report carries no warden sentence: ${JSON.stringify(health.warden)}`);
-  if (!side.includes(`host warden, optional: ${said.toLowerCase()}`)) throw new Error(`the checks do not say the warden's sentence ${JSON.stringify(said)}: ${side}`);
+  const want = `host warden, optional: ${said.toLowerCase()}`;
+  const sideNow = async () => (await page.locator("#setup .frside").innerText()).toLowerCase().replace(/\s+/g, " ");
+  if (!(await until(async () => (await sideNow()).includes(want.replace(/\s+/g, " "))))) {
+    throw new Error(`the checks do not say the warden's sentence ${JSON.stringify(said)}: ${await sideNow()}`);
+  }
 });
 
 const machineFile = path.join(fleet, ".skein", "machine-name");
