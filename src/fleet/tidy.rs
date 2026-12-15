@@ -841,11 +841,13 @@ mod tests {
     /// `origin`, with SKEIN_HOME and SKEIN_FLEET_ROOT pinned into the tempdir, and a `gh` stub
     /// that answers from `gh/<branch with / as ->` and logs each call.
     struct Box_ {
-        _lock: crate::testutil::EnvGuard,
         _pins: crate::testutil::EnvPins,
         dir: crate::testutil::TempDir,
         box_dir: PathBuf,
         tree: PathBuf,
+        // Last, because fields drop in order: the pins are put back while the lock is still held.
+        // Held first, the next test took the lock and then lost its `SKEIN_HOME` to these pins.
+        _lock: crate::testutil::EnvGuard,
     }
 
     impl Box_ {
