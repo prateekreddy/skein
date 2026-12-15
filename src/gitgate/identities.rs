@@ -11,14 +11,12 @@
 //! `config.json`, which [`mint_token`] reads; the App credential here says which identity the App
 //! belongs to, not how to sign for it.
 //!
-//! **Before this file existed there was `github-pats.json`**, a flat list of write tokens, each
-//! covering one repository unless it had been shared. [`migrate_identities`] turns that, the read
-//! token and the App into identities once, at server start, keeping every secret file where it is
-//! and keeping `github-pats.json` beside the new file, unread, until the owner has seen the update
-//! work. Until it has run, the same conversion is made in memory on every read and without asking
-//! GitHub anything ([`load_identities`]), so a process that reads credentials before the server has
-//! migrated sees what it always saw; and a write before that point migrates first, so nothing
-//! stored in `github-pats.json` is lost by writing the new file.
+//! **Until the file exists**, the read token and the App set up in `config.json` are what skein
+//! has. [`migrate_identities`] files them into identities once, at server start, grouped by the
+//! GitHub login each answers as. Until it has run, the same is made in memory on every read and
+//! without asking GitHub anything ([`load_identities`]), and a write before that point makes it
+//! first, so neither is lost by writing the new file. The flat `github-pats.json` that came before
+//! identities is not read: every install had moved off it when SKEIN-1513 cut its reader.
 //!
 //! Which credential a box is given for a repository is chosen by the repository's identity
 //! ([`repo_identity`], SKEIN-1600): only that identity's credentials, the App first when it owns
@@ -36,8 +34,8 @@ pub const APP_CREDENTIAL_ID: &str = "app";
 /// for the same reason.
 pub const READ_CREDENTIAL_ID: &str = "read";
 
-/// What a credential is. Absent from a `github-pats.json` entry, which reads as a fine-grained
-/// token until the migration has looked at the token itself ([`token_kind`]).
+/// What a credential is. Absent, it reads as a fine-grained token ([`token_kind`] tells the kind
+/// from the token itself).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialKind {
@@ -107,11 +105,6 @@ pub(super) fn identities_path() -> std::path::PathBuf {
     crate::config::skein_home().join("identities.json")
 }
 
-/// The file identities replaced. Read only by the migration, and kept.
-pub(super) fn legacy_credentials_path() -> std::path::PathBuf {
-    crate::config::skein_home().join("github-pats.json")
-}
-
 /// Is this credential a token skein hands to boxes for the repositories ticked on it: not the App,
 /// whose tokens are minted, and not the read token, which is placed for reading only.
 pub(super) fn is_write_token(c: &WriteCredential) -> bool {
@@ -131,25 +124,25 @@ fn settle(c: &mut WriteCredential) {
 /// Every identity, read fresh.
 ///
 /// `identities.json` once it exists. Before it does, what [`migrate_identities`] would make of
-/// `github-pats.json`, the read token and the App without asking GitHub anything — so everything
-/// in one identity — in memory only. An unreadable file is an error, never "no identities": the
+/// the read token and the App without asking GitHub anything — so both in one identity — in
+/// memory only. An unreadable file is an error, never "no identities": the
 /// callers that list credentials say so once and hand out nothing, and the writers refuse.
 pub fn load_identities() -> Result<Identities, String> {
     match crate::util::read_json_or_why::<Identities>(&identities_path())? {
         Some(found) => Ok(found),
-        None => from_legacy(&mut |_| None, None),
+        None => Ok(first_identities(&mut |_| None, None)),
     }
 }
 
-/// Read-modify-write `identities.json` under its lock, migrating first (offline) if it does not
-/// exist yet, so a write never drops what only `github-pats.json` held.
+/// Read-modify-write `identities.json` under its lock, making it first (offline) if it does not
+/// exist yet, so a write never drops the read token or the App.
 pub(super) fn update_identities<R>(
     f: impl FnOnce(&mut Identities) -> Result<R, String>,
 ) -> Result<R, String> {
     let path = identities_path();
     crate::util::update_json(&path, |ids: &mut Identities| {
         if !path.exists() {
-            *ids = from_legacy(&mut |_| None, None)?;
+            *ids = first_identities(&mut |_| None, None);
         }
         f(ids)
     })
@@ -295,22 +288,16 @@ fn new_identity(taken: &[Identity], login: Option<&str>) -> Identity {
     }
 }
 
-/// Identities made from what skein kept before they existed: `github-pats.json` and the tokens it
-/// names, `github-read-token`, and the App in `config.json`. Reads secrets only to tell their kind
-/// and to hand to `login_of`; writes nothing.
+/// Identities made from what skein keeps before they exist: `github-read-token` and the App in
+/// `config.json`. Reads the token only to tell its kind and to hand to `login_of`; writes nothing.
 ///
-/// Every credential goes to the identity of the GitHub login it answers as — `login_of` for a
+/// Each credential goes to the identity of the GitHub login it answers as — `login_of` for the
 /// token, `app_owner` for the App — and those it could not ask about go together into one named
-/// "GitHub". So a fleet with a personal and a work token gets two identities, and one whose
-/// GitHub could not be reached gets one. A token that was shared keeps every repository it was
-/// shared with as a tick. The fleet's committer is not read here: [`migrate_committer`], run at
-/// the next step of the same start, gives it to every identity that has none.
-pub(super) fn from_legacy(
+/// "GitHub".
+fn first_identities(
     login_of: &mut dyn FnMut(&Secret) -> Option<String>,
     app_owner: Option<String>,
-) -> Result<Identities, String> {
-    let legacy: Vec<WriteCredential> =
-        crate::util::read_json_or_why(&legacy_credentials_path())?.unwrap_or_default();
+) -> Identities {
     let mut ids = Identities::default();
     let file = |ids: &mut Identities, login: Option<String>, c: WriteCredential| {
         let login = login.filter(|l| !l.trim().is_empty());
@@ -328,19 +315,6 @@ pub(super) fn from_legacy(
         };
         ids.identities[n].credentials.push(c);
     };
-    for mut c in legacy {
-        let token = crate::secret::read(&credential_token_path(&c.id))
-            .ok()
-            .flatten();
-        c.kind = match &token {
-            Some(t) => token_kind(t, c.reaches_all),
-            None if c.reaches_all => CredentialKind::Classic,
-            None => CredentialKind::FineGrained,
-        };
-        settle(&mut c);
-        let login = token.as_ref().and_then(&mut *login_of);
-        file(&mut ids, login, c);
-    }
     if let Some(token) = read_pat() {
         let c = WriteCredential {
             id: READ_CREDENTIAL_ID.into(),
@@ -365,36 +339,18 @@ pub(super) fn from_legacy(
         };
         file(&mut ids, app_owner, c);
     }
-    Ok(ids)
+    ids
 }
 
-/// The identity a repository was served by before identities existed: the one holding the first
-/// write token ticked for it — the token a box of it was given — else the App's, when there is an
-/// App, since that is what minted for it. `None` for a repository nothing covered.
-fn identity_that_served(ids: &Identities, slug: &str) -> Option<String> {
-    for i in &ids.identities {
-        let has_token = i.credentials.iter().any(|c| {
-            let mut c = c.clone();
-            settle(&mut c);
-            is_write_token(&c) && c.covers(slug)
-        });
-        if has_token {
-            return Some(i.id.clone());
-        }
-    }
-    ids.holding(APP_CREDENTIAL_ID).map(|i| i.id.clone())
-}
-
-/// **The one-time move to identities, run at server start** — a no-op answering `Ok(None)` once
+/// **The first identities, made at server start** — a no-op answering `Ok(None)` once
 /// `identities.json` exists, so it is safe to run on every start and twice in one.
 ///
-/// Asks GitHub which login each stored token and the App answer as, so tokens of two accounts
-/// become two identities; one it cannot ask about goes with the others it could not ask about.
-/// Then each registered repository with no identity yet is given the one that served it
-/// ([`identity_that_served`]), and only then is `identities.json` written: it is what says the move
-/// is done, so a start interrupted before it does the whole move again, and the repositories
-/// already given an identity keep it. Every secret file stays where it is, and `github-pats.json`
-/// is left beside the new file, unread.
+/// Asks GitHub which login the read token and the App answer as ([`first_identities`]), so the
+/// two of different accounts become two identities. Then each registered GitHub repository with
+/// no identity yet is given the App's, since that is what mints for it, and only then is
+/// `identities.json` written: it is what says this is done, so a start interrupted before it does
+/// it all again, and the repositories already given an identity keep it. The read token stays in
+/// its file.
 ///
 /// Returns what it did, in a sentence for the server's log, naming identities and repositories,
 /// never a token.
@@ -410,12 +366,15 @@ pub(super) fn migrate_identities_with(
     if identities_path().exists() {
         return Ok(None);
     }
-    let made = from_legacy(login_of, app_owner)?;
+    let made = first_identities(login_of, app_owner);
+    let app = made.holding(APP_CREDENTIAL_ID).map(|i| i.id.clone());
     let assigned = crate::repos::update_repos(|repos| {
         let mut assigned = Vec::new();
         for r in repos.iter_mut().filter(|r| r.identity.is_none()) {
-            let Some(slug) = repo_slug(r) else { continue };
-            if let Some(id) = identity_that_served(&made, &slug) {
+            if repo_slug(r).is_none() {
+                continue;
+            }
+            if let Some(id) = app.clone() {
                 assigned.push(format!("{} → {id}", r.id));
                 r.identity = Some(id);
             }
@@ -440,8 +399,7 @@ pub(super) fn migrate_identities_with(
         .map(|i| format!("{} ({} credential(s))", i.name, i.credentials.len()))
         .collect();
     Ok(Some(format!(
-        "your GitHub credentials are now identities: {}{}. Every token stayed where it was, and \
-         github-pats.json is kept beside identities.json",
+        "your GitHub credentials are now identities: {}{}. The read token stayed where it was",
         match names.is_empty() {
             true => "none yet".to_string(),
             false => names.join(", "),
@@ -451,60 +409,6 @@ pub(super) fn migrate_identities_with(
             false => format!("; repositories: {}", assigned.join(", ")),
         }
     )))
-}
-
-/// **The one-time move of the fleet's committer onto the identities, run at server start** — after
-/// [`migrate_identities`], and a no-op answering `Ok(None)` once `config.json` no longer names one.
-///
-/// A `config.json` written before SKEIN-1735 carries `git_name` and `git_email`, the committer
-/// every box used to commit as; `Config` has no field for them any more, because each identity
-/// carries its own. So they are copied, trimmed, onto every identity whose committer is wholly
-/// unset — one a person already set is theirs and is left alone — and then dropped from the
-/// file, which is what says the move is done.
-///
-/// Waits while `identities.json` does not exist: dropping the keys then would lose the committer
-/// with nothing to carry it, and the identities move is retried at every start until it lands.
-pub fn migrate_committer() -> Result<Option<String>, String> {
-    let raw: Option<serde_json::Value> =
-        crate::util::read_json_or_why(&crate::config::config_json())?;
-    let Some(raw) = raw else { return Ok(None) };
-    let named = |key: &str| {
-        raw.get(key)
-            .map(|v| v.as_str().unwrap_or("").trim().to_string())
-    };
-    let (name, email) = (named("git_name"), named("git_email"));
-    if name.is_none() && email.is_none() {
-        return Ok(None);
-    }
-    if !identities_path().exists() {
-        return Ok(None);
-    }
-    let (name, email) = (name.unwrap_or_default(), email.unwrap_or_default());
-    let given = match name.is_empty() && email.is_empty() {
-        true => Vec::new(),
-        false => update_identities(|ids| {
-            let mut given = Vec::new();
-            for i in ids.identities.iter_mut() {
-                if i.commit_name.trim().is_empty() && i.commit_email.trim().is_empty() {
-                    i.commit_name = name.clone();
-                    i.commit_email = email.clone();
-                    given.push(i.name.clone());
-                }
-            }
-            Ok(given)
-        })?,
-    };
-    // A write through `Config`, which has neither field, is what drops them.
-    crate::config::update_config(|_| Ok(()))?;
-    Ok(Some(match given.is_empty() {
-        true => "the fleet-wide committer in config.json was retired; every identity already \
-                 had its own"
-            .to_string(),
-        false => format!(
-            "the fleet-wide committer in config.json is now the committer of: {}",
-            given.join(", ")
-        ),
-    }))
 }
 
 /// The login a token answers as, or `None` when GitHub could not be asked or would not say.
@@ -1273,98 +1177,49 @@ mod tests {
         std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
 
-    /// **The move to identities, from a fixture of the files a fleet keeps today.**
+    /// **The first identities, from the read token and the App a fleet has before
+    /// `identities.json` exists.**
     ///
-    /// `github-pats.json` holds a token shared between two repositories, one token for a work
-    /// repository, and one whose GitHub cannot be asked; the read token and an App are set; the
-    /// fleet has a committer, carried by [`migrate_committer`] as the server's start does; three
-    /// repositories are registered. What each assertion would catch:
+    /// The read token answers as one login and the App belongs to another; two repositories are
+    /// registered on GitHub. What each assertion would catch:
     ///
-    /// * the grouping — two logins must make two identities, and the token GitHub could not be
-    ///   asked about its own: filing every credential under one identity fails "personal and work
-    ///   are one identity";
-    /// * the share becoming ticks — dropping `repos` beyond the first fails "lost its ticks";
-    /// * the repositories — skipping `identity_that_served` fails the `repo identity` assertion, and
-    ///   giving an App-only repo nothing fails it for `apponly`;
-    /// * every secret in place — a migration that moved or rewrote a token file, or rewrote
-    ///   `github-pats.json`, fails "a secret moved";
-    /// * safe twice — a second run that wrote again fails "the second run changed the file";
-    /// * and the tokens still being handed out for their ticks afterwards, from the new file.
+    /// * the grouping — two logins must make two identities: filing both credentials under one
+    ///   identity fails "the read token and the App are one identity";
+    /// * the repositories — giving a repository no identity, or one other than the App's, fails
+    ///   the `repo identity` assertion;
+    /// * the token in place — moving or rewriting `github-read-token` fails "a secret moved";
+    /// * safe twice — a second run that asked GitHub or wrote again fails "the second run".
     #[test]
-    fn todays_files_become_identities_keeping_every_secret_in_place() {
+    fn the_read_token_and_the_app_become_identities_keeping_the_token_in_place() {
         let (_lock, home, mut env) = fresh_home();
         env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
-        let pats = home.join("private/github-pats");
-        std::fs::create_dir_all(&pats).unwrap();
-        std::fs::write(
-            home.join("github-pats.json"),
-            r#"[
-              {"id":"me-one","label":"me/one","repos":["me/one","me/two"],"shared":true,"reaches_more":["me/other"]},
-              {"id":"corp-svc","label":"corp/svc","repos":["corp/svc"],"reaches_all":true},
-              {"id":"me-old","label":"me/old","repos":["me/old"]}
-            ]"#,
-        )
-        .unwrap();
-        for (id, token) in [
-            ("me-one", "skein-test-personal"),
-            ("corp-svc", "skein-test-work"),
-            ("me-old", "skein-test-unasked"),
-        ] {
-            crate::secret::write(&pats.join(id), &Secret::new(token)).unwrap();
-        }
         set_read_pat("skein-test-read").unwrap();
         let mut config = crate::config::load_config();
         config.github_app_id = "12345".into();
         crate::config::save_config(&config).unwrap();
-        // The committer a config.json written before SKEIN-1735 carries, which `Config` no longer
-        // has a field for.
-        let mut raw: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(crate::config::config_json()).unwrap())
-                .unwrap();
-        raw["git_name"] = "Pat Person".into();
-        raw["git_email"] = "pat@example.invalid".into();
-        std::fs::write(crate::config::config_json(), raw.to_string()).unwrap();
         let repo = |id: &str, slug: &str| crate::repos::Repo {
             id: id.into(),
             source: format!("https://github.com/{slug}.git"),
             ..Default::default()
         };
-        crate::repos::save_repos(&[
-            repo("two", "me/two"),
-            repo("svc", "corp/svc"),
-            repo("apponly", "me/apponly"),
-        ])
-        .unwrap();
-        // Remove the identities file the read token's note made, so this is today's fleet.
+        crate::repos::save_repos(&[repo("two", "me/two"), repo("svc", "corp/svc")]).unwrap();
+        // Remove the identities file the read token's note made, so this is a fleet before one.
         let _ = std::fs::remove_file(home.join("identities.json"));
 
-        let secrets = ["github-pats.json", "private/github-read-token"]
-            .iter()
-            .map(|f| home.join(f))
-            .chain(
-                ["me-one", "corp-svc", "me-old"]
-                    .iter()
-                    .map(|id| pats.join(id)),
-            )
-            .collect::<Vec<_>>();
-        let before: Vec<Vec<u8>> = secrets.iter().map(|p| digest(p)).collect();
+        let secret = home.join("private/github-read-token");
+        let before = digest(&secret);
 
         let mut login_of = |t: &Secret| match t.expose() {
-            "skein-test-personal" | "skein-test-read" => Some("Me".into()),
-            "skein-test-work" => Some("corp-me".into()),
+            "skein-test-read" => Some("corp-me".into()),
             _ => None,
         };
-        let said = migrate_identities_with(&mut login_of, Some("me".into()))
+        let said = migrate_identities_with(&mut login_of, Some("Me".into()))
             .unwrap()
             .expect("the first run did nothing");
         assert!(
             !said.contains("skein-test"),
             "the log line carries a token: {said}"
         );
-        // And the next step of the same start, which is what carries the committer.
-        migrate_committer()
-            .unwrap()
-            .expect("the committer was not moved");
 
         let ids = load_identities().unwrap();
         let shape: Vec<(String, Vec<String>)> = ids
@@ -1380,24 +1235,10 @@ mod tests {
         assert_eq!(
             shape,
             vec![
-                (
-                    "me".to_string(),
-                    vec!["me-one".into(), "read".into(), "app".into()]
-                ),
-                ("corp-me".to_string(), vec!["corp-svc".into()]),
-                ("github".to_string(), vec!["me-old".into()]),
+                ("corp-me".to_string(), vec!["read".into()]),
+                ("me".to_string(), vec!["app".into()]),
             ],
-            "personal and work are one identity, or a credential went to the wrong one"
-        );
-        let me = &ids.identities[0];
-        assert_eq!(
-            (
-                me.name.as_str(),
-                me.commit_name.as_str(),
-                me.commit_email.as_str()
-            ),
-            ("Me", "Pat Person", "pat@example.invalid"),
-            "the fleet's committer did not become the identity's"
+            "the read token and the App are one identity, or one went to the wrong one"
         );
         let cred = |id: &str| {
             ids.identities
@@ -1407,17 +1248,6 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        assert_eq!(cred("me-one").repos, ["me/one", "me/two"], "lost its ticks");
-        assert_eq!(
-            (
-                cred("corp-svc").kind,
-                cred("corp-svc").reaches_all,
-                cred("me-one").reaches_more.clone()
-            ),
-            (CredentialKind::Classic, true, vec!["me/other".to_string()]),
-            "the kind or the measured reach was lost"
-        );
-        assert_eq!(cred("me-one").kind, CredentialKind::FineGrained);
         assert!(cred("read").reads_only && cred("app").kind == CredentialKind::App);
 
         let identity_of = |id: &str| {
@@ -1426,16 +1256,15 @@ mod tests {
                 .find(|r| r.id == id)
                 .and_then(|r| r.identity)
         };
-        for (repo, want) in [("two", "me"), ("svc", "corp-me"), ("apponly", "me")] {
+        for repo in ["two", "svc"] {
             assert_eq!(
                 identity_of(repo).as_deref(),
-                Some(want),
+                Some("me"),
                 "repo identity: {repo}"
             );
         }
 
-        let after: Vec<Vec<u8>> = secrets.iter().map(|p| digest(p)).collect();
-        assert!(before == after, "a secret moved or was rewritten");
+        assert!(digest(&secret) == before, "a secret moved or was rewritten");
 
         let written = digest(&home.join("identities.json"));
         assert!(
@@ -1451,112 +1280,15 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(again.is_none() && !asked_again);
+        assert!(again.is_none() && !asked_again, "the second run");
         assert_eq!(
             digest(&home.join("identities.json")),
             written,
             "the second run changed the file"
         );
-
-        // And the new file is what is read: each token for exactly its ticks.
-        for (slug, id) in [
-            ("me/one", "me-one"),
-            ("me/two", "me-one"),
-            ("corp/svc", "corp-svc"),
-        ] {
-            let (c, _) = credential_for(slug).unwrap_or_else(|| panic!("{slug} lost its token"));
-            assert_eq!(c.id, id, "{slug}");
-        }
-        assert!(credential_for("me/other").is_none());
         assert!(
-            write_credentials().iter().all(is_write_token),
+            write_credentials().is_empty(),
             "the App or the read token is listed as a write token"
-        );
-    }
-
-    /// **The fleet's committer moves onto the identities once, and leaves `config.json`.**
-    ///
-    /// What each assertion would catch: running before `identities.json` exists and dropping the
-    /// keys anyway fails "dropped with nothing to carry it"; giving the committer to an identity a
-    /// person already set fails "overwrote a committer somebody set"; skipping one with none fails
-    /// "an identity with no committer"; leaving the keys in the file fails "still in config.json";
-    /// and a second run that did anything fails "the second run".
-    #[test]
-    fn the_fleets_committer_moves_onto_identities_with_none_and_leaves_the_config() {
-        let (_lock, home, mut env) = fresh_home();
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
-        let mut config = crate::config::load_config();
-        config.github_app_id = "12345".into();
-        crate::config::save_config(&config).unwrap();
-        let mut raw: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(crate::config::config_json()).unwrap())
-                .unwrap();
-        raw["git_name"] = " Pat Person ".into();
-        raw["git_email"] = "pat@example.invalid".into();
-        std::fs::write(crate::config::config_json(), raw.to_string()).unwrap();
-        let _ = std::fs::remove_file(identities_path());
-
-        assert_eq!(migrate_committer().unwrap(), None);
-        assert!(
-            std::fs::read_to_string(crate::config::config_json())
-                .unwrap()
-                .contains("git_name"),
-            "dropped with nothing to carry it"
-        );
-
-        let person = |id: &str, name: &str, email: &str| Identity {
-            id: id.into(),
-            name: id.into(),
-            commit_name: name.into(),
-            commit_email: email.into(),
-            ..Default::default()
-        };
-        crate::util::update_json(&identities_path(), |ids: &mut Identities| {
-            ids.identities = vec![
-                person("bare", "", ""),
-                person("set", "Someone Else", "else@example.invalid"),
-            ];
-            Ok(())
-        })
-        .unwrap();
-
-        let said = migrate_committer().unwrap().expect("the move did nothing");
-        assert!(said.contains("bare") && !said.contains("set"), "{said}");
-        let ids = load_identities().unwrap();
-        let committer = |id: &str| {
-            let i = ids.identities.iter().find(|i| i.id == id).unwrap();
-            (i.commit_name.clone(), i.commit_email.clone())
-        };
-        assert_eq!(
-            committer("bare"),
-            ("Pat Person".to_string(), "pat@example.invalid".to_string()),
-            "an identity with no committer did not get the fleet's"
-        );
-        assert_eq!(
-            committer("set"),
-            (
-                "Someone Else".to_string(),
-                "else@example.invalid".to_string()
-            ),
-            "overwrote a committer somebody set"
-        );
-        let text = std::fs::read_to_string(crate::config::config_json()).unwrap();
-        assert!(
-            !text.contains("git_name") && !text.contains("git_email"),
-            "still in config.json: {text}"
-        );
-        assert_eq!(
-            crate::config::load_config().github_app_id,
-            "12345",
-            "the config's other settings were lost"
-        );
-
-        let written = std::fs::read(identities_path()).unwrap();
-        assert_eq!(migrate_committer().unwrap(), None, "the second run");
-        assert_eq!(
-            std::fs::read(identities_path()).unwrap(),
-            written,
-            "the second run"
         );
     }
 
