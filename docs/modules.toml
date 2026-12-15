@@ -566,10 +566,9 @@ depends_on = ["config", "fence", "place", "secret", "util", "warden_client"]
 # on (SKEIN-1318).
 # `config` for one path: `records` reads skein's per-box decision directories under its home, for
 # each kind's answers to the inbox (SKEIN-1517).
-# `state` for a box's inbox path, which `state::boxes` owns (SKEIN-1975).
 # `reports` for one path, the reports directory, whose box names `mark` takes in so a recipient
 # that goes moves the mailbox's fingerprint (SKEIN-1523), without reading each box's entry.
-depends_on = ["boxfile", "config", "fleet", "registry", "reports", "state", "util"]
+depends_on = ["boxfile", "config", "registry", "reports", "state", "util"]
 
 [current.inbox]
 # Each box's inbox kept equal to skein's records (SKEIN-1517). `asks`, `substrate`, `gitgate`,
