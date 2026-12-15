@@ -263,6 +263,74 @@ pub fn signals_health(unscoped: &[(String, String)], workshop: &[String]) -> Hea
     )
 }
 
+/// Running boxes whose last start or relaunch brought them up and then stopped, at provisioning
+/// or after (SKEIN-1923), for `skein doctor`'s `starts` line: `(name, where it stopped)`.
+pub fn unfinished_starts() -> Vec<(String, String)> {
+    unfinished_of(&crate::board::load_views())
+}
+
+/// [`unfinished_starts`] over rows already read. The board's own condition, read off the row it
+/// made of it (SKEIN-1922): a `failure` on a box that is up, which the board writes only for a last
+/// start that stopped at [`crate::fleet::StartStep::Provision`] or later. A `failed` or `starting`
+/// row is a box that is not up, or not up yet, and says its start its own way.
+pub fn unfinished_of(views: &[crate::board::BoxView]) -> Vec<(String, String)> {
+    views
+        .iter()
+        .filter(|v| {
+            v.failure.is_some() && !["failed", "starting", "stale"].contains(&v.state.as_str())
+        })
+        .filter_map(|v| {
+            let start = v.start.as_ref()?;
+            ["provision", "ready"]
+                .contains(&start.step.as_str())
+                .then(|| (v.name.clone(), start.doing.clone()))
+        })
+        .collect()
+}
+
+/// The `starts` line: satisfied when no running box's last start stopped part-way, and
+/// unsatisfied naming each one that did, with where, and the restart that runs the whole start
+/// again. Not `skein start`, which keeps a live session; a restart is the start that provisions.
+pub fn starts_health(unfinished: &[(String, String)]) -> HealthCheck {
+    let Some((first, _)) = unfinished.first() else {
+        return HealthCheck::satisfied("every running box's last start finished");
+    };
+    let said: Vec<String> = unfinished
+        .iter()
+        .map(|(name, doing)| match doing.is_empty() {
+            true => name.clone(),
+            false => format!("{name} (stopped at: {})", doing.to_lowercase()),
+        })
+        .collect();
+    HealthCheck::unsatisfied(
+        format!(
+            "{} running, but {} last start did not finish, so {} may be missing its kit and hooks: \
+             {}",
+            match unfinished.len() {
+                1 => "one box is".to_string(),
+                n => format!("{n} boxes are"),
+            },
+            match unfinished.len() {
+                1 => "its",
+                _ => "each one's",
+            },
+            match unfinished.len() {
+                1 => "it",
+                _ => "each",
+            },
+            said.join("; ")
+        ),
+        format!(
+            "`skein restart {first}` runs its whole start again, provisioning included. It stops \
+             everything running in the box first; its files and conversation stay"
+        ),
+        format!(
+            "{first}'s hooks may not report its turns, so the board can show it idle or quiet \
+             while it works, and whatever its kit sets up is missing, until it is restarted"
+        ),
+    )
+}
+
 /// The boxes that line is about: running, and placed by a launcher that is not the current one.
 ///
 /// A separate entry point because `skein doctor` prints its lines one at a time rather than from a
@@ -465,6 +533,55 @@ mod tests {
             "{}",
             kernel.fix
         );
+    }
+
+    /// **A running box whose last start did not finish is a fault, with the restart that finishes
+    /// it** (SKEIN-1923). What would make it fail: a failed or starting row read as one (each says
+    /// its start its own way), a running row whose start stopped before provisioning read as one
+    /// (the board never puts that on a running row, so it is not this box's), the fix naming
+    /// anything but the whole box's restart, or a box with nothing wrong read as a fault.
+    #[test]
+    fn a_running_box_whose_last_start_did_not_finish_is_a_fault_with_its_restart() {
+        let row = |name: &str, state: &str, step: Option<crate::fleet::StartStep>| {
+            crate::board::BoxView {
+                name: name.into(),
+                state: state.into(),
+                failure: step.map(|_| "the kit could not be installed".to_string()),
+                start: step.map(|s| s.view(true)),
+                ..Default::default()
+            }
+        };
+        use crate::fleet::StartStep::{Clone, Provision};
+        let views = [
+            row("calm", "working", None),
+            row("half", "idle", Some(Provision)),
+            row("down", "failed", Some(Provision)),
+            row("coming", "starting", Some(Provision)),
+            row("early", "idle", Some(Clone)),
+        ];
+        let unfinished = unfinished_of(&views);
+        assert_eq!(
+            unfinished
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>(),
+            ["half"]
+        );
+        let bad = starts_health(&unfinished);
+        assert_eq!(bad.level, Level::Unsatisfied);
+        assert_eq!(
+            bad.detail,
+            format!(
+                "one box is running, but its last start did not finish, so it may be missing its \
+                 kit and hooks: half (stopped at: {})",
+                Provision.doing().to_lowercase()
+            )
+        );
+        assert!(bad.fix.starts_with("`skein restart half`"), "{}", bad.fix);
+        assert!(!bad.if_declined.is_empty());
+
+        let fine = starts_health(&unfinished_of(&views[..1]));
+        assert_eq!(fine.level, Level::Satisfied);
     }
 
     /// The warden line, against a warden rather than by reading the code.

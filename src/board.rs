@@ -219,8 +219,10 @@ pub fn load_views() -> Vec<BoxView> {
                 // hooks, so those signals may be missing and the row says why beside them. Nothing
                 // else does: `hook_health` reads `never` only for a box no hook has ever reported
                 // for, and a relaunched box has its last start's logs; and its record names the
-                // kit this build would run, so its cover is not `older` either. A failure at an
-                // earlier step left whatever was running alone, and is not this box's to show.
+                // kit it last finished provisioning with (SKEIN-1923), which may well be this
+                // build's, so its cover need not be `older`. `skein doctor`'s `starts` line reads
+                // this row (`health::unfinished_of`). A failure at an earlier step left whatever
+                // was running alone, and is not this box's to show.
                 failure = crate::fleet::start_failure_now(&name);
                 start = crate::fleet::failed_start_step(&name);
             }

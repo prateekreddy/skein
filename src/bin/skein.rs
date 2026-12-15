@@ -1283,6 +1283,20 @@ fn cmd_doctor() -> Result<(), String> {
         check_way_out(&s);
     }
 
+    // Which running boxes' last start stopped part-way, at provisioning or after (SKEIN-1923): up,
+    // so nothing else here names them, but possibly without their kit or hooks. The board's own
+    // condition, from its rows, so the two cannot disagree about which boxes these are.
+    {
+        let s = skein::health::starts_health(&skein::health::unfinished_starts());
+        let mark = match s.level {
+            skein::health::Level::Satisfied => OK,
+            skein::health::Level::Unsatisfied => BAD,
+            skein::health::Level::Unknown => WARN,
+        };
+        println!("{mark} {:<13} {}", "starts", s.detail);
+        check_way_out(&s);
+    }
+
     // How full the fleet's filesystems are. Beside the ceilings above because it is the same
     // question about the other resource — except that nothing enforces this one: one filesystem
     // serves every box, so this is the only warning before a build dies half way through it.
