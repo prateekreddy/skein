@@ -77,15 +77,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return { title: \"skein does not serve this page's address\","
 cited_by = ["docs/recovery-survey.md"]
 
-["docs/architecture.md:628"]
+["docs/architecture.md:632"]
 line = "## 8. The host warden"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["docs/architecture.md:698"]
+["docs/architecture.md:702"]
 line = "### 8.3 Capabilities are compiled"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["docs/architecture.md:1835"]
+["docs/architecture.md:1839"]
 line = "everything above it.** `fleet::install_docker_config` points the sandbox's dockerd at the workload"
 cited_by = ["docs/threat-model.md"]
 
@@ -98,7 +98,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:562"]
+["docs/modules.toml:565"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -1416,19 +1416,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"{name} has a session nothing can enter — {why} — so it is being ended and \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1732"]
+["src/fleet/start.rs:1735"]
 line = "\"box {name} has no checkout in {} — `skein start {name}` to build one\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1799"]
+["src/fleet/start.rs:1809"]
 line = "\"{name} had no live session, so it was restarted (its work is untouched)\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1843"]
+["src/fleet/start.rs:1853"]
 line = "\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:2912"]
+["src/fleet/start.rs:2922"]
 line = "/// Both inversions have happened. `PROVISION_BUDGET` was 300s against a script allowing 600, and"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -1905,7 +1905,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = ".ok_or_else(|| format!(\"no box named {name}: `skein ls` lists the boxes there are\"))?;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:345"]
+["src/sandbox.rs:347"]
 line = "// No placement record, and so no box of skein's to stop. The answer is the one"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1925,7 +1925,7 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1200 deleted the line with `$SKEIN_STOP_CMD`, the test seam that ran a shell for a box skein had not placed: Stop on such a name now refuses with `absent_box_reason` and runs nothing, so no exit code is left to report. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:734"]
+["src/sandbox.rs:731"]
 line = "// carries on from — said to the person, since it is disk they may want back."
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1933,15 +1933,15 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1200 deleted the line with `$SKEIN_DESTROY_CMD`, the test seam that ran a shell for a box skein had not placed: Destroy on such a name now refuses with `absent_box_reason` and runs nothing, so no exit code is left to report. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:896"]
+["src/sandbox.rs:893"]
 line = "return Err(\"the first task has a NUL character in it. No box was made. Take it out and make the box \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1106"]
+["src/sandbox.rs:1103"]
 line = "\"box {name:?} is not running: start it with `skein start {name}`, then try again\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1351"]
+["src/sandbox.rs:1348"]
 line = "pub fn shell_argv(name: &Name) -> Vec<String> {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2208,41 +2208,41 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "\"{} holds a half-finished move, so it is not a whole installation. Nothing was \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:561"]
+["src/warden_client.rs:547"]
 line = "\"ports\".to_string(),"
 window = "let argv = vec![\u000b\"ports\".to_string(),\u000bsandbox.to_string(),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:1167"]
+["src/warden_client.rs:1153"]
 line = "pub struct Prompt {"
 cited_by = ["docs/decisions/install-is-one-sandbox-command.md", "docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1195"]
+["src/warden_client.rs:1181"]
 line = "said.push_str(&format!(\"\\n\\nThe warden was asked first: {warden}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:1213"]
+["src/warden_client.rs:1199"]
 line = "/// **The rule**: for each privileged act, a warden that has that capability performs it; otherwise"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1222"]
+["src/warden_client.rs:1208"]
 line = "/// **Selection is detection, not configuration.** There is no setting and no first-run question: a"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1244"]
+["src/warden_client.rs:1230"]
 line = "pub fn perform(act: &Act) -> Performed {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1262"]
+["src/warden_client.rs:1248"]
 line = "Some(false) => {"
 distant = "the `Some(false)` arm inside `perform_through`, whose `fn` line is at :1243 (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:1326"]
+["src/warden_client.rs:1312"]
 line = "&[(\"DOCKER_SANDBOXES_ROOT_SIZE\".into(), \"200g\".into())]"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/warden_client.rs:1960"]
+["src/warden_client.rs:1946"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
