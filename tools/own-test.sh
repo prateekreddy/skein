@@ -78,8 +78,17 @@ else
     done <<< "$list"
     exec 9>&-
     if [ -z "$foreign" ]; then (cd "$dir" && shopt -s nullglob && sha256sum debug/* tests/* > copies.sha); break; fi
-    echo "own-test: another lane built over $foreign before the copy; attempt $attempt" >&2
-    if [ "$attempt" = 3 ]; then die "gave up after 3 attempts"; fi
+    echo "own-test: another lane built over $foreign before the copy (attempt $attempt of 3)" >&2
+    # Said whole, because the tempting next step is plain `cargo test`, and that is the race this
+    # script exists for: its CARGO_BIN_EXE_skein is the shared .target/debug/skein, which another
+    # lane's build replaces with its own skein under the running tests (43 false failures in
+    # fleet_launch, SKEIN-1976).
+    if [ "$attempt" = 3 ]; then die "gave up after 3 attempts: other lanes kept building into the shared target.
+  Do not fall back to plain \`cargo test\`: its tests run whichever lane's skein and skein-server
+  were built last, so what it reports may not be this worktree's code.
+  Instead: run this same command again in a minute (the builds it lost to will have finished), or
+  run the test on GitHub CI through a try branch (try/<name> with a .ci-try.toml, CONTRIBUTING.md,
+  \"Trying one test on CI\")."; fi
   done
   exec 8>&-
   git -C "$root" log -1 --format='own-test: copies of %h %s' >&2
