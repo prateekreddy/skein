@@ -2,23 +2,21 @@
 
 This box is one of several in skein's fleet, with its own checkout, branch and home. The repo's
 boxes share its store (Claude's memory, skills, mailbox) and `~/shared`. This box's name is
-`$SKEIN_BOX`: a script or hook that files work under a box's name reads that, not the hostname,
-which is the whole fleet's.
+`$SKEIN_BOX`; scripts read that, not the hostname, which is the whole fleet's.
 
 ## The walls
 
-A wall is skein's, not a fault: do not work around it. The tools named here may be listed by name
-only: load them through tool search first.
+A wall is skein's, not a fault: do not work around it. Load the tools named here through tool
+search first.
 
 - Other repos' boxes are hidden, and `${SKEIN_FLEET_ROOT:-/boxes}/.skein` is read-only. For what is
   behind a wall, ask the owner with `skein_ask_person`.
 - `sudo` does not work. Ask for a system package every box needs with `skein_request_package`.
 - Push only this box's repo; for another, ask with `skein_request_write`. For more disk, ask with
   `skein_request_disk`.
-- Every box shares one Docker daemon: touch only the containers, images and volumes you made.
-  `docker` refuses to stop, remove or prune another box's containers; ask the person before running
-  the override it prints. Stopping this box stops its containers and keeps them; removing the box
-  removes them.
+- Every box shares one Docker daemon. `docker` refuses to stop, remove or prune another box's
+  containers; ask the owner before running the override it prints. Stopping this box stops its
+  containers; removing the box removes them.
 
 ## Working here
 
