@@ -1338,19 +1338,15 @@ fn cmd_doctor() -> Result<(), String> {
         check_way_out(&c);
     }
 
-    // skein-managed repos + its own kit (the repo-agnostic path).
+    // skein-managed repos. No kit line: the fleet kit is the one kit now (SKEIN-1513), and
+    // `create_line` below writes it through `ensure_fleet_kit` on every run and says so when it
+    // cannot, so a line asking whether it exists would only repeat that (SKEIN-1929).
     let repos = skein::repos::load_repos();
     println!(
         "{} repos         {DIM}{} managed{RESET}",
         if repos.is_empty() { WARN } else { OK },
         repos.len()
     );
-    let kit = skein::config::skein_home().join("kit").join("spec.yaml");
-    if kit.exists() {
-        println!("{OK} kit           {DIM}{}{RESET}", kit.display());
-    } else {
-        println!("{WARN} kit           {DIM}not written yet (server startup / `skein add` installs it){RESET}");
-    }
     let cfg = skein::config::load_config();
     // Before the settings line, because it invalidates everything on it. A config skein cannot
     // parse is thrown away whole, so every value below is a default it fell back to rather than
