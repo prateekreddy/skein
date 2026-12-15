@@ -57,11 +57,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "lines.push(\"It is not running. Opening its Agent or Shell tab starts it again, as it was left.\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/boxview.mjs:134"]
+["cockpit/src/boxview.mjs:139"]
 line = "lines.push(`It started before ${reasons.join(\" and before \")}, which only a restart of the whole box `"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/boxview.mjs:459"]
+["cockpit/src/boxview.mjs:476"]
 line = "exposure: \"its repository was added or removed\","
 cited_by = ["docs/recovery-survey.md"]
 
@@ -727,71 +727,71 @@ cited_by = ["docs/recovery-survey.md"]
 line = "names.extend(unreadable.keys().cloned());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:403"]
+["src/board.rs:415"]
 line = "foreign: record.is_none() && unreadable.is_none(),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:439"]
+["src/board.rs:451"]
 line = "views.sort_by(|a, b| {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:457"]
+["src/board.rs:469"]
 line = "fn outcome_line(state: &str, reason: Option<&str>) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:515"]
+["src/board.rs:527"]
 line = "pub state: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:542"]
+["src/board.rs:554"]
 line = "pub headline: Option<String>,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:548"]
+["src/board.rs:560"]
 line = "pub pause: Pause,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:551"]
+["src/board.rs:563"]
 line = "/// each wants a different move from you, so the row names it instead of saying \"decision\"."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:553"]
+["src/board.rs:565"]
 line = "pub blocked_kind: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:558"]
+["src/board.rs:570"]
 line = "/// installed probe contract. See [`crate::signals::hook_health`] for what each one asks of a"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:565"]
+["src/board.rs:577"]
 line = "pub hook_health: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:570"]
+["src/board.rs:582"]
 line = "pub status_from: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:595"]
+["src/board.rs:608"]
 line = "pub screen_health: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:607"]
+["src/board.rs:620"]
 line = "pub foreign: bool,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:625"]
+["src/board.rs:638"]
 line = "pub cover: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:643"]
+["src/board.rs:656"]
 line = "/// Three ways to be uncapped and they are not one problem. *no-limit-computed* is skein's own"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:648"]
+["src/board.rs:661"]
 line = "pub ceiling: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:657"]
+["src/board.rs:670"]
 line = "pub scoped: Option<bool>,"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1441,11 +1441,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"{name} had no live session, so it was restarted (its work is untouched)\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:2031"]
+["src/fleet/start.rs:2042"]
 line = "\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:3111"]
+["src/fleet/start.rs:3122"]
 line = "/// Both inversions have happened. `PROVISION_BUDGET` was 300s against a script allowing 600, and"
 cited_by = ["docs/prose-symbols.toml"]
 
