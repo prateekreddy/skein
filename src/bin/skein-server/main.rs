@@ -38,7 +38,6 @@ use skein::cockpit::NEXT;
 
 mod asks;
 mod boxes;
-mod claude_limits;
 mod door;
 mod events;
 mod fenced;
@@ -60,7 +59,6 @@ mod versions;
 
 use asks::*;
 use boxes::*;
-use claude_limits::*;
 use door::*;
 use events::*;
 use fleet::*;

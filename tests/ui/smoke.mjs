@@ -415,7 +415,7 @@ await check("a wrong token in the URL sets no cookie", async () => {
 console.log("\nfleet gauges");
 // SKEIN-577. The rail's gauges are the thing a person looks at to decide whether to raise a
 // ceiling. Driven through the REAL path: the real `skein-server` serving the real page bytes, the
-// page's own `loadGauges` and `gaugeLine`, the real stylesheet. Exactly one thing is fixtured — the
+// page's own `loadMachine` and `gaugeLine`, the real stylesheet. Exactly one thing is fixtured — the
 // answer to `/api/fleet/resources`. It has to be: with no fleet sandbox named `fleet_resources`
 // returns `None`, and with one it execs a script inside it, so an assertion against whatever this
 // machine is running is either environment-dependent or unfailable. Faked in the BROWSER rather than
@@ -436,9 +436,10 @@ console.log("\nfleet gauges");
   await page.route("**/api/fleet/resources", route => route.fulfill({
     status: 200, contentType: "application/json", body: JSON.stringify(served),
   }));
-  // `loadGauges` awaits its fetch and draws before it returns, so the evaluate resolves on the new
-  // render and there is nothing to wait out.
-  const draw = async r => { served = r; await page.evaluate(() => loadGauges()); };
+  // `loadMachine` awaits its fetches and draws before it returns, so the evaluate resolves on the
+  // new render and there is nothing to wait out. It is what a page that fell behind the stream asks;
+  // the stream's own `gauges` carries the same answer (`takeGauges`, tests/ui/stream.mjs).
+  const draw = async r => { served = r; await page.evaluate(() => loadMachine()); };
   const strip = () => page.$$eval("#gauges .gauge", rows => rows.map(row => ({
     key: row.querySelector(".gk").textContent.trim(),
     figure: row.querySelector(".gv").textContent.trim(),
@@ -485,7 +486,7 @@ console.log("\nfleet gauges");
 
   // Left as this suite found it, so nothing after it inherits a rail full of invented figures.
   await page.unroute("**/api/fleet/resources");
-  await page.evaluate(() => loadGauges());
+  await page.evaluate(() => loadMachine());
 }
 
 console.log("\nquiet");
