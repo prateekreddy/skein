@@ -262,7 +262,7 @@ vars = ["SKEIN_HOME"]
 [leaks."src/sandbox::a_box_outside_a_registered_repo_is_refused_with_the_fix_in_the_message"]
 vars = ["SKEIN_HOME", "SKEIN_LAUNCH_CMD"]
 
-[leaks."src/sandbox::a_box_rebuilt_from_a_snapshot_resumes_instead_of_starting_over"]
+[leaks."src/sandbox::a_first_attach_starts_fresh_whatever_the_launch_spec_names"]
 vars = ["SKEIN_HOME"]
 
 [leaks."src/sandbox::a_launch_that_never_ran_is_recorded_and_leaves_skeins_own_reason_alone"]

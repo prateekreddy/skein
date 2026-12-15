@@ -378,8 +378,7 @@ pub(crate) fn initial_setup_wait() -> String {
 /// start it knows nothing about. So the launcher writes a fresh id into `skein-start-id` on every
 /// launch, the kit suffixes the markers with it, and this reads the same id at run time: a stale
 /// marker is inert, not deleted — deleting `failed` would erase the one record of a start that
-/// genuinely broke. No id file (a per-VM sandbox, whose /tmp dies with it) falls back to the bare
-/// names, which there still mean what they always did.
+/// genuinely broke. No id file falls back to the bare names.
 ///
 /// `markers` is `/tmp` in production; a parameter so the two-consecutive-starts case is testable
 /// against a directory that is not this machine's /tmp.
@@ -399,31 +398,25 @@ fn setup_wait_script(markers: &str, wait_secs: u64) -> String {
 
 /// The shell that provisions a box: the store link, the branch, the hooks, the guide, the tracker.
 ///
-/// This runs the kit's own startup script — the same bytes sbx runs at startup in a `--clone`
-/// sandbox — rather than a fleet-shaped reimplementation of it. Provisioning is a dozen steps and
+/// This runs the kit's startup script (`kit/skein-startup.sh`). Provisioning is a dozen steps and
 /// most of them fail *quietly*: a box whose store never got linked looks perfectly healthy and
-/// simply never reports. Two implementations of that would be two sets of ways to be silently dark.
+/// simply never reports.
 ///
-/// Five env vars carry what the script cannot work out for itself in a shared sandbox, because
-/// every signal it normally reads there belongs to the sandbox rather than to the box:
-///   * `SKEIN_PROVISION` — say so explicitly, since `/run/sandbox/source` does not exist here;
+/// Four env vars carry what the script cannot work out for itself in a shared sandbox, because
+/// every signal it could read there belongs to the sandbox rather than to the box:
+///   * `SKEIN_PROVISION` — that this is skein's provisioning, the only thing that runs the kit;
 ///   * `SKEIN_BOX`       — the identity, or every box reads one launch spec and one boot report;
 ///   * `SKEIN_STORE`     — the repo's store, a directory inside the mounted workspace rather than
-///     a mount of its own, so the script's scan would find nothing;
-///   * `WORKSPACE_DIR`   — the box's checkout, which is not this process's cwd;
-///   * `SKEIN_STATE`     — the box's host-only state directory, bound read-only into it and into
-///     no other box, which is the one place the kit will restore a takeover's snapshot from
-///     (SKEIN-1258). The repo's store is writable by every box of the repo, so a snapshot there
-///     was whatever a box had made of it by the time the kit ran.
+///     a mount of its own;
+///   * `WORKSPACE_DIR`   — the box's checkout, which is not this process's cwd.
 ///
 /// **Must run inside the box's namespace**, not the sandbox: it writes `~/.claude` and
 /// `~/shared`, and outside the namespace those are the sandbox's, shared by every box.
 pub fn provision_script(name: &Name, store: &str) -> String {
     format!(
         "SKEIN_PROVISION=1 SKEIN_BOX={name_q} SKEIN_STORE={store_q} WORKSPACE_DIR={tree_q} \
-         SKEIN_STATE={state_q} bash {script_q}",
+         bash {script_q}",
         name_q = sh_quote(name),
-        state_q = sh_quote(&box_state(name)),
         store_q = sh_quote(store),
         tree_q = sh_quote(&format!("{}/tree", box_root(name))),
         script_q = sh_quote(&box_provision_path()),
@@ -442,9 +435,9 @@ pub fn provision_script(name: &Name, store: &str) -> String {
 /// `.claude/settings.local.json`. One function now, so the two paths cannot drift apart again.
 ///
 /// Re-running it is safe by the kit's own construction, checked line by line rather than taken on
-/// trust: the branch checkout and a handoff restore are each guarded by a marker in the clone's git
-/// directory and happen once; the apt pass fires only for a missing `jq` or `tmux`; the store
-/// entries are linked only where nothing is there yet; the settings merge adds a default only where
+/// trust: the branch checkout is guarded by a marker in the clone's git directory and happens
+/// once; the apt pass fires only for a missing `jq` or `tmux`; the store entries are linked only
+/// where nothing is there yet; the settings merge adds a default only where
 /// neither file sets one and rewrites the file only when the result differs; the exclude lines are
 /// added only when absent. What a re-run does do is convert a `.claude` that is still the store's
 /// own link — once, and exactly as SKEIN-1053 says a box is converted "at its next start".
@@ -1303,7 +1296,7 @@ fn start_box_inner(
     // The launch spec is how the provisioning script learns the box's runtime, and its branch when
     // it was started on one; an empty branch is a box made on the base, which the kit leaves where
     // the clone put it. The legacy path writes it while building the `sbx create` line; this path had no
-    // equivalent. Never overwrite a restore's spec: that one also carries the handoff snapshot.
+    // equivalent. A spec already there is kept.
     starting.reached(name, StartStep::Provision);
     if launch_spec(repo, name).is_none() {
         write_launch_spec_for_agent(name, branch, repo, &agent_for_box(name))?;
@@ -2619,30 +2612,6 @@ mod tests {
 
     // Every argument is quoted: a branch like `feat/auth` or a name with a space must reach the
     // launcher whole, and the launcher does its own refusing from there.
-    /// The kit restores a takeover's snapshot only from the box's host-only state directory, and
-    /// it learns where that is from this script alone (SKEIN-1258). Fails if provisioning stops
-    /// passing `SKEIN_STATE`, or passes anything other than the box's own state directory.
-    #[test]
-    fn provisioning_tells_the_kit_where_the_boxs_host_only_state_is() {
-        let _g = env_lock();
-        let home = tempdir();
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &home);
-        // A fixture, not `/boxes`, which a test may not pin (SKEIN-676); nothing here asserts the root.
-        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        let script = provision_script(
-            &crate::util::Name::new("web-main").unwrap(),
-            "/repos/web/store/.claude",
-        );
-        assert!(
-            script.contains(&format!(
-                "SKEIN_STATE='{}' ",
-                box_state(&crate::util::Name::new("web-main").unwrap())
-            )),
-            "{script}"
-        );
-    }
-
     #[test]
     fn starting_a_box_hands_the_launcher_quoted_arguments() {
         // Takes the env lock and pins its own SKEIN_HOME: `session_script` reads the box's cgroup
@@ -3077,8 +3046,7 @@ mod tests {
             "this start's own failure marker was ignored: {said}"
         );
 
-        // And with no id at all — a per-VM sandbox, whose /tmp dies with it — the bare names still
-        // carry the handshake, in both directions.
+        // And with no id at all, the bare names still carry the handshake, in both directions.
         let bare = tempdir();
         std::fs::write(bare.join("skein-startup.ready"), "").unwrap();
         let (code, _) = setup_wait(&bare, 2);
