@@ -1852,14 +1852,20 @@ mod tests {
             "the refusal does not say what could not be derived, so nobody can fix it: {why}"
         );
 
-        // A box, and no substrate at all — not a fleet root skein has installed into.
+        // A box, and no substrate at all — not a fleet root skein has installed into. The box has
+        // its `tree`, because an empty directory is not a box (SKEIN-1242): without it the refusal
+        // that answered was the no-boxes one above, whose text also names `.skein`, so this passed
+        // on a refusal it was not about (SKEIN-1903).
         let bare = (dir.as_ref() as &std::path::Path).join("bare");
-        std::fs::create_dir_all(bare.join("web-main")).unwrap();
+        std::fs::create_dir_all(bare.join("web-main").join("tree")).unwrap();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_FLEET_ROOT", &bare);
         let why = substrate_strays().expect_err("no substrate means no answer");
         assert!(
-            why.contains(".skein"),
+            why.contains(&format!(
+                "{} could not be listed",
+                bare.join(".skein").display()
+            )),
             "the refusal does not name the directory it could not read: {why}"
         );
     }
