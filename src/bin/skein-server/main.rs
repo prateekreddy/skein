@@ -273,6 +273,22 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
              tried again at the next start"
         ),
     }
+    // **Departed boxes' git tokens, swept** (SKEIN-1879): a destroy removes a box's tokens, but
+    // boxes destroyed before it did left theirs behind. Which boxes are departed is the same answer
+    // `skein doctor` lists, and only `git-tokens/` goes; the conversation beside it stays. A no-op
+    // once none is left.
+    match tokio::task::spawn_blocking(skein::fleet::sweep_departed_tokens).await {
+        Ok(Ok(said)) => {
+            for line in said {
+                eprintln!("skein: {line}");
+            }
+        }
+        Ok(Err(e)) => eprintln!(
+            "skein: departed boxes' git tokens were not swept ({e}); the sweep is tried again at \
+             the next start"
+        ),
+        Err(e) => eprintln!("skein: the sweep of departed boxes' git tokens stopped: {e}"),
+    }
     // Bring an existing fleet sandbox into line with this binary: it keeps the launcher and the
     // ceilings it was last given, and an upgrade that changes what skein passes the launcher stops
     // every box in that fleet starting until the copy out there is replaced. A restart is the only

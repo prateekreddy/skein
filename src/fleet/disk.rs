@@ -1102,7 +1102,8 @@ fn parse_disk_usage(out: &str) -> std::collections::HashMap<String, u64> {
 // there — so nothing removes it, and nothing said how much of it there was: measured on the owner's
 // fleet at 2.3 GB of records for eight boxes long gone, and 16.2 GB of copies a resize took and
 // never let go of. These say what is there and spell out the commands. None of them removes
-// anything: what to keep of a box's past is the person's call.
+// anything: what to keep of a box's past is the person's call. The one exception is
+// [`sweep_departed_tokens`], and it takes only `git-tokens/`, which is no part of a box's past.
 
 /// What skein still keeps under [`box_state_root`] for a box that is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1124,6 +1125,26 @@ pub struct DepartedRecord {
 /// Biggest first, because the only reason anybody runs this is that a disk is full.
 pub fn departed_box_records() -> Result<Vec<DepartedRecord>, String> {
     let state = box_state_root();
+    use std::os::unix::fs::MetadataExt;
+    let on_disk = std::fs::metadata(&state).map(|m| m.dev()).ok();
+    let mut departed: Vec<DepartedRecord> = departed_record_dirs()?
+        .into_iter()
+        .map(|(name, dir)| DepartedRecord {
+            bytes: tree_bytes(&dir, on_disk),
+            tokens: dir.join(crate::secret::FOR_A_BOX).exists(),
+            name,
+        })
+        .collect();
+    departed.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.name.cmp(&b.name)));
+    Ok(departed)
+}
+
+/// **The one test of which records are departed**, by name and directory, for
+/// [`departed_box_records`] (what `skein doctor` lists) and [`sweep_departed_tokens`] (what
+/// skein-server removes at start), so the two can never disagree about a box (SKEIN-1879).
+/// [`departed_box_records`]' doc says why each refusal is there.
+fn departed_record_dirs() -> Result<Vec<(String, std::path::PathBuf)>, String> {
+    let state = box_state_root();
     let entries = match std::fs::read_dir(&state) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -1136,22 +1157,48 @@ pub fn departed_box_records() -> Result<Vec<DepartedRecord>, String> {
             "skein can see no boxes at all, so every record in {state} would read as departed"
         ));
     }
-    use std::os::unix::fs::MetadataExt;
-    let on_disk = std::fs::metadata(&state).map(|m| m.dev()).ok();
-    let mut departed: Vec<DepartedRecord> = entries
+    Ok(entries
         .flatten()
         .filter(|entry| entry.path().is_dir())
         .filter_map(|entry| {
             let name = entry.file_name().to_str()?.to_string();
-            (!name.starts_with('.') && !live.contains(&name)).then(|| DepartedRecord {
-                bytes: tree_bytes(&entry.path(), on_disk),
-                tokens: entry.path().join(crate::secret::FOR_A_BOX).exists(),
-                name,
-            })
+            (!name.starts_with('.') && !live.contains(&name)).then(|| (name, entry.path()))
         })
-        .collect();
-    departed.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.name.cmp(&b.name)));
-    Ok(departed)
+        .collect())
+}
+
+/// **Remove `git-tokens/` from every departed box's record, and nothing else in it** (SKEIN-1879).
+///
+/// skein-server runs this once as it starts. A destroy has removed a box's tokens since SKEIN-1242
+/// ([`box_side_state`]); boxes destroyed before that left theirs behind, live credentials for
+/// repositories no box serves. Which records are departed is [`departed_record_dirs`]' answer, the
+/// same one `skein doctor` lists, and its refusals hold here too: a live set that cannot be read,
+/// or reads as empty, is an `Err` and nothing is removed. The rest of the record is the box's
+/// conversation, which outlives the box on purpose.
+///
+/// One line per box, for the server's log: what was removed, or why it could not be. A failure is
+/// a line and the sweep goes on to the next box.
+pub fn sweep_departed_tokens() -> Result<Vec<String>, String> {
+    let mut said = Vec::new();
+    for (name, dir) in departed_record_dirs()? {
+        let tokens = dir.join(crate::secret::FOR_A_BOX);
+        // Not followed: a `git-tokens` that is a link is removed as the link.
+        let removed = match std::fs::symlink_metadata(&tokens) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => Err(e),
+            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&tokens),
+            Ok(_) => std::fs::remove_file(&tokens),
+        };
+        said.push(match removed {
+            Ok(()) => format!("removed the git tokens of departed box {name}"),
+            Err(e) => format!(
+                "the git tokens of departed box {name} could not be removed ({}: {e}); they are \
+                 tried again at the next start",
+                tokens.display()
+            ),
+        });
+    }
+    Ok(said)
 }
 
 /// A copy of a box a resize took, still under the box's record.
@@ -1895,6 +1942,72 @@ mod tests {
         assert!(
             state.join("projects").join("talk.jsonl").exists(),
             "the departed box's conversation went with its tokens"
+        );
+    }
+
+    /// **At server start, only a departed box's `git-tokens/` goes** (SKEIN-1879).
+    ///
+    /// Two departed records, one holding tokens and one not, and a live box holding its own. The
+    /// tokens are asserted present first, since an absence that was never a presence proves
+    /// nothing.
+    ///
+    /// **What would make this fail**: [`departed_record_dirs`] not subtracting [`live_box_names`] —
+    /// *"a live box's git tokens were swept"*; [`sweep_departed_tokens`] removing the record rather
+    /// than its `git-tokens/` — *"the departed box's conversation went with its tokens"*.
+    #[test]
+    fn at_start_only_a_departed_boxs_git_tokens_are_swept() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-main"], &[]);
+        let state = std::path::PathBuf::from(box_state_root());
+        for name in ["web-main", "web-gone"] {
+            std::fs::create_dir_all(state.join(name).join("git-tokens")).unwrap();
+            std::fs::write(
+                state.join(name).join("git-tokens/o%2Fweb"),
+                "skein-test-token",
+            )
+            .unwrap();
+            std::fs::create_dir_all(state.join(name).join("projects")).unwrap();
+            std::fs::write(state.join(name).join("projects/talk.jsonl"), "{}").unwrap();
+        }
+        std::fs::create_dir_all(state.join("web-old/projects")).unwrap();
+        std::fs::write(state.join("web-old/projects/talk.jsonl"), "{}").unwrap();
+        assert!(
+            state.join("web-gone/git-tokens/o%2Fweb").exists()
+                && state.join("web-main/git-tokens/o%2Fweb").exists(),
+            "the fixture tokens were never planted"
+        );
+
+        let said = sweep_departed_tokens().expect("the live set is readable");
+        assert_eq!(
+            said,
+            ["removed the git tokens of departed box web-gone"],
+            "the log is not one line for the one departed box that held tokens"
+        );
+        assert!(
+            !state.join("web-gone/git-tokens").exists(),
+            "a departed box's git tokens outlived the sweep"
+        );
+        assert!(
+            state.join("web-gone/projects/talk.jsonl").exists(),
+            "the departed box's conversation went with its tokens"
+        );
+        assert!(
+            state.join("web-old/projects/talk.jsonl").exists(),
+            "a departed record with no tokens lost its conversation"
+        );
+        assert!(
+            state.join("web-main/git-tokens/o%2Fweb").exists()
+                && state.join("web-main/projects/talk.jsonl").exists(),
+            "a live box's git tokens were swept"
+        );
+        assert!(
+            departed_box_records()
+                .expect("the live set is readable")
+                .iter()
+                .all(|r| !r.tokens),
+            "doctor still lists a departed box as holding tokens"
         );
     }
 
