@@ -219,8 +219,10 @@ pub fn load_views() -> Vec<BoxView> {
                 // hooks, so those signals may be missing and the row says why beside them. Nothing
                 // else does: `hook_health` reads `never` only for a box no hook has ever reported
                 // for, and a relaunched box has its last start's logs; and its record names the
-                // kit this build would run, so its cover is not `older` either. A failure at an
-                // earlier step left whatever was running alone, and is not this box's to show.
+                // kit it last finished provisioning with (SKEIN-1923), which may well be this
+                // build's, so its cover need not be `older`. `skein doctor`'s `starts` line reads
+                // this row (`health::unfinished_of`). A failure at an earlier step left whatever
+                // was running alone, and is not this box's to show.
                 failure = crate::fleet::start_failure_now(&name);
                 start = crate::fleet::failed_start_step(&name);
             }
@@ -1432,20 +1434,11 @@ mod tests {
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    /// **A relaunch whose provisioning fails is recorded, and a running box's row says so**
-    /// (SKEIN-1922). The relaunch an attach makes forgets the last failed start once the box is up
-    /// and recorded (SKEIN-1916); its provisioning comes after, and a failure there went only to the
-    /// terminal that set it off. The box ran with no kit, and nothing on its row said why.
-    ///
-    /// The provisioning is made to fail through the crossing seam, and the anchor the launcher
-    /// reports is this test's own process, so the sweep reads the box as running.
-    ///
-    /// What would make it fail: `ensure_box_session_telling` not keeping the failure (no reason on
-    /// disk), keeping it before the placement (`answered_since` hides it), or the board reading a
-    /// failure only on a box that is not running (the running row carries none).
-    #[test]
-    fn a_relaunch_whose_provisioning_fails_is_kept_and_shown_on_the_running_row() {
-        let _g = env_lock();
+    /// A box `demo-task` of repository `demo`, placed in a fleet whose anchor is from another boot
+    /// and with nothing on its socket, so the sweep reads it as down and an attach relaunches it.
+    /// `kit` is the kit its record says last provisioned it. For the SKEIN-1922 and SKEIN-1923
+    /// relaunch tests; the caller holds `env_lock`.
+    fn relaunch_fixture(kit: Option<&str>) -> (TempDir, EnvPins) {
         let home = tempdir();
         let root = home.join("boxes");
         let mut pins = env_pins();
@@ -1472,6 +1465,14 @@ mod tests {
             "the box has no repository, so the relaunch would not provision it"
         );
         fs::create_dir_all(root.join("demo-task")).unwrap();
+        place_down(&root, kit);
+        crate::fleet::allow_uncovered(&name, true).unwrap();
+        (home, pins)
+    }
+
+    /// `demo-task`'s placement as a box that is down: an anchor from another boot. Then a pause, as
+    /// file clocks are coarse and the relaunch must be visibly later than this.
+    fn place_down(root: &std::path::Path, kit: Option<&str>) {
         record_place(
             "demo-task",
             &PlaceRecord {
@@ -1485,15 +1486,17 @@ mod tests {
                     .into_owned(),
                 generation: "boot-a".into(),
                 ns_start: 900,
+                kit: kit.map(str::to_string),
                 ..Default::default()
             },
         )
         .unwrap();
-        crate::fleet::allow_uncovered(&name, true).unwrap();
-        // Coarse file clocks: the relaunch must be visibly later than the first placement.
         std::thread::sleep(std::time::Duration::from_millis(30));
+    }
 
-        // The new anchor is this process, on this boot, so the sweep finds it alive.
+    /// The crossing a relaunch of `demo-task` goes through, with `provision` as the provisioning
+    /// script's answer. The new anchor is this process, on this boot, so the sweep finds it alive.
+    fn relaunch_crossing(provision: &'static str) -> (u32, crate::place::seam::Installed) {
         let pid = std::process::id();
         let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")
             .unwrap()
@@ -1502,10 +1505,10 @@ mod tests {
         let started =
             crate::place::parse_proc_starttime(&fs::read_to_string("/proc/self/stat").unwrap())
                 .unwrap();
-        let _crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
+        let crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
             let all = argv.join(" ");
             let answer = if all.contains("SKEIN_PROVISION=1") {
-                "echo 'the kit could not be installed' >&2; exit 3".to_string()
+                provision.to_string()
             } else if all.contains("tree=0; sess=0") {
                 "echo 10".to_string() // a tree and no session: what sends the relaunch
             } else if all.contains("box-session") {
@@ -1521,6 +1524,27 @@ mod tests {
                 format!("cat >/dev/null; {answer}"),
             ])
         }));
+        (pid, crossing)
+    }
+
+    /// **A relaunch whose provisioning fails is recorded, and a running box's row says so**
+    /// (SKEIN-1922). The relaunch an attach makes forgets the last failed start once the box is up
+    /// and recorded (SKEIN-1916); its provisioning comes after, and a failure there went only to the
+    /// terminal that set it off. The box ran with no kit, and nothing on its row said why.
+    ///
+    /// The provisioning is made to fail through the crossing seam, and the anchor the launcher
+    /// reports is this test's own process, so the sweep reads the box as running.
+    ///
+    /// What would make it fail: `ensure_box_session_telling` not keeping the failure (no reason on
+    /// disk), keeping it before the placement (`answered_since` hides it), or the board reading a
+    /// failure only on a box that is not running (the running row carries none).
+    #[test]
+    fn a_relaunch_whose_provisioning_fails_is_kept_and_shown_on_the_running_row() {
+        let _g = env_lock();
+        let (_home, pins) = relaunch_fixture(None);
+        let name = crate::util::Name::new("demo-task").unwrap();
+        let (pid, _crossing) =
+            relaunch_crossing("echo 'the kit could not be installed' >&2; exit 3");
         let err = crate::fleet::ensure_box_session(&name)
             .expect_err("the provisioning failed, so the relaunch cannot have worked");
         assert_eq!(
@@ -1555,6 +1579,69 @@ mod tests {
             row.start.as_ref().map(|s| s.step.as_str()),
             Some("provision"),
             "the running box's row does not say which step failed"
+        );
+
+        drop(pins);
+        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// **The kit goes on a relaunched box's record only once it has run** (SKEIN-1923). The record
+    /// was written with this build's kit before the provisioning, so a box whose provisioning then
+    /// failed claimed the kit it did not get, and its cover never read `kit`.
+    ///
+    /// Two relaunches of a box last provisioned with an older kit: one whose provisioning fails,
+    /// then one whose provisioning works.
+    ///
+    /// What would make it fail: the kit written with the placement again (the failed relaunch's
+    /// record names this build's kit, and no `kit` on the cover); written after the provisioning
+    /// whatever it did (the same, and the failure, older than that rewrite, reads as answered); or
+    /// never written (the working relaunch still names the old kit).
+    #[test]
+    fn a_relaunch_records_its_kit_only_once_the_provisioning_works() {
+        let _g = env_lock();
+        let (home, pins) = relaunch_fixture(Some("kit-of-an-older-skein"));
+        let name = crate::util::Name::new("demo-task").unwrap();
+        let row = || {
+            load_views()
+                .into_iter()
+                .find(|v| v.name == "demo-task")
+                .expect("the box has a row")
+        };
+
+        let (pid, crossing) =
+            relaunch_crossing("echo 'the kit could not be installed' >&2; exit 3");
+        crate::fleet::ensure_box_session(&name)
+            .expect_err("the provisioning failed, so the relaunch cannot have worked");
+        drop(crossing);
+        let record = shared_record("demo-task").expect("the box is placed");
+        assert_eq!(record.ns_pid, pid, "the relaunch did not place the box");
+        assert_eq!(
+            record.kit.as_deref(),
+            Some("kit-of-an-older-skein"),
+            "a relaunch whose provisioning failed claims a kit it did not get"
+        );
+        assert_eq!(
+            crate::fleet::last_failed_step("demo-task"),
+            Some(crate::fleet::StartStep::Provision),
+            "the failed provisioning reads as answered"
+        );
+        assert!(
+            row().stale.iter().any(|k| k == "kit"),
+            "the box left on an older kit does not say so on its cover: {:?}",
+            row().stale
+        );
+
+        place_down(&home.join("boxes"), Some("kit-of-an-older-skein"));
+        let (_, _crossing) = relaunch_crossing("exit 0");
+        crate::fleet::ensure_box_session(&name).expect("the provisioning worked");
+        assert_eq!(
+            shared_record("demo-task").and_then(|r| r.kit),
+            Some(crate::fleet::kit_revision()),
+            "a relaunch whose provisioning worked does not record the kit it ran"
+        );
+        assert!(
+            !row().stale.iter().any(|k| k == "kit"),
+            "a box this build's kit provisioned still reads as on an older one"
         );
 
         drop(pins);

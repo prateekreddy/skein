@@ -487,6 +487,42 @@ fn provision_box(
         })
 }
 
+/// **The kit goes on the place record once it has run** (SKEIN-1923). Written with the placement,
+/// before the provision, it named this build's kit for a box whose provisioning then failed, so its
+/// cover never read `kit`, and a box left on an older kit looked current. Until this, the record
+/// keeps the kit the box last finished provisioning with.
+///
+/// Only on success, and that is what keeps [`answered_since`] right: this rewrite moves the place
+/// record's time, which is what a start record is judged against, and a failure written after the
+/// placement must stay newer than it. A failed provision writes its reason and never reaches here,
+/// so it stays believed; a successful one answers every failure before it, as a finished start
+/// should. The record's time stays the signal rather than a stamp of its own: only a start or a
+/// relaunch that brought the box up writes it, and this is the same start finishing, so a second
+/// clock would say the same thing and could only disagree with it.
+///
+/// Read, changed and written again, and only while the record still names the namespace this start
+/// placed: a relaunch since owns the record, and its own provision says which kit it ran. A record
+/// that cannot be written leaves the older kit, which reads as `kit` on the cover, a restart that
+/// is not needed rather than one that is missed; it is said, not made the start's failure.
+fn record_provisioned_kit(name: &Name, ns_pid: u32, ns_start: u64, tell: &mut dyn FnMut(&str)) {
+    let Some(record) = shared_record(name) else {
+        return;
+    };
+    if record.ns_pid != ns_pid || record.ns_start != ns_start {
+        return;
+    }
+    let kit = Some(kit_revision());
+    if record.kit == kit {
+        return;
+    }
+    if let Err(e) = record_place(name, &PlaceRecord { kit, ..record }) {
+        tell(&format!(
+            "{name} was provisioned, but which kit did it could not be written to its record ({e}), \
+             so it may be shown as running an older kit until it is restarted"
+        ));
+    }
+}
+
 /// Bring one box up inside the fleet sandbox, from nothing to a running, provisioned agent.
 ///
 /// The ordering is forced by what each step produces rather than chosen: the anchor pid does not
@@ -1422,6 +1458,9 @@ fn start_box_inner(
         .as_deref()
         .map(limits_from_launch)
         .unwrap_or_default();
+    // The kit the box last finished provisioning with, until the provision below finishes
+    // (SKEIN-1923): a restart keeps its last record's, a first start has none.
+    let kit_before = crate::place::shared_record(name).and_then(|r| r.kit);
     record_place(
         name,
         &PlaceRecord {
@@ -1444,8 +1483,9 @@ fn start_box_inner(
             versions: launched
                 .as_deref()
                 .and_then(super::versions::versions_from_launch),
-            // The kit the provision below runs, which this start installed (SKEIN-1327).
-            kit: Some(kit_revision()),
+            // Not the kit the provision below runs (SKEIN-1327): that is written only once it has
+            // run ([`record_provisioned_kit`], SKEIN-1923).
+            kit: kit_before,
             // Threaded from the caller rather than defaulted, because this is the one place in
             // the tree where the answer is *decided* rather than copied: everything else that
             // builds a record is a fixture. The guard at the top of this function is what stops it
@@ -1466,6 +1506,7 @@ fn start_box_inner(
     provision_box(name, &repo.store, &mut say_on_stderr, &|words| {
         starting.doing_now(name, words)
     })?;
+    record_provisioned_kit(name, ns_pid, ns_start, &mut say_on_stderr);
     starting.reached(name, StartStep::Ready);
     // The rest of this start still needs the placement, for the identity script below.
     let boxed = place_of(name).ok_or_else(|| {
@@ -1933,9 +1974,9 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     // very next caller through this again, and a step after the launch that fails — the anchor
     // unread, the stamp refused, the record unwritten — leaves a new server the sweep has not
     // seen. A bare invalidate after the record was skipped on every one of those `?`s.
-    performing(
+    let (ns_pid, ns_start) = performing(
         crate::operation::BoxLifecycle::Relaunch,
-        || -> Result<(), String> {
+        || -> Result<(u32, u64), String> {
             let out = fleet.exec(
                 &session_script_telling(name, "skein-shell", "exec bash -l", tell),
                 Duration::from_secs(120),
@@ -1963,15 +2004,13 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
                     telemetry: telemetry_from_launch(&out),
                     signals: signals_from_launch(&out),
                     versions: super::versions::versions_from_launch(&out),
-                    // The provision below runs this build's kit; a box with no repository is not
-                    // provisioned, so it keeps the kit it had (SKEIN-1327).
-                    kit: match repo_for_box(name) {
-                        Some(_) => Some(kit_revision()),
-                        None => record.kit.clone(),
-                    },
+                    // The kit it last finished provisioning with, until the provision below
+                    // finishes (SKEIN-1923); a box with no repository is not provisioned, so it
+                    // keeps that one (SKEIN-1327).
                     ..record.clone()
                 },
             )
+            .map(|()| (ns_pid, ns_start))
         },
     )?;
     // What was observed is that the tmux server was gone, not *why*. A cycled sandbox is the common
@@ -2003,6 +2042,7 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
                 remember_failed_step(name, StartStep::Provision);
                 return Err(why);
             }
+            record_provisioned_kit(name, ns_pid, ns_start, tell);
         }
         None => tell(&format!(
             "{name} belongs to no registered repository, so its kit was not run for this start; \
