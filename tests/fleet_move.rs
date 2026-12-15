@@ -1960,6 +1960,13 @@ fn a_new_doorway_that_does_not_start_is_replaced_by_the_one_before_it() {
         said.contains("behind the doorway from before this update"),
         "the install did not say the old doorway was put back:\n{said}"
     );
+    // **And the restore does not read like a second failure** (SKEIN-1888). The new doorway has
+    // exited by the time the old one is put back, so start-door.sh finds nothing to reload, which
+    // is what the restore expects: the supervisor's loop runs the doorway on disk next time round.
+    assert!(
+        !said.contains("nothing to reload"),
+        "the doorway restore printed start-door.sh's \"nothing to reload\" lines:\n{said}"
+    );
 }
 
 /// **A normal upgrade** — supervisor already on the new socket — reloads the running doorway in
