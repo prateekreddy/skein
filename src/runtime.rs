@@ -800,7 +800,7 @@ mod tests {
     /// The options are the backticked `--` words of the guide's "Heavy work" section that are all
     /// lower case: `skein-job`'s are, and `--strictPort` there is Vite's. Each is asked of the
     /// shipped script itself, run with the option (and a value, where the guide writes one after
-    /// it) and then `--class` set to a class that does not exist: an option it takes is parsed and
+    /// it anywhere in the section) and then `--class` set to a class that does not exist: an option it takes is parsed and
     /// the run stops at the class, which it checks before it queues or runs anything; an option it
     /// does not take stops at its usage.
     ///
@@ -813,7 +813,8 @@ mod tests {
             .split("\n## ")
             .find(|s| s.starts_with("Heavy work"))
             .expect("the guide has no Heavy work section");
-        let mut options: Vec<(String, bool)> = Vec::new();
+        // Each option, and whether the guide writes a value after it anywhere (`--cores N`).
+        let mut options: std::collections::BTreeMap<String, bool> = Default::default();
         for span in section.split('`').skip(1).step_by(2) {
             let words: Vec<&str> = span.split_whitespace().collect();
             for (i, word) in words.iter().enumerate() {
@@ -830,7 +831,7 @@ mod tests {
                 let valued = words
                     .get(i + 1)
                     .is_some_and(|v| v.chars().all(|c| c.is_ascii_uppercase()));
-                options.push((word.to_string(), valued));
+                *options.entry(word.to_string()).or_default() |= valued;
             }
         }
         assert!(
