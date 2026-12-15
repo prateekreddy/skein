@@ -1210,19 +1210,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "fn an_expired_credential_propagates_exactly_as_far_as_a_live_one() {"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/heal.rs:59"]
+["src/fleet/heal.rs:66"]
 line = "eprintln!(\"{}\", door_not_open(&sandbox, &e));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/heal.rs:65"]
+["src/fleet/heal.rs:72"]
 line = "eprintln!(\"{}\", docker_not_pointed(&sandbox, &e));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/heal.rs:92"]
+["src/fleet/heal.rs:99"]
 line = "\"skein: the cockpit's door is not open in {sandbox} ({e}); a box in this fleet can bind \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/heal.rs:106"]
+["src/fleet/heal.rs:113"]
 line = "\"skein: could not point dockerd at the workload cgroup ({e}); containers in {sandbox} stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
