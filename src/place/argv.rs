@@ -197,13 +197,12 @@ impl Place {
                     "bash".to_string(),
                     "-c".into(),
                     format!(
-                        "{}{}{}{}{}exec env \"${{skein_odd[@]}}\" SKEIN_IN_BOX=1 {} -- \
+                        "{}{}{}{}exec env \"${{skein_odd[@]}}\" SKEIN_IN_BOX=1 {} -- \
                          ${{skein_scope[@]+\"${{skein_scope[@]}}\"}} \"$@\"",
                         self.guard(),
                         keep_only_listed(),
                         as_the_session_holds(*ns_pid),
                         Self::scope(),
-                        self.join(),
                         self.nsenter()
                     ),
                     "bash".into(),

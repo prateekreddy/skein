@@ -1,0 +1,5 @@
+binary  = "fleet_launch"
+filter  = "crosscg::a_process_a_crossing_starts_is_in_its_boxs_cgroup_held_by_the_scan_and_ended_by_the_kill"
+exact   = true
+repeats = 3
+expect  = "fail"
