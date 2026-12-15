@@ -229,8 +229,8 @@ command -v jq      >/dev/null 2>&1 || need="$need jq"
 # >>> package-install.sh — a byte-for-byte copy of src/package-install.sh; edit that file, not this
 # skein's one package install. Every place skein installs a package runs these two functions:
 # the fleet sandbox's substrate at each launch and an approved package request
-# (src/fleet/substrate.rs, src/substrate.rs), a runtime update, a takeover's source box
-# (src/takeover.rs), a box's startup kit (src/kit/skein-startup.sh) and bootstrap.sh.
+# (src/fleet/substrate.rs, src/substrate.rs), a box's startup kit (src/kit/skein-startup.sh) and
+# bootstrap.sh.
 #
 # The Rust callers embed this file with include_str! and put their own lines after it. The two
 # shell callers run before any skein binary exists, so they carry it byte for byte between the
