@@ -37,6 +37,12 @@ pub(super) const GH_SHIM_SH: &str = include_str!("../gh-shim.sh");
 /// The `git` shim's body, which the launcher writes after each box's own four values (SKEIN-1518,
 /// slice 7). Installed beside the launcher, where it reads it.
 pub(super) const GIT_SHIM_SH: &str = include_str!("../git-shim.sh");
+/// The `sudo` shim's body, which the launcher writes after each box's own two values (SKEIN-1518,
+/// slice 7). Installed beside the launcher, where it reads it.
+pub(super) const SUDO_SHIM_SH: &str = include_str!("../sudo-shim.sh");
+/// The `rustup` shim's body, which the launcher writes after each box's own values (SKEIN-1518,
+/// slice 7). Installed beside the launcher, where it reads it.
+pub(super) const RUSTUP_SHIM_SH: &str = include_str!("../rustup-shim.sh");
 /// The fleet sandbox's own sbx kit — one startup command, and the only thing in that sandbox that
 /// survives its own restart.
 ///
@@ -284,16 +290,8 @@ mod tests {
     #[test]
     fn sudo_in_a_box_says_why_rather_than_failing_in_hex() {
         let launcher = BOX_SESSION_SH;
-        // Anchored on the heredoc that carries the shim's body rather than on the redirect that
-        // writes it: the body is now preceded by a generated preamble (the box name and the
-        // launcher's path, which cannot be known until a box starts), so the redirect is no longer
-        // the line the body follows.
-        let shim = launcher
-            .lines()
-            .skip_while(|l| !l.contains("cat <<'SHIM'"))
-            .take_while(|l| *l != "SHIM")
-            .collect::<Vec<_>>()
-            .join("\n");
+        // The body the launcher writes after the box's own values (SKEIN-1518, slice 7).
+        let shim = SUDO_SHIM_SH;
         assert!(
             shim.contains("does not work inside a box"),
             "the shim no longer says what happened"
@@ -301,6 +299,10 @@ mod tests {
         assert!(
             shim.contains("--user") && shim.contains("substrate"),
             "a refusal with no way forward is the error message it replaced: {shim}"
+        );
+        assert!(
+            launcher.contains(r#"cat -- "$launcher_dir/sudo-shim.sh""#),
+            "the launcher no longer writes the shim's body into the box's sudo"
         );
         assert!(
             launcher.contains(r#"binds+=(--ro-bind-fd "$new_fd" "$sudo_real")"#),
@@ -325,12 +327,7 @@ mod tests {
             .spawn()
             .and_then(|mut c| {
                 use std::io::Write;
-                let body = shim
-                    .split_once('\n')
-                    .map(|x| x.1)
-                    .unwrap_or_default()
-                    .to_string();
-                c.stdin.take().unwrap().write_all(body.as_bytes())?;
+                c.stdin.take().unwrap().write_all(shim.as_bytes())?;
                 c.wait()
             });
         assert!(
@@ -406,9 +403,13 @@ mod tests {
                     // `box` because the shim now bakes the box's name into itself, and under
                     // `set -u` an unset one would fail the block for a reason that has nothing to
                     // do with what this test is about.
+                    // `launcher_dir` as the launcher's top sets it: where the shim's body is read
+                    // from (SKEIN-1518, slice 7), the repo's `src` here.
                     "set -uo pipefail\nbinds=()\nroot={root}\nbox=testbox\nexport PATH={bin}:{tools}\n\
+                     launcher_dir={src}\n\
                      {helpers}\nmkdir -p \"$root/bin\"; bin_at=\"$root/bin\"\n\
                      {block}\nprintf '%s\\n' \"${{binds[@]:-}}\"\n",
+                    src = concat!(env!("CARGO_MANIFEST_DIR"), "/src"),
                     root = root.display(),
                     bin = bin.display(),
                     tools = tools.display(),

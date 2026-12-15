@@ -178,7 +178,8 @@ box_path="$HOME/.local/bin:/usr/local/share/npm-global/bin:$HOME/.repo-tools/too
 launcher_revision="@SKEIN_LAUNCHER_REVISION@"
 
 # The directory this file is in, which holds the static parts of a box it reads at start: the
-# bodies of the gh, git and docker shims (`gh-shim.sh`, `git-shim.sh`, `docker-shim.sh`). Installed beside it by `fleet::install_launcher`, and
+# bodies of the sudo, rustup, gh, git and docker shims (`sudo-shim.sh`, `rustup-shim.sh`,
+# `gh-shim.sh`, `git-shim.sh`, `docker-shim.sh`). Installed beside it by `fleet::install_launcher`, and
 # beside it in the repo, where tests run it from. Absolute, so nothing below that changes the
 # working directory can move it.
 launcher_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -2076,67 +2077,14 @@ if [ -n "$sudo_real" ] && [ -f "$sudo_real" ]; then
   # launcher is actually installed, which is the same path `fleet::box_session_path` builds.
   [ -f "$skein_launcher" ] || skein_launcher="${SKEIN_FLEET_ROOT:-/boxes}/.skein/box-session.sh"
   # Written beside the target and renamed over it, as every write under `$root` is (SKEIN-1255).
+  # The shim's body is static, `sudo-shim.sh` beside this file; only the values that are this box's
+  # own are written in front of it here.
   open_new "$bin_at" sudo || exit 1
   {
     printf '#!/bin/sh\n'
     printf 'skein_box=%q\n' "$box"
     printf 'skein_launcher=%q\n' "$skein_launcher"
-    cat <<'SHIM'
-# An install here cannot work — see below — but it is also the clearest statement of what someone
-# wanted, so it is turned into a request for the fleet instead of only a refusal. The command still
-# fails, because nothing has been installed yet; what changes is that the ask now goes somewhere.
-out=''
-rc=9
-if [ -x "$skein_launcher" ]; then
-  out=$("$skein_launcher" --request-package "$skein_box" "$@" 2>&1)
-  rc=$?
-fi
-# 0 filed, 3 refused for the name. Both have already said the useful thing; anything else means
-# this was not an install command at all, and falls through to the explanation.
-case "$rc" in
-  0 | 3)
-    [ -n "$out" ] && printf '%s\n' "$out" >&2
-    exit 1
-    ;;
-esac
-cat >&2 <<'WHY'
-skein: sudo does not work inside a box, and cannot be made to.
-
-A box is a user namespace that maps only your own uid, so root-owned files read as `nobody` and
-setuid cannot grant uid 0. The real sudo refuses with "owned by uid 65534, should be 0" — that is
-the cause, and no chown or config fixes it.
-
-It is also deliberate. Every box in this fleet shares one filesystem, so installing a system
-package here would change the toolchain under all of them.
-
-Instead:
-  * Install into your own home, which needs no root:
-      pip install --user X   ·   cargo install X   ·   npm i -g X (with a user prefix)
-      or drop a binary in ~/.local/bin
-WHY
-# 4 is "this WAS an install command and the request could not be filed". The advice below is the
-# whole of what changes, and it is not a detail: the general text tells you to ask by running the
-# install you wanted — which is the command that just failed to file anything. Repeating it would
-# send someone round the same loop for as long as they were willing to try.
-if [ "$rc" = 4 ]; then
-  [ -n "$out" ] && printf '%s\n' "$out" >&2
-  cat >&2 <<'WHYNOFILE'
-  * A system package belongs in the fleet's substrate, installed once for every box — but skein
-    could NOT file the request from here, so running this again will not file one either, and
-    neither will skein_request_package, which files through the same path. This is a wall, not a
-    fault: ask the owner for the package with skein_ask_person.
-WHYNOFILE
-else
-  cat >&2 <<'WHYASK'
-  * If it genuinely has to be a system package, it belongs in the fleet's substrate — installed
-    once for every box. Ask for it by running the install you wanted:
-        sudo apt-get install <package>     sudo npm install -g <package>
-    That installs nothing. It files a request for this fleet's owner to approve in the cockpit,
-    and once approved the package is there for every box.
-WHYASK
-fi
-exit 1
-SHIM
+    cat -- "$launcher_dir/sudo-shim.sh"
   } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
   binds+=(--ro-bind-fd "$new_fd" "$sudo_real")
 fi
@@ -3175,6 +3123,8 @@ if [ -d "$toolchain/cargo/bin" ] && mkdir -p -- "$home_at/.cargo/bin" 2>/dev/nul
   binds+=(--ro-bind "$toolchain" "$toolchain")
   binds+=(--ro-bind "$toolchain/cargo/bin" "$HOME/.cargo/bin")
   if [ -f "$toolchain/cargo/bin/rustup" ]; then
+    # The shim's body is static, `rustup-shim.sh` beside this file; only the values that are this
+    # box's own are written in front of it here.
     open_new "$bin_at" rustup || exit 1
     {
       printf '#!/bin/bash\n'
@@ -3182,94 +3132,7 @@ if [ -d "$toolchain/cargo/bin" ] && mkdir -p -- "$home_at/.cargo/bin" 2>/dev/nul
       printf 'skein_missing=%q skein_missing_at=%q skein_channel=%q skein_tree=%q\n' \
         "$rust_missing" "${rust_missing%%[+@]*}" "$rust_missing_channel" "$tree"
       printf 'skein_area_tc=%q\n' "$rust_area_tc"
-      cat <<'RUSTUPSHIM'
-called="${0##*/}"
-area=""
-if [ -n "$skein_area_tc" ] && [ -n "${SKEIN_REPO_TOOLS-}" ] &&
-  [ "${RUSTUP_HOME-}" = "$SKEIN_REPO_TOOLS/rustup" ]; then
-  area=1
-  tcs="$RUSTUP_HOME/toolchains"
-  if [ "$(readlink -- "$tcs/fleet" 2>/dev/null)" != "$skein_area_tc" ] && mkdir -p -- "$tcs"; then
-    ln -s -- "$skein_area_tc" "$tcs/.fleet.$$" 2>/dev/null && mv -fT -- "$tcs/.fleet.$$" "$tcs/fleet" 2>/dev/null
-    rm -f -- "$tcs/.fleet.$$"
-  fi
-  if [ ! -e "$RUSTUP_HOME/settings.toml" ]; then
-    printf 'version = "12"\ndefault_toolchain = "fleet"\nauto_self_update = "disable"\n\n[overrides]\n' \
-      >"$RUSTUP_HOME/.settings.$$" 2>/dev/null &&
-      ln -- "$RUSTUP_HOME/.settings.$$" "$RUSTUP_HOME/settings.toml" 2>/dev/null
-    rm -f -- "$RUSTUP_HOME/.settings.$$"
-  fi
-  plus=()
-  case "${1-}" in +?*) plus=("$1") ;; esac
-  if [ "$called" != rustup ] && { [ -z "${RUSTUP_TOOLCHAIN_SOURCE-}" ] || [ "${#plus[@]}" -gt 0 ]; }; then
-    have() { RUSTUP_AUTO_INSTALL=0 "$skein_rustup" "${plus[@]}" show active-toolchain >/dev/null 2>&1; }
-    if ! have && mkdir -p -- "$SKEIN_REPO_TOOLS/.locks" && exec {lock}>>"$SKEIN_REPO_TOOLS/.locks/tools"; then
-      if ! flock -n "$lock"; then
-        echo "skein: another box of this repo is installing a Rust toolchain; $called waits for it to finish." >&2
-        flock "$lock"
-      fi
-      if ! have; then
-        "$skein_rustup" "${plus[@]}" toolchain install >&2 || exit
-      fi
-      exec {lock}>&-
-    fi
-  fi
-fi
-if [ -z "$area" ] && [ -n "$skein_missing" ] && [ "$called" != rustup ] && [ -z "${RUSTUP_TOOLCHAIN-}" ] &&
-  [ ! -d "${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$skein_missing_at" ]; then
-  case "${1-}" in
-    +*) ;;
-    *)
-      d="$PWD"
-      while [ -n "$d" ]; do
-        f=""
-        if [ -f "$d/rust-toolchain.toml" ]; then f="$d/rust-toolchain.toml"
-        elif [ -f "$d/rust-toolchain" ]; then f="$d/rust-toolchain"; fi
-        if [ -n "$f" ]; then
-          case "$d/" in
-            "$skein_tree"/*)
-              if grep -qswF -- "$skein_channel" "$f" 2>/dev/null; then
-                echo "skein: this repo's ${f##*/} pins the Rust toolchain $skein_missing, which the fleet does not have yet, so $called cannot run here. skein fetches it on its own and restarts this box onto it once the box is idle. If it does not arrive, ask the person who runs the fleet: skein tries each fetch once. Meanwhile, \`$called +stable ...\` runs with this box's default toolchain." >&2
-                exit 1
-              fi ;;
-          esac
-          break
-        fi
-        d="${d%/*}"
-      done ;;
-  esac
-fi
-[ "$called" = rustup ] || exec -a "$called" "$skein_rustup" "$@"
-sub=''; arg=''
-for a in "$@"; do
-  case "$a" in -*|+*) continue ;; esac
-  if [ -z "$sub" ]; then sub=$a; else arg=$a; break; fi
-done
-if [ -n "$area" ]; then
-  if [ "$sub" = run ]; then
-    for a in "$@"; do [ "$a" = --install ] && arg=--install; done
-  fi
-  case "$sub:$arg" in
-    self:*)
-      echo "skein: rustup itself is the fleet's and is read-only, so it cannot update or remove itself here. This repo's toolchains can still be installed and removed, with rustup toolchain install and uninstall." >&2
-      exit 1 ;;
-    install:*|uninstall:*|update:*|upgrade:*|toolchain:install|toolchain:uninstall|toolchain:remove|component:add|component:remove|target:add|target:remove|run:--install)
-      if mkdir -p -- "$SKEIN_REPO_TOOLS/.locks" && exec {lock}>>"$SKEIN_REPO_TOOLS/.locks/tools"; then
-        if ! flock -n "$lock"; then
-          echo "skein: another box of this repo is changing its Rust toolchains; rustup waits for it to finish." >&2
-          flock "$lock"
-        fi
-      fi ;;
-  esac
-  exec "$skein_rustup" "$@"
-fi
-case "$sub:$arg" in
-  default:?*|install:*|uninstall:*|update:*|upgrade:*|self:*|set:*|toolchain:install|toolchain:uninstall|toolchain:remove|toolchain:link|component:add|component:remove|target:add|target:remove|override:set|override:unset|override:add|override:remove)
-    echo "skein: this box's Rust toolchain is shared by the whole fleet and is read-only, so rustup cannot change it. To use a different toolchain, ask the owner with the skein_ask_person tool." >&2
-    exit 1 ;;
-esac
-exec "$skein_rustup" "$@"
-RUSTUPSHIM
+      cat -- "$launcher_dir/rustup-shim.sh"
     } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
     binds+=(--ro-bind-fd "$new_fd" "$HOME/.cargo/bin/rustup")
   fi

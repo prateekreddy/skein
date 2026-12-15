@@ -3062,6 +3062,7 @@ mod tests {
             "receive-mode",
             "release-state",
             "review-github.token",
+            "rustup-shim.sh",
             "server-doorway.py",
             "server.door",
             "server.tmux",
@@ -3071,6 +3072,7 @@ mod tests {
             "skein-server",
             "skein-startup.sh",
             "start-door.sh",
+            "sudo-shim.sh",
         ];
 
         // The name that follows an anchor, up to the next character a filename cannot hold. A

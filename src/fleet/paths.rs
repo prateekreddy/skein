@@ -38,6 +38,17 @@ pub fn git_shim_path() -> String {
     format!("{}/.skein/git-shim.sh", fleet_root())
 }
 
+/// Where the `sudo` shim's body is installed, beside the launcher for [`docker_shim_path`]'s reason.
+pub fn sudo_shim_path() -> String {
+    format!("{}/.skein/sudo-shim.sh", fleet_root())
+}
+
+/// Where the `rustup` shim's body is installed, beside the launcher for [`docker_shim_path`]'s
+/// reason.
+pub fn rustup_shim_path() -> String {
+    format!("{}/.skein/rustup-shim.sh", fleet_root())
+}
+
 /// Where git's credential helper is installed. Beside the launcher, because every box's gitconfig
 /// names this path and a box that cannot find it falls back to having no credential at all.
 pub fn git_credential_helper_path() -> String {

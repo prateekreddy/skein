@@ -610,8 +610,10 @@ fn generated_shim(f: &Fleet) -> PathBuf {
     let made = Command::new("bash")
         .arg("-c")
         .arg(format!(
-            "set -uo pipefail; binds=(); root={}; box=web-main; {held}\n{block}",
-            box_root.display()
+            "set -uo pipefail; binds=(); root={}; box=web-main; launcher_dir={}; {held}\n{block}",
+            box_root.display(),
+            // As the launcher's top sets it: where the shim's body is read from (SKEIN-1518).
+            launcher.parent().unwrap().display(),
         ))
         .env("SKEIN_FLEET_ROOT", &f.root)
         .env_remove("SKEIN_BOX")

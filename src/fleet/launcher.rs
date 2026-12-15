@@ -194,8 +194,8 @@ const LAUNCHER_REVISION_MARK: &str = "@SKEIN_LAUNCHER_REVISION@";
 /// hashing generated hook wiring rather than the probe scripts' bodies.
 ///
 /// **The shims' bodies are hashed with it** ([`launcher_parts`], SKEIN-1518, slice 7): each was a
-/// heredoc in the launcher until it moved to a file beside it, and what a box's `gh`, `git` and
-/// `docker` do is part of what the box was started with, so a change there asks for a restart as
+/// heredoc in the launcher until it moved to a file beside it, and what a box's `sudo`, `rustup`,
+/// `gh`, `git` and `docker` do is part of what the box was started with, so a change there asks for a restart as
 /// it did before the move.
 ///
 /// Computed once. It is a hash of compile-time constants, so it cannot change while the process
@@ -210,8 +210,15 @@ pub fn launcher_revision() -> String {
 /// Everything [`launcher_revision`] hashes: the launcher, then the static bodies it writes into
 /// every box's shims, each read from beside it at start (`launcher_dir`). A body left out of this
 /// is one a box can be started on a different copy of with nothing asking for a restart.
-fn launcher_parts() -> [&'static str; 4] {
-    [BOX_SESSION_SH, DOCKER_SHIM_SH, GH_SHIM_SH, GIT_SHIM_SH]
+fn launcher_parts() -> [&'static str; 6] {
+    [
+        BOX_SESSION_SH,
+        SUDO_SHIM_SH,
+        RUSTUP_SHIM_SH,
+        GH_SHIM_SH,
+        GIT_SHIM_SH,
+        DOCKER_SHIM_SH,
+    ]
 }
 
 /// Would this text behave differently from that one — the hash behind [`launcher_revision`], over
@@ -387,6 +394,8 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
         (docker_shim_path(), DOCKER_SHIM_SH),
         (gh_shim_path(), GH_SHIM_SH),
         (git_shim_path(), GIT_SHIM_SH),
+        (sudo_shim_path(), SUDO_SHIM_SH),
+        (rustup_shim_path(), RUSTUP_SHIM_SH),
     ] {
         install_file(sandbox, &path, body)?;
     }
@@ -402,7 +411,7 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
 /// Put one of [`install_launcher`]'s files in place, unless the sandbox already has exactly it.
 ///
 /// **A file already holding these bytes at mode 755 is left alone** (SKEIN-1322). Each write is a
-/// shell of its own, and the install is 64 files today (seven scripts and both plugin variants), run
+/// shell of its own, and the install is 66 files today (nine scripts and both plugin variants), run
 /// at server start and again at every box start, heal and relaunch. Timed in
 /// `tests/ui/onboarding.mjs`'s first box start on a dev box, that was 3.5 s of a 4.8 s start, about
 /// 57 ms a file, spent rewriting bytes the server's own start had just written. It is
@@ -525,10 +534,11 @@ mod tests {
         );
     }
 
-    /// **A change to what a box's `gh`, `git` or `docker` runs asks for a restart, as it did when
-    /// their bodies were heredocs in the launcher** (SKEIN-1518, slice 7). Each body is a file
-    /// beside the launcher now, so the revision has to hash it as well as `box-session.sh`; a body
-    /// left out would let a box run one copy of its shim while the board called it current.
+    /// **A change to what a box's `sudo`, `rustup`, `gh`, `git` or `docker` runs asks for a
+    /// restart, as it did when their bodies were heredocs in the launcher** (SKEIN-1518, slice 7).
+    /// Each body is a file beside the launcher now, so the revision has to hash it as well as
+    /// `box-session.sh`; a body left out would let a box run one copy of its shim while the board
+    /// called it current.
     ///
     /// Each body is found in what [`launcher_revision`] hashes, given one more line that runs, and
     /// the hash compared. What would make it fail: a body dropped from [`launcher_parts`] (the
@@ -542,9 +552,11 @@ mod tests {
             "the revision is not the hash of the parts this test edits"
         );
         for (shim, body) in [
-            ("docker", DOCKER_SHIM_SH),
+            ("sudo", SUDO_SHIM_SH),
+            ("rustup", RUSTUP_SHIM_SH),
             ("gh", GH_SHIM_SH),
             ("git", GIT_SHIM_SH),
+            ("docker", DOCKER_SHIM_SH),
         ] {
             let mut parts = launcher_parts().map(str::to_string);
             let at = parts.iter().position(|p| p == body).unwrap_or_else(|| {
@@ -700,7 +712,7 @@ mod tests {
 
         install_launcher("skein-fleet").expect("the first install");
         let all = writes();
-        let files = 7 + crate::probes::plugin_install().len();
+        let files = 9 + crate::probes::plugin_install().len();
         assert_eq!(
             all, files,
             "the first install did not write every file once"

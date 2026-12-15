@@ -1024,6 +1024,96 @@ fn every_box_routes_github_direct_whatever_scope_an_old_host_passes() {
     );
 }
 
+/// **The `gh` a box gets is the shim the launcher writes: its own values, then the body installed
+/// beside it** (SKEIN-1518, slice 7), and it picks the box's own token for a call that names no
+/// repository.
+///
+/// The token choice itself is `gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about`
+/// in `tests/fleet_launch/environment.rs`, which runs `gh-shim.sh` with three lines of its own in
+/// front; this is the half that runs what the launcher's GitHub block writes. A `gh` that prints
+/// the token it was handed stands in for the real one, found on `PATH` as the launcher finds it,
+/// and linked at `gh.real` by hand as bwrap would bind it.
+///
+/// What would make it fail: the launcher not writing the body after its values (the shim is then
+/// three assignments that run nothing), or writing another repository as `skein_gh_own` or
+/// another helper as `skein_gh_helper` (the own token is not found).
+#[test]
+fn the_gh_a_box_gets_is_the_launchers_shim_and_hands_it_the_boxs_own_token() {
+    let block = github_block();
+    let dir = Scratch::temp("ghwritten");
+    let root = dir.path().join("root");
+    let state = dir.path().join("state");
+    let fleet = dir.path().join("fleet");
+    let tools = dir.path().join("tools");
+    let elsewhere = dir.path().join("elsewhere");
+    for d in [
+        &root,
+        &state.join("git-tokens"),
+        &fleet.join(".skein"),
+        &tools,
+        &elsewhere,
+    ] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(
+        state.join("git-tokens/example%2Fthing"),
+        "skein-test-pat-own",
+    )
+    .unwrap();
+    crate::common::write_executable(
+        &fleet.join(".skein/git-credential-skein"),
+        fs::read_to_string(script("git-credential-skein.sh")).unwrap(),
+    );
+    let fake = tools.join("gh");
+    crate::common::write_executable(&fake, "#!/bin/sh\nprintf '%s\\n' \"${GH_TOKEN-none}\"\n");
+
+    let prelude = format!(
+        "set -uo pipefail; binds=(); root={root}; home={root}/home; state={state}; box=web-main; \
+         export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_REPO=example/thing PATH={tools}:$PATH; \
+         unset SSH_AUTH_SOCK;\n{held}",
+        held = held_dirs(),
+        root = root.display(),
+        state = state.display(),
+        fleet = fleet.display(),
+        tools = tools.display(),
+    );
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{prelude}\n{block}"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .expect("the GitHub block to run");
+    assert!(
+        out.status.success(),
+        "the GitHub block failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let shim = root.join("bin/gh");
+    assert!(shim.is_file(), "the launcher wrote no gh shim");
+    // What bwrap would bind at `gh.real`, linked by hand outside a namespace.
+    let real = root.join("bin/gh.real");
+    let _ = fs::remove_file(&real);
+    std::os::unix::fs::symlink(&fake, &real).unwrap();
+
+    let ran = Command::new("sh")
+        .arg(&shim)
+        .args(["api", "user"])
+        .current_dir(&elsewhere)
+        .env("SKEIN_GIT_TOKENS", state.join("git-tokens"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CEILING_DIRECTORIES", dir.path())
+        .env_remove("GH_TOKEN")
+        .env_remove("GH_REPO")
+        .output()
+        .expect("sh to run the written gh shim");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout).trim(),
+        "skein-test-pat-own",
+        "the gh the launcher wrote did not hand the real one this box's own token: {}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+}
+
 /// The environment every `git` in this file runs under — the shim's own `git.real` included, since
 /// it inherits whatever the shim was started with.
 ///
