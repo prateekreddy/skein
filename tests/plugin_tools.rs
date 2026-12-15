@@ -2284,18 +2284,27 @@ fn a_link_in_a_listed_cache_is_removed_and_its_target_kept() {
     );
 }
 
-/// **A clean that removed something asks skein to measure the box's disk again** (SKEIN-1870), in
-/// the box's own package drop-box, so the figure it is held on is walked at skein's next look and
-/// not up to five minutes later. A refused clean asks nothing: it removed nothing.
+/// **A clean that removed something asks skein to measure the box's disk again** (SKEIN-1870), as
+/// a `measure` envelope in the box's own outbox (SKEIN-1517), so the figure it is held on is walked
+/// at skein's next look and not up to five minutes later. A refused clean asks nothing: it removed
+/// nothing.
 ///
-/// What would make it fail: `skein_clean` not writing the ask, or writing it before its refusals.
+/// What would make it fail: `skein_clean` not filing the ask, or filing it before its refusals.
 #[test]
 fn a_clean_that_removed_something_asks_to_be_measured_again() {
     let b = Box_::new("skein-tools-it-clean-measure");
     let c = Cleanable::plant(&b);
     c.listed(&b, &c.root, (0, 0), Some(stamp_ago(10)));
-    fs::create_dir_all(b.at("fleet/.skein/substrate/requests/web-main")).unwrap();
-    let ask = b.at("fleet/.skein/substrate/requests/web-main/measure-disk");
+    let outbox = b.at("fleet/.skein/outbox/web-main");
+    fs::create_dir_all(&outbox).unwrap();
+    let measures = || -> Vec<Value> {
+        fs::read_dir(&outbox)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| serde_json::from_str::<Value>(&fs::read_to_string(e.path()).ok()?).ok())
+            .filter(|m| m["kind"] == "measure" && m["body"] == json!({"what": "disk"}))
+            .collect()
+    };
 
     let (got, _) = clean_said(
         &b,
@@ -2305,14 +2314,15 @@ fn a_clean_that_removed_something_asks_to_be_measured_again() {
     );
     assert_eq!(got["error"], "not-on-the-list", "{got}");
     assert!(
-        !ask.exists(),
+        measures().is_empty(),
         "a clean that removed nothing asked to be measured"
     );
 
     let (got, said) = clean_said(&b, &[c.pip()]);
     assert_eq!(got["removed"].as_array().map(Vec::len), Some(1), "{got}");
-    assert!(
-        ask.is_file(),
+    assert_eq!(
+        measures().len(),
+        1,
         "a clean that removed something asked nothing: {said}"
     );
 }
@@ -4081,10 +4091,14 @@ fn disk_box(prefix: &str) -> (Box_, std::path::PathBuf) {
 /// crate, where every read is a walk and a stale figure cannot happen. The box's half is the shipped
 /// `skein_resources` writing its ask; skein's half is `write_every_box`, the tick itself.
 ///
+/// The ask is a `measure` envelope in the box's outbox (SKEIN-1517, slice 7), which skein's outbox
+/// pass copies, and the walk that answers it is told to the box as `granted` in its inbox.
+///
 /// What would make it fail: the tick not reading the ask (the box is still asked for disk, 3M of
-/// 1M); the tool writing anywhere but `fleet::measure_request_path`; `disk.measured_at`
-/// stamped with the tick's time (the stale tick's stamp is then a second after the walk's);
-/// the ask left behind once answered.
+/// 1M); the tool writing anywhere but a `measure` envelope in the outbox, or `inbox::copy_box`
+/// not sending one to `fleet::self_asks` (it is refused, and nothing is walked);
+/// `disk.measured_at` stamped with the tick's time (the stale tick's stamp is then a second after
+/// the walk's); the ask left waiting once answered, or answered without the box being told.
 #[test]
 fn a_box_over_its_share_that_removes_files_and_asks_is_released_on_the_next_tick() {
     let _lock = common::env_lock();
@@ -4157,8 +4171,21 @@ fn a_box_over_its_share_that_removes_files_and_asks_is_released_on_the_next_tick
 
     let (got, said) = said_in(&b, &state, "skein_resources", json!({"measure": "disk"}));
     assert_eq!(got["measure"], "asked", "{got} {said}");
-    let ask = skein::fleet::measure_request_path("example");
-    assert!(ask.is_file(), "no ask at {}", ask.display());
+    let name = skein::util::Name::new("example").unwrap();
+    // The outbox tick's pass, which judges every kind.
+    skein::inbox::copy_box(&name).expect("copied");
+    let asks = skein::fleet::self_asks::measure_asks(&name);
+    assert_eq!(
+        asks.len(),
+        1,
+        "skein did not take the measure ask: {asks:?}"
+    );
+    let id = asks[0].0.clone();
+    // A second ask while one waits is the same ask.
+    let (again, _) = said_in(&b, &state, "skein_resources", json!({"measure": "disk"}));
+    assert_eq!(again["measure"], "asked", "{again}");
+    skein::inbox::copy_box(&name).expect("copied");
+    assert_eq!(skein::fleet::self_asks::measure_asks(&name).len(), 1);
 
     let asked_at = chrono::Utc::now() - chrono::Duration::seconds(1);
     skein::resource_signal::write_every_box().unwrap();
@@ -4177,7 +4204,140 @@ fn a_box_over_its_share_that_removes_files_and_asks_is_released_on_the_next_tick
         measured >= asked_at,
         "measured {measured}, asked {asked_at}"
     );
-    assert!(!ask.exists(), "the ask outlived the walk that answered it");
+    assert!(
+        skein::fleet::self_asks::measure_asks(&name).is_empty(),
+        "the ask outlived the walk that answered it"
+    );
+    let told: Vec<Value> = fs::read_dir(state.join("inbox"))
+        .unwrap()
+        .flatten()
+        .filter_map(|e| serde_json::from_str::<Value>(&fs::read_to_string(e.path()).ok()?).ok())
+        .filter(|m| m["answers"]["request"] == id.as_str())
+        .collect();
+    assert_eq!(
+        told.iter()
+            .map(|m| (m["answers"]["queue"].clone(), m["answers"]["state"].clone()))
+            .collect::<Vec<_>>(),
+        [(json!("measure"), json!("granted"))],
+        "{told:?}"
+    );
+}
+
+/// **A box's restart ask is a `restart` envelope in its outbox, one at a time, `cancel` withdraws
+/// it, and a restart answers it** (SKEIN-1372, SKEIN-1517 slice 7). Through the shipped
+/// `skein_resources` and skein's own outbox pass, `inbox::copy_box`, so what the restart rule reads
+/// (`versions::restart_requested`) is skein's copy of what the tool filed.
+///
+/// What would make it fail: the tool writing anywhere but a `restart` envelope in the outbox, or
+/// filing a second while one waits; `inbox::copy_box` not sending a restart envelope or its
+/// withdrawal to `fleet::self_asks` (it is refused, and the rule never reads an ask); `cancel`
+/// deleting instead of withdrawing (the copy still waits); the restart not answering the ask, or
+/// the box not told of each state in its inbox.
+#[test]
+fn a_restart_ask_is_an_envelope_cancel_withdraws_it_and_a_restart_answers_it() {
+    let _lock = common::env_lock();
+    let (b, state) = disk_box("skein-tools-it-restart");
+    let mut env = common::env_pins();
+    env.set("SKEIN_HOME", b.at("home"));
+    env.set("SKEIN_FLEET_ROOT", b.at("fleet"));
+    b.put(
+        "home/boxes/example/signals/resources.json",
+        &json!({"at": "2026-10-31T10:00:00Z", "asks": [], "updates": [{"component": "claude-code",
+                "have": "2.1.300", "new": "2.1.320", "applies": "restart",
+                "restart_requested": false}]})
+        .to_string(),
+    );
+    let name = skein::util::Name::new("example").unwrap();
+    let outbox = b.at("fleet/.skein/outbox/example");
+    let told = |id: &str| -> Vec<String> {
+        skein::inbox::keep(&name);
+        fs::read_dir(state.join("inbox"))
+            .unwrap()
+            .flatten()
+            .filter_map(|e| serde_json::from_str::<Value>(&fs::read_to_string(e.path()).ok()?).ok())
+            .filter(|m| m["answers"]["request"] == id && m["answers"]["queue"] == "restart")
+            .map(|m| {
+                m["answers"]["state"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    };
+
+    let (got, said) = said_in(
+        &b,
+        &state,
+        "skein_resources",
+        json!({"restart": "when-idle"}),
+    );
+    assert_eq!(got["restart"], "when-idle", "{got} {said}");
+    let id = got["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{got}"))
+        .to_string();
+    let filed: Value =
+        serde_json::from_str(&fs::read_to_string(outbox.join(format!("{id}.json"))).unwrap())
+            .unwrap();
+    assert_eq!(
+        (filed["kind"].clone(), filed["body"].clone()),
+        (json!("restart"), json!({"when": "idle"})),
+        "{filed}"
+    );
+    assert!(
+        !b.at("fleet/.skein/substrate/requests/example/restart-when-idle")
+            .exists(),
+        "a box with an outbox asked in its old drop-box"
+    );
+    assert!(!skein::fleet::versions::restart_requested("example"));
+    skein::inbox::copy_box(&name).expect("copied");
+    assert!(
+        skein::fleet::versions::restart_requested("example"),
+        "skein did not take the restart ask"
+    );
+    assert_eq!(told(&id), ["received"]);
+    let (again, _) = said_in(
+        &b,
+        &state,
+        "skein_resources",
+        json!({"restart": "when-idle"}),
+    );
+    assert_eq!(
+        again["id"],
+        id.as_str(),
+        "a second ask was filed beside the first: {again}"
+    );
+
+    let (got, said) = said_in(&b, &state, "skein_resources", json!({"restart": "cancel"}));
+    assert_eq!(got["restart"], "not-asked", "{got} {said}");
+    assert_eq!(got["withdrawn"], json!([id]), "{got}");
+    assert!(
+        outbox.join(format!("{id}.json")).exists(),
+        "cancel deleted the ask"
+    );
+    skein::inbox::copy_box(&name).expect("copied");
+    assert!(
+        !skein::fleet::versions::restart_requested("example"),
+        "the withdrawal did not end the restart ask"
+    );
+    assert_eq!(told(&id), ["withdrawn"]);
+
+    let (got, _) = said_in(
+        &b,
+        &state,
+        "skein_resources",
+        json!({"restart": "when-idle"}),
+    );
+    let next = got["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{got}"))
+        .to_string();
+    assert_ne!(next, id, "a withdrawn ask was asked again under its id");
+    skein::inbox::copy_box(&name).expect("copied");
+    assert!(skein::fleet::versions::restart_requested("example"));
+    skein::fleet::self_asks::restarted(&name);
+    assert!(!skein::fleet::versions::restart_requested("example"));
+    assert_eq!(told(&next), ["granted"]);
 }
 
 /// **A box asks for a bigger disk allowance, a new ask replaces the old, and the owner's approval
