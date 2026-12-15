@@ -1196,35 +1196,35 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(format!(\"unusable box name {name:?}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:206"]
+["src/fleet/fleetlogin.rs:207"]
 line = "\"skein: could not read the {rel} login out of {sandbox} ({why}) — {left}. skein reads it \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:216"]
+["src/fleet/fleetlogin.rs:217"]
 line = "\"skein: could not save the {rel} login out of {sandbox} — the copy that was already there \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:227"]
+["src/fleet/fleetlogin.rs:228"]
 line = "\"skein: could not restore the {rel} login into {sandbox}: {e}. A box started now may have \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:237"]
+["src/fleet/fleetlogin.rs:238"]
 line = "\"login in {sandbox} exited {code}, so nothing was handed to the boxes. `skein login \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:281"]
+["src/fleet/fleetlogin.rs:282"]
 line = "// **Presence decides the direction; expiry is only ever allowed to guard it** (SKEIN-349)."
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/fleetlogin.rs:379"]
+["src/fleet/fleetlogin.rs:380"]
 line = "pub fn login_spawn_argv(runtime: &str) -> (&'static str, Vec<String>) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:408"]
+["src/fleet/fleetlogin.rs:409"]
 line = "\"logged in, but could not hand it to the boxes already running ({why}) — they pick it \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:608"]
+["src/fleet/fleetlogin.rs:609"]
 line = "fn an_expired_credential_propagates_exactly_as_far_as_a_live_one() {"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
