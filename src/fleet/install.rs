@@ -167,9 +167,13 @@ pub enum RollRefused {
 /// `to` is the release the person was shown, so a page read before the links moved cannot swap
 /// them a second time.
 ///
-/// **Back or forward is read off `release-state`, not off the builds.** After a person's roll back,
-/// and after the doorway's own fall-back, `previous` is the newer build, so a roll then is forward
-/// and the file is removed; otherwise it is back, and the file records that a person rolled back.
+/// **Back or forward is read off the two releases, never off `release-state`** (SKEIN-1970): a roll
+/// is forward when `previous` was installed after `current` ([`installed_at`]), which is the case
+/// after a person's roll back and after the doorway's own fall-back, and then the file is removed;
+/// otherwise it is back, and the file records that a person rolled back. The record used to decide
+/// it, and nothing removes the record when it stops being true, so a stale `rolled-back` turned a
+/// roll back into a "forward" that removed the record and left the pane saying nothing. The running
+/// build's stamp cannot order two builds (it is `git describe`, not a date), so it is not asked.
 ///
 /// Each link is replaced by a rename of a link made beside it, as `bootstrap.sh`'s `relink` and
 /// the doorway's `swap` do it, so a reader never finds a link missing.
@@ -186,8 +190,11 @@ pub fn roll_releases(to: &str) -> Result<Rolled, RollRefused> {
     ) else {
         return Err(RollRefused::NothingToRollTo);
     };
-    let forward = recorded_release_state()
-        .is_some_and(|s| s.state == ROLLED_BACK_BY_PERSON || s.state == "rolled-back");
+    let forward = match (installed_at(&current_link), installed_at(&previous_link)) {
+        (Some(now), Some(before)) => before > now,
+        // A release whose server cannot be read is no newer than anything: the roll is back.
+        _ => false,
+    };
     let relink = |link: &str, target: &std::path::Path| -> Result<(), RollRefused> {
         let staged = format!("{link}.new");
         let _ = std::fs::remove_file(&staged);
@@ -215,6 +222,17 @@ pub fn roll_releases(to: &str) -> Result<Rolled, RollRefused> {
         eprintln!("skein: rolled back, but could not write {path}");
     }
     Ok(Rolled::Back)
+}
+
+/// When the release `link` names was installed: its `skein-server`'s mtime. `bootstrap.sh` copies
+/// each build's server into a release of its own without keeping the file's time, so the copy is
+/// dated by the install; the release it makes of an install from before releases links or copies
+/// the old binary keeping its time, so it is older still. A roll moves only links, and the doorway
+/// writes only `answered` beside the server, so nothing after the install moves it.
+fn installed_at(link: &str) -> Option<std::time::SystemTime> {
+    std::fs::metadata(std::path::Path::new(link).join("skein-server"))
+        .and_then(|m| m.modified())
+        .ok()
 }
 
 /// Where `bootstrap.sh` records the memory and CPUs somebody stated at install.
@@ -2149,6 +2167,57 @@ mod tests {
             "bootstrap.sh and src/fleet/install.rs disagree about where skein's own files live, so an \
              install would put them somewhere skein never looks. stderr:\n{}",
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// **A roll's direction is read off the releases, and a stale `release-state` cannot turn it**
+    /// (SKEIN-1970). Two releases, the newer one `current`, and a `rolled-back` record left from a
+    /// fall-back that is over: the roll to the older one is back, and records the person's roll
+    /// back; the roll to the newer one after it is forward, and removes the record.
+    ///
+    /// What would make it fail: [`roll_releases`] deciding from the record's word (the first roll
+    /// comes back `Forward` and removes the record), or comparing the releases the wrong way round.
+    #[test]
+    fn a_stale_record_does_not_turn_a_roll_back_into_a_roll_forward() {
+        let _g = env_lock();
+        let root = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", root.join("home"));
+        env.set("SKEIN_FLEET_ROOT", root.join("fleet"));
+        let skein = root.join("fleet/.skein");
+        let installed = std::time::SystemTime::now();
+        for (name, ago) in [("aaaa111", 3600), ("bbbb222", 60)] {
+            let dir = skein.join("releases").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("build"), name).unwrap();
+            std::fs::File::create(dir.join("skein-server"))
+                .unwrap()
+                .set_modified(installed - std::time::Duration::from_secs(ago))
+                .unwrap();
+        }
+        std::os::unix::fs::symlink("releases/bbbb222", skein.join("current")).unwrap();
+        std::os::unix::fs::symlink("releases/aaaa111", skein.join("previous")).unwrap();
+        let record = std::path::PathBuf::from(release_state_path());
+        std::fs::write(
+            &record,
+            "state=rolled-back\nfailed=cccc333\nfailed_build=cccc333\nfailed_why=x\n",
+        )
+        .unwrap();
+
+        assert_eq!(roll_releases("aaaa111"), Ok(Rolled::Back));
+        assert_eq!(
+            std::fs::read_to_string(&record).unwrap_or_default(),
+            format!("state={ROLLED_BACK_BY_PERSON}\n"),
+            "the roll to the older build did not record the person's roll back"
+        );
+        assert_eq!(
+            std::fs::read_link(skein.join("current")).unwrap(),
+            std::path::Path::new("releases/aaaa111")
+        );
+        assert_eq!(roll_releases("bbbb222"), Ok(Rolled::Forward));
+        assert!(
+            !record.exists(),
+            "the roll forward to the newer build left the record"
         );
     }
 }
