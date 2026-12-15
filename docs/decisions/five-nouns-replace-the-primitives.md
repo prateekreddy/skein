@@ -196,9 +196,9 @@ something was wrong". `Doer` names who may act rather than carrying a closure; t
 in `warden_client::perform`, where the approval and the audit are.
 
 That operation is gone (SKEIN-1835). A publish became a repair (SKEIN-1140): the create already
-publishes the port, nothing skein can observe says a mapping is missing, and the repair is asked of
-the warden's `publish` doer once per server start, by `fleet::ask_warden_to_publish_cockpit_port_at_start`,
-without an Operation between them. The fleet-create route that ended with the printable recipe
+publishes the port, nothing skein can observe says a mapping is missing, and the repair was asked of
+the warden's `publish` doer once per server start, without an Operation between them, until the
+warden lost its doers and the ask went with them (SKEIN-1515). The fleet-create route that ended with the printable recipe
 was its last caller and was deleted. The one operation left, `volume::move_to`, is destructive and
 names no doer, so **no production operation names `Doer::Warden` today**, and `may_drive` is false
 for every operation skein builds.
@@ -366,7 +366,7 @@ the code that stopped telling them.**
 | deleted | why it can go |
 |---|---|
 | the in-sandbox agent and its transport | it exists to survive a host-to-guest hop that no longer happens — **true as written, and it was not until the two jobs the same file had grown moved out**: the Docker watchdog and the machine-pressure counters are now `skein-server`'s, which is the long-lived in-sandbox process the agent used to be (SKEIN-573) |
-| its port publishing, healing loop and backoff | **done** (SKEIN-576). Same reason, and it was also the one thing built around a supposed no-unpublish trap that `sbx ports --unpublish` turns out not to be (§7.4). What replaced it was first an Operation with a printable recipe and no doer, and is now the warden's `publish` doer, asked once per server start (`fleet::ask_warden_to_publish_cockpit_port_at_start`, SKEIN-1130); the Operation lost its last caller with the fleet-create route and was deleted (SKEIN-1835). §9.4's stamp guard, `fleet::door_holds_port`, runs before that ask — it decides whether the warden is asked to publish at all, which is the same hazard with a different hand on it |
+| its port publishing, healing loop and backoff | **done** (SKEIN-576). Same reason, and it was also the one thing built around a supposed no-unpublish trap that `sbx ports --unpublish` turns out not to be (§7.4). What replaced it was first an Operation with a printable recipe and no doer, then the warden's `publish` doer, asked once per server start (SKEIN-1130); the Operation lost its last caller with the fleet-create route and was deleted (SKEIN-1835), and the ask went when the warden lost its doers (SKEIN-1515): the create line publishes the port, and nothing else does |
 | every `sbx exec` path **and its fallback twin** | **done** (SKEIN-576): a crossing's first hop, `Place::reach` in `src/place/argv.rs`, is empty, because skein is already in the sandbox and `sbx` is host-only. With them went the transport-failure-versus-command-failure distinction that made the pairing necessary — but see below |
 | two placement shapes | one remains |
 | sandbox listing as the truth about boxes | replaced by the box's own anchor (§6) |
