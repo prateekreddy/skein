@@ -2957,7 +2957,11 @@ mod tests {
             ),
         ]);
 
-        let helpers: Vec<&str> = start_helpers().iter().map(|(n, _)| *n).collect();
+        // The start helpers, and the plugin's other scripts, which a caller may run too (the
+        // guide refresh runs `agent-guide.sh`).
+        let starting: Vec<&str> = start_helpers().iter().map(|(n, _)| *n).collect();
+        let mut helpers = starting.clone();
+        helpers.extend(plugin_probe_scripts().iter().map(|(n, _)| *n));
         let mut called = std::collections::BTreeSet::new();
         for (caller, text) in &callers {
             assert!(
@@ -2989,7 +2993,7 @@ mod tests {
                 "{caller} names no helper, so this checked nothing"
             );
         }
-        for helper in &helpers {
+        for helper in &starting {
             assert!(
                 called.contains(helper),
                 "nothing runs {helper} any more, so it has no business in start_helpers"
