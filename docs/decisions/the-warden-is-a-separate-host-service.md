@@ -31,9 +31,10 @@ measurement.
 - skein falling back to `sbx` itself when the warden refuses or is absent.
 - A warden that depends on the `skein` crate.
 
-**Enforced at.** `warden/src/approval.rs`, `warden/src/outcome.rs`, `warden/src/capability.rs`,
-`warden/src/serve.rs` (`bind`), `warden/src/secret.rs` and `warden/src/flooding.rs`;
-`warden_client::operation_id`; and the separate-crate check in `tools/module-check.py`.
+**Enforced at.** `warden/src/approval.rs`, `warden/src/serve.rs` (`bind`), `warden/src/secret.rs`,
+`warden_client::operation_id`, and the separate-crate check in `tools/module-check.py`. The outcome record, the compiled-out
+capabilities and the flooding doorway were enforced in their own warden modules until SKEIN-1515
+cut the doers they served ([warden-audits-and-observes.md](warden-audits-and-observes.md)).
 
 ## History
 
@@ -250,7 +251,7 @@ they are needed precisely when the doer is absent.
 
 **Doers and two reporters, and only the doers are removable.** The doers are `create`, `destroy`,
 `publish` and `unpublish` — one Cargo feature each — and the default build ships every one
-(`warden/Cargo.toml`, `warden/src/capability.rs`). `publish` came last (SKEIN-1130), and it is a
+(`warden/Cargo.toml` and the warden's capability module, as it then was). `publish` came last (SKEIN-1130), and it is a
 doer like the others: nothing runs until the person types the operation id at the warden's
 terminal. Written as a shape rather than a total for §13's
 reason. The total had already been unified once — `48d2f7c1`, *"one warden count, everywhere"*,
