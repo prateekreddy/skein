@@ -10,7 +10,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
     let reg = dir.join("sandboxes.json");
     std::fs::write(
         &reg,
-        r#"{"thing-a":{"branch":"a","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":"done"}}"#,
+        r#"{"thing-a":{"branch":"a","lastSeen":"2026-01-01T00:00:00Z","status":"done"}}"#,
     )
     .unwrap();
 

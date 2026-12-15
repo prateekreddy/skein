@@ -74,7 +74,7 @@ fn fleet_with_the_box(root: &Scratch, pins: &mut common::EnvPins) -> std::path::
     let reg = root.join("sandboxes.json");
     fs::write(
         &reg,
-        format!(r#"{{"{NAME}":{{"branch":"main","dir":"/nowhere","lastSeen":"1","status":""}}}}"#),
+        format!(r#"{{"{NAME}":{{"branch":"main","lastSeen":"1","status":""}}}}"#),
     )
     .unwrap();
     pins.set("SKEIN_REGISTRY", &reg);

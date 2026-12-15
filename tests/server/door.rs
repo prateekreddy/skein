@@ -594,7 +594,7 @@ fn the_auth_off_switch_is_refused_under_the_fleets_doorway_and_honoured_outside_
     let reg = dir.join("sandboxes.json");
     std::fs::write(
         &reg,
-        r#"{"thing-a":{"branch":"a","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":"done"}}"#,
+        r#"{"thing-a":{"branch":"a","lastSeen":"2026-01-01T00:00:00Z","status":"done"}}"#,
     )
     .unwrap();
     // A placement, because that is what makes a box a box — the same fixture

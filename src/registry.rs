@@ -331,8 +331,7 @@ mod tests {
     #[test]
     fn a_status_left_in_the_registry_is_not_read() {
         let sb: Sandbox =
-            serde_json::from_str(r#"{"branch":"b","dir":"/d","lastSeen":"","status":"waiting"}"#)
-                .unwrap();
+            serde_json::from_str(r#"{"branch":"b","lastSeen":"","status":"waiting"}"#).unwrap();
         assert_eq!(
             sb.status, "",
             "the registry's `status` key was read as the box's turn state"
@@ -366,7 +365,7 @@ mod tests {
         fs::create_dir_all(crate::reports::box_reports_dir("demo-task")).unwrap();
         fs::write(
             crate::reports::report("demo-task", crate::reports::REGISTRY),
-            r#"{"branch":"feat/current","dir":"/box/work","lastSeen":"2026-07-13T12:00:00Z"}"#,
+            r#"{"branch":"feat/current","lastSeen":"2026-07-13T12:00:00Z"}"#,
         )
         .unwrap();
         let repo = Repo {

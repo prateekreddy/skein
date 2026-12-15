@@ -1236,7 +1236,7 @@ mod tests {
             .unset("SKEIN_SHARED");
         fs::write(
             &reg,
-            r#"{"thing-x":{"branch":"x","dir":"/d","lastSeen":"","status":""}}"#,
+            r#"{"thing-x":{"branch":"x","lastSeen":"","status":""}}"#,
         )
         .unwrap();
         fs::create_dir_all(crate::reports::box_reports_dir("thing-x")).unwrap();
@@ -1316,7 +1316,7 @@ mod tests {
             .unset("SKEIN_SHARED");
         fs::write(
             dir.join("sandboxes.json"),
-            r#"{"fifo-box":{"branch":"b","dir":"/nope","lastSeen":"","status":""}}"#,
+            r#"{"fifo-box":{"branch":"b","lastSeen":"","status":""}}"#,
         )
         .unwrap();
         let fifo = crate::reports::report("fifo-box", crate::reports::SESSION);
