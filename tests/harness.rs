@@ -937,6 +937,20 @@ fn gate_run(
     args: &[&str],
     allow: Option<&str>,
 ) -> (Option<i32>, String, String) {
+    gate_run_loaded(scratch, repo, log, name, args, allow, None)
+}
+
+/// [`gate_run`] with `$SKEIN_LOADAVG_FILE` pointed at `loadavg`, a file of `/proc/loadavg`'s shape,
+/// or removed — so an inherited one never decides what another test's run reads.
+fn gate_run_loaded(
+    scratch: &Scratch,
+    repo: &std::path::Path,
+    log: &std::path::Path,
+    name: &str,
+    args: &[&str],
+    allow: Option<&str>,
+    loadavg: Option<&std::path::Path>,
+) -> (Option<i32>, String, String) {
     let logs = scratch.join(format!("logs-{name}"));
     let mut cmd = std::process::Command::new("bash");
     cmd.arg(repo.join("tools/gates.sh"))
@@ -954,6 +968,10 @@ fn gate_run(
     if let Some(allow) = allow {
         cmd.env("SKEIN_GATES_ALLOW_SKIP", allow);
     }
+    match loadavg {
+        Some(at) => cmd.env(common::LOADAVG_FILE, at),
+        None => cmd.env_remove(common::LOADAVG_FILE),
+    };
     let out = cmd.output().expect("bash runs the gate runner");
     let said = format!(
         "{}{}",
@@ -1027,6 +1045,55 @@ fn a_full_gate_run_fails_on_a_skipped_tier_unless_an_allow_names_it_with_a_reaso
     assert!(
         receipt.contains("skip harness allow unused, the tier did not skip: \"it never skips\""),
         "an allow for a tier that did not skip was accepted without a word: {receipt}"
+    );
+}
+
+/// **A red on a starved machine says so, and stays a red** (SKEIN-942).
+///
+/// The stub's one gate fails — the browser tier skipped with no allow, as in the test above — once
+/// with the load a fixture file far above any machine's line and once far below every machine's.
+/// The machine is never made busy: `$SKEIN_LOADAVG_FILE` is the seam.
+///
+/// # What makes it fail
+///
+/// - `step` no longer calling `starved_note`, or `load_now` reading `/proc/loadavg` whatever
+///   `$SKEIN_LOADAVG_FILE` says: the starved run has no `STARVED:` line, and the first assertion
+///   fires.
+/// - the starved branch taken whatever the peak: the quiet run says `STARVED:`, the second.
+/// - a starved red turned into a pass (exit 0, or the gate's line read `ok`): the first assertion,
+///   which asks for exit 1 and the FAILED line beside the sentence.
+/// - the peak left out of the receipt: the receipt half of either assertion.
+#[test]
+fn a_red_on_a_starved_machine_says_so_and_is_still_a_red() {
+    let scratch = Scratch::temp("skein-gates-starved");
+    let (repo, log) = one_gate_repo(&scratch);
+    let starved = scratch.join("loadavg-starved");
+    let quiet = scratch.join("loadavg-quiet");
+    std::fs::write(&starved, "100000.00 100000.00 100000.00 9/999 1\n").unwrap();
+    std::fs::write(&quiet, "0.00 0.00 0.00 1/999 1\n").unwrap();
+
+    let (code, said, receipt) =
+        gate_run_loaded(&scratch, &repo, &log, "starved", &[], None, Some(&starved));
+    assert!(
+        code == Some(1)
+            && said.contains("noskip-check")
+            && said.contains("FAILED")
+            && said.contains("STARVED: the load peaked at 100000.00 on ")
+            && receipt.contains("gate noskip-check FAILED")
+            && receipt.contains("load noskip-check peak 100000.00 on "),
+        "a red on a starved machine did not stay a red with the starved sentence beside it \
+         (exit {code:?}): {said}\nreceipt:\n{receipt}"
+    );
+
+    let (code, said, receipt) =
+        gate_run_loaded(&scratch, &repo, &log, "quiet", &[], None, Some(&quiet));
+    assert!(
+        code == Some(1)
+            && !said.contains("STARVED")
+            && said.contains("load: peaked at 0.00 on ")
+            && receipt.contains("load noskip-check peak 0.00 on "),
+        "a red on a quiet machine was excused as starved, or did not say the machine kept up \
+         (exit {code:?}): {said}\nreceipt:\n{receipt}"
     );
 }
 
