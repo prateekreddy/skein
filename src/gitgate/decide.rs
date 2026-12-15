@@ -941,11 +941,12 @@ mod tests {
             assert_eq!(m["to"], "web-main", "{m}");
             assert_eq!(
                 crate::mailbox::told(m),
-                format!("write request {id}, {word}")
+                format!("write request {id} \"write access to acme/web\", {word}")
             );
             assert_eq!(
                 m["answers"],
-                serde_json::json!({"schema": 1, "request": id, "queue": "write", "state": word}),
+                serde_json::json!({"schema": 1, "request": id, "queue": "write", "state": word,
+                    "question": "write access to acme/web"}),
                 "{id}: the answer's fields are not the request and the decision"
             );
         }
@@ -1008,11 +1009,11 @@ mod tests {
         let want = vec![
             (
                 "web-main".to_string(),
-                "write request 20260924-120000-1, revoked".to_string(),
+                "write request 20260924-120000-1 \"write access to acme/web\", revoked".to_string(),
             ),
             (
                 "web-main".to_string(),
-                "write request 20260924-120000-2, revoked".to_string(),
+                "write request 20260924-120000-2 \"write access to acme/web\", revoked".to_string(),
             ),
         ];
         let mut got = revoked(&home);
@@ -1122,7 +1123,9 @@ mod tests {
             .collect();
         assert_eq!(
             told,
-            [r#"write request 20261211-100100-2, granted | "write" "20261211-100100-2" "granted""#]
+            [
+                r#"write request 20261211-100100-2 "write access to acme/docs", granted | "write" "20261211-100100-2" "granted""#
+            ]
         );
         assert!(answer_by_pairs().is_empty(), "answered twice");
 

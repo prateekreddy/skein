@@ -2012,6 +2012,10 @@ def requests(_args):
                 row["withdrawal"] = {"id": wid, "state": "refused", "why": wwhy}
             row["state"] = decision or "waiting"
             row["answer"] = answer
+            # The owner's decision came after the turn or the session that asked had ended
+            # (SKEIN-1566): said for every kind, as the answer's own sentence says it.
+            if isinstance(answer, dict) and answer.get("answers", {}).get("late") is True:
+                row["late"] = True
             if kind == "write" and decision == "granted":
                 row.update(write_access_now(r.get("repo")))
             if kind == "disk" and decision in (None, "approved", "denied") and disk_now.get("id") == rid:

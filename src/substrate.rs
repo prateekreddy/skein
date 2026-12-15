@@ -1472,7 +1472,7 @@ mod tests {
                 answers_for(&home, id),
                 vec![(
                     "web-main".to_string(),
-                    format!("package request {id}, granted")
+                    format!("package request {id} \"apt libnss3\", granted")
                 )]
             );
         }
@@ -1503,13 +1503,15 @@ mod tests {
         let web = |body: String| ("web-main".to_string(), body);
         assert_eq!(
             answers_for(&home, ok),
-            vec![web(format!("package request {ok}, installed"))],
+            vec![web(format!(
+                "package request {ok} \"apt libnss3\", installed"
+            ))],
             "the install's answer is the one answer to its request, in place of `granted`"
         );
         assert_eq!(
             answers_for(&home, bad),
             vec![web(format!(
-                "package request {bad}, not installed: E: Unable to locate package libnss3"
+                "package request {bad} \"apt libnss3\", not installed: E: Unable to locate package libnss3"
             ))]
         );
     }
@@ -1594,7 +1596,7 @@ mod tests {
             answers_for(&home, id),
             vec![(
                 "web-main".to_string(),
-                format!("package request {id}, installed")
+                format!("package request {id} \"apt libnss3\", installed")
             )]
         );
 
@@ -1683,11 +1685,11 @@ mod tests {
             vec![
                 (
                     "api".to_string(),
-                    "package request p-0000aaa2, installed".to_string()
+                    "package request p-0000aaa2 \"apt libnss3\", installed".to_string()
                 ),
                 (
                     "web-main".to_string(),
-                    "package request p-0000aaa1, installed".to_string()
+                    "package request p-0000aaa1 \"apt libnss3\", installed".to_string()
                 ),
             ]
         );
@@ -1810,7 +1812,7 @@ mod tests {
         decided(&rendered, true, false).expect("decided");
         let granted = vec![(
             "web-main".to_string(),
-            format!("package request {id}, granted"),
+            format!("package request {id} \"apt libnss3\", granted"),
         )];
 
         let unstartable = crate::place::seam::install(Box::new(|argv: &[String]| {
@@ -1837,7 +1839,7 @@ mod tests {
             answers_for(&home, id),
             vec![(
                 "web-main".to_string(),
-                format!("package request {id}, installed")
+                format!("package request {id} \"apt libnss3\", installed")
             )]
         );
     }
@@ -1878,7 +1880,7 @@ mod tests {
             answers_for(&home, id),
             vec![(
                 "web-main".to_string(),
-                format!("package request {id}, installed")
+                format!("package request {id} \"apt libnss3\", installed")
             )]
         );
     }
@@ -1946,7 +1948,7 @@ mod tests {
         assert_eq!(
             answers_for(&home, id),
             vec![web(format!(
-                "package request {id}, not installed: E: Unable to locate package libnss3"
+                "package request {id} \"apt libnss3\", not installed: E: Unable to locate package libnss3"
             ))]
         );
     }
@@ -2023,7 +2025,7 @@ mod tests {
             assert_eq!(m["to"], "web-main", "{m}");
             assert_eq!(
                 crate::mailbox::told(m),
-                format!("package request {id}, {word}")
+                format!("package request {id} \"apt libnss3\", {word}")
             );
         }
         assert!(
@@ -2089,7 +2091,7 @@ mod tests {
         let web = |body: String| vec![("web-main".to_string(), body)];
         assert_eq!(
             answers_for(&home, id),
-            web(format!("package request {id}, granted"))
+            web(format!("package request {id} \"apt libnss3\", granted"))
         );
 
         let (read_tx, read_rx) = std::sync::mpsc::channel::<()>();
@@ -2114,7 +2116,7 @@ mod tests {
         assert_eq!(kept.expect("the pass").1, Vec::<String>::new());
         assert_eq!(
             answers_for(&home, id),
-            web(format!("package request {id}, installed")),
+            web(format!("package request {id} \"apt libnss3\", installed")),
             "the pass wrote an answer it read before the install over the install's"
         );
     }

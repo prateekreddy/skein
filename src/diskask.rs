@@ -731,7 +731,7 @@ mod tests {
             .collect();
         assert!(
             said.iter()
-                .any(|m| m == "disk request d-0000aaaa, approved"),
+                .any(|m| m == "disk request d-0000aaaa \"a disk allowance of 20g\", approved"),
             "{said:?}"
         );
         assert!(decide(&rendered("web-main", "d-0000aaaa", 20 * 1024), true).is_err());
