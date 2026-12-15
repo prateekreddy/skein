@@ -55,6 +55,7 @@ not deleted: a reversed decision says what replaced it and why.
 | [repos-are-the-trust-boundary.md](repos-are-the-trust-boundary.md) | a box is accident-prone, not hostile: three levels of guard against mistakes, and what the owner accepts by not defending against a hostile box |
 | [machine-only-history-is-recoverable.md](machine-only-history-is-recoverable.md) | a box can rewrite or delete a branch in its machine-only repo's master copy; the mirror keeps the old tip and the repo's page says so |
 | [skein-is-a-mod.md](skein-is-a-mod.md) | skein's plugin carries a Claude Code hooks module beside its command hooks, and how a feature is added to it |
+| [a-box-has-a-disk-of-its-own.md](a-box-has-a-disk-of-its-own.md) | **proposed, not settled**: each box's directory is an ext4 image of its own, so a box cannot fill the fleet; one list of what is on disk and one remover |
 | [harness-as-a-plugin.md](harness-as-a-plugin.md) | research, parked and superseded by skein-is-a-mod.md: which part of the box harness could be a Claude Code plugin |
 
 Two more pieces of settled knowledge already live in the design documents, and are not repeated here:
