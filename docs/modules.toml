@@ -314,7 +314,8 @@ depends_on = ["config", "mailbox", "outbox", "place", "repos", "sbx", "state", "
 # following a link a box planted; `config` for skein's home, where the history's git directory is
 # kept, outside anything a box can write. The repo's store is handed in by the caller, so it does
 # not depend on `repos`, and nothing below it depends on it.
-depends_on = ["boxfile", "config"]
+# `state` for the history's path, `state::home::repo_memory_history` (SKEIN-1975).
+depends_on = ["boxfile", "config", "state"]
 
 [current.permask]
 # A box's permission prompt, offered in the Inbox (SKEIN-1592). `outbox` for the `permission`
@@ -554,7 +555,8 @@ depends_on = ["probes"]
 # a privileged host act, so it is `warden_client::Act::Tunnel` put through `perform`, the warden's
 # doer or the person's prompt (docs/decisions/warden-audits-and-observes.md); and the tunnel listens on the
 # warden's host, so where skein dials it is `Warden::host`.
-depends_on = ["config", "fence", "place", "secret", "util", "warden_client"]
+# `state` for `private/machine/`, `state::home::machine`, where pairing keeps its records (SKEIN-1975).
+depends_on = ["config", "fence", "place", "secret", "state", "util", "warden_client"]
 
 [current.mailbox]
 # `state` for one path: `state::boxes::inbox`, which is where a box's own inbox lives. In R10 of docs/decisions/a-box-is-covered-not-enumerated.md the whole
@@ -819,7 +821,8 @@ depends_on = ["board", "fleet", "queue", "reconcile"]
 # answer late (SKEIN-1634). `outbox` for the envelopes a box files its questions as (SKEIN-1517):
 # `asks` is the judge of a question envelope and reads skein's copies of them; `outbox` knows
 # envelopes and no kind, so the edge runs one way.
-depends_on = ["config", "fleet", "mailbox", "outbox", "place", "transcript", "util"]
+# `state` for the decisions' directory, `state::home::asks_box` (SKEIN-1975).
+depends_on = ["config", "fleet", "mailbox", "outbox", "place", "state", "transcript", "util"]
 
 [current.substrate]
 # `mailbox` for one call: `send_answer`, the owner's answer to a package request put in the asking
@@ -942,7 +945,8 @@ depends_on = ["config", "fleet", "github", "health", "secret", "state", "stream"
 # docs/decisions/five-nouns-replace-the-primitives.md §14 calls this `warden-client` and gives it `operation`. `util` for `sh_quote`, which is the
 # hand-run line a person gets when the warden cannot be reached — nothing else, because a client that
 # had to ask `config` or `fleet` anything would be a client the thing it is talking about could shape.
-depends_on = ["util"]
+# `state` for the warden's home on the volume, `state::home::warden` (SKEIN-1975).
+depends_on = ["state", "util"]
 
 [current.source]
 # Nothing, and that is the rule rather than an accident: reaching a subject is precisely the thing
@@ -1028,7 +1032,9 @@ depends_on = ["boxfile", "config", "fleet", "repos", "state", "util"]
 # `sandbox` to destroy a machine's visiting boxes when its pairing is forgotten (SKEIN-1742).
 # `util` for `Name`: the box's checkout path and its destroy take a checked box name (SKEIN-1841),
 # minted here from the job's and the visiting record's box, refused in `box_name_refusal`'s words.
-depends_on = ["boxfile", "config", "fleet", "jobs", "machine", "repos", "runtime", "sandbox", "util", "volume"]
+# `state` for `private/machine/`, `state::home::machine`, where a visiting job's marks are kept
+# (SKEIN-1975).
+depends_on = ["boxfile", "config", "fleet", "jobs", "machine", "repos", "runtime", "sandbox", "state", "util", "volume"]
 
 [current.reply]
 # The one reply path's refs (SKEIN-1563): which short ref names which request, and the counter
