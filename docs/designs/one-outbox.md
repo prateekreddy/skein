@@ -45,7 +45,7 @@ package shim depends on this to merge the same package asked for by two boxes.
 | **claim**, `claims/requests/<box>/<hash>` | The file's presence and mtime, from `skein-claim` | **nothing in skein** (`src/claims.rs`). Other boxes read it | Synchronous, through the exit code | Not applicable, for the same reason |
 
 The owner's Inbox reads six of these lists at once: questions, packages, writes, disk, permission
-prompts and rule asks (`src/queue.rs:314`). Four modules each carry their own copy of one rule,
+prompts and rule asks (`src/queue.rs:355`). Four modules each carry their own copy of one rule,
 "the host's decision wins over whatever the box's file says": `decided_over` in `asks`, `diskask`,
 `substrate` and `gitgate::decide`.
 

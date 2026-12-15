@@ -22,8 +22,9 @@ string matches.
 - An `import` in a `cockpit/src` module.
 - A second copy in the page of what the bundle defines.
 
-**Enforced at.** `queue::Need` and `queue::Standing` in `src/queue.rs`; `cockpit/build.mjs` and its
-`--check`; the node suites over `cockpit/src`.
+**Enforced at.** `queue::Need` and `queue::Standing` in `src/queue.rs`, which is the Inbox's
+headline and counts what the Inbox lists (`cockpit::tests::the_headline_counts_what_the_inbox_lists`,
+SKEIN-1961); `cockpit/build.mjs` and its `--check`; the node suites over `cockpit/src`.
 
 ## History
 

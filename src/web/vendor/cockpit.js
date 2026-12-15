@@ -2721,6 +2721,25 @@ const INBOX_KINDS = {
 // A box stopped on a permission prompt is two rows on the wire: the box, whose dialog only its
 // terminal can take, and the prompt skein's plugin carried out (`source: "permission"`), which the
 // Inbox answers. They are one ask, so while the prompt's row is there the box's is left out.
+// The Inbox's headline from the server's standing (`queue::Standing`, beside the rows on `/api/queue`
+// and the stream's `queue` event), and nothing else (SKEIN-1961). The page counted the rows itself,
+// and every box in the fleet is a row, so a fleet owing nothing could read as needing you; the
+// server counts what this list shows (`queue::standing`), once. `sub` is the line under the Inbox's
+// title, `count` the tab title's number, and `calm` whether the standing says nothing is waiting.
+// No standing yet (or one this page does not know) says nothing, rather than a guess.
+function inboxHeadline(standing) {
+  const s = standing && typeof standing === "object" ? standing : {};
+  const n = Number.isInteger(s.rows) && s.rows > 0 ? s.rows : 0;
+  const need = `${n} need${n === 1 ? "s" : ""} you`;
+  if (s.standing === "calm") return { sub: "nothing waiting", count: 0, calm: true };
+  if (s.standing === "needs-you") return { sub: need, count: n, calm: false };
+  if (s.standing === "setup-incomplete") {
+    const f = Number.isInteger(s.faults) && s.faults > 0 ? s.faults : 0;
+    return { sub: `${f} failed check${f === 1 ? "" : "s"} · ${need}`, count: n, calm: false };
+  }
+  return { sub: "", count: 0, calm: false };
+}
+
 function inboxItems(rows) {
   const out = [];
   const list = Array.isArray(rows) ? rows : [];
@@ -3866,10 +3885,12 @@ function safeHref(raw, base) {
 // ── login.mjs ──
 // The fleet's agent login, as the Inbox lists it and as its terminal reports it (SKEIN-1725).
 //
-// **Two things in `/api/health` say a login needs the owner.** `expired_logins` is the fleet's own
-// login for a runtime, found dead (`fleet::expired_logins`): every box is handed that login when it
-// starts, so while it is dead a box that starts or restarts has no working one. It is not a check,
-// so `/api/queue` has no row for it, and the Inbox makes one here. The `agent_login` check is a box
+// **Two things say a login needs the owner.** A `login` row on `/api/queue` is the fleet's own
+// login for a runtime, found dead (`fleet::expired_logins`, `queue::Source::Login`): every box is
+// handed that login when it starts, so while it is dead a box that starts or restarts has no
+// working one. Its item is drawn from that row, the read the Inbox's headline (`queue::Standing`)
+// counts, so the two cannot disagree while a login dies or comes back (SKEIN-1964); it was drawn
+// from `/api/health`, read on another clock. The `agent_login` check is a box
 // that will open on Claude Code's sign-in screen (`health::prompts::login_health`); that is a queue
 // row already, a failed check, and its fix starts with "Log in to claude" when the fleet holds no
 // working Claude login (`logins` does not list it). Both get the same answer: the agent's own sign-in, in a
@@ -3880,18 +3901,20 @@ function safeHref(raw, base) {
 // of it (`fleet::after_login`, or "login exited N — nothing changed"). The last of those that is not
 // the coaching is the outcome the page shows when the terminal closes.
 
-// The Inbox's items for the fleet's dead logins, one per runtime, ahead of the queue's rows: a
-// login is what every box's next start depends on. `stamp` formats the server's UTC moment in the
-// reader's zone (`localStamp`). Every word the server or the runtime wrote is escaped by the page.
-function loginItems(health, stamp = s => s) {
-  const dead = health && Array.isArray(health.expired_logins) ? health.expired_logins : [];
+// The Inbox's items for the fleet's dead logins, one per runtime, ahead of the queue's other rows: a
+// login is what every box's next start depends on. `rows` is `/api/queue`'s `waiting`; a `login`
+// row names its runtime and carries when its login died as `asked`. `stamp` formats the server's
+// UTC moment in the reader's zone (`localStamp`). Every word the server or the runtime wrote is
+// escaped by the page.
+function loginItems(rows, stamp = s => s) {
+  const dead = (Array.isArray(rows) ? rows : []).filter(r => r && r.source === "login");
   const seen = new Set();
   const out = [];
   for (const l of dead) {
-    const runtime = l && typeof l.runtime === "string" ? l.runtime.trim() : "";
+    const runtime = typeof l.name === "string" ? l.name.trim() : "";
     if (!runtime || seen.has(runtime)) continue;
     seen.add(runtime);
-    const at = l.expired_at ? stamp(l.expired_at) : "";
+    const at = l.asked ? stamp(l.asked) : "";
     const text = `The fleet's ${runtime} login expired${at ? ` ${at}` : ""}.`;
     out.push({
       key: `login/${runtime}`,
@@ -3968,17 +3991,18 @@ function loginRestarted(name, plan, answer, health) {
   return { ok: false, text: `${plan.done} It still opens on Claude Code's sign-in screen, so its start did not take the fleet's login. Open the box to see its screen, or restart it again.` };
 }
 
-// The Inbox's whole list: the fleet's dead logins first, then the queue's items, the `agent_login`
-// row among them carrying the login it offers (`loginForCheck`) or the boxes it offers to restart
-// (`loginRestarts`).
-function loginsAndItems(items, health, stamp) {
+// The Inbox's whole list: the queue's dead logins first (`rows`, `/api/queue`'s `waiting`), then
+// its other items (`items`, `inboxItems` of the same rows), the `agent_login` row among them
+// carrying the login it offers (`loginForCheck`) or the boxes it offers to restart
+// (`loginRestarts`), which `/api/health` decides.
+function loginsAndItems(rows, items, health, stamp) {
   const rest = (Array.isArray(items) ? items : []).map(i => {
     const login = loginForCheck(i, health);
     if (login) return { ...i, login };
     const restarts = loginRestarts(i, health);
     return restarts.length ? { ...i, restarts } : i;
   });
-  return [...loginItems(health, stamp), ...rest];
+  return [...loginItems(rows, stamp), ...rest];
 }
 
 // The server's sentence in one text frame of the login terminal, or "" for a frame that is not an
@@ -4306,14 +4330,6 @@ function newBoxRepos(repos, archived, here) {
   const i = here ? ids.indexOf(here) : -1;
   if (i > 0) ids.unshift(...ids.splice(i, 1));
   return ids;
-}
-
-// What the palette's Inbox command says beside it (SKEIN-1943): the Inbox's own items, counted as
-// the Inbox counts them (`ibItems`, inbox.js), never the queue's rows. A working box and a box that
-// ended its turn are rows of the queue too, and neither is anything the owner has to answer.
-function paletteInboxMeta(items) {
-  const n = Array.isArray(items) ? items.length : 0;
-  return n ? `${n} need${n === 1 ? "s" : ""} you` : "";
 }
 
 // ── rail.mjs ──
