@@ -1653,15 +1653,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "//! **The job runs inside the box, as the wrapper's own child.** A crossing (`place::argv`'s"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:169"]
+["src/jobs.rs:175"]
 line = "pub fn view_path(state: &Path) -> PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:1200"]
+["src/jobs.rs:1207"]
 line = "pub fn schedule("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:2259"]
+["src/jobs.rs:2266"]
 line = "pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
