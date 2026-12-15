@@ -129,9 +129,6 @@ pub const INHERITED_ENV: &[&str] = &[
     // A visiting box, and its tools area by name (SKEIN-1742, `repos::visiting`).
     "SKEIN_BOX_VISITING",
     "SKEIN_BOX_TOOLS",
-    // The skein the launcher makes and checks a box's own directories with (`skein box-start`,
-    // SKEIN-1518, slice 9).
-    "SKEIN_BOX_START",
     // Where the agent CLIs' npm prefix is, for the fleet tests, which cannot write the real one.
     // Unset in production, where it is /usr/local/share/npm-global (SKEIN-1372).
     "SKEIN_NPM_PREFIX",
@@ -928,8 +925,9 @@ mod tests {
                 "SKEIN_BOX_KINDS",
                 // SKEIN-1518: the start-up notice the box's spec decided, consumed by the launcher.
                 "SKEIN_BOX_NOTICE",
-                // SKEIN-1518, slice 9: the skein that runs `box-start`, consumed by the launcher.
-                "SKEIN_BOX_START",
+                // SKEIN-1518, slice 9: the descriptors `skein box-start` held, consumed by the
+                // launcher.
+                "SKEIN_BOX_HELD",
                 "SKEIN_BOX_STORE",
                 // SKEIN-1225: the telemetry switch, consumed by the launcher and held by no box.
                 "SKEIN_BOX_TELEMETRY",
