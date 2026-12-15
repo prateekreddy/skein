@@ -835,6 +835,23 @@ everywhere it does run, so the file cannot reach master. The same five fields ar
 inputs when it is started by hand on any branch, with no file (`gh workflow run try.yml --ref
 <branch> -f binary=lib -f filter=… -f repeats=3 -f expect=pass`).
 
+One of the cockpit's node unit tests — the `cockpit-tests` gate, which runs in `check` and not as a
+`cargo test` binary — is tried the same way, from a file only, with `node` in place of `binary`
+(SKEIN-1930):
+
+```toml
+node    = "cockpit/test/ago.test.mjs" # one file of cockpit/test/*.test.mjs
+filter  = "the same words"         # optional: node --test --test-name-pattern, a regex
+exact   = true                     # optional: the filter is one test's whole name, not a regex
+repeats = 3
+expect  = "fail"
+```
+
+It runs `node --test` on that file on the `check` job's node, builds no Rust, and judges each run
+from its TAP with the same verdicts: a pattern that matches no test is refused, a skipped or todo
+test is a skip, and a file that fails to load — node's build error — is `broken`, which satisfies
+neither `expect`.
+
 ## Licence
 
 skein is dual-licensed under [MIT](LICENSE-MIT) and [Apache 2.0](LICENSE-APACHE), at your option.

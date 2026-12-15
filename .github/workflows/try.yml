@@ -4,10 +4,13 @@ name: try
 # sabotage here (`expect = "fail"`: every run must fail on the test) and loops a flake here (`repeats`
 # up to 200), instead of on the owner's machine. Push a branch named `try/<anything>` whose root holds
 # a `.ci-try.toml`; `.github/try.py` says what goes in it, and CONTRIBUTING.md, "Trying one test on
-# CI", says how a lane uses it. `ci.yml` does not run on `try/**`, and refuses `.ci-try.toml`
+# CI", says how a lane uses it. A `node = "cockpit/test/<file>.test.mjs"` in place of `binary` runs
+# one of the cockpit's node unit tests instead — the `cockpit-tests` gate's, which `ci.yml` runs in
+# `check` — on that job's node, with no Rust built (SKEIN-1930). `ci.yml` does not run on `try/**`, and refuses `.ci-try.toml`
 # everywhere it does run, so a try file cannot reach master.
 #
-# A `workflow_dispatch` takes the same five fields as inputs, on any branch, with no file.
+# A `workflow_dispatch` takes the five cargo fields as inputs, on any branch, with no file; a node
+# test is tried from a file only.
 on:
   push:
     branches: ["try/**"]
@@ -56,27 +59,38 @@ jobs:
       # Landlock and at which ABI, are what the isolation tests' guards ask about.
       - run: python3 .github/try.py platform
       # Checked before anything is built, so a typo costs seconds rather than a compile.
-      - run: python3 .github/try.py plan
+      - id: plan
+        run: python3 .github/try.py plan
         env:
           TRY_BINARY: ${{ inputs.binary }}
           TRY_FILTER: ${{ inputs.filter }}
           TRY_EXACT: ${{ inputs.exact }}
           TRY_REPEATS: ${{ inputs.repeats }}
           TRY_EXPECT: ${{ inputs.expect }}
-      - uses: dtolnay/rust-toolchain@stable
+      # A node test's machine is `ci.yml`'s `check` job's, where the `cockpit-tests` gate runs: its
+      # checkout and this node, and nothing of the suite's below, which a cargo try alone needs.
+      - if: steps.plan.outputs.kind == 'node'
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - if: steps.plan.outputs.kind == 'cargo'
+        uses: dtolnay/rust-toolchain@stable
       # The `test` job's cache key, so a try starts from master's build of the same targets. Never
       # saved from here: a try branch is short-lived, and a cache per try branch would crowd the
       # repository's quota out from under the caches `ci.yml` keeps.
-      - uses: Swatinem/rust-cache@v2
+      - if: steps.plan.outputs.kind == 'cargo'
+        uses: Swatinem/rust-cache@v2
         with:
           shared-key: suite
           save-if: false
       # The same machine `ci.yml`'s `test` and `coverage` jobs run the suite on, from the one action
       # all three use, so a test that passes or skips here does so for the reasons it would there.
-      - uses: ./.github/actions/suite-machine
+      - if: steps.plan.outputs.kind == 'cargo'
+        uses: ./.github/actions/suite-machine
       # Built once, as its own step, so a build error is a red step named for the build and never
       # counted as a run — least of all as the failure an `expect = "fail"` is waiting for.
-      - run: |
+      - if: steps.plan.outputs.kind == 'cargo'
+        run: |
           set -euo pipefail
           read -ra target < <(python3 -c 'import json,os; print(" ".join(json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "try-plan.json")))["cargo"]))')
           cargo test --locked --no-run "${target[@]}"
