@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
-# skein-startup.sh — durable kit startup hook (runs whenever the sandbox starts).
-# Repo-agnostic: finds the skein-managed shared store (mounted at its absolute host path),
-# checks out the branch skein recorded for this box, and links the store into the clone so
-# Claude loads the project settings/skills/hooks + skein's probe. Idempotent; missing required
-# session/probe tools block agent startup with a diagnostic rather than degrading silently.
+# skein-startup.sh — the kit: provisions a box at every start (`fleet::provision_script`).
+# Repo-agnostic: takes the repo's store skein names for this box, checks out the branch skein
+# recorded for it, and links the store into the clone so Claude loads the project
+# settings/skills/hooks + skein's probe. Idempotent; missing required session/probe tools block
+# agent startup with a diagnostic rather than degrading silently.
 #
-# brace-free reads only: the sbx kit resolver scans initFiles content for dollar-brace
-# placeholders and rejects any it doesn't recognise (it supports only WORKDIR). printenv
+# brace-free reads only, as it was written while sbx also ran it as a kit's initFiles, whose
+# resolver refused a dollar-brace it did not know (until SKEIN-1513). printenv
 # reads the env without braces and exits nonzero when unset, safe under `set -u`.
 set -uo pipefail
 
-# `sbx create` returns while durable startup is still running. The first Skein attach waits
-# on this provider-neutral handshake so it cannot race dependency or hook installation.
+# The first attach waits on this handshake so it cannot race dependency or hook installation.
 #
 # The markers carry the START's id when there is one. In the fleet, /tmp is the box's $root/tmp on
 # disk and a restart keeps it, so a bare `ready` from the previous start would satisfy the next
@@ -21,7 +20,7 @@ set -uo pipefail
 # (`fleet::initial_setup_wait`) reads the same id — so a stale marker is inert rather than deleted,
 # which matters because deleting is not an option: a persistent `failed` is tested FIRST by the
 # wait, and a start that cleaned it up could not be told apart from one that never failed. With no
-# id — a per-VM sandbox, whose /tmp dies with it — the bare names carry on meaning what they did.
+# id the bare names are used.
 # $SKEIN_STARTUP_MARKERS is the test seam for the directory; a box never sets it.
 markers="$(printenv SKEIN_STARTUP_MARKERS 2>/dev/null || true)"
 [ -n "$markers" ] || markers=/tmp
@@ -45,28 +44,21 @@ skein_step() { printf 'skein-step: %s\n' "$*" >&2; }
 # The fleet's Playwright browsers, one link per entry in this box's own browsers directory
 # (SKEIN-1341). Inside the box and as the box, by `skein-link-browsers.sh` beside this script, which
 # is the one copy of that logic: skein runs the same file in a running box after a fill, and the
-# box's agent can run it too (SKEIN-1355). Before the early exit below, so every start relinks. A
-# sandbox with no such file beside this script (per-VM, whose kit is this script alone) has no store
-# either, so there is nothing to link.
+# box's agent can run it too (SKEIN-1355). Before the early exit below, so every start relinks.
 skein_step "linking the browsers"
 skein_linker="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/skein-link-browsers.sh"
 [ ! -f "$skein_linker" ] || bash "$skein_linker" || true
 unset skein_linker
 
-# Direct (non-clone) mode already has an in-repo .claude → nothing to provision.
-#
-# The test asks "did sbx clone this sandbox", but what it MEANS is "is there a skein-managed tree
-# to provision". Those came apart with the shared sandbox: a fleet box's tree IS a clone — skein
-# made it, from the remote — inside a sandbox sbx never cloned. So skein says so explicitly rather
-# than this hook guessing from a mount that only exists in one of the two shapes.
-if [ ! -d /run/sandbox/source ] && [ -z "$(printenv SKEIN_PROVISION 2>/dev/null || true)" ]; then
+# Only skein's provisioning runs this, and it says so: with no `SKEIN_PROVISION` there is no
+# skein-managed tree to provision.
+if [ -z "$(printenv SKEIN_PROVISION 2>/dev/null || true)" ]; then
   touch "$startup_ready"
   startup_done="true"
   exit 0
 fi
 
-# The clone root. The durable-startup dispatcher runs this hook from /home/agent/workspace,
-# not the clone, so prefer sandboxd's WORKSPACE_DIR; fall back to git/pwd.
+# The clone root, which provisioning names in WORKSPACE_DIR; fall back to git/pwd.
 clone_root="$(printenv WORKSPACE_DIR 2>/dev/null || true)"
 [ -n "$clone_root" ] || clone_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 
@@ -75,55 +67,29 @@ clone_root="$(printenv WORKSPACE_DIR 2>/dev/null || true)"
 # rewrite and this box then runs as it starts. They are installed with this script, under the fleet
 # root's `.skein`, in the plugin variant every box loads whichever way the fleet's switch is set, and
 # the launcher binds that directory read-only into every box. Found from this script's own path,
-# which is where the fleet runs it from (`fleet::box_provision_path`). A per-VM sandbox runs its
-# copy from ~/.local/bin, has no `.skein`, and so goes without these.
+# which is where the fleet runs it from (`fleet::box_provision_path`).
 skein_probe="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/plugin-turn-state/probe"
-# Which box this is, and the first two ways of finding its store: box-self.sh, the one answer every
-# script skein ships into a box uses (SKEIN-1174). Without it (a per-VM sandbox, above) the store is
-# found by the scan below, and the name is the sandbox's, which there is the box's own.
+# Which box this is, and the second way of finding its store: box-self.sh, the one answer every
+# script skein ships into a box uses (SKEIN-1174).
 box_self="false"
 # shellcheck disable=SC1091
 . "$skein_probe/box-self.sh" 2>/dev/null && box_self="true"
 
-# The box identity, which is the sandbox's own only in the one-box-per-sandbox shape. In a shared
-# sandbox every box would otherwise report the sandbox's SANDBOX_VM_ID (the launcher now gives a box
-# its own, SKEIN-329, but not a process it did not start), so they would read each other's
-# launch spec and overwrite each other's boot report — one box's diagnosis for all of them. So a box
-# in a shared sandbox that cannot say which box it is has no name here: it reads no launch spec and
-# writes no boot report, rather than the sandbox's.
+# The box identity: SKEIN_BOX, which provisioning passes. Never the sandbox's SANDBOX_VM_ID: every
+# box in the sandbox would read each other's launch spec and overwrite each other's boot report —
+# one box's diagnosis for all of them. So a box that cannot say which box it is has no name here:
+# it reads no launch spec and writes no boot report, rather than the sandbox's.
+vmid=""
 if [ "$box_self" = "true" ]; then
   vmid="$(skein_box_name)" || vmid=""
-else
-  # No box-self.sh means no `.skein`, so no fleet launcher either: box-self.sh's own rule for that
-  # world, which is the only one this branch can be in.
-  vmid="$(printenv SKEIN_BOX 2>/dev/null || true)"
-  [ -n "$vmid" ] || vmid="$(printenv SANDBOX_VM_ID 2>/dev/null || hostname 2>/dev/null || echo unknown)"
-  vmid="$(printf '%s' "$vmid" | tr / -)"
 fi
 
-# Find the skein store: skein writes a per-box launch spec at <store>/skein/launch/<vmid>.json,
-# so the store is the one mounted dir that contains that marker. Scanning mounts (rather than
-# guessing a sibling path) works for any repo layout — URL-cloned or local-in-place.
-# An explicit override wins outright: the fleet path knows the store exactly, and there the scan
-# below would find nothing to scan — a box's store is not a mount of its own, it is a directory
-# inside the one workspace the whole sandbox mounts.
-#
-# Only the provision passes $SKEIN_STORE, and only a box whose store is bound back to it
-# (box-session.sh's `--bind "$SKEIN_BOX_STORE"`) has the store as a mount point. The workshop box
-# has neither on a restart: it is exempt from the cover, so its store is a directory inside the
-# workspace mount. So after $SKEIN_STORE, in this order:
-#   * `skein_box_store` (box-self.sh): what skein recorded in this checkout's git directory, then
-#     the `.claude/skein` link an earlier start made — its target's parent is the store — and never
-#     the checkout's own `.claude`. The answer every probe and the bootstrap get, so the kit cannot
-#     link one store while they report into another;
-#   * a mount holding this box's launch spec;
-#   * a store under any mount, at `<mount>/*/store/data` or `<mount>/repos/*/store/data` (or
-#     `store/.claude`, the name before SKEIN-1330), holding this box's launch spec. This is what
-#     finds it on the first start after git replaced the old `.claude` link with the directory the
-#     repo tracks.
-# A box never adopts another repository's store. When the clone names a repo's mirror as a remote
-# (`fleet::clone_script` clones from `<repo>/mirror`), only that repo's store is taken; when it names
-# none, one store with this box's launch spec is taken and several are refused.
+# The store: `$SKEIN_STORE`, which provisioning passes at every start (`fleet::provision_script`),
+# and failing that `skein_box_store` (box-self.sh): what skein recorded in this checkout's git
+# directory, then the `.claude/skein` link an earlier start made — its target's parent is the store
+# — and never the checkout's own `.claude`. The answer every probe and the bootstrap get, so the kit
+# cannot link one store while they report into another. Nothing else is tried: a box with neither
+# has no store, and says so below.
 skein_step "finding the repo's store"
 store="$(printenv SKEIN_STORE 2>/dev/null || true)"
 [ -n "$store" ] && [ -d "$store" ] || store=""
@@ -134,56 +100,9 @@ if [ -n "$store" ]; then
   case "$record_dir" in "") ;; /*) ;; *) record_dir="$clone_root/$record_dir" ;; esac
   [ -z "$record_dir" ] || printf '%s\n' "$store" > "$record_dir/skein-store" 2>/dev/null || true
 fi
-store_note=""
 if [ -z "$store" ] && [ "$box_self" = "true" ]; then
   store="$(skein_box_store "$clone_root")" || store=""
 fi
-if [ -z "$store" ] && [ -r /proc/self/mountinfo ]; then
-  while read -r mp; do
-    [ -n "$mp" ] || continue
-    if [ -f "$mp/skein/launch/$vmid.json" ]; then store="$mp"; break; fi
-  done < <(awk '{print $5}' /proc/self/mountinfo 2>/dev/null | sort -u)
-fi
-if [ -z "$store" ] && [ -r /proc/self/mountinfo ]; then
-  specs=""
-  while read -r mp; do
-    [ "$mp" = / ] && mp=""
-    for cand in "$mp"/*/store/data "$mp"/repos/*/store/data \
-      "$mp"/*/store/.claude "$mp"/repos/*/store/.claude; do
-      [ -f "$cand/skein/launch/$vmid.json" ] && specs="$specs$cand
-"
-    done
-  done < <(awk '{print $5}' /proc/self/mountinfo 2>/dev/null | sort -u)
-  specs="$(printf '%s' "$specs" | sort -u)"
-  remotes="$(git -C "$clone_root" remote -v 2>/dev/null | awk '{print $2}' | sort -u)"
-  # Every repo, spec or not, whose mirror this clone was made from: the one store it may adopt.
-  mine=""
-  while read -r mp; do
-    [ "$mp" = / ] && mp=""
-    for cand in "$mp"/*/store/data "$mp"/repos/*/store/data \
-      "$mp"/*/store/.claude "$mp"/repos/*/store/.claude; do
-      [ -d "$cand" ] || continue
-      printf '%s\n' "$remotes" | grep -qxF "$(dirname "$(dirname "$cand")")/mirror" \
-        && mine="$cand"
-    done
-  done < <(awk '{print $5}' /proc/self/mountinfo 2>/dev/null | sort -u)
-  others="$(printf '%s\n' "$specs" | grep -vxF "$mine" | grep . | tr '\n' ' ' | sed 's/ $//')"
-  if [ -n "$mine" ]; then
-    if printf '%s\n' "$specs" | grep -qxF "$mine"; then
-      store="$mine"
-      [ -z "$others" ] \
-        || store_note="found this box's store by its launch spec, beside the mirror this clone was made from; not adopted, because they are another repository's: $others"
-    elif [ -n "$others" ]; then
-      echo "[skein-kit] not adopting another repository's store: this clone was made from $(dirname "$(dirname "$mine")")/mirror, and $vmid's launch spec is only in $others" >&2
-    fi
-  elif [ -n "$specs" ] && [ "$(printf '%s\n' "$specs" | grep -c .)" = 1 ]; then
-    store="$specs"
-  elif [ -n "$specs" ]; then
-    echo "[skein-kit] more than one repository's store has a launch spec for $vmid, and this clone names none of their mirrors, so none is adopted: $others" >&2
-  fi
-fi
-# Last resort: the thing-style sibling convention.
-[ -n "$store" ] && [ -d "$store" ] || store="$(dirname "$clone_root")/store/.claude"
 
 # Read the launch spec skein recorded for this box.
 # jq-free by design: the agent image may not ship jq, and a missed branch here is exactly the
@@ -241,7 +160,7 @@ command -v tmux >/dev/null 2>&1 || need="$need tmux"
 # skein's one package install. Every place skein installs a package runs these two functions:
 # the fleet sandbox's substrate at each launch and an approved package request
 # (src/fleet/substrate.rs, src/substrate.rs), a runtime update, a takeover's source box
-# (src/takeover.rs), a per-VM box's startup kit (src/kit/skein-startup.sh) and bootstrap.sh.
+# (src/takeover.rs), a box's startup kit (src/kit/skein-startup.sh) and bootstrap.sh.
 #
 # The Rust callers embed this file with include_str! and put their own lines after it. The two
 # shell callers run before any skein binary exists, so they carry it byte for byte between the
@@ -349,7 +268,7 @@ _skein_bounded() {
 # resolves a script through its links to where it really is, so a link to a link is enough.
 # `--globalconfig` keeps the live prefix's npmrc, which npm would otherwise look for under the new
 # prefix. Two installs at once each have their own prefix, and the last rename wins.
-# No dollar-brace expansions: the kit's copy is read by sbx, which takes them for placeholders.
+# No dollar-brace expansions, to keep to the brace-free style of the kit that carries a copy.
 skein_npm_install() {
   _skein_log=$1
   shift
@@ -488,12 +407,7 @@ done
 # only in a trusted folder, and the launcher trusts this one. What else goes in is skein's `tui`,
 # `subagentPromptCacheTtl` and `statusLine` defaults, read from the plugin's read-only
 # `settings-defaults.json` and never from the store. Each default
-# goes in only where neither file sets one, except the status line a past merge copied into `settings.json`, which ran
-# the store's renderer and which the local file now overrides. The same pass RETIRES every skein
-# hook a past merge copied into either file: skein's turn-state hooks load from its read-only
-# plugin now (SKEIN-1062), and a copy left here would fire each of them twice. "skein's" is the
-# rule the removed takeover used: a command that runs something under
-# `/.claude/skein/bin/`, skein's own namespace in the store.
+# goes in only where neither file sets one.
 #
 # A clone whose `.claude` is still the store's own link — every box skein made before SKEIN-1053 —
 # is converted: the link is removed, never the store it points at, and the layout above is built in
@@ -568,18 +482,6 @@ else
           if [ -n "$claude_note" ]; then claude_note="$claude_note; $moved"; else claude_note="$moved"; fi
         fi
       fi
-      # A real `.claude/skein` directory holding nothing but boot reports is what the bootstrap left
-      # when it took the checkout's `.claude` for the store (SKEIN-1174), and it would block the
-      # link below on every start. Moved aside once, as the settings file above is; nothing is
-      # deleted, and a directory holding anything else, or one the repo tracks, is left alone.
-      if [ -d "$rc/skein" ] && [ ! -L "$rc/skein" ] && [ ! -e "$rc/skein.skein-old" ] \
-        && ! git -C "$clone_root" ls-files --error-unmatch -- .claude/skein >/dev/null 2>&1 \
-        && [ -z "$(find "$rc/skein" -mindepth 1 ! -path "$rc/skein/boot" ! -path "$rc/skein/boot/*" -print -quit 2>/dev/null)" ]; then
-        if mv "$rc/skein" "$rc/skein.skein-old" 2>/dev/null; then
-          moved="moved .claude/skein, a directory of boot reports an earlier start wrote into this checkout, aside to .claude/skein.skein-old so the store could be linked; nothing was deleted"
-          if [ -n "$claude_note" ]; then claude_note="$claude_note; $moved"; else claude_note="$moved"; fi
-        fi
-      fi
       [ -e "$rc/skein" ] || [ -L "$rc/skein" ] || ln -s "$store/skein" "$rc/skein" 2>/dev/null || true
     else
       for name in $keep; do
@@ -589,32 +491,21 @@ else
     fi
     defaults="$skein_probe/settings-defaults.json"
     if [ -L "$rc/skein" ] && [ -r "$defaults" ] && command -v jq >/dev/null 2>&1; then
-      retire='def unskein: with_entries(.value |= (if type == "array" then
-            map(if (.hooks | type) == "array"
-              then .hooks |= map(select((.command // "" | tostring | contains("/.claude/skein/bin/")) | not))
-              else . end)
-            | map(select((.hooks | type) != "array" or (.hooks | length) > 0))
-          else . end))
-          | with_entries(select((.value | type) != "array" or (.value | length) > 0));
-        def retire: if (.hooks | type) == "object" then .hooks |= unskein else . end;'
       shared="/dev/null"
       [ -f "$rc/settings.json" ] && shared="$rc/settings.json"
       [ -f "$rc/settings.local.json" ] || echo '{}' > "$rc/settings.local.json"
       # NOT the store's skills: a skill written there reaches every box of the repo, so a write to one
       # still asks (the owner, 2026-10-26). An entry an earlier start added for them is taken out.
       skills_dir="$store/skills"
-      merged="$(jq -s --arg mem "$store/memory" --arg shared "$HOME/shared" --arg skills "$skills_dir" "$retire"'
-        (.[0] | if type == "object" then . else {} end | retire) as $l
+      merged="$(jq -s --arg mem "$store/memory" --arg shared "$HOME/shared" --arg skills "$skills_dir" '
+        (.[0] | if type == "object" then . else {} end) as $l
         | .[1] as $d | (.[2] // {}) as $s
         | $d.settings.statusLine as $line
         | $l
         | (if .tui == null and $s.tui == null then .tui = $d.settings.tui else . end)
         | (if .subagentPromptCacheTtl == null and $s.subagentPromptCacheTtl == null
            then .subagentPromptCacheTtl = $d.settings.subagentPromptCacheTtl else . end)
-        | (if .statusLine.command == $d.storeEraStatusLine then .statusLine.command = $line.command
-           elif .statusLine == null and ($s.statusLine == null or $s.statusLine.command == $d.storeEraStatusLine)
-           then .statusLine = (($s.statusLine // $line) + {command: $line.command})
-           else . end)
+        | (if .statusLine == null and $s.statusLine == null then .statusLine = $line else . end)
         | (if .autoMemoryDirectory == null
               or ((.autoMemoryDirectory | tostring) | test("/repos/[^/]+/store/(\\.claude|data)/memory/?$"))
            then .autoMemoryDirectory = $mem else . end)
@@ -635,16 +526,6 @@ else
           tmp="$(mktemp "$rc/.settings.XXXXXX" 2>/dev/null)" \
             && printf '%s\n' "$merged" > "$tmp" && mv "$tmp" "$rc/settings.local.json" \
             && link_state="merged"
-        fi
-      fi
-      # The repo's own settings file is rewritten only to take out a hook a past merge copied in, and
-      # never merely reformatted: a file the repo tracks is otherwise left byte for byte.
-      if [ "$shared" != "/dev/null" ]; then
-        retired="$(jq "$retire"' retire' "$shared" 2>/dev/null)"
-        if [ -n "$retired" ] \
-          && [ "$(printf '%s' "$retired" | jq -S -c .)" != "$(jq -S -c . "$shared")" ]; then
-          tmp="$(mktemp "$rc/.settings.XXXXXX" 2>/dev/null)" \
-            && printf '%s\n' "$retired" > "$tmp" && mv "$tmp" "$shared"
         fi
       fi
     fi
@@ -677,8 +558,7 @@ if [ -n "$git_dir" ]; then
       { grep -vxF '/.claude' "$exclude" || true; } > "$exclude.skein" \
         && mv "$exclude.skein" "$exclude"
     fi
-    for own in /.claude/skein /.claude/settings.local.json /.claude/settings.json.skein-old \
-      /.claude/skein.skein-old; do
+    for own in /.claude/skein /.claude/settings.local.json /.claude/settings.json.skein-old; do
       grep -qxF "$own" "$exclude" 2>/dev/null || printf '%s\n' "$own" >> "$exclude"
     done
   else
@@ -820,9 +700,6 @@ if [ -d "$store" ] && [ -n "$vmid" ]; then
     done < "$store/skein/runtimes.tsv"
   fi
   revision="$(sed -n '1p' "$store/skein/probe-revision" 2>/dev/null || true)"
-  if [ -n "$store_note" ]; then
-    if [ -n "$claude_note" ]; then claude_note="$store_note; $claude_note"; else claude_note="$store_note"; fi
-  fi
   printf '{"ts":"%s","claude_link":"%s","claude_note":"%s","shared_home":"%s","agent_guide":"%s","agents":"%s","jq":%s,"tmux":%s,"probe_revision":"%s","branch":"%s","agent_trust":"%s","agent_login":"%s"}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$link_state" "$claude_note" "$shared_home_state" "$agent_guide_state" "$cap" "$jqp" "$tmuxp" "$revision" "$branch" "$agent_trust" "$agent_login" \
     > "$store/skein/boot/$vmid.json" 2>/dev/null || true

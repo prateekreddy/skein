@@ -175,7 +175,7 @@ vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 [leaks."src/health/sandbox::the_wardens_own_variable_set_on_a_client_is_pointed_out"]
 vars = ["SKEIN_WARDEN", "SKEIN_WARDEN_PORT"]
 
-[leaks."src/kit::ensure_store_and_kit_provision_layout"]
+[leaks."src/kit::ensure_store_provisions_layout"]
 vars = ["SKEIN_HOME"]
 
 [leaks."src/kit::ensure_store_scaffolds_without_clobbering_user_data"]
@@ -250,7 +250,7 @@ vars = ["SKEIN_HOME"]
 [leaks."src/sandbox::a_box_outside_a_registered_repo_is_refused_with_the_fix_in_the_message"]
 vars = ["SKEIN_HOME", "SKEIN_LAUNCH_CMD"]
 
-[leaks."src/sandbox::a_box_rebuilt_from_a_snapshot_resumes_instead_of_starting_over"]
+[leaks."src/sandbox::a_first_attach_starts_fresh_whatever_the_launch_spec_names"]
 vars = ["SKEIN_HOME"]
 
 [leaks."src/sandbox::a_launch_that_never_ran_is_recorded_and_leaves_skeins_own_reason_alone"]

@@ -1,31 +1,20 @@
-//! The two things skein installs on the host so a box can exist: the kit, and the store.
+//! What skein installs on the host so a box can exist: the store, and the kit's provisioning script.
 //!
-//! The **kit** is the sbx launch spec — what a new box is created from. The **store** is the
-//! directory mounted into every box of a repo (`repos/<id>/store/data`), and it is shared, so
-//! scaffolding it is additive by rule: `write_if_absent` never overwrites a file the user owns, and
-//! the probe installer beside it (see [`crate::probes`]) is the only thing here that rewrites
-//! anything.
-//!
-//! The kit's provisioning script is a real file rather than a string inlined in the spec, and that
-//! is not tidiness. It is spliced into a YAML block scalar where indentation *is* the syntax, one
-//! line at the wrong depth ends the block early, and the failure is not a parse error — sbx writes
-//! a truncated script, the box comes up with no hooks, and it looks perfectly healthy.
+//! The **store** is the directory mounted into every box of a repo (`repos/<id>/store/data`), and
+//! it is shared, so scaffolding it is additive by rule: `write_if_absent` never overwrites a file the
+//! user owns, and the probe installer beside it (see [`crate::probes`]) is the only thing here that
+//! rewrites anything. The **kit** is the script that provisions a box at every start; the fleet
+//! installs it under the fleet root (`fleet::box_provision_path`) and runs it inside the box
+//! ([`crate::fleet::provision_script`]). It used to be an sbx kit spec too, for a box that was its
+//! own sandbox; that model is gone (SKEIN-1513).
 
-use crate::config::skein_home;
 use crate::probes::ensure_probe_in;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const KIT_SPEC_YAML: &str = include_str!("kit/spec.yaml");
-
-/// The provisioning script, kept as a real file rather than inline in the kit spec.
-///
-/// It has two callers that must not drift: sbx runs it as this kit's startup hook in a `--clone`
-/// sandbox, and [`crate::fleet::provision_script`] runs the same bytes inside a box's namespace in
-/// the shared sandbox. Provisioning is a dozen steps — the store link, the settings merge, the
-/// branch checkout, the handoff restore, shared-home, the agent guide, the skills,
-/// the boot report, the sync install — and a second implementation of them for the fleet path would
-/// be a second set of ways for a box to come up looking healthy with no hooks wired.
+/// The provisioning script, which [`crate::fleet::provision_script`] runs inside a box's namespace
+/// at every start: the store link, the settings merge, the branch checkout, shared-home, the agent
+/// guide, the skills, the boot report, the sync install.
 pub(crate) const KIT_STARTUP_SH: &str = include_str!("kit/skein-startup.sh");
 
 /// The one copy of the logic that links the fleet's Playwright browsers into a box's own browsers
@@ -33,47 +22,6 @@ pub(crate) const KIT_STARTUP_SH: &str = include_str!("kit/skein-startup.sh");
 /// fill ([`crate::fleet::browsers::link_running_boxes`]), and the box's own agent (SKEIN-1355).
 /// Installed beside the kit, under the fleet root's read-only `.skein`.
 pub(crate) const KIT_LINK_BROWSERS_SH: &str = include_str!("kit/skein-link-browsers.sh");
-
-/// The marker line in the spec that [`kit_spec`] replaces with the script body.
-const KIT_STARTUP_MARKER: &str = "        # @SKEIN_STARTUP_SCRIPT@";
-
-/// The kit spec with the startup script spliced back into its `content:` block.
-///
-/// A YAML block scalar carries its indentation, so the script is re-indented to the eight spaces the
-/// `content: |` level expects — and blank lines stay genuinely blank, because trailing whitespace on
-/// an otherwise empty line would change the block's detected indentation.
-fn kit_spec() -> String {
-    let body: String = KIT_STARTUP_SH
-        .lines()
-        .map(|l| {
-            if l.is_empty() {
-                "\n".to_string()
-            } else {
-                format!("        {l}\n")
-            }
-        })
-        .collect();
-    KIT_SPEC_YAML
-        .lines()
-        .map(|l| {
-            if l.starts_with(KIT_STARTUP_MARKER) {
-                body.clone()
-            } else {
-                format!("{l}\n")
-            }
-        })
-        .collect::<String>()
-}
-
-/// Install skein's own sbx kit into `~/.skein/kit/spec.yaml` so native launch can `--kit` it without
-/// the repo shipping a kit. Embedded via `include_str!`; rewritten each call (idempotent).
-pub fn ensure_kit() -> Result<PathBuf, String> {
-    let kit = skein_home().join("kit");
-    fs::create_dir_all(&kit).map_err(|e| format!("mkdir {}: {e}", kit.display()))?;
-    let spec = kit.join("spec.yaml");
-    fs::write(&spec, kit_spec()).map_err(|e| format!("write {}: {e}", spec.display()))?;
-    Ok(kit)
-}
 
 /// Documents the shared-store layout for the user — written into a fresh store only when absent.
 const STORE_README: &str = include_str!("store/README.md");
@@ -401,37 +349,6 @@ mod tests {
     use std::env;
     use std::process::Command;
 
-    // The provisioning script is one file with two callers — the kit hook and the fleet path — and
-    // the kit's copy is spliced into a YAML block scalar, where indentation IS the syntax. A line
-    // that lands at the wrong depth ends the block early, and the failure is not a parse error: sbx
-    // writes a truncated script, the box comes up with no hooks, and it looks perfectly healthy.
-    #[test]
-    fn the_kit_carries_the_same_provisioning_script_the_fleet_runs() {
-        let spec = kit_spec();
-        assert!(
-            !spec.contains("@SKEIN_STARTUP_SCRIPT@"),
-            "the marker survived, so the kit would install a script that is only a comment"
-        );
-        // Every line of the script, at the block's indentation — including the ones the shell needs
-        // at column 0 and the ones already indented inside it.
-        for line in KIT_STARTUP_SH.lines().filter(|l| !l.is_empty()) {
-            assert!(
-                spec.contains(&format!("\n        {line}\n")),
-                "not spliced at the block's depth: {line:?}"
-            );
-        }
-        // A blank line carrying eight spaces would deepen the block's detected indentation and take
-        // the rest of the script with it.
-        assert!(
-            !spec.contains("\n        \n"),
-            "a blank line was padded, which re-indents everything after it"
-        );
-        assert!(
-            spec.contains("\n  startup:\n"),
-            "the splice must not disturb what follows the block"
-        );
-    }
-
     /// Every entry in the process's working directory, so the property SKEIN-551 is about can be
     /// measured rather than described. A *set*, because the assertion below is about what appeared.
     fn working_directory_entries() -> std::collections::BTreeSet<std::ffi::OsString> {
@@ -528,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn ensure_store_and_kit_provision_layout() {
+    fn ensure_store_provisions_layout() {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
@@ -590,13 +507,6 @@ mod tests {
             .contains("statusline-command.sh"));
         assert_eq!(s["statusLine"]["refreshIntervalMs"], 30_000);
         assert!(s.get("hooks").is_none(), "the store was given hooks: {s}");
-        let kit = ensure_kit().unwrap();
-        assert!(kit.join("spec.yaml").is_file());
-        let kit_text = fs::read_to_string(kit.join("spec.yaml")).unwrap();
-        assert!(
-            !kit_text.contains("${"),
-            "sbx treats dollar-brace shell expansions as kit placeholders"
-        );
         env::remove_var("SKEIN_HOME");
     }
 
@@ -1537,20 +1447,16 @@ mod tests {
         );
     }
 
-    /// **The default status line a past merge copied into a repo's `settings.json` is overridden
-    /// in the box's local file, without touching the repo's file; a status line or `tui` the repo
-    /// chose itself is left to win** (SKEIN-1153's first case).
+    /// **A status line or `tui` the repo chose itself is left to win** (SKEIN-1153): skein's
+    /// defaults go into the box's local file only where neither file sets one, because
+    /// `settings.local.json` outranks `settings.json` in Claude Code. A status line in the repo's
+    /// file is the repo's, whatever it runs: the kit no longer recognises skein's store-era default
+    /// there and overrides it (SKEIN-1513).
     ///
-    /// The past default runs the store's copy of the renderer, which a sibling box can rewrite.
-    /// `settings.local.json` outranks `settings.json` in Claude Code, so setting skein's current
-    /// default there replaces it with no diff in a file the repo may have committed.
-    ///
-    /// What would make it fail: the past default not recognised (the local file gets no status
-    /// line, and the store's renderer keeps running); the interval the person set beside it lost;
-    /// or skein's defaults set whenever the local file has none (the repo's own status line and
-    /// `tui` are then overridden: the last assertion).
+    /// What would make it fail: skein's defaults set whenever the local file has none (the repo's
+    /// own status line and `tui` are then overridden).
     #[test]
-    fn a_past_default_status_line_is_overridden_locally_and_a_repos_own_is_kept() {
+    fn a_repos_own_status_line_and_tui_are_kept() {
         if !have_jq() {
             return skip("no jq here, and the kit's merge is jq");
         }
@@ -1560,30 +1466,6 @@ mod tests {
         env.set("SKEIN_HOME", &*skein_home);
         env.set("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
         let defaults = crate::probes::settings_defaults();
-        let past = serde_json::json!({
-            "statusLine": {
-                "type": "command",
-                "command": defaults["storeEraStatusLine"],
-                "refreshIntervalMs": 5_000
-            }
-        })
-        .to_string();
-        let kit = KitBox::new("claude", Some(&past));
-        kit.start();
-        assert_eq!(
-            fs::read_to_string(kit.claude("settings.json")).unwrap(),
-            past
-        );
-        assert_eq!(
-            kit.json("settings.local.json")["statusLine"],
-            serde_json::json!({
-                "type": "command",
-                "command": defaults["settings"]["statusLine"]["command"],
-                "refreshIntervalMs": 5_000
-            }),
-            "the past default status line was not overridden with skein's current one"
-        );
-
         let own = "{\"tui\":\"default\",\"statusLine\":{\"type\":\"command\",\"command\":\"bash tools/line.sh\"}}\n";
         let kit = KitBox::new("claude", Some(own));
         kit.start();
@@ -1720,8 +1602,7 @@ mod tests {
                 "*.example",
                 "/.claude/skein",
                 "/.claude/settings.local.json",
-                "/.claude/settings.json.skein-old",
-                "/.claude/skein.skein-old"
+                "/.claude/settings.json.skein-old"
             ],
             "the clone's exclude is not what skein put in .claude"
         );

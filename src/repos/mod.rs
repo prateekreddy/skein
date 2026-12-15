@@ -13,7 +13,7 @@
 //! `testkit.rs`.
 
 use crate::config::*;
-use crate::kit::{ensure_kit, ensure_store};
+use crate::kit::ensure_store;
 use crate::registry::registry_entry_for_box;
 use crate::runtime::*;
 use crate::sbx::lookup_dir;

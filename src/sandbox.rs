@@ -5,10 +5,10 @@
 //! backs a box is a change to `place` rather than to every feature that touches one.
 
 use crate::fleet::box_root;
-use crate::kit::{ensure_kit, ensure_store};
+use crate::kit::ensure_store;
 use crate::place::{forget_place, own_sandbox, place_of, shared_record};
 use crate::registry::{parse_registry, store_for_box};
-use crate::repos::{agent_for_box, launch_spec, repo_for_box, write_launch_spec_for_agent, Repo};
+use crate::repos::{agent_for_box, repo_for_box, write_launch_spec_for_agent, Repo};
 use crate::runtime::*;
 use crate::sbx::{box_liveness, Liveness};
 use crate::tracking::sync_revoke_token;
@@ -96,9 +96,6 @@ pub(crate) fn repo_launch_command_as(
     // on its repo's base branch (rebuild 0.3), and its name says nothing about a branch, so there is
     // nothing to fall back to and nothing is guessed.
     let branch = branch.trim().to_string();
-    if let Err(e) = ensure_kit() {
-        eprintln!("skein: ensure_kit: {e}");
-    }
     if let Err(e) = ensure_store(Path::new(&repo.store)) {
         eprintln!("skein: ensure_store: {e}");
     }
@@ -438,7 +435,8 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 /// box, so the store copies are the only durable record of what that box did — they feed the
 /// cross-run workflow/process learn-loop and must outlive the box, not just its live session.
 /// Nor `skein/handoff-snapshots/<name>/`: nothing has written there since SKEIN-1289 (a takeover's
-/// snapshot goes to the box's host-only state directory, SKEIN-1258) and nothing reads it, so a
+/// snapshot went to the box's host-only state directory after SKEIN-1258, and none is made since
+/// SKEIN-1511) and nothing reads it, so a
 /// destroy never makes one; one still on disk predates that, and is the person's old data to
 /// inspect or delete (`src/store/README.md`), not this box's state.
 fn forget_box_files(store: &Path, name: &str) {
@@ -829,40 +827,22 @@ pub fn attach_argv_as(name: &Name, _dir: &str, agent: &str) -> Vec<String> {
     agent_attach_argv(name, runtime, &tmux_name, runtime.interactive_resume, false)
 }
 
-/// The first agent attach after `sbx create`. It deliberately uses the same primary tmux session
-/// name as all future reconnects, but starts a new native conversation instead of asking the
-/// provider to resume some unrelated prior transcript.
+/// The first agent attach after a box is created. It deliberately uses the same primary tmux
+/// session name as all future reconnects, but starts a new native conversation instead of asking
+/// the provider to resume some unrelated prior transcript.
+///
+/// Always a new one. A box rebuilt from a takeover's snapshot used to continue the conversation the
+/// snapshot carried, read from the `handoff` its launch spec named; nothing has written a snapshot
+/// since the takeover went (SKEIN-1511), and the kit restores none (SKEIN-1513).
 pub fn initial_attach_argv_as(name: &Name, agent: &str) -> Vec<String> {
     let runtime = resolve_runtime(agent);
-    // A box that was rebuilt from a snapshot is new to sbx but not new to its user: a fleet resize
-    // restores the previous conversation into the fresh checkout, and starting the runtime clean
-    // here would leave that transcript sitting on disk, unread, while the agent opened an empty
-    // session against a tree full of context it appears not to remember.
-    //
-    // Safe for a box with no transcript of its own: `interactive_resume` is
-    // `<cli> --continue`, which starts fresh when that fails at once (SKEIN-1892).
-    let command = if restored_from_snapshot(name) {
-        runtime.interactive_resume
-    } else {
-        runtime.interactive_start
-    };
-    agent_attach_argv(name, runtime, "skein-agent", command, true)
-}
-
-/// Was this box's checkout rebuilt from a snapshot rather than started empty?
-///
-/// Read from the launch spec — the same record the provisioning script restores from — so the host
-/// and the box agree on it without a round-trip into a box that may not be up yet.
-fn restored_from_snapshot(name: &str) -> bool {
-    repo_for_box(name)
-        .and_then(|repo| launch_spec(&repo, name))
-        .and_then(|spec| {
-            spec.get("handoff")?
-                .get("dir")?
-                .as_str()
-                .map(|d| !d.trim().is_empty())
-        })
-        .unwrap_or(false)
+    agent_attach_argv(
+        name,
+        runtime,
+        "skein-agent",
+        runtime.interactive_start,
+        true,
+    )
 }
 
 /// The most a first task may be, in characters. It reaches the agent on its command line, through
@@ -1501,12 +1481,14 @@ mod tests {
         env::remove_var("SKEIN_HOME");
     }
 
-    // A box rebuilt from a snapshot is new to sbx but not new to its user. The resize restores the
-    // previous conversation into the fresh checkout — and starting the runtime clean would leave
-    // that transcript on disk unread, with the agent opening an empty session against a tree full of
-    // context it appears not to remember. The launch spec's handoff dir is the signal.
+    /// **A new box's first attach starts the runtime fresh, even when its launch spec still names a
+    /// takeover's handoff** (SKEIN-1513). Nothing writes a snapshot any more and the kit restores
+    /// none, so there is no conversation to continue.
+    ///
+    /// What would make it fail: the first attach reading the spec's `handoff` again and starting
+    /// with `--continue` (the second assertion).
     #[test]
-    fn a_box_rebuilt_from_a_snapshot_resumes_instead_of_starting_over() {
+    fn a_first_attach_starts_fresh_whatever_the_launch_spec_names() {
         let _g = env_lock();
         // The agent's command names skein's plugin under the fleet root (SKEIN-1056).
         let mut pins = crate::testutil::env_pins();
@@ -1528,17 +1510,16 @@ mod tests {
         };
         save_repos(std::slice::from_ref(&repo)).unwrap();
 
-        // A box with no snapshot behind it starts fresh, as it always has.
         write_launch_spec_for_agent("web-feat-x", "feat/x", &repo, "claude").unwrap();
         let fresh =
             initial_attach_argv_as(&crate::util::Name::new("web-feat-x").unwrap(), "claude")
                 .join(" ");
         assert!(
-            !fresh.contains("--continue"),
+            fresh.contains("claude --name") && !fresh.contains("--continue"),
             "an ordinary new box has nothing to continue: {fresh}"
         );
 
-        // The same box, rebuilt: the spec now carries the snapshot it was restored from.
+        // A spec the removed takeover wrote, naming the snapshot the box was rebuilt from.
         let dir = Path::new(&repo.store).join("skein/launch");
         fs::write(
             dir.join("web-feat-x.json"),
@@ -1546,22 +1527,12 @@ mod tests {
                 "handoff":{"source":"web-feat-x","dir":"handoff/r1"}}"#,
         )
         .unwrap();
-        let restored =
+        let named =
             initial_attach_argv_as(&crate::util::Name::new("web-feat-x").unwrap(), "claude")
                 .join(" ");
-        // `--name` sits between the two, so this asserts the pair rather than the spelling.
         assert!(
-            restored.contains("claude --name") && restored.contains("--continue"),
-            "the restored conversation would have gone unread: {restored}"
-        );
-        // The fallback is what makes this safe for a cross-runtime takeover, whose target has no
-        // native transcript of its own and must not be left with a failed command.
-        assert!(
-            restored
-                .split("--continue || ")
-                .nth(1)
-                .is_some_and(|fallback| fallback.contains("claude --name")),
-            "a box with nothing to continue must still start: {restored}"
+            !named.contains("--continue"),
+            "the first attach still reads a handoff from the launch spec: {named}"
         );
         env::remove_var("SKEIN_HOME");
     }

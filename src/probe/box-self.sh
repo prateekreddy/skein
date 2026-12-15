@@ -134,23 +134,11 @@ skein_shared_home() {
 # The BOX, not the VM. The sandbox's SANDBOX_VM_ID is the same for every box in it, so keying a
 # signal on it makes every box write one file and the board see none of them report. The launcher
 # now sets SANDBOX_VM_ID to the box's name inside a box (SKEIN-329), but that is for hooks skein did
-# not write; this reads SKEIN_BOX, and a process with neither is still refused below.
+# not write; this reads SKEIN_BOX, and a process without it is refused.
 #
 # SKEIN_BOX names the box wherever it was set: the launcher exports it before it starts the box's
 # tmux server (src/box-session.sh), so the agent and every hook it forks inherit it, and every
 # placement hop into a shared box exports it too (`wrap` in src/place/argv.rs).
-#
-# With SKEIN_BOX unset, whether SANDBOX_VM_ID is this box's name depends on which world this box is
-# in, and the fact that answers it is the fleet launcher: skein installs it at
-# `fleet::box_session_path()` in the one sandbox that holds boxes, and never in a per-VM sandbox,
-# which `sbx create` builds with no fleet machinery at all. The launcher is a fact about the
-# SANDBOX, so it is visible to anything running inside it, whatever its lineage. So
-#   · SKEIN_BOX set          — that is the box, whatever else is in the environment;
-#   · unset, no launcher     — a legacy box, alone in its VM, where the two names are the same
-#                              string. Unchanged: this is the path that has always worked;
-#   · unset, with a launcher — a shared sandbox and no identity: refused. Writing under
-#                              SANDBOX_VM_ID here files this box's signal under a name that is not
-#                              its own, and overwrites whichever box does own that name.
 #
 # Refusing is the conservative half. A box with no signal reads as one that has not reported, which
 # is TRUE and which the board already says out loud; a signal under the wrong name is well-formed,
@@ -158,17 +146,11 @@ skein_shared_home() {
 # writing version: five repo stores hold a `status/skein-fleet.json`, five hold a
 # `status/skein-fleet.pane.json` written within five minutes of each other on 2026-08-04, and one
 # holds a `skein-fleet` entry in its registry — `skein-fleet` is `config::default_fleet_sandbox`,
-# the SANDBOX's name, and no box has ever been called that.
+# the SANDBOX's name, and no box has ever been called that. A box alone in its own VM, where
+# SANDBOX_VM_ID was the box's name, is gone with the per-VM model (SKEIN-1513).
 #
 # Slash-safe: the name keys files (`status/<box>.json`), so a `/` in it becomes `-`.
 skein_box_name() {
-  local name
-  if [ -n "${SKEIN_BOX:-}" ]; then
-    name="$SKEIN_BOX"
-  elif [ ! -e "${SKEIN_FLEET_ROOT:-/boxes}/.skein/box-session.sh" ]; then
-    name="${SANDBOX_VM_ID:-$(hostname 2>/dev/null || echo unknown)}"
-  else
-    return 1
-  fi
-  printf '%s\n' "${name//\//-}"
+  [ -n "${SKEIN_BOX:-}" ] || return 1
+  printf '%s\n' "${SKEIN_BOX//\//-}"
 }

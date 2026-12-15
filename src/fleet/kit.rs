@@ -31,10 +31,6 @@ pub(super) const GIT_CREDENTIAL_SH: &str = include_str!("../git-credential-skein
 /// The fleet sandbox's own sbx kit — one startup command, and the only thing in that sandbox that
 /// survives its own restart.
 ///
-/// **Not `kit::KIT_SPEC_YAML`, and it must not be.** That one is a box's: it links the shared store
-/// into a `--clone` and checks out the box's branch, in a sandbox made for one repo. The fleet
-/// sandbox is none of those things — no clone, no branch, no repo.
-///
 /// **Here rather than in `kit`, and the module gate is what said so.** `fleet` already depends on
 /// `kit`, so a `kit` that reached back for [`fleet_root`] would close a cycle between them. The
 /// dependency runs one way and this is the side that owns the fleet.
@@ -65,9 +61,6 @@ pub fn fleet_kit_spec() -> String {
 /// wherever `sbx` is, which is never inside the fleet; `skein_home` resolves to the volume's own
 /// absolute path in both deployments (`config::volume_marker`), so this one string is valid to the
 /// host that runs the create and to the in-fleet skein that composes it.
-///
-/// Beside the box kit and never inside it: `sbx` reads a kit as a whole directory, so a second
-/// `spec.yaml` in `~/.skein/kit` would not be a second kit — it would be the first one overwritten.
 pub fn fleet_kit_dir() -> std::path::PathBuf {
     skein_home().join("fleet-kit")
 }

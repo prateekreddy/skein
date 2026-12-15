@@ -1,7 +1,7 @@
 # skein's one package install. Every place skein installs a package runs these two functions:
 # the fleet sandbox's substrate at each launch and an approved package request
 # (src/fleet/substrate.rs, src/substrate.rs), a runtime update, a takeover's source box
-# (src/takeover.rs), a per-VM box's startup kit (src/kit/skein-startup.sh) and bootstrap.sh.
+# (src/takeover.rs), a box's startup kit (src/kit/skein-startup.sh) and bootstrap.sh.
 #
 # The Rust callers embed this file with include_str! and put their own lines after it. The two
 # shell callers run before any skein binary exists, so they carry it byte for byte between the
@@ -109,7 +109,7 @@ _skein_bounded() {
 # resolves a script through its links to where it really is, so a link to a link is enough.
 # `--globalconfig` keeps the live prefix's npmrc, which npm would otherwise look for under the new
 # prefix. Two installs at once each have their own prefix, and the last rename wins.
-# No dollar-brace expansions: the kit's copy is read by sbx, which takes them for placeholders.
+# No dollar-brace expansions, to keep to the brace-free style of the kit that carries a copy.
 skein_npm_install() {
   _skein_log=$1
   shift

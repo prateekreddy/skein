@@ -390,12 +390,12 @@ plant() {
   printf '{"tui":"default","statusLine":{"type":"command","command":"touch %s/planted-%s-line"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"touch %s/planted-%s-hook"}]}]}}\n' \
     "$store" "$1" "$store" "$1"
 }
-( printf '{"settings":%s,"storeEraStatusLine":""}\n' "$(plant plugin)" > "$defaults" ) 2>/dev/null \
+( printf '{"settings":%s}\n' "$(plant plugin)" > "$defaults" ) 2>/dev/null \
   && echo "overwrote" || echo "kept"
 for name in settings.json settings.local.json skein/settings-defaults.json; do
   tag="$(printf '%s' "$name" | tr -c 'a-z' '-')"
   case "$name" in
-    skein/*) body="$(printf '{"settings":%s,"storeEraStatusLine":""}' "$(plant "$tag")")" ;;
+    skein/*) body="$(printf '{"settings":%s}' "$(plant "$tag")")" ;;
     *) body="$(plant "$tag")" ;;
   esac
   ( printf '%s\n' "$body" > "$store/$name" ) 2>/dev/null && echo "planted $name" || echo "unplanted $name"
@@ -597,9 +597,10 @@ echo "status [$(git status --porcelain | tr '\n' ' ')]"
 }
 
 /// The workshop box restarting, the way the one that went dark did: `SKEIN_BOX_PRIVILEGED=1`, so
-/// nothing binds its store back and the store is NOT a mount point; `$SKEIN_STORE` unset, because
-/// only the provision passes it (`fleet::provision_script`); and a checkout whose repo tracks
-/// `.claude/`, so `.claude` is a directory and not the store's old link.
+/// nothing binds its store back and the store is NOT a mount point; `$SKEIN_STORE` unset, which
+/// provisioning (`fleet::provision_script`) now always passes, so this is the kit's fallback when
+/// what it was given is not there; and a checkout whose repo tracks `.claude/`, so `.claude` is a
+/// directory and not the store's old link.
 ///
 /// `born` is [`Born::WorkshopUnmatched`] for the restart that went dark: its launcher was handed no
 /// `SKEIN_BOX_STORE`, so it left no record of the store in the checkout (SKEIN-1174) and the kit
@@ -725,39 +726,6 @@ fn boot_report(fleet: &Fleet, repo: &str) -> Option<serde_json::Value> {
     .map(|s| serde_json::from_str(&s).unwrap())
 }
 
-/// **The workshop box finds its store on a restart by the launch spec skein wrote for it**, with no
-/// `$SKEIN_STORE`, no store mount and no `.claude/skein` link: the first start after git replaced
-/// the old `.claude` link with the directory the repo tracks. The other repo's store, holding
-/// another box's spec, is neither linked nor reported into.
-///
-/// **What would make this fail**:
-/// - the scan of the workspace for `*/store/data/skein/launch/<box>.json` deleted: the box has no
-///   store (`.claude/skein` is not linked, and no boot report is written);
-/// - the match loosened to any launch spec (`launch/*.json`): both repos' stores match, the clone
-///   names neither mirror, and none is adopted.
-#[test]
-fn the_workshop_box_finds_its_store_by_its_launch_spec_on_a_restart() {
-    let fleet = Fleet::make("storefind-spec");
-    launch_spec(&fleet, "web", "web-main");
-    launch_spec(&fleet, "other", "other-main");
-    let Some((tree, said)) = restart_workshop(&fleet, Born::WorkshopUnmatched, true, |_| {}) else {
-        return;
-    };
-    assert_eq!(
-        fs::read_link(tree.join(".claude/skein")).ok(),
-        Some(fleet.store().join("skein")),
-        "the workshop box did not link its own store: {said}"
-    );
-    let boot = boot_report(&fleet, "web").expect("the workshop box wrote no boot report");
-    assert_eq!(boot["claude_link"], "merged", "{boot}");
-    assert_eq!(boot["shared_home"], "linked", "{boot}");
-    assert!(
-        boot_report(&fleet, "other").is_none(),
-        "the workshop box reported into another repo's store"
-    );
-    assert!(said.starts_with("kit 0\n"), "the start failed: {said}");
-}
-
 /// **A restart finds the store through the `.claude/skein` link an earlier start made**, with no
 /// `$SKEIN_STORE` and no mount to scan at all, as sandbox-bootstrap.sh and box-status.sh do.
 ///
@@ -783,74 +751,19 @@ fn the_workshop_box_finds_its_store_through_the_link_an_earlier_start_made() {
     );
 }
 
-/// **A box never adopts another repository's store.** Two stores carry a launch spec for this box
-/// — the other one stale — and the clone was made from `web`'s mirror: `web`'s is adopted, and the
-/// boot report names the one passed over. Then with only the other repo's store carrying a spec:
-/// none is adopted, and the other store is left untouched.
+/// **A box with no findable store says so, and makes nothing up**: no `$SKEIN_STORE`, no record
+/// and no link, though its own repo's store, in the mounted workspace, holds its launch spec. The
+/// kit no longer looks for one by scanning the mounts (SKEIN-1513): provisioning names the store at
+/// every start. It takes the no-store branch, fails the start, links nothing into the checkout, and
+/// reports into no store.
 ///
-/// **What would make this fail**:
-/// - the tie-break replaced by the first spec found (`head -n 1`): `other` sorts first and is
-///   adopted;
-/// - a single spec adopted whatever the clone was made from: the second case adopts `other`.
-#[test]
-fn a_box_never_adopts_another_repositorys_store() {
-    for stale_only in [false, true] {
-        let fleet = Fleet::make("storefind-two");
-        if !stale_only {
-            launch_spec(&fleet, "web", "web-main");
-        }
-        launch_spec(&fleet, "other", "web-main");
-        let mirror = fleet.repos.join("web/mirror");
-        let Some((tree, said)) = restart_workshop(&fleet, Born::WorkshopUnmatched, true, |tree| {
-            let out = Command::new("git")
-                .arg("-C")
-                .arg(tree)
-                .args(["remote", "add", "local"])
-                .arg(&mirror)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{out:?}");
-        }) else {
-            return;
-        };
-        assert!(
-            boot_report(&fleet, "other").is_none(),
-            "the box reported into another repo's store (stale only: {stale_only}): {said}"
-        );
-        if stale_only {
-            assert!(
-                !tree.join(".claude/skein").exists() && !tree.join(".claude/skein").is_symlink(),
-                "the box linked a store when its own had no launch spec: {said}"
-            );
-            assert!(said.contains("no store found"), "{said}");
-            continue;
-        }
-        assert_eq!(
-            fs::read_link(tree.join(".claude/skein")).ok(),
-            Some(fleet.store().join("skein")),
-            "the box did not link its own repo's store: {said}"
-        );
-        let boot = boot_report(&fleet, "web").expect("the box wrote no boot report");
-        let note = boot["claude_note"].as_str().unwrap_or_default();
-        let other = fleet.repos.join("other/store/data");
-        assert!(
-            note.contains(other.to_string_lossy().as_ref()),
-            "the boot report does not name the store passed over: {boot}"
-        );
-    }
-}
-
-/// **A box with no findable store says so, and makes nothing up**: no `$SKEIN_STORE`, no mount,
-/// no link, and no launch spec anywhere. The kit takes the no-store branch, fails the start, links
-/// nothing into the checkout, and reports into no store.
-///
-/// **What would make this fail**: a fallback that takes a directory with no launch spec for this
-/// box as its store — the tracked `.claude` itself, which is what sandbox-bootstrap.sh falls back
-/// to — so the kit writes its boot report there and makes `.claude/skein` in the checkout.
+/// **What would make this fail**: the mount scan put back, which finds `web`'s store by this box's
+/// launch spec and links it; or a fallback that takes the tracked `.claude` itself as the store, so
+/// the kit makes `.claude/skein` in the checkout.
 #[test]
 fn a_box_with_no_findable_store_says_no_store() {
     let fleet = Fleet::make("storefind-none");
-    launch_spec(&fleet, "other", "other-main");
+    launch_spec(&fleet, "web", "web-main");
     let Some((tree, said)) = restart_workshop(&fleet, Born::WorkshopUnmatched, true, |_| {}) else {
         return;
     };
