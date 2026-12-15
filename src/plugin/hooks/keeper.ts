@@ -39,6 +39,7 @@ import type { EngineInterface, On, SessionStartInput } from 'claude-code'
 
 import { fileEnvelope, ownOutbox } from './outbox'
 import { heldNow, name } from './tracker'
+import { markDelivered } from './wake'
 
 type Engine = EngineInterface
 
@@ -227,8 +228,14 @@ export async function keep($: Engine, agentId: string | undefined): Promise<stri
 }
 
 /**
- * The refused asks no compaction has told the agent of yet, marked told as they are returned: a
- * refusal is final, so it is said once, and from then on the ask is in no list.
+ * The refused asks the agent has not been told of yet, marked told as they are returned: a refusal
+ * is final, so it is said once, and from then on the ask is in no list.
+ *
+ * The turn-boundary hooks hand the same refusal over as mail (`mailbox.sh`, design §2.7 of
+ * docs/designs/one-outbox.md), and whichever path is first tells it (SKEIN-1914). One the hooks
+ * already delivered, its inbox file named in their record `~/.skein-mail-seen`, is told here by
+ * nothing; one told here is appended to that record, so the hooks find it delivered. An append
+ * that fails leaves the hooks to say it a second time, which beats saying it by neither path.
  */
 async function untoldRefusals($: Engine, now: Rules): Promise<Ask[]> {
   const refused = now.asks.filter(p => p.state === 'refused')
@@ -237,12 +244,30 @@ async function untoldRefusals($: Engine, now: Rules): Promise<Ask[]> {
     const v = await $.store.get(REFUSALS_TOLD_KEY)
     const told = Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []
     const fresh = refused.filter(p => !told.includes(p.id))
-    if (fresh.length > 0) await $.store.set(REFUSALS_TOLD_KEY, [...told, ...fresh.map(p => p.id)].slice(-TOLD_KEEP))
+    if (fresh.length === 0) return []
+    await $.store.set(REFUSALS_TOLD_KEY, [...told, ...fresh.map(p => p.id)].slice(-TOLD_KEEP))
+    const home = (await $.env.get('HOME')) ?? ''
+    if (home === '') return fresh
+    const seenFile = `${home}/.skein-mail-seen`
+    let seen: Set<string>
+    try {
+      seen = new Set((await $.fs.read(seenFile)).split('\n').map(l => l.trim()))
+    } catch {
+      seen = new Set()
+    }
+    const unmailed = fresh.filter(p => !seen.has(refusalFile(p.id)))
+    if (unmailed.length > 0) await markDelivered($, seenFile, unmailed.map(p => refusalFile(p.id)))
 
-    return fresh
+    return unmailed
   } catch {
     return []
   }
+}
+
+/** The inbox file skein answers a refused rule ask in: `mailbox::write_answer` names an answer by
+ * its queue, request and state. */
+function refusalFile(id: string): string {
+  return `answer.rule.${id}.refused.json`
 }
 
 /**
@@ -260,7 +285,7 @@ async function withRefusals($: Engine, now: Rules): Promise<Rules> {
     if (p.state !== 'waiting' || !NAMEABLE.test(p.id)) continue
     let m: unknown
     try {
-      m = JSON.parse(await $.fs.read(`${state}/inbox/answer.rule.${p.id}.refused.json`))
+      m = JSON.parse(await $.fs.read(`${state}/inbox/${refusalFile(p.id)}`))
     } catch {
       continue
     }

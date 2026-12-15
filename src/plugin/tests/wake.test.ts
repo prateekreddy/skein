@@ -413,6 +413,37 @@ test("a prompt's answers and a refused rule ask wake nothing", async ($, on) => 
   expect(b.files.has(SEEN)).toBe(false)
 })
 
+// What would make it fail: a disk ask's answer or refusal left to the next prompt, as a package
+// request's is, while the agent short of disk waits on it as on a question (SKEIN-1914); its
+// `received`, `withdrawn` or `superseded` waking it, though each tells it only what it did; any of
+// them told twice. Watched: with the `disk` branch removed from `toldAnswer`, only the refusal
+// woke it; with the `disk` arm removed from `toldRefusal`, only the two answers did; with
+// `toldDisk` saying every state, the session was woken with all six.
+test("a disk ask's answer and its refusal wake the session once, and what the agent did itself does not", async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  const disk = (id: string, state: string, why?: string) => owner({ request: id, queue: 'disk', state, ...(why === undefined ? {} : { why }) })
+  b.files.set(`${INBOX}/answer.disk.d-1.approved.json`, disk('d-1', 'approved'))
+  b.files.set(`${INBOX}/answer.disk.d-2.denied.json`, disk('d-2', 'denied'))
+  b.files.set(`${INBOX}/answer.disk.d-3.refused.json`, disk('d-3', 'refused', 'a reason that is empty or more than one line'))
+  b.files.set(`${INBOX}/answer.disk.d-4.received.json`, disk('d-4', 'received'))
+  b.files.set(`${INBOX}/answer.disk.d-5.withdrawn.json`, disk('d-5', 'withdrawn'))
+  b.files.set(`${INBOX}/answer.disk.d-6.superseded.json`, disk('d-6', 'superseded'))
+
+  await b.clock.advance(TICK)
+  expect(b.submitted).toEqual([
+    [
+      "skein: the owner approved your disk ask d-1; this box's disk allowance is now the size you asked for.",
+      "skein: the owner denied your disk ask d-2; this box's disk allowance is unchanged.",
+      'skein: skein refused your disk ask d-3: a reason that is empty or more than one line. The owner never saw it.',
+    ].join('\n'),
+  ])
+  expect(b.files.get(SEEN)).toBe('answer.disk.d-1.approved.json\nanswer.disk.d-2.denied.json\nanswer.disk.d-3.refused.json\n')
+
+  await b.clock.advance(TICK)
+  expect(b.submitted.length).toBe(1)
+})
+
 // What would make it fail: a message in the shared mailbox told as anything but its sender's own
 // unverified words, so that a box which names itself `skein` and writes an answer reads as the
 // owner, or told and then told again at the next tick. Watched: with `(its own words,

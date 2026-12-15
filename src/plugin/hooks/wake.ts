@@ -15,17 +15,21 @@
 // * **Only the owner inbox is told as the owner's.** It is `$SKEIN_STATE/inbox/`, which the
 //   launcher binds read-only into the box (`src/box-session.sh`, "Where the host writes what only
 //   the host may write"), so a file found there was put there by skein on the owner's behalf, and
-//   nothing in a box, this one or another, can have written it. Of its lines, four wake: an answer
-//   to a question; a refusal of anything the box filed in its outbox, a question, an envelope
-//   skein could not read or a withdrawal that came too late (state `refused`, with skein's reason,
-//   SKEIN-1907), since the agent may be waiting on a request that will never be answered; the note
+//   nothing in a box, this one or another, can have written it. Of its lines, four wake: the
+//   owner's answer to a question or to a disk ask (SKEIN-1914: an agent short of disk may be
+//   waiting on it as on a question); a refusal of what the agent filed in its outbox, a question,
+//   a disk ask, an envelope skein could not read or a withdrawal that came too late (state
+//   `refused`, with skein's reason, SKEIN-1907), since the agent may be waiting on a request that
+//   will never be answered; the note
 //   that a request's file was written again and the rewrite changes nothing (`asks::rewrite_note`,
 //   kind `rewritten`), since the agent may be waiting on words the owner will never see; and the
 //   note skein leaves a box it restarted onto a new version while it was idle, naming what the box
 //   ran in the background (`fleet::versions::restarted_note`, kind `restarted`, SKEIN-1654): only
 //   the agent can start those again, and nobody is about to type. A request's answer
-//   (`package request …`) or any other note asks nothing of an idle agent that cannot wait for the
-//   next prompt.
+//   (`package request …`), any other note, a refused permission prompt or rule ask, which nothing
+//   waits on (design §2.7 of docs/designs/one-outbox.md), or an answer that tells the agent only
+//   what it knows (`received`, `withdrawn`, `superseded`) asks nothing of an idle agent that cannot
+//   wait for the next prompt.
 // * **Mail from the shared mailbox wakes too, but always as another box's unverified words.** Every
 //   box writes that directory, so a message there may say anything and its sender's name is only
 //   its own claim. Waking on it is no new exposure: Claude's own peer channel already lets any box
@@ -168,7 +172,7 @@ export async function tick($: Engine): Promise<void> {
   }
 }
 
-/** The owner's answers to questions neither path has delivered, marked delivered; none if unmarked. */
+/** The inbox lines that wake (the head of this file) neither path has delivered, marked delivered; none if unmarked. */
 async function ownerAnswers($: Engine): Promise<string[]> {
   const state = (await $.env.get('SKEIN_STATE')) ?? ''
   const box = (await $.env.get('SKEIN_BOX')) ?? ''
@@ -198,7 +202,7 @@ async function ownerAnswers($: Engine): Promise<string[]> {
   // Marked delivered before the prompt is submitted: the woken turn's own UserPromptSubmit runs
   // `mailbox.sh inbox`, which must find it delivered. A mark that cannot be made wakes nothing.
   const ids = found.map(f => f.name)
-  if (!(await mark($, seenFile, ids))) return []
+  if (!(await markDelivered($, seenFile, ids))) return []
   await $.store.set(WOKEN_KEY, [...woken, ...ids].slice(-KEEP))
 
   return found.map(f => f.line)
@@ -268,14 +272,16 @@ async function answer($: Engine, path: string, box: string): Promise<string | nu
   return toldAnswer(msg.answers)
 }
 
-/** What the agent is told of the owner's answer to one of its questions, or of skein's refusal of
- * anything it filed in its outbox, from the answer's fields, or null for anything else. The question
- * is the box's own words, quoted as a JSON string, as skein's sentence quotes it. */
+/** What the agent is told of the owner's answer to one of its questions or disk asks, or of
+ * skein's refusal of what it filed in its outbox, from the answer's fields, or null for anything
+ * else. The question is the box's own words, quoted as a JSON string, as skein's sentence quotes
+ * it. */
 export function toldAnswer(fields: unknown): string | null {
   if (typeof fields !== 'object' || fields === null) return null
   const a = fields as Partial<Answers>
   if (typeof a.request !== 'string' || a.request === '') return null
   if (a.state === 'refused') return toldRefusal(a)
+  if (a.queue === 'disk') return toldDisk(a.request, a.state)
   if (a.queue !== 'question') return null
   const asked =
     typeof a.question === 'string' ? `your question ${a.request}, ${JSON.stringify(a.question)}` : `your question ${a.request}`
@@ -286,8 +292,17 @@ export function toldAnswer(fields: unknown): string | null {
     : `skein: the owner answered ${asked}: "${a.said}".`
 }
 
-/** What the agent is told of skein's refusal of a question, an envelope or a withdrawal it filed:
- * what it was, skein's reason, and, for a request, that the owner never saw it. */
+/** What the agent is told of the owner's answer to its disk ask (`diskask::decide`), or null for
+ * any other state: approve sets the allowance to the size asked before the answer is written. */
+function toldDisk(id: string, state: string | undefined): string | null {
+  if (state === 'approved') return `skein: the owner approved your disk ask ${id}; this box's disk allowance is now the size you asked for.`
+  if (state === 'denied') return `skein: the owner denied your disk ask ${id}; this box's disk allowance is unchanged.`
+
+  return null
+}
+
+/** What the agent is told of skein's refusal of a question, a disk ask, an envelope or a withdrawal
+ * it filed: what it was, skein's reason, and, for a request, that the owner never saw it. */
 function toldRefusal(a: Partial<Answers>): string | null {
   const id = a.request ?? ''
   const what =
@@ -295,11 +310,13 @@ function toldRefusal(a: Partial<Answers>): string | null {
       ? typeof a.question === 'string'
         ? `your question ${id}, ${JSON.stringify(a.question)}`
         : `your question ${id}`
-      : a.queue === 'envelope'
-        ? `your request ${id}`
-        : a.queue === 'withdraw'
-          ? `your withdrawal ${id}`
-          : null
+      : a.queue === 'disk'
+        ? `your disk ask ${id}`
+        : a.queue === 'envelope'
+          ? `your request ${id}`
+          : a.queue === 'withdraw'
+            ? `your withdrawal ${id}`
+            : null
   if (what === null) return null
   const why = typeof a.why === 'string' && a.why.trim() !== '' ? `: ${a.why.trim().replace(/\.$/, '')}.` : '.'
   const unseen = a.queue === 'withdraw' ? '' : ' The owner never saw it.'
@@ -318,9 +335,10 @@ async function lines($: Engine, path: string): Promise<string[]> {
 
 /**
  * Appends each name to the turn-boundary hooks' record, as `mailbox.sh` itself does (`>>`, never
- * a rewrite, so a line it appends meanwhile is not lost). False when the append failed.
+ * a rewrite, so a line it appends meanwhile is not lost). False when the append failed. The
+ * compaction keeper marks a refused rule ask it tells through here too (keeper.ts).
  */
-async function mark($: Engine, seenFile: string, ids: string[]): Promise<boolean> {
+export async function markDelivered($: Engine, seenFile: string, ids: string[]): Promise<boolean> {
   try {
     const ran = await $.process.run(['sh', '-c', 'f="$1"; shift; printf "%s\\n" "$@" >> "$f"', 'skein-wake', seenFile, ...ids], {
       timeoutMs: 5_000,

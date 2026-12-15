@@ -1509,6 +1509,99 @@ mod tests {
             .any(|l| l == "1-skein.json"));
     }
 
+    /// **An answer that tells the agent only what it already knows is no mail, and holds up no
+    /// stop; an answer from the owner and skein's refusal are** (SKEIN-1914, design §2.7 of
+    /// `docs/designs/one-outbox.md`). `received` says skein has what the box filed, and
+    /// `withdrawn` and `superseded` are what the box's own withdrawal or newer ask made.
+    ///
+    /// What would make it fail: `owner_for_me` letting a `received`, `withdrawn` or `superseded`
+    /// answer through (`stop-check` blocks on it, the first assertion); or leaving out an answer
+    /// that is mail, the owner's or a refusal, by any of the kinds (the second). Watched: with the
+    /// state clause removed from `owner_for_me`, `stop-check` blocked on all seven.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_answer_that_asks_nothing_of_the_agent_is_no_mail_and_holds_up_no_stop() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let store = home.join("store").join(".claude");
+        ensure_store(&store).unwrap();
+        let mailbox_sh = store.join("skein").join("bin").join("mailbox.sh");
+        let run = |hook: &str| -> std::process::Output {
+            box_shell(&home)
+                .arg(&mailbox_sh)
+                .arg(hook)
+                .env("SKEIN_BOX", "boxB")
+                .env("SANDBOX_VM_ID", "the-shared-sandbox")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("run mailbox.sh")
+        };
+        let inbox = home.join(".box-script").join("state").join("inbox");
+        fs::create_dir_all(&inbox).unwrap();
+        let answer = |queue: &str, id: &str, state: &str| {
+            let a = answers_to(queue, id, state);
+            let m = serde_json::json!({"from": "skein", "to": "boxB", "kind": "answer",
+                "body": answer_body(&a), "ts": "2026-12-15T10:00:00Z", "answers": a});
+            fs::write(
+                inbox.join(format!("answer.{queue}.{id}.{state}.json")),
+                m.to_string(),
+            )
+            .unwrap();
+        };
+        let quiet = [
+            ("question", "q-1", "received"),
+            ("question", "q-2", "withdrawn"),
+            ("question", "q-3", "superseded"),
+            ("disk", "d-1", "received"),
+            ("disk", "d-2", "withdrawn"),
+            ("disk", "d-3", "superseded"),
+            ("rule", "p-1", "received"),
+        ];
+        for (q, id, st) in quiet {
+            answer(q, id, st);
+        }
+        let stop = run("stop-check");
+        assert_eq!(
+            stop.status.code(),
+            Some(0),
+            "stop-check held the agent for answers that ask nothing of it: {}",
+            String::from_utf8_lossy(&stop.stderr)
+        );
+        assert!(String::from_utf8_lossy(&run("inbox").stdout)
+            .trim()
+            .is_empty());
+
+        let told = [
+            ("question", "q-4", "dismissed"),
+            ("question", "q-5", "refused"),
+            ("disk", "d-4", "approved"),
+            ("disk", "d-5", "denied"),
+            ("disk", "d-6", "refused"),
+            ("rule", "p-2", "approved"),
+            ("rule", "p-3", "refused"),
+            ("package", "k-1", "installed"),
+            ("withdraw", "x-1", "refused"),
+        ];
+        for (q, id, st) in told {
+            answer(q, id, st);
+        }
+        let stop = run("stop-check");
+        assert_eq!(stop.status.code(), Some(2), "stop-check let an answer by");
+        let said = String::from_utf8_lossy(&stop.stderr).to_string();
+        for (q, id, st) in told {
+            let a = answers_to(q, id, st);
+            assert!(
+                said.contains(&answer_body(&a)),
+                "{q} {id} {st} was not mail: {said}"
+            );
+        }
+        for (q, id, _) in quiet {
+            assert!(!said.contains(id), "{q} {id} was mail: {said}");
+        }
+    }
+
     /// **Marking a message seen waits for the mailbox's one lock, and that lock is never
     /// replaced** (SKEIN-1284).
     ///
