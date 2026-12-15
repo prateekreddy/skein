@@ -33,6 +33,18 @@ tested again. Moving the floor is still a reviewed commit. Claude Code is the on
 manages: the Codex runtime is gone (SKEIN-1511), a `codex` key in the record of a box started
 before that is passed over, and a rollout of one is refused.
 
+**A rollout is the one way to change which Claude Code a box runs** (SKEIN-1382). Nothing installs
+an agent CLI into the sandbox's own npm prefix: the in-place update command, its routes and the
+Update pane's control went in SKEIN-1655, and the launch's install of claude-code into that prefix
+whenever a box could not find one went in SKEIN-1382. A box starts only on a fleet that has Claude
+Code rolled out. On a fleet with none, a fresh one or one made before SKEIN-1372, the last step of
+bringing the fleet into line (`fleet::versions::ensure_claude`, run by every start) fetches the floor
+and the pinned TypeScript into the depot, tests the mod against them, and rolls the floor out; the
+watch moves the fleet past the floor afterwards. When no version passes, the start is refused with
+the reason, and starting again tries again. `skein login` gets it the same way first, and the
+cockpit's login terminal runs the rolled-out entry, or says there is none yet. `skein update-agents`
+is refused with a sentence pointing at Settings → Update.
+
 **A Claude Code version nothing names is let go** (SKEIN-1656; the owner confirmed this rule on
 2026-12-11). Since the
 watch fetches npm's newest above the floor, every release is a depot entry of hundreds of MB, and
@@ -85,7 +97,8 @@ which CI's `plugin` job reads too. skein fetches that version into the depot as 
 given it, and it is shown in the cockpit and never rolled out. A claude-code entry is not tested
 until it is there, and an entry tested with another TypeScript, or with none, is tested again.
 
-**Date.** 2026-10-30; Claude Code's automatic rollout and the whole of truly idle 2026-12-10.
+**Date.** 2026-10-30; Claude Code's automatic rollout and the whole of truly idle 2026-12-10; one
+way to change the CLI 2026-12-15.
 
 **Decided by.** The project owner (SKEIN-1372), with the coordinator's addition of the same day that
 a box is told about a pending version and may choose its own moment.
@@ -100,6 +113,7 @@ work, and an agent between tasks knows better than a heuristic when it is free.
 **Rules out.**
 
 - Installing or updating a CLI or toolchain in place, anywhere a box executes from.
+- Starting a box on a fleet with no Claude Code rolled out, or giving one a CLI that was not.
 - Rolling out a CLI version that has not passed its tests against the TypeScript and skein plugin
   of now (`fleet::versions::rollout` refuses).
 - Rolling out a claude-code version below `src/claude-code.version`, or writing that number
@@ -148,4 +162,10 @@ TypeScript row of `tests/ui/updatepane.mjs`. No press for Claude Code:
 `the_view_names_claudes_floor_and_offers_a_press_only_for_rust` (`src/fleet/versions.rs`),
 `a_press_is_refused_for_claude_and_kept_for_rust` (`src/bin/skein-server/versions.rs`) and the
 Claude Code row of `tests/ui/updatepane.mjs`. The in-place update command, its three routes and the
-cockpit's control for it are gone (SKEIN-1655).
+cockpit's control for it are gone (SKEIN-1655):
+`the_in_place_agent_update_is_gone_and_the_command_points_at_settings_update`
+(`tests/server/routes.rs`). One way (SKEIN-1382):
+`a_fleet_with_nothing_rolled_out_gets_its_first_claude_by_the_rollout`
+(`tests/fleet_launch/versions.rs`), `the_launch_installs_no_agent_cli_where_none_is_found`
+(`src/fleet/substrate.rs`), and the line for a CLI with nothing rolled out in
+`cockpit/test/update.test.mjs`.
