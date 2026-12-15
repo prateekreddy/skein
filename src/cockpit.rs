@@ -491,4 +491,99 @@ mod tests {
             "the header does not say how long the agent has been quiet: {said:?}"
         );
     }
+
+    /// **The Inbox's headline is the server's standing, and it counts what the list shows**
+    /// (SKEIN-1961). The page counted the rows itself, and every box in the fleet is a row, so a
+    /// quiet box made "1 needs you"; and the server's standing counted a box that ended its turn,
+    /// which the list leaves out. Here the body `/api/queue` sends is built as its route builds it,
+    /// from the server's own rows and `queue::standing`, and the page's `inboxHeadline` and its
+    /// list (`loginsAndItems(inboxItems(…))`, with `/api/health` saying the same dead login as the
+    /// login row) are run over it.
+    ///
+    /// What would make it fail: the headline taken from the rows rather than the standing (a quiet
+    /// box counted), `queue::standing` counting a row the Inbox does not list or missing one it
+    /// does (a box that ended its turn, a box's permission wait beside its prompt, a dead login),
+    /// or the standing's wire names changed on either side.
+    #[test]
+    fn the_headline_counts_what_the_inbox_lists() {
+        use crate::queue::{standing, Need, Source, Standing};
+        let boxed = |name: &str, need: Need| {
+            let mut r = decision_row(Source::Box, name, "");
+            r.need = need;
+            r
+        };
+        let quiet = vec![
+            boxed("ended-its-turn", Need::YourAttention),
+            boxed("done", Need::Done),
+            boxed("working", Need::Machine),
+            boxed("over", Need::Quiet),
+            boxed("gone", Need::Gone),
+        ];
+        let mut asking = boxed("asking", Need::You);
+        asking.blocked = "permission".into();
+        let mut prompt = decision_row(Source::Permission, "asking", "Bash: cargo test");
+        prompt.id = "p-1".into();
+        prompt.permission = Some(crate::queue::PermissionRef {
+            tool: "Bash".into(),
+            input: serde_json::json!({ "command": "cargo test" }),
+            rules: vec![],
+            rule_lines: vec![],
+            agent: String::new(),
+        });
+        let mut question = decision_row(Source::Question, "web-main", "which branch?");
+        question.id = "q-1".into();
+        let mut check = decision_row(Source::Setup, "sbx", "sbx is not installed.");
+        check.need = Need::You;
+        let login = decision_row(Source::Login, "claude", "The fleet's claude login expired.");
+        let with = |more: &[&crate::queue::Row]| {
+            let mut rows = quiet.clone();
+            rows.extend(more.iter().map(|r| (*r).clone()));
+            rows
+        };
+        let cases = [
+            with(&[]),
+            with(&[&asking]),
+            with(&[&asking, &prompt]),
+            with(&[&question]),
+            with(&[&check, &question]),
+            with(&[&login]),
+        ];
+        for rows in cases {
+            let said = standing(&rows);
+            let body = serde_json::json!({ "standing": said, "waiting": rows });
+            let dead: Vec<_> = rows
+                .iter()
+                .filter(|r| r.source == Source::Login)
+                .map(|r| serde_json::json!({ "runtime": r.name, "expired_at": "" }))
+                .collect();
+            let script = format!(
+                "{BUNDLE}\nconst body = {body};\nconst h = inboxHeadline(body.standing);\n\
+                 const items = loginsAndItems(inboxItems(body.waiting), {{ expired_logins: {} }});\n\
+                 process.stdout.write(JSON.stringify([h.calm, h.count, items.length, h.sub]));",
+                serde_json::Value::Array(dead)
+            );
+            let Ok(out) = node_eval(&script) else {
+                crate::testutil::skip("no node on this machine to run the cockpit bundle");
+                return;
+            };
+            assert!(
+                out.status.success(),
+                "the bundle would not run: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let (calm, count, listed, sub): (bool, usize, usize, String) =
+                serde_json::from_slice(&out.stdout).expect("the bundle's answer is JSON");
+            let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!(
+                calm,
+                said == Standing::Calm,
+                "the headline reads {sub:?} where the server's standing is {said:?}, over {names:?}"
+            );
+            assert_eq!(
+                count, listed,
+                "the headline counts {count} ({sub:?}, the server's {said:?}) over an Inbox listing \
+                 {listed}, over {names:?}"
+            );
+        }
+    }
 }

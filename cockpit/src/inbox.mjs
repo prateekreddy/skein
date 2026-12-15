@@ -44,6 +44,25 @@ const INBOX_KINDS = {
 // A box stopped on a permission prompt is two rows on the wire: the box, whose dialog only its
 // terminal can take, and the prompt skein's plugin carried out (`source: "permission"`), which the
 // Inbox answers. They are one ask, so while the prompt's row is there the box's is left out.
+// The Inbox's headline from the server's standing (`queue::Standing`, beside the rows on `/api/queue`
+// and the stream's `queue` event), and nothing else (SKEIN-1961). The page counted the rows itself,
+// and every box in the fleet is a row, so a fleet owing nothing could read as needing you; the
+// server counts what this list shows (`queue::standing`), once. `sub` is the line under the Inbox's
+// title, `count` the tab title's number, and `calm` whether the standing says nothing is waiting.
+// No standing yet (or one this page does not know) says nothing, rather than a guess.
+export function inboxHeadline(standing) {
+  const s = standing && typeof standing === "object" ? standing : {};
+  const n = Number.isInteger(s.rows) && s.rows > 0 ? s.rows : 0;
+  const need = `${n} need${n === 1 ? "s" : ""} you`;
+  if (s.standing === "calm") return { sub: "nothing waiting", count: 0, calm: true };
+  if (s.standing === "needs-you") return { sub: need, count: n, calm: false };
+  if (s.standing === "setup-incomplete") {
+    const f = Number.isInteger(s.faults) && s.faults > 0 ? s.faults : 0;
+    return { sub: `${f} failed check${f === 1 ? "" : "s"} · ${need}`, count: n, calm: false };
+  }
+  return { sub: "", count: 0, calm: false };
+}
+
 export function inboxItems(rows) {
   const out = [];
   const list = Array.isArray(rows) ? rows : [];
