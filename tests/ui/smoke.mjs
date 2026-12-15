@@ -63,11 +63,10 @@ async function makeFixture() {
   fs.writeFileSync(path.join(ws, "docs", "guide.md"), "# Guide\n\nBack to [the readme](../README.md).\n");
   fs.writeFileSync(path.join(ws, "docs", "nested", "deep.md"), "# Deep\n");
   fs.symlinkSync(path.join(ws, "docs"), path.join(ws, "linked"));  // a symlink to a directory
-  const bare = path.join(root, "bare-clone");
-  fs.mkdirSync(bare, { recursive: true });
   fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
-  // Each box's registry entry, in its own reports under the fleet root (SKEIN-1948).
-  for (const [name, entry] of [[BOX, { branch: "main", dir: ws }], [STOPPED, { branch: "master", dir: bare }]]) {
+  // Each box's registry entry, in its own reports under the fleet root (SKEIN-1948). No `dir`: where
+  // a box's checkout is comes from its placement record below (SKEIN-1954).
+  for (const [name, entry] of [[BOX, { branch: "main" }], [STOPPED, { branch: "master" }]]) {
     const reports = path.join(root, "fleet", ".skein", "reports", name);
     fs.mkdirSync(reports, { recursive: true });
     fs.writeFileSync(path.join(reports, "registry.json"), JSON.stringify({ ...entry, lastSeen: new Date().toISOString() }));
