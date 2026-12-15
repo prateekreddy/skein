@@ -5583,7 +5583,7 @@ mod tests {
     /// **A box that used a model skein has no price for is told so, and only that box**
     /// (SKEIN-1384).
     ///
-    /// `alpha` made a turn today on `claude-haiku-5-5`, which the price table leaves out; `beta`
+    /// `alpha` made a turn today on `claude-sonnet-5-6`, which the price table does not know; `beta`
     /// used only a priced model; `gamma`'s unpriced turn is eight days old, outside the week. Fails
     /// if the flag is dropped on its way to the file (`alpha` reads false), if it is the fleet's
     /// rather than the box's (`beta` reads true), or if a day outside the week raises it (`gamma`
@@ -5605,9 +5605,9 @@ mod tests {
             (now - chrono::Duration::days(8)).format("%Y-%m-%d")
         );
         let unpriced = |id: &str, ts: &str| {
-            turn_line(id, ts, 500, 500).replace("claude-opus-5", "claude-haiku-5-5")
+            turn_line(id, ts, 500, 500).replace("claude-opus-5", "claude-sonnet-5-6")
         };
-        assert!(crate::usage::price_of("claude-haiku-5-5").is_none());
+        assert!(crate::usage::price_of("claude-sonnet-5-6", false).is_none());
         let put = |rel: &str, body: String| {
             let p = home.join("boxes").join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -5632,7 +5632,7 @@ mod tests {
                 .iter()
                 .map(|u| u.model.as_str())
                 .collect::<Vec<_>>(),
-            vec!["claude-haiku-5-5"],
+            vec!["claude-sonnet-5-6"],
             "the fixture's unpriced model was not read as unpriced"
         );
         write_box_spend(&report).unwrap();

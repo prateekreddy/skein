@@ -135,18 +135,16 @@ pub struct Price {
 /// instead of derived from two. Cache read is most of this fleet's tokens, so that column is the one
 /// a wrong row would hurt most.
 ///
-/// `claude-opus-5-5` and `claude-sonnet-5-5` have rows of their own because the prefix rule below
-/// would otherwise price them as `claude-opus-5` and `claude-sonnet-5`. Opus 5.5 is cheaper than
-/// Opus 5 on every column; Sonnet 5.5 matches Sonnet 5 except its cache read, $0.10 against $0.20
-/// (until 2026-12-15 its row was Sonnet 5's, and read Sonnet 5.5's cache reads at double).
+/// Every minor version is a row of its own, because a minor version is a different model at a
+/// different price: Opus 5.5 is cheaper than Opus 5 on every column, and Sonnet 5.5 matches Sonnet 5
+/// except its cache read, $0.10 against $0.20. [`price_of`] lends a row to nothing but a dated
+/// snapshot of it, so a minor version the table has not met yet is unpriced, not priced as its
+/// predecessor (until 2026-12-15 a longest-prefix rule priced `claude-fable-5-2` as
+/// `claude-fable-5`, its cache reads at $1.00 rather than $0.20, SKEIN-1921).
 ///
-/// **What is deliberately absent.** `claude-haiku-5-5` has two rate cards, chosen by the length of
-/// each request's prompt (over 100,000 tokens costs 5×), and a per-model row cannot say which a
-/// turn paid. It therefore surfaces in [`UsageReport::unpriced`]. That is the honest outcome and it
-/// is the point of the mechanism: a guessed rate would produce a number that looks exactly like a
-/// known one. Nor are the retired `claude-opus-4`, `claude-opus-4-1` and `claude-sonnet-4` here,
-/// though the page prices them: a row named `claude-opus-4` would, by the prefix rule, price an
-/// unknown future `claude-opus-4-9` at $15.
+/// `claude-haiku-5-5` is not here: it has two rate cards, chosen by each request's prompt length,
+/// and is in [`PROMPT_PRICED`]. The retired `claude-opus-4`, `claude-opus-4-1` and `claude-sonnet-4`
+/// are absent because no record on this fleet names them; one that did would be reported unpriced.
 const PRICES: &[(&str, Price)] = &[
     ("claude-fable-5-2", FABLE_5_2),
     ("claude-mythos-5-2", FABLE_5_2),
@@ -232,24 +230,68 @@ const HAIKU: Price = Price {
     cache_write_1h: 2.0,
 };
 
+/// Models whose rates depend on how long each request's prompt is: `(model, the most prompt tokens
+/// the first card covers, that card, the card for a longer prompt)`.
+///
+/// From the same page, read on [`PRICES_AS_OF`]: Claude Haiku 5.5 "for prompts up to 100,000
+/// tokens" and "for prompts over 100,000 tokens", and under "Long context pricing": "A request's
+/// prompt length counts all of its input tokens, including cache reads and cache writes. Each
+/// request is priced on its own". So the card is chosen per turn, by [`long_prompt`], never per
+/// day or per model; a [`Cell`] holds the turns of one card.
+const PROMPT_PRICED: &[(&str, u64, Price, Price)] =
+    &[("claude-haiku-5-5", 100_000, HAIKU_5_5, HAIKU_5_5_LONG)];
+
+const HAIKU_5_5: Price = Price {
+    input: 0.1,
+    output: 0.5,
+    cache_read: 0.01,
+    cache_write_5m: 0.125,
+    cache_write_1h: 0.2,
+};
+const HAIKU_5_5_LONG: Price = Price {
+    input: 0.5,
+    output: 2.5,
+    cache_read: 0.05,
+    cache_write_5m: 0.625,
+    cache_write_1h: 1.0,
+};
+
+/// Is `model` the model a table row names: that name exactly, or that name and a snapshot date?
+///
+/// The fleet has carried `claude-haiku-4-5-20251001` beside `claude-haiku-4-5`, and a dated
+/// snapshot of a model is that model at that model's price. Nothing else counts: `claude-fable-5-2`
+/// is not `claude-fable-5`, nor `claude-opus-50` `claude-opus-5`. Records carry the Claude API's
+/// ids only; no transcript on this fleet has held a provider form such as `…@20250929` or
+/// `anthropic.…-v1:0`, so none is read as one.
+fn names(model: &str, row: &str) -> bool {
+    match model.strip_prefix(row) {
+        Some("") => true,
+        Some(rest) => rest.strip_prefix('-').is_some_and(|date| {
+            date.len() == 8 && chrono::NaiveDate::parse_from_str(date, "%Y%m%d").is_ok()
+        }),
+        None => false,
+    }
+}
+
+/// Does this request pay `model`'s higher card? Only for a model in [`PROMPT_PRICED`], when its
+/// prompt (input, cache read and cache write together) is over that model's threshold.
+pub fn long_prompt(model: &str, tokens: &Tokens) -> bool {
+    PROMPT_PRICED.iter().any(|(m, up_to, ..)| {
+        names(model, m) && tokens.input + tokens.cache_read + tokens.cache_write > *up_to
+    })
+}
+
 /// The price for a model id, or `None` if the table does not know it.
 ///
-/// Matching is exact, then by longest known prefix — the fleet carries
-/// `claude-haiku-4-5-20251001` beside `claude-haiku-4-5`, and a dated snapshot of a model is that
-/// model at that model's price. The prefix must end at a `-` so that a future `claude-opus-50`
-/// cannot be silently priced as `claude-opus-5`.
-pub fn price_of(model: &str) -> Option<Price> {
-    if let Some((_, p)) = PRICES.iter().find(|(m, _)| *m == model) {
-        return Some(*p);
+/// `long` is [`long_prompt`] of the turns being priced, and only a model in [`PROMPT_PRICED`] reads
+/// it. A model id is a row's only as [`names`] says: exactly, or as a dated snapshot of it.
+pub fn price_of(model: &str, long: bool) -> Option<Price> {
+    if let Some((.., short, longer)) = PROMPT_PRICED.iter().find(|(m, ..)| names(model, m)) {
+        return Some(if long { *longer } else { *short });
     }
     PRICES
         .iter()
-        .filter(|(m, _)| {
-            model.len() > m.len()
-                && model.starts_with(m)
-                && model.as_bytes().get(m.len()) == Some(&b'-')
-        })
-        .max_by_key(|(m, _)| m.len())
+        .find(|(m, _)| names(model, m))
         .map(|(_, p)| *p)
 }
 
@@ -608,6 +650,11 @@ pub struct Cell {
     #[serde(default)]
     pub session: String,
     pub model: String,
+    /// Whether these turns paid the model's higher card, [`long_prompt`]. Always false for a
+    /// model with one card; a Claude Haiku 5.5 day's turns over 100,000 prompt tokens are a cell
+    /// apart from its shorter ones.
+    #[serde(default)]
+    pub long_prompt: bool,
     pub tokens: Tokens,
     /// What these tokens cost at [`PRICES_AS_OF`]; zero for a model [`price_of`] does not know.
     /// Worked out each time a report is built, never read back from a stored one.
@@ -1180,7 +1227,9 @@ const CACHE_VERSION: u32 = 3;
 /// 6 takes skein's own calls out (SKEIN-1802): no `own`, and a cell is always a box's.
 /// 7 splits a cell by session and adds the session distributions (SKEIN-838). The digests did not
 /// change, since a session is read from a transcript's path, so a stored 6 costs a re-sum only.
-const REPORT_VERSION: u32 = 7;
+/// 8 splits a cell by rate card, [`Cell::long_prompt`] (SKEIN-1921): a stored 7's Claude Haiku 5.5
+/// cells mix both cards and cannot be priced. The digests keep each turn's counts, so again a re-sum.
+const REPORT_VERSION: u32 = 8;
 
 /// The per-transcript digests. Large, and read only by [`refresh`].
 fn digest_path() -> PathBuf {
@@ -1435,14 +1484,16 @@ pub fn refresh() -> Result<UsageReport, String> {
     Ok(report)
 }
 
-/// The deduplicated turns, as cells: day × box × session × model, with their full counts.
+/// The deduplicated turns, as cells: day × box × session × model × rate card, with their full
+/// counts. The card is [`long_prompt`], decided per turn here because it is the last place a turn's
+/// own prompt length is known.
 ///
 /// `repo_of` names each box's repo once; [`refresh`] passes [`repo_of_box`].
 fn cells_of(
     per_box: &BTreeMap<String, HashMap<u64, Turn>>,
     repo_of: impl Fn(&str) -> Option<String>,
 ) -> Vec<Cell> {
-    let mut cells: BTreeMap<(String, String, String, String), Cell> = BTreeMap::new();
+    let mut cells: BTreeMap<(String, String, String, String, bool), Cell> = BTreeMap::new();
     for (name, turns) in per_box {
         if turns.is_empty() {
             continue;
@@ -1450,11 +1501,13 @@ fn cells_of(
         let repo = repo_of(name);
         for turn in turns.values() {
             let session = format!("{:016x}", turn.session);
+            let long = long_prompt(&turn.model, &turn.tokens);
             let key = (
                 turn.day.clone(),
                 name.clone(),
                 session.clone(),
                 turn.model.clone(),
+                long,
             );
             let cell = cells.entry(key).or_insert_with(|| Cell {
                 day: turn.day.clone(),
@@ -1462,6 +1515,7 @@ fn cells_of(
                 repo: repo.clone(),
                 session,
                 model: turn.model.clone(),
+                long_prompt: long,
                 ..Default::default()
             });
             cell.tokens.add(&turn.tokens);
@@ -1494,7 +1548,9 @@ fn aggregate(
 fn summarise(cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
     let mut cells: Vec<Cell> = cells.into_iter().filter(|c| period.holds(&c.day)).collect();
     let mut totals = Totals::default();
-    let mut by_model: BTreeMap<String, (Tokens, u64)> = BTreeMap::new();
+    // Model -> (tokens, requests, cost): the cost summed over its cells, since one model's cells
+    // can be priced at two cards.
+    let mut by_model: BTreeMap<String, (Tokens, u64, f64)> = BTreeMap::new();
     let mut by_month: BTreeMap<String, (Tokens, f64)> = BTreeMap::new();
     let mut by_day: BTreeMap<String, DayRow> = BTreeMap::new();
     let mut by_box: BTreeMap<String, (BoxRow, Tokens, BTreeMap<String, ()>)> = BTreeMap::new();
@@ -1502,12 +1558,13 @@ fn summarise(cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
     let mut by_session: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
 
     for cell in &mut cells {
-        let price = price_of(&cell.model);
+        let price = price_of(&cell.model, cell.long_prompt);
         cell.cost = price.map(|p| cell.tokens.cost(&p)).unwrap_or(0.0);
         let (cost, t) = (cell.cost, cell.tokens);
         let entry = by_model.entry(cell.model.clone()).or_default();
         entry.0.add(&t);
         entry.1 += cell.turns;
+        entry.2 += cost;
         let month = by_month.entry(cell.day[..7].to_string()).or_default();
         month.0.add(&t);
         month.1 += cost;
@@ -1569,11 +1626,11 @@ fn summarise(cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
 
     let mut unpriced = Vec::new();
     let mut models = Vec::new();
-    for (model, (tokens, records)) in &by_model {
-        match price_of(model) {
-            Some(p) => models.push(ModelRow {
+    for (model, (tokens, records, cost)) in &by_model {
+        match price_of(model, false) {
+            Some(_) => models.push(ModelRow {
                 model: model.clone(),
-                cost: tokens.cost(&p),
+                cost: *cost,
                 tokens: tokens.total(),
                 priced: true,
             }),
@@ -1856,7 +1913,7 @@ mod tests {
         assert_eq!(t.cache_write_1h, 1_000_000);
         assert_eq!(t.cache_write, 2_000_000);
         // 1M at $6.25 + 1M at $10.00. A single-rate table gives $12.50 or $20.00, never this.
-        let cost = t.cost(&price_of("claude-opus-5").unwrap());
+        let cost = t.cost(&price_of("claude-opus-5", false).unwrap());
         assert!(
             (cost - 16.25).abs() < 1e-9,
             "expected $16.25 from the split, got ${cost}"
@@ -1866,11 +1923,7 @@ mod tests {
     /// Fails if an unknown model is priced at zero and folded into the total as if it were free.
     #[test]
     fn an_unknown_model_is_reported_rather_than_priced_at_zero() {
-        assert!(price_of("claude-opus-5").is_some());
-        assert!(
-            price_of("claude-haiku-5-5").is_none(),
-            "a model priced by each request's prompt length must not be given one row"
-        );
+        assert!(price_of("claude-opus-5", false).is_some());
         let mut per_box = BTreeMap::new();
         let mut turns = HashMap::new();
         turns.insert(
@@ -1899,11 +1952,11 @@ mod tests {
         assert!(!r.models[0].priced, "the model row says it was not priced");
     }
 
-    /// Opus 5.5 is priced as itself, not as Opus 5 through the prefix rule.
+    /// Opus 5.5 is priced as itself, not as Opus 5.
     #[test]
     fn opus_5_5_is_not_priced_as_opus_5() {
-        assert_eq!(price_of("claude-opus-5-5"), Some(OPUS_5_5));
-        assert_eq!(price_of("claude-opus-5"), Some(OPUS));
+        assert_eq!(price_of("claude-opus-5-5", false), Some(OPUS_5_5));
+        assert_eq!(price_of("claude-opus-5", false), Some(OPUS));
     }
 
     /// **Each row is the page's five numbers for that model** (SKEIN-844), checked against
@@ -1938,19 +1991,117 @@ mod tests {
                 cache_write_5m: *cache_write_5m,
                 cache_write_1h: *cache_write_1h,
             };
-            assert_eq!(price_of(model), Some(want), "{model}");
+            assert_eq!(price_of(model, false), Some(want), "{model}");
         }
     }
 
-    /// A dated snapshot is the model it is a snapshot of.
+    /// **Only a dated snapshot borrows its model's row; a minor version the table does not know is
+    /// unpriced** (SKEIN-1921). `claude-fable-5-2` was priced as `claude-fable-5` by the old
+    /// longest-prefix rule, its cache reads at $1.00 against $0.20, on about 98% of its tokens.
+    ///
+    /// Fails if any unknown minor version, or a suffix that only looks like a date, is lent the row
+    /// it starts with.
     #[test]
-    fn a_dated_model_id_prices_as_its_base_model() {
-        assert_eq!(price_of("claude-haiku-4-5-20251001"), Some(HAIKU));
+    fn only_a_dated_snapshot_borrows_its_models_price() {
+        assert_eq!(price_of("claude-haiku-4-5-20251001", false), Some(HAIKU));
         assert_eq!(
-            price_of("claude-opus-50"),
-            None,
-            "a longer name that is not a dated snapshot must not borrow a price"
+            price_of("claude-fable-5-2-20261201", false),
+            Some(FABLE_5_2)
         );
+        for unknown in [
+            "claude-fable-5-3",
+            "claude-opus-5-6",
+            "claude-mythos-5-3",
+            "claude-sonnet-5-6",
+            "claude-opus-50",
+            "claude-opus-5-20261399",
+            "claude-opus-5-2026120",
+            "claude-opus-5-preview",
+        ] {
+            assert_eq!(price_of(unknown, false), None, "{unknown} borrowed a row");
+        }
+        let mut per_box = BTreeMap::new();
+        let mut turns = HashMap::new();
+        turns.insert(
+            1,
+            turn_on(1, "2026-12-01", "claude-opus-5-6", (1000, 10, 0, 0)),
+        );
+        per_box.insert("boxy".to_string(), turns);
+        let r = aggregate(&per_box, Notes::default(), 1, 0, 0);
+        assert_eq!(r.unpriced[0].model, "claude-opus-5-6");
+        assert_eq!(r.totals.cost, 0.0);
+    }
+
+    /// **Claude Haiku 5.5 is priced per request, by its prompt length** (SKEIN-1921): input, cache
+    /// read and cache write together, up to 100,000 tokens at one card and over it at the other,
+    /// the figures written out from the pricing page rather than read from the constants.
+    ///
+    /// Two turns on one day and one box: one of exactly 100,000 prompt tokens (the lower card, "up
+    /// to"), one of 100,001 (the higher). Fails if the threshold is exclusive of 100,000, if cache
+    /// reads or writes are left out of the prompt, if the card is chosen per cell or per model
+    /// rather than per turn, or if the model row's cost is not the sum of both cards.
+    #[test]
+    fn haiku_5_5_pays_the_card_of_each_requests_prompt_length() {
+        let short = Price {
+            input: 0.10,
+            output: 0.50,
+            cache_read: 0.01,
+            cache_write_5m: 0.125,
+            cache_write_1h: 0.20,
+        };
+        let long = Price {
+            input: 0.50,
+            output: 2.50,
+            cache_read: 0.05,
+            cache_write_5m: 0.625,
+            cache_write_1h: 1.0,
+        };
+        assert_eq!(price_of("claude-haiku-5-5", false), Some(short));
+        assert_eq!(price_of("claude-haiku-5-5", true), Some(long));
+        assert!(!long_prompt(
+            "claude-opus-5",
+            &Tokens {
+                input: 900_000,
+                ..Default::default()
+            }
+        ));
+
+        // 1,000 input, 9,000 written to the 5-minute cache and `read` read from it: prompts of
+        // 100,000 and 100,001.
+        let haiku = |key: u64, read: u64| {
+            let mut t = turn_on(
+                key,
+                "2026-12-01",
+                "claude-haiku-5-5",
+                (1_000, 1_000, 9_000, 0),
+            );
+            t.tokens.cache_read = read;
+            t
+        };
+        let (at, over) = (haiku(1, 90_000), haiku(2, 90_001));
+        assert!(!long_prompt(&at.model, &at.tokens));
+        assert!(long_prompt(&over.model, &over.tokens));
+        let mut per_box = BTreeMap::new();
+        per_box.insert("boxy".to_string(), HashMap::from([(1, at), (2, over)]));
+        let r = aggregate(&per_box, Notes::default(), 1, 0, 0);
+        let want = (1_000.0 * 0.10
+            + 1_000.0 * 0.50
+            + 9_000.0 * 0.125
+            + 90_000.0 * 0.01
+            + 1_000.0 * 0.50
+            + 1_000.0 * 2.50
+            + 9_000.0 * 0.625
+            + 90_001.0 * 0.05)
+            / 1_000_000.0;
+        assert!(r.unpriced.is_empty(), "{:?}", r.unpriced);
+        assert!(
+            (r.totals.cost - want).abs() < 1e-12,
+            "{} != {want}",
+            r.totals.cost
+        );
+        assert_eq!(r.cells.len(), 2, "one cell per card");
+        assert!((r.models[0].cost - want).abs() < 1e-12);
+        assert!(r.models[0].priced);
     }
 
     /// Fails if `<synthetic>` is counted as a model — it would appear as an unpriced one.
@@ -2409,7 +2560,7 @@ mod tests {
             100
         );
         assert_eq!(cell("2026-11-03", "claude-opus-5").repo, None);
-        let priced = a.tokens.cost(&price_of("claude-haiku-4-5").unwrap());
+        let priced = a.tokens.cost(&price_of("claude-haiku-4-5", false).unwrap());
         assert!((a.cost - priced).abs() < 1e-12 && a.cost > 0.0);
     }
 
