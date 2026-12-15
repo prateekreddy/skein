@@ -4,33 +4,13 @@ on:
   # Branches only. A `v*` tag is gated by `release.yml`, which calls this whole workflow through
   # `workflow_call` below and publishes nothing unless every job here passes on the tagged commit —
   # so a tag push runs these gates once, as the release's precondition, rather than twice.
+  #
+  # Every branch but `try/**`: a push there asks `try.yml` to run ONE test N times, and running the
+  # whole of this beside it would spend the minutes that workflow exists to save (SKEIN-1904).
   push:
-    branches: ["**"]
+    branches: ["**", "!try/**"]
   pull_request:
   workflow_call:
-
-# **The bubblewrap the `test` and `coverage` jobs build, pinned once for both (SKEIN-1217).** An exact upstream release, and the sha256 of its tarball, which each job checks
-# before it builds.
-#
-# Why build one at all: `ubuntu-24.04` ships bubblewrap 0.9.0, which answers `bwrap: Unknown option
-# --overlay-src` — overlays arrived in 0.10. On that bwrap `src/box-session.sh` takes its read-only
-# `~/.local` fallback every time, so the path every real box takes (the copy-on-write overlay, the
-# write redirected to its upper layer, `fleet_launch` end to end) ran nowhere in CI (SKEIN-1216).
-#
-# Why 0.11.2: the fleet substrate runs 0.11.1, and 0.11.2 is that series' last release — its one
-# change is a fix for setuid mode (CVE-2026-41163), which neither a box nor this runner uses. 0.12
-# and 0.13 change how sandbox setup resolves symlinks and remounts, which would put CI on a bwrap
-# that behaves unlike the one the fleet runs; move this when the substrate moves.
-#
-# The checksum is the one upstream published beside the release, `bubblewrap-0.11.2.tar.xz.sha256sum`,
-# and it matched the tarball downloaded and hashed independently, and GitHub's own asset digest.
-#
-# The fallback is not lost by this. The test in `tests/isolation_bwrap/homes.rs` named
-# `a_bwrap_with_no_overlay_falls_back_to_read_only_rather_than_to_empty_or_to_shared`
-# forces it on any bwrap, this one included, so both of the launcher's branches run here.
-env:
-  BWRAP_VERSION: "0.11.2"
-  BWRAP_SHA256: "69abc30005d2186baf7737feacd8da35633b93cf5af38838ecff17c5f8e924f6"
 
 # **The shape: five jobs that run side by side, and nothing waits on anything (SKEIN-1228).**
 #
@@ -64,16 +44,17 @@ env:
 # out of a no-skip run would be a second definition of the gate — which is why SKEIN-1228 kept the
 # two runs apart, and why the switch went to the coverage run rather than into `test`.
 #
-# The two long scripts both jobs share — the pinned bubblewrap's build and its overlay proof — are
-# written once, as a YAML anchor (`run: &name`) in the `test` job and an alias (`run: *name`) in
-# `coverage`, so the two cannot drift apart on what building or proving bwrap is. The one-line
-# steps are written out in each job, the apt line deliberately: `tests/platform_gates.rs` reads it
-# per job to hold every job that runs the suite to at least what the `coverage` job installs.
+# The machine both jobs run the suite on — tmux, the pinned bubblewrap built and proved, the npm
+# prefix, node, Playwright's chromium — is one composite action, `.github/actions/suite-machine`,
+# which `try.yml` uses as well, so the three cannot drift apart on what that machine is (SKEIN-1904).
+# It replaced a YAML anchor here that a second workflow could not reach. `tests/platform_gates.rs`
+# reads its apt line into each job that uses it, to hold every job that runs the suite to at least
+# what the `coverage` job installs.
 #
 # **Every job runs on `ubuntu-24.04`, named rather than `ubuntu-latest` (SKEIN-1275).**
 # `ubuntu-latest` moves to the next Ubuntu on GitHub's schedule — from 2026-10-19, with a notice on
 # every job saying so — and this file argues from 24.04 in two places: the bubblewrap it ships
-# (0.9.0, above) and `kernel.apparmor_restrict_unprivileged_userns=1`, which the `test` job turns off.
+# (0.9.0, as the `suite-machine` action says) and `kernel.apparmor_restrict_unprivileged_userns=1`, which the suite's machine turns off.
 # A runner that changed under those arguments would make them wrong without a line here changing.
 # Move the pin on purpose, and re-read both when you do.
 #
@@ -120,6 +101,15 @@ jobs:
       # and `CONTRIBUTING.md` stop naming the set `tools/gates.sh` defines, in either direction,
       # and it fails when a step here names a gate the list marks as deliberately not-for-CI.
       - run: tools/gates.sh run gate-list-check
+      # **A try file never lands** (SKEIN-1904). `.ci-try.toml` tells `try.yml` which one test to
+      # loop on a `try/**` branch, and this workflow does not run there; anywhere it does run — a
+      # `lane/` or `ci/` branch, a pull request, master — the file is one that leaked out of a try
+      # branch, and a merge would carry it onto master. CONTRIBUTING.md, "Trying one test on CI".
+      - run: |
+          if [ -e .ci-try.toml ]; then
+            echo "::error file=.ci-try.toml::a try file is on this branch; it belongs on try/** only — git rm .ci-try.toml"
+            exit 1
+          fi
       - run: tools/gates.sh run fmt
       # `--all` as well as `--all-targets`: the workspace's other crate is `warden/`, and a gate
       # that lints one of two crates says less than it appears to.
@@ -270,127 +260,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: suite
-      # bubblewrap, so the isolation cover is exercised against a real namespace rather than skipped.
-      # The test skips with a message where bwrap cannot make one, which keeps a constrained runner
-      # green — and that is exactly the outcome this line exists to stop being the normal one.
-      # tmux for the same reason: `tests/common/mod.rs`'s REQUIREMENTS lists it for `lib`,
-      # `fleet_launch`, `fleet_move` and `server`, and whether the runner image carries it was
-      # written down nowhere (SKEIN-1094). Installing it makes the question moot rather than
-      # answered. `every_job_that_runs_the_suite_installs_every_package_the_coverage_job_does` in
-      # `tests/platform_gates.rs` keeps this line from falling behind the coverage job's again.
-      #
-      # bubblewrap is no longer apt's (SKEIN-1217): the step after this builds the release pinned
-      # in `env:` at the top of this file, and the rest of this line is what that build needs —
-      # meson and ninja to drive it, libcap for bwrap's capability handling, pkg-config to find it.
-      # Apt's 0.9.0 is left off rather than shadowed, so there is no older bwrap on this machine
-      # for anything to fall back to without saying so.
-      - run: sudo apt-get update && sudo apt-get install -y tmux meson ninja-build libcap-dev pkg-config
-      # The pinned bubblewrap, from upstream's release tarball, checked against the sha256 in `env:`
-      # before a byte of it is unpacked. The same shape as the gitleaks step in the `check` job: what
-      # runs here is exactly what was checked. Not cached, deliberately: the build is seconds, and a
-      # cached binary would be one this run never checked. Man pages, completions, SELinux and
-      # upstream's own tests are switched off because nothing here uses them and each is a build
-      # dependency.
-      #
-      # Installed into `/usr/local`, and nowhere of this job's own choosing, because of the
-      # launcher: `src/box-session.sh` pins its PATH to the system default
-      # (`export PATH=/usr/local/sbin:/usr/local/bin:...`) before it looks for bwrap, so a bwrap
-      # put first on the RUNNER's PATH from `$RUNNER_TEMP` passed every proof here and was then
-      # "not installed in this sandbox" to every box `fleet_launch` started. `/usr/local/bin` is on
-      # both PATHs, and first on the launcher's.
-      - run: &bwrap-build |
-          curl -fsSL -o "$RUNNER_TEMP/bwrap.tar.xz" \
-            "https://github.com/containers/bubblewrap/releases/download/v$BWRAP_VERSION/bubblewrap-$BWRAP_VERSION.tar.xz"
-          echo "$BWRAP_SHA256  $RUNNER_TEMP/bwrap.tar.xz" | sha256sum -c -
-          tar -xJf "$RUNNER_TEMP/bwrap.tar.xz" -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP/bubblewrap-$BWRAP_VERSION"
-          meson setup _build --prefix=/usr/local -Dman=disabled -Dselinux=disabled \
-            -Dtests=false -Dbash_completion=disabled -Dzsh_completion=disabled
-          meson compile -C _build
-          sudo meson install -C _build
-      # Installing bubblewrap is NOT enough, and believing it was cost 27 days of red master.
-      # `ubuntu-24.04` ships `kernel.apparmor_restrict_unprivileged_userns=1`, which refuses the
-      # unprivileged user namespace bwrap needs. So bwrap installs, runs, and dies — and a guard
-      # that asked "is bwrap on PATH" saw nothing wrong. SKEIN-549.
-      # `|| true` deliberately: on a kernel without AppArmor the key does not exist, and
-      # unprivileged namespaces are then already allowed — failing the job there would be a false
-      # red. The next step is the real gate, and it cannot be fooled by this one succeeding.
-      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-      # And prove it, here, before anything depends on it. This is the exact predicate every
-      # isolation guard in the suite uses (`src/testutil.rs::bwrap_works` and its two siblings), so
-      # a green step here means none of them can silently skip. Asserting it in the log instead
-      # would not work: `cargo test` captures a PASSING test's output, and a skipped test passes —
-      # the reason the skips were invisible in the first place.
-      - run: bwrap --dev-bind / / -- /bin/true
-      # **And that it is the pinned bwrap, and that it overlays** (SKEIN-1217). The launcher's own
-      # probe (`src/box-session.sh`, the `bwrap ... --overlay-src ... --tmp-overlay` it runs before
-      # choosing a branch) is quiet by design: a bwrap that cannot overlay makes it print one
-      # sentence into a stderr the tests capture and take the read-only fallback — and every test
-      # has a branch for that, so the suites would go on passing on it. That is how CI ran 0.9.0
-      # without anyone learning the overlay was untested. So the version and the path are
-      # asserted by name — on this job's PATH and on the one the launcher pins, read out of
-      # `src/box-session.sh` rather than copied here, which are not the same PATH and once found
-      # different bwraps — and the overlay is made here, the same pair of options the launcher
-      # uses, and a write inside it must land in the upper layer and leave the lower one alone.
-      - run: &bwrap-overlays |
-          command -v bwrap
-          bwrap --version
-          test "$(command -v bwrap)" = /usr/local/bin/bwrap \
-            || { echo "the bwrap on PATH is not the pinned build" >&2; exit 1; }
-          launcher_path=$(sed -n 's/^export PATH=\(.*\)$/\1/p' src/box-session.sh)
-          test "$(PATH="$launcher_path" sh -c 'command -v bwrap')" = /usr/local/bin/bwrap \
-            || { echo "the launcher's PATH ($launcher_path) does not find the pinned build" >&2; exit 1; }
-          test "$(bwrap --version)" = "bubblewrap $BWRAP_VERSION" \
-            || { echo "the bwrap on PATH is not bubblewrap $BWRAP_VERSION" >&2; exit 1; }
-          lower="$RUNNER_TEMP/overlay-proof"
-          mkdir -p "$lower"
-          bwrap --dev-bind / / --overlay-src "$lower" --tmp-overlay "$lower" -- /bin/true
-          bwrap --dev-bind / / --overlay-src "$lower" --tmp-overlay "$lower" -- \
-            /bin/sh -c 'touch "$1/written" && test -e "$1/written"' sh "$lower"
-          test ! -e "$lower/written" \
-            || { echo "a write inside the overlay reached its lower layer" >&2; exit 1; }
-          echo "bubblewrap $BWRAP_VERSION overlays: the write inside landed in the upper layer only"
-      # **An npm prefix for the launcher to cover** (SKEIN-898). A box runs its agent from
-      # `/usr/local/share/npm-global`, owned by the user the box runs as, and the launcher binds it
-      # read-only; `isolation_bwrap` proves that cover by showing a write lands there without it.
-      # The runner image has no such directory, so the test used to skip here on every run and was
-      # excused by name. It is the `npm-prefix` capability now (`tests/common/mod.rs`), which scopes
-      # the whole binary — so the prefix is made, owned by this job's user as a box's is.
-      - run: &npm-prefix sudo install -d -o "$(id -un)" /usr/local/share/npm-global
-      # Node BEFORE `cargo test`, because `cargo test` shells out to it: `cockpit::tests::
-      # the_cockpit_bundle_is_not_stale` runs `node cockpit/build.mjs --check`, and the suites
-      # listed in `tests/browser_suites.rs` run from there too. It passed only because the runner image preinstalls some
-      # node — never the version pinned here, so the suites ran on a toolchain nothing declared.
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-      # **The browser tier, which CI has never once run.**
-      #
-      # `tests/browser_suites.rs` runs the suites that need Playwright's chromium and skips them
-      # with a printed reason when it is absent. That skip is right for somebody building skein —
-      # a 150 MB download is not a reasonable build dependency — and it was wrong here: every green
-      # run in this repository's history skipped `actfail, connections, onboarding, review, smoke,
-      # updatepane`, the two largest included, so "a dead page cannot pass every other check" held
-      # for the node tier only. The whole argument of that file is that a check nothing invokes is a
-      # check that does not exist, and CI was the place it was not invoked (SKEIN-567).
-      #
-      # `npm install`, not `npm ci`: `tests/ui/package-lock.json` is gitignored (.gitignore:4), so
-      # there is no lockfile here to install from.
-      - run: npm install
-        working-directory: tests/ui
-      # Cached because the download is the entire cost — the browser is ~150 MB and the suites
-      # themselves are about a minute. Keyed on `package.json`, which is what pins the playwright
-      # version; a miss re-downloads, which is the same as today's every-run cost and no worse.
-      - uses: actions/cache@v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('tests/ui/package.json') }}
-      # `--with-deps` installs chromium's system libraries too. On a runner that is the supported
-      # path and it has the sudo to do it; inside a skein box it is not (see tests/ui/README.md,
-      # where the libraries have to be asked for through the substrate instead). A cache hit still
-      # runs this, and it is then a no-op for the browser and a fast apt check for the libraries.
-      - run: npx playwright install --with-deps chromium
-        working-directory: tests/ui
+      # The machine the suite needs not to skip — tmux, the pinned bubblewrap built and proved, the
+      # npm prefix, node, Playwright's chromium — set up by the one action `coverage` and `try.yml`
+      # use too, where each step's reason is written (SKEIN-1904).
+      - uses: ./.github/actions/suite-machine
       # **The precondition of two tests in the gate below, asserted before them rather than skipped
       # inside them.** `upstream/sync` is a submodule and the two drift guards that read it return
       # early when it is not checked out — and a skipped test PASSES, which `cargo test` then hides.
@@ -528,14 +401,14 @@ jobs:
   # `python3 tools/coverage-check.py rust` — `gate-list-check` counts a tool a workflow step runs as
   # run, which is what lets this one live outside the list.
   #
-  # **The setup is the `test` job's, step for step, the two long scripts by alias.** A number is
+  # **The setup is the `test` job's: the same `suite-machine` action.** A number is
   # only comparable with the floor if it comes from the same suite the floor was measured on, and
   # that was a machine where every requirement in `tests/common/mod.rs` was present — bwrap able to
   # make a namespace, tmux, node, and Playwright's chromium. Leave one out here and its tests skip,
   # the number drops a point or two, and the job goes red about the runner rather than the change.
-  # The reasons for each step are on the `test` job's copy of it above. That includes the pinned
-  # bubblewrap (SKEIN-1217): the floor is measured where the launcher overlays `~/.local`, which is
-  # what a fleet does, so this job builds the same release, from the same `env:` pin, and proves it.
+  # The reasons for each step are in that action. That includes the pinned bubblewrap (SKEIN-1217):
+  # the floor is measured where the launcher overlays `~/.local`, which is what a fleet does, so
+  # this job builds the same release, from the same pin, and proves it.
   coverage:
     runs-on: ubuntu-24.04
     steps:
@@ -553,23 +426,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
-      - run: sudo apt-get update && sudo apt-get install -y tmux meson ninja-build libcap-dev pkg-config
-      - run: *bwrap-build
-      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-      - run: bwrap --dev-bind / / -- /bin/true
-      - run: *bwrap-overlays
-      - run: *npm-prefix
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-      - run: npm install
-        working-directory: tests/ui
-      - uses: actions/cache@v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('tests/ui/package.json') }}
-      - run: npx playwright install --with-deps chromium
-        working-directory: tests/ui
+      - uses: ./.github/actions/suite-machine
       # Cockpit first: it takes seconds, so a drop there is reported before the long Rust run —
       # and the Rust run still happens when the cockpit's fails, because one run that reports both
       # numbers beats two that each report the first.
