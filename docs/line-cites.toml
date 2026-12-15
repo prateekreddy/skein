@@ -1672,18 +1672,18 @@ line = "Unusable { why, refused } => HealthCheck::unsatisfied("
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/jobs.rs:22"]
-line = "//! **The job runs inside the box, as the wrapper's own child.** A crossing (`place::argv`'s"
+line = "//! **The job runs inside the box, as the wrapper's own child.** The wrapper is a child of the box's"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:176"]
+["src/jobs.rs:177"]
 line = "pub fn view_path(state: &Path) -> PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:1226"]
+["src/jobs.rs:1227"]
 line = "pub fn schedule("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:2370"]
+["src/jobs.rs:2371"]
 line = "pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -1719,15 +1719,15 @@ cited_by = ["docs/designs/one-outbox.md"]
 line = "history: home.join(\"memory-history\").join(repo),"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/place/argv.rs:197"]
-line = "\"{}{}{}{}exec env \\\"${{skein_odd[@]}}\\\" SKEIN_IN_BOX=1 {} -- \\"
+["src/place/argv.rs:200"]
+line = "\"{}{}{}{}{}exec env \\\"${{skein_odd[@]}}\\\" SKEIN_IN_BOX=1 {} -- \\"
 cited_by = ["docs/threat-model.md"]
 
-["src/place/argv.rs:460"]
+["src/place/argv.rs:514"]
 line = "\"export HOME={} SKEIN_BOX={} SANDBOX_VM_ID={} PATH={} && cd {} && {script}\","
 cited_by = ["docs/threat-model.md"]
 
-["src/place/argv.rs:533"]
+["src/place/argv.rs:587"]
 line = "pub fn interactive_argv(&self, script: &str) -> Vec<String> {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2290,15 +2290,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=${encodeURIComponent(dir)}`); }"
 cited_by = ["docs/recovery-survey.md"]
 
-["tests/common/mod.rs:998"]
+["tests/common/mod.rs:1000"]
 line = "pub fn env_pins() -> EnvPins {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1036"]
+["tests/common/mod.rs:1038"]
 line = "/// Set `name` to `value`, or remove it when there is no value."
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1050"]
+["tests/common/mod.rs:1052"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 

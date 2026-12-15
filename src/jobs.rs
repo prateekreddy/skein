@@ -19,10 +19,11 @@
 //!   launcher binds read-only into the box beside `resources.json`: an *artifact*. The wrapper
 //!   waits on it and runs its command when its job reads `granted`.
 //!
-//! **The job runs inside the box, as the wrapper's own child.** A crossing (`place::argv`'s
-//! `nsenter`) enters the box's namespaces and not its cgroup, so a command skein started from
-//! outside would run outside the box's memory ceiling and floor (`fleet::box_cgroup`). The wrapper
-//! is a child of the box's own shell, and a child cannot leave its parent's cgroup by forking.
+//! **The job runs inside the box, as the wrapper's own child.** The wrapper is a child of the box's
+//! own shell, and a child cannot leave its parent's cgroup by forking, so the job is under the
+//! box's memory ceiling and floor (`fleet::box_cgroup`) by birth. A command skein starts from
+//! outside gets there only because a crossing joins the box's cgroup before its `nsenter`
+//! (`place::argv`'s `join`, SKEIN-1902), and only where that write is allowed.
 //!
 //! **What a box's file can and cannot do.** It can add a job of its own, and mark one of its own
 //! `cancelled` or `done`. It cannot place, rank or grant anything: the file is read into

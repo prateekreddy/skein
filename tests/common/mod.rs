@@ -293,9 +293,11 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // `jq` because the browser request pass reads the package queue through it (SKEIN-1341).
     // `flock` because the shim's install lock is one, and the test that serialises two auto-installs
     // (`versions.rs`, SKEIN-1431) skips without it.
+    // `cgroups` because a crossing's process is shown to be in its box's real cgroup, held by the
+    // in-use scan and ended by the box's `cgroup.kill` (`crosscg.rs`, SKEIN-1902).
     (
         "fleet_launch",
-        &[BWRAP, TMUX, GIT, GH, PYTHON3, JQ, FLOCK, SCRIPT],
+        &[BWRAP, TMUX, GIT, GH, PYTHON3, JQ, FLOCK, SCRIPT, CGROUPS],
     ),
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),
     // `curl` because the git shim's reachability probe IS a curl call: the two tests that drive the
