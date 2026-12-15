@@ -429,7 +429,55 @@ fn install_file(sandbox: &str, path: &str, body: &str) -> Result<(), String> {
         sh_quote(path)
     );
     // The fleet sandbox itself, not a box inside it — no namespace to enter.
-    own_sandbox(sandbox).write(&script, body.as_bytes(), Duration::from_secs(30))
+    own_sandbox(sandbox)
+        .write(&script, body.as_bytes(), Duration::from_secs(30))
+        .map_err(|why| install_failed(sandbox, path, dir, &why))
+}
+
+/// What [`install_file`] says when the write failed: the file, what it should be, and what is in
+/// its way when this process can see that (SKEIN-1905).
+///
+/// **The shell's words alone name nothing.** On a sandbox whose coreutils are uutils (Ubuntu
+/// 26.04), `mkdir -p <dir>` where `<dir>` is a plain file says `mkdir: Already exists` — no path —
+/// and that reached the `repairs` check and `server-started.json` as the whole reason. So the path
+/// and what was expected there lead, and the shell's words follow in brackets. Where this process
+/// stands in the sandbox, it looks for the component of the path that is not a directory, which is
+/// the cause in every case seen, rather than leaving the person to find it.
+fn install_failed(sandbox: &str, path: &str, dir: &str, why: &str) -> String {
+    let why = why.trim();
+    let blocker = crate::place::standing_in(sandbox)
+        .is_ok()
+        .then(|| not_a_directory_on(path))
+        .flatten();
+    match blocker {
+        Some(b) if b == path => format!(
+            "{path} should be a file of mode 755 that skein installs, but a directory is there \
+             ({why})"
+        ),
+        Some(b) => format!(
+            "{path} should be a file of mode 755 that skein installs in the directory {dir}, but \
+             {b} is not a directory ({why})"
+        ),
+        None => format!(
+            "{path} should be a file of mode 755 that skein installs in the directory {dir}, and \
+             writing it failed: {why}"
+        ),
+    }
+}
+
+/// The first thing on the way to `path` that is there and is not a directory — or `path` itself
+/// when it is a directory, where a file belongs. `None` when nothing in the way can be seen.
+fn not_a_directory_on(path: &str) -> Option<String> {
+    let target = std::path::Path::new(path);
+    if target.is_dir() {
+        return Some(path.to_string());
+    }
+    let mut ancestors: Vec<&std::path::Path> = target.ancestors().skip(1).collect();
+    ancestors.reverse();
+    ancestors
+        .into_iter()
+        .find(|a| a.exists() && !a.is_dir())
+        .map(|a| a.display().to_string())
 }
 
 #[cfg(test)]
@@ -648,6 +696,43 @@ mod tests {
             std::fs::metadata(&hooks).unwrap().permissions().mode() & 0o777,
             0o755,
             "the file made 644 was not made executable again"
+        );
+    }
+
+    /// **A launcher that could not be installed says which file, what it should be, and what is in
+    /// its way** (SKEIN-1905). The fleet's `.skein` is a plain file here, so the `mkdir -p` the
+    /// install runs fails; on uutils its words are `mkdir: Already exists` and nothing else, which
+    /// is what the `repairs` check and `server-started.json` used to carry. Driven through the seam
+    /// with the production script, so the shell really fails on the real path.
+    ///
+    /// What would make this fail: the error going back to the shell's words alone, or the search
+    /// for what is in the way naming the wrong component (or none).
+    #[test]
+    fn an_install_that_failed_names_the_file_and_what_is_in_its_way() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        let root = home.join("fleet");
+        env.set("SKEIN_FLEET_ROOT", &root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(".skein"), "not a directory").unwrap();
+        let _stood_in = crate::place::seam::install(Box::new(|argv: &[String]| {
+            let script = argv.last().cloned().unwrap_or_default();
+            Some(vec!["sh".to_string(), "-c".into(), script])
+        }));
+
+        let said = install_launcher("skein-fleet").expect_err("an install over a file succeeded");
+        let dot = root.join(".skein");
+        assert!(
+            said.starts_with(&format!(
+                "{} should be a file of mode 755 that skein installs in the directory {}, but {} \
+                 is not a directory (",
+                box_session_path(),
+                dot.display(),
+                dot.display()
+            )),
+            "{said}"
         );
     }
 
