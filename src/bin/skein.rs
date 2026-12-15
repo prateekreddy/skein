@@ -1270,10 +1270,11 @@ fn cmd_doctor() -> Result<(), String> {
     // it is the same question in another resource: whether one box can take the others down. The
     // answer is in each box's placement record, as the ceiling's is, because the launcher's own
     // sentence about it goes to a stderr a successful start drops (SKEIN-846). The workshop box is
-    // outside the wall by design, and is named as that rather than as a fault.
+    // outside the wall by design, and is named as that rather than as a fault. A box whose record
+    // does not say is not known to be behind it, and is a warning rather than counted as behind it
+    // (SKEIN-1915).
     {
-        let (unscoped, workshop) = skein::health::unscoped_boxes();
-        let s = skein::health::signals_health(&unscoped, &workshop);
+        let s = skein::health::signals_health(&skein::health::unscoped_boxes());
         let mark = match s.level {
             skein::health::Level::Satisfied => OK,
             skein::health::Level::Unsatisfied => BAD,

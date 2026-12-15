@@ -313,6 +313,27 @@ pub fn signals_from_launch(out: &str) -> Option<String> {
     first_said(out, crate::scope::FACT)
 }
 
+/// What a running box's row says of the signal wall when its record holds no `SKEIN_SIGNALS`
+/// (SKEIN-1915): a launcher from before the fact, so nothing says which side of the wall the box is
+/// on. Never a word the launcher prints, so it cannot be mistaken for one of its answers.
+pub const SIGNALS_UNRECORDED: &str = "unrecorded";
+
+/// The signal-wall word for a running box's row, from its placement record (SKEIN-1915).
+///
+/// The record's own answer when it has one. When it has none, the box started on a launcher from
+/// before `SKEIN_SIGNALS`, and an empty answer once read as a box behind the wall: `skein doctor`
+/// said every box was, over boxes that had never been asked. So a silent record is
+/// [`SIGNALS_UNRECORDED`] — except for the workshop box, which that same launcher already said was
+/// the workshop as `SKEIN_EXPOSURE workshop`: `box-session.sh` decides both words from the one
+/// `SKEIN_BOX_PRIVILEGED`, so a box whose exposure is `workshop` was outside the wall by design.
+pub fn signals_on_row(rec: &crate::place::PlaceRecord) -> String {
+    match (&rec.signals, rec.exposure.as_deref()) {
+        (Some(said), _) => said.clone(),
+        (None, Some("workshop")) => "workshop".to_string(),
+        (None, _) => SIGNALS_UNRECORDED.to_string(),
+    }
+}
+
 /// Why a box's signals are not walled in, when they are not and nobody chose that: the reason
 /// after `unscoped`, or `None` for `scoped`, `workshop`, and a launcher that did not say.
 pub fn signals_unscoped(signals: &str) -> Option<&str> {

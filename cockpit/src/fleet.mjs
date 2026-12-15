@@ -95,8 +95,14 @@ const fleetResumeFailed = code => `New conversation: claude --continue exited ${
 // "unscoped <why>", SKEIN-1901). Said on the hint line, as a restart that failed to resume is: the
 // box works, and its state is its own. `no-skein` is the launcher's word for a fleet with no skein
 // where every box looks for it; anything else is the kernel's reason, in the helper's words. The
-// workshop box (`signals` "workshop") is outside the wall by design and gets no line.
+// workshop box (`signals` "workshop") is outside the wall by design and gets no line. A running box
+// whose launcher did not say (`signals` "unrecorded", SKEIN-1915) is not known to be behind the wall
+// and says so, as `skein doctor`'s `signals` line does, rather than reading as a box behind it.
 function fleetUnscoped(signals) {
+  if (signals === "unrecorded") {
+    return "Not known to be behind the signal wall: this box started before skein recorded which side "
+      + "of the wall a box is on. Its next start puts it behind it.";
+  }
   const m = /^unscoped(?: (.*))?$/.exec(typeof signals === "string" ? signals.trim() : "");
   if (!m) return "";
   const why = (m[1] || "").trim();
