@@ -32,13 +32,16 @@ pub enum Mount {
     Bind { from: String, to: String },
     /// `--remount-ro <at>`: what is mounted at `at` made read-only.
     RemountRo(String),
+    /// `--ro-bind-data <fd> <at>` of an empty descriptor: an empty, read-only file over `at`,
+    /// kept by bwrap itself, so there is no source a box could reach by another path.
+    EmptyFile(String),
 }
 
 impl Mount {
     /// Where in the box this mount lands.
     pub fn at(&self) -> &str {
         match self {
-            Mount::Tmpfs(at) | Mount::RemountRo(at) => at,
+            Mount::Tmpfs(at) | Mount::RemountRo(at) | Mount::EmptyFile(at) => at,
             Mount::RoBind { to, .. } | Mount::Bind { to, .. } => to,
         }
     }
@@ -46,7 +49,10 @@ impl Mount {
     /// Whether this takes something away from the box rather than giving it something. Leaving a
     /// cover out widens what a box reaches, so a cover that cannot be rendered stops the start.
     pub fn covers(&self) -> bool {
-        matches!(self, Mount::Tmpfs(_) | Mount::RemountRo(_))
+        matches!(
+            self,
+            Mount::Tmpfs(_) | Mount::RemountRo(_) | Mount::EmptyFile(_)
+        )
     }
 
     /// The bwrap words this mount is.
@@ -54,6 +60,7 @@ impl Mount {
         match self {
             Mount::Tmpfs(at) => vec!["--tmpfs", at],
             Mount::RemountRo(at) => vec!["--remount-ro", at],
+            Mount::EmptyFile(at) => vec!["--ro-bind-data", "<empty>", at],
             Mount::RoBind { from, to } => vec!["--ro-bind", from, to],
             Mount::Bind { from, to } => vec!["--bind", from, to],
         }
@@ -72,6 +79,10 @@ pub enum Check {
     RealFile(String),
     /// Made by the launcher as a directory only this uid can enter, then `[ -d ]`.
     Made(String),
+    /// Made by the launcher with `mkdir -p` if missing, then `[ -d ]`.
+    Ensured(String),
+    /// `[ -S <path> ]`: a socket.
+    Socket(String),
 }
 
 impl Check {
@@ -81,6 +92,8 @@ impl Check {
             Check::RealDir(p) => ("own", p),
             Check::RealFile(p) => ("file", p),
             Check::Made(p) => ("made", p),
+            Check::Ensured(p) => ("mkdir", p),
+            Check::Socket(p) => ("socket", p),
         }
     }
 }
@@ -112,8 +125,39 @@ pub struct CoverOf<'a> {
     /// This box's repository store, and the master copy of a repo that lives only on this machine.
     pub store: &'a str,
     pub master: &'a str,
-    /// The workshop box, which gets no cover at all.
+    /// The workshop box, which gets no mount cover, no `/run` cover and no shell-environment cover.
     pub privileged: bool,
+    /// A box running another machine's job (SKEIN-1742): no Docker, no peer network.
+    pub visiting: bool,
+    /// The sandbox user's `HOME`, which the peer registry is under; empty binds no peer network.
+    pub home: &'a str,
+    /// The sandbox's per-user runtime directory ([`runtime_dir`]); empty covers none.
+    pub runtime_dir: &'a str,
+    /// The file the sandbox has every bash source ([`shell_env_file`]); empty covers none.
+    pub shell_env_file: &'a str,
+}
+
+/// The sandbox's per-user runtime directory: `$SKEIN_RUNTIME_DIR`, a test's seam that nothing in
+/// production sets, else `/run/user/<uid>`. skein runs in the sandbox as the uid every box runs
+/// as, so its own uid is the boxes'.
+pub fn runtime_dir() -> String {
+    match std::env::var("SKEIN_RUNTIME_DIR") {
+        Ok(dir) if !dir.is_empty() => dir,
+        // SAFETY: getuid has no preconditions and cannot fail.
+        _ => format!("/run/user/{}", unsafe { libc::getuid() }),
+    }
+}
+
+/// The sandbox's persistent-environment file, which every bash in it sources.
+pub const SHELL_ENV_FILE: &str = "/etc/sandbox-persistent.sh";
+
+/// [`SHELL_ENV_FILE`], or `$SKEIN_SHELL_ENV_FILE`: a test's seam, since the real file is the live
+/// sandbox's and must not be written. Nothing in production sets it.
+pub fn shell_env_file() -> String {
+    match std::env::var("SKEIN_SHELL_ENV_FILE") {
+        Ok(file) if !file.is_empty() => file,
+        _ => SHELL_ENV_FILE.to_string(),
+    }
 }
 
 /// `dirname`, for the absolute paths skein builds.
@@ -141,6 +185,12 @@ fn plain(path: &str) -> bool {
 /// `<x>/repos/<id>/store/shared-home` for a store at `<x>/repos/<id>/store/data` (or `.claude`,
 /// from before SKEIN-1330). `None` for a store of any other shape, which keeps them inside itself.
 pub fn managed_shared_home(store: &str) -> Option<String> {
+    managed_store_dir(store).map(|dir| format!("{dir}/shared-home"))
+}
+
+/// `<x>/repos/<id>/store` for a store skein manages, the directory its shared home and its old
+/// cache sit in beside it; `None` for a store of any other shape.
+fn managed_store_dir(store: &str) -> Option<&str> {
     if !plain(store) {
         return None;
     }
@@ -150,7 +200,7 @@ pub fn managed_shared_home(store: &str) -> Option<String> {
     let repo = dir.strip_suffix("/store")?;
     let (parent, id) = repo.rsplit_once('/')?;
     let (above, repos) = parent.rsplit_once('/')?;
-    (repos == "repos" && !above.is_empty() && !id.is_empty()).then(|| format!("{dir}/shared-home"))
+    (repos == "repos" && !above.is_empty() && !id.is_empty()).then_some(dir)
 }
 
 /// Whether `master` has the one shape skein makes a master copy in, `<x>/repos/<…>/master`
@@ -174,9 +224,28 @@ pub fn master_shaped(master: &str) -> bool {
 ///
 /// None for the workshop box, which is given the sandbox as it is.
 pub fn cover(of: &CoverOf) -> Vec<Wall> {
-    if of.privileged {
-        return Vec::new();
+    let mut walls = if of.privileged {
+        Vec::new()
+    } else {
+        mount_cover(of)
+    };
+    walls.extend(repo_cache(of.store));
+    if !of.privileged {
+        walls.extend(run_covers(of.runtime_dir));
     }
+    if of.visiting {
+        walls.extend(visiting_docker());
+    }
+    walls.extend(peer_network(of));
+    if !of.privileged {
+        walls.extend(shell_env_cover(of.shell_env_file));
+    }
+    walls
+}
+
+/// The mount cover proper (slice 8a): every wall a box that is not the workshop box gets from
+/// the fleet root, its state and the host's mounts.
+fn mount_cover(of: &CoverOf) -> Vec<Wall> {
     let fleet = of.fleet_root;
     let skein = format!("{fleet}/.skein");
     let state_parent = dirname(of.state);
@@ -255,9 +324,9 @@ pub fn cover(of: &CoverOf) -> Vec<Wall> {
     // same reasoning, now applied where the mount actually is rather than beside it.
     //
     // Made by the launcher ([`Check::Made`]), outside the namespace, for the same two reasons the
-    // request drop-boxes below are: bwrap needs a source that exists, and it cannot make one under the read-only mount it
-    // just applied. Ordering, as everywhere in this block — the later, narrower mount is the one
-    // that wins.
+    // request drop-boxes below are: bwrap needs a source that exists, and it cannot make one under
+    // the read-only mount it just applied. Ordering, as everywhere in this block — the later,
+    // narrower mount is the one that wins.
     let private = format!("{skein}/private");
     walls.push(wall(
         Mount::Tmpfs(private.clone()),
@@ -277,9 +346,9 @@ pub fn cover(of: &CoverOf) -> Vec<Wall> {
     //
     // So the *directories* are bound read-write and nothing else is. They are created by the
     // launcher's drop-box loop, before it applies these walls, because that runs outside the
-    // namespace where `.skein` is still writable — and because bwrap needs a source that exists. Applied after the
-    // `--ro-bind` above, since bwrap takes its arguments in order and the later, narrower mount is
-    // the one that wins.
+    // namespace where `.skein` is still writable — and because bwrap needs a source that exists.
+    // Applied after the `--ro-bind` above, since bwrap takes its arguments in order and the later,
+    // narrower mount is the one that wins.
     //
     // **`requests/<box>/`, not `requests/`, and the difference is who a request is from.**
     // Unmasking the queue as one shared directory is the second of the three steps architecture
@@ -362,8 +431,9 @@ pub fn cover(of: &CoverOf) -> Vec<Wall> {
     // who writes it, and this directory holds two kinds:
     //
     //   * **recorded** — `claude-projects/`, the box's own conversation. Bound read-WRITE by the
-    //     launcher before these walls, at `$HOME/.claude/projects`, which is where the agent actually writes it. A
-    //     separate mount of the same directory, so read-only here costs nothing there.
+    //     launcher before these walls, at `$HOME/.claude/projects`, which is where the agent
+    //     actually writes it. A separate mount of the same directory, so read-only here costs
+    //     nothing there.
     //   * **artifact** — `git-tokens/`, which the HOST mints and places and this box only ever
     //     reads. A box that could write it could write itself a token for a repository it was not
     //     given.
@@ -499,6 +569,201 @@ pub fn cover(of: &CoverOf) -> Vec<Wall> {
     walls
 }
 
+/// The repo's old download cache, bound back so it can be cleaned (slice 8b).
+fn repo_cache(store: &str) -> Vec<Wall> {
+    // --- This repo's old download cache on the host, still bound so it can be cleaned (SKEIN-1350)
+    //
+    // Kept once per repo at `store/cache` beside `store/data` (`kit::repo_cache_dir`) until
+    // SKEIN-1431 moved every cache into the repo's tools area below. No tool is pointed at it any
+    // more and nothing here removes it. It is still bound back, at its own path and after every
+    // tmpfs, because skein lists it as cleanable and a box's agent removes what skein listed from
+    // inside the box (`skein_clean`, SKEIN-1356): a covered box would otherwise find nothing there
+    // to remove. Only a store of the managed shape has one, only as a real directory, never a link.
+    let Some(dir) = managed_store_dir(store) else {
+        return Vec::new();
+    };
+    let cache = format!("{dir}/cache");
+    vec![wall(
+        Mount::Bind {
+            from: cache.clone(),
+            to: cache.clone(),
+        },
+        vec![Check::RealDir(cache)],
+    )]
+}
+
+/// The covers over `/run` (slice 8b), for every box but the workshop box.
+fn run_covers(runtime_dir: &str) -> Vec<Wall> {
+    // --- /run: what the cover never reached (architecture §9.5 R11) ------------------------------
+    //
+    // Every cover above is about paths skein chose. `/run` is not one of them, and three things
+    // live there that every box shares because every box is the same uid:
+    //
+    //   * `/run/user/<uid>` — the per-user runtime directory, one for the whole sandbox. A private
+    //     tmpfs, with exactly ONE named hole in it: `cc-socks`, bound back by the peer-network
+    //     block below. The original argument for the cover was "empty today, which is exactly when
+    //     to close it — a private tmpfs costs nothing now and stops it becoming a channel the first
+    //     time something puts a socket in it". Something did: the agent runtime's inbox sockets.
+    //     That retires the premise, not the requirement — the cover stays, and what changes is that
+    //     the one channel through it is declared, reasoned about and tested rather than discovered
+    //     later.
+    //   * `/run/secrets` — world-writable and sticky. Same treatment, and no hole.
+    //   * `/run/docker.sock` — **deliberately left reachable**, and §9.5 R11 says why: skein points
+    //     the sandbox's dockerd at the workload cgroup precisely so containers a box starts are
+    //     accounted for. Covering it would remove a capability the design supports. What it grants
+    //     — a container in this sandbox, as root, with any bind mount — is written down there
+    //     rather than here.
+    //
+    // `$SKEIN_RUNTIME_DIR` names the same directory under another name, and nothing in production
+    // sets it. It is here because the cover and its one hole are only worth as much as the test
+    // that runs them, and the honest test plants a file in the runtime directory and asks a real
+    // bwrap namespace whether it is there — which against `/run/user/1000` means writing into the
+    // live fleet's own runtime directory, beside the inbox sockets of running agents. Named the way
+    // `$SKEIN_FLEET_ROOT` is, set by the host or by nobody, never by a box: a box cannot reach the
+    // launcher's environment any more than it can reach `$SKEIN_BOX_PRIVILEGED`. A test in
+    // `cockpit.rs` asserts the default is still the real path, so the seam cannot quietly become
+    // the production value.
+    let mut walls = Vec::new();
+    if !runtime_dir.is_empty() {
+        walls.push(wall(
+            Mount::Tmpfs(runtime_dir.to_string()),
+            vec![Check::Dir(runtime_dir.to_string())],
+        ));
+    }
+    walls.push(wall(
+        Mount::Tmpfs("/run/secrets".to_string()),
+        vec![Check::Dir("/run/secrets".to_string())],
+    ));
+    walls
+}
+
+/// A visiting box's Docker socket, covered (slice 8b).
+fn visiting_docker() -> Vec<Wall> {
+    // A visiting box reaches no Docker (see `visiting`): an empty read-only file over the socket,
+    // as the shell-environment file below is covered, so connecting to it is refused.
+    let sock = "/run/docker.sock".to_string();
+    vec![wall(
+        Mount::EmptyFile(sock.clone()),
+        vec![Check::Socket(sock)],
+    )]
+}
+
+/// The peer network, both halves or neither (slice 8b).
+fn peer_network(of: &CoverOf) -> Vec<Wall> {
+    // --- The peer network: discovery and transport, together, for every box (architecture §9.5 R11
+    //
+    // Claude Code's session-to-session messaging is TWO shared paths, and skein controls them
+    // separately: `ListAgents` finds a session by reading `~/.claude/sessions/<pid>.json`
+    // (DISCOVERY), and `SendMessage` reaches it over the inbox socket that session opened in the
+    // runtime directory's `cc-socks/` (TRANSPORT). Both are sandbox-wide, so both are shadowed —
+    // discovery by the private `$HOME` this box gets, transport by the `/run` cover directly above
+    // — unless something binds them back. This block is that something, and it is one block on
+    // purpose.
+    //
+    // **Every box, of every repo, and no switch** (SKEIN-1618, the owner on 2026-12-09). Neither
+    // path has a repo in it: the registry is the sandbox's and so is the socket directory, so a box
+    // of one repo finds and reaches a running box of another exactly as it does one of its own.
+    // That is the one thing that crosses the wall between repos, and the model says so in as many
+    // words: a box does not see another repo's checkout, store, memory, `~/shared` or tokens, and
+    // "messaging between boxes stays open" (docs/decisions/repos-are-the-trust-boundary.md).
+    // Nothing else comes through with it: these two directories hold a registration and a socket
+    // per session and nothing of any repo's, and `tests/isolation_bwrap/network.rs` asks a real
+    // namespace both questions at once.
+    //
+    // There was a per-repo switch here, `SKEIN_BOX_PEERS`, which took a repo's boxes off the
+    // network. It had no control anywhere but a hand-edited file, and it is gone with its variable:
+    // an old host that still sets it is not read.
+    //
+    // **They are never independently bound.** Skein ran the half-open configuration for months:
+    // registry shared, sockets tmpfs'd away. Every box advertised an inbox nothing could reach,
+    // peers addressed it because the registry said it was there, and neither end was told — the
+    // sender's message went out over Anthropic's servers instead, needing a claude.ai login this
+    // fleet should not need to talk to itself, unavailable on Bedrock, Vertex and Foundry, and
+    // offline for any box whose connection had dropped. Half-open is worse than either whole state,
+    // because the cost lands on a sender who did nothing wrong and has no way to find out why.
+    // Hence: both binds or neither, and a failure to prepare either half leaves the other one
+    // unbound rather than advertising.
+    //
+    // **What an open peer network costs, stated here rather than discovered later.** Every box in a
+    // fleet is the same uid, so the socket's own protection — the runtime restricts it to the
+    // operating system user — separates nothing here. The mount is the only boundary and it is
+    // deliberately open, and with `crossSessionInbound: accept` seeded above there is no approval
+    // gate left between boxes: any box can put text of its choosing in front of any other box's
+    // agent, and that agent may hold credentials the sender does not, a token for another repo
+    // among them. What the receiving side still does is real but partial — it says the message came
+    // from another session rather than from you, grants it no approval and no configuration change,
+    // and never runs commands out of its text. That is why a relayed human review travels as a
+    // NOTICE whose authoritative copy stays in the read-only owner inbox no box can write
+    // (SKEIN-382), and why anything else delivered over this socket owes the same split.
+    //
+    // Deliberately NOT under the privileged check, unlike every cover above it: the workshop box is
+    // on the same network as every other box. Both sources created before either is bound: bwrap
+    // resolves a source against the original filesystem and fails the whole namespace on one that
+    // is missing, so the first box to start in a fresh sandbox would otherwise get discovery and no
+    // transport — the exact half-state. Neither half for a visiting box (see `visiting`): another
+    // machine's code puts no text in front of this machine's agents.
+    if of.visiting || of.home.is_empty() || of.runtime_dir.is_empty() {
+        return Vec::new();
+    }
+    let sessions = format!("{}/.claude/sessions", of.home);
+    let socks = format!("{}/cc-socks", of.runtime_dir);
+    let both = vec![
+        Check::Ensured(sessions.clone()),
+        Check::Ensured(socks.clone()),
+    ];
+    vec![
+        wall(
+            Mount::Bind {
+                from: sessions.clone(),
+                to: sessions,
+            },
+            both.clone(),
+        ),
+        wall(
+            Mount::Bind {
+                from: socks.clone(),
+                to: socks,
+            },
+            both,
+        ),
+    ]
+}
+
+/// The sandbox's persistent-environment file, covered (slice 8b).
+fn shell_env_cover(file: &str) -> Vec<Wall> {
+    // --- The file the sandbox has every bash source (SKEIN-1491) ---------------------------------
+    //
+    // `/etc/sandbox-persistent.sh` belongs to the sandbox, not to skein. `/etc/profile.d` and
+    // `/etc/bash.bashrc` source it in every login and every interactive shell, and export
+    // `BASH_ENV` naming it, so every non-interactive bash sources it too. It is owned by the uid
+    // every box runs as, and `--dev-bind / /` left it writable in every box: one line appended by
+    // one box ran in every later bash of every box of every repository.
+    //
+    // So a box gets an EMPTY, READ-ONLY file there instead of the sandbox's. Empty and not the
+    // sandbox's own copy read-only, for two reasons. A box started before this cover existed could
+    // write the real file, and what it wrote is still in it. And a box is given the sandbox's
+    // environment by its list (`place::INHERITED_ENV`), a list of names, and this file would be a
+    // second way in that the list does not govern. Measured in this sandbox on 2026-11-17: the file
+    // is 0 bytes, so nothing a box has today comes from it.
+    //
+    // `--ro-bind-data` copies what the descriptor holds, which is nothing, into a file bwrap keeps
+    // itself and binds read-only, so there is no source file a box could reach by another path.
+    // Only where the file exists as a regular file: bwrap would otherwise create the mount point,
+    // and with `/` bound whole that is a write into the sandbox's own `/etc`. Where it is absent
+    // there is nothing for a profile to source, and `/etc` is not a directory a box can make it in.
+    //
+    // Not for the workshop box, which is given the sandbox as it is (as the `/run` cover above is
+    // not). `tests/fleet_launch/shellenv.rs` writes to the file from inside a real box and reads it
+    // back.
+    if file.is_empty() {
+        return Vec::new();
+    }
+    vec![wall(
+        Mount::EmptyFile(file.to_string()),
+        vec![Check::RealFile(file.to_string())],
+    )]
+}
+
 /// A field a line can carry: not empty, and no tab or newline to split it.
 fn renderable(field: &str) -> bool {
     !field.is_empty() && !field.contains(['\t', '\n'])
@@ -513,6 +778,7 @@ pub fn render_walls(walls: &[Wall]) -> String {
         let (op, from, to) = match &w.mount {
             Mount::Tmpfs(at) => ("tmpfs", at, at),
             Mount::RemountRo(at) => ("remount-ro", at, at),
+            Mount::EmptyFile(at) => ("empty", at, at),
             Mount::RoBind { from, to } => ("ro-bind", from, to),
             Mount::Bind { from, to } => ("bind", from, to),
         };
@@ -547,7 +813,7 @@ mod tests {
             mounts,
             store,
             master,
-            privileged: false,
+            ..Default::default()
         }
     }
 
@@ -627,22 +893,92 @@ mod tests {
         }
     }
 
-    /// The workshop box gets no walls; a box with no manifest gets every wall but the ones written
-    /// over the manifest, and nothing of its store.
+    /// The workshop box is covered by nothing; a box with no manifest gets every wall but the ones
+    /// written over the manifest, and nothing of its store.
     #[test]
-    fn the_workshop_box_has_no_walls_and_an_unmatched_box_keeps_the_ones_skein_chose() {
+    fn the_workshop_box_is_covered_by_nothing_and_an_unmatched_box_keeps_the_covers_skein_chose() {
         let workshop = CoverOf {
             privileged: true,
             ..covered(MOUNTS, STORE, MASTER)
         };
-        assert!(cover(&workshop).is_empty());
-        let unmatched = cover(&covered("", STORE, MASTER));
+        let walls = cover(&workshop);
+        assert!(walls.iter().all(|w| !w.mount.covers()), "{walls:?}");
+        let unmatched = cover(&covered("", "", ""));
         assert!(unmatched
             .iter()
             .any(|w| w.mount == Mount::Tmpfs("/boxes".into())));
         assert!(unmatched
             .iter()
             .all(|w| !w.mount.at().starts_with("/host/.skein/repos")));
+    }
+
+    /// **The covers past the fleet's own paths (slice 8b): `/run`, the shell-environment file, the
+    /// peer network both halves or neither, and a visiting box's Docker.**
+    ///
+    /// What would make it fail: the `/run` or shell-environment cover given to the workshop box or
+    /// dropped from an ordinary one; the peer network taken from the workshop box (it is on the
+    /// network like every box) or given to a visiting one; one half of it bound without the other
+    /// being made; a visiting box's Docker socket left open.
+    #[test]
+    fn every_box_but_the_workshop_box_loses_run_and_the_shell_file_and_only_a_visitor_loses_peers()
+    {
+        let of = |privileged: bool, visiting: bool| CoverOf {
+            privileged,
+            visiting,
+            home: "/home-of-sandbox",
+            runtime_dir: "/run/user/1000",
+            shell_env_file: "/etc/sandbox-persistent.sh",
+            ..covered(MOUNTS, STORE, MASTER)
+        };
+        let has = |walls: &[Wall], m: &Mount| walls.iter().any(|w| &w.mount == m);
+        let run = Mount::Tmpfs("/run/user/1000".into());
+        let secrets = Mount::Tmpfs("/run/secrets".into());
+        let shell = Mount::EmptyFile("/etc/sandbox-persistent.sh".into());
+        let docker = Mount::EmptyFile("/run/docker.sock".into());
+        let socks = "/run/user/1000/cc-socks".to_string();
+        let sessions = "/home-of-sandbox/.claude/sessions".to_string();
+        let peer = |at: &str| Mount::Bind {
+            from: at.into(),
+            to: at.into(),
+        };
+
+        let ordinary = cover(&of(false, false));
+        for m in [&run, &secrets, &shell, &peer(&socks), &peer(&sessions)] {
+            assert!(
+                has(&ordinary, m),
+                "an ordinary box lacks {m:?}: {ordinary:?}"
+            );
+        }
+        assert!(!has(&ordinary, &docker), "{ordinary:?}");
+        // Both halves wait on both being made, and the socket directory is bound after `/run` is
+        // covered, or the tmpfs would throw it away.
+        for w in ordinary
+            .iter()
+            .filter(|w| w.mount == peer(&socks) || w.mount == peer(&sessions))
+        {
+            assert_eq!(
+                w.when,
+                [
+                    Check::Ensured(sessions.clone()),
+                    Check::Ensured(socks.clone())
+                ]
+            );
+        }
+        let at = |m: &Mount| ordinary.iter().position(|w| &w.mount == m).unwrap();
+        assert!(at(&run) < at(&peer(&socks)));
+
+        let workshop = cover(&of(true, false));
+        for m in [&run, &secrets, &shell] {
+            assert!(!has(&workshop, m), "the workshop box got {m:?}");
+        }
+        assert!(has(&workshop, &peer(&socks)) && has(&workshop, &peer(&sessions)));
+
+        let visiting = cover(&of(false, true));
+        assert!(has(&visiting, &docker), "{visiting:?}");
+        assert!(!has(&visiting, &peer(&socks)) && !has(&visiting, &peer(&sessions)));
+        assert!(visiting
+            .iter()
+            .any(|w| w.when == [Check::Socket("/run/docker.sock".into())]));
     }
 
     /// The shapes the launcher's `case` patterns allowed, and nothing else.

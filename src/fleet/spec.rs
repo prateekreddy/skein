@@ -54,6 +54,11 @@ pub struct BoxSpec {
     pub tools: String,
     /// `$SKEIN_FLEET_ROOT`, which every box's root and the fleet's `.skein` are under.
     pub fleet_root: String,
+    /// The sandbox user's `HOME`, the sandbox's runtime directory and its shell-environment file:
+    /// where the walls put the peer network, the `/run` cover and the `.sh` cover (slice 8b).
+    pub home: String,
+    pub runtime_dir: String,
+    pub shell_env_file: String,
     /// The box's own root, pidfile and host state directory.
     pub root: String,
     pub pidfile: String,
@@ -114,6 +119,9 @@ impl BoxSpec {
             kinds: box_kinds(name).map(|k| k.join(" ")),
             tools: visiting.map(|v| v.repo_id).unwrap_or_default(),
             fleet_root: fleet_root(),
+            home: std::env::var("HOME").unwrap_or_default(),
+            runtime_dir: runtime_dir(),
+            shell_env_file: shell_env_file(),
             root: box_root(name),
             pidfile: box_pidfile(name),
             state: box_state(name),
@@ -191,6 +199,10 @@ impl BoxSpec {
             store: &self.store,
             master: &self.master,
             privileged: self.privileged,
+            visiting: self.visiting,
+            home: &self.home,
+            runtime_dir: &self.runtime_dir,
+            shell_env_file: &self.shell_env_file,
         })
     }
 

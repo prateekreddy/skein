@@ -67,9 +67,9 @@ impl Place {
     /// started in. So every fleet-scope `bash -c`, the shell in front of every crossing and the
     /// launcher itself would run what a box had written there, outside every namespace. `env`
     /// is spawned directly, with no shell in front of it, so nothing reads the file before the
-    /// name is gone. `ENV` is the same door for a POSIX-mode shell. The launcher keeps a box from
-    /// writing the file as well (`shell_env_file` in `src/box-session.sh`); this is the half that
-    /// does not depend on every box having been restarted since.
+    /// name is gone. `ENV` is the same door for a POSIX-mode shell. The walls keep a box from
+    /// writing the file as well (`fleet::walls::shell_env_file`); this is the half that does not
+    /// depend on every box having been restarted since.
     fn path_pin() -> Vec<String> {
         vec![
             "env".into(),

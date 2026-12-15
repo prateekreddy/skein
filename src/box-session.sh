@@ -916,12 +916,6 @@ fi
 # name its reason, less `place::VISITING_REMOVES` for a visiting box (`BoxSpec::render`, SKEIN-1518).
 # A crossing keeps the same list. So everything read from the environment below is on that list or
 # was set by skein on this launcher's own command line.
-#
-# The sandbox's persistent-environment file, under a name a test can point elsewhere (it must not
-# write the real one). Read into a variable that is not exported, and unset, so no box sees the
-# seam. Unset in production. The cover is at `shell_env_file` further down.
-shell_env_file="${SKEIN_SHELL_ENV_FILE:-/etc/sandbox-persistent.sh}"
-unset SKEIN_SHELL_ENV_FILE
 
 
 box="${1:?usage: box-session.sh <box> <root> <pidfile> <session> <state> <cmd…>}"
@@ -2330,14 +2324,16 @@ mkdir -p "$outbox" 2>/dev/null || true
 #
 # A box keeps: its own root, its own host state, and the fleet root's scripts (read-only — the
 # launcher, the credential helper and the substrate queue all live there).
-# --- The walls: the spec's mount cover, applied (SKEIN-1518, slice 8) ----------------------------
+# --- The walls: the spec's covers and binds, applied (SKEIN-1518, slice 8) ------------------------
 #
 # skein decides the cover (`fleet::walls::cover`, rendered by `BoxSpec::render`) and hands it over in
 # `SKEIN_BOX_WALLS`: one bwrap mount per line, in the order bwrap must apply them, with what must
 # hold in this sandbox for each. The reasons for every wall are beside it there. What is left here
 # is what only the sandbox can answer at the start: whether each source is there, a directory, and
-# not a link. A wall whose checks fail is left out; `made:` makes the directory it names first,
-# readable by this uid alone, as `private/` was made here before it was covered.
+# not a link, or a socket. A wall whose checks fail is left out; `made:` makes the directory it
+# names first, readable by this uid alone, as `private/` was made here before it was covered, and
+# `mkdir:` makes one as it is (the peer network's two halves). `empty` is an empty read-only file,
+# bound from a descriptor of /dev/null so bwrap keeps it and no box can reach a source for it.
 #
 # Fields are tab-separated, and every one is non-empty, so `read -a` keeps them in place. A line
 # this launcher cannot read stops the start, as does `refuse` (a cover skein could not write as a
@@ -2360,6 +2356,8 @@ while IFS=$'\t' read -r -a wall; do
       dir:?*) [ -d "$wall_at" ] || wall_ok= ;;
       own:?*) [ -d "$wall_at" ] && [ ! -L "$wall_at" ] || wall_ok= ;;
       file:?*) [ -f "$wall_at" ] && [ ! -L "$wall_at" ] || wall_ok= ;;
+      socket:?*) [ -S "$wall_at" ] || wall_ok= ;;
+      mkdir:?*) mkdir -p "$wall_at" 2>/dev/null && [ -d "$wall_at" ] || wall_ok= ;;
       made:?*)
         mkdir -p "$wall_at" 2>/dev/null || true
         chmod 700 "$wall_at" 2>/dev/null || true
@@ -2377,6 +2375,10 @@ while IFS=$'\t' read -r -a wall; do
     remount-ro) binds+=(--remount-ro "${wall[1]}") ;;
     bind) binds+=(--bind "${wall[1]}" "${wall[2]}") ;;
     ro-bind) binds+=(--ro-bind "${wall[1]}" "${wall[2]}") ;;
+    empty)
+      exec {wall_fd}</dev/null
+      binds+=(--ro-bind-data "$wall_fd" "${wall[1]}")
+      ;;
     *)
       echo "skein: $box's walls name a mount this launcher does not know (${wall[0]}), so it does not start" >&2
       exit 1
@@ -2385,7 +2387,7 @@ while IFS=$'\t' read -r -a wall; do
 done <<SKEIN_WALLS
 ${SKEIN_BOX_WALLS-}
 SKEIN_WALLS
-unset wall wall_ok wall_check wall_at outbox
+unset wall wall_ok wall_check wall_at wall_fd outbox
 unset SKEIN_BOX_WALLS
 # Which store is this box's, recorded where every script skein ships into the box looks first
 # (`skein_box_store` in box-self.sh, SKEIN-1174): the checkout's git directory, beside the kit's
@@ -2414,26 +2416,6 @@ if [ -n "${SKEIN_BOX_STORE-}" ] && [ -d "$SKEIN_BOX_STORE" ] && [ -d "$tree/.git
     echo "skein: $box's checkout has a .git that is not a directory of its own, so the record of its store was not written there" >&2
   fi
 fi
-# --- This repo's old download cache on the host, still bound so it can be cleaned (SKEIN-1350) ---
-#
-# Kept once per repo at `store/cache` beside `store/data` (`kit::repo_cache_dir`) until SKEIN-1431
-# moved every cache into the repo's tools area below. No tool is pointed at it any more and nothing
-# here removes it. It is still bound back, at its own path and after every tmpfs, because skein
-# lists it as cleanable and a box's agent removes what skein listed from inside the box
-# (`skein_clean`, SKEIN-1356): a covered box would otherwise find nothing there to remove. Only a
-# store of the managed shape has one, only as a real directory, never a link.
-repo_cache=""
-case "${SKEIN_BOX_STORE-}" in
-  */./* | */../* | *//*) ;;
-  /*/repos/*/store/data | /*/repos/*/store/.claude)
-    repo_cache_at="${SKEIN_BOX_STORE%/*}/cache"
-    [ "$(basename "$(dirname "${SKEIN_BOX_STORE%/store/*}")")" = repos ] &&
-      [ -d "$repo_cache_at" ] && [ ! -L "$repo_cache_at" ] && repo_cache="$repo_cache_at"
-    ;;
-esac
-[ -n "$repo_cache" ] && binds+=(--bind "$repo_cache" "$repo_cache")
-unset repo_cache_at repo_cache
-
 # --- This repo's tools and caches, on the fleet's own disk, shared by its boxes alone (SKEIN-1431) -
 #
 # The owner's decision of 2026-10-29 (`docs/decisions/repos-are-the-trust-boundary.md`): the boxes
@@ -2549,134 +2531,6 @@ unset SKEIN_BOX_STORE
 # spelled as a file name protects only the file somebody remembered. `rm -f` below takes the empty
 # marker away rather than leaving a file whose only meaning was a mechanism that no longer exists.
 rm -f "$root/no-fleet-token" 2>/dev/null || true
-
-# --- /run: what the cover never reached (architecture §9.5 R11) ---------------------------------
-#
-# Every cover above is about paths skein chose. `/run` is not one of them, and three things live
-# there that every box shares because every box is the same uid:
-#
-#   * `/run/user/<uid>` — the per-user runtime directory, one for the whole sandbox. A private
-#     tmpfs, with exactly ONE named hole in it: `cc-socks`, bound back by the peer-network block
-#     below. The original argument for the cover was "empty today, which is exactly when to close
-#     it — a private tmpfs costs nothing now and stops it becoming a channel the first time
-#     something puts a socket in it". Something did: the agent runtime's inbox sockets. That
-#     retires the premise, not the requirement — the cover stays, and what changes is that the one
-#     channel through it is declared, reasoned about and tested rather than discovered later.
-#   * `/run/secrets` — world-writable and sticky. Same treatment, and no hole.
-#   * `/run/docker.sock` — **deliberately left reachable**, and §9.5 R11 says why: skein points the
-#     sandbox's dockerd at the workload cgroup precisely so containers a box starts are accounted
-#     for. Covering it would remove a capability the design supports. What it grants — a container
-#     in this sandbox, as root, with any bind mount — is written down there rather than here.
-#
-# `$SKEIN_RUNTIME_DIR` names the same directory under another name, and nothing in production sets
-# it. It is here because the cover and its one hole are only worth as much as the test that runs
-# them, and the honest test plants a file in the runtime directory and asks a real bwrap namespace
-# whether it is there — which against `/run/user/1000` means writing into the live fleet's own
-# runtime directory, beside the inbox sockets of running agents. Named the way `$SKEIN_FLEET_ROOT`
-# is, set by the host or by nobody, never by a box: a box cannot reach the launcher's environment
-# any more than it can reach `$SKEIN_BOX_PRIVILEGED`. A test in `cockpit.rs` asserts the default is
-# still the real path, so the seam cannot quietly become the production value.
-runtime_dir="${SKEIN_RUNTIME_DIR:-/run/user/$(id -u 2>/dev/null || echo 0)}"
-if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then
-  run_user="$runtime_dir"
-  [ -d "$run_user" ] && binds+=(--tmpfs "$run_user")
-  [ -d /run/secrets ] && binds+=(--tmpfs /run/secrets)
-  unset run_user
-fi
-# A visiting box reaches no Docker (see `visiting`): an empty read-only file over the socket, as the
-# shell-environment file below is covered, so connecting to it is refused.
-if [ -n "${visiting-}" ] && [ -S /run/docker.sock ]; then
-  exec {docker_fd}</dev/null
-  binds+=(--ro-bind-data "$docker_fd" /run/docker.sock)
-  unset docker_fd
-fi
-
-# --- The peer network: discovery and transport, together, for every box (architecture §9.5 R11) ---
-#
-# Claude Code's session-to-session messaging is TWO shared paths, and skein controls them
-# separately: `ListAgents` finds a session by reading `~/.claude/sessions/<pid>.json` (DISCOVERY),
-# and `SendMessage` reaches it over the inbox socket that session opened in the runtime directory's
-# `cc-socks/` (TRANSPORT). Both are sandbox-wide, so both are shadowed — discovery by the private
-# `$HOME` this box gets, transport by the `/run` cover directly above — unless something binds them
-# back. This block is that something, and it is one block on purpose.
-#
-# **Every box, of every repo, and no switch** (SKEIN-1618, the owner on 2026-12-09). Neither path
-# has a repo in it: the registry is the sandbox's and so is the socket directory, so a box of one
-# repo finds and reaches a running box of another exactly as it does one of its own. That is the
-# one thing that crosses the wall between repos, and the model says so in as many words: a box
-# does not see another repo's checkout, store, memory, `~/shared` or tokens, and "messaging between
-# boxes stays open" (docs/decisions/repos-are-the-trust-boundary.md). Nothing else comes through
-# with it: these two directories hold a registration and a socket per session and nothing of any
-# repo's, and `tests/isolation_bwrap/network.rs` asks a real namespace both questions at once.
-#
-# There was a per-repo switch here, `SKEIN_BOX_PEERS`, which took a repo's boxes off the network.
-# It had no control anywhere but a hand-edited file, and it is gone with its variable: an old host
-# that still sets it is not read.
-#
-# **They are never independently bound.** Skein ran the half-open configuration for months:
-# registry shared, sockets tmpfs'd away. Every box advertised an inbox nothing could reach, peers
-# addressed it because the registry said it was there, and neither end was told — the sender's
-# message went out over Anthropic's servers instead, needing a claude.ai login this fleet should not
-# need to talk to itself, unavailable on Bedrock, Vertex and Foundry, and offline for any box whose
-# connection had dropped. Half-open is worse than either whole state, because the cost lands on a
-# sender who did nothing wrong and has no way to find out why. Hence: both binds or neither, and a
-# failure to prepare either half leaves the other one unbound rather than advertising.
-#
-# **What an open peer network costs, stated here rather than discovered later.** Every box in a
-# fleet is the same uid, so the socket's own protection — the runtime restricts it to the operating
-# system user — separates nothing here. The mount is the only boundary and it is deliberately
-# open, and with `crossSessionInbound: accept` seeded above there is no approval gate left between
-# boxes: any box can put text of its choosing in front of any other box's agent, and that agent may
-# hold credentials the sender does not, a token for another repo among them. What the receiving
-# side still does is real but partial — it says the message came from another session rather than
-# from you, grants it no approval and no configuration change, and never runs commands out of its
-# text. That is why a relayed human review travels as a NOTICE whose authoritative copy stays in
-# the read-only owner inbox no box can write (SKEIN-382), and why anything else delivered over this
-# socket owes the same split.
-#
-# Deliberately NOT under the privileged check, unlike every cover above it: the workshop box is on
-# the same network as every other box.
-peer_socks="$runtime_dir/cc-socks"
-# Both sources created before either is bound: bwrap resolves a source against the original
-# filesystem and fails the whole namespace on one that is missing, so the first box to start in a
-# fresh sandbox would otherwise get discovery and no transport — the exact half-state.
-# Neither half for a visiting box (see `visiting`): another machine's code puts no text in front of
-# this machine's agents.
-if [ -z "${visiting-}" ] && mkdir -p "$HOME/.claude/sessions" 2>/dev/null && mkdir -p "$peer_socks" 2>/dev/null; then
-  binds+=(--bind "$HOME/.claude/sessions" "$HOME/.claude/sessions")
-  binds+=(--bind "$peer_socks" "$peer_socks")
-fi
-unset runtime_dir peer_socks
-
-# --- The file the sandbox has every bash source (SKEIN-1491) --------------------------------------
-#
-# `/etc/sandbox-persistent.sh` belongs to the sandbox, not to skein. `/etc/profile.d` and
-# `/etc/bash.bashrc` source it in every login and every interactive shell, and export
-# `BASH_ENV` naming it, so every non-interactive bash sources it too. It is owned by the uid every
-# box runs as, and `--dev-bind / /` left it writable in every box: one line appended by one box ran
-# in every later bash of every box of every repository.
-#
-# So a box gets an EMPTY, READ-ONLY file there instead of the sandbox's. Empty and not the
-# sandbox's own copy read-only, for two reasons. A box started before this cover existed could
-# write the real file, and what it wrote is still in it. And a box is given the sandbox's
-# environment by its list (`place::INHERITED_ENV`), a list of names, and this file would be a
-# second way in that the list does not govern. Measured in this sandbox on 2026-11-17: the file is 0 bytes, so
-# nothing a box has today comes from it.
-#
-# `--ro-bind-data` copies what the descriptor holds, which is nothing, into a file bwrap keeps
-# itself and binds read-only, so there is no source file a box could reach by another path. Only
-# where the file exists as a regular file: bwrap would otherwise create the mount point, and with
-# `/` bound whole that is a write into the sandbox's own `/etc`. Where it is absent there is
-# nothing for a profile to source, and `/etc` is not a directory a box can make it in.
-#
-# Not for the workshop box, which is given the sandbox as it is (as the `/run` cover above is not).
-# `tests/fleet_launch/shellenv.rs` writes to the file from inside a real box and reads it back.
-if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ] && [ -f "$shell_env_file" ] && [ ! -L "$shell_env_file" ]; then
-  exec {shell_env_fd}</dev/null
-  binds+=(--ro-bind-data "$shell_env_fd" "$shell_env_file")
-  unset shell_env_fd
-fi
-unset shell_env_file
 
 # The sentence a box that is not covered says at every start: the workshop box, and a box no
 # manifest reached (SKEIN-836). skein decides it, from the same workshop switch and mount manifest

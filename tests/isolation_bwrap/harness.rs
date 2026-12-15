@@ -91,6 +91,28 @@ pub(super) fn isolation_block() -> String {
     lines[from..=to].join("\n")
 }
 
+/// The walls the launcher applies and nothing before them: from its refusal of a box with no walls
+/// to the line that unsets them (SKEIN-1518, slice 8). For a test that hands the launcher only
+/// some walls of its own, rendered with `skein::fleet::render_walls`.
+pub(super) fn walls_applier() -> String {
+    let src = fs::read_to_string(script("box-session.sh")).unwrap();
+    let lines: Vec<&str> = src.lines().collect();
+    let from = lines
+        .iter()
+        .position(|l| {
+            l.starts_with(
+                r#"if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ] && [ -z "${SKEIN_BOX_WALLS-}" ]"#,
+            )
+        })
+        .expect("the walls the launcher applies moved");
+    let to = from
+        + lines[from..]
+            .iter()
+            .position(|l| *l == "unset SKEIN_BOX_WALLS")
+            .expect("the walls the launcher applies have no end");
+    lines[from..=to].join("\n")
+}
+
 /// The launcher's write helpers, lifted the same way: `pin_dir`, which holds a directory of the
 /// box's own open, and `open_new`/`land_new`/`drop_new`, which write a file into one (SKEIN-1287).
 /// Followed by the `root_real` they measure against, so `$root` must be set before it runs.
@@ -420,7 +442,23 @@ impl Fleet {
     /// `BoxSpec::render` hands them over in `SKEIN_BOX_WALLS`: the spec built from this fleet's
     /// paths, `store` and `master`, and its walls rendered. Quoted for the shell.
     pub(super) fn walls(&self, name: &str, born: Born, store: &str, master: &str) -> String {
+        self.walls_with(name, born, store, master, "", "")
+    }
+
+    /// [`Fleet::walls`], with the sandbox's `HOME` and runtime directory named, so the `/run`
+    /// cover and the peer network are among them (slice 8b).
+    pub(super) fn walls_with(
+        &self,
+        name: &str,
+        born: Born,
+        store: &str,
+        master: &str,
+        home: &str,
+        runtime_dir: &str,
+    ) -> String {
         let spec = skein::fleet::BoxSpec {
+            home: home.to_string(),
+            runtime_dir: runtime_dir.to_string(),
             fleet_root: self.fleet_root.to_string_lossy().into_owned(),
             root: self.fleet_root.join(name).to_string_lossy().into_owned(),
             state: self.state_parent.join(name).to_string_lossy().into_owned(),

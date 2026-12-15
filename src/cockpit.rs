@@ -233,30 +233,39 @@ mod tests {
     /// oversight and gets closed by whoever notices it next.
     #[test]
     fn the_launcher_covers_what_run_shares_and_names_what_it_does_not() {
-        let launcher = include_str!("box-session.sh");
+        use crate::fleet::{cover, CoverOf, Mount};
+        let of = |privileged: bool| CoverOf {
+            name: "web-main",
+            fleet_root: "/boxes",
+            root: "/boxes/web-main",
+            state: "/s/boxes/web-main",
+            runtime_dir: "/run/user/1000",
+            privileged,
+            ..Default::default()
+        };
+        let covers = |walls: &[crate::fleet::Wall], at: &str| {
+            walls.iter().any(|w| w.mount == Mount::Tmpfs(at.into()))
+        };
+        let ordinary = cover(&of(false));
         assert!(
-            launcher.contains(r#"binds+=(--tmpfs "$run_user")"#),
+            covers(&ordinary, "/run/user/1000"),
             "the per-user runtime directory is shared by every box and is not covered"
         );
         assert!(
-            launcher.contains("binds+=(--tmpfs /run/secrets)"),
+            covers(&ordinary, "/run/secrets"),
             "/run/secrets is world-writable and shared by every box"
         );
-        // Under a privileged check, like every other cover — the workshop box is the escape hatch,
-        // and it is the one box that has to keep reaching the fleet. Found by walking back from the
-        // cover to the nearest guard, because the script has several and splitting on the first one
-        // asserts something about a different block.
-        let at = launcher.find("run_user=").expect("checked above");
-        let guard = launcher[..at]
-            .rfind("SKEIN_BOX_PRIVILEGED")
-            .expect("the cover is not under any privileged check at all");
+        // Not for the workshop box, like every other cover: it is the escape hatch, and the one
+        // box that has to keep reaching the fleet.
+        let workshop = cover(&of(true));
         assert!(
-            launcher[guard..at].contains("!= \"1\""),
+            !covers(&workshop, "/run/user/1000") && !covers(&workshop, "/run/secrets"),
             "the /run covers are under the wrong side of the privileged check, so the workshop box \
-             gets them and every ordinary box does not"
+             gets them"
         );
         assert!(
-            launcher.contains("/run/docker.sock` — **deliberately left reachable**"),
+            include_str!("fleet/walls.rs")
+                .contains("/run/docker.sock` — **deliberately left reachable**"),
             "the one thing under /run that is left open no longer says that it is on purpose"
         );
     }
@@ -274,10 +283,14 @@ mod tests {
     /// which would leave production covering nothing, since nothing sets it.
     #[test]
     fn the_run_cover_still_defaults_to_the_real_runtime_directory() {
-        let launcher = include_str!("box-session.sh");
-        assert!(
-            launcher
-                .contains(r#"runtime_dir="${SKEIN_RUNTIME_DIR:-/run/user/$(id -u 2>/dev/null || echo 0)}""#),
+        let _g = crate::testutil::env_lock();
+        let mut env = crate::testutil::env_pins();
+        env.unset("SKEIN_RUNTIME_DIR");
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        assert_eq!(
+            crate::fleet::runtime_dir(),
+            format!("/run/user/{uid}"),
             "the runtime directory is no longer `/run/user/<uid>` when nobody overrides it, so the \
              cover and every test of it are aimed somewhere production never looks"
         );
@@ -293,12 +306,13 @@ mod tests {
     /// **What would make this fail:** changing the fallback, or making the variable mandatory.
     #[test]
     fn the_shell_environment_cover_still_defaults_to_the_sandboxs_own_file() {
-        let launcher = include_str!("box-session.sh");
-        assert!(
-            launcher.contains(
-                r#"shell_env_file="${SKEIN_SHELL_ENV_FILE:-/etc/sandbox-persistent.sh}""#
-            ),
-            "the file the launcher covers is no longer `/etc/sandbox-persistent.sh` when nobody \
+        let _g = crate::testutil::env_lock();
+        let mut env = crate::testutil::env_pins();
+        env.unset("SKEIN_SHELL_ENV_FILE");
+        assert_eq!(
+            crate::fleet::shell_env_file(),
+            "/etc/sandbox-persistent.sh",
+            "the file the walls cover is no longer `/etc/sandbox-persistent.sh` when nobody \
              overrides it, so the cover and its test are aimed at a file no sandbox sources"
         );
     }
@@ -322,34 +336,42 @@ mod tests {
             "the session registry is shared from `share_paths` again, which is the one place that \
              cannot see whether the socket directory came with it"
         );
-        let at = launcher
-            .find("peer_socks=")
-            .expect("the peer network block is gone, so nothing binds the socket directory back");
-        let block = &launcher[at..];
-        let end = block
-            .find("unset runtime_dir peer_socks")
-            .expect("the peer network block has no end");
-        let block = &block[..end];
-        for bind in [
-            r#"binds+=(--bind "$HOME/.claude/sessions" "$HOME/.claude/sessions")"#,
-            r#"binds+=(--bind "$peer_socks" "$peer_socks")"#,
-        ] {
-            assert!(
-                block.contains(bind),
-                "`{bind}` is not decided with the other half of the peer network, so the two can \
-                 drift apart again"
-            );
-        }
-        // No switch: the per-repo one is gone, and a launcher that read it again would take a
-        // repo's boxes off a network every other box believes they are on. Looked for as code, so
-        // the comment that says the variable is no longer read does not trip it.
-        let reads_the_switch = launcher.lines().any(|l| {
-            let code = l.split('#').next().unwrap_or("");
-            code.contains("SKEIN_BOX_PEERS") || code.contains("SKEIN_PEERS")
+        // Both halves are one decision of the walls (slice 8b), each waiting on both being made.
+        let walls = crate::fleet::cover(&crate::fleet::CoverOf {
+            name: "web-main",
+            fleet_root: "/boxes",
+            root: "/boxes/web-main",
+            state: "/s/boxes/web-main",
+            home: "/home-of-sandbox",
+            runtime_dir: "/run/user/1000",
+            ..Default::default()
         });
+        let half = |at: &str| {
+            walls
+                .iter()
+                .find(|w| w.mount.at() == at)
+                .unwrap_or_else(|| panic!("nothing binds {at} back: {walls:?}"))
+        };
+        let sessions = half("/home-of-sandbox/.claude/sessions");
+        let socks = half("/run/user/1000/cc-socks");
+        assert_eq!(
+            sessions.when, socks.when,
+            "the two halves of the peer network are bound on different conditions, so they can \
+             drift apart again"
+        );
+        // No switch: the per-repo one is gone, and code that read it again would take a repo's
+        // boxes off a network every other box believes they are on. Looked for as code, so a
+        // comment that says the variable is no longer read does not trip it.
+        let reads_the_switch = [launcher, include_str!("fleet/walls.rs")]
+            .iter()
+            .flat_map(|f| f.lines())
+            .any(|l| {
+                let code = l.split(['#', '/']).next().unwrap_or("");
+                code.contains("SKEIN_BOX_PEERS") || code.contains("SKEIN_PEERS")
+            });
         assert!(
             !reads_the_switch,
-            "the launcher reads or reports a peer switch again; every box is on the peer network"
+            "the launcher or the walls read a peer switch again; every box is on the peer network"
         );
     }
 
