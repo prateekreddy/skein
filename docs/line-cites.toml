@@ -25,15 +25,15 @@
 line = "[env]"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["CONTRIBUTING.md:532"]
+["CONTRIBUTING.md:533"]
 line = "* **A changed md5 proves the file changed, not that the change you named applied.** A two-part"
 cited_by = ["docs/decisions/parallel-agents-share-more-than-files.md"]
 
-["CONTRIBUTING.md:546"]
+["CONTRIBUTING.md:547"]
 line = "5. **Commit by explicit path, and do not stage early.** `git add -A` from the repo root once swept a"
 cited_by = ["docs/decisions/parallel-agents-share-more-than-files.md"]
 
-["CONTRIBUTING.md:577"]
+["CONTRIBUTING.md:578"]
 line = "**And never rewrite a commit a record has cited** (SKEIN-667). A sha is evidence, and evidence"
 cited_by = ["docs/decisions/commit-before-the-gates.md", "docs/decisions/parallel-agents-share-more-than-files.md"]
 
@@ -2063,11 +2063,11 @@ cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md", "docs/designs/mo
 line = "pub fn cgroup_root() -> String {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/util.rs:1619"]
+["src/util.rs:1616"]
 line = "pub(crate) fn invalidate(&self) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/util.rs:1822"]
+["src/util.rs:1819"]
 line = "\"invalid box name {name:?}: a box name is at most 128 letters, digits, `.`, `_` and `-`, \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2287,16 +2287,16 @@ cited_by = ["docs/env-lock.toml"]
 line = "// `89cf36b`, so the bug fails this on a clean checkout and a dirty one alike."
 cited_by = ["docs/citations.toml"]
 
-["tools/gates.sh:889"]
+["tools/gates.sh:890"]
 line = "--verify)"
 cited_by = ["docs/decisions/commit-before-the-gates.md"]
 
-["tools/gates.sh:1503"]
+["tools/gates.sh:1504"]
 line = "exit 3"
 window = "echo \" Run it again on a tree nobody else is writing to.\"\u000bexit 3\u000bfi"
 cited_by = ["docs/decisions/commit-before-the-gates.md"]
 
-["tools/prose-check.py:1893"]
+["tools/prose-check.py:1897"]
 line = "\"Written long ago. Citations in this document name lines as they stood at `abc1234`.\\n\""
 cited_by = ["docs/citations.toml"]
 
