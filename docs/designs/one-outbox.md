@@ -145,8 +145,20 @@ that supersedes it (§4). It is told once per id: a marker, `<id>.rewritten`, is
 copy only after the note is, so a note that could not be written is tried again on the next pass,
 and a told one is never told again. The request's answer is untouched.
 
+**A file whose name cannot be an id is never read**, because an answer is named by its request's
+id and there would be nothing to name it by. skein skips it, and the box sees it instead:
+`skein_requests` lists every file in its outbox that is not `<id>.json` as `unreadable`, in the
+`envelope` queue, with why (SKEIN-1907). It is never listed as a waiting question.
+
 skein lists the whole outbox on every pass, the same two-second tick the job queue already runs.
 Ingesting is therefore reading a level, and a missed filesystem event costs nothing.
+
+**The module split.** `outbox` knows envelopes and no kind, and depends only on `boxfile` (to read
+what a box wrote), `config` (skein's home, where the copies are) and `util` (the fleet root, a box's
+name and the lock), as `docs/modules.toml` holds it. Each kind passes `outbox::copy_box` a judge, a
+function that takes an envelope it reads or refuses it with a reason, and says whether it ends the
+request it names. For questions that is `asks::copy_box`. So a kind depends on `outbox`, never the
+other way, and a kind moving into the outbox adds a judge rather than an edge.
 
 ### 2.3 One bind, and what it still keeps apart
 
@@ -157,7 +169,13 @@ fleet scope before `exec bwrap`, as the drop-boxes are now. Under the cover, the
 --ro-bind  <fleet root>/.skein                .skein           # as today
 --tmpfs    <fleet root>/.skein/outbox                          # new: hide every outbox
 --bind     <fleet root>/.skein/outbox/<box>   (same path)      # bring back this box's own, writable
+--remount-ro <fleet root>/.skein/outbox                        # then make the cover read-only
 ```
+
+The tmpfs alone is not enough: bwrap makes it writable, so a box could make a directory under
+another box's name in it. That directory would exist in this box's namespace alone, and a tool that
+wrote there would report a question filed that nobody can see. So the cover is remounted read-only
+after the bind, which leaves the bind, a mount of its own, writable.
 
 This is the threat model's "Where a box stands" with one change, and it is the inversion
 architecture §9.5.2 asks for: cover the parent, bind back what is the box's own, and list nothing
@@ -237,7 +255,10 @@ mended on the next pass. The four copies of `decided_over` become this one proje
 4. Re-asking is always allowed. A `superseded`, `withdrawn` or `refused` request holds no slot, so
    the limit of five waiting cannot be eaten by answers that were lost.
 
-The wake (`wake.ts`) and the turn-boundary hooks stay edges that only speed things up. They keep
+The wake (`wake.ts`) and the turn-boundary hooks stay edges that only speed things up. Besides the
+owner's answers, the wake tells an idle agent of each `refused` answer to what it filed, with
+skein's reason, and of the `rewritten` note (§2.2), since in both the agent may be waiting on
+something that will not come (SKEIN-1907). They keep
 their seen marks keyed by request id and state instead of by file name, so a request moving from
 `granted` to `installed` is told once for each state. Missing one costs nothing, because
 `skein_requests` and the compaction keeper read the level.
@@ -421,7 +442,14 @@ What I decided myself, which the owner has not overturned:
 * Ports and claims stay as they are.
 * A withdrawn question is never posted on its tracker item.
 * skein deletes an outbox envelope seven days after its final answer, and keeps its own copy and
-  the inbox answer as the record.
+  the inbox answer as the record. Built (SKEIN-1907): `outbox::delete_settled` deletes the box's
+  file on the copy pass, under the copy lock, when its kind says when the request was settled.
+  For a question that is when it was answered, dismissed, withdrawn or superseded, and for a
+  withdrawal when it was taken (`asks::settled`). A refused envelope is settled when it was
+  refused, and a question that is only `received` is never settled. skein's copy, refusal and end
+  stay. Every answer is made from them, so a lost one still comes back, and they keep the id taken,
+  so a file written again under it gets the `rewritten` note rather than being read as a new
+  question.
 
 ## 6. Found on the way, for the tracker
 
@@ -435,6 +463,7 @@ What I decided myself, which the owner has not overturned:
 * Five lost question answers leave a box unable to ask. Slice 2 fixes it.
 * `skein-job` fails open, never asks again, and leaves a `waiting` file that a returning skein may
   grant a second time. This is not fixed here.
-* The launcher comment above the bind loop still says "the three drop-boxes". The loop names six.
+* The launcher comment above the bind loop said "the three drop-boxes" while the loop named six.
+  It now names all six (SKEIN-1907).
 * No real-bwrap test covers `disk-allowance`, `restart-when-idle` or `measure-disk`. Slice 6 adds
   one for disk.

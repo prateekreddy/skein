@@ -19,7 +19,8 @@
 //! names, the end is kept beside that request's copy ([`ended`]), under the same lock a decision is
 //! written under ([`with_requests_lock`]), so of a decision and an end only the first is written. A
 //! rewrite under an id already copied is read once more only to tell the box it changes nothing
-//! ([`Pass::rewritten`], SKEIN-1907).
+//! ([`Pass::rewritten`], SKEIN-1907). Seven days after a request's final answer the box's file of it
+//! is deleted, and skein's copy kept ([`delete_settled`], §5 of the design).
 //!
 //! This module knows envelopes and nothing of any kind: what a question must hold, and what it is
 //! answered, is `asks`'s ([`copy_box`] takes the judge), which keeps this one out of the modules
