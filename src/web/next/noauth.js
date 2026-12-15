@@ -22,8 +22,8 @@ window.fetch = (...args) => nxFetch(...args).then(res => {
   return res;
 });
 const NOAUTH = { up: false, timer: 0, asking: false };
-// The same line `apiauth::OPEN_FROM_THE_HOST` gives, and `the_way_in_is_one_line_everywhere_it_is_given`
-// holds this page to it.
+// The same line `apiauth::OPEN_FROM_THE_HOST` gives; the "a visitor with no token" check in
+// `tests/ui/next.mjs` holds this page to it.
 function wallUnauthorised() {
   if (NOAUTH.up) return;
   NOAUTH.up = true;
