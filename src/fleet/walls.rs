@@ -870,7 +870,8 @@ mod tests {
     /// is exactly the ability to ask, under its own name, and the outbox of no other box.
     ///
     /// What would make it fail: `.skein` bound read-write rather than read-only, a drop-box queue
-    /// bound whole rather than this box's directory in it, or another box's outbox bound back.
+    /// bound whole rather than this box's directory in it, or another box's outbox or reports
+    /// bound back. A box's reports (SKEIN-1896) are what it says of itself, so they are its own too.
     #[test]
     fn nothing_under_the_fleets_skein_is_writable_but_this_boxs_own_asks() {
         for mounts in [MOUNTS, ""] {
@@ -901,8 +902,9 @@ mod tests {
                     "/boxes/.skein/ports/requests/web-main",
                     "/boxes/.skein/claims/requests/web-main",
                     "/boxes/.skein/outbox/web-main",
+                    "/boxes/.skein/reports/web-main",
                 ],
-                "a box may write under .skein only where it asks, under its own name"
+                "a box may write under .skein only where it asks or reports, under its own name"
             );
         }
     }
