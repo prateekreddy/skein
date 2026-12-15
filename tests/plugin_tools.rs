@@ -4179,7 +4179,8 @@ fn a_box_over_its_share_that_removes_files_and_asks_is_released_on_the_next_tick
 /// one granted.
 ///
 /// What would make it fail: the tool writing anywhere but a `disk` envelope in the box's outbox, or
-/// keeping the old id on a new ask; the old ask left waiting beside the new one; `diskask::decide`
+/// keeping the old id on a new ask; `inbox::copy_box` not sending a disk envelope to `diskask`
+/// (it is refused, and nothing is drawn); the old ask left waiting beside the new one; `diskask::decide`
 /// reading the box's file instead of skein's copy (the rewrite is refused as a change, or granted);
 /// `decide` not setting the allowance; the inbox answer without its fields; the `disk` queue
 /// missing from `skein_requests`, or its state read from the envelope rather than the inbox;
@@ -4237,8 +4238,9 @@ fn a_disk_ask_approved_raises_the_allowance_and_the_box_is_told() {
         "a box with an outbox asked in its old drop-box"
     );
 
-    // The Inbox's read: skein copies the outbox, and draws the one ask that waits.
-    skein::diskask::copy_every_box();
+    // The outbox tick's pass, which judges every kind, copies both asks; the Inbox draws the one
+    // that waits.
+    skein::inbox::copy_box(&skein::util::Name::new("example").unwrap()).expect("copied");
     let drawn = skein::diskask::for_box("example").expect("the box's ask");
     assert_eq!(
         (drawn.id.as_str(), drawn.mb, drawn.state.as_str()),
