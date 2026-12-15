@@ -69,13 +69,10 @@ impl Place {
                 step(words);
             }
         };
+        // The runner's own why, which says whether the crossing never started or outran its
+        // deadline: one sentence for both used to stand where it does (SKEIN-1903).
         let out = crate::util::output_with_timeout_watched(&mut command, timeout, &mut see)
-            .map_err(|_| {
-                format!(
-                    "the crossing failed to start or exceeded the {}s timeout",
-                    timeout.as_secs()
-                )
-            })?;
+            .map_err(|why| format!("the crossing: {why}"))?;
         if !out.status.success() {
             let detail = String::from_utf8_lossy(&out.stderr)
                 .lines()
@@ -114,13 +111,14 @@ impl Place {
     /// to the payload rather than only to the credential beside it.
     pub fn attempt(&self, script: &str, feed: &[u8], timeout: Duration) -> Result<Ran, String> {
         let mut command = self.command(script);
-        // `output_with_timeout_fed`, not `bounded_output`: the second says "it failed to start or
-        // exceeded the 30s timeout" for both, and this is the one caller where the difference is
-        // the whole answer. A model call that never left the host was reported to a
-        // person as "skein could not start `claude` … set SKEIN_CLAUDE_BIN to its full path", for a
-        // host where `claude` was fine and `sbx` was missing. The message it gets instead names the
-        // program that failed AND the PATH skein had, which is the one fact the reader cannot
-        // recover afterwards — by the time they look, they are looking at their shell's PATH.
+        // `output_with_timeout_fed`, not `bounded_output`, which until SKEIN-1903 said "it failed
+        // to start or exceeded the 30s timeout" for both; this is the caller where the difference
+        // was first found to be the whole answer. A model call that never left the host was
+        // reported to a person as "skein could not start `claude` … set SKEIN_CLAUDE_BIN to its
+        // full path", for a host where `claude` was fine and `sbx` was missing. The message it gets
+        // instead names the program that failed AND the PATH skein had, which is the one fact the
+        // reader cannot recover afterwards — by the time they look, they are looking at their
+        // shell's PATH.
         //
         // `_fed` rather than `_why` only for the stdin: it is the same `run_bounded`.
         let out = crate::util::output_with_timeout_fed(&mut command, feed.to_vec(), timeout)?;
@@ -518,6 +516,57 @@ pub(crate) mod grouptest {
 mod tests {
     use super::*;
     use crate::testutil::*;
+
+    /// **A crossing's steps say whether it never started or ran out of time** (SKEIN-1903).
+    ///
+    /// [`Place::exec_steps`] answered both with "the crossing failed to start or exceeded the Ns
+    /// timeout", having been handed the runner's own why and thrown it away. What fails it: that
+    /// `map_err(|_| ..)` back in place of the one that keeps the why.
+    #[test]
+    fn a_crossings_steps_say_whether_it_never_started_or_ran_out_of_time() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let dir = dir.as_ref() as &std::path::Path;
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        pins.set("SKEIN_HOME", dir.join("home"));
+        let here = own_sandbox("skein-fleet");
+
+        let missing = seam::install(Box::new(|_: &[String]| {
+            Some(vec!["skein-no-such-program-1a2b3c".to_string()])
+        }));
+        let why = here
+            .exec_steps("true", Duration::from_secs(5), &|_| {})
+            .expect_err("a crossing whose program does not exist cannot have run");
+        drop(missing);
+        // The EACCES of `util`'s `a_command_that_could_not_run_says_which_way_it_failed`, for its
+        // reason; the slow half below does not depend on it.
+        crate::testutil::pinned_refusal(
+            &why,
+            &["the crossing: ", "not on this process's PATH"],
+            &[(
+                "could not be started: Permission denied",
+                "a directory on this process's PATH cannot be searched, so the lookup answered \
+                 EACCES rather than not-found",
+            )],
+            "a crossing that could not start says so",
+        );
+
+        let _slow = seam::install(Box::new(|_: &[String]| {
+            Some(vec!["sleep".to_string(), "30".to_string()])
+        }));
+        let why = here
+            .exec_steps("true", Duration::from_millis(200), &|_| {})
+            .expect_err("a 30s sleep cannot finish inside 200ms");
+        assert!(
+            why.starts_with("the crossing: ") && why.contains("did not finish within 200ms"),
+            "{why}"
+        );
+        assert!(
+            !why.contains("start"),
+            "a crossing that ran out of time was reported as one that did not start: {why}"
+        );
+    }
 
     /// **A crossing that outruns its deadline loses the work, not only the shell in front of it.**
     ///
