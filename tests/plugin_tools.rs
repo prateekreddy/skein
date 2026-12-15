@@ -1678,35 +1678,58 @@ fn a_withdrawal_of_a_question_skein_refused_is_refused_with_its_why() {
 }
 
 /// **`skein_requests` reads a request's id as skein does: an outbox envelope's from its file name,
-/// and a request in an old drop-box from its `id` field only where skein reads that field**
-/// (SKEIN-1910).
+/// and a request in an old drop-box from its `id` field only where skein reads that field; and it
+/// says a refused withdrawal beside the request it named without mistaking the withdrawal's why
+/// for the request's** (SKEIN-1910).
 ///
-/// Planted: the withdrawal `x-late.json`, whose text says `"id": "x-other"`, refused by skein under
-/// its file's name; an old drop-box question whose `id` is a number, which skein moves under its
-/// file's name; and a package request with no `id`, which skein drops.
+/// Planted: the withdrawals `x-late.json` and `x-early.json`, whose text says other ids, refused by
+/// skein under their file names, of `q-4`, which the owner answered, and of `q-5`, which nobody
+/// has; an old drop-box question whose `id` is a number, which skein moves under its file's name;
+/// and a package request with no `id`, which skein drops.
 ///
-/// What would make it fail: the withdrawal read by its `id` field (q-4 has no `withdrawal`); the
-/// number read as the id `7`; the package request listed under its file's name.
+/// What would make it fail: a withdrawal read by its `id` field (no `withdrawal` beside q-4 or
+/// q-5); the withdrawal's why read as q-4's answer, or q-5's (which ended the call); the number
+/// read as the id `7`; the package request listed under its file's name.
 #[test]
 fn a_request_id_is_read_as_skein_reads_it() {
     let b = Box_::new("skein-tools-it-ids");
     let outbox = "fleet/.skein/outbox/example";
-    b.put(
-        &format!("{outbox}/q-4.json"),
-        &json!({"schema": 1, "id": "q-4", "kind": "question", "at": "2026-12-15T10:04:00Z",
-                "body": {"question": "keep it?", "options": ["Keep it"]}})
-        .to_string(),
+    let put = |name: &str, v: Value| b.put(&format!("{outbox}/{name}.json"), &v.to_string());
+    for id in ["q-4", "q-5"] {
+        put(
+            id,
+            json!({"schema": 1, "id": id, "kind": "question", "at": "2026-12-15T10:04:00Z",
+                   "body": {"question": "keep it?", "options": ["Keep it"]}}),
+        );
+    }
+    put(
+        "x-late",
+        json!({"schema": 1, "id": "x-other", "kind": "withdraw", "at": "2026-12-15T10:09:00Z",
+               "withdraws": "q-4"}),
     );
-    b.put(
-        &format!("{outbox}/x-late.json"),
-        &json!({"schema": 1, "id": "x-other", "kind": "withdraw", "at": "2026-12-15T10:09:00Z",
-                "withdraws": "q-4"})
-        .to_string(),
+    put(
+        "x-early",
+        json!({"schema": 1, "id": "x-else", "kind": "withdraw", "at": "2026-12-15T10:09:00Z",
+               "withdraws": "q-5"}),
     );
+    let mut answered = answer_value("question", "q-4", "answered", None, &stamp_ago(90));
+    answered["answers"]["said"] = json!("Keep it");
+    b.answered(1, &answered.to_string());
     let late = "question q-4 was already answered at 2026-12-15T10:08:00Z, before skein read your withdrawal";
     b.answered(
-        1,
+        2,
         &answer_json("withdraw", "x-late", "refused", Some(late), &stamp_ago(30)),
+    );
+    let unknown = "skein has no request q-5 from you";
+    b.answered(
+        3,
+        &answer_json(
+            "withdraw",
+            "x-early",
+            "refused",
+            Some(unknown),
+            &stamp_ago(30),
+        ),
     );
     b.put(
         "fleet/.skein/asks/requests/example/q-old.json",
@@ -1722,14 +1745,25 @@ fn a_request_id_is_read_as_skein_reads_it() {
         .as_array()
         .unwrap_or_else(|| panic!("{got}"))
         .iter()
-        .map(|r| json!([r["queue"], r["id"], r["withdrawal"]]))
+        .map(|r| {
+            json!([
+                r["queue"],
+                r["id"],
+                r["state"],
+                r["answered"],
+                r["withdrawal"]
+            ])
+        })
         .collect();
     rows.sort_by_key(|r| r[1].to_string());
     assert_eq!(
         rows,
         vec![
-            json!(["question", "q-4", {"id": "x-late", "state": "refused", "why": late}]),
-            json!(["question", "q-old", null]),
+            json!(["question", "q-4", "answered", "Keep it",
+                   {"id": "x-late", "state": "refused", "why": late}]),
+            json!(["question", "q-5", "waiting", null,
+                   {"id": "x-early", "state": "refused", "why": unknown}]),
+            json!(["question", "q-old", "waiting", null, null]),
         ],
         "{got}"
     );

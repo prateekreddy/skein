@@ -1927,8 +1927,9 @@ def requests(_args):
                 if isinstance(by, str) and by:
                     row["by"] = by
             if rid in too_late:
-                wid, why = too_late[rid]
-                row["withdrawal"] = {"id": wid, "state": "refused", "why": why}
+                # Its own names: `why` above is this request's, and is read again below.
+                wid, wwhy = too_late[rid]
+                row["withdrawal"] = {"id": wid, "state": "refused", "why": wwhy}
             row["state"] = decision or "waiting"
             row["answer"] = answer
             if kind == "write" and decision == "granted":
