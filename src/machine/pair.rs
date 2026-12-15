@@ -420,7 +420,7 @@ fn grouped(code: &str) -> String {
 // ------------------------------------------------------------------------------------------------
 
 fn dir(home: &Path) -> PathBuf {
-    home.join("private").join("machine")
+    crate::state::home::machine(&home)
 }
 
 fn ensure_dir(home: &Path) -> Result<PathBuf, String> {
@@ -1771,6 +1771,6 @@ mod tests {
             0,
             "the pair secret is readable by others: {mode:o}"
         );
-        assert!(dir(&a).starts_with(a.join("private")));
+        assert!(dir(&a).starts_with(crate::state::home::private(&a)));
     }
 }

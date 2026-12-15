@@ -589,7 +589,9 @@ fn host_cpus_less_one() -> String {
 /// skein has to translate one. Mounting the parent rather than each store is what lets a repo be
 /// added later without recreating the sandbox.
 pub fn fleet_workspace() -> String {
-    skein_home().join("repos").to_string_lossy().into_owned()
+    crate::state::home::repos_dir(&skein_home())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Is `sandbox` known to exist — which, from in here, means: is it the one this process is in?
@@ -910,7 +912,7 @@ mod tests {
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         let workspace = fleet_workspace();
-        let store = home.join("repos/web/store/.claude");
+        let store = crate::state::home::repo_store(&home, "web").join(".claude");
         assert!(
             store.starts_with(&workspace),
             "{} must sit under the mounted workspace {workspace}",
@@ -957,7 +959,7 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
-        let managed = home.join("repos/web");
+        let managed = crate::state::home::repo(&home, "web");
         let mounts = {
             let workspace = fleet_workspace();
             // Managed: both paths are already covered by the workspace, so neither is mounted twice.
@@ -1076,14 +1078,18 @@ mod tests {
         // home from `skein_home()` is what makes the secret land inside it for every volume
         // location. `$SKEIN_WARDEN_HOME` can still point it elsewhere, and that is the operator
         // explicitly leaving the covered world — not a case this test speaks for.
-        std::fs::create_dir_all(skein_home().join("warden")).unwrap();
-        std::fs::write(skein_home().join("warden/secret"), "0123456789abcdef").unwrap();
+        std::fs::create_dir_all(crate::state::home::warden(&skein_home())).unwrap();
+        std::fs::write(
+            crate::state::home::warden_secret(&skein_home()),
+            "0123456789abcdef",
+        )
+        .unwrap();
 
         // One repo of each shape: managed (under the volume) and a store kept outside it.
         let outside = tempdir();
         std::fs::create_dir_all(outside.join("work")).unwrap();
         std::fs::create_dir_all(outside.join("store")).unwrap();
-        let managed = skein_home().join("repos").join("managed");
+        let managed = crate::state::home::repos_dir(&skein_home()).join("managed");
         std::fs::create_dir_all(managed.join("work")).unwrap();
         std::fs::create_dir_all(managed.join("store/.claude")).unwrap();
         crate::repos::save_repos(&[

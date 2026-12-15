@@ -152,7 +152,7 @@ fn plan_repo_units(
     let id = &repo.id;
     let mut units = Vec::new();
 
-    let repo_dir = home.join("repos").join(id);
+    let repo_dir = crate::state::home::repo(&home, &id);
     let mut whole = Unit::new(format!("repo:{id}"));
     if real_dir(&repo_dir) {
         whole
@@ -170,13 +170,13 @@ fn plan_repo_units(
     units.push(whole);
 
     let mut state = Unit::new(format!("repo-state:{id}"));
-    let rules = home.join("rules").join(format!("{id}.jsonl"));
+    let rules = crate::state::home::repo_rules(&home, &id);
     if fs::symlink_metadata(&rules).is_ok_and(|m| m.is_file()) {
         state
             .roots
             .push(root(rules, &format!("home/rules/{id}.jsonl")));
     }
-    let history = home.join("memory-history").join(id);
+    let history = crate::state::home::repo_memory_history(&home, &id);
     if real_dir(&history) {
         state
             .roots
@@ -392,10 +392,10 @@ impl Import {
         let (home, id) = (&self.home, &self.id);
         let of_box = |key: &str| self.boxes.iter().any(|b| b == key);
         match name.split_once(':') {
-            Some(("repo", rest)) if rest == id => vec![home.join("repos").join(id)],
+            Some(("repo", rest)) if rest == id => vec![crate::state::home::repo(&home, &id)],
             Some(("repo-state", rest)) if rest == id => vec![
-                home.join("rules").join(format!("{id}.jsonl")),
-                home.join("memory-history").join(id),
+                crate::state::home::repo_rules(&home, &id),
+                crate::state::home::repo_memory_history(&home, &id),
             ],
             Some(("box-state", key)) if of_box(key) => {
                 let mut paths: Vec<PathBuf> = BOX_STATE
@@ -1125,7 +1125,7 @@ fn rewrite_remotes(note: &RepoNote, import: &Import) -> Result<usize, String> {
     if olds.is_empty() {
         return Ok(0);
     }
-    let mut files = vec![import.home.join("repos").join(id).join("mirror/config")];
+    let mut files = vec![crate::state::home::repo(&import.home, &id).join("mirror/config")];
     files.extend(
         import
             .boxes
@@ -1153,7 +1153,7 @@ fn rewrite_remotes(note: &RepoNote, import: &Import) -> Result<usize, String> {
 /// repository, and every box's branch heads against those the bundle recorded. Answers what was
 /// checked, as the import's report says it.
 fn check_copy(note: &RepoNote, import: &Import) -> Result<String, String> {
-    let mirror = import.home.join("repos").join(&import.id).join("mirror");
+    let mirror = crate::state::home::repo_mirror(&import.home, &import.id);
     let fsck = if mirror.join("HEAD").is_file() && mirror.join("objects").is_dir() {
         let mut command = Command::new("git");
         command

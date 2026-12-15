@@ -58,9 +58,7 @@ pub(super) fn pairs_path() -> std::path::PathBuf {
 /// painted onto the copy.
 pub fn decision_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
     (crate::util::valid_name(box_name) && id_is_nameable(id)).then(|| {
-        crate::config::skein_home()
-            .join("gitgate")
-            .join(box_name)
+        crate::state::home::gitgate_box(&crate::config::skein_home(), &box_name)
             .join(format!("{id}.json"))
     })
 }
@@ -75,7 +73,7 @@ pub(super) fn granted_request_ids(box_name: &str, repo: &str) -> Vec<String> {
     if !crate::util::valid_name(box_name) {
         return Vec::new();
     }
-    let dir = crate::config::skein_home().join("gitgate").join(box_name);
+    let dir = crate::state::home::gitgate_box(&crate::config::skein_home(), &box_name);
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };

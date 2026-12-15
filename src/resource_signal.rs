@@ -5205,7 +5205,7 @@ mod tests {
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_FLEET_ROOT", &root);
         pins.set("SKEIN_HOME", &home);
-        let store = home.join("repos/web/store/data");
+        let store = crate::state::home::repo_store(&home, "web").join("data");
         std::fs::create_dir_all(&store).unwrap();
         crate::repos::save_repos(&[crate::repos::Repo {
             id: "web".into(),
@@ -5217,8 +5217,8 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, vec![7u8; 16 * 1024]).unwrap();
         };
-        put(home.join("repos/web/store/cache/pip/http/x"));
-        put(home.join("repos/web/store/cache/cargo/credentials.toml"));
+        put(crate::state::home::repo_store(&home, "web").join("cache/pip/http/x"));
+        put(crate::state::home::repo_store(&home, "web").join("cache/cargo/credentials.toml"));
         put(root.join("web-main/home/.cache/pip/http/x"));
         std::fs::create_dir_all(root.join("web-two/home")).unwrap();
         pins

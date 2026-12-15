@@ -152,6 +152,138 @@ pub fn install_lease(home: &Path, name: &str, id: &str) -> PathBuf {
         .join(format!("{id}.lock"))
 }
 
+/// What no box may read, the half of the home the cover keeps from every box: `private/`.
+pub fn private(home: &Path) -> PathBuf {
+    home.join("private")
+}
+
+/// This machine's own pairing and visiting records, under [`private`]: `private/machine/`.
+pub fn machine(home: &Path) -> PathBuf {
+    private(home).join("machine")
+}
+
+/// The warden's home on this volume: `warden/`.
+pub fn warden(home: &Path) -> PathBuf {
+    home.join("warden")
+}
+
+/// The secret skein and the warden share: `warden/secret`.
+pub fn warden_secret(home: &Path) -> PathBuf {
+    warden(home).join("secret")
+}
+
+/// Every repo's own record of its repo-wide rules: `rules/`.
+pub fn rules(home: &Path) -> PathBuf {
+    home.join("rules")
+}
+
+/// Repo `repo`'s record of its repo-wide rules: `rules/<repo>.jsonl`.
+pub fn repo_rules(home: &Path, repo: &str) -> PathBuf {
+    rules(home).join(format!("{repo}.jsonl"))
+}
+
+/// The lock every change to the rules is done under: `rules/.lock`.
+pub fn rules_lock(home: &Path) -> PathBuf {
+    rules(home).join(".lock")
+}
+
+/// The folders a person handed skein to make repos of, while they are staged: `repo-folders/`.
+pub fn repo_folders(home: &Path) -> PathBuf {
+    home.join("repo-folders")
+}
+
+/// The history skein keeps of every repo's memory files: `memory-history/`.
+pub fn memory_history(home: &Path) -> PathBuf {
+    home.join("memory-history")
+}
+
+/// The history of repo `repo`'s memory files: `memory-history/<repo>/`.
+pub fn repo_memory_history(home: &Path, repo: &str) -> PathBuf {
+    memory_history(home).join(repo)
+}
+
+/// skein's decisions on each box's write requests: `gitgate/`.
+pub fn gitgate(home: &Path) -> PathBuf {
+    home.join("gitgate")
+}
+
+/// skein's decisions on box `name`'s write requests: `gitgate/<name>/`.
+pub fn gitgate_box(home: &Path, name: &str) -> PathBuf {
+    gitgate(home).join(name)
+}
+
+/// The git configuration skein's own git runs with: `gitconfig`.
+pub fn gitconfig(home: &Path) -> PathBuf {
+    home.join("gitconfig")
+}
+
+/// skein's decisions on each box's package requests: `substrate/`.
+pub fn substrate_dir(home: &Path) -> PathBuf {
+    home.join("substrate")
+}
+
+/// skein's decisions on box `name`'s package requests: `substrate/<name>/`.
+pub fn substrate_box(home: &Path, name: &str) -> PathBuf {
+    substrate_dir(home).join(name)
+}
+
+/// The heavy-work queue's directory: `jobs/`.
+pub fn jobs(home: &Path) -> PathBuf {
+    home.join("jobs")
+}
+
+/// The heavy-work queue: `jobs/queue.json`.
+pub fn jobs_queue(home: &Path) -> PathBuf {
+    jobs(home).join("queue.json")
+}
+
+/// skein's copies of every box's envelopes, which no box can reach: `outbox/`.
+pub fn outbox_copies(home: &Path) -> PathBuf {
+    home.join("outbox")
+}
+
+/// Every repo skein manages: `repos/`. A repo's store is the repo's own (`Repo::store`) and is
+/// not asked for here; a repo's directory under the home is.
+pub fn repos_dir(home: &Path) -> PathBuf {
+    home.join("repos")
+}
+
+/// Repo `id`'s directory: `repos/<id>/`.
+pub fn repo(home: &Path, id: &str) -> PathBuf {
+    repos_dir(home).join(id)
+}
+
+/// Repo `id`'s mirror: `repos/<id>/mirror/`.
+pub fn repo_mirror(home: &Path, id: &str) -> PathBuf {
+    repo(home, id).join("mirror")
+}
+
+/// The lock a fetch of repo `id`'s mirror is done under: `repos/<id>/.mirror-fetch.lock`.
+pub fn repo_mirror_fetch_lock(home: &Path, id: &str) -> PathBuf {
+    repo(home, id).join(".mirror-fetch.lock")
+}
+
+/// Repo `id`'s master copy, for a repo that lives on this machine only: `repos/<id>/master/`.
+pub fn repo_master(home: &Path, id: &str) -> PathBuf {
+    repo(home, id).join("master")
+}
+
+/// What repo `id`'s history was moved back from: `repos/<id>/moved-back.json`.
+pub fn repo_moved_back(home: &Path, id: &str) -> PathBuf {
+    repo(home, id).join("moved-back.json")
+}
+
+/// Repo `id`'s CI builds: `repos/<id>/ci-builds.json`.
+pub fn repo_ci_builds(home: &Path, id: &str) -> PathBuf {
+    repo(home, id).join("ci-builds.json")
+}
+
+/// Where a new repo `id`'s store is made, before `Repo::store` records it:
+/// `repos/<id>/store/`.
+pub fn repo_store(home: &Path, id: &str) -> PathBuf {
+    repo(home, id).join("store")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

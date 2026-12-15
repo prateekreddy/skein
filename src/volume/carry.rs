@@ -133,7 +133,7 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
     let home = skein_home();
     let fleet = PathBuf::from(fleet_root());
 
-    let repo_dir = home.join("repos").join(id);
+    let repo_dir = crate::state::home::repo(&home, &id);
     let mut repo_cache = HashSet::new();
     if let Some(cache) = crate::kit::repo_cache_dir(Path::new(&repo.store)) {
         if cache.starts_with(&repo_dir) && real_dir(&cache) {
@@ -145,10 +145,11 @@ pub fn move_plan(id: &str) -> Result<MovePlan, String> {
         .iter()
         .map(|c| bytes_under(c, &HashSet::new()))
         .sum();
-    let memories = bytes_under(
-        &home.join("rules").join(format!("{id}.jsonl")),
-        &HashSet::new(),
-    ) + bytes_under(&home.join("memory-history").join(id), &HashSet::new());
+    let memories = bytes_under(&crate::state::home::repo_rules(&home, &id), &HashSet::new())
+        + bytes_under(
+            &crate::state::home::repo_memory_history(&home, &id),
+            &HashSet::new(),
+        );
 
     let mut boxes = Vec::new();
     for key in repo_boxes(id) {
@@ -336,7 +337,7 @@ mod tests {
         env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         fs::create_dir_all(&fleet).unwrap();
         fs::create_dir_all(&home).unwrap();
-        let store = home.join("repos/acme/store/data");
+        let store = crate::state::home::repo_store(&home, "acme").join("data");
         save_repos(&[
             Repo {
                 id: "acme".into(),
@@ -347,8 +348,8 @@ mod tests {
             Repo {
                 id: "other".into(),
                 source: "https://example.com/other.git".into(),
-                store: home
-                    .join("repos/other/store/data")
+                store: crate::state::home::repo_store(&home, "other")
+                    .join("data")
                     .to_string_lossy()
                     .into_owned(),
                 ..Default::default()
@@ -356,10 +357,19 @@ mod tests {
         ])
         .unwrap();
         write(&store.join("notes.md"), 3000);
-        write(&home.join("repos/acme/store/cache/pip/blob"), 5000);
-        write(&home.join("repos/other/store/data/big"), 70000);
-        write(&home.join("rules/acme.jsonl"), 100);
-        write(&home.join("memory-history/acme/1.json"), 200);
+        write(
+            &crate::state::home::repo_store(&home, "acme").join("cache/pip/blob"),
+            5000,
+        );
+        write(
+            &crate::state::home::repo_store(&home, "other").join("data/big"),
+            70000,
+        );
+        write(&crate::state::home::repo_rules(&home, "acme"), 100);
+        write(
+            &crate::state::home::repo_memory_history(&home, "acme").join("1.json"),
+            200,
+        );
 
         let plan = move_plan("acme").expect("a plan");
         assert_eq!(plan.shared.bytes, 3000);

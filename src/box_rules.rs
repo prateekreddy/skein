@@ -371,13 +371,11 @@ pub fn owner_record(name: &Name) -> PathBuf {
 
 /// A repo's own record of its repo-wide rules. Host-only: no box reads this file.
 pub fn repo_record(repo: &str) -> PathBuf {
-    crate::config::skein_home()
-        .join("rules")
-        .join(format!("{repo}.jsonl"))
+    crate::state::home::repo_rules(&crate::config::skein_home(), &repo)
 }
 
 fn lock_path() -> PathBuf {
-    crate::config::skein_home().join("rules").join(".lock")
+    crate::state::home::rules_lock(&crate::config::skein_home())
 }
 
 fn read_lines(path: &Path) -> Vec<String> {

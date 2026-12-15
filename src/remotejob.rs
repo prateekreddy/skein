@@ -385,8 +385,7 @@ fn not_taking(machine: &str) -> Refused {
 
 /// Where the list of a visiting box's files from its last job is kept, to know what is gone.
 fn last_files(home: &Path, box_name: &str) -> PathBuf {
-    home.join("private")
-        .join("machine")
+    crate::state::home::machine(&home)
         .join("visiting-files")
         .join(format!("{box_name}.json"))
 }
@@ -502,9 +501,7 @@ pub fn receive(
         .map_err(|e| (503, format!("its visiting box would not start: {e}")))?;
     let name = crate::util::Name::checked(&v.box_name).map_err(|e| (400, e))?;
     let tree = tree_of(&v)?;
-    let stage = home
-        .join("private")
-        .join("machine")
+    let stage = crate::state::home::machine(&home)
         .join("incoming")
         .join(&v.box_name);
     let placed = jobfiles::unpack(&tree, &stage, body)
@@ -625,8 +622,7 @@ fn visiting_of(
 
 /// The mark that the sending machine read a job's output: its modification time is when.
 fn read_mark(home: &Path, box_name: &str, id: &str) -> PathBuf {
-    home.join("private")
-        .join("machine")
+    crate::state::home::machine(&home)
         .join("visiting-read")
         .join(box_name)
         .join(id)
@@ -636,8 +632,7 @@ fn read_mark(home: &Path, box_name: &str, id: &str) -> PathBuf {
 /// [`START_WITHIN`] counts from. Written before the window opens, so a job whose output is asked
 /// for always has it.
 fn sent_mark(home: &Path, box_name: &str, id: &str) -> PathBuf {
-    home.join("private")
-        .join("machine")
+    crate::state::home::machine(&home)
         .join("visiting-sent")
         .join(box_name)
         .join(id)
@@ -1135,7 +1130,7 @@ pub fn sweep(home: &Path, places: &Places, now: std::time::SystemTime) {
         }
     }
     // The marks of windows opened here, each kept as long as the output it would explain.
-    let sent = home.join("private").join("machine").join("visiting-sent");
+    let sent = crate::state::home::machine(&home).join("visiting-sent");
     for b in std::fs::read_dir(&sent).into_iter().flatten().flatten() {
         for f in std::fs::read_dir(b.path()).into_iter().flatten().flatten() {
             if older_than(modified(&f.path()), now, KEEP_OUTPUT) {

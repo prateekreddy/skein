@@ -190,17 +190,17 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
     // transcripts (`box_rules`). They hold no secret, and a restored skein without them comes up
     // with every rule the owner set gone (SKEIN-1716).
     let mut rules = Unit::new("rules".to_string());
-    if real_dir(&home.join("rules")) {
+    if real_dir(&crate::state::home::rules(&home)) {
         rules.roots.push(Root {
-            source: home.join("rules"),
+            source: crate::state::home::rules(&home),
             tar: tar_path("home", OsStr::new("rules")),
         });
     }
     // The history of every repo's memory files, a git directory per repo (`memories`).
     let mut memory_history = Unit::new("memory-history".to_string());
-    if real_dir(&home.join("memory-history")) {
+    if real_dir(&crate::state::home::memory_history(&home)) {
         memory_history.roots.push(Root {
-            source: home.join("memory-history"),
+            source: crate::state::home::memory_history(&home),
             tar: tar_path("home", OsStr::new("memory-history")),
         });
     }
@@ -242,7 +242,7 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
     units.push(rules);
     units.push(memory_history);
 
-    let repos = home.join("repos");
+    let repos = crate::state::home::repos_dir(&home);
     for name in sorted_names(&repos)? {
         let source = repos.join(&name);
         if !real_dir(&source) {

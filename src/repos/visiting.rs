@@ -68,7 +68,7 @@ impl Visiting {
 }
 
 fn path(home: &Path) -> PathBuf {
-    home.join("private").join("machine").join("visiting.json")
+    crate::state::home::machine(&home).join("visiting.json")
 }
 
 fn read(home: &Path) -> Vec<Visiting> {
@@ -87,7 +87,7 @@ fn write(home: &Path, all: &[Visiting]) -> Result<(), String> {
 
 fn locked<T>(home: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     use std::os::unix::fs::DirBuilderExt;
-    let dir = home.join("private").join("machine");
+    let dir = crate::state::home::machine(&home);
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

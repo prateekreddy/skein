@@ -21,7 +21,7 @@ use super::*;
 /// absent from a mirror however it is made. Such a file reaches a box through the repo's `~/shared`
 /// instead, where the person or an agent puts it, which is a different thing from this.
 pub fn mirror_path(id: &str) -> PathBuf {
-    skein_home().join("repos").join(id).join("mirror")
+    crate::state::home::repo_mirror(&skein_home(), &id)
 }
 
 /// Is there a mirror at `path` — a git repository rather than an empty or half-made directory?
@@ -798,7 +798,9 @@ mod tests {
         let repo = registered("proj", &upstream);
 
         assert!(
-            !skein_home().join("repos/proj/work").exists(),
+            !crate::state::home::repo(&skein_home(), "proj")
+                .join("work")
+                .exists(),
             "the volume still carries a working tree skein never works in"
         );
         let mirror = mirror_path("proj");

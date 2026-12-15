@@ -1482,8 +1482,8 @@ mod tests {
         save_repos(&[Repo {
             id: "web".into(),
             source: "git@github.com:o/web.git".into(),
-            store: home
-                .join("repos/web/store/.claude")
+            store: crate::state::home::repo_store(&home, "web")
+                .join(".claude")
                 .to_string_lossy()
                 .into(),
             plane_project: String::new(),
@@ -1537,8 +1537,8 @@ mod tests {
         let repo = Repo {
             id: "web".into(),
             source: "git@github.com:o/web.git".into(),
-            store: home
-                .join("repos/web/store/.claude")
+            store: crate::state::home::repo_store(&home, "web")
+                .join(".claude")
                 .to_string_lossy()
                 .into(),
             plane_project: String::new(),

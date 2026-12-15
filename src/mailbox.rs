@@ -1910,7 +1910,10 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        let store_a = home.join("repos").join("a").join("store").join(".claude");
+        let store_a = crate::state::home::repos_dir(&home)
+            .join("a")
+            .join("store")
+            .join(".claude");
         fs::create_dir_all(store_a.join("mailbox")).unwrap();
         save_repos(&[Repo {
             id: "a".into(),

@@ -450,7 +450,10 @@ mod tests {
         for wanted in [
             "acme/thing",
             &crate::state::home::identities(&home).display().to_string(),
-            &home.join("private/github-read-token").display().to_string(),
+            &crate::state::home::private(&home)
+                .join("github-read-token")
+                .display()
+                .to_string(),
         ] {
             assert!(
                 why.contains(wanted),
@@ -507,7 +510,7 @@ mod tests {
         );
         no_host_credential(&home, &mut env);
 
-        fs::create_dir_all(home.join("private/github-pats")).unwrap();
+        fs::create_dir_all(crate::state::home::private(&home).join("github-pats")).unwrap();
         fs::write(
             crate::state::home::identities(&home),
             serde_json::json!({"identities": [{"id": "me", "credentials": [
@@ -714,7 +717,7 @@ mod tests {
         // No config of the machine's, so the rewrite to HTTPS can only be skein's own. Handed to
         // the fetch, never set for the process, where every other test's `git` would read it too
         // (SKEIN-1865).
-        let gitconfig = home.join("gitconfig");
+        let gitconfig = crate::state::home::gitconfig(&home);
         fs::write(&gitconfig, "").unwrap();
         let git_env: &[(&str, &Path)] = &[
             ("GIT_CONFIG_GLOBAL", &gitconfig),

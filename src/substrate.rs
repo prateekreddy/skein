@@ -543,9 +543,7 @@ fn undecided(mut asked: Request) -> Request {
 /// box so that no box can flip another's request; an index over every box's ids put that back.
 fn decision_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
     (crate::util::valid_name(box_name) && id_is_nameable(id)).then(|| {
-        crate::config::skein_home()
-            .join("substrate")
-            .join(box_name)
+        crate::state::home::substrate_box(&crate::config::skein_home(), &box_name)
             .join(format!("{id}.json"))
     })
 }
@@ -563,7 +561,7 @@ fn decision_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
 ///
 /// Returns a line for each file it moved, removed or left.
 pub fn file_old_decisions() -> Vec<String> {
-    let root = crate::config::skein_home().join("substrate");
+    let root = crate::state::home::substrate_dir(&crate::config::skein_home());
     let Ok(entries) = std::fs::read_dir(&root) else {
         return Vec::new();
     };
@@ -1068,7 +1066,7 @@ fn under_install_lease<T>(
 /// Returns a line for each install it ran, for the server's log.
 pub fn install_granted(sandbox: &str) -> Vec<String> {
     let mut said = Vec::new();
-    let root = crate::config::skein_home().join("substrate");
+    let root = crate::state::home::substrate_dir(&crate::config::skein_home());
     let Ok(entries) = std::fs::read_dir(&root) else {
         return said;
     };
@@ -2294,7 +2292,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        let root = home.join("substrate");
+        let root = crate::state::home::substrate_dir(&home);
         std::fs::create_dir_all(&root).unwrap();
         let plant = |name: &str, body: &[u8]| std::fs::write(root.join(name), body).unwrap();
 

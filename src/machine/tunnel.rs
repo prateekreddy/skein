@@ -665,7 +665,7 @@ mod tests {
             fingerprint: None,
             ssh: Some(r.clone()),
         };
-        let dir = home.join("private/machine");
+        let dir = crate::state::home::machine(&home);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("peers.json"),
