@@ -209,6 +209,10 @@ fn plant_credentials(fx: &Fixture) {
         "git-tokens/acct",
         "private/tokens/acct",
         "private/fleet-home/.claude/.credentials.json",
+        // The fleet's kept Claude account record, beside its login.
+        "private/fleet-home/.claude.json",
+        // The GitHub App's private key, where `config.json` names none (`private::MOVED`).
+        "private/github-app.pem",
         "repos/proj/store/.skein/private/key",
         "repos/proj/store/agent.pem",
         "boxes/box-one/claude-projects/.credentials.json",
@@ -443,6 +447,148 @@ fn no_credential_reaches_the_bundles_raw_bytes() {
         !contains(&raw, SENTINEL.as_bytes()),
         "a credential travelled"
     );
+}
+
+/// **A backup restored to a scratch root, after a cut, is the work and none of the credentials**:
+/// SKEIN-1538's three conditions, on one fixture carrying every kind of state and a sentinel in each
+/// place a credential lives, in one restore.
+///
+/// The bundle is cut part-way through the box's unit and received, which fails, then received whole
+/// into the same root, which resumes. What is then compared with the source, kind by kind: every ref
+/// and the stash list; the worktree's files and git's record of it; the uncommitted, untracked and
+/// git-ignored files of the tree (the whole tree, byte, mode and time, less the two credentials
+/// planted in it); every transcript, a subagent's included; and the record of identities, which
+/// travels while the token it names does not. Then every file under the restored root is read for
+/// the sentinel: the Claude account files and logins, the box's `.config/sync/env`, git tokens and
+/// `.git-credentials`, the tokens `identities.json` names, the App key, and a hard link to a login
+/// under another name.
+///
+/// What would make it fail: any of those kinds left out of the bundle (a path or a byte differs, or
+/// a ref is missing); any one credential let through (the sentinel is found, and the line names the
+/// file); a rerun that re-extracts or loses a unit finished before the cut (the comparison after the
+/// resume); or a cut that reads as complete.
+#[test]
+fn a_restored_backup_is_the_work_and_none_of_the_credentials() {
+    if !usable() {
+        return;
+    }
+    let fx = fixture("accept");
+    plant_credentials(&fx);
+    let transcripts = fx.home.join("boxes/box-one/claude-projects");
+    write(
+        &transcripts.join("-t/0b1c/subagents/agent-1.jsonl"),
+        "{\"role\":\"assistant\"}\n",
+    );
+    fx.send();
+
+    let raw = fs::read(fx.bundle()).unwrap();
+    let (kind, at, length) = frame_offsets(&raw)[0];
+    assert_eq!(kind, b'M');
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&raw[at + 9..at + 9 + length]).unwrap();
+    let units = manifest["units"].as_array().unwrap();
+    let boxed = units
+        .iter()
+        .position(|u| u["name"] == "box:box-one")
+        .unwrap_or_else(|| panic!("no unit for the box: {manifest}"));
+    // The middle of the box's unit: the data frames after the trailer of the unit before it.
+    let trailers: Vec<usize> = frame_offsets(&raw)
+        .iter()
+        .filter(|(kind, _, _)| *kind == b'T')
+        .map(|(_, at, length)| at + 9 + length + 32)
+        .collect();
+    let (from, to) = (trailers[boxed - 1], trailers[boxed]);
+    let cut = fx.base.join("out/cut.bundle");
+    fs::write(&cut, &raw[..from + (to - from) / 2]).unwrap();
+    let out = fx.receive_from(&cut);
+    assert!(!out.status.success(), "a cut bundle read as complete");
+    let said = fx.receive();
+    assert!(said.contains(&format!("{boxed} already done")), "{said}");
+
+    let into = fx.target();
+    let source = fx.root.join("box-one/tree");
+    let copy = into.join("fleet/box-one/tree");
+
+    // Refs, the stash and the worktree, as git reads them.
+    let refs = ["for-each-ref", "--format=%(refname) %(objectname)"];
+    let source_refs = git_in(&source, &refs);
+    for name in ["refs/heads/main", "refs/heads/lane", "refs/stash"] {
+        assert!(source_refs.contains(name), "{source_refs}");
+    }
+    assert_eq!(source_refs, git_in(&copy, &refs), "the refs differ");
+    let stashes = ["stash", "list", "--format=%H %gs"];
+    assert_eq!(git_in(&source, &stashes), git_in(&copy, &stashes));
+    let lane = ".worktrees/lane";
+    assert_eq!(
+        git_in(&source.join(lane), &["rev-parse", "HEAD"]),
+        git_in(&copy.join(lane), &["rev-parse", "HEAD"]),
+        "the worktree's HEAD differs"
+    );
+
+    // Every file of the tree, the worktree's and the uncommitted ones included, less the two
+    // credentials planted in it.
+    let mut want = print_of(&source);
+    for planted in ["server.pem", ".skein/private", ".skein/private/key"] {
+        assert!(want.remove(Path::new(planted)).is_some(), "{planted}");
+    }
+    for rel in [
+        "src.txt",
+        "untracked.txt",
+        ".env",
+        "target/out.bin",
+        ".worktrees/lane/unpushed.txt",
+        ".git/worktrees/lane/HEAD",
+    ] {
+        assert!(
+            want.contains_key(Path::new(rel)),
+            "the fixture has no {rel}"
+        );
+    }
+    let got = print_of(&copy);
+    assert_eq!(
+        want.keys().collect::<Vec<_>>(),
+        got.keys().collect::<Vec<_>>(),
+        "the tree's paths differ"
+    );
+    for (path, was) in &want {
+        assert_eq!(Some(was), got.get(path), "{} differs", path.display());
+    }
+
+    // Every transcript, less the login planted among them.
+    let mut want = print_of(&transcripts);
+    assert!(want.remove(Path::new(".credentials.json")).is_some());
+    let got = print_of(&into.join("home/boxes/box-one/claude-projects"));
+    assert!(got.contains_key(Path::new("-t/0b1c/subagents/agent-1.jsonl")));
+    assert_eq!(
+        want.keys().collect::<Vec<_>>(),
+        got.keys().collect::<Vec<_>>()
+    );
+    for (path, was) in &want {
+        // The directory's own time moved when the login was planted in it, after the transcripts.
+        if path.as_os_str().is_empty() {
+            continue;
+        }
+        assert_eq!(Some(was), got.get(path), "{} differs", path.display());
+    }
+
+    // The record of identities travels; the token it names does not.
+    assert_eq!(
+        fs::read(fx.home.join("identities.json")).unwrap(),
+        fs::read(into.join("home/identities.json")).unwrap()
+    );
+    assert!(fx.home.join("private/github-pats/acct").is_file());
+
+    // No byte of any credential, anywhere in the restored root.
+    let mut read = 0;
+    for (path, (_, _, _, body)) in print_of(&into) {
+        read += 1;
+        assert!(
+            !contains(&body, SENTINEL.as_bytes()),
+            "{} holds a credential",
+            path.display()
+        );
+    }
+    assert!(read > 60, "read only {read} paths of the restore");
 }
 
 /// Fails if credential names are applied inside git's own ref directories, which deletes a branch.
