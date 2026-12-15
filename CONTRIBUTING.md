@@ -268,8 +268,8 @@ holds one more that CI deliberately does not run. Both numbers below are checked
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 42
-tools/gates.sh --list | wc -l                        # → 32
+grep -c '^      - run:' .github/workflows/ci.yml     # → 43
+tools/gates.sh --list | wc -l                        # → 33
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -298,6 +298,7 @@ tools/gates.sh --list | wc -l                        # → 32
 | `body-check` | `place::seam` consults nothing a box can set (no environment variable, file or config key) and a release build's seam holds nothing; `util::write_atomic` flushes its bytes before the rename | `RULES` in `tools/body-check.py`, the items and what each may contain |
 | `route-check` | every `/api/` request the page and `src/web/vendor/` bundle make names a path `src/bin/skein-server`'s router registers, with a method that path registers; every registered handler no page asks for is declared with why | `DECLARED` in `tools/route-check.py`, for handlers reached by an EventSource, a WebSocket, the host or nobody |
 | `spawn-check` | the `skein-server` binary's path is named on one code line under `tests/`, in `tests/common/mod.rs`, whose helpers pin `$SKEIN_WARDEN`; and `tests/ui/harness/server.mjs` pins the server it starts to the same `NO_WARDEN` | — |
+| `provision-budget-check` | every bound `src/kit/skein-startup.sh` allows itself (`timeout <n>`, `_skein_bounded <n>`, `-k <n>`, the apt wait's `-lt <n>`), summed, is under `PROVISION_BUDGET`, and that under the setup wait (`PROVISION_BUDGET + SETUP_WAIT_MARGIN`), each read from `src/fleet/start.rs`; a bound it cannot read refuses | — |
 | `secret-check` | the four secrets rules: one writer for a 0600 credential, no credential on argv, every credential header built from a `Secret`, credential files under `private/`, and every test credential starting `skein-test-` | `WRITERS`, `EXPOSED`, `NOT_CREDENTIALS` and `PLACEMENT` in `tools/secret-check.py` |
 | `claude-md-check` | `CLAUDE.md` and every tracked Markdown file under `.claude/skills/` name no tracker id, project id, registered name or path under the fleet root, and it refuses when git lists no skill; `AGENTS.md` is a symlink to `CLAUDE.md`, and `sync`'s installer leaves it byte-identical | — |
 | `cockpit-tests` | the cockpit's pure functions | — |
