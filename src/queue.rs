@@ -230,11 +230,9 @@ pub fn standing(rows: &[Row]) -> Standing {
     if faults > 0 {
         return Standing::SetupIncomplete { faults };
     }
-    match rows
-        .iter()
-        .filter(|r| matches!(r.need, Need::You | Need::YourAttention))
-        .count()
-    {
+    // `Need::You` alone. A box that ended its turn (`YourAttention`) asks nothing: the owner's
+    // answer Q4a makes it one quiet row, never sent on (SKEIN-1569), so a fleet of them is calm.
+    match rows.iter().filter(|r| r.need == Need::You).count() {
         0 => Standing::Calm,
         rows => Standing::NeedsYou { rows },
     }
@@ -818,6 +816,11 @@ pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
 ///
 /// `blocked` travels so a surface can tell a box asking a question on its own screen from one that
 /// merely stopped: the first is a decision, and only its terminal can take the answer.
+///
+/// **A box row is never sent outside the cockpit** (SKEIN-1569): it gets no `ref` (a box is not
+/// [`answerable`]) and no `says`, which are what a surface with no card to draw sends. A box that
+/// ended its turn is the commonest row there is, 83 a day across the fleet with about 6% followed by
+/// a prompt, so the cockpit draws it as one quiet row per box and nothing carries it to a phone.
 pub(crate) fn box_row(view: &BoxView) -> Row {
     Row {
         source: Source::Box,
@@ -1062,6 +1065,24 @@ mod tests {
             standing(&[boxed("asking", 0, Some(1)), boxed("working", 3, Some(1))]),
             Standing::NeedsYou { rows: 1 }
         );
+    }
+
+    /// **A turn-end alone is not "needs you"** (SKEIN-1943). The owner's answer Q4a: a box that
+    /// ended its turn is one quiet row and never reaches the phone, so a fleet of them is calm; an
+    /// ask beside them still raises the standing, and is the only row counted.
+    ///
+    /// What would make it fail: `standing` counting `Need::YourAttention` again.
+    #[test]
+    fn a_fleet_of_turn_ends_is_calm_and_an_ask_still_needs_you() {
+        let turn_ends = [boxed("ended-a", 1, Some(5)), boxed("ended-b", 1, Some(9))];
+        assert_eq!(
+            standing(&turn_ends),
+            Standing::Calm,
+            "a box that ended its turn raised the standing to needs-you"
+        );
+        let mut asked = turn_ends.to_vec();
+        asked.push(boxed("asking", 0, Some(1)));
+        assert_eq!(standing(&asked), Standing::NeedsYou { rows: 1 });
     }
 
     /// Setup outranks everything, because everything below it is downstream of it being wrong.
@@ -1385,6 +1406,34 @@ mod tests {
             ..Default::default()
         });
         assert_eq!((row.need, row.blocked.as_str()), (Need::You, "question"));
+    }
+
+    /// **A box that ended its turn, however often, has nothing a chat could send** (SKEIN-1569):
+    /// one row for the box, with no ref and no `says`, even after refs are given out.
+    ///
+    /// What would make it fail: `Source::Box` made [`answerable`], or `box_row` given a `says` or a
+    /// request id, any of which would hand every turn-end to a surface outside the cockpit.
+    #[test]
+    fn a_turn_end_is_never_given_anything_to_send() {
+        let ended = |name: &str| {
+            box_row(&BoxView {
+                name: name.into(),
+                state: "waiting".into(),
+                tier: 1,
+                ..Default::default()
+            })
+        };
+        assert!(!answerable(Source::Box), "a box row is answerable by ref");
+        let mut rows = vec![ended("box-a"), ended("box-b")];
+        give_refs(&mut rows);
+        for row in &rows {
+            assert_eq!(
+                (row.need, row.r#ref.as_str(), row.says.as_str()),
+                (Need::YourAttention, "", ""),
+                "a turn-end row for {} carries something to send",
+                row.name
+            );
+        }
     }
 
     /// **A browser fetch is not a decision, and an apt request beside it is.**
