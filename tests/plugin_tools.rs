@@ -140,7 +140,10 @@ impl Box_ {
 
     /// File `envelope` in `box_name`'s outbox under its own `id`, as the box's tools file one.
     fn file(&self, box_name: &str, envelope: Value) {
-        let id = envelope["id"].as_str().expect("an envelope names its id").to_string();
+        let id = envelope["id"]
+            .as_str()
+            .expect("an envelope names its id")
+            .to_string();
         self.put(
             &format!("fleet/.skein/outbox/{box_name}/{id}.json"),
             &envelope.to_string(),
@@ -925,7 +928,13 @@ fn a_granted_write_with_no_token_placed_is_not_reported_as_granted() {
 fn requests_lists_only_this_boxs_own() {
     let b = Box_::new("skein-tools-it-own");
     b.package("example", "a", "2026-09-24T10:00:00Z", "npm", &["left-pad"]);
-    b.package("neighbour", "b", "2026-09-24T10:00:00Z", "npm", &["right-pad"]);
+    b.package(
+        "neighbour",
+        "b",
+        "2026-09-24T10:00:00Z",
+        "npm",
+        &["right-pad"],
+    );
     let got = b.call("example", "skein_requests", json!({}));
     let ids: Vec<&str> = got["requests"]
         .as_array()
@@ -1198,10 +1207,7 @@ fn the_sixth_waiting_question_is_refused_in_the_approved_words() {
         std::thread::sleep(std::time::Duration::from_millis(1100));
     }
     // A box that writes `answered` into its own file frees nothing.
-    let first = b.at(&format!(
-        "fleet/.skein/outbox/example/{}.json",
-        ids[0]
-    ));
+    let first = b.at(&format!("fleet/.skein/outbox/example/{}.json", ids[0]));
     let mut forged: Value = serde_json::from_str(&fs::read_to_string(&first).unwrap()).unwrap();
     forged["state"] = json!("answered");
     fs::write(&first, forged.to_string()).unwrap();
@@ -4843,4 +4849,96 @@ fn five_lost_answers_come_back_and_a_sixth_question_goes_through() {
         got["state"], "waiting",
         "the sixth question was refused after the answers came back: {got}"
     );
+}
+
+/// **A package answer lost from a box's inbox does not strand the ask: one pass puts it back, and
+/// the same ask files again** (SKEIN-1517, §2.5 of `docs/designs/one-outbox.md`).
+///
+/// The box asks for a package through the shipped tool and the real launcher, skein copies it, and
+/// the owner denies it. Then the answer is deleted from the box's inbox, so the launcher, which
+/// reads only the inbox, takes the ask as still open and files nothing new: the loss alone has
+/// stranded it, which is the failure. One pass of `inbox::keep_every_box` writes the denial back
+/// from skein's record, and the same ask is filed again as a new request.
+///
+/// What would make it fail: the pass returning before it writes, or not reading the package
+/// records (the third ask is swallowed as "already asked"); an answer written back in a shape the
+/// launcher does not read as closing the ask (the same).
+#[test]
+fn a_lost_package_answer_comes_back_and_the_same_ask_files_again() {
+    if !have("jq") {
+        return skip("no jq, so the launcher cannot file a package request");
+    }
+    let _lock = common::env_lock();
+    let b = Box_::new("skein-tools-it-lostpkg");
+    let mut env = common::env_pins();
+    env.set("SKEIN_HOME", b.at("home"));
+    env.set("SKEIN_FLEET_ROOT", b.at("fleet"));
+    b.put(
+        "fleet/.skein/box-session.sh",
+        include_str!("../src/box-session.sh"),
+    );
+    fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
+    fs::create_dir_all(b.at("home/boxes/example/inbox")).unwrap();
+    let state = b.at("home/boxes/example");
+    let ask = || {
+        b.call_in(
+            &state,
+            "example",
+            "skein_request_package",
+            json!({"manager": "apt", "packages": ["libnss3"], "why": "chromium needs it"}),
+        )
+    };
+    let first = ask();
+    let id = first["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{first}"))
+        .to_string();
+    let name = skein::util::Name::new("example").unwrap();
+    skein::inbox::copy_box(&name).expect("copied");
+    let denied = skein::substrate::Request {
+        id: id.clone(),
+        box_name: "example".into(),
+        kind: "apt".into(),
+        packages: vec!["libnss3".into()],
+        state: "pending".into(),
+        ..Default::default()
+    };
+    skein::substrate::decide(&denied, false, false).expect("denied");
+    let inbox = b.at("home/boxes/example/inbox");
+    let answers = || -> Vec<std::path::PathBuf> {
+        fs::read_dir(&inbox)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.to_string_lossy()
+                    .contains(&format!("answer.package.{id}."))
+            })
+            .collect()
+    };
+    assert!(
+        answers()
+            .iter()
+            .any(|p| p.to_string_lossy().ends_with(".denied.json")),
+        "the denial was not delivered: {:?}",
+        answers()
+    );
+    for a in answers() {
+        fs::remove_file(a).unwrap();
+    }
+
+    let stranded = ask();
+    assert_eq!(
+        stranded["id"], id,
+        "with its answer lost, the ask should read as still open: {stranded}"
+    );
+
+    assert!(skein::inbox::keep_every_box().expect("kept") >= 1);
+    let again = ask();
+    let new = again["id"].as_str().unwrap_or_else(|| panic!("{again}"));
+    assert_ne!(
+        new, id,
+        "after the pass the same ask was still swallowed as already asked: {again}"
+    );
+    assert_eq!(again["state"], "waiting", "{again}");
 }
