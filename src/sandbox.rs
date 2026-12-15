@@ -62,8 +62,9 @@ pub fn launch_command_as(name: &str, branch: &str, agent: Option<&str>, attach: 
 /// skein's own launch command, used when `$SKEIN_LAUNCH_CMD` is unset.
 ///
 /// A box belongs to a **registered repo** — that is the only shape there is. It used to be possible to
-/// create one outside repos.json, from `$SKEIN_REPO`/`$SKEIN_KIT` and a `sandboxes.json`, and that
-/// path created the box as its own microVM: `sbx create --clone …`. Both went together, because a box
+/// create one outside repos.json, from a `sandboxes.json` and a handful of environment variables
+/// (retired since, and held unread by `tools/env-lock-check.py`'s rule four), and that path created
+/// the box as its own microVM: `sbx create --clone …`. Both went together, because a box
 /// in the shared sandbox is built by a sequence of steps that needs a repo to clone from and a store to
 /// mount, and the env-var mode supplied neither in a form skein could resolve per box.
 ///
@@ -101,7 +102,6 @@ pub(crate) fn repo_launch_command_as(
     }
     let agent = agent_override
         .map(str::to_string)
-        .or_else(|| env::var("SKEIN_AGENT").ok().filter(|s| !s.is_empty()))
         .unwrap_or_else(crate::runtime::fleet_default_runtime);
     if let Err(e) = write_launch_spec_for_agent(name, &branch, repo, &agent) {
         eprintln!("skein: write_launch_spec: {e}");
@@ -1380,7 +1380,6 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::remove_var("SKEIN_AGENT");
         // This is the sandbox-per-box path, which is now the opt-in one.
         save_config(&Config {
             fleet_sandbox: String::new(),
@@ -1420,9 +1419,9 @@ mod tests {
     }
 
     // A box belongs to a registered repo, and there is no other way to make one. The env-var mode
-    // ($SKEIN_KIT/$SKEIN_STORE/$SKEIN_AGENT with a `sandboxes.json`) built a box as its own microVM
-    // via `sbx create`; both went at once, because a box in the shared sandbox is assembled from a
-    // repo to clone and a store to mount, and that mode supplied neither per box.
+    // (a `sandboxes.json` and the variables `tools/env-lock-check.py` now holds unread) built a box
+    // as its own microVM via `sbx create`; both went at once, because a box in the shared sandbox is
+    // assembled from a repo to clone and a store to mount, and that mode supplied neither per box.
     //
     // What matters is that the refusal is *legible*: this string is run by `sh -c` in a terminal, so
     // an unregistered name has to explain itself there rather than fail somewhere in sbx.

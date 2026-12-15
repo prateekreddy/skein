@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Three rules about the process-global environment: hold the lock, put it back, put it back on every exit.
 
+(And a fourth, about the code rather than its tests: a RETIRED variable stays unread — `RETIRED`
+below, SKEIN-1957. It lives here because this is the file that already reads every test's
+environment; it shares nothing else with the three.)
+
 They are separate guarantees and this file checks all three — for a year it checked only the first
 and the second was read off it, and the third (SKEIN-723) is what was still missing once the second
 existed. **Holding the lock protects a CONCURRENT test; restoring protects a LATER one; restoring
@@ -116,7 +120,7 @@ known sites in the tracker item (`src/tracking.rs`, `src/volume.rs`, `src/review
 `src/prq/credentials.rs`) were converted instead, and are not in it. Same discipline as rule two's
 debt: a finding not listed there fails the build, a row that no longer leaks fails the build too.
 
-  python3 tools/env-lock-check.py                  check all three rules
+  python3 tools/env-lock-check.py                  check all four rules (rule four: RETIRED, below)
   python3 tools/env-lock-check.py --show           every env-touching test scope and its verdict
   python3 tools/env-lock-check.py --show-restore   every #[test] judged by rule two, and how
   python3 tools/env-lock-check.py --show-trailing  every #[test] judged by rule three, and how
@@ -1437,6 +1441,122 @@ def self_check():
         problems.append(f"{name}: an env-touching scope the self-check did not plant")
     problems += self_check_merge()
     problems += self_check_restore()
+    problems += self_check_retired()
+    return problems
+
+
+# ---------------------------------------------------------------------------------------------
+# RULE FOUR — a retired variable stays unread (SKEIN-1957)
+#
+# The single-repo route was configured by environment variables, and they outlived it: for months
+# `.env.example` documented five of them under "legacy", one of which nothing read at all, and two
+# of which were still read by code that served the managed route — `$SKEIN_REPO` moved the working
+# directory of every tool skein ran, `$SKEIN_AGENT` overrode the runtime of every new box — with
+# nothing setting either. A variable that is cut comes back the easy way: someone reads it again
+# "as a fallback", and the dead configuration is live once more with no document saying so.
+#
+# So a retired name is held unread by the code, not by a promise. A READ is what this looks for —
+# `env::var`/`var_os`/`env!`/`option_env!` in Rust, `$NAME`/`${NAME`/`printenv NAME` in shell (and in
+# the shell Rust carries in its strings), `environ`/`getenv` in Python, `process.env` in JS/TS.
+# Setting one is allowed: a test that sets `$SKEIN_REGISTRY` to prove it is ignored is the proof
+# this rule asks for, not a breach of it. Comments are blanked first, so a sentence explaining what
+# a retired variable used to do is history, not a read.
+#
+# Each name carries why it went. A name that comes back needs that reason argued with, here.
+# ---------------------------------------------------------------------------------------------
+
+RETIRED = {
+    "SKEIN_REGISTRY": "named the single-repo `sandboxes.json`; the repo list is the only place a store is named (SKEIN-1950)",
+    "SKEIN_SHARED": "the same registry, by its directory (SKEIN-1950)",
+    "SKEIN_KIT": "the single-repo route's kit; nothing has read it since that route went (SKEIN-1957)",
+    "SKEIN_REPO": "moved the working directory of every tool skein ran, for a repo skein did not manage; every caller names its paths (SKEIN-1957)",
+    "SKEIN_AGENT": "a fleet-wide runtime override nothing set; a box's runtime is picked per box, or the one default (SKEIN-1957)",
+}
+
+# Where code runs from. `cockpit/` and `tools/` are left out: a gate or a build script naming a
+# retired variable is not skein reading it, and this file is one of them.
+RETIRED_DIRS = ["src", "tests", "warden"]
+RETIRED_SUFFIXES = (".rs", ".sh", ".py", ".js", ".mjs", ".ts", ".tsx")
+
+
+def retired_reads_in(text, suffix, names=RETIRED):
+    """`(line, name, spelling)` for every read of a retired name in one file's text."""
+    if suffix == ".rs":
+        text = uncommented(text)
+    else:
+        # A line that is wholly a comment, in the languages that are not Rust. A trailing comment is
+        # left in: a read before it is a read, and a mention after it is rare enough to be argued.
+        text = "\n".join(
+            "" if ln.lstrip().startswith(("#", "//", "*", "/*")) and not ln.lstrip().startswith("#!") else ln
+            for ln in text.split("\n")
+        )
+    found = []
+    for name in names:
+        n = re.escape(name)
+        spellings = [
+            rf'\b(?:var|var_os|env!|option_env!)\s*\(\s*"{n}"',
+            rf"\${{?{n}\b",
+            rf"\bprintenv\s+{n}\b",
+            rf"""\b(?:getenv|environ\.get|environ\s*\[)\s*\(?\s*["']{n}["']""",
+            rf"""\benv\s*(?:\.\s*{n}\b|\[\s*["']{n}["'])""",
+        ]
+        for pat in spellings:
+            for m in re.finditer(pat, text):
+                found.append((text.count("\n", 0, m.start()) + 1, name, m.group(0)))
+    return sorted(set(found))
+
+
+def retired_findings(root=ROOT, names=RETIRED):
+    """Every read of a retired name under `RETIRED_DIRS`, as `path:line: $NAME (spelling)`."""
+    out = []
+    looked = 0
+    for top in RETIRED_DIRS:
+        for dirpath, dirnames, filenames in os.walk(os.path.join(root, top)):
+            dirnames[:] = sorted(d for d in dirnames if d not in ("node_modules", ".git", "target"))
+            for f in sorted(filenames):
+                suffix = os.path.splitext(f)[1]
+                if suffix not in RETIRED_SUFFIXES:
+                    continue
+                path = os.path.join(dirpath, f)
+                looked += 1
+                text = open(path, encoding="utf-8", errors="replace").read()
+                for line, name, spelling in retired_reads_in(text, suffix, names):
+                    out.append(f"{os.path.relpath(path, root)}:{line}: ${name} ({spelling})")
+    if looked == 0:
+        raise Blind(f"rule four found no source files under {RETIRED_DIRS} in {root}")
+    return out, looked
+
+
+# Each spelling above must be seen, and each shape that is not a read must not. The names are made
+# up, so the self-check cannot be satisfied by the tree happening to read nothing.
+SELF_CHECK_RETIRED_TREE = {
+    "src/a.rs": 'fn f() { let _ = std::env::var("OLD_ONE"); }\n'
+                '// $OLD_ONE in a comment is history\n'
+                'fn g() { std::env::set_var("OLD_ONE", "x"); }\n',
+    "src/b.rs": 'fn f() -> &str { "OLD_ONE=1 bash -c \'echo ${OLD_ONE}\'" }\n',
+    "src/c.sh": '# $OLD_ONE explained\nx="$(printenv OLD_ONE)"\n',
+    "src/d.py": 'import os\nx = os.environ.get("OLD_ONE")\n',
+    "src/e.mjs": 'const x = process.env.OLD_ONE;\n',
+    "src/f.rs": 'fn f() { let _ = std::env::var("OLD_ONE_STILL_LIVE"); }\n',
+}
+SELF_CHECK_RETIRED_EXPECT = {"src/a.rs:1", "src/b.rs:1", "src/c.sh:2", "src/d.py:2", "src/e.mjs:1"}
+
+
+def self_check_retired():
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="env-lock-self-check-retired-") as root:
+        for rel, body in SELF_CHECK_RETIRED_TREE.items():
+            path = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(body)
+        got, _ = retired_findings(root, {"OLD_ONE": "self-check"})
+    where = {g.split(": ")[0] for g in got}
+    problems = []
+    for miss in sorted(SELF_CHECK_RETIRED_EXPECT - where):
+        problems.append(f"rule four: a read of a retired name at {miss} was not seen")
+    for extra in sorted(where - SELF_CHECK_RETIRED_EXPECT):
+        problems.append(f"rule four: {extra} was called a read and is not one")
     return problems
 
 
@@ -1592,6 +1712,14 @@ def main():
     problems += check_restore(leaks, debt)
     trail_debt = load_trailing_debt()
     problems += check_trailing(trailing, trail_debt)
+    retired, retired_looked = retired_findings()
+    for r in retired:
+        name = r.split("$", 1)[1].split(" ", 1)[0]
+        problems.append(
+            f"env-lock-check: {r} reads a retired variable\n"
+            f"                rule: {name} is retired — {RETIRED[name]}. Do not read it again; if it "
+            f"must come back, take it out of RETIRED in tools/env-lock-check.py with the reason."
+        )
     for p in problems:
         print(p + "\n")
     if problems:
@@ -1625,6 +1753,10 @@ def main():
         f"every remove_var after a test's own last risky line is a recorded one "
         f"({len(trail_debt)} in docs/env-trailing.toml, out of {trailing_judged} #[test]s with a "
         f"risky line to measure a position against)"
+    )
+    print(
+        f"no retired variable is read ({len(RETIRED)} retired, {retired_looked} source files under "
+        f"{', '.join(RETIRED_DIRS)} looked at)"
     )
     return 0
 
