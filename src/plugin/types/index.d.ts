@@ -149,8 +149,9 @@ export type SkeinWatcher = { kind: string; what: string }
 export type SkeinBand = { count: number; what: string[] }
 
 /** When this session was last given skein's list of what the box can remove at a Stop
- * (`hooks/housekeeping.ts`), in ms since the epoch. */
-export type SkeinHousekeeping = { at: number }
+ * (`hooks/housekeeping.ts`), in ms since the epoch, and whether a Stop has found the list gone
+ * since, so that its return is a new crossing. */
+export type SkeinHousekeeping = { at: number; gone: boolean }
 
 declare module 'claude-code' {
   interface PluginState {
