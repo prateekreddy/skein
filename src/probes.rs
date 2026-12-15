@@ -2264,8 +2264,8 @@ mod tests {
         // The signals whose reader can CHECK the filename rather than believe it say so inside the
         // file. Not every probe can: a journal `.md` is opaque bytes with nowhere to put a name,
         // and for it the refusal above is the whole fix.
-        let claims = |kind: &str, name: &str| -> String {
-            let p = store.join(kind).join(format!("{name}.json"));
+        let claims = |file: &str, name: &str| -> String {
+            let p = reports.join(name).join(file);
             let v: serde_json::Value = serde_json::from_str(
                 &fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
             )
@@ -2275,11 +2275,11 @@ mod tests {
                 .unwrap_or_default()
                 .to_string()
         };
-        for kind in ["status", "sessions", "tasks"] {
+        for kind in ["turn.json", "session.json", "task.json"] {
             assert_eq!(
                 claims(kind, "alpha"),
                 "alpha",
-                "{kind}/alpha.json does not say whose it is, so the filename is a claim nothing \
+                "alpha's {kind} does not say whose it is, so the directory is a claim nothing \
                  can check"
             );
         }
@@ -2287,7 +2287,7 @@ mod tests {
         // The reader's half, on the file the probe actually wrote. Read under any other name it is
         // refused rather than believed.
         let status: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(store.join("status").join("alpha.json")).unwrap(),
+            &fs::read_to_string(reports.join("alpha").join("turn.json")).unwrap(),
         )
         .unwrap();
         assert!(crate::signals::signal_is_ours(&status, "alpha"));
