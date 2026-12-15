@@ -33,9 +33,10 @@ WHERE A REFUSAL COMES FROM, AND WHY THAT IS NOT A GUESS. `common::skip` and `tes
 `#[track_caller]`, so the panic names the GUARD's own file and line —
 `SKIPPED at tests/skein_job.rs:<line>: <the guard's reason>`. A site
 under `src/` is the `--lib` binary (`common::LIB`), a site in `tests/<name>.rs` — or in any file of
-`tests/<name>/` beside a `main.rs` — is the `<name>` binary, and so is `<member>/tests/<name>.rs` for
-each other package of the workspace (`warden/tests/compiled_out.rs`, SKEIN-1148). Anything else is
-attributed to nothing and therefore blocks nothing — said out loud rather than assumed.
+`tests/<name>/` beside a `main.rs` — is the `<name>` binary. Anything else is attributed to nothing
+and therefore blocks nothing — said out loud rather than assumed. That includes a site in another
+workspace package: the warden package had one test binary of its own, mapped here from SKEIN-1148,
+and SKEIN-1515 deleted it, so the mapping went too (SKEIN-1935) rather than stay untested.
 
 NOTHING IS DECLARED HERE. Some guards ask the machine something no tool name can express: whether
 `/sys/fs/cgroup` will give this run a subtree of its own, whether mode bits bind this user, whether
@@ -534,22 +535,6 @@ def failed_tests(log):
     return not_skips, unmatched, died
 
 
-def workspace_members(root):
-    """The workspace's other packages, as the directories `Cargo.toml`'s `members` names.
-
-    Read rather than written down, so a third package's tests are attributed the day it joins.
-    `tests/platform_gates.rs::workspace_members` reads the same line for its own self-checks.
-    """
-    m = re.search(r"(?m)^members\s*=\s*\[([^\]]*)\]", read(root, "Cargo.toml"))
-    return re.findall(r'"([^"]+)"', m.group(1)) if m else []
-
-
-def test_dirs(root):
-    """Every directory whose `<name>.rs` files cargo builds as test binaries: `tests/`, and each
-    member package's own `tests/`."""
-    return ["tests"] + [f"{member}/tests" for member in workspace_members(root)]
-
-
 def attribute(root, path, lib):
     """Which test binary does a guard at `path` belong to? `None` when that cannot be answered.
 
@@ -558,25 +543,17 @@ def attribute(root, path, lib):
     (SKEIN-1109/1110 split two suites that way). A guard in `tests/common/` is compiled into every
     integration binary and belongs to none of them — it has no `main.rs`, which is the difference —
     so it is attributed to nothing, and a site attributed to nothing blocks nothing.
-
-    **And `<member>/tests/<name>.rs` is `<name>` too** (SKEIN-1148). `cargo test --all` runs the
-    warden package's tests, and `common::skip` refuses there as everywhere, but this used to map
-    only the paths above — so `SKIPPED at warden/tests/compiled_out.rs` came back attributed to
-    nothing and was reported, not counted, on a machine that had everything that binary needs. The
-    name is the file stem, the key `common::REQUIREMENTS` uses; `tests/platform_gates.rs` holds the
-    stems unique across packages, so one row cannot answer for two binaries.
     """
     if not os.path.exists(os.path.join(root, path)):
         return None
     if path.startswith("src/"):
         return lib
-    for tests in test_dirs(root):
-        m = re.fullmatch(re.escape(tests) + r"/([A-Za-z0-9_]+)\.rs", path)
-        if m:
-            return m.group(1)
-        m = re.fullmatch(re.escape(tests) + r"/([A-Za-z0-9_]+)/[A-Za-z0-9_]+\.rs", path)
-        if m and os.path.exists(os.path.join(root, tests, m.group(1), "main.rs")):
-            return m.group(1)
+    m = re.fullmatch(r"tests/([A-Za-z0-9_]+)\.rs", path)
+    if m:
+        return m.group(1)
+    m = re.fullmatch(r"tests/([A-Za-z0-9_]+)/[A-Za-z0-9_]+\.rs", path)
+    if m and os.path.exists(os.path.join(root, "tests", m.group(1), "main.rs")):
+        return m.group(1)
     return None
 
 
@@ -771,10 +748,8 @@ def main(argv):
             print(f"  {b} — declares {declared[b]}")
         others = sorted(
             os.path.splitext(f)[0]
-            for tests in test_dirs(root)
-            if os.path.isdir(os.path.join(root, tests))
-            for f in os.listdir(os.path.join(root, tests))
-            if (f.endswith(".rs") or os.path.exists(os.path.join(root, tests, f, "main.rs")))
+            for f in os.listdir(os.path.join(root, "tests"))
+            if (f.endswith(".rs") or os.path.exists(os.path.join(root, "tests", f, "main.rs")))
             and os.path.splitext(f)[0] not in declared
         )
         print(f"  and {len(others)} binaries that declare nothing: {', '.join(others)}")
