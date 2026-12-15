@@ -1042,7 +1042,52 @@ pub fn ensure_claude(sandbox: &str, step: &dyn Fn(&str)) -> Result<String, Strin
     step("testing Claude Code against skein's mod");
     said.extend(test_pass(sandbox));
     said.extend(roll_forward());
-    rolled_out_claude().ok_or_else(|| no_claude_yet(&floor, &said))
+    rolled_out_claude().ok_or_else(|| match floor_unbindable(&floor) {
+        Some(removable) => floor_cannot_be_given(&floor, removable, &said),
+        None => no_claude_yet(&floor, &said),
+    })
+}
+
+/// Whether the floor is in the store in a shape no box can be given ([`cli_is_bindable`]), and if
+/// so whether a person can remove it under Settings → Update ([`clean`] refuses what [`kept`]
+/// holds). `None` when it is not there or a box can be given it.
+///
+/// The start does not take it away and fetch it again itself (SKEIN-1968): a published entry is
+/// never filled in place ([`fill_entry`]), the depot keeps the floor for the watch
+/// ([`kept_by_the_watch`]), and one the record or a box still names may be bound into a box now.
+/// And a fetch of the same release lays it out the same way, which is the likelier cause.
+fn floor_unbindable(floor: &str) -> Option<bool> {
+    let (c, _) = cli_entry_parts(floor)?;
+    if !depot::is_published(&AGENT_CLI, floor) || cli_is_bindable(c, floor) {
+        return None;
+    }
+    Some(kept(&AGENT_CLI).is_ok_and(|k| !k.contains(floor)))
+}
+
+/// What a start says when the floor is in the store but no box can be given it, and no other
+/// version passes: [`no_claude_yet`] would say it is still being fetched and tested, which nothing
+/// is doing.
+fn floor_cannot_be_given(floor: &str, removable: bool, said: &[String]) -> String {
+    let others = if said.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", said.join("; "))
+    };
+    let remove = if removable {
+        format!(
+            " Or remove {floor} under Settings → Update and start the box again: the start \
+             fetches it afresh."
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "this fleet has no Claude Code a box can run, so a box would start without its agent. \
+         {floor} is in the fleet's store, but its claude command is not the link npm makes into \
+         its package, so no box can be given it, and no other version passes skein's test of its \
+         mod{others}. The version watch fetches npm's newest Claude Code and tests it; once one \
+         passes, starting the box again uses it, and Settings → Update shows when.{remove}"
+    )
 }
 
 /// What a start says when [`ensure_claude`] found no Claude Code it could roll out.
@@ -2482,6 +2527,17 @@ mod tests {
         depot::publish(&out, &depot::kind_dir(kind), &staged).unwrap();
     }
 
+    /// A CLI entry in the store with a `bin/` but no command linked into its package: published,
+    /// and nothing a box can be given ([`cli_is_bindable`]).
+    fn publish_unbindable(entry: &str) {
+        let out = tempdir().join("out");
+        std::fs::create_dir_all(out.join(entry).join("bin")).unwrap();
+        std::fs::write(out.join(entry).join("bin/x"), "x").unwrap();
+        let staged = depot::verify(&out, &AGENT_CLI).unwrap();
+        depot::publish(&out, &depot::kind_dir(&AGENT_CLI), &staged).unwrap();
+        assert!(depot::is_published(&AGENT_CLI, entry));
+    }
+
     /// A record that passed against what a test would use now: the pinned TypeScript and this
     /// build's plugin.
     fn passing() -> Tested {
@@ -3179,13 +3235,7 @@ mod tests {
         let broken = format!("claude@{}", above_floor());
         publish_fixture(&AGENT_CLI, &floor);
         publish_fixture(&TYPESCRIPT, &typescript_entry());
-        // Published, with a `bin/` but no `bin/claude` linked into its package.
-        let out = tempdir().join("out");
-        std::fs::create_dir_all(out.join(&broken).join("bin")).unwrap();
-        std::fs::write(out.join(&broken).join("bin/x"), "x").unwrap();
-        let staged = depot::verify(&out, &AGENT_CLI).unwrap();
-        depot::publish(&out, &depot::kind_dir(&AGENT_CLI), &staged).unwrap();
-        assert!(depot::is_published(&AGENT_CLI, &broken));
+        publish_unbindable(&broken);
         update_rollouts(|r| {
             for e in [&floor, &broken] {
                 r.tested.insert(e.to_string(), passing());
@@ -3233,6 +3283,70 @@ mod tests {
         assert_eq!(
             rollouts().current["claude"].previous.as_deref(),
             Some(broken.as_str())
+        );
+        depot::make_writable(&dir);
+    }
+
+    /// **A floor no box can be given, with nothing else passing, is said as that, with the steps
+    /// that clear it, not as a fetch still under way** (SKEIN-1968).
+    ///
+    /// The floor is published with no command linked into its package and has passed; nothing else
+    /// is in the store. The start finds nothing it can hand over and fetches nothing, since the
+    /// floor is there.
+    ///
+    /// What would make it fail: [`ensure_claude`] answering with [`no_claude_yet`] whatever the
+    /// floor's shape (`truthful`: it says skein fetches and tests the floor, and that nothing was
+    /// fetched or tested); [`floor_unbindable`] offering the removal of a floor [`clean`] would
+    /// refuse (`kept`: once the floor is the rollout, the removal is not offered).
+    #[test]
+    fn a_floor_no_box_can_be_given_is_said_as_that_with_what_clears_it() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
+            .set("SKEIN_HOME", dir.join("home"));
+        let floor = format!("claude@{}", pinned("claude").unwrap());
+        publish_unbindable(&floor);
+        publish_fixture(&TYPESCRIPT, &typescript_entry());
+        update_rollouts(|r| {
+            r.tested.insert(floor.clone(), passing());
+            Ok(())
+        })
+        .unwrap();
+
+        let why = ensure_claude("no-sandbox", &|_| {}).expect_err("no box can be given the floor");
+        for said in [
+            format!("{floor} is in the fleet's store"),
+            "no box can be given it".to_string(),
+            "The version watch fetches npm's newest".to_string(),
+            format!("remove {floor} under Settings → Update"),
+        ] {
+            assert!(why.contains(&said), "truthful: {said:?} is not in {why:?}");
+        }
+        assert!(
+            !why.contains("nothing was fetched or tested"),
+            "truthful: {why}"
+        );
+
+        // Rolled out before it could no longer be given: `clean` keeps the rollout, so the start
+        // does not offer to remove it.
+        update_rollouts(|r| {
+            r.current.insert(
+                "claude".into(),
+                Rolled {
+                    entry: floor.clone(),
+                    ..Default::default()
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert!(clean(AGENT_CLI.name, std::slice::from_ref(&floor)).is_err());
+        let why = ensure_claude("no-sandbox", &|_| {}).expect_err("still none");
+        assert!(why.contains("no box can be given it"), "{why}");
+        assert!(
+            !why.contains("under Settings → Update and start"),
+            "kept: the start offered to remove the rollout, which clean refuses: {why}"
         );
         depot::make_writable(&dir);
     }
