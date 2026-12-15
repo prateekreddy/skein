@@ -1659,17 +1659,23 @@ fn rolling_back_and_forward_serves_each_build_in_turn() {
         ),
         "the roll back did not leave the newer build as previous, to roll forward to"
     );
-    let state = release_state(&fleet);
-    for line in [
-        "state=rolled-back-by-person",
-        "serving=aaaa111",
-        "previous=bbbb222",
-    ] {
-        assert!(
-            state.lines().any(|l| l == line),
-            "release-state does not say {line:?}:\n{state}"
-        );
-    }
+    // The record keeps the event; which build serves and which one a roll forward starts are read
+    // from the links, as the pane is given them (SKEIN-1516).
+    assert_eq!(
+        release_state(&fleet),
+        "state=rolled-back-by-person\n",
+        "release-state is not the person's roll back, and only that"
+    );
+    let shown = skein::fleet::release_shown("aaaa111").expect("the roll back is not shown");
+    assert_eq!(
+        (
+            shown.state.as_str(),
+            shown.serving.as_str(),
+            shown.previous.as_str()
+        ),
+        ("rolled-back-by-person", "aaaa111", "bbbb222"),
+        "the pane is not told the build gone back to and the one to roll forward to"
+    );
     // A page read before the roll offers the old `previous`, which is the build now serving.
     assert_eq!(
         skein::fleet::roll_releases("aaaa111"),

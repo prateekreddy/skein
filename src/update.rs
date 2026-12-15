@@ -94,10 +94,12 @@ pub struct Available {
     /// same question asked without it (SKEIN-1172). True whatever that second answer was: the
     /// token needs replacing even when the check itself came out fine.
     pub token_refused: bool,
-    /// What the doorway wrote when the last update's build never answered, or `None` when it has
-    /// written nothing since the last install (SKEIN-1869). With `state` `rolled-back`, the build
-    /// answering this is the one before the update, and the pane says so until an install succeeds.
-    pub release: Option<crate::fleet::ReleaseState>,
+    /// What happened to the last update's build, or a person's roll back, while it is still true
+    /// of what serves (SKEIN-1869, SKEIN-1516): `release-state`'s event, with the build serving
+    /// read from this binary and the `current` link ([`crate::fleet::release_shown`]). With `state`
+    /// `rolled-back`, the build answering this is the one before the update, and the pane says so
+    /// until an install succeeds or that build is no longer the one serving.
+    pub release: Option<crate::state::release::Shown>,
     /// The build a Roll back would start: the release `previous` names, or `None` when there is
     /// none (SKEIN-1877). After a roll back it is the newer build, which the pane offers to roll
     /// forward to.
@@ -143,7 +145,7 @@ pub fn available(token: Option<crate::secret::Secret>) -> Available {
         why,
         tracking: crate::fleet::skein_source_ref(),
         url: crate::fleet::skein_source_url(),
-        release: crate::fleet::recorded_release_state(),
+        release: crate::fleet::release_shown(crate::health::BUILD_REVISION),
         previous: crate::fleet::previous_release(),
     }
 }
@@ -1640,25 +1642,47 @@ mod tests {
         );
     }
 
-    /// **`/api/update` carries what the doorway wrote in `release-state`** (SKEIN-1869): the
-    /// handler hands `available()` to the pane as its `skein` key, so this reads the fixture
-    /// through `available()` and its JSON, the way the pane gets it. And no file, no `release`: the
-    /// pane's lasting line is drawn from this field alone.
+    /// **`/api/update` carries what `release-state` records only while what serves bears it out,
+    /// and names what serves from the build answering and the links** (SKEIN-1869, SKEIN-1516):
+    /// the handler hands `available()` to the pane as its `skein` key, so this reads the fixture
+    /// through `available()` and its JSON, the way the pane gets it. This test process is the
+    /// build answering, so the release `current` names is given its stamp.
+    ///
+    /// The record's own `serving` lines name another build than the one serving, as a record
+    /// written before a later move would; then the build that failed is made `current` and is the
+    /// one answering, as when it answers on the doorway's next try; then the record says
+    /// `stopped` while a server answers.
     ///
     /// The remote is primed as freshly read, so `available()` asks GitHub nothing.
     ///
-    /// **What would make this fail:** `available()` setting `release: None`, or the reader keying
-    /// a field wrongly (`failed=` also matching `failed_build=`), fails the equality; a reader that
-    /// answers a default for a missing file fails the null assertion.
+    /// **What would make this fail:** `available()` setting `release: None` (the fall-back is not
+    /// shown); `serving` read from the record rather than the `current` link; the record's word
+    /// shown without asking what serves (the failed build answering, or `stopped`, still shown);
+    /// a reader that answers a default for a missing file (the null assertion).
     #[test]
-    fn the_update_answer_carries_the_release_state_the_doorway_wrote() {
+    fn the_update_answer_carries_a_release_event_only_while_what_serves_bears_it_out() {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let fleet = home.join("fleet");
-        std::fs::create_dir_all(fleet.join(".skein")).unwrap();
+        let skein = fleet.join(".skein");
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
         env.set("SKEIN_FLEET_ROOT", &fleet);
+        let running = crate::health::BUILD_REVISION;
+        for (name, build) in [("a1b2c3d", running), ("b2c3d4e", running)] {
+            let dir = skein.join("releases").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("skein-server"), "").unwrap();
+            std::fs::write(dir.join("build"), build).unwrap();
+        }
+        let link = |name: &str, to: &str| {
+            let at = skein.join(name);
+            let _ = std::fs::remove_file(&at);
+            std::os::unix::fs::symlink(format!("releases/{to}"), at).unwrap();
+        };
+        link("current", "a1b2c3d");
+        link("previous", "b2c3d4e");
+        let record = |text: &str| std::fs::write(skein.join("release-state"), text).unwrap();
         let was = REMOTE.lock().unwrap_or_else(|e| e.into_inner()).clone();
         *REMOTE.lock().unwrap_or_else(|e| e.into_inner()) = Some((
             Instant::now(),
@@ -1667,30 +1691,33 @@ mod tests {
                 token_refused: false,
             },
         ));
+        let release = || serde_json::to_value(available(None)).unwrap()["release"].clone();
 
-        let none = serde_json::to_value(available(None)).unwrap();
-        std::fs::write(
-            fleet.join(".skein/release-state"),
+        let none = release();
+        record(
             "state=rolled-back\nfailed=b2c3d4e\nfailed_build=b2c3d4e-dirty\n\
              failed_why=it exited with status 1 before answering\n\
-             serving=a1b2c3d\nserving_build=a1b2c3d\n",
-        )
-        .unwrap();
-        let fell = serde_json::to_value(available(None)).unwrap();
+             serving=0000000\nserving_build=0000000\n",
+        );
+        let fell = release();
+        link("current", "b2c3d4e");
+        link("previous", "a1b2c3d");
+        let answered = release();
+        record("state=stopped\nfailed=b2c3d4e\nfailed_build=b2c3d4e-dirty\nfailed_why=x\n");
+        let stopped = release();
         *REMOTE.lock().unwrap_or_else(|e| e.into_inner()) = was;
 
         assert_eq!(
-            none["release"],
+            none,
             serde_json::Value::Null,
             "with no release-state the answer still carries one, and the pane would say the \
              cockpit fell back when it did not"
         );
-        let release = &fell["release"];
         assert!(
-            release["at"].as_u64().unwrap_or_default() > 0,
-            "the answer does not say when the doorway wrote it: {release}"
+            fell["at"].as_u64().unwrap_or_default() > 0,
+            "the answer does not say when the record was written: {fell}"
         );
-        let mut without_at = release.clone();
+        let mut without_at = fell.clone();
         without_at.as_object_mut().unwrap().remove("at");
         assert_eq!(
             without_at,
@@ -1700,12 +1727,23 @@ mod tests {
                 "failed_build": "b2c3d4e-dirty",
                 "failed_why": "it exited with status 1 before answering",
                 "serving": "a1b2c3d",
-                "serving_build": "a1b2c3d",
+                "serving_build": running,
                 "previous": "",
                 "previous_build": "",
                 "previous_why": "",
             }),
-            "/api/update does not carry release-state as the doorway wrote it"
+            "/api/update does not carry the fall-back with what serves read from the links"
+        );
+        assert_eq!(
+            answered,
+            serde_json::Value::Null,
+            "the build the record says failed is the one serving, and the pane is still told the \
+             cockpit fell back from it"
+        );
+        assert_eq!(
+            stopped,
+            serde_json::Value::Null,
+            "a server answers, and the pane is told the doorway stopped"
         );
     }
 

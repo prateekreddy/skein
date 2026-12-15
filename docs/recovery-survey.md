@@ -658,11 +658,11 @@ on the strength of the repair — read them before cutting.** The four comments 
   both are live.
 - `src/bin/skein.rs:1511` — `skein doctor`'s, kept deliberately: `src/fleet/mod.rs`'s module doc records
   that a command whose job is reporting on invariants is the one place to state this one.
-- `src/update.rs:545` — `settle(sandbox: &str)` takes its argument, so a caller may pass anything.
+- `src/update.rs:547` — `settle(sandbox: &str)` takes its argument, so a caller may pass anything.
   Its production callers pass `place::fleet_sandbox()`, which the repair makes non-empty, but the
   module's own tests call `log_from("", 0)`, and this half of the guard is what keeps them from
   asking a sandbox.
-- `src/update.rs:807` — `cancel`'s refusal, "there is no fleet sandbox to stop an update in", added
+- `src/update.rs:809` — `cancel`'s refusal, "there is no fleet sandbox to stop an update in", added
   by SKEIN-1037 after the census above was first taken. The same shape as `settle`: `cancel` takes
   its argument, and its one caller, `api_update_cancel`, passes `place::fleet_sandbox()`. So no
   route in this tree reaches it; by [§0b](#0b-what-the-dequeue-did-to-the-code-skein-777)'s

@@ -401,6 +401,10 @@ depends_on = [
   # cadence and its Gate contract). The gates themselves stay here. Split that way so an Act can
   # declare what it disturbs without depending on the module that owns them.
   "signal",
+  # `state` for skein's own release (SKEIN-1516): `release_shown` reads `release-state` and the
+  # links into `state::release`, whose derive says what the Update pane is shown. `state` depends
+  # on nothing of `fleet`'s.
+  "state",
   "substrate",
   "util",
   "warden_client",
@@ -857,7 +861,9 @@ depends_on = ["source"]
 # print without saying so.
 # `stream` for one call, `stale("/api/update")`, when the remote check lands behind the caller: the
 # cockpit's Update pane re-reads then instead of asking every second until it has (SKEIN-1523).
-depends_on = ["config", "fleet", "github", "health", "secret", "stream", "util"]
+# `state` for one type: `Available::release` is `state::release::Shown`, what the Update pane is
+# told about skein's own release (SKEIN-1516).
+depends_on = ["config", "fleet", "github", "health", "secret", "state", "stream", "util"]
 
 [current.warden_client]
 # docs/decisions/five-nouns-replace-the-primitives.md §14 calls this `warden-client` and gives it `operation`. `util` for `sh_quote`, which is the
