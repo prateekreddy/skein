@@ -491,6 +491,9 @@ pub const KEEP_SETTLED: std::time::Duration = std::time::Duration::from_secs(7 *
 /// while one may still come. An envelope skein refused is settled when it was refused, whatever
 /// its kind. A time that does not read as RFC 3339 settles nothing. A directory under an
 /// envelope's name is left alone.
+///
+/// A file whose name is not `<id>.json` is never read, and goes [`KEEP_SETTLED`] after the box
+/// last wrote it, by its modification time. Its name is returned as it reads, lossily.
 pub fn delete_settled(
     box_name: &Name,
     now: chrono::DateTime<chrono::Utc>,
@@ -523,6 +526,37 @@ pub fn delete_settled(
                     Err(e) => return Err(format!("delete {}.json: {e}", h.id)),
                 },
                 _ => {}
+            }
+        }
+        // A file whose name cannot be an id is never read, so nothing settles it: it is final the
+        // moment it is written, and it goes seven days after the box last wrote it (§2.2 of the
+        // design). A name starting with a dot is where the tools write an envelope before naming
+        // it, and a directory is not an envelope: both are left alone.
+        let Ok(entries) = std::fs::read_dir(outbox.path("")) else {
+            return Ok(deleted);
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let shown = name.to_string_lossy().into_owned();
+            let nameable = name
+                .to_str()
+                .and_then(|n| n.strip_suffix(".json"))
+                .is_some_and(id_is_nameable);
+            if nameable || shown.starts_with('.') {
+                continue;
+            }
+            let file = outbox.path(&name);
+            let Ok(meta) = std::fs::symlink_metadata(&file) else {
+                continue;
+            };
+            let written = meta.modified().map(chrono::DateTime::<chrono::Utc>::from);
+            if meta.is_dir() || !written.is_ok_and(|w| now.signed_duration_since(w) >= keep) {
+                continue;
+            }
+            match std::fs::remove_file(&file) {
+                Ok(()) => deleted.push(shown),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("delete {shown}: {e}")),
             }
         }
         Ok(deleted)
@@ -1156,6 +1190,59 @@ mod tests {
             "keep it?"
         );
         assert_eq!(state_of(&f, "q-13000001"), "answered");
+    }
+
+    /// **A file whose name cannot be an id leaves the outbox seven days after the box last wrote
+    /// it** (SKEIN-1908, §2.2 of the design). skein never reads it, so no answer settles it.
+    ///
+    /// Deleted, written eight days ago: `my question.json` (a space), `-q-1.json` (a leading dash)
+    /// and `notes.txt` (not `.json`). Kept: `later.txt`, written six days ago; `.q-1.tmp`, where a
+    /// tool writes before naming; a directory; and a question with a good name skein still waits
+    /// on, although it was written a month ago.
+    ///
+    /// What would make it fail: no deletion of unnameable files (all three stay); a deletion that
+    /// ignores the age, skips no dot or takes a directory (one of the kept four goes).
+    #[test]
+    fn a_file_named_as_no_id_leaves_the_outbox_seven_days_after_it_was_written() {
+        let _f = fixture();
+        let outbox = PathBuf::from(box_outbox_dir("web-main"));
+        file("q-14000001", &question_envelope("q-14000001", "keep it?"));
+        for name in [
+            "my question.json",
+            "-q-1.json",
+            "notes.txt",
+            "later.txt",
+            ".q-1.tmp",
+        ] {
+            std::fs::write(outbox.join(name), "{}").unwrap();
+        }
+        std::fs::create_dir(outbox.join("old")).unwrap();
+        for name in [
+            "my question.json",
+            "-q-1.json",
+            "notes.txt",
+            ".q-1.tmp",
+            "q-14000001.json",
+        ] {
+            age_file(
+                &outbox.join(name),
+                if name.starts_with('q') { 30 } else { 8 },
+            );
+        }
+        age_file(&outbox.join("later.txt"), 6);
+        std::fs::File::open(outbox.join("old"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400))
+            .unwrap();
+        assert!(pass().is_empty());
+
+        let mut left: Vec<String> = std::fs::read_dir(&outbox)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, [".q-1.tmp", "later.txt", "old", "q-14000001.json"]);
     }
 
     /// **A withdrawal copied while the owner's answer is being written waits for it, and is refused:
