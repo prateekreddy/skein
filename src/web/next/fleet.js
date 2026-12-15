@@ -140,6 +140,10 @@ async function loadFleet() {
   if (FL.asking) return;
   FL.asking = true;
   try {
+    // Still asked while Fleet is on screen, though the event stream names `/api/fleet/jobs` when
+    // the queue moves (SKEIN-1523): the load is a half-second sample nothing on the server takes
+    // unless asked, and "the queue is not running" is the jobs tick NOT turning, which no event
+    // from that tick can say.
     const [loads, jobs] = await Promise.all([
       readJson("/api/fleet/load").catch(() => null),
       readJson("/api/fleet/jobs").catch(() => null),

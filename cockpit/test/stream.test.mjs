@@ -1,0 +1,45 @@
+// What a tick from `/api/events` does to the board the page holds, and the stream's backoff
+// (cockpit/src/stream.mjs, SKEIN-1523). The page's wiring is tests/ui/stream.mjs.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { boardAfter, streamRetryIn, STREAM_RETRY_MS } from "../src/stream.mjs";
+
+const box = (name, state, age) => ({ name, state, age_secs: age });
+
+// Fails on: a change applied by replacing the list (b goes), by appending a box it already held
+// (a twice), or ignoring `gone` (c stays).
+test("a change replaces what moved, keeps what did not, drops what went and adds what is new", () => {
+  const held = [box("a", "live", 1), box("b", "live", 2), box("c", "live", 3)];
+  const next = boardAfter(held, 0, { event: "changed", boxes: [box("a", "waiting", 0), box("d", "live", 0)], gone: ["c"] }, 0);
+  assert.deepEqual(next.boxes.map(b => `${b.name}:${b.state}`), ["a:waiting", "b:live", "d:live"]);
+});
+
+// Fails on: a held row left at the age it arrived with while `at` moves on, which turns a quiet
+// box's "1m ago" back into "2s ago" at every change to another box.
+test("a row the change does not carry is aged by the time it was held", () => {
+  const next = boardAfter([box("b", "live", 2), box("u", "live", null)], 5_000, { event: "changed", boxes: [], gone: [] }, 65_000);
+  assert.equal(next.boxes[0].age_secs, 62);
+  assert.equal(next.boxes[1].age_secs, null, "an unknown age stays unknown, never becomes a number");
+  assert.equal(next.at, 65_000);
+});
+
+// Fails on: a snapshot merged into the held board rather than replacing it.
+test("a snapshot is the whole board", () => {
+  const next = boardAfter([box("old", "live", 1)], 0, { event: "snapshot", boxes: [box("a", "live", 1)] }, 9);
+  assert.deepEqual(next, { boxes: [box("a", "live", 1)], at: 9 });
+});
+
+// Fails on: a change applied to no board, which would draw a fleet of only the boxes that moved.
+test("a change with no board held, and a tick that is not the board's, are not applied", () => {
+  assert.equal(boardAfter(null, 0, { event: "changed", boxes: [box("a", "live", 1)], gone: [] }, 0), null);
+  assert.equal(boardAfter([], 0, { event: "queue", waiting: [] }, 0), null);
+  assert.equal(boardAfter([], 0, null, 0), null);
+});
+
+// Fails on: a fixed delay, or one that grows without bound.
+test("the stream is opened again soon after a blip and no more than every half minute after", () => {
+  assert.equal(streamRetryIn(0), 1000);
+  assert.ok(streamRetryIn(1) > streamRetryIn(0));
+  assert.equal(streamRetryIn(99), STREAM_RETRY_MS[STREAM_RETRY_MS.length - 1]);
+  assert.equal(streamRetryIn(99), 30000);
+});

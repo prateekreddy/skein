@@ -30,7 +30,7 @@ pub(super) async fn api_events() -> Response {
     // interval fires immediately — so starting before subscribing means the first tick counts zero
     // listeners and the producer exits, leaving this client with an opening snapshot and silence
     // for ever. Found by reading; a test with one client would not have shown it as a race.
-    let (snapshot, rest) = skein::stream::subscribe();
+    let (opening, rest) = skein::stream::subscribe();
     start_producing();
     let following = tokio_stream::wrappers::BroadcastStream::new(rest).map(move |item| {
         // Held for the life of the stream, so the cap counts open boards rather than requests.
@@ -45,7 +45,8 @@ pub(super) async fn api_events() -> Response {
             }
         }
     });
-    Sse::new(tokio_stream::once(sse(&snapshot)).chain(following)).into_response()
+    let opening: Vec<_> = opening.iter().map(sse).collect();
+    Sse::new(tokio_stream::iter(opening).chain(following)).into_response()
 }
 
 /// One tick, as the wire carries it.
@@ -56,6 +57,8 @@ fn sse(tick: &skein::stream::Tick) -> Result<Event, Infallible> {
     let name = match tick {
         skein::stream::Tick::Snapshot { .. } => "snapshot",
         skein::stream::Tick::Changed { .. } => "changed",
+        skein::stream::Tick::Queue { .. } => "queue",
+        skein::stream::Tick::Stale { .. } => "stale",
         skein::stream::Tick::Alive => "alive",
         // Not a fleet fact and not on the producer's clock: a terminal slot was released, and a pane
         // that was refused one is watching this stream for exactly that (SKEIN-702).
@@ -102,10 +105,21 @@ fn start_producing() {
             // On the blocking pool: `load_views` is 1-2s of synchronous work for a busy fleet, and
             // running it on an async worker starves every terminal socket scheduled there. That was
             // the "typing lags only when the box is idle" freeze.
-            let views = tokio::task::spawn_blocking(load_views)
-                .await
-                .unwrap_or_default();
-            skein::stream::publish(views);
+            //
+            // The Inbox beside the board, from the same read (`who_needs_you_from`), and only when
+            // something says it may have moved (`stream::queue_due`): it holds a health report.
+            let Ok((views, rows)) = tokio::task::spawn_blocking(|| {
+                let views = load_views();
+                let rows = skein::stream::queue_due(skein::stream::board_moved(&views))
+                    .then(|| skein::queue::who_needs_you_from(&views));
+                (views, rows)
+            })
+            .await
+            else {
+                continue;
+            };
+            let queue_sent = rows.is_some_and(skein::stream::publish_queue);
+            skein::stream::publish(views, queue_sent);
         }
     });
 }

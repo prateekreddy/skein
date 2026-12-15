@@ -1,42 +1,42 @@
-// Can the page tell a calm fleet from a dead server, and does a calm fleet cost it nothing?
+// Does the page draw from the event stream itself, and ask for nothing on a timer while it does?
 //
-// On the current cockpit it could not: the staleness banner aged the last box data, the stream
-// deliberately sends none while nothing moves, so every quiet afternoon put up "board is Ns stale —
-// reconnecting…" on a fleet where everything was fine. The producer now sends an `alive` event
-// every ten seconds (`stream::ALIVE_EVERY`), which Rust proves is SENT, so the connection under a
-// quiet fleet never goes ten minutes carrying zero bytes.
+// Until SKEIN-1523 the stream was only a trigger: every `snapshot`, `changed` or `behind` made the
+// page ask `/api/boxes` and `/api/queue` again, a dropped stream fell back to a fixed four-second
+// timer, and the routes the stream did not cover were polled. Now the stream carries the board and
+// the Inbox, and names a route whose answer changed (`stale`), so the page asks that one route. So
+// what is held here is the page's half (`follow`, `takeBoxes`, `takeQueue` and `NX_STALE` in
+// src/web/next/boot.js; `boardAfter` and `streamRetryIn` in cockpit/src/stream.mjs):
 //
-// /next (`follow`, src/web/next/boot.js) has no banner to age: the stream is the trigger and the
-// routes are the data. Its pip says "live" from the stream's own open and "reconnecting" from its
-// error, which a quiet fleet never raises. So what is held here is the page's half of that:
+// - a `snapshot` and a `changed` redraw the board from what they carry, with no fetch and no timer;
+// - a `queue` redraws the Inbox from what it carries, and wins over an `/api/queue` read in flight;
+// - a `stale` asks the route it names and nothing else; a route the page does not show, nothing;
+// - the heartbeat asks for nothing; `behind` asks everything the stream would have said;
+// - a `changed` with no board to apply it to asks for the board;
+// - `pty-freed` reopens a terminal refused for the cap (box.js's `termsWaiting`);
+// - the pip says live on open and reconnecting on an error, and the stream is opened again on a
+//   backoff that an open resets.
 //
-// - a data event (`snapshot`, `changed`, `behind`) asks the routes again — once for a burst;
-// - the heartbeat asks nothing, so the ten-second beat costs the page no fetch;
-// - the pip is live once open, says reconnecting on an error, and the stream is opened again;
-// - `pty-freed` reopens a terminal refused for the cap (box.js's `termsWaiting`).
-//
-// It runs the page's real `follow` and `askSoon`, lifted out of next.html, against a fake
-// EventSource and a fake clock, because "the string `changed` appears in next.html" would pass on a
-// listener that asks for the wrong thing or on one that was commented out.
+// It runs the page's real functions, lifted out of next.html, against a fake EventSource, a fake
+// clock and a `fetch` that records every call, because "the string `queue` appears in next.html"
+// would pass on a listener that asks the route again or on one that was commented out.
 //
 // # How each check is made to fail
 //
-// Each was planted in src/web/next/boot.js, the page rebuilt, and the suite run; the check named
-// went red:
+// Each was planted in src/web/next/boot.js (or cockpit/src/stream.mjs), the page rebuilt, and the
+// suite run; the check named went red:
 //
-// - `changed` left out of the listened names: "a change asks the fleet and the queue again", and
-//   the two checks after it, which count on from it.
-// - `askSoon` calling the routes at once instead of after its timer: "a burst of events is asked
-//   about once", and the heartbeat's check, which counts on from it.
-// - `alive` added to the listened names: "the heartbeat asks for nothing".
-// - `onerror` not scheduling `follow` again: "and the stream is opened again".
+// - the `changed` listener put back to `loadBoxes`: "a change is drawn from what it carries".
+// - the `queue` listener calling `loadQueue()`: "the Inbox is drawn from the event".
+// - `boardAfter` not ageing a held row: "a row the change did not carry keeps ageing".
+// - `onopen` not resetting `nxFollowTries`: "an open stream starts the backoff over".
 //
 //   node tests/ui/stream.mjs
 import { grab, harness, nextPage } from "./lift.mjs";
+import { boardAfter, streamRetryIn } from "../../cockpit/src/stream.mjs";
 
 const t = harness();
 
-// The page's world, stubbed down to what `follow` touches.
+// The page's world, stubbed down to what `follow` and the two `take`s touch.
 function page() {
   const streams = [];
   class FakeEventSource {
@@ -48,55 +48,107 @@ function page() {
     }
     addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
     close() { this.closed = true; }
-    fire(name) { for (const fn of this.listeners[name] || []) fn({ data: "" }); }
+    fire(name, data) { for (const fn of this.listeners[name] || []) fn({ data: data === undefined ? "" : JSON.stringify(data) }); }
   }
   const el = { live: { on: false, classList: null }, livetext: { textContent: "" } };
   el.live.classList = { add: c => { if (c === "on") el.live.on = true; }, remove: c => { if (c === "on") el.live.on = false; } };
   const timers = [];
-  const asked = { boxes: 0, queue: 0, waiting: [] };
+  const clock = { now: 1_000_000 };
+  const asked = { fetches: [], boxes: 0, queue: 0, jobs: 0, update: 0, drawn: 0, waiting: [] };
+  const NX = { boxes: [], boxesAt: 0, queue: [], queueAt: 0, tabs: [] };
   const body = `
-    let nxAskTimer = 0;
-    ${grab("askSoon", nextPage)}
+    let NX_KNOWN_BOXES = null;
+    let NX_LISTED = null;
+    let nxQueueSent = 0, nxQueueDrawn = 0;
+    let nxFollowTries = 0;
+    ${grab("takeBoxes", nextPage)}
+    ${grab("takeQueue", nextPage)}
+    ${grab("NX_STALE", nextPage)}
     ${grab("follow", nextPage)}
     follow();
+    return { get listed() { return NX_LISTED; }, get tries() { return nxFollowTries; } };
   `;
-  new Function("EventSource", "document", "setTimeout", "clearTimeout", "loadBoxes", "loadQueue", "termsWaiting", body)(
-    FakeEventSource,
-    { getElementById: id => el[id] },
-    (fn, ms) => { timers.push({ fn, ms, done: false }); return timers.length; },
-    id => { if (timers[id - 1]) timers[id - 1].done = true; },
-    () => { asked.boxes++; },
-    () => { asked.queue++; },
-    why => { asked.waiting.push(why); },
-  );
+  const stubs = {
+    EventSource: FakeEventSource,
+    document: { getElementById: id => el[id] },
+    setTimeout: (fn, ms) => { timers.push({ fn, ms, done: false }); return timers.length; },
+    setInterval: (fn, ms) => { timers.push({ fn, ms, done: false, every: true }); return timers.length; },
+    clearTimeout: id => { if (timers[id - 1]) timers[id - 1].done = true; },
+    fetch: url => { asked.fetches.push(url); return new Promise(() => {}); },
+    Date: { now: () => clock.now },
+    NX,
+    boardAfter,
+    streamRetryIn,
+    loadBoxes: () => { asked.boxes++; },
+    loadQueue: () => { asked.queue++; },
+    loadJobs: () => { asked.jobs++; },
+    updShown: () => true,
+    loadUpdate: () => { asked.update++; },
+    personsBoxes: list => list.filter(b => !b.visiting),
+    goneTabs: () => [],
+    closeBox: () => {},
+    renderAll: () => { asked.drawn++; },
+    frAfterBoxes: () => {},
+    termsWaiting: why => { asked.waiting.push(why); },
+    boxWireOnBoard: () => {},
+    repoMoveWaitTick: () => {},
+  };
+  const state = new Function(...Object.keys(stubs), body)(...Object.values(stubs));
   // Run every timer due within `ms`, as a clock moving on would.
   const tick = ms => {
+    clock.now += ms;
     for (const x of timers.splice(0)) {
       if (!x.done && x.ms <= ms) x.fn(); else if (!x.done) timers.push({ ...x, ms: x.ms - ms });
     }
   };
-  return { streams, el, asked, tick, last: () => streams[streams.length - 1] };
+  return { streams, el, asked, NX, clock, timers, state, tick, last: () => streams[streams.length - 1] };
 }
+
+const box = (name, state, age) => ({ name, state, age_secs: age });
 
 const p = page();
 t.check("the page opens the event stream", p.last().url, "/api/events");
 
-p.last().fire("changed");
-p.tick(250);
-t.check("a change asks the fleet and the queue again", [p.asked.boxes, p.asked.queue], [1, 1]);
+p.last().fire("snapshot", { event: "snapshot", boxes: [box("a", "live", 5), box("b", "live", 50), { ...box("v", "live", 1), visiting: true }] });
+t.check("a snapshot is drawn from what it carries", [p.NX.boxes.map(b => b.name), p.asked.drawn], [["a", "b"], 1]);
+t.check("and the board's age is stamped with when it arrived", p.NX.boxesAt, p.clock.now);
 
-for (const name of ["snapshot", "changed", "behind", "changed"]) p.last().fire(name);
-p.tick(250);
-t.check("a burst of events is asked about once", [p.asked.boxes, p.asked.queue], [2, 2]);
+p.clock.now += 10_000;
+p.last().fire("changed", { event: "changed", boxes: [box("a", "waiting", 0), box("c", "live", 2)], gone: ["v"] });
+t.check("a change is drawn from what it carries",
+  [p.NX.boxes.map(b => `${b.name}:${b.state}`), p.asked.drawn], [["a:waiting", "b:live", "c:live"], 2]);
+t.check("a row the change did not carry keeps ageing", p.NX.boxes.find(b => b.name === "b").age_secs, 60);
+t.check("and a box that went is gone from the whole list too", p.state.listed.map(b => b.name), ["a", "b", "c"]);
 
-// The heartbeat's whole job is to keep bytes on the connection. A page that refetched on it would
-// ask the server for every box and the queue every ten seconds on a fleet where nothing moved.
+const inbox = { event: "queue", standing: { standing: "needs-you", rows: 1 }, waiting: [{ name: "a", state: "waiting" }] };
+p.last().fire("queue", inbox);
+t.check("the Inbox is drawn from the event", [p.NX.queue, p.asked.drawn], [inbox.waiting, 3]);
+
 for (let i = 0; i < 6; i++) p.last().fire("alive");
-p.tick(250);
-t.check("the heartbeat asks for nothing", [p.asked.boxes, p.asked.queue], [2, 2]);
+t.check("the heartbeat asks for nothing", p.asked.drawn, 3);
 
+p.last().fire("stale", { event: "stale", route: "/api/fleet/jobs" });
+p.last().fire("stale", { event: "stale", route: "/api/update" });
+p.last().fire("stale", { event: "stale", route: "/api/nothing-shown" });
+t.check("a stale route is asked again, and only the routes the page shows", [p.asked.jobs, p.asked.update], [1, 1]);
+
+// The point of the change: with all of that, the page fetched nothing and set no timer.
+t.check("no route was asked for the board or the Inbox", [p.asked.boxes, p.asked.queue, p.asked.fetches], [0, 0, []]);
+p.tick(60_000);
+t.check("and nothing is asked on a timer", [p.asked.boxes, p.asked.queue, p.asked.jobs, p.asked.update, p.timers.length], [0, 0, 1, 1, 0]);
+
+p.last().fire("behind");
+t.check("ticks missed: everything the stream carries or names is asked again",
+  [p.asked.boxes, p.asked.queue, p.asked.jobs, p.asked.update], [1, 1, 2, 2]);
+
+// A drawn board also reopens terminals waiting for their box (`wait-box`); this is the other one.
+p.asked.waiting.length = 0;
 p.last().fire("pty-freed");
 t.check("a freed terminal slot reopens the terminals waiting for one", p.asked.waiting, ["wait-pty"]);
+
+const fresh = page();
+fresh.last().fire("changed", { event: "changed", boxes: [box("a", "live", 1)], gone: [] });
+t.check("a change with no board to apply it to asks for the board", [fresh.asked.boxes, fresh.asked.drawn], [1, 0]);
 
 const q = page();
 q.last().onopen();
@@ -104,8 +156,15 @@ t.check("the pip says live once the stream is open", [q.el.live.on, q.el.livetex
 q.last().onerror();
 t.check("an error says reconnecting", [q.el.live.on, q.el.livetext.textContent], [false, "reconnecting"]);
 t.check("closes the stream that failed", q.streams[0].closed, true);
-q.tick(4000);
-t.check("and the stream is opened again", q.streams.length, 2);
-t.check("having asked the routes meanwhile, so the rail does not freeze", [q.asked.boxes, q.asked.queue], [1, 1]);
+t.check("and opens it again after a second, without asking any route meanwhile",
+  [q.timers.map(x => x.ms), q.asked.boxes, q.asked.queue], [[1000], 0, 0]);
+q.tick(1000);
+t.check("the stream is opened again", q.streams.length, 2);
+q.last().onerror();
+q.tick(1000);
+t.check("a second failure in a row waits longer", [q.streams.length, q.timers.map(x => x.ms)], [2, [1000]]);
+q.tick(1000);
+q.last().onopen();
+t.check("an open stream starts the backoff over", q.state.tries, 0);
 
 t.done();

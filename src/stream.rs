@@ -21,8 +21,18 @@
 //! The channel is bounded, so a client that stops reading eventually falls behind. It is **told how
 //! many ticks it missed** and handed a fresh snapshot, rather than being quietly given a stream with
 //! a hole in it. A hole is worse than a gap you can see: the board would look current and be wrong.
+//!
+//! # The page's one channel (SKEIN-1523)
+//!
+//! The page used to treat every tick as "something moved" and ask `/api/boxes` and `/api/queue`
+//! again, and to poll the routes the stream did not cover. Now a tick carries the new value where
+//! the producer already has it — the board rows, and the Inbox computed from those same rows — and
+//! says [`Tick::Stale`] with the route's path where it does not, so the page asks that one route
+//! again and nothing else. Each `Stale` is sent by the loop that already noticed the change, never
+//! by a watcher added for the purpose.
 
 use crate::board::BoxView;
+use crate::queue::{Row, Standing};
 use serde::Serialize;
 use std::sync::{Mutex, OnceLock};
 
@@ -85,6 +95,19 @@ pub enum Tick {
         boxes: Vec<BoxView>,
         gone: Vec<String>,
     },
+    /// The Inbox, whole: what `/api/queue` answers, sent when it changed and on connect.
+    ///
+    /// Whole rather than as a delta, because the Inbox is short and ranked: a row moving up is a
+    /// change to every row between, and a delta for that is the list again.
+    Queue {
+        standing: Standing,
+        waiting: Vec<Row>,
+    },
+    /// This route's answer changed, and the stream does not carry it: ask the route again.
+    ///
+    /// For state the producer does not read — the jobs list, the update check — and whose loop
+    /// noticed the change. `route` is the path exactly as the page fetches it.
+    Stale { route: String },
     /// Nothing moved, and the producer is still turning.
     ///
     /// Carries no data because it answers no question about the fleet — only about the stream. A
@@ -157,8 +180,13 @@ struct Producer {
     /// How many ticks have been published, for [`FULL_EVERY`].
     ticks: std::sync::atomic::AtomicU64,
     /// The last full picture, so a client arriving mid-stream gets one without waiting a tick and
-    /// without computing its own.
-    latest: Mutex<Vec<BoxView>>,
+    /// without computing its own. `None` until the first publish: an empty board sent before the
+    /// producer has looked would close every tab the page has open.
+    latest: Mutex<Option<Vec<BoxView>>>,
+    /// The last Inbox sent, for the same reason; `None` until the producer has computed one.
+    queue: Mutex<Option<Vec<Row>>>,
+    /// A loop outside the producer saw something the Inbox lists change ([`queue_moved`]).
+    queue_moved: std::sync::atomic::AtomicBool,
 }
 
 fn producer() -> &'static Producer {
@@ -166,26 +194,123 @@ fn producer() -> &'static Producer {
     IT.get_or_init(|| Producer {
         say: tokio::sync::broadcast::channel(BEHIND).0,
         ticks: std::sync::atomic::AtomicU64::new(1),
-        latest: Mutex::new(Vec::new()),
+        latest: Mutex::new(None),
+        queue: Mutex::new(None),
+        queue_moved: std::sync::atomic::AtomicBool::new(false),
     })
+}
+
+/// Recompute the Inbox every this many ticks even when nothing said it moved — a minute at
+/// [`TICK`].
+///
+/// The board changing, or the outbox loop copying something ([`queue_moved`]), is what usually
+/// says so. A health check that starts failing, or a CI alert the GitHub tick kept, reaches the
+/// Inbox without either; this bounds how late that can be, at one health report a minute while a
+/// page is watching and none while nobody is.
+pub const QUEUE_EVERY: u64 = 30;
+
+/// Say that something the Inbox lists has moved, so the producer recomputes it at its next turn.
+///
+/// Called through [`crate::queue::forget_decisions`], by the loop that already noticed — the outbox
+/// copy, which is how a box's question or request arrives — and by each route that records an
+/// answer, rather than by a watcher of its own.
+pub fn queue_moved() {
+    producer()
+        .queue_moved
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether the producer should compute the Inbox this turn: the board moved, a loop said the Inbox
+/// did, or the floor in [`QUEUE_EVERY`] came round. Taking the flag clears it.
+pub fn queue_due(board_moved: bool) -> bool {
+    let producer = producer();
+    let said = producer
+        .queue_moved
+        .swap(false, std::sync::atomic::Ordering::SeqCst);
+    let never = producer
+        .queue
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_none();
+    let ticks = producer.ticks.load(std::sync::atomic::Ordering::Relaxed);
+    board_moved || said || never || ticks.is_multiple_of(QUEUE_EVERY)
+}
+
+/// Whether `views` differs from the board last published, by the rule [`transition`] applies.
+pub fn board_moved(views: &[BoxView]) -> bool {
+    let latest = producer().latest.lock().unwrap_or_else(|e| e.into_inner());
+    match latest.as_deref() {
+        None => true,
+        Some(was) => {
+            !matches!(transition(was, views), Tick::Changed { boxes, gone } if boxes.is_empty() && gone.is_empty())
+        }
+    }
+}
+
+/// The Inbox as the stream compares it: without the waits, which move every second whether or not
+/// anything happened, as a box's age does in [`transition`].
+fn queue_substance(rows: &[Row]) -> String {
+    let still: Vec<Row> = rows
+        .iter()
+        .map(|r| Row {
+            waiting_secs: None,
+            ..r.clone()
+        })
+        .collect();
+    serde_json::to_string(&still).unwrap_or_default()
+}
+
+/// Publish the Inbox when it changed. `rows` is [`crate::queue::who_needs_you_from`]'s answer.
+///
+/// Returns whether anything was sent, so the producer's heartbeat knows the stream was not quiet.
+pub fn publish_queue(rows: Vec<Row>) -> bool {
+    let producer = producer();
+    let mut held = producer.queue.lock().unwrap_or_else(|e| e.into_inner());
+    if held
+        .as_deref()
+        .is_some_and(|was| queue_substance(was) == queue_substance(&rows))
+    {
+        return false;
+    }
+    let tick = Tick::Queue {
+        standing: crate::queue::standing(&rows),
+        waiting: rows.clone(),
+    };
+    *held = Some(rows);
+    let _ = producer.say.send(tick);
+    true
+}
+
+/// Say that `route`'s answer changed, to every page watching. Off the producer's clock, like
+/// [`pty_freed`], and sent whether or not the producer is running; nobody listening is nothing to
+/// do.
+pub fn stale(route: &str) {
+    let _ = producer().say.send(Tick::Stale {
+        route: route.to_string(),
+    });
 }
 
 /// Publish one tick to every client. Called by the producer loop; separate so the loop's *policy*
 /// (how often, where the snapshot comes from) lives in the server and the fan-out lives here.
-pub fn publish(views: Vec<BoxView>) {
+///
+/// `queue_sent` is whether [`publish_queue`] sent the Inbox this turn: a turn that sent that is not
+/// a quiet one, so it needs no heartbeat.
+pub fn publish(views: Vec<BoxView>, queue_sent: bool) {
     let producer = producer();
     let ticks = producer
         .ticks
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tick = {
         let mut latest = producer.latest.lock().unwrap_or_else(|e| e.into_inner());
-        let tick = match ticks.is_multiple_of(FULL_EVERY) {
-            true => Tick::Snapshot {
+        // The first publish is the whole board: a page that subscribed before it was told nothing
+        // on connect (see `subscribe`) and has no board to apply a change to.
+        let tick = match (latest.as_deref(), ticks.is_multiple_of(FULL_EVERY)) {
+            (Some(was), false) => transition(was, &views),
+            _ => Tick::Snapshot {
                 boxes: views.clone(),
             },
-            false => transition(&latest, &views),
         };
-        *latest = views;
+        *latest = Some(views);
         tick
     };
     // Nothing moved: say nothing. A stream that emits an empty update every two seconds is a stream
@@ -195,7 +320,7 @@ pub fn publish(views: Vec<BoxView>) {
         // Still not box data — but not silence either. `Alive` is the stream saying it is turning,
         // which is a different fact from anything about the fleet and is the one a board needs to
         // tell "calm" from "gone". See [`ALIVE_EVERY`].
-        if ticks.is_multiple_of(ALIVE_EVERY) {
+        if ticks.is_multiple_of(ALIVE_EVERY) && !queue_sent {
             let _ = producer.say.send(Tick::Alive);
         }
         return;
@@ -223,22 +348,34 @@ pub fn latest() -> Vec<BoxView> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
+        .unwrap_or_default()
 }
 
-/// Subscribe: the snapshot to start from, and the transitions after it.
+/// Subscribe: what to start from — the board and the Inbox, each once the producer has one — and
+/// the ticks after it.
 ///
-/// Both from one call and under one lock, because taking them separately drops whatever changed in
-/// between — and the row that changed in that window is exactly the one somebody was waiting for.
-pub fn subscribe() -> (Tick, tokio::sync::broadcast::Receiver<Tick>) {
+/// Taken under the board's lock, because taking them separately drops whatever changed in between
+/// — and the row that changed in that window is exactly the one somebody was waiting for. Before
+/// the first publish there is no board to send; the producer's first publish is a snapshot, and
+/// this subscriber hears it.
+pub fn subscribe() -> (Vec<Tick>, tokio::sync::broadcast::Receiver<Tick>) {
     let producer = producer();
     let latest = producer.latest.lock().unwrap_or_else(|e| e.into_inner());
+    let queue = producer.queue.lock().unwrap_or_else(|e| e.into_inner());
     let rest = producer.say.subscribe();
-    (
-        Tick::Snapshot {
-            boxes: latest.clone(),
-        },
-        rest,
-    )
+    let mut opening = Vec::new();
+    if let Some(boxes) = latest.as_ref() {
+        opening.push(Tick::Snapshot {
+            boxes: boxes.clone(),
+        });
+    }
+    if let Some(rows) = queue.as_ref() {
+        opening.push(Tick::Queue {
+            standing: crate::queue::standing(rows),
+            waiting: rows.clone(),
+        });
+    }
+    (opening, rest)
 }
 
 /// How many clients are listening. The producer loop stops when this reaches zero.
@@ -384,12 +521,12 @@ mod tests {
         // The first publish is a real change — the box was not there a moment ago — so it is the
         // baseline, not the case under test. Drained rather than tolerated, so "no box data" below
         // means exactly that.
-        publish(same.clone());
+        publish(same.clone(), false);
         while rest.try_recv().is_ok() {}
         // Enough ticks to cross the cadence whatever the global counter started at, and few enough
         // that the channel (BEHIND) cannot lag this reader.
         for _ in 0..ALIVE_EVERY + 1 {
-            publish(same.clone());
+            publish(same.clone(), false);
         }
         let mut heard = Vec::new();
         while let Ok(tick) = rest.try_recv() {
@@ -407,6 +544,59 @@ mod tests {
                 |t| matches!(t, Tick::Changed { boxes, gone } if !boxes.is_empty() || !gone.is_empty())
             ),
             "a quiet fleet sent box data: {heard:?}"
+        );
+    }
+
+    /// **The Inbox reaches the page when it changes, carrying the new list** (SKEIN-1523), and not
+    /// when its rows only waited longer.
+    ///
+    /// The page used to ask `/api/queue` on every board tick; now this is the only way a box's
+    /// question reaches an Inbox that is open. Made to fail by: `publish_queue` returning before it
+    /// sends (no queue heard, the first assertion), or comparing the waits too (two heard, the
+    /// same assertion), or sending the list as it was rather than as it is (the second).
+    #[test]
+    fn the_inbox_is_sent_when_it_changes_and_not_when_its_rows_only_waited_longer() {
+        let (_opening, mut rest) = subscribe();
+        let row = |state: &str, waited: i64| {
+            crate::queue::box_row(&BoxView {
+                name: "inbox-row".into(),
+                state: state.into(),
+                age_secs: Some(waited),
+                ..Default::default()
+            })
+        };
+        // The baseline: whatever Inbox was held before, this one differs from it.
+        publish_queue(vec![row("live", 10)]);
+        let drain = |rest: &mut tokio::sync::broadcast::Receiver<Tick>| {
+            let mut heard = Vec::new();
+            loop {
+                match rest.try_recv() {
+                    Ok(tick) => heard.push(tick),
+                    Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                    Err(_) => return heard,
+                }
+            }
+        };
+        drain(&mut rest);
+        publish_queue(vec![row("live", 70)]);
+        publish_queue(vec![row("waiting", 75)]);
+        // Only this test publishes the Inbox; other ticks from parallel tests are not about it.
+        let queues: Vec<Vec<Row>> = drain(&mut rest)
+            .into_iter()
+            .filter_map(|t| match t {
+                Tick::Queue { waiting, .. } => Some(waiting),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            queues.len(),
+            1,
+            "one change, one Inbox: a row that only waited longer is not news, and a row that \
+             changed state is: {queues:?}"
+        );
+        assert_eq!(
+            queues[0][0].state, "waiting",
+            "the Inbox sent is the new one: {queues:?}"
         );
     }
 

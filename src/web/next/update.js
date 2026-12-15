@@ -7,6 +7,8 @@
 //
 // Everything that polls stops when the pane is not on screen, except a build's log tail: a build
 // that is running ends by replacing this server, and the page has to be there to reload onto it.
+// The remote check is not polled: the server names `/api/update` on the event stream when its
+// reading lands, and boot.js's `NX_STALE` reads the pane again then (SKEIN-1523).
 const updEl = document.getElementById("update");
 const UPD = {
   state: null,      // the last `/api/update` reading
@@ -17,7 +19,6 @@ const UPD = {
   quiet: 0,         // seconds the log has gone unwritten, once that counts as no progress
   ended: "",        // "cancelled" after a Cancel, so the pane says what to do next
   tail: 0,          // the log poll while a build runs
-  again: 0,         // the re-read while the remote is still in flight
   starting: false, cancelling: false,
   restart: null,    // what Restart on new build last said: { tone, text, cmd, busy }
   rollAsk: false,   // the Roll back confirmation is open (SKEIN-1877)
@@ -56,8 +57,6 @@ async function loadUpdate(again) {
     UPD.error = e.message;
   }
   drawUpdate();
-  clearTimeout(UPD.again);
-  if (UPD.state && !updSettled(UPD.state.skein) && updShown()) UPD.again = setTimeout(() => loadUpdate(true), 1200);
   // A build already going when the pane opens (a reload during one, or a second tab): pick it up
   // rather than offering a button that would be refused.
   if (UPD.state && UPD.state.running && !UPD.tail) tailUpdate();

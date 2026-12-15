@@ -1,8 +1,8 @@
 // ---------- reading the fleet, and the keys ----------
 //
-// The event stream is the trigger and the routes are the data, as on /v2: the stream says
-// something moved, and the page asks again. A stream that drops falls back to a timer until it is
-// back, so the rail never silently freezes.
+// The event stream carries the data (SKEIN-1523): the board rows and the Inbox arrive in it, and a
+// route it does not carry is named when its answer changes, so the page asks that one route again
+// (`NX_STALE`). The routes below are still read once at the start and after the page's own acts.
 async function readJson(url) {
   const r = await fetch(url, { headers: { accept: "application/json" } });
   if (r.status !== 200) return null;
@@ -10,24 +10,32 @@ async function readJson(url) {
 }
 // Every box this page has seen listed, and the tabs it restored; null until the first list (goneTabs).
 let NX_KNOWN_BOXES = null;
+// The board as the server last sent it, visiting boxes and all: a change from the stream names
+// boxes of this list, so it is applied to this list (boardAfter). null until the first.
+let NX_LISTED = null;
 async function loadBoxes() {
   try {
     const listed = await readJson("/api/boxes");
     if (!Array.isArray(listed)) return;
-    // Without the visiting boxes, which run other machines' jobs and are Fleet's (SKEIN-1799).
-    const boxes = personsBoxes(listed);
-    NX.boxes = boxes;
-    NX.boxesAt = Date.now();
-    // A tab for a box this page knew and this list leaves out goes, and the view is saved without
-    // it (closeBox). The tabs restored from the saved view are known from the first list on.
-    if (!NX_KNOWN_BOXES) NX_KNOWN_BOXES = new Set(NX.tabs);
-    for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name);
-    for (const b of boxes) if (b && b.name) NX_KNOWN_BOXES.add(b.name);
-    renderAll();
-    frAfterBoxes();
-    termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
-    boxWireOnBoard();           // Wire up held back for a box that was not running (box-settings.js)
+    takeBoxes(listed, Date.now());
   } catch { /* the last list stays up, which is truer than clearing it */ }
+}
+function takeBoxes(listed, at) {
+  NX_LISTED = listed;
+  // Without the visiting boxes, which run other machines' jobs and are Fleet's (SKEIN-1799).
+  const boxes = personsBoxes(listed);
+  NX.boxes = boxes;
+  NX.boxesAt = at;
+  // A tab for a box this page knew and this list leaves out goes, and the view is saved without
+  // it (closeBox). The tabs restored from the saved view are known from the first list on.
+  if (!NX_KNOWN_BOXES) NX_KNOWN_BOXES = new Set(NX.tabs);
+  for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name);
+  for (const b of boxes) if (b && b.name) NX_KNOWN_BOXES.add(b.name);
+  renderAll();
+  frAfterBoxes();
+  termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
+  boxWireOnBoard();           // Wire up held back for a box that was not running (box-settings.js)
+  repoMoveWaitTick();         // a move waiting for the repo's boxes to settle (repo-move.js)
 }
 // As with the Inbox's lists (loadInboxLists): an answer older than one already drawn is dropped, so
 // a read sent before an answer and landing after it cannot put the answered item back (SKEIN-1791).
@@ -36,12 +44,24 @@ async function loadQueue() {
   const ticket = ++nxQueueSent;
   try {
     const body = await readJson("/api/queue");
-    if (!body || !Array.isArray(body.waiting) || ticket < nxQueueDrawn) return;
+    if (!body || ticket < nxQueueDrawn) return;
     nxQueueDrawn = ticket;
-    NX.queue = body.waiting;
-    NX.queueAt = Date.now();
-    renderAll();
+    takeQueue(body);
   } catch { /* the last rows stay up */ }
+}
+// The Inbox from `/api/queue` or from the stream's `queue` event, which carries the same body.
+function takeQueue(body) {
+  if (!body || !Array.isArray(body.waiting)) return;
+  NX.queue = body.waiting;
+  NX.queueAt = Date.now();
+  renderAll();
+}
+// The heavy-work queue: the rail's count, Fleet's list, and a move waiting on the repo's jobs.
+async function loadJobs() {
+  try { const jobs = await readJson("/api/fleet/jobs"); if (jobs) NX.jobs = jobs; } catch { return; /* keeps the last count */ }
+  renderRail();
+  renderFleet();
+  repoMoveWaitTick();
 }
 async function loadRepos() {
   try {
@@ -59,7 +79,6 @@ async function loadRepos() {
 }
 async function loadMachine() {
   try { NX.res = await readJson("/api/fleet/resources"); } catch { NX.res = null; }
-  try { NX.jobs = await readJson("/api/fleet/jobs"); } catch { /* keeps the last count */ }
   await loadLimits();
   renderGauges();
   renderRail();
@@ -75,24 +94,52 @@ function renderAll() {
   if (NX.place === "setup") drawFirstRun();
   updBoxesMoved();
 }
-let nxAskTimer = 0;
-function askSoon() {
-  clearTimeout(nxAskTimer);
-  nxAskTimer = setTimeout(() => { loadBoxes(); loadQueue(); }, 250);
-}
+// The routes the stream names in a `stale` event, and what asks each again. A route not listed is
+// one this page does not show.
+const NX_STALE = {
+  "/api/fleet/jobs": () => loadJobs(),
+  "/api/update": () => { if (updShown()) loadUpdate(true); },
+};
+// Failed opens in a row, for the backoff (streamRetryIn); an open stream sets it back to none.
+let nxFollowTries = 0;
 function follow() {
   const live = document.getElementById("live");
   const events = new EventSource("/api/events");
-  for (const name of ["snapshot", "changed", "behind"]) events.addEventListener(name, askSoon);
+  const tick = e => { try { return JSON.parse(e.data); } catch { return null; } };
+  const board = e => {
+    const next = boardAfter(NX_LISTED, NX.boxesAt, tick(e), Date.now());
+    // A change with no board to apply it to: ask for the board.
+    if (next) takeBoxes(next.boxes, next.at); else loadBoxes();
+  };
+  events.addEventListener("snapshot", board);
+  events.addEventListener("changed", board);
+  events.addEventListener("queue", e => {
+    const body = tick(e);
+    // Newer than any `/api/queue` answer still on its way, which is then dropped (loadQueue).
+    nxQueueDrawn = nxQueueSent;
+    takeQueue(body);
+  });
+  events.addEventListener("stale", e => { const ask = NX_STALE[(tick(e) || {}).route]; if (ask) ask(); });
+  // Ticks this page missed: everything the stream carries or names is asked again.
+  events.addEventListener("behind", () => {
+    loadBoxes();
+    loadQueue();
+    for (const ask of Object.values(NX_STALE)) ask();
+  });
   // A terminal slot came free: a terminal refused for the cap reopens (box.js).
   events.addEventListener("pty-freed", () => termsWaiting("wait-pty"));
-  events.onopen = () => { live.classList.add("on"); document.getElementById("livetext").textContent = "live"; };
+  events.onopen = () => {
+    nxFollowTries = 0;
+    live.classList.add("on");
+    document.getElementById("livetext").textContent = "live";
+  };
+  // Opened again by the page rather than by EventSource, on a backoff; the opening snapshot and
+  // Inbox of the new stream bring the page back up to date.
   events.onerror = () => {
     live.classList.remove("on");
     document.getElementById("livetext").textContent = "reconnecting";
     events.close();
-    askSoon();
-    setTimeout(follow, 4000);
+    setTimeout(follow, streamRetryIn(nxFollowTries++));
   };
 }
 
@@ -142,9 +189,9 @@ if (NX.place === "repo" && NX.repo) openRepo(NX.repo);
 else go(NX.place === "box" && !NX.tabs.includes(NX.box) || NX.place === "repo" ? "inbox" : NX.place, NX.box);
 if (NX.place === "memories") openMemories(NX.repo);
 document.getElementById("addrepobtn").addEventListener("click", () => openAddRepo());
-loadBoxes();
-loadQueue();
+// The board and the Inbox arrive as the stream opens (follow); the jobs are named when they move.
 loadRepos();
 loadMachine();
+loadJobs();
 setInterval(loadMachine, 30000);
 follow();

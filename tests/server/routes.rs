@@ -206,6 +206,12 @@ fn server_serves_ui_vendor_and_guards_routes() {
         body.contains("\"event\":\"snapshot\""),
         "the event name and the payload's tag must agree, or a client switches on two things: {body}"
     );
+    // And the Inbox beside it, as `/api/queue` answers it, so the page asks neither route (SKEIN-1523).
+    assert!(
+        body.contains("event: queue") && body.contains("\"waiting\":["),
+        "the stream must carry the Inbox, not only say the board moved: {}",
+        body.lines().take(12).collect::<Vec<_>>().join(" | ")
+    );
 
     // ---- creating a box is something a surface that is not a terminal can ask for ----
     // Before the route, creation was `?launch=` on the terminal WebSocket, so porting the REST API

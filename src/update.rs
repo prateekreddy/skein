@@ -371,6 +371,9 @@ fn remembered(token: Option<crate::secret::Secret>) -> Asked {
             let answer = ask(token, ask_github);
             *REMOTE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), answer));
             ASKING.store(false, std::sync::atomic::Ordering::SeqCst);
+            // The pane showing "checking…" learns the answer is in from the page's event stream,
+            // rather than by asking again every second until it is (SKEIN-1523).
+            crate::stream::stale("/api/update");
         });
     }
     match known {
