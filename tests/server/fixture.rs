@@ -4,16 +4,6 @@
 
 use super::*;
 
-// `dup`, `dup2` and `close`, declared rather than added to the manifest: they are three lines of the
-// libc every Rust binary already links, against a dev-dependency in a workspace manifest two other
-// authors are editing. All three are async-signal-safe, which is the whole of what `pre_exec`
-// requires of what runs inside it.
-extern "C" {
-    fn dup(oldfd: RawFd) -> RawFd;
-    fn dup2(oldfd: RawFd, newfd: RawFd) -> RawFd;
-    fn close(fd: RawFd) -> i32;
-}
-
 /// Put `fd` on descriptor [`FIRST`] with `CLOEXEC` cleared — in the child, between fork and exec.
 ///
 /// A duplicate **is** the clearing: neither `dup` nor `dup2` copies `CLOEXEC`, which is why this
@@ -26,15 +16,15 @@ fn on_the_first_descriptor(fd: RawFd) -> std::io::Result<()> {
     // process owns and nothing else has seen; `close` is called only on that copy, never on `fd`
     // itself, which the parent still owns.
     unsafe {
-        let copy = dup(fd);
+        let copy = libc::dup(fd);
         if copy < 0 {
             return Err(std::io::Error::last_os_error());
         }
         if copy != FIRST {
-            if dup2(copy, FIRST) < 0 {
+            if libc::dup2(copy, FIRST) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            close(copy);
+            libc::close(copy);
         }
     }
     Ok(())
