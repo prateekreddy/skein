@@ -3,9 +3,9 @@
 use super::*;
 use std::os::unix::fs::OpenOptionsExt;
 
-/// The three queues a box writes through a drop-box, each with a record of the shape its reader
-/// keeps, so that a file left out below was left out for how it was put there and not for what it
-/// says.
+/// The three queues a box writes into, each with a record of the shape its reader keeps, so that a
+/// file left out below was left out for how it was put there and not for what it says. Questions
+/// are filed in the box's outbox now (SKEIN-1517), which is read by the same rules.
 const QUEUES: [(&str, &str); 3] = [
     (
         "substrate",
@@ -16,8 +16,8 @@ const QUEUES: [(&str, &str); 3] = [
         r#"{"id":"ID","repo":"acme/thing","reason":"x","asked":"2026-10-30T12:00:00Z"}"#,
     ),
     (
-        "asks",
-        r#"{"id":"ID","question":"keep the table?","options":[],"asked":"2026-10-30T12:00:00Z"}"#,
+        "outbox",
+        r#"{"schema":1,"id":"ID","kind":"question","at":"2026-10-30T12:00:00Z","body":{"question":"keep the table?","options":[]}}"#,
     ),
 ];
 
@@ -43,9 +43,12 @@ fn a_box_cannot_make_the_queue_read_anything_but_its_own_files(queue: &str, shap
     let record = |id: &str| shape.replace("ID", id);
     let fleet = Fleet::make_on_volume(&format!("dropbox-{queue}"));
     let volume = fleet.volume.clone().expect("this fleet is on a volume");
-    let drop_box = fleet
-        .fleet_root
-        .join(format!(".skein/{queue}/requests/web-main"));
+    let drop_box = match queue {
+        "outbox" => fleet.fleet_root.join(".skein/outbox/web-main"),
+        _ => fleet
+            .fleet_root
+            .join(format!(".skein/{queue}/requests/web-main")),
+    };
     // Where the fleet side keeps what no box may read; the cover hides it from the box.
     let planted = fleet.fleet_root.join(".skein/private/planted.json");
     fs::write(&planted, record("planted")).unwrap();
@@ -146,12 +149,24 @@ cat "$3" >/dev/null 2>&1 && echo "THE BOX CAN READ $3" || echo "the box cannot r
     );
 
     // The control: the same bytes the link named, put in the drop-box as a regular file, are
-    // listed, so the absence above is the link refused and not a record the reader would drop.
+    // listed, so the absence above is the link refused and not a record the reader would drop. The
+    // outbox reads an id once, and refused the link under `planted`, so its control is the same
+    // record under a new id.
     fs::remove_file(drop_box.join("planted.json")).unwrap();
-    fs::write(drop_box.join("planted.json"), fs::read(&planted).unwrap()).unwrap();
+    let control = match queue {
+        "outbox" => "planted-again",
+        _ => "planted",
+    };
+    fs::write(
+        drop_box.join(format!("{control}.json")),
+        String::from_utf8(fs::read(&planted).unwrap())
+            .unwrap()
+            .replace("\"planted\"", &format!("\"{control}\"")),
+    )
+    .unwrap();
     let again = read(queue);
     assert!(
-        again.iter().any(|(id, _)| id == "planted"),
+        again.iter().any(|(id, _)| id == control),
         "the planted record is not one the {queue} reader keeps, so its absence proved nothing: \
          {again:?}"
     );
@@ -170,6 +185,7 @@ fn a_box_cannot_make_the_git_write_queue_read_anything_but_its_own_files() {
     a_box_cannot_make_the_queue_read_anything_but_its_own_files(queue, shape);
 }
 
+/// The ask queue's row, pointed at the outbox, where a box's questions are filed now (SKEIN-1517).
 #[test]
 fn a_box_cannot_make_the_ask_queue_read_anything_but_its_own_files() {
     let (queue, shape) = QUEUES[2];

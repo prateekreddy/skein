@@ -2375,8 +2375,11 @@ printf "SKEIN_LIMITS %s\n" "$limits_state"
 # --- Every box's drop-boxes, the workshop box's too (SKEIN-1463) -------------------------------
 #
 # A box files what it asks for into `<fleet root>/.skein/<queue>/requests/<box>/`: a package, a
-# write, a question for its owner, a job slot, a port it serves on (`skein-port`, SKEIN-1880), a
-# shared file it is editing (`skein-claim`, SKEIN-1873). The directory is made HERE, at fleet scope
+# write, a job slot, a port it serves on (`skein-port`, SKEIN-1880), a shared file it is editing
+# (`skein-claim`, SKEIN-1873). Its questions, permission prompts and rule asks go into its outbox
+# below instead (SKEIN-1517), so `asks` is not made or bound for a box started now; a box started
+# before keeps the binds it started with, and skein carries what it files there into its outbox. The
+# directory is made HERE, at fleet scope
 # and before `exec bwrap`, for every box. It used to be made inside the cover below, which the
 # workshop box skips, so the workshop box never had one: its `skein-job` always ran unqueued, and
 # its questions and requests had nowhere to land.
@@ -2386,7 +2389,7 @@ printf "SKEIN_LIMITS %s\n" "$limits_state"
 # A covered box sees `.skein` read-only, so the cover below binds each of these back read-write,
 # and that bind, the half that decides who a request is from, is the cover's and unchanged.
 drop_boxes=()
-for asking in substrate gitgate asks jobs ports claims; do
+for asking in substrate gitgate jobs ports claims; do
   drop="${SKEIN_FLEET_ROOT:-/boxes}/.skein/$asking/requests/$box"
   mkdir -p "$drop" 2>/dev/null || true
   [ -d "$drop" ] && drop_boxes+=("$drop")
@@ -2396,7 +2399,7 @@ unset asking drop
 # --- This box's outbox (SKEIN-1517, docs/designs/one-outbox.md §2.3) ---------------------------
 #
 # `<fleet root>/.skein/outbox/<box>/` is where the box files what it asks of skein, one envelope per
-# request; questions first, the other kinds as each moves over. Made here, for every box, for the
+# request: questions, permission prompts and rule asks so far, the other kinds as each moves over. Made here, for every box, for the
 # drop-boxes' reasons: bwrap needs a source that exists, and the workshop box, which skips the
 # cover, still needs somewhere to ask. The cover below hides every other box's outbox and binds
 # this one back writable.
@@ -2527,7 +2530,7 @@ SKEIN_ANCESTOR_MOUNTS
   [ -d "$private" ] && binds+=(--tmpfs "$private")
   unset private
 
-  # --- the six drop-boxes a box may WRITE into, inside the read-only `.skein` -------------------
+  # --- the five drop-boxes a box may WRITE into, inside the read-only `.skein` -------------------
   #
   # Read-only `.skein` is right for everything in it except the one thing a box is supposed to put
   # there: a request for its owner to approve. `--request-package` (which the sudo shim calls on
@@ -2559,9 +2562,9 @@ SKEIN_ANCESTOR_MOUNTS
   # uid, `substrate.rs` says at length that this gate is a chokepoint and not a wall, and collapsing
   # a repeated ask across boxes needs the read.
   #
-  # The other four are bound the same way for the same reason: the directory is who asked. `asks`
-  # holds a box's permission prompts and rule asks, and the questions of a box started before it
-  # had an outbox (SKEIN-1061, SKEIN-1517); `jobs` is `skein-job`'s queue for a slot. `ports`
+  # The other three are bound the same way for the same reason: the directory is who asked. `jobs`
+  # is `skein-job`'s queue for a slot. `asks` was a fourth until its questions, permission prompts
+  # and rule asks all moved into the outbox below (SKEIN-1517, slice 5). `ports`
   # (`skein-port`, SKEIN-1880) and `claims` (`skein-claim`, SKEIN-1873) are not asks at all: skein
   # never reads them, and the boxes read each other's, which is why each box's must be its own to
   # write and every other box's readable.
@@ -2771,11 +2774,11 @@ unset repo_cache_at repo_cache
 # **Where: `<fleet root>/.repo-tools/<repo id>`.** On the fleet's disk, the file system the box
 # roots and their checkouts are on (measured: one device number), so a toolchain unpacks at local
 # disk speed. Under the fleet root and not under `.skein`: `.skein` is skein's own, read-only in
-# every box but for the three drop-boxes above, and a box-writable directory inside it would be a
-# hole in that rule. A name that begins with a dot, because nothing that lists the fleet root takes
-# one for a box (`util::valid_name` refuses a box named so). A covered box sees none of it, since
-# the fleet root is under a tmpfs above; this one area is bound back. An uncovered box sees the
-# fleet root whole, every repo's area with it, as it already sees every other box.
+# every box but for the drop-boxes and the outbox above, and a box-writable directory inside it
+# would be a hole in that rule. A name that begins with a dot, because nothing that lists the fleet
+# root takes one for a box (`util::valid_name` refuses a box named so). A covered box sees none of
+# it, since the fleet root is under a tmpfs above; this one area is bound back. An uncovered box
+# sees the fleet root whole, every repo's area with it, as it already sees every other box.
 #
 # **Seen in the box at `~/.repo-tools`, not at its own path.** Then `box_path` names its `bin`
 # without knowing the repo, and stays one string that `place::box_path` builds as well; and every
