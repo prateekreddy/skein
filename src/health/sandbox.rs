@@ -184,35 +184,80 @@ pub fn uncapped_boxes() -> Vec<String> {
         .collect()
 }
 
-/// Running boxes outside the signal wall (SKEIN-1901), for `skein doctor`'s `signals` line: each
-/// one nobody chose, with why, and the workshop box, which is outside it by design.
-pub fn unscoped_boxes() -> (Vec<(String, String)>, Vec<String>) {
+/// Which running boxes are not behind the signal wall, read from their rows (SKEIN-1901): each one
+/// outside it that nobody chose, with why; each one no launcher answered for (SKEIN-1915); and the
+/// workshop box, which is outside it by design.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SignalWall {
+    /// `(name, why)` for each `unscoped` row, `why` as [`crate::fleet::signals_unscoped`] gives it.
+    pub unscoped: Vec<(String, String)>,
+    /// Each running box whose record says nothing either way: it started on a launcher from before
+    /// `SKEIN_SIGNALS`, so it is not known to be behind the wall, and is not counted as behind it.
+    pub unrecorded: Vec<String>,
+    /// Each `workshop` row.
+    pub workshop: Vec<String>,
+}
+
+/// Running boxes outside the signal wall, or not known to be behind it, for `skein doctor`'s
+/// `signals` line.
+pub fn unscoped_boxes() -> SignalWall {
     signals_of(&crate::board::load_views())
 }
 
-/// [`unscoped_boxes`] over rows already read: `(name, why)` for each `unscoped` one, and the names
-/// of the `workshop` ones. A row that does not say is left out of both, as it is everywhere else.
-pub fn signals_of(views: &[crate::board::BoxView]) -> (Vec<(String, String)>, Vec<String>) {
-    let unscoped = views
-        .iter()
-        .filter_map(|v| {
-            crate::fleet::signals_unscoped(&v.signals).map(|why| (v.name.clone(), why.to_string()))
-        })
-        .collect();
-    let workshop = views
-        .iter()
-        .filter(|v| v.signals == "workshop")
-        .map(|v| v.name.clone())
-        .collect();
-    (unscoped, workshop)
+/// [`unscoped_boxes`] over rows already read. A row with no word at all is a stopped box or an
+/// unreadable record, and is in none of the three: `board::load_views` gives every running box it
+/// can read a word, `unrecorded` when its launcher did not say.
+pub fn signals_of(views: &[crate::board::BoxView]) -> SignalWall {
+    SignalWall {
+        unscoped: views
+            .iter()
+            .filter_map(|v| {
+                crate::fleet::signals_unscoped(&v.signals)
+                    .map(|why| (v.name.clone(), why.to_string()))
+            })
+            .collect(),
+        unrecorded: views
+            .iter()
+            .filter(|v| v.signals == crate::fleet::SIGNALS_UNRECORDED)
+            .map(|v| v.name.clone())
+            .collect(),
+        workshop: views
+            .iter()
+            .filter(|v| v.signals == "workshop")
+            .map(|v| v.name.clone())
+            .collect(),
+    }
 }
 
-/// The `signals` line: satisfied when every box that said is behind the wall, the workshop box
-/// named as outside it by design rather than as a fault, and unsatisfied for any box that is
-/// outside it without anyone choosing that, with why and what puts the wall up.
-pub fn signals_health(unscoped: &[(String, String)], workshop: &[String]) -> HealthCheck {
-    if unscoped.is_empty() {
-        return HealthCheck::satisfied(match workshop {
+/// The sentence for boxes no launcher answered for (SKEIN-1915): not known to be behind the wall,
+/// why, and what puts them behind it. Before it, an empty record counted as behind the wall, and
+/// the doctor said every running box was while `box isolation` listed boxes started before it.
+fn unrecorded_said(names: &[String]) -> String {
+    match names {
+        [one] => format!(
+            "{one} is not known to be behind the signal wall: it started before skein recorded \
+             which side of the wall a box is on, and its next start puts it behind it"
+        ),
+        many => format!(
+            "{} are not known to be behind the signal wall: each started before skein recorded \
+             which side of the wall a box is on, and its next start puts it behind it",
+            many.join(", ")
+        ),
+    }
+}
+
+/// The `signals` line. Satisfied only when every running box's record says it is behind the wall,
+/// the workshop box named as outside it by design rather than as a fault. Unsatisfied for any box
+/// that is outside it without anyone choosing that, with why and what puts the wall up. Unknown,
+/// not satisfied, for a box whose record does not say (SKEIN-1915), with the restart that answers.
+pub fn signals_health(wall: &SignalWall) -> HealthCheck {
+    let SignalWall {
+        unscoped,
+        unrecorded,
+        workshop,
+    } = wall;
+    if unscoped.is_empty() && unrecorded.is_empty() {
+        return HealthCheck::satisfied(match workshop.as_slice() {
             [] => "every running box is behind the signal wall".to_string(),
             [one] => format!(
                 "every running box is behind the signal wall, except the developer box {one}, \
@@ -224,6 +269,34 @@ pub fn signals_health(unscoped: &[(String, String)], workshop: &[String]) -> Hea
                 many.join(", ")
             ),
         });
+    }
+    if unscoped.is_empty() {
+        let first = &unrecorded[0];
+        return HealthCheck {
+            level: Level::Unknown,
+            detail: format!(
+                "{}{}",
+                unrecorded_said(unrecorded),
+                match workshop.as_slice() {
+                    [] => String::new(),
+                    [one] => format!(". The developer box {one} is outside it by design"),
+                    many => format!(
+                        ". The developer boxes {} are outside it by design",
+                        many.join(", ")
+                    ),
+                }
+            ),
+            fix: format!(
+                "`skein restart {first}` starts it behind the wall, and its record then says so. \
+                 Its checkout and its branch are untouched; whatever the agent was part-way \
+                 through is not, so pick the moment"
+            ),
+            if_declined: format!(
+                "nothing says whether what runs in {first} can stop or kill skein's own processes \
+                 and every other box's, until it restarts"
+            ),
+            ..HealthCheck::unknown("")
+        };
     }
     let said: Vec<String> = unscoped
         .iter()
@@ -244,7 +317,7 @@ pub fn signals_health(unscoped: &[(String, String)], workshop: &[String]) -> Hea
     HealthCheck::unsatisfied(
         format!(
             "{} outside the signal wall, so what runs in {} can signal skein and every other box: \
-             {}",
+             {}{}",
             match unscoped.len() {
                 1 => "one box is".to_string(),
                 n => format!("{n} boxes are"),
@@ -253,7 +326,11 @@ pub fn signals_health(unscoped: &[(String, String)], workshop: &[String]) -> Hea
                 1 => "it",
                 _ => "them",
             },
-            said.join("; ")
+            said.join("; "),
+            match unrecorded.is_empty() {
+                true => String::new(),
+                false => format!(". {}", unrecorded_said(unrecorded)),
+            }
         ),
         fix,
         format!(
@@ -418,8 +495,8 @@ mod tests {
 
     /// **A box outside the signal wall is a fault with its reason, and the workshop box is not**
     /// (SKEIN-1901). What would make it fail: a workshop row read as unscoped, an unscoped row
-    /// read as fine, a row that did not say read as either, or the fix for a missing skein given
-    /// for a kernel that cannot scope.
+    /// read as fine, a stopped row (no word) read as anything, an `unrecorded` row read as behind
+    /// the wall (SKEIN-1915), or the fix for a missing skein given for a kernel that cannot scope.
     #[test]
     fn an_unscoped_box_is_a_fault_and_the_workshop_box_is_not() {
         let row = |name: &str, signals: &str| crate::board::BoxView {
@@ -427,13 +504,13 @@ mod tests {
             signals: signals.into(),
             ..Default::default()
         };
-        let (unscoped, workshop) = signals_of(&[
+        let wall = signals_of(&[
             row("calm", "scoped"),
-            row("old", ""),
+            row("stopped", ""),
             row("shop", "workshop"),
         ]);
-        assert!(unscoped.is_empty());
-        let fine = signals_health(&unscoped, &workshop);
+        assert!(wall.unscoped.is_empty() && wall.unrecorded.is_empty());
+        let fine = signals_health(&wall);
         assert_eq!(fine.level, Level::Satisfied);
         assert_eq!(
             fine.detail,
@@ -441,9 +518,10 @@ mod tests {
              outside it by design"
         );
 
-        let (unscoped, workshop) =
-            signals_of(&[row("bare", "unscoped no-skein"), row("shop", "workshop")]);
-        let bad = signals_health(&unscoped, &workshop);
+        let bad = signals_health(&signals_of(&[
+            row("bare", "unscoped no-skein"),
+            row("shop", "workshop"),
+        ]));
         assert_eq!(bad.level, Level::Unsatisfied);
         assert_eq!(
             bad.detail,
@@ -453,8 +531,10 @@ mod tests {
         assert!(bad.fix.contains("`skein restart bare`"), "{}", bad.fix);
 
         let why = "this kernel's Landlock is ABI 5, and scoping signals needs ABI 6 (Linux 6.12)";
-        let (unscoped, workshop) = signals_of(&[row("old-kernel", &format!("unscoped {why}"))]);
-        let kernel = signals_health(&unscoped, &workshop);
+        let kernel = signals_health(&signals_of(&[row(
+            "old-kernel",
+            &format!("unscoped {why}"),
+        )]));
         assert!(
             kernel.detail.ends_with(&format!("old-kernel ({why})")),
             "{}",
@@ -464,6 +544,24 @@ mod tests {
             kernel.fix.contains("Nothing skein can set changes this"),
             "{}",
             kernel.fix
+        );
+
+        // SKEIN-1915: a box outside the wall and boxes nobody asked, together. The fault leads and
+        // the unknown ones follow it, rather than one hiding the other.
+        let both = signals_health(&signals_of(&[
+            row("bare", "unscoped no-skein"),
+            row("old", "unrecorded"),
+            row("older", "unrecorded"),
+        ]));
+        assert_eq!(both.level, Level::Unsatisfied);
+        assert!(
+            both.detail.ends_with(
+                "bare (there was no skein in the fleet's .skein folder when it started). old, older \
+                 are not known to be behind the signal wall: each started before skein recorded \
+                 which side of the wall a box is on, and its next start puts it behind it"
+            ),
+            "{}",
+            both.detail
         );
     }
 

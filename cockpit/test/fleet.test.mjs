@@ -121,7 +121,11 @@ test("a box outside the signal wall says so on its hint line, and the workshop b
     `${head} This kernel's Landlock is ABI 5, and scoping signals needs ABI 6 (Linux 6.12).`);
   assert.equal(rowOf({ ...bare, signals: "workshop" }).hint, "", "the workshop box is outside the wall by design");
   assert.equal(rowOf({ ...bare, signals: "scoped" }).hint, "");
-  assert.equal(rowOf(bare).hint, "", "a launcher that did not say is not read as either");
+  assert.equal(rowOf(bare).hint, "", "a stopped box has no word, and is not read as either");
+  // SKEIN-1915: a running box whose launcher did not say is not read as behind the wall.
+  assert.equal(rowOf({ ...bare, signals: "unrecorded" }).hint,
+    "Not known to be behind the signal wall: this box started before skein recorded which side "
+    + "of the wall a box is on. Its next start puts it behind it.");
   const both = rowOf({ ...bare, resume_failed: 1, signals: "unscoped no-skein" });
   assert.match(both.hint, /^New conversation: .*\. Outside the signal wall: /);
 });

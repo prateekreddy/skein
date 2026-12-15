@@ -422,12 +422,16 @@ pub fn load_views() -> Vec<BoxView> {
                     .as_ref()
                     .filter(|_| live == Some(Liveness::Running))
                     .and_then(|rec| rec.scoped),
-                // Same record, same tick, and empty in the same two cases as `ceiling`.
-                signals: record
-                    .as_ref()
-                    .filter(|_| live == Some(Liveness::Running))
-                    .and_then(|rec| rec.signals.clone())
-                    .unwrap_or_default(),
+                // Same record, same tick. Empty for a stopped box, which has no session to be
+                // walled, and for an unreadable record, whose headline says what it is; a running
+                // box no launcher answered for is `unrecorded`, not empty (SKEIN-1915), as `stale`
+                // reads no record at all as an older launcher.
+                signals: match (live == Some(Liveness::Running), record.as_ref()) {
+                    (false, _) => String::new(),
+                    (true, Some(rec)) => crate::fleet::signals_on_row(rec),
+                    (true, None) if unreadable.is_some() => String::new(),
+                    (true, None) => crate::fleet::SIGNALS_UNRECORDED.to_string(),
+                },
                 disk_mb: usage.get(&name).copied(),
                 disk_limit_mb: usage
                     .get(&name)
@@ -656,8 +660,9 @@ pub struct BoxView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scoped: Option<bool>,
     /// Whether this running box's session is behind the signal wall (SKEIN-1901): `scoped`,
-    /// `unscoped <why>`, `workshop`, or empty for a box that is not running or whose launcher did
-    /// not say — the placement record's [`crate::place::PlaceRecord::signals`].
+    /// `unscoped <why>`, `workshop`, `unrecorded` for a running box whose launcher did not say
+    /// (SKEIN-1915), or empty for a box that is not running — the placement record's
+    /// [`crate::place::PlaceRecord::signals`], as [`crate::fleet::signals_on_row`] reads it.
     ///
     /// On the row because it was nowhere else. A box that started unscoped — no skein where the
     /// launcher looks for it, or a kernel without Landlock signal scoping — can signal skein and
@@ -1161,6 +1166,87 @@ mod tests {
         env::remove_var("SKEIN_LS_CMD");
         env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
+    }
+
+    /// **A running box whose record does not say which side of the signal wall it is on is not
+    /// counted as behind it** (SKEIN-1915), from the placement record through the row to the
+    /// doctor's `signals` line.
+    ///
+    /// Seen on the live fleet: boxes started on a launcher from before `SKEIN_SIGNALS` had no
+    /// signals in their records, the row carried that as empty, and the doctor said every running
+    /// box was behind the wall. Three running boxes here: one whose launcher said `scoped`, one
+    /// whose launcher said nothing, and the workshop box, whose launcher also said nothing of the
+    /// wall but said `SKEIN_EXPOSURE workshop`. What would make it fail: a record with no signals
+    /// read as empty again (the line is satisfied), the workshop box's exposure not read (it is
+    /// listed as unknown), or the wording changed without this test.
+    #[test]
+    fn a_running_box_with_no_signals_fact_is_not_counted_as_behind_the_wall() {
+        let _g = env_lock();
+        let home = tempdir();
+        let root = home.join("boxes");
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
+            .set("SKEIN_LS_CMD", "echo '[{\"name\":\"skein-fleet\"}]'")
+            .set("SKEIN_FLEET_ROOT", &root);
+        fs::write(home.join("sandboxes.json"), "{}").unwrap();
+        let mut config = load_config();
+        config.fleet_sandbox = "skein-fleet".into();
+        save_config(&config).unwrap();
+        // Running is a socket that accepts, as the liveness sweep asks; see the test above.
+        let mut listening = Vec::new();
+        for (name, signals, exposure) in [
+            ("calm", Some("scoped"), Some("covered")),
+            ("old", None, Some("covered")),
+            ("shop", None, Some("workshop")),
+        ] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            let sock = root.join(name).join("session.sock");
+            listening.push(std::os::unix::net::UnixListener::bind(&sock).expect("a listener"));
+            let rec = PlaceRecord {
+                sandbox: "skein-fleet".into(),
+                ns_pid: 1,
+                home: format!("/boxes/{name}/home"),
+                tree: format!("/boxes/{name}/tree"),
+                sock: sock.to_string_lossy().into_owned(),
+                generation: "test-boot".into(),
+                ns_start: 1,
+                launcher: crate::fleet::launcher_revision(),
+                signals: signals.map(str::to_string),
+                exposure: exposure.map(str::to_string),
+                ..Default::default()
+            };
+            record_place(name, &rec).unwrap();
+        }
+        crate::fleet::forget_fleet_liveness();
+        let views = load_views();
+        let row = |name: &str| {
+            views
+                .iter()
+                .find(|v| v.name == name)
+                .unwrap_or_else(|| panic!("{name} is not on the board"))
+                .signals
+                .clone()
+        };
+        assert_eq!(
+            (row("calm"), row("old"), row("shop")),
+            (
+                "scoped".to_string(),
+                "unrecorded".to_string(),
+                "workshop".to_string()
+            )
+        );
+        let line = crate::health::signals_health(&crate::health::signals_of(&views));
+        assert_eq!(line.level, crate::health::Level::Unknown, "{}", line.detail);
+        assert_eq!(
+            line.detail,
+            "old is not known to be behind the signal wall: it started before skein recorded which \
+             side of the wall a box is on, and its next start puts it behind it. The developer box \
+             shop is outside it by design"
+        );
+        assert!(line.fix.starts_with("`skein restart old`"), "{}", line.fix);
+
+        drop(listening);
     }
 
     /// SKEIN-752: a row in `error` or `ended` says what to do after its reason. Fails if either
