@@ -3258,7 +3258,7 @@ fn disk_box(prefix: &str) -> (Box_, std::path::PathBuf) {
 /// `skein_resources` writing its ask; skein's half is `write_every_box`, the tick itself.
 ///
 /// What would make it fail: the tick not reading the ask (the box is still asked for disk, 3M of
-/// 1M); the tool writing anywhere but `resource_signal::measure_request_path`; `disk.measured_at`
+/// 1M); the tool writing anywhere but `fleet::measure_request_path`; `disk.measured_at`
 /// stamped with the tick's time (the stale tick's stamp is then a second after the walk's);
 /// the ask left behind once answered.
 #[test]
@@ -3333,7 +3333,7 @@ fn a_box_over_its_share_that_removes_files_and_asks_is_released_on_the_next_tick
 
     let (got, said) = said_in(&b, &state, "skein_resources", json!({"measure": "disk"}));
     assert_eq!(got["measure"], "asked", "{got} {said}");
-    let ask = skein::resource_signal::measure_request_path("example");
+    let ask = skein::fleet::measure_request_path("example");
     assert!(ask.is_file(), "no ask at {}", ask.display());
 
     let asked_at = chrono::Utc::now() - chrono::Duration::seconds(1);

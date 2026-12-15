@@ -210,7 +210,7 @@ def resources(args):
 def ask_measure():
     """Ask skein to measure this box's disk again on its next look rather than within five
     minutes (SKEIN-1870): one file, `measure-disk`, in the box's own package drop-box
-    (`resource_signal::measure_request_path`). Its presence is all it says; skein removes
+    (`fleet::measure_request_path`). Its presence is all it says; skein removes
     it once a walk that began after it is in the signal file. True when it was written."""
     d = own_queue("substrate")
     if d is None or not os.access(d, os.W_OK):
