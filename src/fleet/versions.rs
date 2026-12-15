@@ -614,17 +614,11 @@ pub fn wanted_versions(name: &Name) -> BTreeMap<String, String> {
 fn wanted_with(r: &Rollouts, tree: &Path) -> BTreeMap<String, String> {
     let mut want = BTreeMap::new();
     for c in CLIS {
-        if let Some(rolled) = r.current.get(c.runtime) {
-            if cli_is_bindable(&c, &rolled.entry) {
-                want.insert(c.runtime.to_string(), rolled.entry.clone());
-            }
+        if let Some(entry) = shown(r, c.runtime).starts_on {
+            want.insert(c.runtime.to_string(), entry);
         }
     }
-    let default = r
-        .current
-        .get(RUST)
-        .map(|c| c.entry.clone())
-        .filter(|e| depot::is_published(&RUST_TOOLCHAIN, e));
+    let default = shown(r, RUST).starts_on;
     if let Some(default) = &default {
         want.insert(RUST.to_string(), default.clone());
     }
@@ -636,6 +630,24 @@ fn wanted_with(r: &Rollouts, tree: &Path) -> BTreeMap<String, String> {
         want.insert(key.to_string(), own);
     }
     want
+}
+
+/// **The entry new boxes of `component` start on, derived from what the store holds**: the
+/// rollout record's entry when the store holds it in a shape a box can be given ([`cli_is_bindable`]
+/// for a CLI, published for the default toolchain), else none, with the entry named as missing
+/// (`crate::state::versions`). [`wanted_versions`] and [`view`] both read it, so what the Update
+/// pane says new boxes start on is what a start hands them.
+pub fn shown(r: &Rollouts, component: &str) -> crate::state::versions::Shown {
+    use crate::state::versions::{derive, Declared, Observed, Record};
+    let entry = r.current.get(component).map(|c| c.entry.as_str());
+    let placed = entry.is_some_and(|e| match cli(component) {
+        Some(c) => cli_is_bindable(c, e),
+        None => component == RUST && depot::is_published(&RUST_TOOLCHAIN, e),
+    });
+    derive(&Record {
+        declared: Declared { entry },
+        observed: Observed { placed },
+    })
 }
 
 /// **Whether a box can be given CLI entry `entry`**: published, and its command the link npm made
@@ -1523,7 +1535,12 @@ pub struct EntryView {
 pub struct ComponentView {
     pub component: String,
     pub kind: String,
+    /// `current`, `missing` or `none`, as [`shown`] derives it.
+    pub status: &'static str,
+    /// The entry new boxes start on: the rollout, only while the store holds it ([`shown`]).
     pub current: Option<String>,
+    /// The rolled-out entry the store does not hold, which no box can be given.
+    pub missing: Option<String>,
     pub previous: Option<String>,
     /// The newest version upstream, for a CLI.
     pub upstream: Option<String>,
@@ -1637,6 +1654,7 @@ pub fn view(fleet: &impl Boxes) -> Vec<ComponentView> {
             &kept_rust
         };
         let rolled = r.current.get(component);
+        let now = shown(&r, component);
         let entries = depot::published(kind)
             .into_iter()
             .filter(|e| match cli_entry_parts(e) {
@@ -1647,7 +1665,7 @@ pub fn view(fleet: &impl Boxes) -> Vec<ComponentView> {
                 bytes: depot::entry_bytes(kind, &name),
                 boxes: users.get(&name).cloned().unwrap_or_default(),
                 tested: r.tested.get(&name).cloned(),
-                current: rolled.is_some_and(|c| c.entry == name),
+                current: now.starts_on.as_deref() == Some(name.as_str()),
                 previous: rolled.is_some_and(|c| c.previous.as_deref() == Some(name.as_str())),
                 removable: kept.as_ref().is_some_and(|k| !k.contains(&name)),
                 name,
@@ -1656,7 +1674,9 @@ pub fn view(fleet: &impl Boxes) -> Vec<ComponentView> {
         out.push(ComponentView {
             component: component.to_string(),
             kind: kind.name.to_string(),
-            current: rolled.map(|c| c.entry.clone()),
+            status: now.status,
+            current: now.starts_on.clone(),
+            missing: now.missing.clone(),
             previous: rolled.and_then(|c| c.previous.clone()),
             upstream: r.upstream.get(component).cloned(),
             floor: pinned(component).map(str::to_string),
@@ -3046,6 +3066,79 @@ mod tests {
                 (RUST.to_string(), None, false),
             ]
         );
+    }
+
+    /// **What the Update pane says new boxes start on is what the store holds, never the rollout
+    /// record alone** (SKEIN-1516): a rolled-out entry the store has is `current`, on its row and
+    /// in the map a box is started with; one the store does not have is `missing`, no row calls it
+    /// current, and no box is handed it.
+    ///
+    /// What would make it fail: [`view`] copying `Rollouts::current` into
+    /// `ComponentView::current` or an entry's `current` flag without asking the store (the pane
+    /// says "New boxes start on" an entry no start hands over), or [`wanted_versions`] and the view
+    /// answering from different readings.
+    #[test]
+    fn a_rollout_the_store_does_not_hold_is_shown_missing_not_current() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
+            .set("SKEIN_HOME", dir.join("home"));
+        let floor = pinned("claude").unwrap().to_string();
+        let held = format!("claude@{floor}");
+        let (a, b, c) = version_order(&floor).unwrap();
+        let gone = format!("claude@{a}.{b}.{}", c + 1);
+        publish_fixture(&AGENT_CLI, &held);
+        let roll = |entry: &str| {
+            update_rollouts(|r| {
+                r.current.insert(
+                    "claude".into(),
+                    Rolled {
+                        entry: entry.to_string(),
+                        ..Default::default()
+                    },
+                );
+                Ok(())
+            })
+            .unwrap()
+        };
+        let claude = || {
+            view(&Fake::default())
+                .into_iter()
+                .find(|v| v.component == "claude")
+                .unwrap()
+        };
+        let tree = dir.join("no-tree");
+        roll(&held);
+        let shown = claude();
+        assert_eq!(
+            (
+                shown.status,
+                shown.current.as_deref(),
+                shown.missing.as_deref()
+            ),
+            ("current", Some(held.as_str()), None)
+        );
+        assert!(shown.entries.iter().any(|e| e.name == held && e.current));
+        assert_eq!(wanted_with(&rollouts(), &tree).get("claude"), Some(&held));
+
+        roll(&gone);
+        let shown = claude();
+        assert_eq!(
+            (
+                shown.status,
+                shown.current.as_deref(),
+                shown.missing.as_deref()
+            ),
+            ("missing", None, Some(gone.as_str())),
+            "the record names {gone}, which the store does not hold"
+        );
+        assert!(
+            shown.entries.iter().all(|e| !e.current),
+            "{:?}",
+            shown.entries
+        );
+        assert_eq!(wanted_with(&rollouts(), &tree).get("claude"), None);
     }
 
     /// **The newest Claude Code at or above the floor that passes now is the one every box should
