@@ -288,6 +288,92 @@ fn a_store_is_refused_over_http_and_from_the_cli_and_nothing_is_written() {
     let _ = std::fs::remove_dir_all(&outside);
 }
 
+/// **A second repo whose last path segment is a held id is refused over HTTP and from the CLI,
+/// and the first is untouched** (SKEIN-1505).
+///
+/// The id defaults to the last segment, so `owner-b/tools` after `owner-a/tools` asks for
+/// `tools`; before the refusal it replaced the first entry while its store, memory and boxes
+/// stayed. The library's own test (`a_second_repo_with_the_same_last_segment_is_refused_and_the_first_kept`)
+/// pins the decision; this pins that both front doors carry it to the person: a 400 whose body
+/// names both repos and the `--id` that chooses another (the add dialog shows that body as it
+/// is), and the CLI's error in the same words.
+///
+/// What fails it: the early `id_collision` call in `add_repo_with_token_with` removed. The add
+/// then goes on to make `repos/tools` and fails at the clone, with the clone's words.
+#[test]
+fn a_second_repo_with_the_same_last_segment_is_refused_over_http_and_from_the_cli() {
+    let home = token_home("idclash");
+    // Unconnectable, so an add that got past the refusal fails on a refused connection rather than
+    // a real network round trip.
+    const FIRST: &str = "https://127.0.0.1:1/owner-a/tools.git";
+    const SECOND: &str = "https://127.0.0.1:1/owner-b/tools.git";
+    std::fs::write(
+        home.to_path_buf().join("repos.json"),
+        format!(r#"[{{"id":"tools","source":"{FIRST}","store":"/var/tmp/skein-it-kept-store"}}]"#),
+    )
+    .unwrap();
+    let refused =
+        |why: &str| why.contains(FIRST) && why.contains(&format!("`skein add {SECOND} --id <id>`"));
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
+            .env_remove("SKEIN_SHARED")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let (code, why) = http_post(
+        &addr,
+        "/api/repos",
+        "Content-Type: application/json\r\n",
+        format!(r#"{{"source":"{SECOND}"}}"#).as_bytes(),
+    );
+    assert_eq!(
+        code, 400,
+        "POST /api/repos did not refuse the held id: {why}"
+    );
+    assert!(
+        refused(&why),
+        "the 400 does not name both repos and a way to choose an id: {why}"
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_skein"))
+        .args(["add", SECOND])
+        .env("SKEIN_HOME", home.path())
+        .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+        .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
+        .env_remove("SKEIN_SHARED")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && refused(&said),
+        "`skein add` did not refuse the held id in the same words: {said}"
+    );
+
+    // By entry, not by byte: the server writes the registry back on start with every field
+    // spelled out.
+    let kept: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.to_path_buf().join("repos.json")).unwrap())
+            .unwrap();
+    let kept = kept.as_array().expect("the registry is a list");
+    assert!(
+        kept.len() == 1
+            && kept[0]["id"] == "tools"
+            && kept[0]["source"] == FIRST
+            && kept[0]["store"] == "/var/tmp/skein-it-kept-store",
+        "the first repo's entry did not survive as it was: {kept:?}"
+    );
+    assert!(
+        !home.to_path_buf().join("repos/tools").exists(),
+        "a refused add wrote a store or a mirror under the first repo's id"
+    );
+}
+
 /// **A server that accepts and never answers fails a request helper instead of hanging it**
 /// (SKEIN-817).
 ///

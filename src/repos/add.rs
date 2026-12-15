@@ -325,14 +325,6 @@ fn add_repo_with_token_with(
     })
 }
 
-/// Why `add` must refuse this id, if it already names a **different** repository (SKEIN-1505).
-///
-/// The id defaults to the last path segment, so `owner-b/tools` after `owner-a/tools` asked for the
-/// same id, and the second replaced the first while its store, memory and boxes stayed.
-///
-/// Re-adding the same repository stays allowed, however its URL is spelled. So does replacing an
-/// entry registered from a path whose remote cannot be read: adding it again by URL is the way
-/// forward the repo card gives it (SKEIN-812).
 /// Why a repo was refused for want of an id, and the two ways to give one (SKEIN-752). The add
 /// dialog sends no id, so the address is the one it can fix; `skein add` takes `--id` as well.
 fn no_id_in_source(source: &str) -> String {
@@ -362,6 +354,14 @@ fn set_url_refusal(source: &str, id: &str, mirror: &Path, git: &str) -> String {
     )
 }
 
+/// Why `add` must refuse this id, if it already names a **different** repository (SKEIN-1505).
+///
+/// The id defaults to the last path segment, so `owner-b/tools` after `owner-a/tools` asked for the
+/// same id, and the second replaced the first while its store, memory and boxes stayed.
+///
+/// Re-adding the same repository stays allowed, however its URL is spelled. So does replacing an
+/// entry registered from a path whose remote cannot be read: adding it again by URL is the way
+/// forward the repo card gives it (SKEIN-812).
 fn id_collision(repos: &[Repo], id: &str, source: &str) -> Option<String> {
     let held = repos.iter().find(|r| r.id == id)?;
     // A repo that lives only on this machine has no remote to compare, and its master copy is the
