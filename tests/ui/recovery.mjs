@@ -408,9 +408,9 @@ try {
   await settle();
   const ghost = await probe(GHOST);
 
-  await check("the refusal names the command to run and says skein is watching for the box", () => {
+  await check("the refusal says what would place the box and that skein is watching for it", () => {
     if (!/does not exist/.test(ghost.said)) throw new Error(`the pane holds ${JSON.stringify(ghost.said.slice(0, 240))}`);
-    if (!ghost.said.includes(`skein start ${GHOST}`)) throw new Error("the refusal lost the command that fixes it");
+    if (!ghost.said.includes("Starting it again is what would place it.")) throw new Error("the refusal lost what fixes it");
     if (!/watching the board/.test(ghost.said)) throw new Error(`the refusal does not say it recovers: ${JSON.stringify(ghost.said.slice(0, 300))}`);
   });
 

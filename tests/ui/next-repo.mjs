@@ -995,7 +995,8 @@ await check("a repo moved here shows the code to carry to the machine it left, a
   if (await text("#rpmvtitle") !== "Moved here, waiting to start") throw new Error(`it reads ${JSON.stringify(await text("#rpmvtitle"))}`);
   carried = await text("#rpmvarrival");
   if (carried !== MOVE_BUNDLE.slice(0, 16)) throw new Error(`the code shown is ${JSON.stringify(carried)}`);
-  if (await text("#rpmvarrivalcmd") !== `skein repo-arrived delta ${carried}`) throw new Error(`the command shown is ${JSON.stringify(await text("#rpmvarrivalcmd"))}`);
+  // No `skein` line beside the code: nothing the person reaches has a `skein` to type it into (SKEIN-1939).
+  if (/\bskein (repo-arrived|unarchive|bring-back|delete-copy)\b/.test(await text("[data-row=move]"))) throw new Error(`a skein command is shown: ${JSON.stringify(await text("[data-row=move]"))}`);
   if (await page.locator("#rparchive").count()) throw new Error("Unarchive is offered on a repo whose arrival is not recorded");
   if (await page.locator("#rpnew").count()) throw new Error("New box is offered on a repo waiting to start");
   await page.locator("#rpmvcode").fill(carried);
@@ -1022,7 +1023,7 @@ await check("a repo moving away records the arrival only with the import's code,
   if (!(await until(async () => (await page.locator("#rpmvanswered").count()) > 0))) throw new Error(`no answer shown: ${JSON.stringify(await moveSaid())}`);
   answer = await text("#rpmvanswered");
   if (!/^[0-9a-f]{16}$/.test(answer) || answer === carried) throw new Error(`the answer is ${JSON.stringify(answer)}`);
-  if (await text("#rpmvanswercmd") !== `skein unarchive gamma --arrived ${answer}`) throw new Error(`the command is ${JSON.stringify(await text("#rpmvanswercmd"))}`);
+  if (/\bskein unarchive\b/.test(await text("[data-row=move]"))) throw new Error(`a skein command is shown: ${JSON.stringify(await text("[data-row=move]"))}`);
   if (!(await record("gamma")).moving.arrived) throw new Error("the server did not record the arrival");
   if (!(await until(async () => (await text("#rpmvtitle")) === "Moved to mac-studio on 11 Dec", 20000))) throw new Error(`it now reads ${JSON.stringify(await text("#rpmvtitle"))}`);
 });
@@ -1052,7 +1053,7 @@ await check("Bring it back here warns both machines may work on it, keeps it as 
   if (!(await until(() => visible("#rpmvbox .rpcard")))) throw new Error("no dialog");
   const says = await text("#rpmvboxsays");
   if (!says.startsWith("skein cannot see mac-studio. If eps runs there, both machines will work on it.")) throw new Error(`it says ${JSON.stringify(says)}`);
-  if (await text("#rpmvcmd") !== "skein bring-back eps --confirm eps") throw new Error(`the command is ${JSON.stringify(await text("#rpmvcmd"))}`);
+  if (await page.locator("#rpmvbox .rpcmd").count()) throw new Error(`the dialog offers a command: ${JSON.stringify(await text("#rpmvbox .rpcard"))}`);
   for (const typed of ["", "ep"]) {
     await page.locator("#rpmvtyped").fill(typed);
     if (!(await page.locator("#rpmvboxgo").isDisabled())) throw new Error(`armed by ${JSON.stringify(typed)}`);
@@ -1079,7 +1080,7 @@ await check("Delete the copy here lists each path and its size, goes only by the
   if (JSON.stringify(rows) !== JSON.stringify(listedCopy.paths.map(p => `${p.path} ${p.size}`))) throw new Error(`it lists ${JSON.stringify(rows)}, not the server's ${JSON.stringify(listedCopy.paths)}`);
   if (!rows.includes(`${path.join(home, "repos", "gamma")} 2 KB`)) throw new Error(`it lists ${JSON.stringify(rows)}`);
   if (await text("#rpmvtotal") !== `${listedCopy.size} in all. gamma on mac-studio is not touched.`) throw new Error(`the total reads ${JSON.stringify(await text("#rpmvtotal"))}`);
-  if (await text("#rpmvcmd") !== "skein delete-copy gamma --confirm gamma") throw new Error(`the command is ${JSON.stringify(await text("#rpmvcmd"))}`);
+  if (await page.locator("#rpmvbox .rpcmd").count()) throw new Error(`the dialog offers a command: ${JSON.stringify(await text("#rpmvbox .rpcard"))}`);
   if (!(await page.locator("#rpmvboxgo").isDisabled())) throw new Error("armed with nothing typed");
   await page.locator("#rpmvtyped").fill("gamm");
   if (!(await page.locator("#rpmvboxgo").isDisabled())) throw new Error("armed by a wrong name");
