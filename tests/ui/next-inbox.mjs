@@ -177,6 +177,9 @@ await check("the Inbox lists the question, the package and the fixture's failed 
   const count = await page.locator("#inboxcount").innerText();
   if (count !== "4") throw new Error(`the rail counts ${count}`);
   if (await page.title() !== "(4) skein") throw new Error(`the tab is titled ${await page.title()}`);
+  // The headline is the real server's standing: setup is incomplete, and it counts the same four.
+  const sub = await page.locator("#inboxsub").innerText();
+  if (sub !== "2 failed checks · 4 need you") throw new Error(`the headline reads ${sub}`);
 });
 // What would make this fail: a failed check's diagnosis drawn as the report's bare clause (no full
 // stop), its fix not in the list row, or the fix in the row and in the detail differing — the row
@@ -266,11 +269,18 @@ await check("an age moves on its own with no event, and nothing else is re-drawn
 });
 // The fixture's two failed checks (its placement record is unstamped, and it has no hooks) cannot
 // be answered from here, so from now on the page is shown the queue without them: the rest of the
-// suite is about requests, and the calm page needs a queue with nothing in it.
+// suite is about requests, and the calm page needs a queue with nothing in it. The server's standing
+// counted them as its `faults`, so they are taken out of it too, and what is left is the server's
+// own count of the rest (`queue::Standing`, SKEIN-1961).
 await page.route("**/api/queue", async route => {
   const res = await route.fetch();
   const body = await res.json();
   body.waiting = body.waiting.filter(r => r.source !== "setup");
+  const s = body.standing || {};
+  if (s.standing === "setup-incomplete") {
+    const rest = s.rows - s.faults;
+    body.standing = rest > 0 ? { standing: "needs-you", rows: rest } : { standing: "calm" };
+  }
   await route.fulfill({ response: res, json: body });
 });
 await page.evaluate(() => loadQueue());
