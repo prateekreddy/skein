@@ -1,7 +1,8 @@
 # One outbox, one inbox
 
-SKEIN-1517, a Phase 2 foundation. A design for the owner's review, written against master
-`9d8b6f1b` on 2026-12-15. Nothing here is built.
+SKEIN-1517, a Phase 2 foundation. Written against master `9d8b6f1b` on 2026-12-15. The owner
+answered its five questions the same day (§5), so they read as decided. Slices 1 and 2 are being
+built on `rebuild/outbox`; nothing else is.
 
 The item asks for four things. Each box gets an outbox that only it writes. Each box gets a
 read-only inbox whose answers are typed and name the request they answer. Each box gets a signal
@@ -360,8 +361,7 @@ real ask.
 * **The race** has one order, skein's. The decision and the copied withdrawal are both written under
   the request's lock, and whichever is written first wins. A press that loses is refused in the
   card: *`<box>` withdrew this at 10:03. Nothing was sent.* For a question the owner was typing an
-  answer to, the card keeps the typed words and offers **Send it as a note**, which goes to the box
-  as a `note`, never as an answer.
+  answer to, the typed words are dropped with the card (the owner's answer 4).
 
 **Supersede** is a new request of the same kind whose `supersedes` names an older one.
 
@@ -380,23 +380,22 @@ real ask.
 **What the box sees.** `skein_requests` lists withdrawn and superseded requests for a day, then
 drops them. A request that was withdrawn too late says what it was decided as.
 
-## 5. Questions for the owner
+## 5. The owner's answers
 
-1. **"Per-box signal directory".** I read this as the `signals/` skein already writes into each
-   box, which needs nothing new. There is a second reading: move what a box writes **for** skein
-   (turn state, pane, session, task; today in the repo's shared store, where any box of the repo
-   can write any other's) into a directory only that box writes, beside its outbox. That would
-   make a box's identity there a property of the mount rather than of a field. I recommend it, as
-   a later item. Which did you mean?
-2. **A box can give back a write grant by withdrawing it**, with no card for you. I think this is
-   safe, because it only ever removes access. Agree?
-3. **A changed card keeps its place** in the Inbox, says it was changed, and can show the old
-   version. The other choice is that it moves to the end as new. Which?
-4. **An answer you were typing when the box withdrew the question** is kept, and offered as **Send
-   it as a note**. Or should it simply be dropped?
-5. **Jobs stay out of this item** (§3). Agree, or should they move as well?
+The owner answered on 2026-12-15 (q-f39608e7): "1b 2sure 3a marked changed 4b 5sure".
 
-What I decided myself, so you can overturn it:
+1. **Per-box signal directory.** Both readings. For this item it is the `signals/` that skein
+   already writes into each box. Moving what a box writes **for** skein (turn state, pane,
+   session, task; today in the repo's shared store, where any box of the repo can write any other
+   box's files) into a directory only that box writes is a later item, which the coordinator
+   captures.
+2. **A box may give back its own write grant by withdrawing it**, and the owner is shown no card.
+3. **A changed card keeps its place** in the Inbox, marked changed.
+4. **Typed text is dropped.** If the owner was typing an answer when the box withdrew the
+   question, the text goes with the card.
+5. **Jobs stay out of SKEIN-1517.**
+
+What I decided myself, which the owner has not overturned:
 
 * Other boxes can no longer read a box's requests. Merging one package across boxes moves to the
   host.
