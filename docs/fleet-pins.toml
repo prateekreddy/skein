@@ -47,7 +47,3 @@ reason = """Same file and same reason as the entry above."""
 [exempt."tests/substrate_request::ask_as"]
 missing = ["SKEIN_HOME"]
 reason = """Same shape as `tests/git_write_request::ask_as`: it spawns `bash src/box-session.sh` with the fleet root pinned, and no shell script under `src/` reads `$SKEIN_HOME`. Permanent."""
-
-[exempt."tests/substrate_request::a_queue_a_box_cannot_write_does_not_claim_a_request_was_filed"]
-missing = ["SKEIN_HOME"]
-reason = """Same file and same reason as `ask_as` above: it runs `--request-package`, a shell script that reads no `$SKEIN_HOME`, with the fleet root pinned."""
