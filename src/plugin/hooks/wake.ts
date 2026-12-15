@@ -269,19 +269,19 @@ async function answer($: Engine, path: string, box: string): Promise<string | nu
   // this box's own.
   if (msg.kind === RESTARTED_KIND || msg.kind === REWRITTEN_KIND) return msg.body === '' ? null : `skein: ${msg.body}`
   if (msg.kind !== 'answer') return null
-  return toldAnswer(msg.answers)
+  return toldAnswer(msg.answers, msg.ts)
 }
 
 /** What the agent is told of the owner's answer to one of its questions or disk asks, or of
- * skein's refusal of what it filed in its outbox, from the answer's fields, or null for anything
- * else. The question is the box's own words, quoted as a JSON string, as skein's sentence quotes
- * it. */
-export function toldAnswer(fields: unknown): string | null {
+ * skein's refusal of what it filed in its outbox, from the answer's fields and its `ts`, or null
+ * for anything else. The question is the box's own words, quoted as a JSON string, as skein's
+ * sentence quotes it. */
+export function toldAnswer(fields: unknown, ts?: unknown): string | null {
   if (typeof fields !== 'object' || fields === null) return null
   const a = fields as Partial<Answers>
   if (typeof a.request !== 'string' || a.request === '') return null
   if (a.state === 'refused') return toldRefusal(a)
-  if (a.queue === 'disk') return toldDisk(a.request, a.state)
+  if (a.queue === 'disk') return toldDisk(a.request, a.state, ts)
   if (a.queue !== 'question') return null
   const asked =
     typeof a.question === 'string' ? `your question ${a.request}, ${JSON.stringify(a.question)}` : `your question ${a.request}`
@@ -293,13 +293,22 @@ export function toldAnswer(fields: unknown): string | null {
 }
 
 /** What the agent is told of the owner's answer to its disk ask (`diskask::decide`), or null for
- * any other state: approve sets the allowance to the size asked before the answer is written. */
-function toldDisk(id: string, state: string | undefined): string | null {
-  if (state === 'approved') return `skein: the owner approved your disk ask ${id}; this box's disk allowance is now the size you asked for.`
-  if (state === 'denied') return `skein: the owner denied your disk ask ${id}; this box's disk allowance is unchanged.`
+ * any other state. It says what the press did when it was made, never what the allowance is now
+ * (SKEIN-1917): approve raises the allowance to the size asked before the answer is written, and
+ * refuses a size that would not raise it, but the answer may be read long after, by a session that
+ * was not running when it came, and the allowance may have changed since. The answer carries no
+ * size, so the time of the press, its `ts` (`diskask::decide` and `diskask::recorded_answers` both
+ * stamp it with the decision's own time), is what anchors it. */
+function toldDisk(id: string, state: string | undefined, ts: unknown): string | null {
+  const at = typeof ts === 'string' && STAMP.test(ts) ? ` at ${ts}` : ''
+  if (state === 'approved') return `skein: the owner approved your disk ask ${id}${at}, which raised this box's disk allowance to the size you asked for.`
+  if (state === 'denied') return `skein: the owner denied your disk ask ${id}${at}, which left this box's disk allowance as it was.`
 
   return null
 }
+
+/** An answer's `ts`, as `mailbox::stamp_of` writes it. */
+const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
 
 /** What the agent is told of skein's refusal of a question, a disk ask, an envelope or a withdrawal
  * it filed: what it was, skein's reason, and, for a request, that the owner never saw it. */

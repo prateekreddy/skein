@@ -337,6 +337,21 @@ Why each kind is where it is:
   SKEIN-1914 it was told none of them until its next prompt. A refused disk ask is told with
   skein's reason and that the owner never saw it, as a refused question is. A refused withdrawal of
   a disk ask was already told in the `withdraw` queue, which wakes.
+* **A disk answer is told as what the press did then, never as the allowance now** (SKEIN-1917).
+  The wake reads an answer whenever it finds one unread, which may be long after the press: an
+  approval that came while the agent was idle under a build that did not wake for disk was still
+  unread after the update, and woke it once with "this box's disk allowance is now the size you
+  asked for", though the allowance could have been changed since in the box's settings. So the
+  line says the owner approved the ask at the answer's own `ts`, which raised the allowance to the
+  size asked, or denied it, which left the allowance as it was. Both are true whenever they are
+  read: `diskask::decide` raises the allowance before it writes the answer and refuses a size that
+  would not raise it, and stamps the answer with the decision's time, as
+  `diskask::recorded_answers` does when `crate::inbox` writes a lost one again. Two other fixes
+  were weighed. Naming the size from the answer needs a field `Answers` does not have, which
+  every constructor of it would grow (`inbox.rs` among them), and the answers already written, the
+  very ones this is about, would not carry it. Skipping answers older than the session's start
+  would leave unwoken the agent whose session was resumed or restarted while it waited, and that
+  agent is the one the wake is for; an unread answer is unread whatever its age.
 * **A rule ask cannot be withdrawn.** skein refuses the withdrawal in the `withdraw` queue: "a rule
   ask cannot be taken back" (`box_rules::judge`). The ask is a `propose` record in the box's own
   log too, and nothing in that log takes one back: only the owner's accept or decline ends it, in

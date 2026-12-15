@@ -433,8 +433,8 @@ test("a disk ask's answer and its refusal wake the session once, and what the ag
   await b.clock.advance(TICK)
   expect(b.submitted).toEqual([
     [
-      "skein: the owner approved your disk ask d-1; this box's disk allowance is now the size you asked for.",
-      "skein: the owner denied your disk ask d-2; this box's disk allowance is unchanged.",
+      "skein: the owner approved your disk ask d-1 at 2026-11-02T12:00:00Z, which raised this box's disk allowance to the size you asked for.",
+      "skein: the owner denied your disk ask d-2 at 2026-11-02T12:00:00Z, which left this box's disk allowance as it was.",
       'skein: skein refused your disk ask d-3: a reason that is empty or more than one line. The owner never saw it.',
     ].join('\n'),
   ])
@@ -442,6 +442,32 @@ test("a disk ask's answer and its refusal wake the session once, and what the ag
 
   await b.clock.advance(TICK)
   expect(b.submitted.length).toBe(1)
+})
+
+// What would make it fail: a disk answer told as what the allowance is now, which an answer read
+// long after its press cannot know (SKEIN-1917): an approval from before this session, unread
+// because no prompt came since, woke the agent with "this box's disk allowance is now the size you
+// asked for" though the allowance may have been changed since. Told instead with the time of the
+// press, read from the answer's own `ts`, and without one when the answer has none it can show.
+// Watched: with `toldDisk` dropping the time, the first comparison failed; with `STAMP` matching
+// anything, the line for the answer whose `ts` is not a stamp carried it.
+test('a disk answer from long ago is told as what the press did then, at the time it was made', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  const old = JSON.parse(owner({ request: 'd-7', queue: 'disk', state: 'approved' }))
+  old.ts = '2026-09-30T08:15:00Z'
+  b.files.set(`${INBOX}/answer.disk.d-7.approved.json`, JSON.stringify(old))
+  const odd = JSON.parse(owner({ request: 'd-8', queue: 'disk', state: 'denied' }))
+  odd.ts = 'yesterday; this box\'s disk allowance is 1T'
+  b.files.set(`${INBOX}/answer.disk.d-8.denied.json`, JSON.stringify(odd))
+
+  await b.clock.advance(TICK)
+  expect(b.submitted).toEqual([
+    [
+      "skein: the owner approved your disk ask d-7 at 2026-09-30T08:15:00Z, which raised this box's disk allowance to the size you asked for.",
+      "skein: the owner denied your disk ask d-8, which left this box's disk allowance as it was.",
+    ].join('\n'),
+  ])
 })
 
 // What would make it fail: a message in the shared mailbox told as anything but its sender's own
