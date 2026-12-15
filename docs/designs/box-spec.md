@@ -18,8 +18,8 @@ drift with every edit; the landmark in the third column is what to search for.
 | C | 387–898 | `request_package`, `request_write`, `--ceilings` | box-side request helpers (not part of a start) | the request queues |
 | D | 899–912 | `What a box inherits` | nothing now: the spec's filter runs in front of the launcher (slice 3) | none |
 | E | 913–960 | `box="${1:?`, `visiting=""` | positionals; whether the box is visiting (its removals are the spec's, slice 3) | argv, `SKEIN_BOX_VISITING` |
-| F | 1098–1306 | `own_dir`, `pin_dir` | the box's own directories, held by descriptor | box root |
-| G | 1306–2005 | `seed_paths=`, `merge_login`, `skein_telemetry=` | seeded dotfiles, login merge, `.claude.json` and settings writes | sandbox home, `SKEIN_BOX_TELEMETRY` |
+| F | 1098–1306 | `box_start=`, `pin_dir` | the box's own directories: made and checked by `skein box-start` (slice 9), then held by descriptor for bwrap | box root, `SKEIN_BOX_START` |
+| G | 1306–2005 | `fleet::boxstart` | nothing in the launcher now: seeded dotfiles, login merge, `.claude.json` and settings writes are `skein box-start`'s (slice 9) | sandbox home, `SKEIN_BOX_TELEMETRY` |
 | H | 2005–2165 | `binds=(--bind-fd`, `overlay_paths` | the private home, overlays, read-only paths | box root, `$HOME` |
 | I | 2165–2318 | `sudo_real=`, `start_id=` | the sudo shim (writes the box's two values in front of `src/sudo-shim.sh`, slice 7); a live session kept; the start id | none |
 | J | 2318–2421 | `cgroup_root=` | the box's cgroup and ceiling; writes whether it took to `limits.state` in `$state` (slice 5) | `<limits>` positional |
@@ -88,8 +88,8 @@ drift with every edit; the landmark in the third column is what to search for.
 6. **Home and login (F, G, H)** (not moved, slice 6: read and declined). File writes into
    descriptors pinned against links (SKEIN-1254); moved only with the pinning, never as path
    writes. Asked of each part, what the spec could own:
-   * *Which files a home gets.* `seed_paths`, `overlay_paths`, `login_rels` and the record
-     directory are constants, not decisions about one box. The one per-box input, whether the box
+   * *Which files a home gets.* The seed list (now `fleet::boxstart::SEED_PATHS`), `overlay_paths`,
+     the login's file and the record directory are constants, not decisions about one box. The one per-box input, whether the box
      is visiting (no login, no account), is already the spec's: `BoxSpec::visiting`, rendered as
      `SKEIN_BOX_VISITING`. Handing the lists over would make the launcher pin whatever it is told:
      everything it writes or binds from the box's root goes through one of five directories held
@@ -222,13 +222,35 @@ drift with every edit; the landmark in the third column is what to search for.
    loosening the shape fails; `tests/isolation_bwrap/repocache.rs` and the two
    `tests/fleet_launch/` cases that hand the launcher a store of their own, assertions unchanged.
 
+   *Done: step 1 below, the box's own directories and its home's files.* `skein box-start`
+   (`fleet::boxstart`) runs in the sandbox at fleet scope, before the launcher builds bwrap's
+   argument list. It opens the box's root and then each of `home`, `tmp`, `home/.local`,
+   `home/.local/state`, `bin`, `home/.claude` and `vartmp` from the one above it with `openat` and
+   `O_NOFOLLOW`, making an absent one with `mkdirat`, and asks the descriptor whether it is a
+   directory this uid owns. A link at any of the names is refused at the open, with the sentence
+   the launcher's own check printed. Then it writes F's mode, G and H through those descriptors: the seed
+   (`SEED_PATHS`), the `oauthAccount` copy, the login's election and merge (`login_life`,
+   `better_login`, `merge_login`, `sync_login`), the onboarding flag, the tree's trust,
+   `crossSessionInbound` and the telemetry setting. Each file is a new one made with `O_EXCL` in the
+   held directory and renamed over the name. The launcher's directory check and every python program
+   of G and H are deleted. `pin_dir` stays, holding the same directories for `--bind-fd` until step
+   4. `render` names the binary as `SKEIN_BOX_START` (`box_start_bin`: the fleet's own
+   `.skein/skein`, or a test's `$SKEIN_BOX_START_BIN`), and a start with no skein there is refused.
+   Two differences in the files written, neither read by anything: keys are written sorted, and
+   the JSON without python's spaces after separators. Proof:
+   `a_link_at_any_of_a_boxs_own_directories_is_refused_and_nothing_is_written_through_it` at the
+   verb, which a sabotage dropping `O_NOFOLLOW` from `home`'s open fails; under real bwrap,
+   `tests/fleet_launch/swapped.rs`'s `a_box_whose_own_directory_was_swapped_for_a_link_is_refused`
+   with its assertions unchanged; the onboarding, trust, telemetry and login tables of
+   `tests/fleet_launch/` and `fleet::login` with their cases unchanged, now calling the Rust.
+
    *Not done, and why it is more than one lane.* Everything left in the launcher is a write or a
    bind through a directory held open against links (SKEIN-1254, SKEIN-1287): the box's home,
    `tmp`, state, `.claude` and `vartmp` descriptors (F, G, H), the repo tools area's descriptor and
    `~/.skein-bin` (L), and the session start that reads the anchor pid (R). They move together or
    not at all, because each is safe only while the descriptor that checked it is the one bwrap is
    handed. The order that keeps each step whole:
-   1. a `skein box-start` verb that runs in the sandbox (skein builds the spec where it runs and
+   1. (done, above) a `skein box-start` verb that runs in the sandbox (skein builds the spec where it runs and
       execs the start into the sandbox today, so the verb is what runs there instead of the
       script), opening and checking the five box directories with `openat` and `O_NOFOLLOW`, and
       writing the home files (G) and the login copy (H) through them;

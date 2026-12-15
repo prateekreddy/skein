@@ -529,7 +529,7 @@ fn a_shared_paths_list_left_in_a_store_binds_nothing_into_the_checkout() {
 ///
 /// Nothing unshares a box's pid namespace, so a `setsid` from inside a box is still running while
 /// the box restarts, and it can rename the box's `home`, `tmp`, `~/.local/state` and `bin` and put
-/// links to elsewhere in their place after `own_dir` has passed them. Here the test plays that
+/// links to elsewhere in their place after the check at the start has passed them. Here the test plays that
 /// process: it makes the swaps the moment the launcher's start id appears, which is after the
 /// checks and before any bind, and the launcher still has python and the shims to run. Each link
 /// leads to a decoy directory outside the root, standing for another box's home or the fleet's

@@ -194,7 +194,7 @@ stamp="$state/sync-$slug.done"
 # **And kept beside the plugin, in `~/.claude`, because a marker must live where the thing it
 # records lives** (SKEIN-1233). It used to be `~/.local/state/skein/sync-plugin.done`, and the
 # launcher seeded a new box's `~/.local/state` by copying the sandbox's, which is the privileged
-# box's own home (`seed_paths` in `src/box-session.sh`, until SKEIN-1234 removed it). So every box
+# box's own home (the launcher's seed list, until SKEIN-1234 removed it). So every box
 # created after that box once installed the plugin arrived believing it had done so too, while its
 # own `~/.claude`, where the plugin actually lives, had none: one box in eighteen had the plugin.
 # That old marker is no longer read, because nothing can tell a copy of another box's from this

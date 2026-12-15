@@ -2,7 +2,7 @@
 //! through them (SKEIN-1518, slice 9 step 1).
 //!
 //! The launcher runs this in the sandbox, at fleet scope, before it pins the same directories for
-//! bwrap. It was the launcher's own bash and python until this slice: `own_dir`, the seed loop, the
+//! bwrap. It was the launcher's own bash and python until this slice: its directory check, the seed loop, the
 //! login's direction, the onboarding flag, the tree's trust, `crossSessionInbound` and the telemetry
 //! setting (regions F, G and H of `docs/designs/box-spec.md`).
 //!
@@ -145,7 +145,7 @@ fn mkdir_at(dir: RawFd, name: &str, mode: libc::mode_t) -> std::io::Result<()> {
 /// The directory `name` under `parent`, opened without following a link, and the box's own: the
 /// whole of the check. `make` creates an absent one first, with `mode` (the umask applies).
 ///
-/// The refusal names the path and why, in the words the launcher's `own_dir` used, so a person who
+/// The refusal names the path and why, in the words the launcher's own check used, so a person who
 /// meets one knows what to move. It is a refusal, never a repair: whether the real directory was
 /// moved aside or never existed is not knowable here, and a wrong guess loses the box's login or
 /// mounts the wrong thing.
@@ -513,8 +513,8 @@ pub fn merge_login(from: &Held, to: &Held) -> bool {
 ///
 /// Newest wins was the first rule, in either direction, and the expiry it compared is a number
 /// inside a file a box writes. A box could write a far-future expiry and a token of its choosing,
-/// win, be copied up into the fleet's canonical copy and be seeded into every box started after.
-/// No field in a file a box writes is evidence about that file, so the direction carries the rule:
+/// win, be copied up into the fleet's canonical copy and be seeded into every box started after. No
+/// field in a file a box writes is evidence about that file, so the direction carries the rule:
 ///
 ///   * the fleet holds a login: it flows DOWN only. A box takes it when it is better, and keeps its
 ///     own when its own is better. Nothing a box holds replaces the fleet's copy.
