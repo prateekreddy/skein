@@ -236,7 +236,9 @@ fn box_row(
         .map(|f| f.fleet.display().to_string())
         .collect();
     let fleet: Vec<&str> = fleet.iter().map(String::as_str).collect();
-    let held = procs.holders(name, &fleet);
+    // What a process is found in. A process skein may not read (`Held::unreadable`) leaves a
+    // worktree `idle` here: this view decides nothing is removed, `skein_clean` does (SKEIN-1899).
+    let held = procs.holders(name, &fleet).by;
 
     let place = |i: usize| order.iter().position(|&o| o == i).map(|p| p + 1);
     // The guess needs the pool as the jobs tick left it, which this tick does not have, so it is
