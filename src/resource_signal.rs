@@ -563,6 +563,12 @@ pub struct CleanItem {
     /// (`fleet::tidy::last_used`). Empty when that could not be read.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub used_at: String,
+    /// `fleet::Cleanable::repo_covers`: for a directory its repo declared as CI build output, the
+    /// part of `bytes` the repo's cap covers, so the box is charged only `bytes` less this
+    /// (SKEIN-1885). Told to the box, and read by no ask: an ask counts `bytes`, since removing
+    /// the directory frees all of it. Zero, and absent from the file, for everything else.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub repo_covers: u64,
 }
 
 impl From<crate::fleet::Cleanable> for CleanItem {
@@ -573,6 +579,7 @@ impl From<crate::fleet::Cleanable> for CleanItem {
             kind: c.kind.to_string(),
             bytes: c.bytes,
             parts: c.parts,
+            repo_covers: c.repo_covers,
             live: false,
             held_by: String::new(),
             ..Default::default()

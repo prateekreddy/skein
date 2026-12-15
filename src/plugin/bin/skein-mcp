@@ -421,12 +421,37 @@ def top_disk(n):
     return {"by": "disk", "checkout": where, "dirs": rows[:n]}
 
 
+# The `what` of `repo_ci_output`, under the repo's cap and over it. The second sentence of the first
+# is the one approved in SKEIN-1884; the second says the same with this box's figures named.
+CI_UNDER_CAP = (
+    "the repo's CI build output, which the owner declared: it counts toward the repo, not toward "
+    "this box's disk. Once the repo's CI output passes its cap, the cap is shared among the boxes "
+    "holding it by how much each holds, and what this box holds beyond its part counts against its "
+    "disk and is listed as its build output."
+)
+CI_OVER_CAP = (
+    "the repo's CI build output, which the owner declared. The repo's CI output has passed its "
+    "cap, so the cap is shared among the boxes holding it by how much each holds: covered_bytes is "
+    "this box's part, which counts toward the repo, and charged_bytes, what this box holds beyond "
+    "it, counts against its disk and is listed as its build output."
+)
+
+
+def ci_covered(row):
+    """What of a CI output row the repo's cap covers: all of it under the cap, where it is listed
+    as the repo's, and over it the box's part, `repo_covers`, never more than the row holds."""
+    if row["kind"] == CI_OUTPUT:
+        return row["bytes"]
+    return min(row.get("repo_covers") or 0, row["bytes"])
+
+
 def top_disk_all(n):
     """`skein_resources` by disk: what this box is charged for, and its repo's shared cache beside it.
 
     The checkout's largest directories as before, and from the signal file skein wrote: the box's
     disk against its allowance, its cleanable items by kind, and the repo's shared download cache on
-    a line of its own, which is counted against no box.
+    a line of its own, which is counted against no box. The repo's CI build output has a line of its
+    own too, saying how much of it the repo's cap covers and how much this box is charged.
     """
     out = top_disk(n)
     sig = signal_file()
@@ -456,16 +481,26 @@ def top_disk_all(n):
     shared = listing.get("shared_repo_cache")
     if shared is not None:
         out["shared_repo_cache"] = shared
-    if ci:
-        # On a line of its own, like the shared cache: it is in this box, and charged to the repo.
+    # Over the repo's cap, its CI output here is listed as build output, the kind an ask counts
+    # as room, and charged only beyond the part the cap covers (SKEIN-1885).
+    over = [r for r in own if r["kind"] == "build output" and r.get("repo_covers")]
+    if ci or over:
+        # On a line of its own, like the shared cache: it is in this box, and charged to the repo
+        # up to the cap.
+        rows = ci + over
+        held = sum(r["bytes"] for r in rows)
+        covered = sum(ci_covered(r) for r in rows)
         out["repo_ci_output"] = {
-            "bytes": sum(r["bytes"] for r in ci),
-            "what": "the repo's CI build output, which the owner declared: it counts toward the "
-            "repo, not toward this box's disk. Once the repo's CI output passes its cap, the cap "
-            "is shared among the boxes holding it by how much each holds, and what this box holds "
-            "beyond its part counts against its disk and is listed as its build output.",
-            "counted_against_this_box": False,
-            "items": [{k: r[k] for k in ("path", "in_box", "bytes", "safe_now", "why_not")} for r in ci],
+            "bytes": held,
+            "covered_bytes": covered,
+            "charged_bytes": held - covered,
+            "what": CI_OVER_CAP if over else CI_UNDER_CAP,
+            "counted_against_this_box": bool(over),
+            "items": [
+                dict({k: r[k] for k in ("path", "in_box", "bytes", "safe_now", "why_not")},
+                     covered_bytes=ci_covered(r))
+                for r in rows
+            ],
         }
     tools = listing.get("repo_tools")
     if tools is not None:
@@ -922,6 +957,11 @@ def clean_rows(sig):
             row["held_by"] = held_by
         if parts:
             row["parts"] = parts
+        # The part of a declared CI directory the repo's cap covers (`CleanItem::repo_covers`,
+        # SKEIN-1885): over the cap it is listed as build output, and charged only beyond this.
+        covers = it.get("repo_covers")
+        if isinstance(covers, int) and not isinstance(covers, bool) and covers > 0:
+            row["repo_covers"] = covers
         rows.append(row)
     # **Read now, not believed from the list** (SKEIN-1736). skein's `live` is a tick old, and a
     # run that started since — a CI run reading a worktree's `node_modules` — is as much in use as

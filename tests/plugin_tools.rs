@@ -2600,6 +2600,90 @@ fn ci_output_is_the_repos_and_never_safe_while_a_job_runs() {
     assert_eq!(r["safe_now"], true, "no job: {r}");
 }
 
+/// **Over the repo's CI cap, the box's view says how much of its CI output it is charged and how
+/// much the cap covers** (SKEIN-1885). skein lists the directory as build output then, with the part
+/// the cap covers in `repo_covers`, so an ask still counts it as room; `top` keeps it among the
+/// box's build output and puts it on the `repo_ci_output` line too, with the two parts and the
+/// sentence that names them. Under the cap the line says the cap covers all of it.
+///
+/// What would make it fail: `clean_rows` dropping `repo_covers` (no line over the cap), the line
+/// shown only for the `repo CI output` kind, the two parts swapped or not adding up to what the box
+/// holds, or the directory taken out of the box's build output over the cap (an ask would then not
+/// see it as room). Watched, in `bin/skein-mcp`: with `clean_rows` not keeping `repo_covers`, the
+/// line's `bytes` was null; with the line shown only for `ci`, the same; with `charged_bytes` set to
+/// the covered part, it read 10G against 6G; with the over-cap rows left out of `bytes_by_kind`,
+/// build output read 4096 against 16G and 4096.
+#[test]
+fn over_the_ci_cap_the_box_sees_its_charged_part_and_its_covered_part() {
+    let b = Box_::new("skein-tools-it-clean-cicap");
+    let c = Cleanable::plant(&b);
+    b.put(
+        "fleet/web-main/home/.cache/synapse-target-ci/debug/deps/enclave",
+        "data",
+    );
+    let ci = c.root.join("home/.cache/synapse-target-ci");
+    let gib = 1024 * 1024 * 1024u64;
+    c.listed_with(
+        &b,
+        &c.root,
+        (0, 0),
+        Some(stamp_ago(600)),
+        30,
+        vec![json!({
+            "path": ci.display().to_string(), "shown": "~/.cache/synapse-target-ci",
+            "kind": "build output", "bytes": 16 * gib, "repo_covers": 10 * gib,
+        })],
+    );
+    let top = b.top("web-main", json!({"by": "disk"}));
+    let line = &top["repo_ci_output"];
+    assert_eq!(line["bytes"], 16 * gib, "{top}");
+    assert_eq!(line["covered_bytes"], 10 * gib, "{top}");
+    assert_eq!(line["charged_bytes"], 6 * gib, "{top}");
+    assert_eq!(line["counted_against_this_box"], true, "{top}");
+    let what = line["what"].as_str().unwrap();
+    assert!(
+        what.contains("has passed its cap")
+            && what.contains("covered_bytes is this box's part")
+            && what
+                .contains("charged_bytes, what this box holds beyond it, counts against its disk"),
+        "{what}"
+    );
+    let item = &line["items"][0];
+    assert_eq!(item["path"], ci.display().to_string(), "{top}");
+    assert_eq!(item["covered_bytes"], 10 * gib, "{top}");
+    // Still the box's build output, whole: what an ask counts as room.
+    assert_eq!(
+        top["cleanable"]["bytes_by_kind"]["build output"],
+        16 * gib + 4096,
+        "{top}"
+    );
+
+    // Under the cap: listed as the repo's, all of it covered, none charged.
+    c.listed_with(
+        &b,
+        &c.root,
+        (0, 0),
+        Some(stamp_ago(600)),
+        30,
+        vec![json!({
+            "path": ci.display().to_string(), "shown": "~/.cache/synapse-target-ci",
+            "kind": "repo CI output", "bytes": 3 * gib, "repo_covers": 3 * gib,
+        })],
+    );
+    let top = b.top("web-main", json!({"by": "disk"}));
+    let line = &top["repo_ci_output"];
+    assert_eq!(line["covered_bytes"], 3 * gib, "{top}");
+    assert_eq!(line["charged_bytes"], 0, "{top}");
+    assert_eq!(line["counted_against_this_box"], false, "{top}");
+    assert!(
+        line["what"]
+            .as_str()
+            .unwrap()
+            .contains("Once the repo's CI output passes its cap"),
+        "{top}"
+    );
+}
+
 /// The repo's tools area under the fixture's fleet root, with four tool versions in it, and
 /// skein's list of them as unused in the signal file: Rust, a Go toolchain whose directories are
 /// read-only as go's module cache makes them, Node, and Python, which skein saw a box of the repo

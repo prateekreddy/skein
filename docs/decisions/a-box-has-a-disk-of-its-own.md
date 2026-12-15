@@ -89,7 +89,7 @@ The item asks for one list of what is on disk and one remover. Measured on `rebu
 | list | where | read by | removes? |
 |---|---|---|---|
 | each box's charged total, a walk of every file | `fleet_disk_usage`, `src/fleet/disk.rs`, behind a 5-minute gate, less `charge_ci_builds` | `board.rs`, `resources.rs`, `diskask.rs`, `resource_signal.rs` (the box's signal file), `health/disk.rs` (twice), plus tests | no |
-| a repo's CI build output, charged to no box while under the repo's cap | `repo_ci_output`, `exempt_ci_dirs`, `src/fleet/cibuild.rs` | `charge_ci_builds`, `box_cleanables` | no |
+| a repo's CI build output, charged to no box while under the repo's cap | `repo_ci_output`, `box_ci_dirs`, `src/fleet/cibuild.rs` | `charge_ci_builds`, `box_cleanables` | no |
 | a box's clean items | `box_cleanables` and `box_cleanables_with_parts`, `src/fleet/clean.rs` | `clean_list` in `resource_signal.rs`, written into the box's signal file every tick | no |
 | a repo's shared cache | `repo_cache_for_box`, `src/fleet/clean.rs` | `clean_list` | no |
 | facts about each clean item (branch merged, session running) | `src/fleet/tidy.rs` | `resource_signal.rs` (the `disk-tidy` note) | no; it annotates the clean list |
