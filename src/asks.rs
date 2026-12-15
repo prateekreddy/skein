@@ -488,7 +488,33 @@ pub fn copy_box(box_name: &crate::util::Name) -> Result<usize, String> {
     for id in pass.rewritten {
         tell_rewrite(box_name, &id);
     }
+    // Seven days after its final answer, the box's own file goes (§5 of the design); skein's copy
+    // stays as the record.
+    if let Err(e) =
+        crate::outbox::delete_settled(box_name, chrono::Utc::now(), |env| settled(name, env))
+    {
+        eprintln!("skein: {name}'s settled envelopes were not deleted: {e}");
+    }
     Ok(pass.copied)
+}
+
+/// When the request an envelope of this box's asked has its final answer, or `None` while one may
+/// still come: a question when the owner answered or dismissed it, or when the box withdrew or
+/// replaced it; a withdrawal skein took when it took it. A question merely `received` is not
+/// settled. An envelope skein refused is settled by `crate::outbox` itself.
+fn settled(name: &str, env: &crate::outbox::Envelope) -> Option<String> {
+    match env.kind.as_str() {
+        "question" => decision(name, &env.id)
+            .map(|d| d.decided)
+            .or_else(|| crate::outbox::ended(name, &env.id).map(|e| e.at)),
+        "withdraw" => env
+            .withdraws
+            .as_deref()
+            .and_then(|t| crate::outbox::ended(name, t))
+            .filter(|e| e.by == env.id)
+            .map(|e| e.at),
+        _ => None,
+    }
 }
 
 /// **The judge of one envelope from a box's outbox**, under its copy lock: a question, or a
