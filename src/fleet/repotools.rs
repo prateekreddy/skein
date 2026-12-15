@@ -469,6 +469,19 @@ pub(crate) fn process_paths(at: &Path) -> Option<Vec<String>> {
     Some(paths)
 }
 
+/// A process table at `dir/proc` holding only `pids`, each a link to its real `/proc/<pid>`: what a
+/// test that starts its own holders scans, so that it reads them and not the machine it runs on,
+/// whose other processes a test in a nested sandbox may not read (SKEIN-1899).
+#[cfg(test)]
+pub(crate) fn proc_table_of(dir: &Path, pids: &[u32]) -> PathBuf {
+    let at = dir.join("proc");
+    std::fs::create_dir_all(&at).unwrap();
+    for pid in pids {
+        std::os::unix::fs::symlink(format!("/proc/{pid}"), at.join(pid.to_string())).unwrap();
+    }
+    at
+}
+
 /// Whether any of `open`, paths relative to an area, is the version `rel` or inside it.
 pub fn version_is_open(open: &BTreeSet<String>, rel: &str) -> bool {
     let inside = format!("{rel}/");
@@ -824,7 +837,8 @@ mod tests {
             &other.join("pyenv/versions/3.11.4/bin/python3.11"),
             &web.join("nvm/versions/node/v20.11.1/bin"),
         );
-        let open = open_tool_files(&[web.clone(), other.clone()]);
+        let table = proc_table_of(base, &[held.id(), inside.id()]);
+        let open = open_tool_files_under(&table, &[web.clone(), other.clone()]);
         held.kill().ok();
         inside.kill().ok();
         held.wait().ok();

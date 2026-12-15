@@ -5386,14 +5386,21 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        mark_open(&mut list, &mut BTreeMap::new(), at(1));
+        // The holder's table, not the machine's (`fleet::proc_table_of`).
+        let scan = |pids: &[u32], name: &str| {
+            let table = crate::fleet::proc_table_of(&base.join(name), pids);
+            let looked = crate::fleet::open_tool_files_under(&table, std::slice::from_ref(&area))
+                .map(|mut by| by.remove(&area.display().to_string()).unwrap_or_default());
+            BTreeMap::from([(area.display().to_string(), looked)])
+        };
+        mark_open(&mut list, &mut scan(&[holder.id()], "held"), at(1));
         holder.kill().ok();
         holder.wait().ok();
         let tools = list.repo_tools.clone().unwrap();
         assert!(tools.versions[0].open, "{tools:?}");
         assert_eq!(tools.open_checked_at, Some(stamp(at(1))));
 
-        mark_open(&mut list, &mut BTreeMap::new(), at(2));
+        mark_open(&mut list, &mut scan(&[], "free"), at(2));
         assert!(!list.repo_tools.as_ref().unwrap().versions[0].open);
         let mut blind = BTreeMap::new();
         blind.insert(

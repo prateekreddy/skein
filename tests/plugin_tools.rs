@@ -2962,6 +2962,9 @@ fn the_command_line_clean_is_the_same_tool() {
             .env_remove("SKEIN_JOB_LOCK")
             .env("SKEIN_STATE", b.at("state"))
             .env("HOME", c.root.join("home"))
+            // The fixture's machine, not the one running the test: a box's real processes, which
+            // a nested sandbox may not read, would withhold the cache (SKEIN-1899).
+            .env("SKEIN_TOOLS_FAKE_ROOT", b.at("root"))
             .output()
             .expect("python3");
         let v: Value = serde_json::from_slice(&out.stdout)
@@ -3356,6 +3359,7 @@ fn both_doors_of_clean_give_the_contracts_answer() {
             .env_remove("SKEIN_JOB_LOCK")
             .env("SKEIN_STATE", b.at("state"))
             .env("HOME", b.at("fleet/web-main/home"))
+            .env("SKEIN_TOOLS_FAKE_ROOT", b.at("root"))
             .env("SKEIN_TOOLS_FAKE_FREE", free_readings(case))
             .output()
             .expect("python3");
