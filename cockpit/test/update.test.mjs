@@ -97,7 +97,7 @@ test("Claude Code offers no Roll out, a Rust toolchain that passed does, and Rem
   assert.equal(claude.line, "New boxes start on claude@2.1.300. Newest on npm: 2.1.302.");
   assert.equal(claude.floor, UPD_WORDS.floor("claude", "2.1.300"));
   assert.equal(claude.waiting.length, 1);
-  assert.equal(view.components[2].line, "Nothing rolled out: boxes run the sandbox's own codex.");
+  assert.equal(view.components[2].line, "Nothing rolled out yet: the next box to start fetches codex, tests it and rolls it out first.");
   assert.match(view.typescript, /^skein's mod is type-checked with typescript@5\.9\.3 .*Not fetched yet/);
   assert.equal(updVersionView(null).components.length, 0);
 });
@@ -231,4 +231,16 @@ test("server new, boxes old: running boxes on the build before's launcher or kit
   }
   assert.equal(updBoxesOld(boxes.slice(3), null), null);
   assert.equal(updBoxesOld(null, null), null);
+});
+
+test("a CLI with nothing rolled out says the next start makes one, never that boxes run the sandbox's own (SKEIN-1382)", () => {
+  // Fails if the line goes back to the sandbox's own copy, which no box runs any more, or if the
+  // floor the start fetches is not the one the server sent.
+  const view = updVersionView({ components: [
+    { component: "claude", kind: "agent-cli", current: null, floor: "2.1.300", automatic: true, waiting_to_restart: [],
+      entries: [{ name: "claude@2.1.300", bytes: 1, boxes: [], tested: { ok: false }, current: false, removable: false }] },
+  ] });
+  assert.equal(view.components[0].line,
+    "Nothing rolled out yet: the next box to start fetches claude 2.1.300, tests skein's mod against it and rolls it out first.");
+  assert.doesNotMatch(view.components[0].line, /sandbox's own/);
 });

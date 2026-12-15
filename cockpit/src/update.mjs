@@ -100,9 +100,12 @@ export const UPD_WORDS = {
   versions: "Agent versions",
   title: c => c === "rust" ? "Rust toolchain" : `${c} CLI`,
   current: e => `New boxes start on ${e}.`,
-  none: c => c === "rust"
+  none: (c, floor) => c === "rust"
     ? "Nothing rolled out: boxes use the toolchain the sandbox was set up with."
-    : `Nothing rolled out: boxes run the sandbox's own ${c}.`,
+    // No box runs a CLI that was not rolled out (SKEIN-1382): the first box's start makes one.
+    : floor
+      ? `Nothing rolled out yet: the next box to start fetches ${c} ${floor}, tests skein's mod against it and rolls it out first.`
+      : `Nothing rolled out yet: the next box to start fetches ${c}, tests it and rolls it out first.`,
   upstream: v => `Newest on npm: ${v}.`,
   floor: (c, v) => `${c} ${v} is the floor: the oldest version boxes may run, and the one CI checks skein's mod against. Each newer version that passes skein's own test of the mod rolls out by itself, and boxes move onto it when idle. Moving the floor is a change to src/claude-code.version, checked in CI first.`,
   rollout: "Roll out",
@@ -279,7 +282,7 @@ export function updVersionView(view) {
     component: c.component,
     kind: c.kind,
     title: UPD_WORDS.title(c.component),
-    line: (c.current ? UPD_WORDS.current(c.current) : UPD_WORDS.none(c.component)) + (c.upstream ? ` ${UPD_WORDS.upstream(c.upstream)}` : ""),
+    line: (c.current ? UPD_WORDS.current(c.current) : UPD_WORDS.none(c.component, c.floor)) + (c.upstream ? ` ${UPD_WORDS.upstream(c.upstream)}` : ""),
     floor: c.floor ? UPD_WORDS.floor(c.component, c.floor) : "",
     waiting: Array.isArray(c.waiting_to_restart) ? c.waiting_to_restart : [],
     entries: [...(c.entries || [])].reverse().map(e => ({
