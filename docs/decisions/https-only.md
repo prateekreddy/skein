@@ -53,10 +53,8 @@ about what `sbx` forwards into the sandbox, not something skein uses.
 
 - `repos::source::tests::an_ssh_address_is_refused_with_the_https_one_to_use`, and the add paths'
   own assertions in `repos::add` and `repos::local` tests;
-- `repos::source::tests::a_repos_json_holding_ssh_addresses_is_moved_to_https_once`;
 - `repos::fleetgit::tests::fleet_side_git_never_speaks_ssh`;
-- `health::repair::tests::a_repo_left_on_ssh_is_said_until_it_is_added_again` and
-  `repos::add::tests::a_repo_left_on_ssh_is_moved_by_adding_it_again_by_https`;
+- `repos::add::tests::a_repo_left_on_ssh_is_moved_by_adding_it_again_by_https`;
 - the cockpit has no SSH key field and no route for one. A request for a route the server does
   not have fails "everything the page asks for is its own server's, and the server has it" in
   `tests/ui/next.mjs`; no test reads the page for the words "SSH key" (SKEIN-1529).
