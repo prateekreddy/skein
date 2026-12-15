@@ -328,18 +328,43 @@ pub fn unreadable(box_name: &str) -> Vec<String> {
     }
 }
 
-/// [`unreadable`] for every box skein holds copies for: each box with why, one entry per file. Or,
-/// when the directory that holds every box's copies cannot be listed, why, naming it (SKEIN-1949):
-/// read as no boxes, every box's requests would leave the Inbox with nothing said.
-pub fn fleet_unreadable() -> Result<Vec<(String, String)>, String> {
-    Ok(box_dirs_or_why(&copies_root())?
-        .into_iter()
-        .flat_map(|name| {
-            unreadable(name.as_str())
+/// What [`fleet_unreadable`] found: each listing of the fleet's requests that failed, and each
+/// box's copy that could not be read.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FleetUnread {
+    /// Why the fleet-side outbox every box files into ([`outbox_dir`]) could not be listed, naming
+    /// it (SKEIN-1952). [`outbox_boxes`] reads that as no boxes, so no box's new request is copied.
+    pub outbox: Option<String>,
+    /// Why the directory of skein's copies could not be listed, naming it (SKEIN-1949).
+    pub copies: Option<String>,
+    /// Each box's copy that could not be read, with why: [`unreadable`], one entry per file.
+    pub boxes: Vec<(String, String)>,
+}
+
+/// [`unreadable`] for every box skein holds copies for, and why either directory the fleet's
+/// requests are listed from could not be: read as no boxes, every box's requests would leave the
+/// Inbox, or never reach it, with nothing said (SKEIN-1949, SKEIN-1952).
+pub fn fleet_unreadable() -> FleetUnread {
+    let outbox = box_dirs_or_why(Path::new(&outbox_dir())).err();
+    let (copies, boxes) = match box_dirs_or_why(&copies_root()) {
+        Err(why) => (Some(why), Vec::new()),
+        Ok(names) => (
+            None,
+            names
                 .into_iter()
-                .map(move |why| (name.as_str().to_string(), why))
-        })
-        .collect())
+                .flat_map(|name| {
+                    unreadable(name.as_str())
+                        .into_iter()
+                        .map(move |why| (name.as_str().to_string(), why))
+                })
+                .collect(),
+        ),
+    };
+    FleetUnread {
+        outbox,
+        copies,
+        boxes,
+    }
 }
 
 /// The kind of the request `id` skein copied from this box and took, or `None` when it holds none
@@ -369,7 +394,8 @@ pub fn copied_boxes() -> Vec<Name> {
     box_dirs(&copies_root())
 }
 
-/// The boxes with an outbox.
+/// The boxes with an outbox. None when the fleet's outbox cannot be listed; [`fleet_unreadable`]
+/// says why, for the Inbox to say (SKEIN-1952).
 pub fn outbox_boxes() -> Vec<Name> {
     box_dirs(Path::new(&outbox_dir()))
 }
