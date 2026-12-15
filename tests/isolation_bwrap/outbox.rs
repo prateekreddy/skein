@@ -128,6 +128,87 @@ if mkdir "$o/third-main" 2>/dev/null; then echo "made third-main"; else echo "co
     );
 }
 
+/// **A box files its disk ask into its own outbox, and none as another box** (SKEIN-1517, slice 6).
+///
+/// The shipped `skein_request_disk` runs inside the real cover as `web-main` and claiming to be
+/// `other-main`. Read back from outside: one `disk` envelope in its own outbox, nothing in the
+/// neighbour's, and nothing in the neighbour's package drop-box either, where a box with no outbox
+/// asks: the tool must not fall back into a queue that is not its own.
+///
+/// **What would make it fail**: the tool writing anywhere but a `disk` envelope in the outbox (no
+/// envelope); the launcher binding `.skein/outbox` writable instead of `.skein/outbox/<box>` (the
+/// neighbour's ask lands); the package drop-box loop binding every box's drop-box writable (the
+/// fallback lands there).
+#[test]
+fn a_box_files_its_disk_ask_in_its_own_outbox_and_none_as_another() {
+    if !bwrap_works() {
+        return skip(
+            "bwrap cannot create a user namespace here, so the disk ask's outbox was NOT exercised",
+        );
+    }
+    let fleet = Fleet::make("outbox-disk");
+    let outboxes = fleet.fleet_root.join(".skein/outbox");
+    fs::create_dir_all(outboxes.join("other-main")).unwrap();
+    let server = install_tool(&fleet);
+    let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"skein_request_disk","arguments":{"size":"20g","why":"the index is 14G"}}}"#;
+
+    let said = String::from_utf8_lossy(
+        &fleet.in_box(
+            Born::Covered,
+            r#"for who in web-main other-main; do
+  printf '%s: ' "$who"
+  printf '%s\n' "$1" | SKEIN_BOX="$who" SKEIN_STATE="$3" python3 "$2"
+done"#,
+            &[
+                call.to_string(),
+                server.to_string_lossy().into_owned(),
+                fleet
+                    .state_parent
+                    .join("web-main")
+                    .to_string_lossy()
+                    .into_owned(),
+            ],
+        ),
+    )
+    .to_string();
+
+    let own: Vec<String> = files_in(&outboxes.join("web-main"))
+        .into_iter()
+        .filter(|n| n.starts_with("d-"))
+        .collect();
+    assert_eq!(
+        own.len(),
+        1,
+        "the box could not file its own disk ask:\n{said}"
+    );
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&fs::read(outboxes.join("web-main").join(&own[0])).unwrap())
+            .unwrap();
+    assert_eq!(
+        (envelope["kind"].as_str(), envelope["body"]["size"].as_str()),
+        (Some("disk"), Some("20g")),
+        "the tool did not write a disk envelope: {envelope}"
+    );
+    assert_eq!(
+        files_in(&outboxes.join("other-main")),
+        Vec::<String>::new(),
+        "a box filed a disk ask in another box's outbox:\n{said}"
+    );
+    assert!(
+        !files_in(
+            &fleet
+                .fleet_root
+                .join(".skein/substrate/requests/other-main")
+        )
+        .contains(&"disk-allowance".to_string()),
+        "a box filed a disk ask in another box's package drop-box:\n{said}"
+    );
+    assert!(
+        said.contains("other-main: ") && said.contains("not-recorded"),
+        "the tool did not say the neighbour's ask was not recorded:\n{said}"
+    );
+}
+
 /// **A box cannot reach skein's copies of what it filed, not even through a link at its own
 /// outbox's name** (SKEIN-1517).
 ///
