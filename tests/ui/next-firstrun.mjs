@@ -142,6 +142,12 @@ await check("a fleet with no box opens on the walk, at the machine", async () =>
   // Information, never a question: the warden is optional (docs/decisions/warden-or-prompt.md).
   const side = (await page.locator("#setup .frside").innerText()).toLowerCase();
   if (/start the warden|warden or|choose/.test(side)) throw new Error(`the checks ask about the warden: ${side}`);
+  // And it is said, in the server's own sentence: `/api/health`'s `warden.detail`, passed through
+  // as the server sent it. Fails on the field renamed on either side, which leaves no line at all.
+  const health = await page.evaluate(() => fetch("/api/health").then(r => r.json()));
+  const said = health.warden && health.warden.detail;
+  if (!said) throw new Error(`the health report carries no warden sentence: ${JSON.stringify(health.warden)}`);
+  if (!side.includes(`host warden, optional: ${said.toLowerCase()}`)) throw new Error(`the checks do not say the warden's sentence ${JSON.stringify(said)}: ${side}`);
 });
 
 const machineFile = path.join(fleet, ".skein", "machine-name");

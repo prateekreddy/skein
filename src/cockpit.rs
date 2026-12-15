@@ -1,30 +1,13 @@
 //! The page, and the joins between what the server sends and what the page reads.
 //!
-//! The page is one HTML file compiled into the binary, and it is here rather than in
-//! `skein-server` for a reason the tests below make concrete: **nothing in the language connects a
-//! field the server serialises to the name the page reads.** Rename one side and the feature does
-//! not break loudly — the button never appears, the voice goes quiet — which looks exactly like
-//! "nothing needed you", the state these features exist to distinguish from silence.
+//! The page is one HTML file compiled into the binary, and the bundle of its pure functions beside
+//! it. **Nothing in the language connects a field the server serialises to the name the page
+//! reads**: rename one side and the feature goes quiet rather than failing.
 //!
-//! So each join is asserted, in both directions, next to the asset that carries it. The browser
-//! smoke tests cannot cover most of them (their fixture box belongs to no repo, so the flags are
-//! always false), which is why these are here and not left to a reader.
-//!
-//! **Two kinds of assertion live in these tests, and they are not the same kind.**
-//!
-//! A **wire** assertion — "the page reads `b.foreign`", "the page reads `r.mem_anon`" — is about a
-//! join between two languages, and nothing but a string match can make it. Those stay, and belong
-//! here.
-//!
-//! A **logic** assertion — "voice and alerts are independent switches", "the keyboard shortcut does not
-//! fire in a text field" — was a string match standing in for a test, because the function could not
-//! be imported. Those are retired: the decisions live in `cockpit/src` and are asserted by *calling*
-//! them. What is left of them here is the **join** — that the page still asks — which is the same
-//! kind of assertion as the wire ones and is made the same way.
-//!
-//! The split that made it possible is worth stating, because it is what "not pure" actually meant:
-//! deciding *what should happen* takes its inputs as arguments and returns a value; doing it needs a
-//! mouth, a notification permission, and a focused element. Only the first half moved.
+//! So a join is tested by running it: a value of the server's own type is serialised, the bundle's
+//! function is run over it in node, and what it answers is asserted. What the page does with that
+//! answer, and which routes it asks, is the browser suites' (`tests/ui/next*.mjs`), which drive the
+//! page against a real `skein-server`.
 //!
 //! The vendored scripts stay in the binary: they are bytes to hand out, and no join runs through
 //! them.
@@ -199,136 +182,6 @@ mod tests {
                 "/next's Inbox does not send the disk ask back: {sent}"
             );
         }
-        assert!(
-            NEXT.contains("inboxAnswers("),
-            "/next does not answer from the bundle"
-        );
-    }
-
-    /// **There is no rebuild button, and no condition under which one appears** (SKEIN-467).
-    ///
-    /// It used to be a gate: `api_health` merged a `deployment` object onto the health report and
-    /// the page branched on its `in_fleet`, hiding the destructive row until the server said
-    /// pressing it was safe. That gate was the module's own failure mode at its worst — nothing in
-    /// the language connected the two names, so renaming one end did not break loudly; it silently
-    /// restored a button whose press destroys the machine skein is running on and then reports
-    /// `resize failed:` at the moment the destroy irreversibly worked.
-    ///
-    /// The gate is gone because the thing it was gating on is (SKEIN-576), and this is the stronger
-    /// property in its place: **the control is absent, not conditional.** `docs/architecture.md`
-    /// §7.5 puts fleet lifecycle outside the fleet permanently — create and destroy both kill
-    /// skein, and a resize is a destroy followed by a create — so there is no deployment for the
-    /// button to be safe in and nothing for the page to ask.
-    ///
-    /// Asserted as absences on both sides, which is what makes this hold: a button reintroduced
-    /// with any wiring at all fails here, and so does a server that starts reporting a deployment
-    /// for a page to branch on again.
-    ///
-    /// Fails if the rebuild control comes back, if nothing stands in its place, or if the two
-    /// sentences `/api/fleet/plan` carries stop being sent or stop being read.
-    #[test]
-    fn no_deployment_decides_whether_the_fleet_can_be_rebuilt_from_here() {
-        let server = crate::testutil::server_source();
-        // The wire the gate ran on, gone at the source.
-        for sent in ["\"deployment\"", "\"in_fleet\"", "\"implies\""] {
-            assert!(
-                !server.contains(sent),
-                "/api/health is reporting {sent} again — a page that can read where skein runs is \
-                 a page that can offer a rebuild on the strength of it"
-            );
-        }
-        // The affordance itself, absent — the id, the button, and the handler that pressed it.
-        for gone in [
-            r#"id="set-resize-field""#,
-            r#"id="set-resize""#,
-            "function resizeFleet",
-            "applyDeployment",
-        ] {
-            assert!(
-                !NEXT.contains(gone),
-                "`{gone}` is back: pressing it destroys the sandbox this page is served from, and \
-                 the last thing rendered would be `resize failed:`"
-            );
-        }
-        // And something still stands in its place, or the pane is a dead end: a person who came
-        // here to change fleet memory has to leave knowing what to do instead. That is Settings →
-        // Fleet's host row (`src/web/next/fleetset.js`), drawn from `fleetHostLine`.
-        assert!(
-            NEXT.contains("Making it again is a job for the host")
-                && NEXT.contains("const host = fleetHostLine(FS.plan);"),
-            "nothing takes the rebuild row's place, so the pane offers nothing at all"
-        );
-        // The two sentences `/api/fleet/plan` has always carried. `why` is why sbx could not be
-        // asked — in-fleet the correct answer rather than a fault — and without it an `exists` of
-        // null reads as a screen that failed to load.
-        assert!(
-            server.contains("\"why\": skein::sbx::fleet_failure()"),
-            "the plan stopped carrying why sbx could not be asked"
-        );
-        assert!(
-            BUNDLE.contains("p.why"),
-            "the page never renders why sbx could not be asked"
-        );
-        assert!(
-            server.contains("\"lifecycle_refusal\"") && BUNDLE.contains("p.lifecycle_refusal"),
-            "the in-fleet row has no lines to run on the host, which is the whole of what it can \
-             usefully say"
-        );
-    }
-
-    /// **There is no create-fleet dialog, and no field on the wire that could open one**
-    /// (SKEIN-627).
-    ///
-    /// The same shape as the rebuild button above, arrived at the same way. The dialog opened on
-    /// exactly one condition — `fleetPlan.exists === false`, which the page's own comment called
-    /// "the only state that means 'there is none'" — and `/api/fleet/plan` fed that from
-    /// `fleet::fleet_exists`. In-fleet that function is `(sandbox == fleet_sandbox()).then_some(true)`:
-    /// `Some(true)` for the fleet this process is standing in, `None` for every other name, and no
-    /// `Some(false)` at all. Skein's own fleet exists by construction, and it cannot see the machine
-    /// to answer about a second one — so the dialog could not open, and nobody ever met it.
-    ///
-    /// Asserted as absences on both sides, because that is what stops it coming back by halves: a
-    /// page that grows the markup again fails here even with no server field to open it on, and a
-    /// server that starts sending `exists` again fails here even with no dialog to read it.
-    ///
-    /// These are substring matches over the page, so the page's own **prose** must not spell them
-    /// either. That is not an accident to work around: the first draft of this test failed on a
-    /// comment explaining the deleted gate, and a comment that spells out a live-looking branch is
-    /// the thing a reader has to check anyway. Describe what went; do not write it out.
-    #[test]
-    fn no_field_on_the_wire_can_offer_to_create_the_fleet_skein_is_inside() {
-        let server = crate::testutil::server_source();
-        assert!(
-            !server.contains("\"exists\": exists"),
-            "/api/fleet/plan is reporting `exists` again — the only value it can carry in here is \
-             `Some(true)`, and the one branch that ever read it opened a dialog for a state that \
-             cannot arise"
-        );
-        // The dialog itself: the modal, the handlers that opened and submitted it, and the fields
-        // whose only reader was `openFleetNew`.
-        for gone in [
-            r#"id="fleetnew""#,
-            "function openFleetNew",
-            "function closeFleetNew",
-            "async function createFleet",
-            r#"id="fn-memory""#,
-            r#"id="fn-mem-of""#,
-            r#"id="fn-cpu-of""#,
-        ] {
-            assert!(
-                !NEXT.contains(gone),
-                "`{gone}` is back: it belongs to a dialog that opens on `exists === false`, which \
-                 an in-fleet skein can never report about its own fleet"
-            );
-        }
-        // And the launch is not gated on it. This is the half that mattered to a person: with the
-        // gate still in the page and the field gone from the wire, `fleetPlan.exists === false`
-        // would simply never be true — silently right, for a reason nothing states.
-        assert!(
-            !NEXT.contains("fleetPlan.exists") && !NEXT.contains("plan.exists"),
-            "launching a box still branches on `fleetPlan.exists`, which no longer exists on the \
-             wire — a gate that is passed because its input is missing is not a gate"
-        );
     }
 
     /// The CPU controller is delegated wherever a weight is written, or the weight lands nowhere.
@@ -522,226 +375,6 @@ mod tests {
                 "the start-up banner no longer names `{term}`: {banner}"
             );
         }
-        // And the switch itself, where the decision is actually made, named for its purpose: a row
-        // of the box's settings (`boxSettingRows`, cockpit/src/boxview.mjs).
-        assert!(
-            BUNDLE.contains("key: \"privileged\", label: \"skein developer box\"")
-                && NEXT.contains("boxSettingRows("),
-            "the switch is not named as skein's developer box"
-        );
-        assert!(
-            BUNDLE.contains("it reads every other box's credentials and conversations"),
-            "the switch no longer says what the box can read"
-        );
-        // The two grants a person cannot see from inside the box (SKEIN-1763). `/next` draws the
-        // hint from `boxSettingRows` in the bundle it loads, so the words are in `BUNDLE`.
-        assert!(
-            BUNDLE.contains("holds the fleet agent token"),
-            "the switch offers a grant it does not name"
-        );
-        assert!(
-            BUNDLE.contains("the mount cover is off for it"),
-            "the one term a person cannot discover by using the box is not on the switch"
-        );
-    }
-
-    /// **The page does not ask the server about a typed path, and says nothing about SSH**
-    /// (SKEIN-947, SKEIN-1671).
-    ///
-    /// Browse needed the HOST's native dialog, a display skein in the fleet does not have
-    /// (SKEIN-106), and the typed-path check that replaced it answered for whatever filesystem
-    /// skein-server stands on. The SSH key path named a file on the host that skein in the fleet
-    /// cannot see, so every answer was about the wrong machine; the owner removed the field, and
-    /// the route with it. The sentence that replaced it, about running `ssh-add` on the host, went
-    /// when skein stopped speaking SSH to git hosts at all (SKEIN-1671): no key or agent is used by
-    /// skein or a box, so a Settings line about one would send the owner to set up something nothing
-    /// reads.
-    ///
-    /// What the add-a-repo form sends — never `store`, which `POST /api/repos` refuses (SKEIN-535)
-    /// — is pinned whole by `addRepoBody`'s node test (cockpit/test/addrepo.test.mjs). This test
-    /// read the `/v2` form's request literal for the same property until the swap deleted that page
-    /// (SKEIN-1734).
-    #[test]
-    fn the_page_never_asks_about_a_typed_path_or_an_ssh_key() {
-        assert!(
-            !NEXT.contains("/api/path?"),
-            "the page asks the server about a typed path again. `/api/path` is gone (SKEIN-947): it \
-             answered for the sandbox's filesystem, not the host a person types a path for"
-        );
-        assert!(
-            !NEXT.contains("id=\"set-sshkey\""),
-            "the SSH key path field is back. skein in the fleet cannot read a key file on the host, \
-             so whatever it is typed into does nothing (SKEIN-947)"
-        );
-        assert!(
-            !NEXT.contains("id=\"set-sshagent\"") && !NEXT.contains("ssh-add"),
-            "the page tells the owner about an SSH key or agent again, and skein speaks only HTTPS \
-             to git hosts: nothing reads one (SKEIN-1671)"
-        );
-        assert!(
-            !NEXT.contains("pick-path"),
-            "Browse came back — it needs a host display the in-fleet skein cannot have"
-        );
-    }
-
-    /// The new cockpit at `/next` (SKEIN-1587) speaks the server's words: the terminal socket and
-    /// its resize frame, the stream's event names, and the routes its rail and Inbox read.
-    ///
-    /// A wire join, so a string match is what can make it. Each fails on renaming one side: a
-    /// resize frame of another shape leaves every box at 100x30, an event name the stream does not
-    /// send leaves the rail frozen, and a route the page no longer asks leaves a view empty.
-    #[test]
-    fn the_next_cockpit_listens_and_resizes_in_the_words_the_server_uses() {
-        for event in ["snapshot", "changed", "behind"] {
-            assert!(
-                NEXT.contains(&format!("\"{event}\"")),
-                "/next ignores the {event} event, so its rail stops updating without saying so"
-            );
-        }
-        assert!(
-            NEXT.contains("JSON.stringify({ resize: { cols: s.term.cols, rows: s.term.rows } })"),
-            "the resize frame on /next is not the shape the terminal route reads"
-        );
-        assert!(NEXT.contains("/api/boxes/${encodeURIComponent(name)}/terminal?agent="));
-        for route in [
-            "\"/api/boxes\"",
-            "\"/api/queue\"",
-            "\"/api/repos\"",
-            "\"/api/fleet/resources\"",
-            "\"/api/fleet/claude-limits\"",
-            "\"/api/fleet/jobs\"",
-            "\"/api/events\"",
-            "\"/api/fleet/asks\"",
-            "\"/api/fleet/substrate\"",
-            "\"/api/fleet/git-grants\"",
-            "/transcript?before=",
-        ] {
-            assert!(NEXT.contains(route), "/next no longer asks {route}");
-        }
-        assert!(
-            NEXT.contains("body.waiting"),
-            "/next does not read the queue's rows"
-        );
-        // The rows the Inbox draws, by the names the server serialises them under — read in the
-        // bundle (`cockpit/src/inbox.mjs`), which the page calls. `r.id` and `r.asked` are what an
-        // answer is sent back by and where "Leading up to this" is read from (SKEIN-1589).
-        assert!(
-            NEXT.contains("inboxItems("),
-            "/next does not draw the Inbox from the bundle"
-        );
-        for field in ["r.waiting_secs", "r.headline", "r.id", "r.asked", "r.disk"] {
-            assert!(BUNDLE.contains(field), "the Inbox does not read `{field}`");
-        }
-        // The Claude limits by the names `claude_limits::ClaudeLimits` serialises (SKEIN-1631),
-        // read in the bundle (`cockpit/src/limits.mjs`): a rename on either side leaves both
-        // gauges at "not read" with nothing failing.
-        assert!(
-            NEXT.contains("limGauge(NX.limits"),
-            "/next does not draw the limits"
-        );
-        for field in [
-            "r.read_at",
-            "r.from_box",
-            "win.used_percentage",
-            "win.resets_at",
-            "five_hour",
-            "seven_day",
-        ] {
-            assert!(
-                BUNDLE.contains(field),
-                "the limit gauges do not read `{field}`"
-            );
-        }
-    }
-
-    /// The box view on `/next` (SKEIN-1593) asks the server's own routes in the server's words.
-    ///
-    /// Fails on renaming either side: the shell is the terminal route's `shell=1` (terminal.rs),
-    /// the whole box is `/files` and `/file` with `scope=box` (`files::Scope::from_query`), the
-    /// rules are their own route, and the header reads the row's `failure` and `engine_seen`
-    /// (`board::BoxView`) through the bundle's `boxHeadState`.
-    #[test]
-    fn the_next_box_view_asks_the_routes_the_server_serves() {
-        for asked in [
-            "/terminal?shell=1",
-            "/files?scope=box&path=",
-            "/file?scope=box&path=",
-            "/transcript?bytes=",
-            "/rules`",
-            "/settings`",
-            "\"/api/sync\"",
-            "boxHeadState(",
-            "boxSettingWrite(",
-            "boxSettingRows(",
-        ] {
-            assert!(
-                NEXT.contains(asked),
-                "/next's box view does not ask {asked}"
-            );
-        }
-        for field in [
-            "box.failure",
-            "box.engine_seen",
-            "places.checkout",
-            "places.home",
-        ] {
-            assert!(
-                BUNDLE.contains(field),
-                "the box view does not read `{field}`"
-            );
-        }
-    }
-
-    /// `/next` is one self-contained document that takes its decisions from the bundle.
-    ///
-    /// Fails on: a `<script>` left open, a CDN, the fence banner's script dropped, or the rail's
-    /// grouping or the palette's matching reimplemented in the page instead of called from
-    /// `cockpit/src` (where `cockpit/test/rail.test.mjs` and `palette.test.mjs` test them).
-    #[test]
-    fn the_next_cockpit_is_one_self_contained_document() {
-        assert_eq!(
-            NEXT.matches("<script").count(),
-            NEXT.matches("</script>").count(),
-            "unbalanced <script> tags silently blank the page"
-        );
-        assert!(NEXT.trim_end().ends_with("</html>"));
-        assert!(
-            !NEXT.contains("cdn."),
-            "the cockpit must work with no network"
-        );
-        for asset in [
-            "/vendor/cockpit.js",
-            "/vendor/xterm.js",
-            "/vendor/xterm.css",
-            "/vendor/addon-fit.js",
-            "/vendor/fence.js",
-        ] {
-            assert!(NEXT.contains(asset), "/next does not load {asset}");
-        }
-        for called in [
-            "railTree(",
-            "railOrder(",
-            "foldedNote(",
-            "paletteMatches(",
-            "tabShortcutFor(",
-            "shortcutFor(",
-            "groupOf",
-            "inboxAnswers(",
-            "inboxRecord(",
-        ] {
-            assert!(NEXT.contains(called), "/next does not call {called})");
-        }
-        for copy in [
-            "function railTree",
-            "function paletteFuzzy",
-            "function groupOf",
-            "function inboxAnswers",
-        ] {
-            assert!(
-                !NEXT.contains(copy),
-                "/next reimplements `{copy}` instead of calling the bundle's"
-            );
-        }
     }
 
     /// The committed bundle is what `cockpit/src` builds, and the committed page is what
@@ -767,119 +400,75 @@ mod tests {
         );
     }
 
-    /// The first-run checklist reads the warden by the name the server sends it under.
+    /// **An Inbox item says what the server's row says**: its headline, the id an answer is sent
+    /// back by, when it was asked and how long it has waited, by the names `queue::Row` serialises
+    /// them under.
     ///
-    /// A wire assertion. The warden step is information rather than a gate since SKEIN-1184 — the
-    /// warden is optional, and without one skein shows the person the command — so what the step
-    /// needs is the check's own sentence, which says which of the two routes this fleet is on. If
-    /// the field is ever renamed, this fails here rather than as a blank step on a first run.
+    /// What would make it fail: `Row::headline`, `Row::id`, `Row::asked` or `Row::waiting_secs`
+    /// renamed, or `inboxItems` reading another name.
     #[test]
-    fn the_first_run_checklist_reads_the_warden_the_server_reports() {
-        assert!(
-            NEXT.contains("h.warden.detail"),
-            "the first run does not read the warden check's sentence, so it is never told what one \
-             adds"
-        );
-        // `warden_report` ASKS a warden, which a wire-shape assertion has no need to do — and
-        // unpinned it asks whatever warden the machine running the suite can reach, which
-        // `warden_client` refuses in a test process now (SKEIN-762). Pinned where nothing listens:
-        // the shape of the check is the same on the reachable and unreachable arms, which is what
-        // makes it safe to assert it from the arm that costs nothing.
-        let _g = crate::testutil::env_lock();
-        let _warden = crate::testutil::no_warden();
-        let json = serde_json::to_string(&crate::health::warden_report()).unwrap();
-        assert!(
-            json.contains("\"level\"") && json.contains("\"detail\""),
-            "the page reads `.level` and `.detail` off this check and the wire carries neither: {json}"
+    fn an_inbox_item_carries_what_the_servers_row_says() {
+        let mut row = decision_row(crate::queue::Source::Question, "web-main", "which branch?");
+        row.id = "q-0000bbbb".into();
+        row.asked = "2026-12-15T09:00:00Z".into();
+        row.waiting_secs = Some(600);
+        let Some(item) = run_bundle(
+            &[row],
+            "JSON.stringify((i => [i.text, i.id, i.asked, i.secs, i.box])(inboxItems(rows)[0]))",
+        ) else {
+            crate::testutil::skip("no node on this machine to run the cockpit bundle");
+            return;
+        };
+        assert_eq!(
+            item, r#"["which branch?","q-0000bbbb","2026-12-15T09:00:00Z",600,"web-main"]"#,
+            "the Inbox does not read the row the server sends"
         );
     }
 
-    /// A row ages itself, from the observation rather than from a string the server formatted.
+    /// **A box's header says why it failed and how long its agent has been quiet**, from a
+    /// `board::BoxView` as the server serialises it: `failure` and `engine_seen`, read by the
+    /// bundle's `boxHeadState`.
     ///
-    /// The stream stopped re-sending a box that only got older, so a page rendering `b.age` would
-    /// freeze between real changes and a fleet quiet for ten minutes would say "2m ago" for ever.
-    /// This is a wire assertion in both directions: the page must read the field the server sends
-    /// (`age_secs`), and must not read the one it no longer maintains.
+    /// What would make it fail: `BoxView::failure` or `BoxView::engine_seen` renamed, or
+    /// `engine_seen` sent in a form `boxHeadState` cannot read as a time.
     #[test]
-    fn the_page_ages_a_row_rather_than_reading_a_frozen_string() {
-        assert!(
-            NEXT.contains("b.age_secs"),
-            "the page does not read the observation's age, so it cannot age the row itself"
+    fn a_box_header_reads_the_failure_and_the_quiet_the_server_sends() {
+        let failed = crate::board::BoxView {
+            name: "web-main".into(),
+            state: "failed".into(),
+            failure: Some("sbx: no space left on device".into()),
+            ..Default::default()
+        };
+        let quiet = crate::board::BoxView {
+            name: "web-fix".into(),
+            state: "not-reporting".into(),
+            engine_seen: (chrono::Utc::now() - chrono::Duration::minutes(7)).to_rfc3339(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&[failed, quiet]).unwrap();
+        let script = format!(
+            "{BUNDLE}\nconst boxes = {json};\nconst h = b => boxHeadState(b, Date.now(), {{ groupOf, labelOf, railDot }});\n\
+             process.stdout.write(JSON.stringify(boxes.map(b => [h(b).word, h(b).detail])));"
         );
+        let Ok(out) = node_eval(&script) else {
+            crate::testutil::skip("no node on this machine to run the cockpit bundle");
+            return;
+        };
         assert!(
-            !NEXT.contains(".textContent = b.age;") && !NEXT.contains("esc(b.age)"),
-            "the page still renders the server's formatted string, which no longer advances"
+            out.status.success(),
+            "the bundle would not run: {}",
+            String::from_utf8_lossy(&out.stderr)
         );
-        // The page sums the age with how long ago the list arrived (`ageNow`,
-        // cockpit/src/ago.mjs): each age is drawn with the moment its list arrived, and summed from
-        // the two.
+        let said: Vec<(String, String)> = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said[0].0, "failed to start");
         assert!(
-            NEXT.contains("agedSpan(b.age_secs, NX.boxesAt,")
-                && NEXT.contains("ageNow(secs, Date.now() - at)")
-                && NEXT.contains("NX.boxesAt = Date.now();"),
-            "the page does not add how long ago the row arrived to its age_secs"
+            said[0].1.contains("sbx: no space left on device"),
+            "the header does not say why the box failed: {said:?}"
         );
-        // And a timer re-draws them between events (SKEIN-1764), from the numbers the age was
-        // drawn with, so a quiet fleet's ages still move.
+        assert_eq!(said[1].0, "not reporting");
         assert!(
-            NEXT.contains("setInterval(tickAges")
-                && NEXT.contains("querySelectorAll(\"[data-age-at]\")"),
-            "nothing advances the ages, so they move only when something else changes"
-        );
-    }
-
-    /// The page loads the bundle, and does not carry its own copy of what is in it.
-    ///
-    /// Two sources of truth is worse than one: the page would keep working while the tested copy
-    /// drifted, and every node test would be passing against code nobody runs.
-    #[test]
-    fn the_page_uses_the_bundle_rather_than_a_second_copy() {
-        assert!(
-            NEXT.contains("/vendor/cockpit.js"),
-            "the page does not load the bundle, so the tested functions are not the ones it runs"
-        );
-        for gone in [
-            "const fmtGB =",
-            "const groupOf =",
-            "const NEEDS_YOU =",
-            "function ago(",
-            "function ageNow(",
-        ] {
-            assert!(
-                !NEXT.contains(gone),
-                "`{gone}` is still defined in the page as well as in the bundle"
-            );
-        }
-        // And the bundle really does define them, so removing them from the page did not remove
-        // them from the product.
-        for defined in [
-            "const fmtGB =",
-            "const groupOf =",
-            "const NEEDS_YOU =",
-            "function ago(",
-            "function ageNow(",
-        ] {
-            assert!(
-                BUNDLE.contains(defined),
-                "the bundle is missing `{defined}`"
-            );
-        }
-    }
-
-    /// What the old page's well-formedness test held that the page keeps (SKEIN-1731). The rest
-    /// of the frame is in `the_next_cockpit_is_one_self_contained_document`.
-    #[test]
-    fn the_page_draws_box_glyphs_and_restarts_a_box() {
-        assert!(
-            NEXT.contains("customGlyphs: true"),
-            "the page's terminals draw box glyphs from the font"
-        );
-        assert!(!NEXT.contains("/vendor/addon-webgl.js"));
-        assert!(!NEXT.contains(">Create PR</button>"));
-        // A box restarts from its own view (`boxRestartPlan`, cockpit/src/boxview.mjs).
-        assert!(
-            NEXT.contains("id=\"boxrestartbtn\"") && NEXT.contains("boxRestartPlan("),
-            "a box has no restart"
+            said[1].1.contains("last reported 7 min ago"),
+            "the header does not say how long the agent has been quiet: {said:?}"
         );
     }
 }

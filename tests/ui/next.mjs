@@ -87,6 +87,10 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify(["alpha", "beta",
 const bin = path.join(root, "bin");
 fs.mkdirSync(bin);
 const sbx = path.join(bin, "sbx");
+// The box's terminal: what is typed comes back through the PTY's echo and once more from the
+// loop, and the line `tty-size` is answered with the PTY's own size, as `stty` reads it.
+const attach = path.join(bin, "attach");
+writeExecutable(attach, `#!/bin/sh\nprintf '${READY}\\r\\n'\nwhile IFS= read -r l; do\n  case "$l" in\n    tty-size) echo "size $(stty size)" ;;\n    *) printf '%s\\n' "$l" ;;\n  esac\ndone\n`);
 writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
 // Unstamped records: `ensure_box_session` leaves such a box alone and the attach override runs.
 const listeners = [];
@@ -111,7 +115,7 @@ const { log } = await startServer({
     SKEIN_FLEET_ROOT: fleet,
     SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
     SKEIN_LS_CMD: `${sbx} ls --json`,
-    SKEIN_ATTACH_CMD: `printf '${READY}\\r\\n'; exec cat`,
+    SKEIN_ATTACH_CMD: `exec ${attach}`,
     PATH: `${bin}:${process.env.PATH}`,
     // Set and empty, so a server started inside a box does not add that box to the fixture's
     // fleet: `board::load_views` takes `$SANDBOX_VM_ID` as its own box unless this is set.
@@ -138,6 +142,12 @@ const screen = name => page.evaluate(n => {
   for (let i = 0; i < buf.length; i++) out.push(buf.getLine(i)?.translateToString(true) ?? "");
   return out.join("\n");
 }, name);
+
+// Every request the page makes, and what answered it, for the check at the end.
+const asked = [];
+page.on("request", r => asked.push({ url: r.url(), status: null, req: r }));
+page.on("response", r => { const a = asked.find(x => x.req === r.request()); if (a) a.status = r.status(); });
+page.on("websocket", ws => asked.push({ url: ws.url(), status: "ws" }));
 
 await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 
@@ -223,6 +233,32 @@ await check("what is typed reaches the box and its answer comes back", async () 
   // Once from the PTY's echo, once from `cat`.
   const twice = async () => ((await screen("alpha-main")).match(/hello-next/g) || []).length >= 2;
   if (!(await until(twice))) throw new Error(`the terminal shows ${JSON.stringify(await screen("alpha-main"))}`);
+});
+// What would make this fail: the page sending its resize frame in any shape but the one the
+// terminal route reads (`{ resize: { cols, rows } }`, box.js), or not sending one when the window
+// changes; the PTY then keeps the size it was opened at.
+await check("the box's terminal is the size the window gives it", async () => {
+  await page.setViewportSize({ width: 1100, height: 700 });
+  const size = () => page.evaluate(n => { const t = terms.get(n).term; return `${t.rows} ${t.cols}`; }, "alpha-main");
+  const before = await size();
+  if (!(await until(async () => (await size()) !== before))) throw new Error(`the terminal stayed ${before} in a smaller window`);
+  await page.locator("#place-box .thost.on .xterm").click();
+  let want = "";
+  const answered = async () => {
+    want = await size();
+    const said = [...(await screen("alpha-main")).matchAll(/^size (\d+ \d+)$/gm)].map(m => m[1]);
+    return said.at(-1) === want;
+  };
+  for (let i = 0; i < 3 && !(await answered()); i++) {
+    await page.keyboard.type("tty-size");
+    await page.keyboard.press("Enter");
+    await until(answered, 2000);
+  }
+  if (!(await answered())) {
+    const said = [...(await screen("alpha-main")).matchAll(/^size .*$/gm)].map(m => m[0]);
+    throw new Error(`the terminal is ${want} on the page and the box's PTY says ${JSON.stringify(said)}`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
 });
 
 console.log("\ntabs, keys and the palette");
@@ -427,6 +463,20 @@ await check("the wall notices the token arrive and opens the cockpit by itself",
   if (!gone) throw new Error(`the wall is still up: ${await visitor.locator("#noauth").innerText().catch(() => "(gone, but the rail is empty)")}`);
 });
 await visitorCtx.close();
+// What would make this fail: the page loading a script, a style or a font from anywhere but its
+// own server (it has to work with no network), or asking a route or an asset the server does not
+// have — the server answers such a path 404, and the page reports it as its own generic failure.
+await check("everything the page asks for is its own server's, and the server has it", () => {
+  const own = new URL(base).host;
+  const elsewhere = asked.filter(a => !/^(data|blob):/.test(a.url) && new URL(a.url).host !== own).map(a => a.url);
+  if (elsewhere.length) throw new Error(`the page asked another host: ${elsewhere.slice(0, 5).join(", ")}`);
+  const missing = asked.filter(a => a.status === 404).map(a => new URL(a.url).pathname);
+  if (missing.length) throw new Error(`the server has no ${[...new Set(missing)].join(", ")}`);
+  const routes = new Set(asked.map(a => new URL(a.url).pathname.replace(/^\/api\/boxes\/[^/]+\//, "/api/boxes/*/")));
+  for (const want of ["/vendor/cockpit.js", "/api/boxes", "/api/queue", "/api/events", "/api/boxes/*/terminal"]) {
+    if (!routes.has(want)) throw new Error(`the page never asked ${want}, so this check saw too little: ${[...routes].join(" ")}`);
+  }
+});
 await check("the page raised no errors", () => {
   page.seen.sayBlips();
   if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));
