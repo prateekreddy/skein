@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Run ONE test, N times, on a GitHub runner, and judge the runs against what was expected.
+
+`.github/workflows/try.yml` calls this; CONTRIBUTING.md, "Trying one test on CI", says how to use it.
+It exists so a lane proves a sabotage and loops a flake on the CI runner, the machine the suite is
+judged on, rather than on the owner's (SKEIN-1904).
+
+    python3 .github/try.py platform   the kernel and the Landlock ABI, so a skip is explained
+    python3 .github/try.py plan       read the request, check it, print it, keep it for `run`
+    python3 .github/try.py run        list what the filter names, run it N times, judge, summarise
+
+The request is `.ci-try.toml` at the root of the pushed branch, or, for a `workflow_dispatch`, the
+inputs (`TRY_BINARY`, `TRY_FILTER`, `TRY_EXACT`, `TRY_REPEATS`, `TRY_EXPECT` in the environment):
+
+    binary  = "lib"                     # or a tests/ binary by name: "cli_add_local"
+    filter  = "cockpit::tests::the_cockpit_bundle_is_not_stale"  # given after `--`
+    exact   = true                      # optional: pass `--exact`, so the filter is one full name
+    repeats = 3                         # 1 to 200
+    expect  = "pass"                    # or "fail": every run must fail ON A TEST, not a build or skip
+
+**A run's verdict is its exit status.** Output is read for one thing only: whether a failed run was a
+skip. The runs are made under `$SKEIN_TESTS_NO_SKIP`, so a guard that would have quietly returned
+panics instead, naming itself (`SKIPPED at …`, tests/common/mod.rs and src/testutil.rs). A skip is
+then neither a pass nor the failure a sabotage is meant to cause, so it satisfies neither `expect`.
+
+**A filter that matches nothing is refused, not passed.** `cargo test` given a filter that names no
+test runs zero tests and exits 0; three of those would read "3 of 3 passed". So the filter is listed
+first, and a list with no test in it, or with an `#[ignore]`d one (which would also run as nothing),
+stops the job before any run.
+"""
+
+import ctypes
+import json
+import os
+import platform as _platform
+import re
+import subprocess
+import sys
+import tomllib
+
+ROOT = os.getcwd()
+TRY_FILE = ".ci-try.toml"
+PLAN = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "try-plan.json")
+LOGS = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "try-logs")
+SUMMARY_BUDGET = 900_000  # GitHub refuses a step summary over 1 MiB
+SKIP_LINE = re.compile(r"(?m)^SKIPPED at \S+: ")
+
+
+def summary(text):
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a") as f:
+            f.write(text + "\n")
+
+
+def die(msg):
+    print(f"::error::{msg}")
+    summary(f"**try refused:** {msg}")
+    sys.exit(1)
+
+
+# --- platform ----------------------------------------------------------------------------------
+
+
+def landlock_abi():
+    """`landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`: syscall 444 on every
+    architecture, which answers the highest ABI the kernel speaks, or fails with ENOSYS (no such
+    syscall) or EOPNOTSUPP (built in and switched off at boot)."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    got = libc.syscall(ctypes.c_long(444), None, ctypes.c_size_t(0), ctypes.c_uint32(1))
+    if got >= 0:
+        return f"ABI {got}"
+    err = ctypes.get_errno()
+    return f"unavailable ({os.strerror(err)}, errno {err})"
+
+
+def do_platform():
+    kernel = _platform.release()
+    abi = landlock_abi()
+    lsm = ""
+    try:
+        with open("/sys/kernel/security/lsm") as f:
+            lsm = f.read().strip()
+    except OSError as e:
+        lsm = f"unreadable ({e.strerror})"
+    userns = ""
+    try:
+        with open("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") as f:
+            userns = f.read().strip()
+    except OSError:
+        userns = "no such key"
+    lines = [
+        f"kernel {kernel} ({_platform.machine()})",
+        f"Landlock: {abi}",
+        f"LSMs: {lsm}",
+        f"apparmor_restrict_unprivileged_userns: {userns}",
+    ]
+    for line in lines:
+        print(line)
+    summary("### The runner\n\n" + "\n".join(f"- {line}" for line in lines) + "\n")
+
+
+# --- plan --------------------------------------------------------------------------------------
+
+
+def read_request():
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        exact = os.environ.get("TRY_EXACT", "false").strip().lower()
+        return "the workflow_dispatch inputs", {
+            "binary": os.environ.get("TRY_BINARY", ""),
+            "filter": os.environ.get("TRY_FILTER", ""),
+            "exact": exact == "true",
+            "repeats": os.environ.get("TRY_REPEATS", ""),
+            "expect": os.environ.get("TRY_EXPECT", ""),
+        }
+    if not os.path.exists(TRY_FILE):
+        die(f"no {TRY_FILE} at the root of this branch; CONTRIBUTING.md, 'Trying one test on CI', shows one")
+    try:
+        with open(TRY_FILE, "rb") as f:
+            return TRY_FILE, tomllib.load(f)
+    except tomllib.TOMLDecodeError as e:
+        die(f"{TRY_FILE} is not TOML: {e}")
+
+
+def check(source, req):
+    known = {"binary", "filter", "exact", "repeats", "expect"}
+    extra = sorted(set(req) - known)
+    if extra:
+        die(f"{source} has keys this does not read: {', '.join(extra)} (it reads {', '.join(sorted(known))})")
+    binary = str(req.get("binary", "")).strip()
+    if binary in ("lib", "--lib"):
+        cargo = ["--lib"]
+        binary = "lib"
+    elif re.fullmatch(r"[a-z0-9_]+", binary):
+        if not (os.path.isfile(f"tests/{binary}.rs") or os.path.isfile(f"tests/{binary}/main.rs")):
+            die(f"binary = {binary!r}: there is no tests/{binary}.rs or tests/{binary}/main.rs")
+        cargo = ["--test", binary]
+    else:
+        die(f"binary = {binary!r}: give \"lib\", or a tests/ binary's name such as \"cli_add_local\"")
+    flt = str(req.get("filter", "")).strip()
+    if not flt or flt.startswith("-"):
+        die(f"filter = {flt!r}: give a test name or part of one, not empty and not a flag")
+    exact = req.get("exact", False)
+    if not isinstance(exact, bool):
+        die(f"exact = {exact!r}: true or false")
+    try:
+        repeats = int(req.get("repeats", ""))
+    except (TypeError, ValueError):
+        die(f"repeats = {req.get('repeats')!r}: a whole number from 1 to 200")
+    if not 1 <= repeats <= 200:
+        die(f"repeats = {repeats}: from 1 to 200")
+    expect = str(req.get("expect", "")).strip()
+    if expect not in ("pass", "fail"):
+        die(f"expect = {expect!r}: \"pass\" or \"fail\"")
+    return {"binary": binary, "cargo": cargo, "filter": flt, "exact": exact, "repeats": repeats, "expect": expect}
+
+
+def do_plan():
+    source, req = read_request()
+    plan = check(source, req)
+    with open(PLAN, "w") as f:
+        json.dump(plan, f)
+    what = f"`cargo test {' '.join(plan['cargo'])} -- {plan['filter']}{' --exact' if plan['exact'] else ''}`"
+    print(f"from {source}: {what}, {plan['repeats']} time(s), expecting every run to {plan['expect']}")
+    summary(f"### The request, from {source}\n\n{what}, **{plan['repeats']}** time(s), expecting every run to **{plan['expect']}**.\n")
+
+
+# --- run ---------------------------------------------------------------------------------------
+
+
+def test_args(plan):
+    return [plan["filter"]] + (["--exact"] if plan["exact"] else [])
+
+
+def listed(plan, *extra):
+    out = subprocess.run(
+        ["cargo", "test", "--locked", *plan["cargo"], "--", *test_args(plan), "--list", "--format", "terse", *extra],
+        capture_output=True,
+        text=True,
+    )
+    if out.returncode != 0:
+        print(out.stdout + out.stderr)
+        die(f"listing the tests failed (exit {out.returncode}), so nothing was run")
+    return [line[: -len(": test")] for line in out.stdout.splitlines() if line.endswith(": test")]
+
+
+def fence(text):
+    return "````text\n" + text.replace("````", "` ```") + "\n````"
+
+
+def do_run():
+    with open(PLAN) as f:
+        plan = json.load(f)
+    names = listed(plan)
+    if not names:
+        die(f"the filter {plan['filter']!r} names no test in {plan['binary']}, so every run would pass having run nothing")
+    ignored = listed(plan, "--ignored")
+    if ignored:
+        die(f"the filter names #[ignore]d tests, which a run skips and reports as ok: {', '.join(ignored)}")
+    print(f"the filter names {len(names)} test(s): {', '.join(names)}")
+
+    os.makedirs(LOGS, exist_ok=True)
+    env = dict(os.environ, SKEIN_TESTS_NO_SKIP="1")
+    cmd = ["cargo", "test", "--locked", *plan["cargo"], "--", *test_args(plan)]
+    runs = []  # (number, kind, exit status, log path)
+    for n in range(1, plan["repeats"] + 1):
+        log = os.path.join(LOGS, f"run-{n:03}.log")
+        with open(log, "w") as f:
+            got = subprocess.run(cmd, env=env, stdout=f, stderr=subprocess.STDOUT).returncode
+        if got == 0:
+            kind = "passed"
+        else:
+            with open(log, errors="replace") as f:
+                kind = "skipped" if SKIP_LINE.search(f.read()) else "failed"
+        runs.append((n, kind, got, log))
+        print(f"::group::run {n} of {plan['repeats']}: {kind} (exit {got})")
+        with open(log, errors="replace") as f:
+            sys.stdout.write(f.read())
+        print("::endgroup::")
+        sys.stdout.flush()
+
+    count = {k: sum(1 for r in runs if r[1] == k) for k in ("passed", "failed", "skipped")}
+    total = len(runs)
+    if plan["expect"] == "pass":
+        ok = count["passed"] == total
+        verdict = f"expected every run to pass; {count['passed']} of {total} did"
+    else:
+        ok = count["failed"] == total
+        verdict = f"expected every run to fail on a test; {count['failed']} of {total} did"
+    tests = ", ".join(f"`{n}`" for n in names)
+    head = f"## {'GREEN' if ok else 'RED'}: {count['passed']} of {total} passed"
+    parts = [
+        head,
+        "",
+        f"{tests} in `{plan['binary']}`: {count['passed']} passed, {count['failed']} failed, "
+        f"{count['skipped']} skipped (a skip is a `SKIPPED at` panic under `$SKEIN_TESTS_NO_SKIP`).",
+        "",
+        f"**{verdict}.** Every run's log is in this run's `try-logs` artifact.",
+        "",
+    ]
+    budget = SUMMARY_BUDGET - sum(len(p) for p in parts)
+    for n, kind, got, log in runs:
+        if kind == "passed":
+            continue
+        with open(log, errors="replace") as f:
+            text = f.read()
+        block = f"<details><summary>run {n}: {kind}, exit {got}</summary>\n\n{fence(text[-20000:])}\n\n</details>\n"
+        if len(block) > budget:
+            parts.append(f"(the remaining failing runs' output is in the artifact only: the summary is full)")
+            break
+        parts.append(block)
+        budget -= len(block)
+    summary("\n".join(parts))
+    print(f"{count['passed']} of {total} passed; {verdict}")
+    if not ok:
+        print(f"::error::{plan['binary']} {', '.join(names)}: {verdict}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    {"platform": do_platform, "plan": do_plan, "run": do_run}.get(cmd, lambda: sys.exit(f"usage: {sys.argv[0]} platform|plan|run"))()

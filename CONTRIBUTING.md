@@ -243,13 +243,15 @@ gate that reads the tree rather than running it), `test` (`submodule-check` and 
 `citation` (`citation-check`) and `coverage`, whose `noskip-check` step judges the log of that job's
 own run of the suite rather than running it again (SKEIN-1273) — because one job running them in turn
 took thirty minutes a push (SKEIN-1228); each gate is still one step in one job, so a red X still
-names it. Twenty-four of the workflow's `- run:` steps are not gates. Seven are in the `test` job and the
-same seven in `coverage`, the two set up alike so that a skip means the same in both: four
-prepare the machine, one builds the bubblewrap release pinned by its checksum in the workflow's
-`env:` (the runner's own is too old to overlay `~/.local`, SKEIN-1217), one proves bwrap actually
-works, one proves it is that release and that it overlays. One in `check` runs gitleaks — a release
+names it. Eleven of the workflow's `- run:` steps are not gates. None is in the `test` job or in
+`coverage`: both set up their machine with one composite action, `.github/actions/suite-machine`,
+so that a skip means the same in both — it installs tmux and node and Playwright's chromium, builds
+the bubblewrap release pinned there by its checksum (the runner's own is too old to overlay
+`~/.local`, SKEIN-1217), proves bwrap actually works, and proves it is that release and that it
+overlays; `try.yml` uses it too (SKEIN-1904). Two are in `check`: one runs gitleaks — a release
 pinned by its checksum, with `.gitleaks.toml` as its allow-list, and not a gate only because a
-contributor's machine has no gitleaks — and one in `citation` deepens the clone for the step after
+contributor's machine has no gitleaks — and one refuses a `.ci-try.toml`, below under "Trying one
+test on CI". One in `citation` deepens the clone for the step after
 it. Four are the `plugin` job: one reads the Claude Code release from `src/claude-code.version`,
 the one pin the fleet's rollout reads too (SKEIN-1380), one reads the TypeScript release from
 `src/typescript.version`, the one the fleet checks every claude version with (SKEIN-1396), one
@@ -266,7 +268,7 @@ holds one more that CI deliberately does not run. Both numbers below are checked
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 50
+grep -c '^      - run:' .github/workflows/ci.yml     # → 35
 tools/gates.sh --list | wc -l                        # → 25
 ```
 
@@ -763,7 +765,7 @@ no macOS job and no macOS binary, and nothing is published to crates.io. The sui
 with the exceptions in `GATED` (see "Be honest with yourself about what you can run" above), but no
 CI run stands behind that.
 
-**What CI runs.** `.github/workflows/ci.yml`, on every branch push and pull request, on
+**What CI runs.** `.github/workflows/ci.yml`, on every branch push but `try/**` and on every pull request, on
 `ubuntu-24.04` — named rather than `ubuntu-latest`, because the workflow argues from that image's
 bubblewrap and AppArmor defaults (SKEIN-1275):
 
@@ -801,6 +803,37 @@ does not also run it separately — and only if that is green does it build `ske
 tag that disagrees with `Cargo.toml`, and a binary that reports a dirty tree. The binaries link
 glibc from `ubuntu-24.04`, so they need 2.39 or newer. `skein-warden` is not in the archive: it runs
 on the host, not in a box, and building it stays `cargo build --release --workspace`.
+
+### Trying one test on CI
+
+A sabotage proof, or a flake you want looped, runs on GitHub's runner — the machine the suite is
+judged on — rather than on yours: `.github/workflows/try.yml` runs ONE test, N times, on any push to
+a `try/**` branch, and reports "N of M passed" with each failing run's output in the job summary
+(SKEIN-1904). Commit a `.ci-try.toml` at the root of a throwaway branch:
+
+```toml
+binary  = "lib"                    # or a tests/ binary by name, e.g. "cli_add_local"
+filter  = "cockpit::tests::the_cockpit_bundle_is_not_stale" # given after `--`
+exact   = true                     # optional: the filter is one test's full name
+repeats = 50                       # 1 to 200
+expect  = "pass"                   # or "fail"
+```
+
+```sh
+git push -f origin HEAD:refs/heads/try/<name>
+gh run list --workflow try.yml --branch try/<name> --limit 1
+git push origin --delete try/<name>          # when you have the answer
+```
+
+It builds once, then runs `cargo test` that many times under `$SKEIN_TESTS_NO_SKIP`, judging each
+run by its exit status. The job is green only when every run did what `expect` says: for `pass`,
+every run passed; for `fail` — a sabotage — every run failed on the test, and a build error, a
+skip, or a filter that names no test (or only `#[ignore]`d ones) is red rather than the failure you
+were waiting for. The runner's kernel and Landlock ABI are printed first, so a skip there comes with
+its explanation. `ci.yml` does not run on `try/**`, and its `check` job refuses a `.ci-try.toml`
+everywhere it does run, so the file cannot reach master. The same five fields are the workflow's
+inputs when it is started by hand on any branch, with no file (`gh workflow run try.yml --ref
+<branch> -f binary=lib -f filter=… -f repeats=3 -f expect=pass`).
 
 ## Licence
 
