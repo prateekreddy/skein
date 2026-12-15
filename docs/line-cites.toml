@@ -122,6 +122,10 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "std::env::var(\"SKEIN_NO_API_AUTH\").ok().as_deref(),"
 cited_by = ["docs/threat-model.md"]
 
+["src/asks.rs:302"]
+line = "/// The record is written first and the inbox line second, so a lost line leaves the box reading"
+cited_by = ["docs/designs/one-outbox.md"]
+
 ["src/bin/skein-server.rs:285"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-947 deleted the line along with the ssh_key setting, because skein in the fleet could not load a host key file, so there is no line left to re-point it at. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
@@ -248,6 +252,10 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/bin/skein-server/events.rs:62"]
 line = "skein::stream::Tick::PtyFreed => \"pty-freed\","
 cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/fleet.rs:88"]
+line = "let _ = skein::substrate::fleet_install(&asker, &id);"
+cited_by = ["docs/designs/one-outbox.md"]
 
 ["src/bin/skein-server/fleet.rs:232"]
 historical = "the survey records `GET /api/machine/sandboxes`'s refusal as it read it. SKEIN-1735 cut the route with the old page's foreign-sandbox display, so there is no line left to re-point it at."
@@ -791,6 +799,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "box_path=\"$HOME/.local/bin:/usr/local/share/npm-global/bin:$HOME/.repo-tools/tools/bin:$HOME/.cargo/bin:$HOME/.skein-bin:$PATH\""
 cited_by = ["docs/threat-model.md"]
 
+["src/box-session.sh:578"]
+line = "for f in \"$queue\"/*/*.json \"$queue\"/*.json; do"
+cited_by = ["docs/designs/one-outbox.md"]
+
 ["src/box-session.sh:1062"]
 line = "own_dir() {"
 cited_by = ["docs/threat-model.md"]
@@ -901,6 +913,14 @@ cited_by = ["docs/decisions/one-identity.md"]
 ["src/box-session.sh:3679"]
 line = "binds+=(--ro-bind-fd \"$new_fd\" \"$SSH_AUTH_SOCK\")"
 cited_by = ["docs/threat-model.md"]
+
+["src/box-session.sh:3931"]
+line = "out=$(\"$skein_launcher\" --request-write \"$skein_box\" \"$owner/$name\" \"pushing $branch\" 2>&1)"
+cited_by = ["docs/designs/one-outbox.md"]
+
+["src/box-session.sh:4377"]
+line = "export SKEIN_STATE=\"$state\""
+cited_by = ["docs/designs/one-outbox.md"]
 
 ["src/box-session.sh:4415"]
 line = "# No --unshare-pid: the pid recorded below has to be the pid skein sees from outside, or nsenter has"
@@ -1691,6 +1711,10 @@ cited_by = ["docs/modules.toml"]
 line = "match crate::warden_client::perform(&route.act(peer)) {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
+["src/mailbox.rs:272"]
+line = "&format!(\"{queue} request {id}, {outcome}\"),"
+cited_by = ["docs/designs/one-outbox.md"]
+
 ["src/memories.rs:193"]
 line = "history: home.join(\"memory-history\").join(repo),"
 cited_by = ["docs/designs/move-a-repo.md"]
@@ -1727,6 +1751,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "if !out.status.success() {"
 window = "let out = bounded_output(&mut command, \"the crossing\", timeout)?;\u000bif !out.status.success() {\u000blet detail = String::from_utf8_lossy(&out.stderr).trim().to_string();"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/queue.rs:292"]
+line = "lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, || {"
+cited_by = ["docs/designs/one-outbox.md"]
 
 ["src/queue.rs:545"]
 line = "fn box_row(view: &BoxView) -> Row {"
