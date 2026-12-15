@@ -413,8 +413,8 @@ test("a prompt's answers and a refused rule ask wake nothing", async ($, on) => 
   expect(b.files.has(SEEN)).toBe(false)
 })
 
-// What would make it fail: a disk ask's answer or refusal left to the next prompt, as a package
-// request's is, while the agent short of disk waits on it as on a question (SKEIN-1914); its
+// What would make it fail: a disk ask's answer or refusal left to the next prompt, as a restart
+// ask's is, while the agent short of disk waits on it as on a question (SKEIN-1914); its
 // `received`, `withdrawn` or `superseded` waking it, though each tells it only what it did; any of
 // them told twice. Watched: with the `disk` branch removed from `toldAnswer`, only the refusal
 // woke it; with the `disk` arm removed from `toldRefusal`, only the two answers did; with
