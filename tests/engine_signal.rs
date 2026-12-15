@@ -756,6 +756,7 @@ fn mod_not_loaded_is_said_of_the_current_session_only() {
         event: LaunchEvent::Started,
         at: now - 600,
         trust_env: None,
+        resume_failed: None,
     };
     let edge = |status: &str, ago: i64| Some((status.to_string(), now - ago));
     let ask = |engine: &EngineRead, launch: Option<&AgentLaunch>, edge: Option<(String, i64)>| {
@@ -1009,6 +1010,89 @@ fn write_edge(status: &Path, state: &str, ago: i64) {
         serde_json::json!({ "status": state, "ts": at.to_rfc3339(), "box": NAME }).to_string(),
     )
     .unwrap();
+}
+
+/// **A box whose `claude --continue` failed says so on its row while the new conversation runs**
+/// (SKEIN-1892): `interactive_resume`'s fallback writes the launch record's `started` again with
+/// `--continue`'s status as `resume_failed`, and the row carries that status, and nothing else
+/// about the row moves: the new session's state is its own.
+///
+/// What would make each line fail is said beside it. Every one is checked before the test fails.
+#[test]
+fn a_failed_resume_is_on_the_row_while_the_new_conversation_runs() {
+    let _env = common::env_lock();
+    let root = Scratch::boxes("skein-resume");
+    let mut pins = env_pins();
+    let status = fleet_with_the_box(&root, &mut pins);
+    write_edge(&status, "working", 60);
+    write_pane(&status, NAME, 0, &format!("_ {NAME}"), 46923, &busy_tail());
+    let launch = |event: &str, agent: &str, resume_failed: serde_json::Value| {
+        fs::write(
+            status.join(format!("{NAME}.agent.json")),
+            serde_json::json!({
+                "box": NAME,
+                "from": "launch",
+                "agent": agent,
+                "event": event,
+                "code": if event == "exited" { serde_json::json!(0) } else { serde_json::Value::Null },
+                "pid": 4242,
+                "resume_failed": resume_failed,
+                "ts": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let said = |r: &skein::board::BoxView| {
+        format!(
+            "{} from {}, resume_failed {:?}",
+            r.state, r.status_from, r.resume_failed
+        )
+    };
+    let mut wrong: Vec<String> = Vec::new();
+    let mut hold = |what: &str, got: String, want: &str| {
+        if got != want {
+            wrong.push(format!("{what}: `{got}`, not `{want}`"));
+        }
+    };
+
+    // Fails without `resume_failed` in `agent_launch`, or without it on the row.
+    launch("started", "claude", serde_json::json!(1));
+    hold(
+        "a new conversation where --continue exited 1",
+        said(&row()),
+        "working from screen, resume_failed Some(1)",
+    );
+    // The control: the same record without the field.
+    launch("started", "claude", serde_json::Value::Null);
+    hold(
+        "a session that resumed",
+        said(&row()),
+        "working from screen, resume_failed None",
+    );
+    // Once the new session exits, its exit is the last word. Fails if the field is read from any
+    // event rather than a `started` one.
+    launch("exited", "claude", serde_json::json!(1));
+    hold(
+        "the new session, exited",
+        said(&row()),
+        "ended from launcher, resume_failed None",
+    );
+    // Fails if the row does not compare the record's agent with its own.
+    launch("started", "codex", serde_json::json!(1));
+    hold(
+        "another runtime's record",
+        said(&row()),
+        "working from screen, resume_failed None",
+    );
+    // A status only: what no shell exits with is no claim.
+    launch("started", "claude", serde_json::json!(0));
+    hold(
+        "a status of 0",
+        said(&row()),
+        "working from screen, resume_failed None",
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// **An agent process its own shell says is gone is `ended` on the board, with its exit status,

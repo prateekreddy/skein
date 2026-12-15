@@ -10,6 +10,11 @@
 #
 #   box-launch.sh started <agent> [<pid>]  the agent's command is about to run, from the shell
 #                                          <pid>, which is then watched (below)
+#   box-launch.sh started <agent> <pid> <code>
+#                                          the same shell's `claude --continue` exited <code>, so
+#                                          the agent it starts now is a new conversation
+#                                          (SKEIN-1892, `runtime::RUNTIME_ADAPTERS`); the record
+#                                          says it as "resume_failed", and no second watcher is left
 #   box-launch.sh exited  <agent> <code>   it returned, with that exit status
 #   box-launch.sh closed  <agent> <pid>    the shell <pid> is gone without saying `exited`: its
 #                                          session was closed under it (SKEIN-1693)
@@ -48,6 +53,7 @@ extra=''
 # Code 2.1.332, docs/inventory.md §9.1); the other three spellings are assumed, not measured.
 on() { case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in 1 | true | yes | on) echo 1 ;; *) echo 0 ;; esac; }
 pid=''
+resumed=''
 case "$event" in
   started)
     code=null
@@ -55,6 +61,10 @@ case "$event" in
     case "$pid" in *[!0-9]*) pid='' ;; esac
     [ -z "$pid" ] || extra=",\"pid\":$pid"
     extra="$extra,\"env\":{\"CLAUDE_CODE_SANDBOXED\":$(on "${CLAUDE_CODE_SANDBOXED:-}"),\"CLAUDE_CODE_IGNORE_PERSISTED_TRUST\":$(on "${CLAUDE_CODE_IGNORE_PERSISTED_TRUST:-}")}"
+    # A status, and only a number: the words the board says of it are skein's own.
+    resumed="${4:-}"
+    case "$resumed" in *[!0-9]*) resumed='' ;; esac
+    [ -z "$resumed" ] || extra="$extra,\"resume_failed\":$resumed"
     ;;
   exited) case "$code" in '' | *[!0-9]*) exit 0 ;; esac ;;
   closed | watch)
@@ -112,7 +122,8 @@ if printf '{"box":"%s","from":"launch","agent":"%s","event":"%s","code":%s%s,"ts
 else
   rm -f "$tmp" 2>/dev/null
 fi
-if [ "$event" = started ] && [ -n "$pid" ]; then
+# A `started` that says a failed resume is the same shell again, whose watcher is already there.
+if [ "$event" = started ] && [ -n "$pid" ] && [ -z "$resumed" ]; then
   s=''
   command -v setsid >/dev/null 2>&1 && s=setsid
   $s bash "$0" watch "$agent" "$pid" </dev/null >/dev/null 2>&1 9>&- &

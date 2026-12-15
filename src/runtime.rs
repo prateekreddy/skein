@@ -96,16 +96,23 @@ pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[RuntimeAdapter {
     // conversation and every job it scheduled are gone: measured on 2.1.332, a resumed session
     // gets its `CronCreate` jobs back from the transcript, and every job is session-only, even
     // one asked for with `durable: true` ("not written to disk, dies when Claude exits"). So the
-    // fallback says so twice: a line in the pane for the person, with `--continue`'s status,
-    // and `resume_failed_note!` in the new session's system prompt for the agent. The note
-    // goes by `--append-system-prompt` rather than a file the plugin reads, because this shell
-    // is the one place that knows the resume failed, the flag reaches a session given either
-    // variant of the plugin, and there is no file left behind for a later session to misread.
-    // It sends no turn: the session waits at its prompt as before.
+    // fallback says so three times: a line in the pane for the person, with `--continue`'s
+    // status, and `resume_failed_note!` in the new session's system prompt for the agent. The
+    // note goes by `--append-system-prompt` rather than a file the plugin reads, because this
+    // shell is the one place that knows the resume failed, the flag reaches a session given
+    // either variant of the plugin, and there is no file left behind for a later session to
+    // misread. It sends no turn: the session waits at its prompt as before.
+    //
+    // And the third time to the board (SKEIN-1892): `skein_launch started claude $$ <status>`,
+    // the launch guard's own function ([`guarded_agent_command`], which every attach shell runs
+    // this under), writes the launch record again for the same shell with the status as
+    // `resume_failed`, which the row says while this new session runs and which its exit or a
+    // closed session replaces. The status is kept first: `echo` sets `$?`.
     interactive_resume: concat!(
-        "claude --name '{box}' --plugin-dir {plugin} --continue || { ",
-        "echo \"skein: claude --continue exited $?, so this is a new conversation. ",
+        "claude --name '{box}' --plugin-dir {plugin} --continue || { skein_continue=$?; ",
+        "echo \"skein: claude --continue exited $skein_continue, so this is a new conversation. ",
         "Anything an earlier one scheduled did not come back.\"; ",
+        "skein_launch started claude $$ \"$skein_continue\"; ",
         "claude --name '{box}' --plugin-dir {plugin} --append-system-prompt '",
         resume_failed_note!(),
         "'; }"
@@ -1196,5 +1203,123 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// **A resume that failed is on the launch record while the new conversation runs**
+    /// (SKEIN-1892), as `resume_failed`, `--continue`'s exit status, on a `started` by the same
+    /// shell; a resume that worked leaves no such field.
+    ///
+    /// The resolved `interactive_resume` inside the real guard, run by `sh` the way tmux runs it,
+    /// with the plugin's own `box-launch.sh` and `box-self.sh` where the guard looks for them and
+    /// the store found the way a box finds it. A stub `claude` exits 7 for `--continue` when told
+    /// to fail, and otherwise copies the record as it stands while it runs, since the guard's
+    /// `exited` replaces it once it returns.
+    ///
+    /// **What makes it fail:** the fallback not calling `skein_launch` (the record still says the
+    /// first `started`, with no `resume_failed`); the status taken after the `echo` (0, which
+    /// `box-launch.sh` writes and the reader refuses); `box-launch.sh` not writing the fourth word;
+    /// or the second `started` naming another shell than the first.
+    #[test]
+    fn a_failed_resume_is_on_the_launch_record_while_the_new_session_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+        let dir = crate::testutil::tempdir();
+        let dir: &Path = dir.as_ref();
+        let script = |path: &Path, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let probe = dir.join(".box-script/fleet/.skein/plugin-turn-state/probe");
+        script(&probe.join("box-launch.sh"), crate::probes::PROBE_LAUNCH_SH);
+        script(&probe.join("box-self.sh"), crate::probes::BOX_SELF_SH);
+        let store = dir.join("store");
+        let project = dir.join(".box-script/project");
+        std::fs::create_dir_all(store.join("skein")).unwrap();
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(store.join("skein"), project.join(".claude/skein")).unwrap();
+        let record = store.join("status/thing-x.agent.json");
+        let seen = dir.join("seen.json");
+        let first = dir.join("first.json");
+        let command = guarded_agent_command(
+            "claude",
+            &for_box_with(
+                runtime_adapter("claude").unwrap().interactive_resume,
+                "thing-x",
+                "/p",
+            ),
+        );
+        let run = |continue_fails: bool| -> [serde_json::Value; 3] {
+            for path in [&record, &seen, &first] {
+                let _ = std::fs::remove_file(path);
+            }
+            let fail = if continue_fails { 7 } else { 0 };
+            script(
+                &dir.join("bin/claude"),
+                &format!(
+                    "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --continue ] && [ {fail} != 0 ] && \
+                     {{ cat '{record}' >'{first}'; exit {fail}; }}; done\n\
+                     cat '{record}' >'{seen}'\nexit 0\n",
+                    record = record.display(),
+                    first = first.display(),
+                    seen = seen.display()
+                ),
+            );
+            let out = crate::testutil::box_shell(dir)
+                .arg("-c")
+                .arg(format!("sh -c {}", crate::util::sh_quote(&command)))
+                .env("SKEIN_BOX", "thing-x")
+                .env(
+                    "PATH",
+                    format!("{}:/usr/local/bin:/usr/bin:/bin", dir.join("bin").display()),
+                )
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "the guarded resume failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let read = |path: &Path| {
+                std::fs::read_to_string(path)
+                    .ok()
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or(serde_json::Value::Null)
+            };
+            [read(&first), read(&seen), read(&record)]
+        };
+
+        let [before, running, after] = run(true);
+        assert_eq!(
+            (
+                running["event"].as_str(),
+                running["agent"].as_str(),
+                running["resume_failed"].as_i64(),
+                running["pid"].is_u64(),
+            ),
+            (Some("started"), Some("claude"), Some(7), true),
+            "while the new conversation ran, the record did not say the resume failed: {running}"
+        );
+        assert_eq!(
+            (before["event"].as_str(), before.get("resume_failed")),
+            (Some("started"), None),
+            "the guard's own start, before --continue ran: {before}"
+        );
+        assert_eq!(
+            running["pid"], before["pid"],
+            "the failed resume was said by another shell than the one that started the agent"
+        );
+        assert_eq!(
+            (after["event"].as_str(), after["code"].as_i64()),
+            (Some("exited"), Some(0)),
+            "the new session's exit is the last word: {after}"
+        );
+
+        let [_, running, _] = run(false);
+        assert_eq!(
+            (running["event"].as_str(), running.get("resume_failed")),
+            (Some("started"), None),
+            "a resume that worked was said to have failed: {running}"
+        );
     }
 }

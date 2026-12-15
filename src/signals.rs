@@ -270,6 +270,12 @@ pub struct AgentLaunch {
     /// agent's environment, as a `started` record says them (SKEIN-1705). `None` for any other
     /// event and for a record from before the field.
     pub trust_env: Option<TrustEnv>,
+    /// The status `claude --continue` exited with, when a `started` record says the agent now
+    /// running is the new conversation `interactive_resume` fell back to (SKEIN-1892). `None` for
+    /// any other event, for a resume that worked, and for a record from before the field. A
+    /// status only, 1 to 255: the words the row says of it are skein's, so a box that writes it
+    /// can make its row say no more than that its conversation started new.
+    pub resume_failed: Option<i64>,
 }
 
 /// [`AgentLaunch::trust_env`]: measured on Claude Code 2.1.332 (docs/inventory.md §9.1),
@@ -340,10 +346,16 @@ pub(crate) fn agent_launch(name: &str) -> Option<AgentLaunch> {
                 ignore_persisted_trust: set(env, "CLAUDE_CODE_IGNORE_PERSISTED_TRUST")?,
             })
         });
+    let resume_failed = v
+        .get("resume_failed")
+        .filter(|_| event == LaunchEvent::Started)
+        .and_then(serde_json::Value::as_i64)
+        .filter(|code| (1..=255).contains(code));
     Some(AgentLaunch {
         agent: v.get("agent")?.as_str()?.to_string(),
         event,
         trust_env,
+        resume_failed,
         at: DateTime::parse_from_rfc3339(v.get("ts")?.as_str()?)
             .ok()?
             .timestamp(),

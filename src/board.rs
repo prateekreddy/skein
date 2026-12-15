@@ -367,6 +367,11 @@ pub fn load_views() -> Vec<BoxView> {
                 (true, None) if unreadable.is_some() => Vec::new(),
                 (true, None) => vec!["launcher".to_string()],
             };
+            // A new conversation where `--continue` failed (SKEIN-1892): this runtime's record only.
+            let resume_failed = launch
+                .as_ref()
+                .filter(|l| l.agent == agent)
+                .and_then(|l| l.resume_failed);
             BoxView {
                 name: name.clone(),
                 state,
@@ -421,6 +426,7 @@ pub fn load_views() -> Vec<BoxView> {
                 disk_limit_mb: usage
                     .get(&name)
                     .and(Name::new(&name).and_then(|name| box_disk_limit(&name))),
+                resume_failed,
             }
         })
         .collect();
@@ -649,6 +655,14 @@ pub struct BoxView {
     pub disk_mb: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_limit_mb: Option<u64>,
+    /// The status `claude --continue` exited with, while the agent running is the new conversation
+    /// `interactive_resume` started in its place (SKEIN-1892): the launch record's `started`, as
+    /// [`crate::signals::AgentLaunch::resume_failed`] reads it, for this box's runtime. `None` once
+    /// that session exits or its session is closed, since the record then says that instead, and
+    /// after a restart that resumed. The state and the headline are not changed by it: the cockpit
+    /// says it on the row's hint line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_failed: Option<i64>,
 }
 
 #[cfg(test)]
