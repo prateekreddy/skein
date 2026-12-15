@@ -232,16 +232,24 @@ function fixtureTmuxDir(base) {
  * **A fleet that has Claude Code rolled out**, so a box this suite starts goes past
  * `versions::ensure_claude` instead of fetching the floor from npm and testing skein's mod against
  * it (SKEIN-1382): on CI the onboarding suite's first start did exactly that, reached the registry,
- * and failed the test it could not run in a fixture. The entry is an empty directory of the depot,
- * so the launcher binds no command from it and the box runs the fixture's agent, as before. A
- * record the suite wrote itself is left alone.
+ * and failed the test it could not run in a fixture. The entry is laid out as npm lays one out,
+ * the package under `lib/node_modules` and `bin/claude` a relative link into it, because a start
+ * hands over only an entry a box can be given (`versions::cli_is_bindable`, SKEIN-1967): an empty
+ * directory reads as no rollout, and the start goes to fetch one. The box still runs the fixture's
+ * agent. A record the suite wrote itself is left alone.
  */
 function plantClaudeRollout(env) {
   const record = path.join(env.SKEIN_HOME, "versions.json");
   if (fs.existsSync(record)) return;
   const floor = fs.readFileSync(path.join(REPO, "src", "claude-code.version"), "utf8").trim();
   const entry = `claude@${floor}`;
-  fs.mkdirSync(path.join(env.SKEIN_FLEET_ROOT, ".skein", "depot", "agent-cli", entry), { recursive: true });
+  const at = path.join(env.SKEIN_FLEET_ROOT, ".skein", "depot", "agent-cli", entry);
+  const pkg = "@anthropic-ai/claude-code";
+  const program = path.join(at, "lib", "node_modules", pkg, "bin", "claude.exe");
+  fs.mkdirSync(path.dirname(program), { recursive: true });
+  fs.writeFileSync(program, `#!/bin/sh\necho '${floor} (Claude Code)'\n`, { mode: 0o755 });
+  fs.mkdirSync(path.join(at, "bin"), { recursive: true });
+  fs.symlinkSync(`../lib/node_modules/${pkg}/bin/claude.exe`, path.join(at, "bin", "claude"));
   fs.mkdirSync(env.SKEIN_HOME, { recursive: true });
   fs.writeFileSync(record, JSON.stringify({ current: { claude: { entry, previous: null, at: 0 } } }));
 }
