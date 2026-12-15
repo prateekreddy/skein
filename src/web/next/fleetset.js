@@ -72,8 +72,8 @@ function fsTakePeers(answer) {
 
 // The peers' statuses, asked again when the event stream names `/api/machine/peers` (SKEIN-1938):
 // the server does at each look at the paired machines, which is what moves a row's "seen 12 s ago",
-// when a machine asks this one, and when a pairing is made or forgotten from either side. It used to
-// be asked every ten seconds. Only while Fleet is on screen, and only their block redrawn, so a field
+// when a machine asks this one, and when a pairing is made or forgotten from either side; nothing
+// asks on a timer. Only while Fleet is on screen, and only their block redrawn, so a field
 // being typed in elsewhere on the page keeps its focus and its text.
 async function fsPeersAgain() {
   if (!fsEl || fsEl.hidden || !FS.settings || FS.forget.busy) return;

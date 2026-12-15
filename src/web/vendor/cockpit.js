@@ -6,7 +6,7 @@
 // reimplementation agrees with the code right up until one of them changes.
 
 // ── addrepo.mjs ──
-// Adding a repo at /next is a dialog over the app (SKEIN-1603, screen 5): pick a repo an identity
+// Adding a repo is a dialog over the app (SKEIN-1603, screen 5): pick a repo an identity
 // can reach on GitHub, or make a new one there, or paste a URL, or make one that lives only on
 // this machine (SKEIN-1660); then the repo is added and its first box made, each step said as it
 // happens. Pure: the page (src/web/next/repo-add.js) asks the
@@ -289,8 +289,8 @@ function ageNow(secs, sinceMs) {
 
 // A moment the server wrote as UTC (`2026-09-24T10:12:00Z`), in the reader's own time zone.
 //
-// Every request and mailbox time used to be the server's string with its `T` and `Z` cut off, which
-// is UTC printed with nothing left on it to say so — read, naturally, as local time, and wrong by
+// Every request and mailbox time is drawn through this. The server's string with its `T` and `Z`
+// cut off is UTC with nothing left on it to say so — read, naturally, as local time, and wrong by
 // the reader's whole offset (SKEIN-1264). `short` is the clock time alone, for a line that already
 // sits under a dated one. Something that is not a time comes back as it was, never as "Invalid Date".
 function localStamp(iso, short = false) {
@@ -354,7 +354,7 @@ function repoTrackerOffer(rec, connections) {
 }
 
 // ── attach.mjs ──
-// Attaching files to a box's agent at /next (SKEIN-1721): the words and the handover, as leaf
+// Attaching files to a box's agent (SKEIN-1721): the words and the handover, as leaf
 // functions. The uploading and the terminal are src/web/next/box-attach.js.
 
 // Where a slow attach's time actually went, as a clause to hang off what the page says. Empty when
@@ -397,14 +397,14 @@ function attachHandover(paths) {
 }
 
 // ── boxview.mjs ──
-// A box's view at /next (SKEIN-1593): its header line, its tabs, the paths its Files tab walks, and
+// A box's view (SKEIN-1593): its header line, its tabs, the paths its Files tab walks, and
 // its settings with when each one takes effect.
 //
 // Plan 1.7 and the agreed screens 2 (a box) and 12 (a box's settings). Leaf functions only, like
 // every module here: `groupOf`, `labelOf` and `railDot` are the caller's to pass, so the header and
 // the rail read a state with one definition of it.
 
-// The tabs, in the drawn order. Session and Diff from the current cockpit are not carried over.
+// The tabs, in the drawn order.
 const BOX_PANES = [
   { key: "agent", label: "Agent" },
   { key: "shell", label: "Shell" },
@@ -679,7 +679,7 @@ function boxSettingRows(cur, connections = []) {
     key: "privileged", label: "skein developer box", when: BOX_SETTING_WHEN.privileged, kind: "switch",
     value: !!c.privileged,
     hint: c.privileged
-      // Every grant, named where the switch is (SKEIN-1763), as the old page's switch named them.
+      // Every grant, named where the switch is (SKEIN-1763).
       // The mount cover is the one a person cannot discover by using the box: it is what keeps
       // other boxes' folders and the fleet agent's token out of an ordinary box.
       ? "For developing and debugging skein itself: it reads every other box's credentials and conversations, "
@@ -853,7 +853,7 @@ function destroyNotice(name, answer) {
 
 // ---------- Restart (SKEIN-1720) ----------
 //
-// **One Restart, and skein chooses** (SKEIN-1326, the owner's call), as on the old page. Restarting
+// **One Restart, and skein chooses** (SKEIN-1326, the owner's call). Restarting
 // the agent alone leaves the box in the namespace it was born with (its mounts, its isolation, where
 // `~/shared` points), and those are built only when the whole box starts. So a box whose row reads
 // `cover: "older"` (started before a decision skein would now make differently; `stale` says which,
@@ -951,7 +951,7 @@ function boxRestartPlan(box, groupOf, also = []) {
 }
 
 // ── firstrun.mjs ──
-// First run at /next (SKEIN-1606, plan 2.9, screen 9): six steps, each ticked from what the
+// First run (SKEIN-1606, plan 2.9, screen 9): six steps, each ticked from what the
 // server already reports, so leaving and coming back carries on from where it was. Pure: the page
 // (src/web/next/firstrun.js) asks the routes and draws what these say.
 //
@@ -1159,7 +1159,8 @@ function firstRunIdentityBody(name, commitsAs) {
 //
 // Leaf functions only (cockpit/build.mjs concatenates this file into the page's one script):
 // `groupOf` and `labelOf` are the caller's to pass. Every name here starts with `fleet` or `fl`,
-// because the bundle is one global scope (the old page's `jobs.mjs` declared `cores` and `gb`).
+// because the bundle is one global scope, where a short name such as `cores` or `gb` is easily
+// declared twice.
 
 const flNum = x => typeof x === "number" && Number.isFinite(x);
 
@@ -1510,7 +1511,7 @@ function fleetSandbox(view) {
 }
 
 // ── fleetset.mjs ──
-// Settings → Fleet at /next (SKEIN-1729): what this sandbox has, what the next one is made with and
+// Settings → Fleet (SKEIN-1729): what this sandbox has, what the next one is made with and
 // the host line that makes it, and the settings every box shares, which the owner kept (the swap's
 // Q3, 2026-12-11): per-box memory ceilings and applying them to running boxes, the default disk
 // share, the two day counts, the browser store budget, skein in every agent's session, and Claude
@@ -2024,10 +2025,9 @@ function sandboxSize(r, fmt) {
 // Which open tabs name a box the fleet no longer has (SKEIN-1776).
 //
 // **An empty list is not evidence.** The server answers with an empty, or the last good, list
-// while `sbx ls` is slow or failing, and the current cockpit once read such an answer as "none of
-// these boxes exist any more", dropped every tab, and saved that over the only record of them
-// (`openPending` in the old page's board.js, and tests/ui/tabs.mjs for the story). So the same rule
-// here: nothing is given up while the fleet lists no box at all — which is also what "not loaded
+// while `sbx ls` is slow or failing; read as "none of these boxes exist any more", such an answer
+// would drop every tab and save that over the only record of them (tests/ui/tabs.mjs). So nothing
+// is given up while the fleet lists no box at all — which is also what "not loaded
 // yet" looks like — and a box missing from a list that does name boxes is gone.
 //
 // **Only a box the page has known goes.** `known` is every box this page has seen listed, plus the
@@ -2089,8 +2089,7 @@ const labelOf = s =>
 //
 // Every field the environment can hold is a switch, and a switch can only be held OFF, because an
 // environment variable may only turn things off (`config::env_holds_off`). The one left is
-// `box_plugin`: AI enrichment, review summaries and the review model went with the old page
-// (SKEIN-1735).
+// `box_plugin`, the only such switch the environment can hold (SKEIN-1735).
 
 function heldNote(field, held) {
   const name = held && held[field];
@@ -3302,10 +3301,8 @@ const FLEET = {
 // the fleet's own `keys` action because the key sheet is one surface whichever pane asks for it
 // (and `⌘K`/`⌘N` never reach either table — they are decided before the guard).
 //
-// **One table, and now one mode.** This block used to say the table served two — a queue and a
-// reading view of skein's own — with the page dispatching each action by whichever was showing.
-// CKP-7 removed the reading view, so `where.pane === "review"` names a single surface and there is
-// no second mode for a key to mean something else in. Four entries are deliberate and are stated
+// **One table, and one mode.** `where.pane === "review"` names a single surface, so there is no
+// second mode for a key to mean something else in. Four entries are deliberate and are stated
 // because an odd line is otherwise indistinguishable from a forgotten one:
 //   * `m` (merge) is UNBOUND. It is the one act that cannot be undone from this pane, and on a
 //     surface used thirty times a day one letter must not land a commit on a base branch. The
@@ -3422,7 +3419,7 @@ function shortcutFor(event, where) {
   return FLEET[key] || null;
 }
 
-// ---- /next's own plain keys (SKEIN-1759) -------------------------------------------------------
+// ---- the page's own plain keys (SKEIN-1759) ----------------------------------------------------
 //
 // **⌘N does not reach a page in an ordinary browser tab.** Chromium handles a "reserved" command
 // before the page sees the key, and IDC_NEW_WINDOW is one (`kReservedCommandIds` in
@@ -3435,13 +3432,12 @@ function shortcutFor(event, where) {
 // browser delivers, and ⌘N stays bound for where it does arrive. A plain letter is behind the
 // guard like every fleet key: typed into a terminal or a field it is the terminal's or the field's.
 //
-// /next's alone: the current cockpit's dispatcher does not act on it, and its sheet is built from
-// FLEET, so putting `n` there would list a key that page ignores.
+// Kept out of FLEET, which `shortcutFor` and `keySheet` read: `n` is the page's alone.
 const NEXT_PLAIN = {
   n: "new-box",
 };
 
-// What a key means on /next: everything `shortcutFor` says, and failing that one of NEXT_PLAIN —
+// What a key means on the page: everything `shortcutFor` says, and failing that one of NEXT_PLAIN —
 // never while a dialog is open, somebody is typing, or a modifier is held.
 function nextShortcutFor(event, where) {
   const action = shortcutFor(event, where);
@@ -3591,10 +3587,10 @@ function platformKeys(text, mac) {
 }
 
 
-// ---- the key sheet of the new cockpit at /next (SKEIN-1727) ---------------------------------
+// ---- the page's key sheet (SKEIN-1727) ------------------------------------------------------
 //
-// **Only what /next acts on.** `keySheet` above is the current cockpit's, and most of what it lists
-// — the board's j/k, `d`, the review queue — is not bound on /next. A sheet that lists a key the
+// **Only what the page acts on.** `keySheet` above lists every key the tables bind, and most of
+// them — the board's j/k, `d`, the review queue — the page does not act on. A sheet that lists a key the
 // page ignores teaches a reflex that does nothing, so this one takes `acts`, the actions the
 // page's dispatcher actually handles (the keys of `NX_KEY_ACTS` in src/web/next/boot.js), and a
 // row appears only when its action is among them. The keys come from the same tables, so a key
@@ -4041,9 +4037,9 @@ function loginLive(health, runtime) {
 }
 
 // ── mailbox.mjs ──
-// The mailbox at /next, read only (SKEIN-1726): what each message between boxes says, who it is
+// The mailbox, read only (SKEIN-1726): what each message between boxes says, who it is
 // from as far as skein can tell, and who it was for. Pure: the page part (src/web/next/mailbox.js)
-// asks `GET /api/mailbox` and draws what these say. Nothing is sent from /next.
+// asks `GET /api/mailbox` and draws what these say. Nothing is sent from the page.
 
 // Who a message was for, in words. `broadcast`, `all-projects` and `project:<id>` are the
 // addresses `src/mailbox.rs` reads as more than one box; anything else is one box's name.
@@ -4082,7 +4078,7 @@ function mailboxCount(rows) {
 }
 
 // ── memories.mjs ──
-// A repo's memory files at /next (SKEIN-1648): what the list shows, what each step of a file's
+// A repo's memory files (SKEIN-1648): what the list shows, what each step of a file's
 // history says, what a delete would cost, and whether an answer is still about what is on screen.
 // Pure: the page (src/web/next/memories.js) asks the routes and draws what these say. skein does
 // not own the format of a memory, so nothing here reads inside a file; the one name it knows is the
@@ -4302,9 +4298,8 @@ const boxNameFor = (repoId, branch) => `${repoId}-${slug(branch)}`;
 // ── palette.mjs ──
 // The command palette's matching: which commands a typed query keeps, in what order.
 //
-// The rule is the old page's (`fuzzy` in its panels.js): every character of the
-// query appears in the label, in order, ignoring case. Moved here so the new cockpit's palette is
-// the same palette and can be tested without a page.
+// The rule: every character of the query appears in the label, in order, ignoring case. Here
+// rather than in the page so it can be tested without one.
 
 function paletteFuzzy(q, s) {
   q = String(q || "").toLowerCase();
@@ -4478,15 +4473,13 @@ function railOrder(tree) {
 }
 
 // ── reconnect.mjs ──
-// A box's terminal on /next after its socket closes: what it does next by itself, and what it says
+// A box's terminal after its socket closes: what it does next by itself, and what it says
 // meanwhile (SKEIN-1730). Leaf functions only; box.js keeps the timers and the sockets.
 //
-// Carried from the old page (its `board.js`, `RECOVERY`, `scheduleRetry`,
-// `showRecovery`), with one change the owner made (docs/designs/cockpit-swap.md Q2): **a terminal
-// that simply dropped now reconnects by itself** on the same backoff `retry` uses, where the old
-// page put up "click to reconnect" and waited. What did not come across is the strip under a pane
-// waiting for a slot or for its box: the server's own sentence in the terminal already says it
-// reopens on its own, and the pane then does.
+// **A terminal that simply dropped reconnects by itself** on the same backoff `retry` uses
+// (docs/designs/cockpit-swap.md Q2, the owner's call), rather than waiting for a click. A pane
+// waiting for a slot or for its box has no strip of its own: the server's own sentence in the
+// terminal already says it reopens on its own, and the pane then does.
 //
 // The server's half is `src/bin/skein-server/terminal.rs`: `CLOSE_NOTHING_TO_RECONNECT` (4001) on
 // every close skein writes on purpose, and the first word of its reason (`AFTER_*`) saying what the
@@ -4606,7 +4599,7 @@ function termMayTry(lastTriedAt, now) {
 }
 
 // ── repopage.mjs ──
-// A repo's page at /next (SKEIN-1604, screen 4; its Remove is screen 11): which of the fleet's
+// A repo's page (SKEIN-1604, screen 4; its Remove is screen 11): which of the fleet's
 // boxes are this repo's, when each of its settings takes effect, and what removing it would lose.
 // Pure: the page (src/web/next/repo.js) asks the routes and draws what these say.
 
@@ -5075,7 +5068,7 @@ function trkBoxWire(cur, running) {
 }
 
 // ── txfind.mjs ──
-// Searching a box's transcript on /next (SKEIN-1722): what the search asks, and what its answer
+// Searching a box's transcript (SKEIN-1722): what the search asks, and what its answer
 // says, as functions the page draws from.
 //
 // The search itself is the server's (`transcript::search_transcript`, GET
@@ -5130,10 +5123,9 @@ function txFindRanges(text, q) {
 }
 
 // ── update.mjs ──
-// Settings → Update on /next (SKEIN-1724): skein's own build, and the versions boxes start on.
+// Settings → Update (SKEIN-1724): skein's own build, and the versions boxes start on.
 //
-// The old page's pane (its boot.js, `loadUpdate` to `tailUpdate`), with what it
-// decides moved here so it can be called: which revisions disagree, how a revision is cut, what a
+// What the pane decides, here so it can be called: which revisions disagree, how a revision is cut, what a
 // refused token or a refused restart says, when a quiet log counts as no progress, and which
 // version rows offer a press. The page (src/web/next/update.js) fetches, polls and draws.
 //
@@ -5728,9 +5720,8 @@ function usageHtml(u, nowMs, esc, note) {
 
   // The insight, on screen rather than in a `title`.
   //
-  // Put in the open deliberately, and SKEIN-486's incident is the reason: every detail of the health
-  // report used to live in a `title` attribute — uncopyable, invisible on a phone, gone on scroll —
-  // and moving it into the pane is what made it readable. A panel that shows only dollars invites
+  // Put in the open deliberately (SKEIN-486): a `title` attribute is uncopyable, invisible on a
+  // phone and gone on scroll, so a detail kept in one is a detail nobody reads. A panel that shows only dollars invites
   // exactly one conclusion, "write shorter prompts", and this line is the evidence that the
   // conclusion is wrong: almost the whole bill is context replayed on every turn.
   const insight = `<div class="ug-insight">
@@ -5824,10 +5815,10 @@ function usageHtml(u, nowMs, esc, note) {
     + section("By day", dayStrip, "no daily series in this reading");
 }
 
-// ── the cost page at /next: one chosen period drives every figure (SKEIN-1623) ───────────────────
+// ── the cost page: one chosen period drives every figure (SKEIN-1623) ───────────────────────────
 //
-// `usageHtml` above is the current cockpit's panel and stays as it is until the swap. What follows
-// is the new page's logic (src/web/next/cost.js draws it): a period is a day, a calendar week, a
+// `usageHtml` above is a whole panel no page draws. What follows is the cost page's logic
+// (src/web/next/cost.js draws it): a period is a day, a calendar week, a
 // month or all time; the page asks `/api/usage?from=&to=` for it and every figure on the page is
 // that answer's. Two figures are not the period's own and say so: the chart of periods around it
 // and the comparison with the period before, both summed from the all-time answer's `daily`.
@@ -6074,10 +6065,9 @@ function costDays(cur, sel, today) {
 // ── waiting.mjs ──
 // Why a running box has not moved onto a new version yet, in a sentence (SKEIN-1680).
 //
-// A box behind a rollout is restarted onto it only while it is truly idle, and Settings → Update
-// used to say of every such box that it "moves when next idle" and nothing more: a box that was
-// mid-turn, one with a dev server left running, and one that will never move by itself all read
-// the same. `w` is the server's reading of one box, the same one that decides the restart
+// A box behind a rollout is restarted onto it only while it is truly idle, and "moves when next
+// idle" alone would say the same of a box that is mid-turn, one with a dev server left running, and
+// one that will never move by itself. `w` is the server's reading of one box, the same one that decides the restart
 // (`fleet::versions::waiting`): `name`, `why`, and `what` the reason is about.
 //
 // A `why` this page does not know is a server newer than the page: it is said as not known, never

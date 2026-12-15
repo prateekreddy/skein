@@ -5,8 +5,9 @@
 // main path: a dialog opened from the palette, read while it is open and every five seconds after,
 // since nothing pushes mail to the page: boxes write their messages, and the "seen by" marks, into
 // the store themselves, so no write of skein's could name `/api/mailbox` on the event stream, and
-// noticing them would take a watcher on every repo's store kept for one dialog (SKEIN-1938). Nothing is sent from here — the current cockpit's send and
-// broadcast are not carried over (docs/designs/cockpit-swap.md, step 1 item 7).
+// noticing them would take a watcher on every repo's store kept for one dialog (SKEIN-1938).
+// Nothing is sent from here: the page has no send or broadcast (docs/designs/cockpit-swap.md, step 1
+// item 7).
 //
 // What each row says is cockpit/src/mailbox.mjs's; this draws it. `sender` is the server's: "you"
 // for what skein delivered, and a box's own claim, said to be unchecked, for the rest.

@@ -1,6 +1,6 @@
 // ---------- Settings → Keyboard shortcuts, and `?` (SKEIN-1727) ----------
 //
-// The keys /next acts on, rendered from `nextKeySheet` (cockpit/src/keys.mjs) with the actions
+// The keys the page acts on, rendered from `nextKeySheet` (cockpit/src/keys.mjs) with the actions
 // boot.js's dispatcher handles, so the list is the dispatcher's own: a key the page does not act
 // on is not listed, and one it starts acting on appears. `?` and the palette open it.
 //

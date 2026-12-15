@@ -36,8 +36,8 @@ export function ageNow(secs, sinceMs) {
 
 // A moment the server wrote as UTC (`2026-09-24T10:12:00Z`), in the reader's own time zone.
 //
-// Every request and mailbox time used to be the server's string with its `T` and `Z` cut off, which
-// is UTC printed with nothing left on it to say so — read, naturally, as local time, and wrong by
+// Every request and mailbox time is drawn through this. The server's string with its `T` and `Z`
+// cut off is UTC with nothing left on it to say so — read, naturally, as local time, and wrong by
 // the reader's whole offset (SKEIN-1264). `short` is the clock time alone, for a line that already
 // sits under a dated one. Something that is not a time comes back as it was, never as "Invalid Date".
 export function localStamp(iso, short = false) {

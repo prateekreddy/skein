@@ -1,4 +1,4 @@
-// First run at /next (SKEIN-1606, plan 2.9, screen 9): six steps, each ticked from what the
+// First run (SKEIN-1606, plan 2.9, screen 9): six steps, each ticked from what the
 // server already reports, so leaving and coming back carries on from where it was. Pure: the page
 // (src/web/next/firstrun.js) asks the routes and draws what these say.
 //

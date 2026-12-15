@@ -1,10 +1,9 @@
 // Which open tabs name a box the fleet no longer has (SKEIN-1776).
 //
 // **An empty list is not evidence.** The server answers with an empty, or the last good, list
-// while `sbx ls` is slow or failing, and the current cockpit once read such an answer as "none of
-// these boxes exist any more", dropped every tab, and saved that over the only record of them
-// (`openPending` in the old page's board.js, and tests/ui/tabs.mjs for the story). So the same rule
-// here: nothing is given up while the fleet lists no box at all — which is also what "not loaded
+// while `sbx ls` is slow or failing; read as "none of these boxes exist any more", such an answer
+// would drop every tab and save that over the only record of them (tests/ui/tabs.mjs). So nothing
+// is given up while the fleet lists no box at all — which is also what "not loaded
 // yet" looks like — and a box missing from a list that does name boxes is gone.
 //
 // **Only a box the page has known goes.** `known` is every box this page has seen listed, plus the

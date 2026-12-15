@@ -1,6 +1,6 @@
-// The mailbox at /next, read only (SKEIN-1726): what each message between boxes says, who it is
+// The mailbox, read only (SKEIN-1726): what each message between boxes says, who it is
 // from as far as skein can tell, and who it was for. Pure: the page part (src/web/next/mailbox.js)
-// asks `GET /api/mailbox` and draws what these say. Nothing is sent from /next.
+// asks `GET /api/mailbox` and draws what these say. Nothing is sent from the page.
 
 // Who a message was for, in words. `broadcast`, `all-projects` and `project:<id>` are the
 // addresses `src/mailbox.rs` reads as more than one box; anything else is one box's name.
