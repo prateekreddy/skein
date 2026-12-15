@@ -1981,6 +1981,7 @@ def requests(_args):
     answers = inbox_answers()
     too_late = own_withdrawals(answers)
     refusals = envelope_refusals(answers)
+    disk_now = disk_ask_now()
     out = []
     for kind, queue, fields in QUEUES:
         for rid, r in own_requests(kind, queue, refusals):
@@ -2013,6 +2014,9 @@ def requests(_args):
             row["answer"] = answer
             if kind == "write" and decision == "granted":
                 row.update(write_access_now(r.get("repo")))
+            if kind == "disk" and decision in (None, "approved", "denied") and disk_now.get("id") == rid:
+                row["state"] = disk_now["state"]
+                row["says"] = disk_now["says"]
             if why is not None and kind == "question" and decision == "refused":
                 row["why"] = why
             elif why is not None and kind == "disk":
@@ -2038,6 +2042,24 @@ def requests(_args):
     out.extend(unreadable_envelopes())
     out.sort(key=lambda r: r["asked"])
     return {"box": box, "requests": out}
+
+
+def disk_ask_now():
+    """This box's disk ask as skein last measured it, from the signal file skein writes on every
+    tick: `{id, state, says}`, or `{}` when the file names none.
+
+    The inbox says `approved` for ever, and nothing answers again when the allowance is set lower
+    or the owner gives the box more by hand. So the state shown is the one skein derives from the
+    answer and the allowance in force (`state::disk::derive`), never the answer alone.
+    """
+    sig = read_signals()
+    ask = sig.get("disk_ask") if isinstance(sig, dict) else None
+    if not isinstance(ask, dict):
+        return {}
+    rid, state, says = ask.get("id"), ask.get("state"), ask.get("says", "")
+    if not all(isinstance(v, str) for v in (rid, state, says)) or not rid or not state:
+        return {}
+    return {"id": rid, "state": state, "says": says}
 
 
 def write_access_now(repo):

@@ -65,8 +65,10 @@ pub struct Ask {
     pub why: String,
     #[serde(default)]
     pub asked: String,
-    /// `waiting`, `approved` or `denied`: **the host's**, from the declared record. Whatever the
-    /// box wrote is thrown away.
+    /// `waiting`, `approved` or `denied`: **the owner's answer**, from the host's declared record.
+    /// Whatever the box wrote is thrown away. It is what was decided, not what the box has now: an
+    /// approval stays `approved` after the allowance is lowered, so what is shown comes from
+    /// [`shown`].
     #[serde(default)]
     pub state: String,
     #[serde(default)]
@@ -105,13 +107,18 @@ impl Ask {
     }
 }
 
-/// A size as the inbox prints it: `20 GB`, `12.6 GB`.
-pub fn gb(mib: u64) -> String {
-    let tenths = (mib * 10 + 512) / 1024;
-    match tenths % 10 {
-        0 => format!("{} GB", tenths / 10),
-        t => format!("{}.{t} GB", tenths / 10),
-    }
+pub use crate::state::disk::gb;
+
+/// What `ask` is now, against the allowance skein measures its box against (`allowance_mb`, `None`
+/// for the whole disk): the disk noun's one derive (`crate::state::disk`). [`Ask::state`] is the
+/// owner's answer and stays `approved` for ever; this is what the box and the Inbox are shown.
+pub fn shown(ask: &Ask, allowance_mb: Option<u64>) -> crate::state::disk::Shown {
+    use crate::state::disk::{derive, Declared, Observed, Record, Wanted};
+    derive(&Record {
+        declared: Declared::from_word(&ask.state),
+        wanted: Wanted { mb: ask.mb },
+        observed: Observed { allowance_mb },
+    })
 }
 
 /// The decision inbox's line for an ask: `asks for 20 GB disk (now 10 GB, using 12.6 GB)`.
@@ -512,7 +519,7 @@ pub fn with_figures(asks: Vec<Ask>) -> Vec<(Ask, Option<u64>, Option<u64>)> {
 /// Whether an ask is one the owner can be asked: still waiting, and more than the allowance the
 /// box has now. An ask for no more than it has, or by a box allowed the whole disk, raises nothing.
 pub fn open_above(ask: &Ask, now_mb: Option<u64>) -> bool {
-    ask.state == "waiting" && now_mb.is_some_and(|now| ask.mb > now)
+    shown(ask, now_mb).status == "waiting"
 }
 
 /// Approve or deny **the ask the owner was looking at**, once.
@@ -570,7 +577,7 @@ fn decide_locked(name: &Name, rendered: &Ask, approve: bool) -> Result<Ask, Stri
     }
     let state = if approve {
         let now = crate::fleet::box_disk_limit(name);
-        if !now.is_some_and(|now| current.mb > now) {
+        if shown(&current, now).status != "waiting" {
             return Err(format!(
                 "{} would not raise {name}'s allowance, so there is nothing to approve",
                 gb(current.mb),
