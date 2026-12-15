@@ -117,6 +117,35 @@ fn highest_claim(home: &Path) -> Result<Option<Owner>, String> {
     Ok(best)
 }
 
+/// Every claim on the volume, oldest first: who held it, in order. A move's rollback reads the
+/// claim before the move's to know which fleet it gives the volume back to.
+pub fn claims(home: &Path) -> Result<Vec<Owner>, String> {
+    let dir = home.join(CLAIMS_DIR);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("reading {}: {e}", dir.display())),
+    };
+    let mut all = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("reading {}: {e}", dir.display()))?;
+        let Some(epoch) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        let path = entry.path();
+        let target =
+            fs::read_link(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+        all.push(
+            target
+                .to_str()
+                .and_then(|text| parse_claim(epoch, text))
+                .ok_or_else(|| format!("{} is not an owner claim", path.display()))?,
+        );
+    }
+    all.sort_by_key(|owner| owner.epoch);
+    Ok(all)
+}
+
 /// The volume's owner, or `None` on a volume nothing has adopted.
 pub fn read_owner(home: &Path) -> Result<Option<Owner>, String> {
     let claimed = highest_claim(home)?;

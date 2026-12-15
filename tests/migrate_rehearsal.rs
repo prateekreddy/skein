@@ -1,8 +1,10 @@
 //! A whole-skein move, rehearsed with the real `skein` binary, and killed.
 //!
 //! There is no move command yet, so this runs the sequence the existing verbs make: `migrate plan`,
-//! `send`, `seal`, `unseal`, `receive`, then `fleet-owner claim` on the new fleet, and the old fleet
-//! claiming the volume back as the rollback. Both fleets share one volume, as they do on one Mac.
+//! `send`, `seal`, `unseal`, `receive`, then `fleet-owner claim` on the new fleet. The rollback is
+//! `migrate rollback` on the new fleet, which sets its later work aside and gives the volume back,
+//! or, for a new fleet that cannot run it, the old fleet claiming the volume back. Both fleets
+//! share one volume, as they do on one Mac.
 //!
 //! **Kills are exact and production code has no hook for them.** A small `ptrace` tracer runs the
 //! verb and sends SIGKILL at the entry of its Nth system call that changes a file, so the call it
@@ -120,6 +122,61 @@ mod linux {
         .contains(&nr)
     }
 
+    /// The file a changing system call names: through its descriptor, or the path it was given.
+    /// `None` when neither can be read, which still counts.
+    fn file_of(tid: libc::pid_t, nr: i64, args: &[u64; 6]) -> Option<String> {
+        let by_fd = |fd: u64| {
+            fs::read_link(format!("/proc/{tid}/fd/{}", fd as i32))
+                .ok()
+                .map(|path| path.display().to_string())
+        };
+        let by_path = |at: u64| -> Option<String> {
+            use std::os::unix::fs::FileExt;
+            if at == 0 {
+                return None;
+            }
+            let mut bytes = vec![0u8; 4096];
+            let mem = fs::File::open(format!("/proc/{tid}/mem")).ok()?;
+            let read = mem.read_at(&mut bytes, at).ok()?;
+            bytes.truncate(read);
+            let end = bytes.iter().position(|&b| b == 0)?;
+            Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
+        };
+        #[cfg(target_arch = "x86_64")]
+        match nr {
+            libc::SYS_open
+            | libc::SYS_creat
+            | libc::SYS_mkdir
+            | libc::SYS_rmdir
+            | libc::SYS_unlink
+            | libc::SYS_chmod
+            | libc::SYS_rename => return by_path(args[0]),
+            libc::SYS_symlink | libc::SYS_link => return by_path(args[1]),
+            _ => {}
+        }
+        match nr {
+            libc::SYS_openat
+            | libc::SYS_mkdirat
+            | libc::SYS_unlinkat
+            | libc::SYS_renameat
+            | libc::SYS_renameat2
+            | libc::SYS_fchmodat => by_path(args[1]),
+            libc::SYS_symlinkat => by_path(args[2]),
+            libc::SYS_linkat => by_path(args[3]),
+            libc::SYS_utimensat => by_path(args[1]).or_else(|| by_fd(args[0])),
+            libc::SYS_copy_file_range => by_fd(args[2]),
+            _ => by_fd(args[0]),
+        }
+    }
+
+    /// A file the coverage runtime of an instrumented `skein` writes as it exits, under `cargo
+    /// llvm-cov` (`.profraw`, in the working directory, because the rig's cleared environment names
+    /// no profile file). It is the measurement, not the verb, so it is never a change the verb
+    /// made: counted, it made the read-only plan "change" nine files in the coverage job only.
+    fn is_coverage_output(file: Option<&str>) -> bool {
+        file.is_some_and(|f| f.ends_with(".profraw"))
+    }
+
     fn cstrings(items: &[String]) -> (Vec<CString>, Vec<*const libc::c_char>) {
         let owned: Vec<CString> = items
             .iter()
@@ -138,6 +195,7 @@ mod linux {
         cwd: &str,
         output: &Path,
         kill_at: Option<u64>,
+        counted: &mut Vec<String>,
     ) -> (u64, bool, i32) {
         let (_argv, argv_ptrs) = cstrings(argv);
         let (_env, env_ptrs) = cstrings(env);
@@ -233,6 +291,14 @@ mod linux {
                     && got > 0
                     && info.op == SYSCALL_INFO_ENTRY
                     && changes_a_file(info.nr as i64, &info.args)
+                    && {
+                        let file = file_of(tid, info.nr as i64, &info.args);
+                        let ours = !is_coverage_output(file.as_deref());
+                        if ours {
+                            counted.push(file.unwrap_or_else(|| format!("syscall {}", info.nr)));
+                        }
+                        ours
+                    }
                 {
                     count += 1;
                     if kill_at == Some(count) {
@@ -269,13 +335,16 @@ mod linux {
                 .collect()
         };
         let output = PathBuf::from(spec["output"].as_str().unwrap());
+        let mut counted = Vec::new();
         let (count, killed, code) = trace(
             &strings("argv"),
             &strings("env"),
             spec["cwd"].as_str().unwrap(),
             &output,
             spec["kill_at"].as_u64(),
+            &mut counted,
         );
+        fs::write(output.with_extension("changed"), counted.join("\n")).unwrap();
         fs::write(
             output.with_extension("report"),
             format!("{count} {killed} {code}"),
@@ -285,6 +354,8 @@ mod linux {
 
     struct Traced {
         mutations: u64,
+        /// The file each counted change named, in order, so a count that is wrong says what.
+        changed: String,
         killed: bool,
         code: i32,
         said: String,
@@ -695,6 +766,7 @@ mod linux {
             let fields: Vec<&str> = report.split(' ').collect();
             Traced {
                 mutations: fields[0].parse().unwrap(),
+                changed: fs::read_to_string(output.with_extension("changed")).unwrap_or_default(),
                 killed: fields[1] == "true",
                 code: fields[2].parse().unwrap(),
                 said: fs::read_to_string(&output).unwrap_or_default(),
@@ -725,7 +797,10 @@ mod linux {
         }
 
         fn source(&self) -> Source {
-            let volume = print_of(&self.volume, &ownership_record);
+            // A rollback's bundle is the one other thing it writes there, and its test reads it.
+            let volume = print_of(&self.volume, &|rel| {
+                ownership_record(rel) || rel.starts_with("rollback")
+            });
             let mut volume = volume;
             // The volume's own directory is where the record is renamed into.
             volume.get_mut(Path::new("")).unwrap().2 = 0;
@@ -1414,5 +1489,260 @@ mod linux {
             rig.assert_source(&source, &when);
             rig.reset_ownership();
         }
+    }
+
+    /// Every box's refs and stashes, and the store, as `fleet` and the volume at `home` hold them.
+    fn work_of(fleet: &Path, home: &Path) -> Vec<String> {
+        let mut work = Vec::new();
+        for tree in ["box-one/tree", "box-two/tree"] {
+            let dir = fleet.join(tree);
+            assert!(dir.join(".git").is_dir(), "{} is gone", dir.display());
+            work.push(git_in(
+                &dir,
+                &["for-each-ref", "--format=%(refname) %(objectname)"],
+            ));
+            work.push(git_in(&dir, &["stash", "list", "--format=%H %gs"]));
+        }
+        let store = home.join("repos/proj/store/data/notes.md");
+        work.push(fs::read_to_string(&store).unwrap_or_else(|e| {
+            panic!("the store at {}: {e}", store.display());
+        }));
+        work
+    }
+
+    /// The one change a step is killed at: partway, never before its first.
+    fn midway(total: u64) -> u64 {
+        (total / 2).max(1)
+    }
+
+    /// SKEIN-1540, the fake-sandbox half of the migration design's milestone 4: one move, start to
+    /// finish, each step killed once partway and then run again, and the finished move rolled back,
+    /// the rollback killed once too. The sandboxes are the rig's two pinned roots.
+    ///
+    /// The tests above kill one verb at many changes, each from a fresh rig. This one strings the
+    /// verbs into the move a person makes, so a step that fails only after the one before it was
+    /// killed and rerun fails here.
+    ///
+    /// Fails if a kill or a rerun changes the source or loses a box's refs, its stashes or the
+    /// store; if a rerun cannot finish its step; if after a kill anything but exactly one fleet may
+    /// run; if the rollback does not give the old fleet its volume back with nothing changed; or
+    /// if it does not first set the work done on the new fleet since the move aside, where the old
+    /// fleet reads it back: the changed box whole, the store, and nothing else (SKEIN-1931).
+    #[test]
+    fn a_move_killed_once_at_every_step_finishes_and_rolls_back_to_the_source() {
+        let Some(rig) = rig("every-step") else {
+            return;
+        };
+        let source = rig.source();
+        let work = work_of(&rig.old, &rig.volume);
+        let intact = |when: &str| {
+            rig.assert_source(&source, when);
+            assert_eq!(
+                work_of(&rig.old, &rig.volume),
+                work,
+                "{when}: the source's work"
+            );
+        };
+        let killed = |sandbox: &str, args: &[String], total: u64, step: &str| {
+            let at = midway(total);
+            rig.traced(sandbox, &refs(args), Some(at));
+            let when = format!("{step} killed at change {at} of {total}");
+            intact(&when);
+            when
+        };
+
+        // Plan. It only reads, so there is no change to die at, and one is the failure.
+        let plan = rig.traced(OLD, &["migrate", "plan"], None);
+        assert_eq!(plan.code, 0, "the plan: {}", plan.said);
+        assert_eq!(
+            plan.mutations, 0,
+            "the plan changed a file:\n{}",
+            plan.changed
+        );
+        intact("after the plan");
+
+        // Send. A cut file is never written over, so the rerun names a new one, as the refusal says.
+        let total = rig.count(OLD, &refs(&Rig::send_args(&rig.out("count.bundle"))));
+        let when = killed(OLD, &Rig::send_args(&rig.out("cut.bundle")), total, "send");
+        assert_eq!(rig.one_fleet(&when), OLD, "{when}");
+        let bundle = rig.bundle("move.bundle");
+        let plain = fs::read(&bundle).unwrap();
+        intact("after send");
+
+        // Seal.
+        let total = rig.count(
+            OLD,
+            &refs(&rig.phrase_args("seal", &bundle, &rig.out("count.sealed"))),
+        );
+        let sealed = rig.out("move.sealed");
+        let args = rig.phrase_args("seal", &bundle, &sealed);
+        let when = killed(OLD, &args, total, "seal");
+        assert_eq!(rig.one_fleet(&when), OLD, "{when}");
+        if !sealed.exists() {
+            rig.must(OLD, &args);
+        }
+
+        // Unseal, on the new sandbox.
+        let total = rig.count(
+            NEW,
+            &refs(&rig.phrase_args("unseal", &sealed, &rig.out("count.opened"))),
+        );
+        let opened = rig.out("move.opened");
+        let args = rig.phrase_args("unseal", &sealed, &opened);
+        let when = killed(NEW, &args, total, "unseal");
+        assert_eq!(rig.one_fleet(&when), OLD, "{when}");
+        if !opened.exists() {
+            rig.must(NEW, &args);
+        }
+        assert!(
+            fs::read(&opened).unwrap() == plain,
+            "unseal changed the bundle"
+        );
+
+        // Receive, rerun into the same directory, which resumes it.
+        let counted = rig.base.join("counted");
+        let total = rig.count(NEW, &refs(&Rig::receive_args(&opened, &counted)));
+        remove(&counted);
+        let into = rig.new.parent().unwrap().to_path_buf();
+        let args = Rig::receive_args(&opened, &into);
+        let when = killed(NEW, &args, total, "receive");
+        assert_eq!(rig.one_fleet(&when), OLD, "{when}");
+        rig.must(NEW, &args);
+        rig.assert_restored(&into);
+        intact("after receive");
+        // As bootstrap leaves a sandbox that is to receive a volume.
+        fs::create_dir_all(rig.new.join(".skein")).unwrap();
+        fs::write(rig.new.join(".skein/receive-mode"), "").unwrap();
+
+        // Activation. Counting it performs it, so ownership goes back to the old fleet after.
+        let old_id = rig.id_of(&rig.old);
+        let activate: Vec<String> = ["fleet-owner", "claim", &old_id]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let total = rig.count(NEW, &refs(&activate));
+        rig.reset_ownership();
+        let when = killed(NEW, &activate, total, "activation");
+        rig.one_fleet(&when);
+        rig.must(NEW, &activate);
+        assert_eq!(rig.one_fleet("after activation"), NEW);
+        rig.assert_arrived(&into);
+        assert_eq!(
+            work_of(&rig.new, &rig.volume),
+            work,
+            "the new fleet's work after activation"
+        );
+        intact("after activation");
+
+        // Work on the new fleet after the move: a commit and a stash in one box, a file left
+        // uncommitted, and a note in the store. The other box is left alone.
+        let tree = rig.new.join("box-one/tree");
+        write(&tree.join("after-cutover.txt"), "new work\n");
+        git_in(&tree, &["add", "after-cutover.txt"]);
+        git_in(&tree, &["commit", "-qm", "after cutover"]);
+        write(&tree.join("src.txt"), "stashed after cutover\n");
+        git_in(&tree, &["stash", "push", "-q", "-m", "after cutover"]);
+        write(&tree.join("uncommitted-after.txt"), "not committed\n");
+        let note = rig.volume.join("repos/proj/store/data/notes.md");
+        write(&note, "store\nafter cutover\n");
+        let new_work = work_of(&rig.new, &rig.volume);
+        assert_ne!(new_work, work, "the new fleet's work did not move");
+
+        // Rollback, run on the new fleet: it sets that work aside on the volume, then gives the
+        // volume back. Counted the same way, and the move redone before the kill.
+        let source = rig.source();
+        let work = work_of(&rig.old, &rig.volume);
+        let unmoved = |when: &str| {
+            rig.assert_source(&source, when);
+            assert_eq!(
+                work_of(&rig.old, &rig.volume),
+                work,
+                "{when}: the old fleet's work"
+            );
+            assert_eq!(
+                work_of(&rig.new, &rig.volume),
+                new_work,
+                "{when}: the new fleet's work"
+            );
+        };
+        let roll_back: Vec<String> = ["migrate", "rollback", &old_id]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let total = rig.count(NEW, &refs(&roll_back));
+        remove(&rig.volume.join("rollback"));
+        rig.reset_ownership();
+        rig.must(NEW, &activate);
+        let new_id = rig.id_of(&rig.new);
+        assert_eq!(rig.owner().fleet_id, new_id, "the move redone");
+        let bundle = rig.volume.join(format!(
+            "rollback/{new_id}-epoch-{}.bundle",
+            rig.owner().epoch
+        ));
+        let at = midway(total);
+        rig.traced(NEW, &refs(&roll_back), Some(at));
+        let when = format!("rollback killed at change {at} of {total}");
+        unmoved(&when);
+        // The kill fell in the new step, the bundle: begun beside its name, and not given back.
+        let part = bundle.with_file_name(format!(
+            ".{}.part",
+            bundle.file_name().unwrap().to_string_lossy()
+        ));
+        assert!(
+            part.exists() && !bundle.exists(),
+            "{when}: not killed while the bundle was written"
+        );
+        assert_eq!(rig.one_fleet(&when), NEW, "{when}");
+
+        let said = rig.must(NEW, &roll_back);
+        assert_eq!(rig.one_fleet("after rollback"), OLD);
+        assert_eq!(rig.owner().fleet_id, old_id, "after rollback");
+        unmoved("after rollback");
+        // The person is told where the work is and how to bring it back.
+        let shown = bundle.display().to_string();
+        assert!(
+            said.contains(&format!("skein migrate receive {shown} --into")),
+            "the rollback did not say how to bring the work back: {said}"
+        );
+        assert!(!part.exists(), "the rerun left its partial bundle");
+
+        // The old fleet reads it back: the box that changed, whole, and the store; not the box
+        // that did not change, and no credential.
+        assert!(
+            !contains(&fs::read(&bundle).unwrap(), SENTINEL.as_bytes()),
+            "a credential was set aside"
+        );
+        let back = rig.base.join("brought-back");
+        rig.must(OLD, &Rig::receive_args(&bundle, &back));
+        let copy = back.join("fleet/box-one/tree");
+        for args in [
+            &["for-each-ref", "--format=%(refname) %(objectname)"][..],
+            &["stash", "list", "--format=%H %gs"][..],
+        ] {
+            assert_eq!(
+                git_in(&copy, args),
+                git_in(&tree, args),
+                "the set-aside box: git {args:?}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(copy.join("uncommitted-after.txt")).unwrap(),
+            "not committed\n"
+        );
+        assert_eq!(
+            fs::read_to_string(back.join("home/repos/proj/store/data/notes.md")).unwrap(),
+            "store\nafter cutover\n",
+            "the set-aside store"
+        );
+        assert!(
+            !back.join("fleet/box-two").exists(),
+            "a box that did not change was set aside"
+        );
+
+        // A rerun once it is done changes nothing, and says where the work is.
+        let again = rig.must(NEW, &roll_back);
+        assert!(again.contains(&shown), "{again}");
+        assert_eq!(rig.owner().fleet_id, old_id, "after a second rollback");
+        unmoved("after a second rollback");
     }
 }
