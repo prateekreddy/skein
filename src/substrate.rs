@@ -2089,9 +2089,13 @@ mod tests {
 
     /// The owner's press on `r`: filed first unless skein holds it or it could not be filed at
     /// all, then [`decide`], and the decision on `r` itself.
+    /// [`decide`] on `r`, filed first when it is a request skein could have copied. One with a
+    /// [`Request::problem`] is not looked for at all: where a copy would be is under
+    /// `$SKEIN_HOME`, and a test of a refused id pins none, because `decide` refuses it before
+    /// reading anything (SKEIN-1972).
     fn decided(r: &Request, approve: bool, remember: bool) -> Result<Request, String> {
-        let held = crate::outbox::copies_dir(&r.box_name).join(format!("{}.json", r.id));
-        if r.problem().is_none() && !held.exists() {
+        let held = || crate::outbox::copies_dir(&r.box_name).join(format!("{}.json", r.id));
+        if r.problem().is_none() && !held().exists() {
             filed(r);
         }
         decide(r, approve, remember).map(|v| v.into_iter().next().unwrap())
