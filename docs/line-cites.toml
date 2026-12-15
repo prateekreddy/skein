@@ -122,7 +122,7 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "std::env::var(\"SKEIN_NO_API_AUTH\").ok().as_deref(),"
 cited_by = ["docs/threat-model.md"]
 
-["src/asks.rs:800"]
+["src/asks.rs:826"]
 line = "/// The record is written first and the inbox line second, so a lost line leaves the box reading"
 cited_by = ["docs/designs/one-outbox.md"]
 
@@ -856,93 +856,93 @@ cited_by = ["docs/threat-model.md"]
 line = "[ -d \"$private\" ] && binds+=(--tmpfs \"$private\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2585"]
+["src/box-session.sh:2589"]
 line = "binds+=(--tmpfs \"$state_parent\" --ro-bind \"$state\" \"$state\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2608"]
+["src/box-session.sh:2612"]
 line = "# Absent variable ⇒ no cover, deliberately. A launcher already installed in a running sandbox"
 cited_by = ["docs/architecture.md"]
 
-["src/box-session.sh:2633"]
+["src/box-session.sh:2637"]
 line = "binds+=(--tmpfs \"$fleet_mount\")"
 cited_by = ["docs/architecture.md", "docs/decisions/shared-home-outside-claude.md", "docs/threat-model.md"]
 
-["src/box-session.sh:2641"]
+["src/box-session.sh:2645"]
 line = "binds+=(--bind \"$SKEIN_BOX_STORE\" \"$SKEIN_BOX_STORE\")"
 cited_by = ["docs/architecture.md", "docs/decisions/shared-home-outside-claude.md"]
 
-["src/box-session.sh:2650"]
+["src/box-session.sh:2654"]
 line = "box_shared_home=\"${SKEIN_BOX_STORE%/*}/shared-home\""
 cited_by = ["docs/decisions/shared-home-outside-claude.md"]
 
-["src/box-session.sh:2728"]
+["src/box-session.sh:2732"]
 line = "[ -n \"$repo_cache\" ] && binds+=(--bind \"$repo_cache\" \"$repo_cache\")"
 window = "esac\u000b[ -n \"$repo_cache\" ] && binds+=(--bind \"$repo_cache\" \"$repo_cache\")\u000bunset repo_cache_at repo_cache"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2782"]
+["src/box-session.sh:2786"]
 line = "binds+=(--bind-fd \"$repo_tools_fd\" \"$HOME/.repo-tools\")"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 
-["src/box-session.sh:2876"]
+["src/box-session.sh:2880"]
 line = "[ -d \"$run_user\" ] && binds+=(--tmpfs \"$run_user\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2877"]
+["src/box-session.sh:2881"]
 line = "[ -d /run/secrets ] && binds+=(--tmpfs /run/secrets)"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3183"]
+["src/box-session.sh:3187"]
 line = "binds+=(--remount-ro \"$npm_prefix\")"
 window = "done\u000bbinds+=(--remount-ro \"$npm_prefix\")\u000belif [ -d \"$npm_prefix\" ] && [ \"$npm_prefix\" != /usr/local/share/npm-global ]; then"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3185"]
+["src/box-session.sh:3189"]
 line = "binds+=(--ro-bind \"$npm_prefix\" \"$npm_prefix\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3526"]
+["src/box-session.sh:3530"]
 line = "{ # the GitHub block"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3536"]
+["src/box-session.sh:3540"]
 line = "# Measured again on 2026-09-21 it did not: every host tried presented its own real certificate"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/box-session.sh:3723"]
+["src/box-session.sh:3727"]
 line = "binds+=(--ro-bind-fd \"$new_fd\" \"$SSH_AUTH_SOCK\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3975"]
+["src/box-session.sh:3979"]
 line = "out=$(\"$skein_launcher\" --request-write \"$skein_box\" \"$owner/$name\" \"pushing $branch\" 2>&1)"
 cited_by = ["docs/designs/one-outbox.md"]
 
-["src/box-session.sh:4421"]
+["src/box-session.sh:4425"]
 line = "export SKEIN_STATE=\"$state\""
 cited_by = ["docs/designs/one-outbox.md"]
 
-["src/box-session.sh:4459"]
+["src/box-session.sh:4463"]
 line = "# No --unshare-pid: the pid recorded below has to be the pid skein sees from outside, or nsenter has"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4551"]
+["src/box-session.sh:4555"]
 line = "exec bwrap \\"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4604"]
+["src/box-session.sh:4608"]
 line = "export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4614"]
+["src/box-session.sh:4618"]
 line = "export SKEIN_GIT_TOKENS NO_PROXY no_proxy"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4646"]
+["src/box-session.sh:4650"]
 line = "export SKEIN_STATE CLAUDE_CODE_TMPDIR"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4716"]
+["src/box-session.sh:4720"]
 line = "export SKEIN_REPO_TOOLS=\"$repo_tools\" CARGO_INSTALL_ROOT=\"$repo_tools/tools\" \\"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 

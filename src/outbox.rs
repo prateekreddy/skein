@@ -19,7 +19,8 @@
 //! names, the end is kept beside that request's copy ([`ended`]), under the same lock a decision is
 //! written under ([`with_requests_lock`]), so of a decision and an end only the first is written. A
 //! rewrite under an id already copied is read once more only to tell the box it changes nothing
-//! ([`Pass::rewritten`], SKEIN-1907).
+//! ([`Pass::rewritten`], SKEIN-1907). Seven days after a request's final answer the box's file of it
+//! is deleted, and skein's copy kept ([`delete_settled`], §5 of the design).
 //!
 //! This module knows envelopes and nothing of any kind: what a question must hold, and what it is
 //! answered, is `asks`'s ([`copy_box`] takes the judge), which keeps this one out of the modules
@@ -471,6 +472,60 @@ pub fn copy_box(
             pass.copied += 1;
         }
         Ok(pass)
+    })
+}
+
+/// How long a box's own file of a request stays in its outbox after the request's final answer
+/// (§5 of the design): seven days.
+pub const KEEP_SETTLED: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+
+/// **Delete from this box's outbox each envelope whose request has had its final answer for
+/// [`KEEP_SETTLED`]** (§5 of the design), under the box's copy lock. Returns the ids deleted.
+///
+/// Only the box's file goes. skein's copy, its refusal and its end stay: they are the record every
+/// answer is made from (`crate::inbox` puts a lost answer back from them), the cockpit's account
+/// of what a question replaced, and what marks the id as taken, so a file written again under it
+/// is told it changes nothing rather than read as a new request.
+///
+/// `settled` is the kind's: when the request an envelope it took has its final answer, or `None`
+/// while one may still come. An envelope skein refused is settled when it was refused, whatever
+/// its kind. A time that does not read as RFC 3339 settles nothing. A directory under an
+/// envelope's name is left alone.
+pub fn delete_settled(
+    box_name: &Name,
+    now: chrono::DateTime<chrono::Utc>,
+    settled: impl Fn(&Envelope) -> Option<String>,
+) -> Result<Vec<String>, String> {
+    let keep = chrono::Duration::from_std(KEEP_SETTLED).map_err(|e| e.to_string())?;
+    with_requests_lock(box_name, || {
+        let Ok(outbox) = crate::boxfile::Dir::open(Path::new(&box_outbox_dir(box_name.as_str())))
+        else {
+            return Ok(Vec::new());
+        };
+        let mut deleted = Vec::new();
+        for h in held(box_name.as_str()) {
+            let at = match (&h.refused, &h.text) {
+                (Some(_), _) => Some(h.at.clone()),
+                (None, Some(text)) => read_envelope(&h.id, text).ok().and_then(|e| settled(&e)),
+                (None, None) => None,
+            };
+            let Some(at) = at.and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok()) else {
+                continue;
+            };
+            if now.signed_duration_since(at) < keep {
+                continue;
+            }
+            let file = outbox.path(format!("{}.json", h.id));
+            match std::fs::symlink_metadata(&file) {
+                Ok(m) if !m.is_dir() => match std::fs::remove_file(&file) {
+                    Ok(()) => deleted.push(h.id),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("delete {}.json: {e}", h.id)),
+                },
+                _ => {}
+            }
+        }
+        Ok(deleted)
     })
 }
 
@@ -1004,6 +1059,103 @@ mod tests {
             question("web-main", "q-11000001").unwrap().question,
             "keep it?"
         );
+    }
+
+    /// Move the time a record of skein's says something happened `days` into the past: the `field`
+    /// of the JSON file at `path`.
+    fn backdate(path: &Path, field: &str, days: i64) {
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        v[field] = (chrono::Utc::now() - chrono::Duration::days(days))
+            .to_rfc3339()
+            .into();
+        std::fs::write(path, v.to_string()).unwrap();
+    }
+
+    /// Move a file's modification time `days` into the past.
+    fn age_file(path: &Path, days: u64) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86400),
+            )
+            .unwrap();
+    }
+
+    /// **Seven days after a request's final answer, the box's file of it is deleted from its outbox;
+    /// skein's copy stays, so every answer is still made from it and the id stays taken**
+    /// (SKEIN-1907, §5 of the design).
+    ///
+    /// Settled eight days ago and deleted: a question answered, a question withdrawn and its
+    /// withdrawal, an envelope skein refused. Kept: a question answered six days ago, and one that
+    /// is only `received` although skein copied it a month ago.
+    ///
+    /// What would make it fail: no deletion at all; a `received` question or one answered less
+    /// than seven days ago deleted; skein's copy deleted with the box's file (the answer is not put
+    /// back once lost, and a file written again under the id is read as a new question).
+    #[test]
+    fn a_settled_envelope_leaves_the_outbox_after_seven_days_and_its_answer_stays() {
+        let f = fixture();
+        for id in ["q-13000001", "q-13000002", "q-13000003", "q-13000004"] {
+            file(id, &question_envelope(id, "keep it?"));
+        }
+        file("q-13000005", "{not json");
+        assert!(pass().is_empty());
+        press("q-13000001").expect("answered");
+        press("q-13000002").expect("answered");
+        withdraw("x-13000003", "q-13000003");
+        assert!(pass().is_empty());
+
+        let days = |id: &str, d: i64| {
+            backdate(
+                &crate::asks::decision_path("web-main", id).unwrap(),
+                "decided",
+                d,
+            )
+        };
+        days("q-13000001", 8);
+        days("q-13000002", 6);
+        let copies = copies_dir("web-main");
+        backdate(&copies.join("q-13000003.ended"), "at", 8);
+        age_file(&copies.join("q-13000005.refused"), 8);
+        age_file(&copies.join("q-13000004.json"), 30);
+        let states = |f: &Fixture| -> Vec<(String, String)> {
+            let mut s: Vec<_> = inbox(f)
+                .into_iter()
+                .map(|(_, a)| (a.request, a.state))
+                .collect();
+            s.sort();
+            s
+        };
+        let before = states(&f);
+        assert!(pass().is_empty());
+
+        let mut left: Vec<String> = std::fs::read_dir(box_outbox_dir("web-main"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["q-13000002.json", "q-13000004.json"]);
+        assert_eq!(states(&f), before, "an answer changed: {before:?}");
+
+        // A lost answer is still put back, from skein's copy and its records.
+        for (name, _) in messages(&f) {
+            std::fs::remove_file(f.home.join("boxes/web-main/inbox").join(name)).unwrap();
+        }
+        assert_eq!(crate::inbox::keep(&web_main()).1, Vec::<String>::new());
+        assert_eq!(states(&f), before, "a lost answer was not put back");
+
+        // The id stays taken: a question written again under it is not a new one.
+        file("q-13000001", &question_envelope("q-13000001", "DROP it?"));
+        assert!(pass().is_empty());
+        assert_eq!(
+            question("web-main", "q-13000001").unwrap().question,
+            "keep it?"
+        );
+        assert_eq!(state_of(&f, "q-13000001"), "answered");
     }
 
     /// **A withdrawal copied while the owner's answer is being written waits for it, and is refused:

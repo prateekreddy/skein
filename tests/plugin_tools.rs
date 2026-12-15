@@ -1401,6 +1401,67 @@ fn an_outbox_question_reads_received_as_waiting_and_refused_with_its_reason() {
     );
 }
 
+/// **A file in the box's outbox whose name skein cannot read as an id is listed as unreadable, with
+/// why** (SKEIN-1907): skein reads only `<id>.json` and answers by id, so such a file is never
+/// answered, and this list is the one place the box learns it was lost.
+///
+/// What would make it fail: `skein_requests` not listing such files (no `unreadable` rows); a name
+/// skein does read listed as unreadable (the question or the dot-named file the tools write first);
+/// the row without its reason.
+#[test]
+fn a_file_in_the_outbox_skein_cannot_name_is_listed_as_unreadable() {
+    let b = Box_::new("skein-tools-it-unreadable");
+    let envelope = json!({"schema": 1, "id": "q-1", "kind": "question",
+        "at": "2026-12-15T10:00:00Z", "body": {"question": "keep it?", "options": ["Keep it"]}})
+    .to_string();
+    for name in [
+        "q-1.json",
+        "q 2.json",
+        "-q3.json",
+        "q..4.json",
+        "q-5",
+        ".tmp.q-6",
+    ] {
+        b.put(&format!("fleet/.skein/outbox/example/{name}"), &envelope);
+    }
+    let got = b.call("example", "skein_requests", json!({}));
+    let rows = got["requests"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{got}"));
+    let mut unreadable: Vec<String> = rows
+        .iter()
+        .filter(|r| r["state"] == "unreadable")
+        .map(|r| {
+            assert_eq!(r["queue"], "envelope", "{r}");
+            assert_eq!(
+                r["why"],
+                "skein never read it, because its file name is not <id>.json with an id of 1 to \
+                 64 letters, digits, dots, dashes and underscores, not starting with a dash and \
+                 without \"..\". Nothing will answer it. To ask it, file it again with its tool, \
+                 such as skein_ask_person, which names the file for you.",
+                "{r}"
+            );
+            r["id"].as_str().unwrap().to_string()
+        })
+        .collect();
+    unreadable.sort();
+    assert_eq!(
+        unreadable,
+        ["-q3.json", "q 2.json", "q-5", "q..4.json"],
+        "{got}"
+    );
+    let rest: Vec<(&Value, &Value)> = rows
+        .iter()
+        .filter(|r| r["state"] != "unreadable")
+        .map(|r| (&r["id"], &r["state"]))
+        .collect();
+    assert_eq!(
+        rest,
+        [(&json!("q-1"), &json!("waiting"))],
+        "a file skein never reads is listed as a waiting question: {got}"
+    );
+}
+
 /// **A box replaces a question with `skein_ask_person`'s `supersedes` and takes one back with
 /// `skein_withdraw`, each an envelope in its outbox; `skein_requests` lists a withdrawn or replaced
 /// question for a day, and says what a question withdrawn too late was decided as** (SKEIN-1517,

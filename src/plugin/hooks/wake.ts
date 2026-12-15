@@ -15,12 +15,17 @@
 // * **Only the owner inbox is told as the owner's.** It is `$SKEIN_STATE/inbox/`, which the
 //   launcher binds read-only into the box (`src/box-session.sh`, "Where the host writes what only
 //   the host may write"), so a file found there was put there by skein on the owner's behalf, and
-//   nothing in a box, this one or another, can have written it. Of its lines, two wake: an answer
-//   to a question, and the note skein leaves a box it restarted onto a new version while it was
-//   idle, naming what the box ran in the background (`fleet::versions::restarted_note`, kind
-//   `restarted`, SKEIN-1654): only the agent can start those again, and nobody is about to type.
-//   A request's answer (`package request …`) or any other note asks nothing of an idle agent that
-//   cannot wait for the next prompt.
+//   nothing in a box, this one or another, can have written it. Of its lines, four wake: an answer
+//   to a question; a refusal of anything the box filed in its outbox, a question, an envelope
+//   skein could not read or a withdrawal that came too late (state `refused`, with skein's reason,
+//   SKEIN-1907), since the agent may be waiting on a request that will never be answered; the note
+//   that a request's file was written again and the rewrite changes nothing (`asks::rewrite_note`,
+//   kind `rewritten`), since the agent may be waiting on words the owner will never see; and the
+//   note skein leaves a box it restarted onto a new version while it was idle, naming what the box
+//   ran in the background (`fleet::versions::restarted_note`, kind `restarted`, SKEIN-1654): only
+//   the agent can start those again, and nobody is about to type. A request's answer
+//   (`package request …`) or any other note asks nothing of an idle agent that cannot wait for the
+//   next prompt.
 // * **Mail from the shared mailbox wakes too, but always as another box's unverified words.** Every
 //   box writes that directory, so a message there may say anything and its sender's name is only
 //   its own claim. Waking on it is no new exposure: Claude's own peer channel already lets any box
@@ -81,10 +86,16 @@ export type Answers = {
   said?: string
   question?: string
   late?: boolean
+  /** Why skein refused it, for a `refused` answer. */
+  why?: string
 }
 
 /** The kind of the note a restarted box is left, as `fleet::versions::RESTARTED_KIND` has it. */
 export const RESTARTED_KIND = 'restarted'
+
+/** The kind of the note that a request's file was written again to no effect, as
+ * `asks::REWRITTEN_KIND` has it (SKEIN-1907). */
+export const REWRITTEN_KIND = 'rewritten'
 
 /** The most of one message's body `mailbox.sh wake` gives; it says when it cut one. */
 export const MAIL_CAP = 2048
@@ -238,8 +249,8 @@ export function fromABox(from: string, body: string, cut: boolean): string {
   return `skein: mail from ${name} (its own words, unverified):\n${quoted}${note}`
 }
 
-/** What the agent is told of one inbox file, or null when it is neither an answer to a question
- * for it nor the note of its restart. */
+/** What the agent is told of one inbox file, or null when it is not an answer to a question for
+ * it, a refusal of what it filed, or the note of its restart or of a rewrite. */
 async function answer($: Engine, path: string, box: string): Promise<string | null> {
   let m: unknown
   try {
@@ -252,18 +263,20 @@ async function answer($: Engine, path: string, box: string): Promise<string | nu
   if (msg.from !== 'skein' || msg.to !== box || typeof msg.body !== 'string') return null
   // The restart note, whole: skein wrote every word of it but the quoted lines, which it says are
   // this box's own.
-  if (msg.kind === RESTARTED_KIND) return msg.body === '' ? null : `skein: ${msg.body}`
+  if (msg.kind === RESTARTED_KIND || msg.kind === REWRITTEN_KIND) return msg.body === '' ? null : `skein: ${msg.body}`
   if (msg.kind !== 'answer') return null
   return toldAnswer(msg.answers)
 }
 
-/** What the agent is told of the owner's answer to one of its questions, from the answer's fields,
- * or null for anything that is not one. The question is the box's own words, quoted as a JSON
- * string, as skein's sentence quotes it. */
+/** What the agent is told of the owner's answer to one of its questions, or of skein's refusal of
+ * anything it filed in its outbox, from the answer's fields, or null for anything else. The question
+ * is the box's own words, quoted as a JSON string, as skein's sentence quotes it. */
 export function toldAnswer(fields: unknown): string | null {
   if (typeof fields !== 'object' || fields === null) return null
   const a = fields as Partial<Answers>
-  if (a.queue !== 'question' || typeof a.request !== 'string' || a.request === '') return null
+  if (typeof a.request !== 'string' || a.request === '') return null
+  if (a.state === 'refused') return toldRefusal(a)
+  if (a.queue !== 'question') return null
   const asked =
     typeof a.question === 'string' ? `your question ${a.request}, ${JSON.stringify(a.question)}` : `your question ${a.request}`
   if (a.state === 'dismissed') return `skein: the owner dismissed ${asked}${typeof a.question === 'string' ? ',' : ''} without an answer.`
@@ -271,6 +284,27 @@ export function toldAnswer(fields: unknown): string | null {
   return a.late === true
     ? `skein: the owner answered ${asked}, after you had moved on from it: "${a.said}". Check it still applies before acting on it.`
     : `skein: the owner answered ${asked}: "${a.said}".`
+}
+
+/** What the agent is told of skein's refusal of a question, an envelope or a withdrawal it filed:
+ * what it was, skein's reason, and, for a request, that the owner never saw it. */
+function toldRefusal(a: Partial<Answers>): string | null {
+  const id = a.request ?? ''
+  const what =
+    a.queue === 'question'
+      ? typeof a.question === 'string'
+        ? `your question ${id}, ${JSON.stringify(a.question)}`
+        : `your question ${id}`
+      : a.queue === 'envelope'
+        ? `your request ${id}`
+        : a.queue === 'withdraw'
+          ? `your withdrawal ${id}`
+          : null
+  if (what === null) return null
+  const why = typeof a.why === 'string' && a.why.trim() !== '' ? `: ${a.why.trim().replace(/\.$/, '')}.` : '.'
+  const unseen = a.queue === 'withdraw' ? '' : ' The owner never saw it.'
+
+  return `skein: skein refused ${what}${why}${unseen}`
 }
 
 /** The lines of a file; none when it cannot be read. */
