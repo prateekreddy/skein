@@ -54,6 +54,7 @@ use crate::util::*;
 use chrono::Utc;
 use std::time::Duration;
 
+pub mod binds;
 pub mod boxstart;
 pub mod browsers;
 mod checkout;
