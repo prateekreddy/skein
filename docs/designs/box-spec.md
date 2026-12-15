@@ -30,7 +30,7 @@ drift with every edit; the landmark in the third column is what to search for.
 | O | 3478–4050 | `{ # the GitHub block` | `NO_PROXY`, the `gh` and `git` shims, ssh-agent cover | `SKEIN_BOX_REPO`, `SKEIN_FLEET_NAME` |
 | P | 4050–4385 | `docker_real=` | the Docker shim | none |
 | Q | 4274–4278 | `Who this box is` | nothing now: the spec sets the identity on the launcher (slice 2) | none |
-| R | 4477–4789 | `tmux_bin=`, `scope_cmd=()`, `exec bwrap` | signal wall, tmux, the anchor; prints `SKEIN_LAUNCHER`, `SKEIN_SIGNALS`, `SKEIN_ANCHOR` | `SKEIN_BOX_PRIVILEGED`, the fleet's `skein` |
+| R | 4477–4789 | `tmux_bin=`, `scope_cmd=()`, `exec bwrap` | signal wall, tmux, the anchor; writes `signals.state` in `$state` (slice 5); prints `SKEIN_LAUNCHER`, `SKEIN_ANCHOR` | `SKEIN_BOX_PRIVILEGED`, the fleet's `skein` |
 
 ## Order, safest first, and how each is proved
 
@@ -77,6 +77,14 @@ drift with every edit; the landmark in the third column is what to search for.
    the block up to that write; `the_ceiling_a_start_records_is_the_one_the_launcher_left_in_host_state`
    at the read; and `tests/fleet_launch/start.rs`, under real bwrap, which requires the record's
    ceiling to be the file's.
+
+   The signal wall's answer (R) went the same way, since it is the same kind of fact: a result
+   only the sandbox has at the start (`skein scope-signals --check` asks its kernel). The launcher
+   leaves `scoped`, `unscoped <why>` or `workshop` in `signals.state` beside `limits.state`;
+   `fleet::signals_said` reads it, and the `SKEIN_SIGNALS` line, `signals_from_launch` and the
+   constant in `src/scope.rs` that named the line are gone. Proof: `tests/fleet_launch/sigscope.rs` and `unscoped.rs` under real
+   bwrap, and `whether_a_box_is_behind_the_signal_wall_is_what_the_launcher_left_in_host_state` at
+   the read.
 6. **Home and login (F, G, H)** (not moved, slice 6: read and declined). File writes into
    descriptors pinned against links (SKEIN-1254); moved only with the pinning, never as path
    writes. Asked of each part, what the spec could own:
