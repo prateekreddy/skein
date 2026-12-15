@@ -130,6 +130,13 @@ export function world(on: On, env: Record<string, string> = {}): World {
 
       return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
+    // wake.ts's `markDelivered`: names appended to the turn-boundary hooks' record, one a line.
+    if (e.argv[0] === 'sh' && e.argv[3] === 'skein-wake') {
+      const seen = e.argv[4] ?? ''
+      w.files.set(seen, (w.files.get(seen) ?? '') + e.argv.slice(5).map(n => `${n}\n`).join(''))
+
+      return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     // outbox.ts: whether the outbox can be written, and an envelope renamed into place.
     if (e.argv[3] === 'skein-outbox') {
       const [from, to] = [e.argv[4] ?? '', e.argv[5] ?? '']

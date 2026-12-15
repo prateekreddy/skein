@@ -5,7 +5,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On, SessionMessage } from 'claude-code'
 
-import { agent, claimed, IN_BOX, OUTBOX, OWN_RULES, OWNER_RULES, RULE_ASKS, RULES, STATE, start, WATCH, world } from './world'
+import { agent, claimed, HOME, IN_BOX, OUTBOX, OWN_RULES, OWNER_RULES, RULE_ASKS, RULES, STATE, start, WATCH, world } from './world'
 import type { World } from './world'
 
 const CLAIM = 'mcp__plugin_sync_sync__claim'
@@ -529,4 +529,32 @@ test('a rule ask skein refused leaves the waiting list, and a compaction says wh
   const second = (await $.session.compact(HISTORY)).messages?.at(-1)?.text ?? ''
   expect(second).not.toContain('p-bad')
   expect(second).toContain('- p-wait: retract o-1')
+})
+
+// SKEIN-1914. The turn-boundary hooks hand a refused rule ask over as mail too, so whichever of the
+// two is first tells it, and the other says nothing. What would make it fail: the keeper not
+// reading the hooks' record (p-mailed is said again at the compaction), or not appending to it
+// (the hooks would hand p-bad over again after the compaction said it). Watched: with the `seen`
+// filter dropped from `untoldRefusals`, the compaction listed p-mailed; with the `markDelivered`
+// call dropped, the record stayed as the hooks left it.
+test('a refused rule ask is told once, by the mail or by the compaction, whichever is first', async ($, on) => {
+  const w = world(on, IN_BOX)
+  mock.clock(on, { now: NOW })
+  mock.store(on, {})
+  compactor(on)
+  const ask = (id: string) => line({ op: 'propose', id, change: 'retract', ids: ['o-1'], reason: 'why', at: '2026-10-29T00:00:00Z' })
+  w.files.set(OWN_RULES, ask('p-bad') + ask('p-mailed'))
+  w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', text: 'never push on Fridays', at: '2026-10-01T00:00:00Z' }))
+  const why = 'it is not a rule ask skein can show: its id starts with p-'
+  w.files.set(`${STATE}/inbox/answer.rule.p-bad.refused.json`, refusal('p-bad', why))
+  w.files.set(`${STATE}/inbox/answer.rule.p-mailed.refused.json`, refusal('p-mailed', why))
+  const seen = `${HOME}/.skein-mail-seen`
+  // What `mailbox.sh inbox` writes once it has handed p-mailed's refusal over.
+  w.files.set(seen, 'answer.rule.p-mailed.refused.json\n')
+
+  await start($)
+  const kept = (await $.session.compact(HISTORY)).messages?.at(-1)?.text ?? ''
+  expect(kept).toContain(`- p-bad: retract o-1\n  skein's reason: ${why}`)
+  expect(kept).not.toContain('p-mailed')
+  expect(w.files.get(seen)).toBe('answer.rule.p-mailed.refused.json\nanswer.rule.p-bad.refused.json\n')
 })
