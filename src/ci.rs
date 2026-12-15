@@ -673,8 +673,8 @@ mod tests {
     }
 
     /// **CI skein cannot read is no Inbox row; a red commit still is one** (SKEIN-1920). Unreadable
-    /// is its own state, said once in the log, and the red commit known before it stays a row.
-    /// What it leaves instead is a line for the repository's page.
+    /// is its own state, said once in the log, and the red commit known before it stays a row; it
+    /// leaves a line for the repository's page instead.
     ///
     /// What fails it: [`alerts`] making an alert of an unreadable watch again (the alert count, and
     /// the only alert being the red one); [`apply`] treating unreadable as green (the red row goes)
