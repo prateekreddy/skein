@@ -1993,11 +1993,35 @@ pub fn repo_of_box(name: &str) -> String {
         .unwrap_or_else(|| name.to_string())
 }
 
+/// Whether the jobs list moved between the queue the last tick left (`was`, `None` before the first)
+/// and this one's: what `/api/fleet/jobs` is named on the cockpit's event stream for (SKEIN-1523).
+///
+/// **Not the readings.** A running job's [`Job::using`] and [`Job::mem_mib`] are read on every tick,
+/// and a waiting job's [`Job::reason`] says the machine's free cores or memory as that tick read
+/// them, so with any job running or waiting the whole queue differed every two seconds and the page
+/// asked the jobs list again each time. What the page acts on from the event is which jobs there
+/// are, in what state and order, with what grant: the rail's count and a repo move's wait. The
+/// Fleet page, which shows the readings, asks the list for itself while it is on screen.
+pub fn list_moved(was: Option<&Queue>, now: &Queue) -> bool {
+    let listed = |q: &Queue| -> Vec<Job> {
+        q.jobs
+            .iter()
+            .map(|j| Job {
+                using: None,
+                mem_mib: None,
+                reason: String::new(),
+                ..j.clone()
+            })
+            .collect()
+    };
+    was.is_none_or(|w| w.schema != now.schema || listed(w) != listed(now))
+}
+
 /// The loop skein-server runs, handing each job asked onto another machine to `send`
 /// (`remotejob::dispatcher`, SKEIN-1743). Never returns. An error is printed once each time it changes, so a
 /// fleet with a broken drop-box does not print a line every two seconds.
 ///
-/// `moved` is called when a tick leaves the queue different from the last: the server names
+/// `moved` is called when a tick leaves the jobs list different from the last ([`list_moved`]): the server names
 /// `/api/fleet/jobs` on the cockpit's event stream with it (SKEIN-1523).
 pub async fn watch_jobs(
     send: impl Fn(Vec<remote::ToSend>) + Send + Sync + 'static,
@@ -2006,8 +2030,8 @@ pub async fn watch_jobs(
     let mut tick_every = tokio::time::interval(LOOK_EVERY);
     tick_every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last = String::new();
-    // The queue as the last tick left it, so the page is told `/api/fleet/jobs` moved only when it
-    // did (SKEIN-1523).
+    // The queue as the last tick left it, so the page is told `/api/fleet/jobs` moved only when its
+    // list did, never for a reading (SKEIN-1523).
     let mut last_queue: Option<Queue> = None;
     // Each running job's cgroup readings, and the whole machine's `/proc/stat` readings, carried
     // from one tick to the next: the tick keeps no state of its own, a rate needs two readings,
@@ -2044,7 +2068,7 @@ pub async fn watch_jobs(
                 match r {
                     Ok((sending, queue)) => {
                         send(sending);
-                        if last_queue.as_ref() != Some(&queue) {
+                        if list_moved(last_queue.as_ref(), &queue) {
                             moved();
                             last_queue = Some(queue);
                         }
@@ -3177,6 +3201,53 @@ mod tests {
             granted_cores: if state == "granted" { cores } else { 0 },
             ..Job::default()
         }
+    }
+
+    /// **The page is told the jobs list moved when a job did, never for a reading** (SKEIN-1523).
+    /// A running job's cores and memory, and a waiting job's reason with the free cores in it, are
+    /// read again on every two-second tick; counted as a move, they named `/api/fleet/jobs` on the
+    /// event stream every tick while anything ran.
+    ///
+    /// **What would make this fail:** comparing the queues whole again in `watch_jobs` (`list_moved`
+    /// as `was != Some(now)`), or a job that starts, ends or arrives not counting.
+    #[test]
+    fn the_jobs_list_moves_when_a_job_does_and_not_when_a_reading_does() {
+        let was = Queue {
+            schema: 1,
+            jobs: vec![
+                Job {
+                    using: Some(1.5),
+                    mem_mib: Some(900),
+                    ..job("a", "api", 2, "granted")
+                },
+                Job {
+                    reason: "machine busy: 9.1 of 11 cores in use".into(),
+                    ..job("b", "api", 4, "waiting")
+                },
+            ],
+        };
+        assert!(
+            list_moved(None, &was),
+            "the first tick's queue is not a move"
+        );
+        let mut read = was.clone();
+        read.jobs[0].using = Some(1.9);
+        read.jobs[0].mem_mib = Some(1100);
+        read.jobs[1].reason = "machine busy: 9.4 of 11 cores in use".into();
+        assert!(
+            !list_moved(Some(&was), &read),
+            "a tick that only read the jobs again counted as the list moving"
+        );
+        let mut started = read.clone();
+        started.jobs[1].state = "granted".into();
+        started.jobs[1].granted_cores = 4;
+        assert!(
+            list_moved(Some(&read), &started),
+            "a job starting is not a move"
+        );
+        let mut arrived = read.clone();
+        arrived.jobs.push(job("c", "web", 1, "waiting"));
+        assert!(list_moved(Some(&read), &arrived), "a new job is not a move");
     }
 
     fn find<'a>(q: &'a Queue, id: &str) -> &'a Job {
