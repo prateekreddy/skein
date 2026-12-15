@@ -251,16 +251,6 @@ pub enum Gates {
 /// [`Signal::ON_THE_BOARD`] is caught by `tests/board_cost.rs`, which counts the real thing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
-    /// What sandboxes are on this machine: `sbx ls --json`.
-    ///
-    /// **Not on the board any more.** It rode on every tick as the source of record for which boxes
-    /// exist, which was true in the per-VM model and false in this one: a box is not a sandbox, and
-    /// `sbx ls` has never heard of one. The placement records answer that question without a
-    /// subprocess, so the listing became what it is actually good for — what *sandboxes* are here,
-    /// including another skein fleet running beside this one — and that is a question somebody asks.
-    ///
-    /// Kept as a variant so its cost is still declared: it did not become free, it became rare.
-    FleetListing,
     /// Every box's disk use, from one `du` over the fleet root.
     FleetDisk,
     /// Which boxes have a live session, from one sweep of the sandbox.
@@ -323,9 +313,6 @@ impl Signal {
     /// Kept in step with reality by measurement rather than by care: `tests/board_cost.rs` forks a
     /// counted tick and compares it with [`board_tick`], so a signal that forks and is missing from
     /// this list makes the sum wrong and the test says so.
-    ///
-    /// [`Signal::FleetListing`] is deliberately **not** here. It is a real signal with a real cost;
-    /// it is simply not one a board tick observes any more.
     pub const ON_THE_BOARD: [Signal; 10] = [
         Signal::FleetDisk,
         Signal::FleetLiveness,
@@ -341,7 +328,6 @@ impl Signal {
 
     pub fn name(self) -> &'static str {
         match self {
-            Signal::FleetListing => "fleet-listing",
             Signal::FleetDisk => "fleet-disk",
             Signal::FleetLiveness => "fleet-liveness",
             Signal::Registry => "registry",
@@ -365,16 +351,14 @@ impl Signal {
     /// in the one place the design is checkable; declaring what the script inside it actually
     /// touches is the truth both today and after the move.
     ///
-    /// [`Signal::FleetListing`] is the exception and returns nothing, because nothing in docs/decisions/five-nouns-replace-the-primitives.md §2.3
-    /// reaches a sandbox *manager*. That is exactly the signal docs/decisions/five-nouns-replace-the-primitives.md §13a deletes — and docs/decisions/the-warden-is-a-separate-host-service.md §8.3 has already
-    /// decided what replaces it: a `Source: http` call to the warden. A test keeps the exception
-    /// honest by requiring every signal that IS on the board to name one.
+    /// The one signal that named nothing was the `sbx ls` listing, because nothing in
+    /// docs/decisions/five-nouns-replace-the-primitives.md §2.3 reaches a sandbox *manager*.
+    /// docs/decisions/five-nouns-replace-the-primitives.md §13a deleted it (SKEIN-1513); the
+    /// warden's `sbx ls` is what docs/decisions/the-warden-is-a-separate-host-service.md §8.3 put in
+    /// its place. A test requires every signal on the board to name one.
     pub fn sources(self) -> &'static [crate::source::Source] {
         use crate::source::Source::{File, Socket};
         match self {
-            // Asks the sandbox manager. No docs/decisions/five-nouns-replace-the-primitives.md §2.3 Source reaches that, and none should be invented:
-            // when the observation endpoint replaces it (docs/decisions/the-warden-is-a-separate-host-service.md §8.3) this becomes `http`.
-            Signal::FleetListing => &[],
             // A `du` over the fleet root, or the same walk in-process when skein is in the fleet.
             // The volume either way, so `file` — and the `sbx exec` that used to wrap it was
             // transport, never a Source of its own (docs/sources.toml says so).
@@ -395,7 +379,7 @@ impl Signal {
             | Signal::BoxBranchFromHead => &[File],
             // Nothing. It reaches nothing — the counters are this process's own, and inventing a
             // Source for reading a variable would put a lie in the one place the design is
-            // checkable, exactly as it would for `FleetListing`.
+            // checkable.
             Signal::MachineDoorstep => &[],
             // Files: `memory.events` under `/sys/fs/cgroup` and `/proc/vmstat`, which are paths
             // visible where skein runs. The watchdog's restart count is this process's own and
@@ -406,9 +390,7 @@ impl Signal {
 
     pub fn subject(self) -> Subject {
         match self {
-            Signal::FleetListing | Signal::FleetDisk | Signal::FleetLiveness | Signal::Registry => {
-                Subject::Fleet
-            }
+            Signal::FleetDisk | Signal::FleetLiveness | Signal::Registry => Subject::Fleet,
             Signal::BoxPlacement
             | Signal::BoxStatusEdge
             | Signal::BoxEngine
@@ -426,9 +408,7 @@ impl Signal {
     /// twelve-box fleet forks exactly as many processes as a one-box fleet.
     pub fn scale(self) -> Scale {
         match self {
-            Signal::FleetListing | Signal::FleetDisk | Signal::FleetLiveness | Signal::Registry => {
-                Scale::PerPass
-            }
+            Signal::FleetDisk | Signal::FleetLiveness | Signal::Registry => Scale::PerPass,
             Signal::BoxPlacement
             | Signal::BoxStatusEdge
             | Signal::BoxEngine
@@ -450,9 +430,6 @@ impl Signal {
     /// on the board is in that quadrant now, and a test keeps it that way.
     pub fn gate(self) -> Option<Duration> {
         match self {
-            // Gated still, because two people asking at once should not be two subprocesses — but
-            // nothing asks on a schedule any more, so the gate is a courtesy rather than a budget.
-            Signal::FleetListing => Some(Duration::from_millis(1500)),
             Signal::FleetLiveness => Some(Duration::from_millis(1500)),
             Signal::FleetDisk => Some(Duration::from_secs(30)),
             Signal::Registry
@@ -478,11 +455,6 @@ impl Signal {
     /// measured ones — `tests/board_cost.rs` runs a tick with a counting `PATH` and compares.
     pub fn cost(self) -> Cost {
         match self {
-            Signal::FleetListing => Cost::forks(
-                1,
-                "`$SKEIN_LS_CMD` through `sh -c`, src/sbx.rs `fleet_boxes` — asked by nothing on \
-                 a tick. Unset, as in the fleet, nothing is spawned",
-            ),
             // **Neither forks, and the reason is that neither reaches through a process.** Both
             // used to branch on the deployment, because the fork was the *transport* rather than
             // the observation: `sbx exec` was how a host reached into the sandbox, and skein is
@@ -647,9 +619,9 @@ mod tests {
 
     /// Every signal the board observes names a Source, and none of them names the transport.
     ///
-    /// docs/decisions/a-signal-says-where-it-came-from.md §2.2 requires the facet; docs/decisions/five-nouns-replace-the-primitives.md §13a is why `sbx exec` is not an answer to it. The one signal with
-    /// no Source is the one docs/decisions/five-nouns-replace-the-primitives.md §13a deletes, and it is not on the board — which is the whole of the
-    /// exception, and it is checked rather than described.
+    /// docs/decisions/a-signal-says-where-it-came-from.md §2.2 requires the facet;
+    /// docs/decisions/five-nouns-replace-the-primitives.md §13a is why `sbx exec` is not an answer
+    /// to it.
     #[test]
     fn every_signal_on_the_board_says_which_source_produced_it() {
         for signal in Signal::ON_THE_BOARD {
@@ -665,14 +637,6 @@ mod tests {
                 );
             }
         }
-        // The exception, stated as a fact rather than a comment: nothing in docs/decisions/five-nouns-replace-the-primitives.md §2.3 reaches a sandbox
-        // manager, and the signal that does is the one the rewrite removes.
-        assert!(Signal::FleetListing.sources().is_empty());
-        assert!(
-            !Signal::ON_THE_BOARD.contains(&Signal::FleetListing),
-            "the one signal with no Source is back on the board, where the law applies to it"
-        );
-
         // The liveness sweep composes two, and a declaration that could only hold one would have to
         // pick — which is how a signal starts describing half of what it does.
         assert_eq!(

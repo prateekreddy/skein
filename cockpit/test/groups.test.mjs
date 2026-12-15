@@ -22,7 +22,7 @@ test("`waiting` is owed to you, and one place says so", () => {
     { name: "ended-turn", state: "waiting" },
     { name: "busy", state: "working" },
     { name: "broken", state: "error" },
-    { name: "finished", state: "done" },
+    { name: "finished", state: "ended" },
   ]).map(b => b.name);
   assert.deepEqual(owed, ["asking", "ended-turn", "broken"]);
 });

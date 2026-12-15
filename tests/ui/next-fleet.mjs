@@ -31,6 +31,8 @@
 // - fleet.js and rail.js not passing `engineState`: "a failed, starting or quiet box is said as what
 //   it is on the Fleet page" and "… and on the rail, not filed with the stopped boxes".
 //
+// - `renderFleet` not drawing `flOutside`, and boot not calling `loadOutside`: "every loop kept
+//   outside the registry is listed, each with why".
 // - `renderFleet` not drawing `fleetSandbox`: "a sandbox that is not answering is said over the
 //   boxes"; `fleetSandbox` keeping the stall's "attn" for one that is over: "when it answers again
 //   the notice clears to what happened".
@@ -47,7 +49,6 @@ import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mj
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 
 const API_TOKEN = "f".repeat(64);
 const FLEET = "skein-next-fleet-page";
@@ -66,10 +67,6 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify(["alpha", "beta"]
   id, source: `/src/${id}`, work: path.join(root, "work", id), store: path.join(root, "store", id),
   agent: "claude", check: "", plane_project: "", sync_connection: "", review_queue: false,
 }))));
-const bin = path.join(root, "bin");
-fs.mkdirSync(bin);
-const sbx = path.join(bin, "sbx");
-writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
 const listeners = [];
 for (const name of [...RUNNING, ...STOPPED]) {
   fs.writeFileSync(path.join(home, "places", `${name}.json`),
@@ -90,10 +87,7 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_LS_CMD: `${sbx} ls --json`,
     SKEIN_ATTACH_CMD: "exec cat",
-    PATH: `${bin}:${process.env.PATH}`,
-    SKEIN_SELF: "",
   },
 });
 
@@ -255,6 +249,18 @@ await check("the heavy jobs say what runs, what waits and when it starts, and wh
   ]) {
     if (!t.includes(want)) throw new Error(`the jobs column has no ${JSON.stringify(want)}: ${JSON.stringify(t)}`);
   }
+});
+// The server's own list, as its route answers it: what the page must draw, whatever it holds.
+await check("every loop kept outside the registry is listed, each with why", async () => {
+  const want = await page.evaluate(async () => (await readJson("/api/reconcilers/outside")).outside.map(o => o.name));
+  if (want.length < 4) throw new Error(`the server lists ${want.length} loops outside the registry`);
+  const drawn = () => page.locator("#fleetlist [data-outside]").evaluateAll(els => els.map(e => e.dataset.outside));
+  await until(async () => (await drawn()).length === want.length);
+  const got = await drawn();
+  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`drawn ${JSON.stringify(got)}, the server lists ${JSON.stringify(want)}`);
+  const owner = (await page.locator('#fleetlist [data-outside="fleet owner"]').innerText()).replace(/\s+/g, " ");
+  if (!owner.includes("kept outside the registry: it stops this server the moment another machine takes the volume over"))
+    throw new Error(`the fleet owner's line says ${JSON.stringify(owner)}`);
 });
 console.log("\nthe sandbox's pulse (SKEIN-1613)");
 const pulse = page.locator("#fleetlist .fpulse");

@@ -94,8 +94,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_LS_CMD: "echo []",
-    SKEIN_SELF: "",
     SKEIN_GITHUB_API: `http://127.0.0.1:${github.address().port}`,
   },
 });

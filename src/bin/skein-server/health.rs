@@ -56,7 +56,6 @@ fn crashed_report(error: &dyn std::fmt::Display) -> skein::health::HealthReport 
         // anything the task had to go and ask.
         build: skein::health::BUILD_REVISION,
         labels: &skein::health::CHECK_LABELS,
-        sbx: failed(),
         git: failed(),
         gh: failed(),
         probes: failed(),
@@ -227,8 +226,8 @@ pub(super) async fn api_usage(Query(q): Query<HashMap<String, String>>) -> Respo
     };
     let _one_at_a_time = USAGE_SCAN.lock().await;
     // `spawn_blocking` because the scan is filesystem-bound and can run for seconds. On the async
-    // worker it would hold up every other request on that thread — the freeze
-    // `slow_fleet_snapshot_does_not_starve_concurrent_requests` exists to catch.
+    // worker it would hold up every other request on that thread — the idle-terminal freeze
+    // `docs/operating.md` describes.
     //
     // **`refresh` directly rather than `report(Duration::ZERO)`**, which since SKEIN-847 would do
     // the same thing: the window is strict, so one of zero admits nothing and zero rescans. It
@@ -290,7 +289,6 @@ mod tests {
             log.display()
         );
         let rows = [
-            &report.sbx,
             &report.git,
             &report.gh,
             &report.probes,

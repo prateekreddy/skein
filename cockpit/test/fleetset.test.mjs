@@ -128,15 +128,15 @@ test("applying the ceilings names the boxes left as they were", () => {
 
 test("the host line is the plan's own sentence", () => {
   // Fails if the page composes its own line instead of showing what the route would refuse with.
-  assert.equal(fleetHostLine({ lifecycle_refusal: "run on the host: sbx rm x", why: "" }).line, "run on the host: sbx rm x");
-  assert.deepEqual(fleetHostLine(null), { line: "", size: "", why: "" });
+  assert.equal(fleetHostLine({ lifecycle_refusal: "run on the host: sbx rm x" }).line, "run on the host: sbx rm x");
+  assert.deepEqual(fleetHostLine(null), { line: "", size: "" });
 });
 
 test("the host line says it is sized by this page's settings (SKEIN-688)", () => {
   // Fails if the sentence goes, or is said with no line for it to be about.
-  assert.equal(fleetHostLine({ lifecycle_refusal: "sbx create skein-fleet --memory 26g", why: "" }).size,
+  assert.equal(fleetHostLine({ lifecycle_refusal: "sbx create skein-fleet --memory 26g" }).size,
     "This line creates the sandbox at the size in Settings → Fleet. Change the size there first, or edit the size flags in the line before you run it.");
-  assert.equal(fleetHostLine({ lifecycle_refusal: "", why: "sbx is not here" }).size, "");
+  assert.equal(fleetHostLine({ lifecycle_refusal: "" }).size, "");
 });
 
 test("a paired machine reads as its name, where it is reached, and when it paired", () => {

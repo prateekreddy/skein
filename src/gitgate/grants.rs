@@ -184,11 +184,10 @@ pub(crate) fn revoke_as(box_name: &str, repo: &str, by: Option<&str>) -> Result<
         for id in super::decide::granted_request_ids(box_name, repo) {
             // The record and its answer under the box's inbox lock (`mailbox::with_inbox_lock`).
             let _ = crate::mailbox::with_inbox_lock(box_name, || {
-                let when =
-                    super::decide::record_revoked(box_name, &id, None, by).unwrap_or_else(|e| {
-                        eprintln!("skein: write request {id} was not recorded as revoked: {e}");
-                        String::new()
-                    });
+                let when = super::decide::record_revoked(box_name, &id, by).unwrap_or_else(|e| {
+                    eprintln!("skein: write request {id} was not recorded as revoked: {e}");
+                    String::new()
+                });
                 // Told from the record, as `decide::recorded_answers` tells it again.
                 let answer = match super::decide::decision(box_name, &id) {
                     Some(r) => super::decide::told(&r, "revoked", by.map(str::to_string)),

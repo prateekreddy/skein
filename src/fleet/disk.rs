@@ -523,7 +523,7 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
     vec![
         box_declared(name),
-        std::path::Path::new(&box_state(name)).join(crate::secret::FOR_A_BOX),
+        crate::state::boxes::git_tokens(&skein_home(), name.as_str()),
         std::path::PathBuf::from(crate::substrate::box_requests_dir(name)),
         std::path::PathBuf::from(crate::gitgate::box_requests_dir(name)),
         std::path::PathBuf::from(crate::asks::box_requests_dir(name)),

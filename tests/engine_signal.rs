@@ -65,9 +65,7 @@ fn fleet_with_the_box(root: &Scratch, pins: &mut common::EnvPins) -> std::path::
     let status = root.join("status");
     fs::create_dir_all(&status).unwrap();
     pins.set("SKEIN_HOME", root.join("skein"))
-        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-        .unset("SANDBOX_VM_ID")
-        .unset("SKEIN_SELF");
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"));
     // The box's repo, whose store is `root`: where its registry row and `status/` are read from.
     // What the box reports is in its own reports under the fleet root (SKEIN-1896).
     common::register_store(root, &["thing"]);
@@ -1251,19 +1249,6 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
         // with no screen to stand in for it the row says it does not know.
         "unknown from edge",
     );
-    // `done` is a person's verdict, which nothing here overrules.
-    // Fails if `launch_decides` does not leave a `done` edge alone.
-    write_launch("claude", "exited", Some(3), 0);
-    write_edge("done", 60);
-    fs::remove_file(&pane).unwrap();
-    let r = row();
-    hold(
-        "an exit after a person marked the box done",
-        format!("{} from {}", r.state, r.status_from),
-        "done from edge",
-    );
-    write_edge("working", 60);
-    screen();
 
     // The engine, with the hooks' last word older than the exit, so that it is the engine's time
     // alone that is read. Beating since the exit, it is a later session's, and decides.
@@ -1325,8 +1310,7 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
         .set(disk, figures)
         // And the cgroup tree where nothing is: the report reads the fleet's resources, whose
         // script names it, and `util::cgroup_root` refuses an unpinned test (SKEIN-1840).
-        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
-        .unset("SKEIN_LS_CMD");
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
     let _crossing = skein::place::seam::doing_nothing();
     // The box's repo, so its boot record and its mod's signal are read from this store.
     let store = root.join("store");

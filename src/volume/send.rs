@@ -206,7 +206,7 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
     }
 
     let mut transcripts = Unit::new("transcripts".to_string());
-    let boxes = home.join("boxes");
+    let boxes = crate::state::boxes::root(&home);
     for name in sorted_names(&boxes)? {
         let held = boxes.join(&name);
         if !real_dir(&held) {

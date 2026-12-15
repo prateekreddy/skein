@@ -52,7 +52,6 @@ import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
 import { ledger, seeing, settler } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 
 const ENDS = "panecover-ends";
 const LIVES = "panecover-lives";
@@ -83,13 +82,7 @@ function makeFixture() {
   for (const name of [ENDS, LIVES]) {
     fs.writeFileSync(path.join(home, "places", `${name}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
   }
-  // The stand-in for sbx: the terminal route asks the fleet for the box's directory on its way past,
-  // and without a stub on `$PATH` that question reaches whatever `sbx` this machine has.
-  const bin = path.join(root, "bin");
-  fs.mkdirSync(bin);
-  const sbx = path.join(bin, "sbx");
-  writeExecutable(sbx, "#!/usr/bin/env bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
-  return { root, home, bin, sbx };
+  return { root, home };
 }
 
 // One attach that ends and one that does not, chosen by the box's name, which `terminal_session`
@@ -106,9 +99,7 @@ const fx = makeFixture();
 const env = {
   SKEIN_HOME: fx.home,
   SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
-  SKEIN_LS_CMD: `${fx.sbx} ls --json`,
   SKEIN_ATTACH_CMD: ATTACH_CMD,
-  PATH: `${fx.bin}:${process.env.PATH}`,
 };
 const door = await openDoor();
 const port = door.port;

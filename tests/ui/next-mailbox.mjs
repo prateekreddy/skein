@@ -15,8 +15,12 @@
 // - `mailboxRows` reading who a message is from out of `from`, which a box writes, rather than the
 //   server's `sender`: "who each is from: skein's own marked as yours and a box's as its unchecked
 //   claim".
-// - mailbox.js without its poll: "a message a box posts while it is open appears without asking".
-// - `closeMailboxReader` not clearing the poll: "Escape closes it and it stops asking".
+// - the `/api/mailbox` entry gone from `NX_STALE` (boot.js), or the producer's look at the mailbox
+//   gone (src/bin/skein-server/events.rs): "a message a box posts while it is open appears without
+//   asking" (SKEIN-1523: the stream names the route when the mailbox's files move, in place of the
+//   reader's five-second poll).
+// - that entry reading again whether or not the reader is open: "Escape closes it and a message
+//   posted after is not read".
 // - `loadMailboxReader` replacing what was shown on a failed read: "a failed read is said, and
 //   what was shown stays".
 //
@@ -28,7 +32,6 @@ import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 
 const API_TOKEN = "e".repeat(64);
 const FLEET = "skein-next-mailbox";
@@ -60,10 +63,6 @@ post(path.join(store, "mailbox"), "m2", {
 post(path.join(home, "boxes", "alpha-2", "inbox"), "m3", {
   from: "skein", to: "alpha-2", kind: "answer", body: "Yes, push it.", ts: "2026-12-10T10:00:00Z",
 });
-const bin = path.join(root, "bin");
-fs.mkdirSync(bin);
-const sbx = path.join(bin, "sbx");
-writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
 
 const { check, report } = ledger();
 const door = await openDoor();
@@ -73,11 +72,8 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_LS_CMD: `${sbx} ls --json`,
     SKEIN_ATTACH_CMD: "exec cat",
     SKEIN_SHELL_CMD: "exec cat",
-    PATH: `${bin}:${process.env.PATH}`,
-    SKEIN_SELF: "",
   },
 });
 
@@ -140,12 +136,18 @@ await check("nothing on it sends: no field, no Send, and no request but reads", 
   if (asked.some(m => m !== "GET")) throw new Error(`the page sent ${JSON.stringify(asked)} to the mailbox`);
 });
 await check("a message a box posts while it is open appears without asking", async () => {
+  // The stream's producer looks at the mailbox from its first turn, before it sends the loops
+  // skein runs (src/bin/skein-server/events.rs); a box that writes before that first look is
+  // taken in as already there. So the loops arriving is the producer having looked.
+  if (!(await until(() => page.evaluate(() => Array.isArray(NX.reconcilers)), 20000))) throw new Error("the stream never sent the loops skein runs");
   post(path.join(store, "mailbox"), "m4", { from: "alpha-1", to: "alpha-2", kind: "note", body: "rebased", ts: "2026-12-10T12:00:00Z" });
   if (!(await until(async () => (await bodies())[0] === "rebased", 9000))) throw new Error(`the list is ${JSON.stringify(await bodies())}`);
 });
 await check("a failed read is said, and what was shown stays", async () => {
   await page.route("**/api/mailbox", r => r.fulfill({ status: 500, body: "the store is not readable" }));
   try {
+    // A read happens when the mailbox moves, so a box posts and the read that follows fails.
+    post(path.join(store, "mailbox"), "m5", { from: "alpha-1", to: "alpha-2", kind: "note", body: "again", ts: "2026-12-10T12:01:00Z" });
     if (!(await until(() => visible("#mailbox .mberr"), 9000))) throw new Error("a failed read is not said");
     const err = await page.locator("#mailbox .mberr").innerText();
     if (!err.includes("the store is not readable")) throw new Error(`the failure reads ${JSON.stringify(err)}`);
@@ -154,10 +156,11 @@ await check("a failed read is said, and what was shown stays", async () => {
     await page.unroute("**/api/mailbox");
   }
 });
-await check("Escape closes it and it stops asking", async () => {
+await check("Escape closes it and a message posted after is not read", async () => {
   await page.keyboard.press("Escape");
   if (!(await until(async () => !(await visible("#mailbox [role=dialog]"))))) throw new Error("the mailbox is still open");
   const before = asked.length;
+  post(path.join(store, "mailbox"), "m6", { from: "alpha-2", to: "alpha-1", kind: "note", body: "closed", ts: "2026-12-10T12:02:00Z" });
   await page.waitForTimeout(6000);
   if (asked.length !== before) throw new Error(`${asked.length - before} read(s) after it was closed`);
 });

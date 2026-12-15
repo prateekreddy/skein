@@ -416,7 +416,7 @@ mod tests {
             String::new(),
         )]);
         env.set("SKEIN_GITHUB_API", &api.url)
-            .set("SKEIN_FLEET_ROOT", root.join("boxes"));
+            .set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(root));
         store_token_for("a/one", "skein-test-pat-one");
         let repo = |id: &str, slug: &str| crate::repos::Repo {
             id: id.into(),

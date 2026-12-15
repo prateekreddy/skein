@@ -178,7 +178,7 @@ function nulJoined(raw) {
  * fixture PATH is looked for anywhere in the environment, and the joined string is right for that:
  * one `test` per process rather than one per variable. A VARIABLE NAME is a different question, and
  * the joined string cannot answer it — entries are joined with a space and a value may contain
- * spaces of its own (`SKEIN_LS_CMD` is `<dir>/sbx ls --json`, `PATH` is half the machine), so
+ * spaces of its own (`SKEIN_ATTACH_CMD` is a shell line, `PATH` is half the machine), so
  * `/(?:^| )NAME=/` over it would also match a `NAME=` sitting inside somebody else's value.
  * Splitting first makes the boundary the real one.
  *
@@ -267,7 +267,7 @@ function ageOf(pid, now) {
  *
  * The rules, in the order they matter:
  *
- * - one absolute path: no whitespace and no `:`, so `SKEIN_LS_CMD` (`<dir>/sbx ls --json`),
+ * - one absolute path: no whitespace and no `:`, so `SKEIN_ATTACH_CMD` (a shell line),
  *   `SKEIN_WARDEN` (`127.0.0.1:<port>`) and above all `PATH` (`<fixture>/bin:/usr/bin:…`, which
  *   begins with a fixture path and goes on to name half the machine) are not paths and do not
  *   enter;

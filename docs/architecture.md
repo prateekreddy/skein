@@ -43,7 +43,7 @@ tools rather than a pipeline that polices it
 
 **The volume is the only thing that persists**; everything else can be rebuilt. It is `$SKEIN_HOME`,
 and it carries a `VERSION`. A volume that a newer skein wrote is refused, and an older one is
-adopted (`volume::schema_of`, `src/volume.rs:183`).
+adopted (`volume::schema_of`, `src/volume.rs:182`).
 
 State comes in four kinds, and each has its own rule:
 
@@ -59,7 +59,7 @@ State comes in four kinds, and each has its own rule:
 rather than read from the environment. Each noun keeps what was decided, what should hold and what
 is observed, and derives the one status people see from the three. A box's git
 write access (`src/state/access.rs`): "granted" is never stored, and `access::derive`
-(`src/state/access.rs:168`) says it only for a token that is in the box and unexpired. A box's disk
+(`src/state/access.rs:175`) says it only for a token that is in the box and unexpired. A box's disk
 allowance (`src/state/disk.rs`): an ask reads "approved" only while the allowance in force covers
 what was asked. A box's status (`src/state/box_status.rs`): the word a board row shows is
 derived from the box's turn state, whether its process is up, its start records and its registry

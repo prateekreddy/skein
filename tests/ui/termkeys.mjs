@@ -41,7 +41,6 @@ import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
 import { ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 
 const BOX = "termkeys-box";
 // See the note in smoke.mjs: written by the fixture rather than read back after startup.
@@ -55,12 +54,7 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "config.json"), "{}");
   fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-  // The stand-in for sbx, so nothing the page asks reaches whatever `sbx` this machine has.
-  const bin = path.join(root, "bin");
-  fs.mkdirSync(bin);
-  const sbx = path.join(bin, "sbx");
-  writeExecutable(sbx, "#!/usr/bin/env bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
-  return { root, home, bin, sbx };
+  return { root, home };
 }
 
 const { check, results, report } = ledger();
@@ -73,8 +67,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: path.join(fx.root, "fleet"),
-    SKEIN_LS_CMD: `${fx.sbx} ls --json`,
-    PATH: `${fx.bin}:${process.env.PATH}`,
   },
 });
 

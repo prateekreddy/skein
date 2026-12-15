@@ -2915,7 +2915,7 @@ mod tests {
 
     fn pinned(env: &mut crate::testutil::EnvPins, home: &crate::testutil::TempDir, api: &str) {
         let home: &std::path::Path = home.as_ref();
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(home));
         env.set("SKEIN_GITHUB_API", api);
     }
 

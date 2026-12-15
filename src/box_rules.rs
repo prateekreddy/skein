@@ -366,7 +366,7 @@ pub fn legacy_records(text: &str) -> Vec<Record> {
 
 /// The owner's record of one box, which the box reads as `$SKEIN_STATE/rules.jsonl`.
 pub fn owner_record(name: &Name) -> PathBuf {
-    PathBuf::from(crate::fleet::box_state(name)).join("rules.jsonl")
+    crate::state::boxes::rules(&crate::config::skein_home(), name.as_str())
 }
 
 /// A repo's own record of its repo-wide rules. Host-only: no box reads this file.
