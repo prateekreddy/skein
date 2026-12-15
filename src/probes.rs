@@ -2294,7 +2294,7 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_SHARED", home.join("store"));
+        register_store(&home.join("store"), &["web"]);
         let offsets = home.join("store").join("telemetry").join(".offsets");
         fs::create_dir_all(&offsets).unwrap();
         let old = ["web-main", "lattice.feat-design"];
