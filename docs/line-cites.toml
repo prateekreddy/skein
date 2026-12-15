@@ -1581,44 +1581,44 @@ cited_by = ["docs/recovery-survey.md"]
 line = "fn named_registry_unreadable(error: &str) -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:816"]
+["src/health/report.rs:815"]
 line = "report.ok = report.first_counted_fault().is_none() && report.stale_boxes.is_empty();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:824"]
+["src/health/report.rs:823"]
 line = "format!(\"`{name}` is not on PATH, and skein needs it\"),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:834"]
+["src/health/report.rs:833"]
 line = "fn no_curl() -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:845"]
+["src/health/report.rs:844"]
 line = "fn probes_line(repos: usize, errors: &[String]) -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:860"]
+["src/health/report.rs:859"]
 line = "fn mailbox_line(errors: &[String]) -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:940"]
+["src/health/report.rs:939"]
 line = "\"{} running outside that ceiling entirely: {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:972"]
+["src/health/report.rs:971"]
 line = "\"this sandbox does not delegate cgroups, so skein cannot bound a box in it — \\"
 distant = "the sentence for the other two causes, which the row contrasts with `no-limit-computed`; that cause is handled twenty lines above (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:989"]
+["src/health/report.rs:988"]
 line = "&format!(\"no signals from running boxes: {}\", dark_boxes.join(\", \")),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:1027"]
+["src/health/report.rs:1026"]
 line = "\"hook signals filed under the wrong box's name, so they are refused: {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:1050"]
+["src/health/report.rs:1049"]
 line = "format!(\"install {name} in a directory on the server's PATH: {path}\")"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1972,7 +1972,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn derive(repo: &str, record: &Record, now: DateTime<Utc>) -> Shown {"
 cited_by = ["docs/architecture.md"]
 
-["src/store/sandbox-bootstrap.sh:195"]
+["src/store/sandbox-bootstrap.sh:197"]
 line = "if [ -n \"$wanted\" ] && [ \"$wanted\" != \"$(cat \"$marker\" 2>/dev/null || true)\" ] \\"
 cited_by = ["docs/decisions/harness-as-a-plugin.md"]
 
