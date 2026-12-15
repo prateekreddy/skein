@@ -80,8 +80,10 @@ pub enum Source {
     /// SKEIN-1554). Nothing to answer; a later commit whose checks pass clears it.
     Ci,
     /// A request queue skein could not read (SKEIN-1567): the questions, package, write-access or
-    /// disk requests, or one box's permission prompts or rule asks (SKEIN-1941). Its own row because an unread queue is not an empty one: anything waiting in
-    /// it is missing from the list, and the board must not read as calm while it is.
+    /// disk requests, or one box's permission prompts or rule asks (SKEIN-1941), or one box's
+    /// requests whose copies skein cannot read (SKEIN-1947). Its own row because an unread queue is
+    /// not an empty one: anything waiting in it is missing from the list, and the board must not
+    /// read as calm while it is.
     Unread,
 }
 
@@ -320,6 +322,7 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
             crate::diskask::list(&sandbox).map(crate::diskask::with_figures),
             crate::permask::fleet_prompts(),
             crate::box_rules::fleet_rule_asks(),
+            crate::outbox::fleet_unreadable(),
         )
     });
     rows.extend(request_rows(lists, &repo_of));
@@ -395,6 +398,8 @@ pub(crate) type DecisionLists = (
     Read<DiskAsk>,
     PerBox<crate::permask::Prompt>,
     PerBox<crate::box_rules::RuleAsk>,
+    // Each box's requests skein copied and cannot read (`outbox::fleet_unreadable`, SKEIN-1947).
+    Vec<(String, String)>,
 );
 
 /// A queue read box by box: what was read, and each box that could not be, with why (SKEIN-1941).
@@ -416,7 +421,7 @@ pub(crate) struct Unread {
 /// read becomes a [`Source::Unread`] row ([`unread_rows`]), and the queues that did read are shown
 /// beside it as usual.
 pub(crate) fn request_rows(lists: DecisionLists, repo_of: &HashMap<String, String>) -> Vec<Row> {
-    let (asks, packages, writes, disks, prompts, rule_asks) = lists;
+    let (asks, packages, writes, disks, prompts, rule_asks, copies) = lists;
     let mut unread = Vec::new();
     let asks = readable("questions", asks, &mut unread);
     let packages = readable("package requests", packages, &mut unread);
@@ -424,6 +429,9 @@ pub(crate) fn request_rows(lists: DecisionLists, repo_of: &HashMap<String, Strin
     let disks = readable("disk requests", disks, &mut unread);
     let prompts = per_box("permission prompts", prompts, &mut unread);
     let rule_asks = per_box("requests to change rules", rule_asks, &mut unread);
+    // A request whose copy cannot be read is missing from whichever of the queues above is its
+    // kind's, so it is named by its box and file, not by a queue (SKEIN-1947).
+    per_box::<()>("requests", (Vec::new(), copies), &mut unread);
     let mut rows = decisions(asks, packages, writes, repo_of);
     rows.extend(disk_decisions(disks, repo_of));
     rows.extend(permission_decisions(prompts, repo_of));
@@ -1388,6 +1396,7 @@ mod tests {
                 Ok(vec![]),
                 (vec![], vec![]),
                 (vec![], vec![]),
+                vec![],
             ),
             &none,
         );
@@ -1421,6 +1430,7 @@ mod tests {
                 down(),
                 (vec![], vec![]),
                 (vec![], vec![]),
+                vec![],
             ),
             &none,
         );
@@ -1439,6 +1449,7 @@ mod tests {
                 Ok(vec![]),
                 (vec![], vec![]),
                 (vec![], vec![]),
+                vec![],
             ),
             &none,
         );
@@ -1500,6 +1511,7 @@ mod tests {
                 Ok(vec![]),
                 prompts,
                 rule_asks,
+                vec![],
             ),
             &HashMap::new(),
         );
@@ -1533,6 +1545,82 @@ mod tests {
             .map(|r| r.name.as_str())
             .collect();
         assert_eq!(waiting, ["web-one"], "{rows:?}");
+        assert_ne!(standing(&rows), Standing::Calm);
+    }
+
+    /// Make `path` a file nobody but root can read, and check that it is one: a test run as root
+    /// would read it anyway, and must fail here rather than pass for the wrong reason.
+    fn make_unreadable(path: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(
+            std::fs::read(path).is_err(),
+            "{} is still readable: is this test running as root?",
+            path.display()
+        );
+    }
+
+    /// **A request whose copy skein cannot read is a row naming its box and the file, never
+    /// nothing waiting** (SKEIN-1947).
+    ///
+    /// `web-two`'s copy of its request is made unreadable for real; `web-one`'s reads. Every kind
+    /// reads its requests through `outbox::copied`, which leaves the unreadable one out, so without
+    /// this row the request is neither offered nor answered and nothing says so.
+    ///
+    /// What would make it fail: `outbox::unreadable` dropping a read error as `copied` does (no
+    /// row, and the board calm), the row not naming the box or the file, or a box that read
+    /// cleanly named.
+    #[test]
+    fn a_request_whose_copy_cannot_be_read_is_a_row_naming_its_box_and_file() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        env.set("SKEIN_FLEET_ROOT", &*fleet);
+        let copy = |b: &str| {
+            let dir = crate::outbox::copies_dir(b);
+            std::fs::create_dir_all(&dir).unwrap();
+            let body = serde_json::json!({
+                "schema": 1, "id": "p-1", "kind": "rule", "at": "2026-12-10T12:00:00Z",
+                "body": {"change": "add", "text": "lint first", "scope": "box",
+                         "reason": "it keeps failing CI"},
+            });
+            let path = dir.join("p-1.json");
+            std::fs::write(&path, body.to_string()).unwrap();
+            path
+        };
+        copy("web-one");
+        let lost = copy("web-two");
+        make_unreadable(&lost);
+
+        assert_eq!(crate::outbox::copied("web-one").len(), 1);
+        assert!(crate::outbox::copied("web-two").is_empty());
+        let rows = request_rows(
+            (
+                Ok(vec![]),
+                Ok(vec![]),
+                Ok(vec![]),
+                Ok(vec![]),
+                (vec![], vec![]),
+                (vec![], vec![]),
+                crate::outbox::fleet_unreadable(),
+            ),
+            &HashMap::new(),
+        );
+
+        assert_eq!(rows.len(), 1, "one unreadable copy is one row: {rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.source, Source::Unread);
+        assert_eq!(row.need, Need::You);
+        let head = format!("Could not read requests from web-two: {}: ", lost.display());
+        assert!(
+            row.headline.starts_with(&head) && row.headline.contains("Permission denied"),
+            "{:?}",
+            row.headline
+        );
+        assert!(!row.headline.contains("web-one"), "{:?}", row.headline);
+        assert!(!row.if_declined.is_empty());
         assert_ne!(standing(&rows), Standing::Calm);
     }
 

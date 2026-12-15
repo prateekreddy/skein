@@ -205,19 +205,34 @@ pub struct Copied {
 }
 
 /// What skein holds for one id of one box: the bytes it copied, its refusal if it refused them, and
-/// when it made the record.
+/// when it made the record. `None` where there is no such file; the error, naming the file, where
+/// there is one skein could not read (SKEIN-1947).
 struct Held {
     id: String,
-    text: Option<String>,
-    refused: Option<Refusal>,
+    /// Where its copy is, for an error to name.
+    json: PathBuf,
+    text: Option<Result<String, String>>,
+    refused: Option<Result<Refusal, String>>,
     at: String,
 }
 
-/// Everything skein holds for one box, by id.
-fn held(box_name: &str) -> Vec<Held> {
+/// One of skein's own files of a request, `None` when there is none.
+fn read_held(path: &Path) -> Option<Result<String, String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Some(Ok(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(Err(format!("{}: {e}", path.display()))),
+    }
+}
+
+/// Everything skein holds for one box, by id, or why the box's copies could not be listed. No
+/// copies yet is none.
+fn held_or_why(box_name: &str) -> Result<Vec<Held>, String> {
     let dir = copies_dir(box_name);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
     };
     let mut ids: Vec<String> = entries
         .flatten()
@@ -231,36 +246,85 @@ fn held(box_name: &str) -> Vec<Held> {
         .collect();
     ids.sort();
     ids.dedup();
-    ids.into_iter()
+    Ok(ids
+        .into_iter()
         .map(|id| {
             let json = dir.join(format!("{id}.json"));
             let refused = dir.join(format!("{id}.refused"));
             Held {
-                text: std::fs::read_to_string(&json).ok(),
-                refused: std::fs::read(&refused)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice(&b).ok()),
+                text: read_held(&json),
+                refused: read_held(&refused).map(|read| {
+                    read.and_then(|text| {
+                        serde_json::from_str(&text)
+                            .map_err(|e| format!("{}: {e}", refused.display()))
+                    })
+                }),
                 at: std::fs::metadata(&refused)
                     .or_else(|_| std::fs::metadata(&json))
                     .and_then(|m| m.modified())
                     .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339())
                     .unwrap_or_default(),
+                json,
                 id,
             }
+        })
+        .collect())
+}
+
+/// Everything skein holds for one box that it could list. What it could not is said by
+/// [`unreadable`].
+fn held(box_name: &str) -> Vec<Held> {
+    held_or_why(box_name).unwrap_or_default()
+}
+
+/// One held id as [`copied`] reads it: `None` when skein refused it, else its envelope or why it
+/// could not be read.
+fn taken(h: &Held) -> Option<Result<Envelope, String>> {
+    match (&h.refused, &h.text) {
+        (Some(Ok(_)), _) => None,
+        (Some(Err(why)), _) => Some(Err(why.clone())),
+        (None, Some(Err(why))) => Some(Err(why.clone())),
+        (None, Some(Ok(text))) => {
+            Some(read_envelope(&h.id, text).map_err(|why| format!("{}: {why}", h.json.display())))
+        }
+        (None, None) => None,
+    }
+}
+
+/// Every envelope skein copied from this box and did not refuse, oldest copy first by id. A copy
+/// it cannot read is not here; [`unreadable`] says which and why, for the Inbox to say (SKEIN-1947).
+pub fn copied(box_name: &str) -> Vec<Copied> {
+    held(box_name)
+        .into_iter()
+        .filter_map(|h| {
+            Some(Copied {
+                envelope: taken(&h)?.ok()?,
+                copied: h.at,
+            })
         })
         .collect()
 }
 
-/// Every envelope skein copied from this box and did not refuse, oldest copy first by id.
-pub fn copied(box_name: &str) -> Vec<Copied> {
-    held(box_name)
+/// **Why each request of this box that [`copied`] leaves out could not be read** (SKEIN-1947):
+/// its copy, or its refusal, is a file skein cannot read or that does not read as an envelope, or
+/// the box's copies cannot be listed at all. Every kind reads its requests through [`copied`], so
+/// a request missing there is neither offered to the person nor answered to the box; the queue
+/// draws each as an `unread` row naming the box and the file (`queue::request_rows`).
+pub fn unreadable(box_name: &str) -> Vec<String> {
+    match held_or_why(box_name) {
+        Err(why) => vec![why],
+        Ok(held) => held.iter().filter_map(|h| taken(h)?.err()).collect(),
+    }
+}
+
+/// [`unreadable`] for every box skein holds copies for: each box with why, one entry per file.
+pub fn fleet_unreadable() -> Vec<(String, String)> {
+    copied_boxes()
         .into_iter()
-        .filter(|h| h.refused.is_none())
-        .filter_map(|h| {
-            Some(Copied {
-                envelope: read_envelope(&h.id, h.text.as_deref()?).ok()?,
-                copied: h.at,
-            })
+        .flat_map(|name| {
+            unreadable(name.as_str())
+                .into_iter()
+                .map(move |why| (name.as_str().to_string(), why))
         })
         .collect()
 }
@@ -283,7 +347,7 @@ pub fn kind_of(box_name: &str, id: &str) -> Option<String> {
 pub fn refused(box_name: &str) -> Vec<(String, Refusal, String)> {
     held(box_name)
         .into_iter()
-        .filter_map(|h| Some((h.id, h.refused?, h.at)))
+        .filter_map(|h| Some((h.id, h.refused?.ok()?, h.at)))
         .collect()
 }
 
@@ -541,9 +605,10 @@ pub fn delete_settled(
         let mut deleted = Vec::new();
         for h in held(box_name.as_str()) {
             let at = match (&h.refused, &h.text) {
-                (Some(_), _) => Some(h.at.clone()),
-                (None, Some(text)) => read_envelope(&h.id, text).ok().and_then(|e| settled(&e)),
-                (None, None) => None,
+                (Some(Ok(_)), _) => Some(h.at.clone()),
+                (None, Some(Ok(text))) => read_envelope(&h.id, text).ok().and_then(|e| settled(&e)),
+                // What skein cannot read it cannot judge settled: the box's file stays.
+                _ => None,
             };
             let Some(at) = at.and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok()) else {
                 continue;
