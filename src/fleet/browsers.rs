@@ -63,6 +63,87 @@ pub const BROWSERS: &[&str] = &[
     "ffmpeg",
 ];
 
+/// **WebKit's system libraries for this fleet's sandbox: what `playwright install-deps webkit` runs
+/// `apt-get install` on**, for Ubuntu 26.04 (the fleet sandbox's base, `/etc/os-release` in any box)
+/// and Playwright 1.62.0 (`tests/ui/package.json`), sorted.
+///
+/// Derived, not copied from the web: `tests/browser_suites.rs`'s
+/// `webkit_s_libraries_are_the_ones_playwright_itself_installs` runs Playwright's own
+/// `install-deps webkit` from `tests/ui/node_modules`, with `sudo` stubbed to print the command it
+/// was handed and `PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu26.04-x64`, and fails on any
+/// difference, so a Playwright that wants a library this list lacks fails that test rather than a
+/// box's first WebKit run. The arm64 table is a copy of the x64 one in Playwright's own source.
+///
+/// It is the browser-store's half of what a box needs to run WebKit: the browser comes from the
+/// store ([`fill`]); these come from the sandbox, through the one owner-approved package path
+/// ([`crate::substrate`]): a box files them as one `apt` request, its owner approves it once with
+/// "remember", and every box in the sandbox sees them, because a box binds the sandbox's `/`
+/// (`box-session.sh`, `--dev-bind / /`). An approval with "remember" is replayed at every launch
+/// (`fleet::substrate`'s `SKEIN_APPROVED_APT`), so a rebuilt sandbox gets them back.
+pub const WEBKIT_APT: &[&str] = &[
+    "fonts-freefont-ttf",
+    "fonts-ipafont-gothic",
+    "fonts-liberation",
+    "fonts-noto-color-emoji",
+    "fonts-tlwg-loma-otf",
+    "fonts-unifont",
+    "fonts-wqy-zenhei",
+    "gstreamer1.0-libav",
+    "gstreamer1.0-plugins-bad",
+    "gstreamer1.0-plugins-base",
+    "gstreamer1.0-plugins-good",
+    "libatk-bridge2.0-0t64",
+    "libatk1.0-0t64",
+    "libatomic1",
+    "libavif16",
+    "libcairo-gobject2",
+    "libcairo2",
+    "libdbus-1-3",
+    "libdrm2",
+    "libenchant-2-2",
+    "libepoxy0",
+    "libevent-2.1-7t64",
+    "libflite1",
+    "libfontconfig1",
+    "libfreetype6",
+    "libgbm1",
+    "libgdk-pixbuf-2.0-0",
+    "libgles2",
+    "libglib2.0-0t64",
+    "libgstreamer-gl1.0-0",
+    "libgstreamer-plugins-bad1.0-0",
+    "libgstreamer-plugins-base1.0-0",
+    "libgstreamer1.0-0",
+    "libgtk-4-1",
+    "libharfbuzz-icu0",
+    "libharfbuzz0b",
+    "libhyphen0",
+    "libicu78",
+    "libjpeg-turbo8",
+    "liblcms2-2",
+    "libmanette-0.2-0",
+    "libopus0",
+    "libpango-1.0-0",
+    "libpangocairo-1.0-0",
+    "libpng16-16t64",
+    "libsecret-1-0",
+    "libvpx12",
+    "libwayland-client0",
+    "libwayland-egl1",
+    "libwayland-server0",
+    "libwebp7",
+    "libwebpdemux2",
+    "libwoff1",
+    "libx11-6",
+    "libx264-165",
+    "libxkbcommon0",
+    "libxml2-16",
+    "libxslt1.1",
+    "xfonts-cyrillic",
+    "xfonts-scalable",
+    "xvfb",
+];
+
 /// The most one fill may add to the store, unless the owner set another
 /// ([`crate::config::Config::browser_fill_cap`], SKEIN-1357). Measured for Playwright 1.62.0 on
 /// 2026-10-29: `install chromium` brought chromium (641 MB), its headless shell (340 MB) and ffmpeg
@@ -1353,6 +1434,30 @@ mod tests {
         assert!(verify(&setuid, DEFAULT_FILL_CAP)
             .expect_err("setuid")
             .contains("setuid"));
+    }
+
+    /// **WebKit's library list is one request the package path accepts, and the manifest keeps
+    /// every name of it**, so the owner's one approval with "remember" reinstalls all of it on a
+    /// rebuilt sandbox.
+    ///
+    /// What would make it fail: a name in [`WEBKIT_APT`] that `substrate`'s shape check refuses (a
+    /// typo with a space, an option), which would get the whole request refused at the cockpit; a
+    /// duplicate or an unsorted entry (the `merged` comparison).
+    #[test]
+    fn webkit_s_libraries_are_one_request_the_package_path_accepts() {
+        let req = crate::substrate::Request {
+            id: "20261215-120000-1".into(),
+            box_name: "some-box".into(),
+            kind: "apt".into(),
+            packages: WEBKIT_APT.iter().map(|p| p.to_string()).collect(),
+            ..Default::default()
+        };
+        assert_eq!(req.problem(), None);
+        let kept = crate::substrate::merged(crate::substrate::Manifest::default(), &req);
+        assert_eq!(
+            kept.apt, req.packages,
+            "the list is sorted, unique and every name is kept"
+        );
     }
 
     /// **WebKit's download is published: a library's soname link to the versioned file beside it

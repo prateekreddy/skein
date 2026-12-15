@@ -1193,3 +1193,95 @@ fn every_suite_file_this_file_names_exists() {
         missing.join("\n")
     );
 }
+
+/// **WebKit's system libraries in skein are the ones Playwright itself installs, for the fleet's
+/// Ubuntu, and a Playwright that wants one more fails here** (SKEIN-1389).
+///
+/// Asked of Playwright's own code rather than of its source table, so a refactor of where the table
+/// lives cannot make this read the wrong thing: `install-deps webkit` is run from `tests/ui`, as
+/// the fleet's Ubuntu (`PLAYWRIGHT_HOST_PLATFORM_OVERRIDE`, which Playwright reads for exactly
+/// this), with a `sudo` and an `apt-get` first on its PATH that print what they were handed and
+/// install nothing. The `apt-get` is there for a run as root, where Playwright runs `sh -c` itself
+/// instead of `sudo`.
+///
+/// What would make it fail: a name added to or dropped from `skein::fleet::browsers::WEBKIT_APT`;
+/// a Playwright in `tests/ui/node_modules` whose list for Ubuntu 26.04 differs (the message names
+/// its version and the whole of its list, so the fix is a paste); either stub not printing, which
+/// reads as no list at all.
+#[test]
+fn webkit_s_libraries_are_the_ones_playwright_itself_installs() {
+    if let Some(missing) = chromium_missing() {
+        return skip(&format!(
+            "Playwright's WebKit library list was not compared with skein's: {missing}"
+        ));
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let ui = repo().join("tests/ui");
+    let stubs = std::env::temp_dir().join(format!("skein-webkit-deps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stubs);
+    std::fs::create_dir_all(&stubs).unwrap();
+    for (name, says) in [
+        ("sudo", "printf 'sudo:'; printf ' %s' \"$@\"; echo"),
+        ("apt-get", "printf 'apt-get'; printf ' %s' \"$@\"; echo"),
+    ] {
+        let at = stubs.join(name);
+        std::fs::write(&at, format!("#!/bin/sh\n{says}\nexit 0\n")).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let version = std::fs::read_to_string(ui.join("node_modules/playwright-core/package.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["version"].as_str().map(str::to_string))
+        .unwrap_or_else(|| "an unknown version".into());
+    let path = format!(
+        "{}:{}",
+        stubs.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let ours: Vec<&str> = skein::fleet::browsers::WEBKIT_APT.to_vec();
+    for platform in ["ubuntu26.04-x64", "ubuntu26.04-arm64"] {
+        let out = Command::new("node")
+            .args([
+                "node_modules/playwright-core/cli.js",
+                "install-deps",
+                "webkit",
+            ])
+            .current_dir(&ui)
+            .env("PATH", &path)
+            .env("PLAYWRIGHT_HOST_PLATFORM_OVERRIDE", platform)
+            .output()
+            .expect("run playwright install-deps");
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        // The install line: `apt-get install -y --no-install-recommends <packages>`, whichever stub
+        // printed it.
+        let mut theirs: Vec<&str> = said
+            .rsplit_once("--no-install-recommends ")
+            .map(|(_, rest)| {
+                rest.lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .collect()
+            })
+            .unwrap_or_default();
+        theirs.sort();
+        theirs.dedup();
+        assert!(
+            out.status.success() && !theirs.is_empty(),
+            "Playwright {version} printed no install line for {platform}: {}\n{said}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let missing: Vec<&&str> = theirs.iter().filter(|p| !ours.contains(p)).collect();
+        let extra: Vec<&&str> = ours.iter().filter(|p| !theirs.contains(p)).collect();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "WEBKIT_APT (src/fleet/browsers.rs) is not what Playwright {version} installs for \
+             WebKit on {platform}.\n  Playwright wants, and skein lacks: {missing:?}\n  skein \
+             names, and Playwright no longer wants: {extra:?}\n  Playwright's whole list, \
+             sorted: {theirs:?}\nA box needs the new names approved before WebKit runs: file them \
+             as one apt request (`skein_request_package`) and approve it with remember."
+        );
+    }
+    let _ = std::fs::remove_dir_all(&stubs);
+}
