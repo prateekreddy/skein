@@ -824,8 +824,14 @@ await check("a sign-in that did not take keeps the item, and says what the serve
   if ((await rows()).length !== 1) throw new Error(`rows: ${JSON.stringify(await rows())}`);
 });
 
-// What would make this fail: health not read again when the terminal closes (the item would stay
-// for up to 20 seconds, saying nothing), or the outcome not said once its item has gone.
+// What would make this fail: the queue not read again when the terminal closes (the item would
+// stay until the next read, saying nothing), health not read again then (no notice), or the outcome
+// not said once its item has gone.
+//
+// Two reads end the sign-in, and the page draws each as it lands: the queue's, which takes the
+// item away, and health's, after which the outcome is said (`ibLogin`). Health is the real
+// server's, so on a loaded runner it lands after the queue; the notice is waited for as the item
+// is, rather than read the moment the item goes (SKEIN-1973).
 await check("a sign-in that worked takes the item away at once and says so", async () => {
   await detail.locator(".opt", { hasText: "Log in to claude" }).click();
   if (!(await until(loginOpen))) throw new Error("no login terminal is on screen");
@@ -834,11 +840,12 @@ await check("a sign-in that worked takes the item away at once and says so", asy
   fakeQueue = [];
   fakeStanding = { standing: "calm" };
   await loginEnds("every new box inherits this claude login, and 1 existing box(es) now hold it: alpha-main");
-  if (!(await until(async () => (await page.locator(".icalm").count()) === 1, 3000))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  if (!(await until(async () => (await page.locator(".icalm").count()) === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
   if (JSON.stringify(await headline()) !== JSON.stringify(["nothing waiting", "skein", 0])) throw new Error(`headline: ${JSON.stringify(await headline())}`);
-  const notes = await page.locator("#notices .ntext").allInnerTexts();
-  if (!notes.includes("Signed in to claude: every new box inherits this claude login, and 1 existing box(es) now hold it: alpha-main.")) {
-    throw new Error(`notices: ${JSON.stringify(notes)}`);
+  const want = "Signed in to claude: every new box inherits this claude login, and 1 existing box(es) now hold it: alpha-main.";
+  const notes = () => page.locator("#notices .ntext").allInnerTexts();
+  if (!(await until(async () => (await notes()).includes(want)))) {
+    throw new Error(`notices: got ${JSON.stringify(await notes())}, want one saying ${JSON.stringify(want)}`);
   }
 });
 
