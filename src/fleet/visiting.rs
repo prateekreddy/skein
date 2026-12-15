@@ -49,17 +49,18 @@ fn start_visiting_box_inner(name: &Name) -> Result<(), String> {
     if has_session && place_of(name).is_some() {
         return Ok(());
     }
-    let (launched, (ns_pid, generation, ns_start)) = if has_session {
-        (None, adopt_anchor(&sandbox, name)?)
+    let (launched, born, (ns_pid, generation, ns_start)) = if has_session {
+        (None, None, adopt_anchor(&sandbox, name)?)
     } else {
+        let spec = BoxSpec::for_box(name, &mut say_on_stderr);
         let out = fleet.exec(
-            &session_script(name, "skein-shell", "exec bash -l"),
+            &spec.render(name, "skein-shell", "exec bash -l"),
             Duration::from_secs(120),
         )?;
-        say_what_the_launcher_said(&out);
+        spec.tell_notice(name, &mut say_on_stderr);
         let pid = anchor_from_launch(&out)?;
         let (generation, start) = stamp_anchor(&sandbox, name, pid)?;
-        (Some(out), (pid, generation, start))
+        (Some(out), Some(spec.born()), (pid, generation, start))
     };
     record_place(
         name,
@@ -79,9 +80,9 @@ fn start_visiting_box_inner(name: &Name) -> Result<(), String> {
                 .as_deref()
                 .map(limits_from_launch)
                 .unwrap_or_default(),
-            scoped: launched.as_deref().and_then(scope_from_launch),
-            exposure: launched.as_deref().and_then(exposure_from_launch),
-            telemetry: launched.as_deref().and_then(telemetry_from_launch),
+            scoped: born.as_ref().map(|b| b.scoped),
+            exposure: born.as_ref().map(|b| b.exposure.spelled().to_string()),
+            telemetry: born.as_ref().map(|b| b.telemetry),
             signals: launched.as_deref().and_then(signals_from_launch),
             versions: launched
                 .as_deref()

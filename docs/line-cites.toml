@@ -793,31 +793,31 @@ cited_by = ["docs/threat-model.md"]
 historical = "`docs/designs/one-outbox.md` §1 and §6 cite the package shim's loop over every box's drop-box as the place its \"already asked\" merge read the courtesy `state`. Slice 7 (SKEIN-1517) removed that loop: the shim now reads only its own box's envelopes and skein's answers in its inbox. The survey is the record of what was there, so there is no line to re-point it at."
 cited_by = ["docs/designs/one-outbox.md"]
 
-["src/box-session.sh:1152"]
+["src/box-session.sh:1156"]
 line = "own_dir() {"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1175"]
+["src/box-session.sh:1179"]
 line = "pin_dir() {"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1302"]
+["src/box-session.sh:1306"]
 line = "seed_paths=(\".gitconfig\" \".bashrc\" \".profile\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1347"]
+["src/box-session.sh:1351"]
 line = "overlay_paths=(\".local\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1472"]
+["src/box-session.sh:1476"]
 line = "login_life() {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/box-session.sh:1666"]
+["src/box-session.sh:1670"]
 line = "merge_login \"$mine\" \"$canon\""
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1898"]
+["src/box-session.sh:1902"]
 line = "data[\"crossSessionInbound\"] = \"accept\""
 cited_by = ["docs/threat-model.md"]
 
@@ -838,99 +838,99 @@ line = "if [ \"${SKEIN_BOX_PRIVILEGED-}\" != \"1\" ]; then"
 window = "# launcher, the credential helper and the substrate queue all live there).\u000bif [ \"${SKEIN_BOX_PRIVILEGED-}\" != \"1\" ]; then\u000b# Whether anything told this box which mounts are its own — decided HERE, well before the banner"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2536"]
+["src/box-session.sh:2523"]
 line = "binds+=(--tmpfs \"$fleet_root_dir\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2579"]
+["src/box-session.sh:2566"]
 line = "[ -d \"$private\" ] && binds+=(--tmpfs \"$private\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2673"]
+["src/box-session.sh:2660"]
 line = "binds+=(--tmpfs \"$state_parent\" --ro-bind \"$state\" \"$state\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2696"]
+["src/box-session.sh:2683"]
 line = "# Absent variable ⇒ no cover, deliberately. A launcher already installed in a running sandbox"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md"]
 
-["src/box-session.sh:2721"]
+["src/box-session.sh:2708"]
 line = "binds+=(--tmpfs \"$fleet_mount\")"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/shared-home-outside-claude.md", "docs/threat-model.md"]
 
-["src/box-session.sh:2729"]
+["src/box-session.sh:2716"]
 line = "binds+=(--bind \"$SKEIN_BOX_STORE\" \"$SKEIN_BOX_STORE\")"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md", "docs/decisions/shared-home-outside-claude.md"]
 
-["src/box-session.sh:2738"]
+["src/box-session.sh:2725"]
 line = "box_shared_home=\"${SKEIN_BOX_STORE%/*}/shared-home\""
 cited_by = ["docs/decisions/shared-home-outside-claude.md"]
 
 ["src/box-session.sh:2816"]
-line = "[ -n \"$repo_cache\" ] && binds+=(--bind \"$repo_cache\" \"$repo_cache\")"
+line = "# roots and their checkouts are on (measured: one device number), so a toolchain unpacks at local"
 cited_by = ["docs/threat-model.md"]
 
 ["src/box-session.sh:2870"]
-line = "binds+=(--bind-fd \"$repo_tools_fd\" \"$HOME/.repo-tools\")"
+line = "# npm's. skein reads them off the box's checkout, or takes the owner's choice for the repo, and"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 
-["src/box-session.sh:2964"]
+["src/box-session.sh:2951"]
 line = "[ -d \"$run_user\" ] && binds+=(--tmpfs \"$run_user\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2965"]
+["src/box-session.sh:2952"]
 line = "[ -d /run/secrets ] && binds+=(--tmpfs /run/secrets)"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3272"]
+["src/box-session.sh:3181"]
 line = "binds+=(--remount-ro \"$npm_prefix\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3274"]
+["src/box-session.sh:3183"]
 line = "binds+=(--ro-bind \"$npm_prefix\" \"$npm_prefix\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3615"]
+["src/box-session.sh:3524"]
 line = "{ # the GitHub block"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3625"]
+["src/box-session.sh:3534"]
 line = "# Measured again on 2026-09-21 it did not: every host tried presented its own real certificate"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/box-session.sh:3812"]
+["src/box-session.sh:3721"]
 line = "binds+=(--ro-bind-fd \"$new_fd\" \"$SSH_AUTH_SOCK\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4064"]
+["src/box-session.sh:3973"]
 line = "out=$(\"$skein_launcher\" --request-write \"$skein_box\" \"$owner/$name\" \"pushing $branch\" 2>&1)"
 cited_by = ["docs/designs/one-outbox.md"]
 
-["src/box-session.sh:4511"]
+["src/box-session.sh:4420"]
 line = "export SKEIN_STATE=\"$state\""
 cited_by = ["docs/designs/one-outbox.md"]
 
-["src/box-session.sh:4549"]
+["src/box-session.sh:4458"]
 line = "# No --unshare-pid: the pid recorded below has to be the pid skein sees from outside, or nsenter has"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4656"]
+["src/box-session.sh:4565"]
 line = "exec bwrap \\"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4709"]
+["src/box-session.sh:4618"]
 line = "export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4719"]
+["src/box-session.sh:4628"]
 line = "export SKEIN_GIT_TOKENS NO_PROXY no_proxy"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4751"]
+["src/box-session.sh:4660"]
 line = "export SKEIN_STATE CLAUDE_CODE_TMPDIR"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4821"]
+["src/box-session.sh:4730"]
 line = "export SKEIN_REPO_TOOLS=\"$repo_tools\" CARGO_INSTALL_ROOT=\"$repo_tools/tools\" \\"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 
@@ -1266,7 +1266,7 @@ cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 line = "fn the_two_elections_agree_on_which_login_is_best() {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/mod.rs:146"]
+["src/fleet/mod.rs:148"]
 line = "/// Every function in this module used to open with `if sandbox.is_empty()`. None of those"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1322,116 +1322,116 @@ cited_by = ["docs/recovery-survey.md"]
 line = "/// session; the same call with a short one created it. `MAX_IMSGSIZE` is 16384 and the header eats"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/fleet/start.rs:198"]
-line = "fn mount_manifest(name: &str, tell: &mut dyn FnMut(&str)) -> String {"
+["src/fleet/start.rs:89"]
+line = "pub(super) fn mount_manifest(name: &str, tell: &mut dyn FnMut(&str)) -> String {"
 cited_by = ["docs/decisions/a-box-is-covered-not-enumerated.md"]
 
-["src/fleet/start.rs:458"]
+["src/fleet/start.rs:349"]
 line = "format!(\"box {name} was not placed, so this start stopped: run `skein start {name}` again\")"
 window = "let boxed = place_of(name).ok_or_else(|| {\u000bformat!(\"box {name} was not placed, so this start stopped: run `skein start {name}` again\")\u000b})?;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:475"]
+["src/fleet/start.rs:366"]
 line = "\"{why}\\n {name} IS running — its session and namespace came up — but it has \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:972"]
+["src/fleet/start.rs:863"]
 line = "return Err(crate::util::box_name_refusal(name));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1266"]
+["src/fleet/start.rs:1157"]
 line = "\"{name} is already a {} box, and this would start it as a {} one. Nothing has been \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1314"]
+["src/fleet/start.rs:1205"]
 line = "ensure_fleet_steps(&sandbox, &|words| starting.doing_now(name, words))?;"
 distant = "the call cited inside its caller: `start_box_inner` begins at :1085 and this is its call into the fleet check (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1352"]
+["src/fleet/start.rs:1243"]
 line = "return Err(format!("
 window = "let how = fleet_lifecycle_refusal(\"rebuild\", true);\u000breturn Err(format!(\u000b\"the fleet sandbox cannot see {store}, so box {name} would come up with no store.\\n\\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1445"]
+["src/fleet/start.rs:1339"]
 line = "None => adopt_anchor(&sandbox, name)?,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1511"]
+["src/fleet/start.rs:1405"]
 line = "format!(\"box {name} was not placed, so this start stopped: run `skein start {name}` again\")"
 window = "let boxed = place_of(name).ok_or_else(|| {\u000bformat!(\"box {name} was not placed, so this start stopped: run `skein start {name}` again\")\u000b})?;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1514"]
+["src/fleet/start.rs:1408"]
 line = "// Every start, not just a migration's. `migrate_box` used to be the only caller, and its call"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/fleet/start.rs:1560"]
+["src/fleet/start.rs:1454"]
 line = "\"{name} matches no repository skein knows, so it cannot be told which mounts are \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1573"]
+["src/fleet/start.rs:1467"]
 line = "\"{mount:?} has a newline in it, so boxes cannot be told about it — it stays covered, \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1662"]
+["src/fleet/start.rs:1556"]
 line = ".and_then(|at| crate::repos::guard_master_copy(&at))"
 distant = "the master copy's guard, `guard_master_copy`, is the call that refuses a `config` git cannot parse; the sentence's `config` is the file, not a symbol (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1691"]
+["src/fleet/start.rs:1585"]
 line = "\"skein: {name} is cloning from a mirror that could not be refreshed: {why}. It starts from \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1702"]
+["src/fleet/start.rs:1596"]
 line = "\"skein: {name} has no write token yet — {problem}. skein tries again every 20 minutes, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1711"]
+["src/fleet/start.rs:1605"]
 line = "\"skein: could not set {name}'s git identity ({e}); its first commit will ask who you are. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1722"]
+["src/fleet/start.rs:1616"]
 line = "\"skein: {name} came up, but its conversation could not be located ({e}), so its agent may \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1753"]
+["src/fleet/start.rs:1647"]
 line = "\"skein: {name} is running WITHOUT a memory ceiling ({why}); a runaway build in it can \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1763"]
+["src/fleet/start.rs:1657"]
 line = "\"could not refresh the launcher in {sandbox} ({e}); {name} starts with whichever \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1783"]
+["src/fleet/start.rs:1677"]
 line = "/// A box with no placement used to be assumed legacy — one that owns a sandbox named after itself,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1828"]
+["src/fleet/start.rs:1722"]
 line = "\"box {name} does not exist: skein has no placement for it.\\r\\n\\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1830"]
+["src/fleet/start.rs:1724"]
 line = "Run `skein start {name}` on the host to try again.\\r\\n\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1933"]
+["src/fleet/start.rs:1827"]
 line = "\"{name} has a session nothing can enter — {why} — so it is being ended and \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1954"]
+["src/fleet/start.rs:1848"]
 line = "\"box {name} has no checkout in {} — `skein start {name}` to build one\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:2031"]
+["src/fleet/start.rs:1925"]
 line = "\"{name} had no live session, so it was restarted (its work is untouched)\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:2087"]
+["src/fleet/start.rs:1981"]
 line = "\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:3174"]
+["src/fleet/start.rs:3058"]
 line = "/// Both inversions have happened. `PROVISION_BUDGET` was 300s against a script allowing 600, and"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -1452,7 +1452,7 @@ line = "\"{name}'s anchor pid has been reused by a different process since skein
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/visiting.rs:53"]
-line = "(None, adopt_anchor(&sandbox, name)?)"
+line = "(None, None, adopt_anchor(&sandbox, name)?)"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/gitgate/appsetup.rs:206"]
@@ -1718,15 +1718,15 @@ cited_by = ["docs/threat-model.md"]
 line = "/// would quietly operate on skein's."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/place/record.rs:139"]
+["src/place/record.rs:140"]
 line = "/// `CAP_SYS_ADMIN` in its own user namespace, so it can mount over its view of `/proc` and answer"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/place/record.rs:433"]
+["src/place/record.rs:434"]
 line = "Err(e) => return Err(unlistable(&dir.display().to_string(), &e)),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/place/record.rs:480"]
+["src/place/record.rs:481"]
 line = "\"skein has not placed a box called {name}, so it does not know where it runs \\"
 cited_by = ["docs/recovery-survey.md"]
 

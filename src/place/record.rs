@@ -65,21 +65,22 @@ pub struct PlaceRecord {
     /// Empty where no launcher answered. Read as *unknown*, never as *capped*.
     #[serde(default)]
     pub ceiling: String,
-    /// Whether this box was BORN scoped to its own repository on GitHub — `SKEIN_SCOPE repo` from
-    /// the launcher — or holding the fleet-wide credential (`fleet`), which a launcher from before
+    /// Whether this box was BORN scoped to its own repository on GitHub — its start's
+    /// `fleet::BoxSpec` says so for every box since SKEIN-1518 — or holding the fleet-wide credential (`fleet`), which a launcher from before
     /// that scope was removed (SKEIN-1643) could start a box with; every box starts scoped now, so
     /// `fleet` is a running box that has not restarted since. The rest of the start-time
     /// decisions travel the same way and for one reason: each is a switch in skein's configuration
     /// whose effect the launcher builds once, and flipping it changes not one byte of
     /// `box-session.sh`, so `fleet::launcher_revision`, which hashes that file, cannot see it. A
     /// running box keeps what it started with until it restarts, and the host can only say so if
-    /// the box said what it got (SKEIN-1331). `None` for each is a launcher too old to say, read as
+    /// the start recorded what it gave (SKEIN-1331). `None` for each is a start too old to say, read as
     /// neither answer: `is_none_or` in [`crate::fleet::cover_is_current`] is where that third
     /// answer is spent, and an unanswerable record is left alone rather than asked to restart.
     #[serde(default)]
     pub scoped: Option<bool>,
     /// The mount cover the box was born under: `covered`, `workshop` or `uncovered` —
-    /// `fleet::Exposure::spelled` of what the launcher actually did.
+    /// `fleet::Exposure::spelled` of the cover its spec named, from the same two inputs the
+    /// launcher covers by (`fleet::BoxSpec::exposure`).
     #[serde(default)]
     pub exposure: Option<String>,
     /// Whether Claude Code's built-in telemetry plugin was allowed in this box at start, which the

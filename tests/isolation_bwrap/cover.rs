@@ -359,113 +359,106 @@ fn a_box_with_no_mount_manifest_is_uncovered_and_a_matched_box_is_not() {
 ///
 /// Two boxes can run without the mount cover and only one of them was chosen. The workshop box has
 /// announced itself at every start for as long as the switch has existed; the box no manifest
-/// reached announced nothing, and the one line that mentioned it went to skein-server's own stderr,
-/// where SKEIN-799 established nobody reads it. So from inside, the deliberate state and the
-/// accidental one were the same state.
+/// reached announced nothing. Since SKEIN-1518 the sentence is the box's spec's
+/// (`fleet::BoxSpec::notice`, whose own tests pin the four cases); what this asserts is the
+/// launcher's half, run as it is: the sentence it was handed reaches stderr, which a failed start
+/// turns into its error, and it is the spec's sentence and no other.
 ///
-/// **This is a status display, which in this repo is the thing that reports on something other than
-/// what it names**, so all four cases are asserted rather than the one that motivated the change:
-/// it must fire on an empty manifest, stay silent on a full one, and lose to the workshop banner
-/// when both conditions hold at once — because what that box is, is chosen.
+/// **And nothing reaches stdout** (SKEIN-1498). The launch's stdout is also where the box's own login
+/// profile prints, so a notice skein read off it was one a box could forge; skein now tells the
+/// person the spec's sentence itself, and the launcher must not put one back on that stream.
+/// `SKEIN_BOX_NOTICE` is unset once read, so it does not follow the agent into the box.
 ///
-/// **What would make this fail.** Deleting `[ -n "${SKEIN_FLEET_MOUNTS-}" ] || uncovered=1` from
-/// the top of the isolation block, or reading `$SKEIN_FLEET_MOUNTS` at the banner instead of the
-/// flag — the `unset` between them means the banner would then never fire, and the empty-manifest
-/// case goes silent. Dropping the `elif`'s condition fires it on a covered box. Making the two
-/// banners one sentence collapses the distinction the whole item is about.
-/// And for the delivery half at the end: deleting the `printf 'SKEIN_NOTICE %s\n'` line from the
-/// launcher, which leaves both banners on a stderr that `Place::bytes` throws away on every
-/// successful launch — the state SKEIN-846 found and the reason this test grew a second half.
+/// **What would make this fail.** The launcher choosing a sentence of its own again (stderr would
+/// stop matching the spec's), printing it on stdout (a `SKEIN_NOTICE` line), or not unsetting the
+/// variable (`left` would show the sentence).
 #[test]
 fn an_unmatched_box_announces_that_it_is_uncovered_and_a_covered_box_says_nothing() {
-    let fleet = Fleet::make_on_volume("announce");
-
-    // Covered: nothing to report, and reporting anyway is the failure mode that makes a banner
-    // worth ignoring.
-    let covered = fleet.announced(Born::Covered);
-    assert!(
-        !covered.contains("UNCOVERED"),
-        "a box with a manifest is told it came up uncovered:\n{covered}"
-    );
-
-    // Unmatched: it says so, it names itself, and it names what is reachable rather than just
-    // sounding alarmed.
-    let loose = fleet.announced(Born::Unmatched);
-    assert!(
-        loose.contains("UNCOVERED"),
-        "a box with no manifest is told nothing, which is the state this item found:\n{loose}"
-    );
-    assert!(
-        loose.contains("web-main"),
-        "the banner does not say WHICH box, which is the one thing a reader cannot recover from \
-         it:\n{loose}"
-    );
-    for term in ["store", "work tree", "still separate"] {
-        assert!(
-            loose.contains(term),
-            "the banner no longer names `{term}` — it has to say what is exposed AND what is not, \
-             or the next reader re-derives it from the launcher:\n{loose}"
+    let fleet = Fleet::make("announce");
+    for born in [
+        Born::Covered,
+        Born::Unmatched,
+        Born::Workshop,
+        Born::WorkshopUnmatched,
+    ] {
+        let (stdout, stderr) = fleet.announced(born);
+        let notice = fleet.spec(born).notice("web-main");
+        match &notice {
+            None => assert!(
+                stderr.is_empty(),
+                "a {born:?} box, whose spec says nothing, said something:\n{stderr}"
+            ),
+            Some(said) => assert_eq!(
+                stderr.trim_end(),
+                format!("skein: {said}"),
+                "a {born:?} box's launcher said something other than its spec's sentence"
+            ),
+        }
+        assert_eq!(
+            stdout, "left unset\n",
+            "a {born:?} box's notice reached the stream a box can also write to, or followed the \
+             agent into the box"
         );
     }
+    assert!(
+        fleet
+            .announced(Born::Unmatched)
+            .1
+            .contains("came up UNCOVERED"),
+        "the unmatched box's launcher is not handed the uncovered sentence"
+    );
+}
 
-    // The workshop box says its own thing, and it is not this one.
-    let workshop = fleet.announced(Born::Workshop);
-    assert!(
-        workshop.contains("DEVELOPER box"),
-        "the privileged box stopped announcing itself:\n{workshop}"
-    );
-    assert!(
-        !workshop.contains("UNCOVERED"),
-        "the workshop box is told it came up uncovered by accident, which is the opposite of what \
-         its switch means:\n{workshop}"
-    );
-    assert_ne!(
-        loose.trim(),
-        workshop.trim(),
-        "the deliberate and the accidental uncovered box now say the same thing, so a reader still \
-         cannot tell which one they are in"
-    );
-
-    // Both conditions at once: privileged wins, because that state was chosen.
-    let both = fleet.announced(Born::WorkshopUnmatched);
-    assert!(
-        both.contains("DEVELOPER box") && !both.contains("UNCOVERED"),
-        "a privileged box with no manifest is reported as an accident — the banner is firing on \
-         the empty manifest rather than on the condition it names:\n{both}"
-    );
-
-    // ---- and it leaves by the door skein is standing at (SKEIN-846) ----
-    //
-    // Everything above is about WHICH sentence. This is about whether anyone gets it. The launcher
-    // runs under `Place::exec`, which keeps stdout on success and reads stderr only on failure, so
-    // for as long as these banners were `echo … >&2` alone they were written on every start and
-    // seen on none. Read back through `fleet::notices_from_launch` — the production parser, not a
-    // `contains` of my own — so that a marker the launcher writes in a shape skein cannot lift out
-    // again fails here rather than in a fleet.
-    let recovered = skein::fleet::notices_from_launch(&fleet.announced_to_skein(Born::Unmatched));
-    assert_eq!(
-        recovered.len(),
-        1,
-        "an uncovered box wrote {} notices to the stream skein reads; the banner is the one thing \
-         on that stream that has to survive a successful launch",
-        recovered.len()
-    );
-    assert!(
-        recovered[0].contains("came up UNCOVERED") && recovered[0].contains("web-main"),
-        "the sentence skein recovers from the launcher is not the sentence the launcher decided: \
-         {:?}",
-        recovered[0]
-    );
-    assert!(
-        skein::fleet::notices_from_launch(&fleet.announced_to_skein(Born::Workshop))
-            .iter()
-            .any(|said| said.contains("DEVELOPER box")),
-        "the workshop box announces itself only where nobody reads, which is where both banners \
-         were for months"
-    );
-    assert!(
-        skein::fleet::notices_from_launch(&fleet.announced_to_skein(Born::Covered)).is_empty(),
-        "a covered box puts a notice on skein's stream, so every launch would print one and the \
-         two that matter would be lost in them"
-    );
+/// **The cover a box's spec names is the cover bwrap builds** (SKEIN-1518, slice 1).
+///
+/// The spec now decides what a box is born as — `covered`, `uncovered` or `workshop` — and the
+/// placement record, the board and "restart to apply" all read that word. The walls are still the
+/// launcher's. So the claim that has to hold is that the word is true of the walls: each of the four
+/// births is built under real bwrap from the very values the spec was decided from, and what the
+/// box can reach is read back. Covered: neither the other repo's store nor the mount nobody chose is
+/// in reach. Uncovered: both are. Workshop: the fleet's own private token is.
+///
+/// **What would make this fail.** The spec testing the manifest before the switch (a workshop box
+/// with no repository would read `uncovered` while bwrap gives it `.skein/private/`), `exposure`
+/// reading anything but an empty manifest as uncovered, or the launcher's isolation block keyed on
+/// some input the spec does not read.
+#[test]
+fn the_cover_a_spec_names_is_the_cover_bwrap_builds() {
+    if !bwrap_works() {
+        return skip(
+            "bwrap cannot create a user namespace here, so the spec's exposure was NOT checked \
+             against a real namespace on this machine",
+        );
+    }
+    let fleet = Fleet::make("specexposure");
+    let other = fleet.repos.join("other/store/data");
+    let elsewhere = fleet.elsewhere.join("store/.claude");
+    let token = fleet.fleet_root.join(".skein/private/fleet-agent.token");
+    let reached = |report: &str, p: &std::path::Path| matches!(verdict(report, p), "see" | "write");
+    for born in [
+        Born::Covered,
+        Born::Unmatched,
+        Born::Workshop,
+        Born::WorkshopUnmatched,
+    ] {
+        let exposure = fleet.spec(born).exposure();
+        let report = fleet.seen_by_box(born);
+        let what = (
+            reached(&report, &other),
+            reached(&report, &elsewhere),
+            reached(&report, &token),
+        );
+        let want = match exposure {
+            skein::fleet::Exposure::Covered => (false, false, false),
+            skein::fleet::Exposure::Uncovered => (true, true, false),
+            skein::fleet::Exposure::Workshop => (true, true, true),
+        };
+        assert_eq!(
+            what,
+            want,
+            "a {born:?} box's spec says `{}`, and bwrap built something else \
+             (other repo's store, an unchosen mount, the fleet's private token):\n{report}",
+            exposure.spelled()
+        );
+    }
 }

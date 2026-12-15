@@ -81,9 +81,9 @@ fn pane_once_it_speaks(name: &str, want: &str) -> String {
 ///   * *surface 1, the box's own terminal* — deleting the `pane_cmd=(sh -c …)` wrapper from
 ///     `box-session.sh`. The banner is still written, still correct, and the pane is empty: exactly
 ///     the state this item found, reproduced.
-///   * *surface 2, the command that started it* — deleting the `printf 'SKEIN_NOTICE %s\n'` from
-///     `box-session.sh` (leaving the `echo … >&2` that was there for months), or deleting the
-///     `eprintln!` in `fleet::say_on_stderr`, the sink `fleet::ensure_box_session` hands its
+///   * *surface 2, the command that started it* — deleting the `tell_notice` call from
+///     `fleet::ensure_box_session_telling` (the launcher's own `echo … >&2` reaches nobody on a
+///     start that worked), or deleting the `eprintln!` in `fleet::say_on_stderr`, the sink `fleet::ensure_box_session` hands its
 ///     notices to. The real `skein attach` run below then prints nothing about the cover, which is
 ///     what it did before this.
 ///   * *surface 3, the cockpit terminal that relaunched it* (SKEIN-862) — dropping the loop that

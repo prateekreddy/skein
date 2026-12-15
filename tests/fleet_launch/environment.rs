@@ -704,18 +704,17 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
         let launched = own_sandbox(FLEET)
             .exec(&script, Duration::from_secs(60))
             .unwrap_or_else(|e| panic!("start the {case} box: {e}"));
-        // What the launcher says it decided, which the placement record keeps and the board
-        // compares with the configuration (SKEIN-1331): scoped, which every box is, the cover
-        // an unmatched name gets, and no telemetry plugin. What would make these fail: the
-        // launcher not printing them, or printing the switch's input rather than its decision.
+        // What the box is born as, which the placement record keeps and the board compares with
+        // the configuration (SKEIN-1331), decided by its spec since SKEIN-1518: scoped, which
+        // every box is, the cover an unmatched name gets, and no telemetry plugin. What would
+        // make these fail: the spec reading the switch's input rather than deciding.
+        let born =
+            skein::fleet::BoxSpec::for_box(&skein::util::Name::new(name).unwrap(), &mut |_| {})
+                .born();
         assert_eq!(
-            (
-                skein::fleet::scope_from_launch(&launched),
-                skein::fleet::exposure_from_launch(&launched).as_deref(),
-                skein::fleet::telemetry_from_launch(&launched),
-            ),
-            (Some(true), Some("uncovered"), Some(false)),
-            "the {case} box's launcher did not report what it decided: {launched:?}"
+            (born.scoped, born.exposure.spelled(), born.telemetry),
+            (true, "uncovered", false),
+            "the {case} box's spec did not decide what it was born as"
         );
         let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
         let ns_start = sh(&format!(

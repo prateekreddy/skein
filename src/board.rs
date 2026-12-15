@@ -1123,7 +1123,7 @@ mod tests {
     /// signals in their records, the row carried that as empty, and the doctor said every running
     /// box was behind the wall. Three running boxes here: one whose launcher said `scoped`, one
     /// whose launcher said nothing, and the workshop box, whose launcher also said nothing of the
-    /// wall but said `SKEIN_EXPOSURE workshop`. What would make it fail: a record with no signals
+    /// wall but whose record says `workshop` as its exposure. What would make it fail: a record with no signals
     /// read as empty again (the line is satisfied), the workshop box's exposure not read (it is
     /// listed as unknown), or the wording changed without this test.
     #[test]
