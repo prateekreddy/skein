@@ -3331,10 +3331,15 @@ mod tests {
         // Where the kit finds its helpers: skein's read-only copies, not the store (SKEIN-1149).
         let bin = dir.join("probe");
         std::fs::create_dir_all(&bin).expect("probe dir");
-        // Hangs, the way a git clone waiting on a credential prompt hangs.
+        // Hangs for up to 45s, the way a git clone waiting on a credential prompt hangs, and ends
+        // as soon as this test's directory is gone: the test ends it on every exit path, a panic
+        // included, because the directory goes when `home` is dropped.
         std::fs::write(
             bin.join("sync-install.sh"),
-            "#!/usr/bin/env bash\nsleep 45\n",
+            format!(
+                "#!/usr/bin/env bash\nfor _ in $(seq 225); do [ -d {d} ] || exit 0; sleep 0.2; done\n",
+                d = sh_quote(&bin.display().to_string())
+            ),
         )
         .expect("the stand-in script");
 
