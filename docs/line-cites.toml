@@ -98,7 +98,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:585"]
+["docs/modules.toml:589"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -1711,7 +1711,7 @@ cited_by = ["docs/modules.toml"]
 line = "match crate::warden_client::perform(&route.act(peer)) {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/mailbox.rs:492"]
+["src/mailbox.rs:530"]
 line = "format!(\"{} request {id}, {outcome}\", a.queue)"
 cited_by = ["docs/designs/one-outbox.md"]
 
