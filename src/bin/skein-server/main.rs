@@ -1015,6 +1015,9 @@ async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>,
 /// environment. `doorway::from_environment` says why they are cleared at all.
 fn main() {
     skein::doorway::keep_from_children();
+    // An answer is late once the session that asked has ended, which the box's engine says
+    // (SKEIN-1566, `transcript::ENGINE_SESSION`).
+    let _ = skein::transcript::ENGINE_SESSION.set(skein::signals::engine_session);
     let handed = skein::doorway::from_environment();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

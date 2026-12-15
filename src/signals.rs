@@ -635,6 +635,17 @@ pub(crate) fn engine_signal(name: &str) -> EngineRead {
     }
 }
 
+/// **The session box `name`'s engine names, and whether it is beating** (SKEIN-1566): from
+/// [`engine_signal`], `None` when there is none. What an answer is judged late on
+/// (`transcript::session_ended`), which the server hands this to as `transcript::ENGINE_SESSION`.
+pub fn engine_session(name: &str) -> Option<(String, bool)> {
+    match engine_signal(name) {
+        EngineRead::Fresh(sig) => Some((sig.session, true)),
+        EngineRead::Stale(sig) => Some((sig.session, false)),
+        EngineRead::Absent => None,
+    }
+}
+
 /// The status the engine signal decides, with its blocking kind, or `None` to leave the decision to
 /// the plugin's hook edge ([`turn_state`]) — which is only a box with no engine signal at all: a
 /// runtime other than Claude, a session whose mod did not load, or a file that is not this box's

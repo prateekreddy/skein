@@ -92,6 +92,16 @@ pub fn id_is_nameable(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
+/// A session id as an envelope may name one: `transcript::valid_session`'s shape, a file stem that
+/// a path separator or a dot is not, spelled here so this module depends on none of the kinds'.
+fn session_is_nameable(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// One envelope, as far as skein reads it before its kind does.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Envelope {
@@ -167,7 +177,7 @@ pub fn read_envelope(stem: &str, text: &str) -> Result<Envelope, String> {
     let withdraws = named("withdraws")?;
     let session = match o.get("session") {
         None => None,
-        Some(v) => match v.as_str().filter(|s| crate::transcript::valid_session(s)) {
+        Some(v) => match v.as_str().filter(|s| session_is_nameable(s)) {
             Some(s) => Some(s.to_string()),
             None => return Err("its session is not a session id".into()),
         },

@@ -322,7 +322,7 @@ fn session_of(path: &std::path::Path) -> String {
 }
 
 /// A session id as a request may name one: a file stem, which a path separator or a dot is not.
-pub(crate) fn valid_session(id: &str) -> bool {
+fn valid_session(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -645,24 +645,33 @@ pub fn moved_on_since(name: &str, since: chrono::DateTime<chrono::Utc>) -> Optio
 }
 
 /// **Whether the agent session `session` of box `name` has ended** (SKEIN-1566): the box's engine
-/// signal (`signals::engine_signal`) names another session, or has stopped beating, so the session
-/// that asked is not the one running. A box restarted runs a new session, and so does one whose
-/// conversation was cleared or resumed under another id.
+/// names another session, or has stopped beating, so the session that asked is not the one
+/// running. A box restarted runs a new session, and so does one whose conversation was cleared or
+/// resumed under another id.
 ///
-/// `None` when it cannot be said: no session named, or no engine signal that names one (a runtime
-/// other than Claude, or a mod that predates the field).
+/// `None` when it cannot be said: no session named, no engine reader set ([`ENGINE_SESSION`]), or
+/// no engine signal that names one (a runtime other than Claude, or a mod that predates the field).
 pub fn session_ended(name: &str, session: &str) -> Option<bool> {
     if session.is_empty() {
         return None;
     }
-    match crate::signals::engine_signal(name) {
-        crate::signals::EngineRead::Fresh(sig) if !sig.session.is_empty() => {
-            Some(sig.session != session)
-        }
-        crate::signals::EngineRead::Stale(sig) if !sig.session.is_empty() => Some(true),
-        _ => None,
+    let (running, beating) = ENGINE_SESSION.get()?(name)?;
+    match (running.is_empty(), beating) {
+        (true, _) => None,
+        (false, true) => Some(running != session),
+        (false, false) => Some(true),
     }
 }
+
+/// **What a box's engine says of its session**: the session it names and whether it is beating,
+/// or `None` with no engine signal. `signals::engine_session`, set once by the server as it starts.
+///
+/// Handed in rather than called, because `signals` reads it and this module is in the knot of
+/// modules docs/modules.toml records: an edge from here to `signals` would pull `signals` and
+/// `digest` back into it, which SKEIN-1735 cut them out of. Unset, as in a process that is not the
+/// server, no session is ever read as ended, and only [`moved_on_since`] marks an answer late.
+pub static ENGINE_SESSION: std::sync::OnceLock<fn(&str) -> Option<(String, bool)>> =
+    std::sync::OnceLock::new();
 
 /// **Whether an answer to what box `name` asked at `asked` (RFC 3339), from agent session
 /// `session`, comes late** (SKEIN-1566, TARGET 2d): the session that asked has ended
