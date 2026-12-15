@@ -280,7 +280,7 @@ tools/gates.sh --list | wc -l                        # → 25
 | `test` | the suite, every binary | — |
 | `alone-check` | every lib test still passes in a process of its own — **the one CI does not run**, below | — |
 | `module-check` | the module graph of architecture §14 | `docs/modules.toml` |
-| `source-check` | the Source law of §2.3 | `docs/sources.toml` |
+| `source-check` | the Source law of §2.3, and every GitHub write spelled only in `src/github.rs` (SKEIN-1524) | `docs/sources.toml` |
 | `env-lock-check` | no `set_var` outside `env_lock()` | `docs/env-lock.toml` |
 | `shell-path-check` | a test that writes the process's `PATH` — `set_var`, `EnvPins::set` or anything that passes through to them — leaves a shell on it: it prepends to the existing `PATH` or names `/bin` or `/usr/bin`, and a value it cannot read is refused rather than passed (SKEIN-437) | `WRITERS` in `tools/shell-path-check.py`, for the helpers that write a name they were handed |
 | `fleet-pin-check` | a test that pins `$SKEIN_HOME` or `$SKEIN_FLEET_ROOT` says something about the other | `docs/fleet-pins.toml` |
