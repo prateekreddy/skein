@@ -16,8 +16,12 @@
 // - a `gauges` redraws the rail's gauges from what it carries, with no fetch and no timer: the
 //   machine's figures and the Claude limits were asked every ten and thirty seconds until then
 //   (`takeGauges`, `gaugesFrom`);
+// - a `reconcilers` redraws the Fleet page's list of the loops skein runs by itself from what it
+//   carries (`takeReconcilers`);
+// - a `stale /api/mailbox` reads the mailbox again only while its reader is open, in place of the
+//   reader's five-second poll (`NX_STALE`);
 // - the heartbeat asks for nothing; `behind` asks everything the stream would have said, the
-//   gauges' routes among it (`loadMachine`);
+//   gauges' and the reconcilers' routes among it (`loadMachine`, `loadReconcilers`);
 // - a `changed` with no board to apply it to asks for the board;
 // - `pty-freed` reopens a terminal refused for the cap (box.js's `termsWaiting`);
 // - the Fleet page's paired machines are asked on `stale /api/machine/peers`, and the add dialog's
@@ -43,6 +47,10 @@
 // - the `gauges` listener left out of `follow`, or `takeGauges` keeping the old figures: "the
 //   gauges are drawn from the event"; `loadMachine` left out of `behind`: "ticks missed: everything
 //   the stream carries or names is asked again".
+// - the `reconcilers` listener left out of `follow`: "the loops skein runs are drawn from the
+//   event"; `loadReconcilers` left out of `behind`: "ticks missed: …".
+// - the `/api/mailbox` entry gone from `NX_STALE`: "a stale mailbox is read again while its reader
+//   is open"; reading whether or not it is open: "… and not while it is closed".
 // - `ibHeadline` counting `NX.queue` (or `takeQueue` not keeping the standing): "the headline is
 //   calm when the standing is, over a quiet box's row".
 // - `palCommands` counting `NX.queue` again: "the palette's Inbox says the standing, not the rows".
@@ -78,10 +86,11 @@ function page() {
   el.live.classList = { add: c => { if (c === "on") el.live.on = true; }, remove: c => { if (c === "on") el.live.on = false; } };
   const timers = [];
   const clock = { now: 1_000_000 };
-  const asked = { fetches: [], boxes: 0, queue: 0, jobs: 0, update: 0, peers: 0, machine: 0, drawn: 0, gauges: 0, waiting: [], acts: [] };
+  const asked = { fetches: [], boxes: 0, queue: 0, jobs: 0, update: 0, peers: 0, machine: 0, reconcilers: 0, fleet: 0, mailbox: 0, drawn: 0, gauges: 0, waiting: [], acts: [] };
   // The add dialog's act, as `GET /api/acts/<id>` answers it: running until a test ends it.
   const act = { state: "running" };
-  const NX = { boxes: [], boxesAt: 0, queue: [], standing: null, queueAt: 0, tabs: [], res: null, limits: null };
+  const NX = { boxes: [], boxesAt: 0, queue: [], standing: null, queueAt: 0, tabs: [], res: null, limits: null, reconcilers: null };
+  const MB = { open: false };
   const body = `
     let NX_KNOWN_BOXES = null;
     let NX_LISTED = null;
@@ -96,6 +105,7 @@ function page() {
     ${grab("nxEveryWait", nextPage)}
     ${grab("arActEnded", nextPage)}
     ${grab("takeGauges", nextPage)}
+    ${grab("takeReconcilers", nextPage)}
     ${grab("follow", nextPage)}
     ${grab("ibHeadline", nextPage)}
     follow();
@@ -116,8 +126,11 @@ function page() {
     streamRetryIn,
     renderGauges: () => { asked.gauges++; },
     renderRail: () => {},
-    renderFleet: () => {},
+    renderFleet: () => { asked.fleet++; },
     loadMachine: () => { asked.machine++; },
+    loadReconcilers: () => { asked.reconcilers++; },
+    MB,
+    loadMailboxReader: () => { asked.mailbox++; },
     loadBoxes: () => { asked.boxes++; },
     loadQueue: () => { asked.queue++; },
     loadJobs: () => { asked.jobs++; },
@@ -144,7 +157,7 @@ function page() {
       if (!x.done && x.ms <= ms) x.fn(); else if (!x.done) timers.push({ ...x, ms: x.ms - ms });
     }
   };
-  return { streams, el, doc, asked, act, NX, clock, timers, state, tick, last: () => streams[streams.length - 1] };
+  return { streams, el, doc, asked, act, NX, MB, clock, timers, state, tick, last: () => streams[streams.length - 1] };
 }
 
 const box = (name, state, age) => ({ name, state, age_secs: age });
@@ -196,6 +209,18 @@ t.check("the gauges are drawn from the event", [p.NX.res, p.NX.limits, p.asked.g
 p.last().fire("gauges", { event: "gauges", resources: null, limits });
 t.check("and a sandbox that stopped answering is drawn as no reading", [p.NX.res, p.asked.gauges], [null, 2]);
 
+const loops = [{ name: "logins", keeps: "a login everywhere", last: "ok", last_ended: "2026-12-15T12:00:00Z" }];
+const fleetDrawn = p.asked.fleet;
+p.last().fire("reconcilers", { event: "reconcilers", reconcilers: loops });
+t.check("the loops skein runs are drawn from the event", [p.NX.reconcilers, p.asked.fleet - fleetDrawn, p.asked.reconcilers], [loops, 1, 0]);
+
+p.MB.open = true;
+p.last().fire("stale", { event: "stale", route: "/api/mailbox" });
+t.check("a stale mailbox is read again while its reader is open", p.asked.mailbox, 1);
+p.MB.open = false;
+p.last().fire("stale", { event: "stale", route: "/api/mailbox" });
+t.check("… and not while it is closed", p.asked.mailbox, 1);
+
 const drawn = p.asked.drawn;
 for (let i = 0; i < 6; i++) p.last().fire("alive");
 t.check("the heartbeat asks for nothing", p.asked.drawn, drawn);
@@ -206,13 +231,13 @@ p.last().fire("stale", { event: "stale", route: "/api/nothing-shown" });
 t.check("a stale route is asked again, and only the routes the page shows", [p.asked.jobs, p.asked.update], [1, 1]);
 
 // The point of the change: with all of that, the page fetched nothing and set no timer.
-t.check("no route was asked for the board, the Inbox or the gauges", [p.asked.boxes, p.asked.queue, p.asked.machine, p.asked.fetches], [0, 0, 0, []]);
+t.check("no route was asked for the board, the Inbox, the gauges or the loops", [p.asked.boxes, p.asked.queue, p.asked.machine, p.asked.reconcilers, p.asked.fetches], [0, 0, 0, 0, []]);
 p.tick(60_000);
-t.check("and nothing is asked on a timer", [p.asked.boxes, p.asked.queue, p.asked.machine, p.asked.jobs, p.asked.update, p.timers.length], [0, 0, 0, 1, 1, 0]);
+t.check("and nothing is asked on a timer", [p.asked.boxes, p.asked.queue, p.asked.machine, p.asked.reconcilers, p.asked.mailbox, p.asked.jobs, p.asked.update, p.timers.length], [0, 0, 0, 0, 1, 1, 1, 0]);
 
 p.last().fire("behind");
 t.check("ticks missed: everything the stream carries or names is asked again",
-  [p.asked.boxes, p.asked.queue, p.asked.machine, p.asked.jobs, p.asked.update], [1, 1, 1, 2, 2]);
+  [p.asked.boxes, p.asked.queue, p.asked.machine, p.asked.reconcilers, p.asked.jobs, p.asked.update], [1, 1, 1, 1, 2, 2]);
 
 // A drawn board also reopens terminals waiting for their box (`wait-box`); this is the other one.
 p.asked.waiting.length = 0;

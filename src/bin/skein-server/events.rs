@@ -59,6 +59,7 @@ fn sse(tick: &skein::stream::Tick) -> Result<Event, Infallible> {
         skein::stream::Tick::Changed { .. } => "changed",
         skein::stream::Tick::Queue { .. } => "queue",
         skein::stream::Tick::Gauges(_) => "gauges",
+        skein::stream::Tick::Reconcilers { .. } => "reconcilers",
         skein::stream::Tick::Stale { .. } => "stale",
         skein::stream::Tick::Alive => "alive",
         // Not a fleet fact and not on the producer's clock: a terminal slot was released, and a pane
@@ -135,6 +136,17 @@ fn start_producing() {
                     });
                     GAUGING.store(false, std::sync::atomic::Ordering::SeqCst);
                 });
+            }
+            // The reconcilers' last runs, read from the registry in memory (SKEIN-1523).
+            if skein::stream::reconcilers_due() {
+                skein::stream::publish_reconcilers(skein::reconcile::registry().view());
+            }
+            // The boxes' mailbox, which the boxes write themselves: a fingerprint of its files,
+            // stat only, and `stale /api/mailbox` when it moved, for a page whose reader is open.
+            if skein::stream::mailbox_due() {
+                if let Ok(mark) = tokio::task::spawn_blocking(skein::mailbox::mark).await {
+                    skein::stream::stale_when_moved("/api/mailbox", mark);
+                }
             }
             skein::stream::publish(views, queue_sent);
         }

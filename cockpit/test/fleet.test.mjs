@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fleetCpuGauge, fleetEnd, fleetGb, fleetJobs, fleetRows, fleetSandbox, fleetSpan, fleetSummary } from "../src/fleet.mjs";
+import { fleetCpuGauge, fleetEnd, fleetGb, fleetJobs, fleetReconcilers, fleetRows, fleetSandbox, fleetSpan, fleetSummary } from "../src/fleet.mjs";
 import { boxEngineState } from "../src/boxview.mjs";
 import { groupOf, labelOf } from "../src/groups.mjs";
 
@@ -20,6 +20,31 @@ test("the rail's CPU gauge is the cores in use now, and says so when there is no
   assert.equal(unread.value, "no reading");
   assert.equal(fleetCpuGauge(null).none, true);
   assert.equal(fleetCpuGauge({ cpus: 4, cpu_busy: 9 }).pct, 100, "a bar never runs past its end");
+});
+
+// The loops skein runs by itself (SKEIN-1523), as `reconcile::Status` sends them. Fails on: a
+// failure said without its own words, or without how many in a row; one that never finished a pass
+// read as ok; the time since the last pass taken from its start rather than its end.
+test("each loop skein runs by itself says how its last pass went, in its own words, and when", () => {
+  const now = Date.parse("2026-12-15T12:00:00Z");
+  const got = fleetReconcilers([
+    { name: "logins", keeps: "a working agent login in every place that has none", last: "ok", failures: 0,
+      last_started: "2026-12-15T11:50:00Z", last_ended: "2026-12-15T11:59:20Z" },
+    { name: "browsers", keeps: "each box's browser request fetched or refused", last: "failed", failures: 3,
+      error: "the fleet sandbox did not answer", last_ended: "2026-12-15T11:58:00Z" },
+    { name: "pairs", keeps: "granted", last: "failed", failures: 1, error: "no token" , last_ended: "2026-12-15T11:59:59Z" },
+    { name: "fresh", keeps: "x", last: null, running: true },
+    { name: "idle", keeps: "y", last: null, running: false },
+  ], now);
+  assert.deepEqual(got.map(r => [r.name, r.said, r.tone, r.ago]), [
+    ["logins", "ok", "pass", "40s ago"],
+    ["browsers", "failed (3 times in a row): the fleet sandbox did not answer", "fail", "2 min ago"],
+    ["pairs", "failed: no token", "fail", "1s ago"],
+    ["fresh", "running its first pass", "", ""],
+    ["idle", "not run yet", "", ""],
+  ]);
+  assert.equal(got[0].keeps, "a working agent login in every place that has none");
+  assert.deepEqual(fleetReconcilers(null, now), []);
 });
 
 test("sizes and spans read as a person would say them", () => {

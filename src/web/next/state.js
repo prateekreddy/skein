@@ -18,6 +18,7 @@ const NX = {
   jobs: null,         // /api/fleet/jobs
   res: null,          // /api/fleet/resources
   limits: null,       // /api/fleet/claude-limits
+  reconcilers: null,  // /api/reconcilers, each loop skein runs by itself and its last pass
   place: "inbox",     // inbox | fleet | settings | box | setup (firstrun.js)
   box: null,          // the box on screen when place is "box"
   setting: "cost",    // which of Settings' pages: a key of SETTING_PAGES (settings.js)

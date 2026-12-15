@@ -750,7 +750,9 @@ depends_on = ["boxfile", "digest", "registry", "util"]
 # `fleet` for the rail's gauges it carries (SKEIN-1523): `FleetResources` and `ClaudeLimits`, the
 # shapes `/api/fleet/resources` and `/api/fleet/claude-limits` answer. Types only; the producer in
 # the server reads them. `board` already names `fleet`, so the edge adds no knot.
-depends_on = ["board", "fleet", "queue"]
+# `reconcile` for `Status`, the shape `/api/reconcilers` answers, which it carries to the Fleet page
+# when a pass ended (SKEIN-1523). `reconcile` depends on nothing, so it cannot reach back.
+depends_on = ["board", "fleet", "queue", "reconcile"]
 
 [current.asks]
 # A box's questions for the fleet's owner (SKEIN-1061), shaped as `gitgate`'s write requests are:

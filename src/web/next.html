@@ -955,6 +955,7 @@ const NX = {
   jobs: null,         // /api/fleet/jobs
   res: null,          // /api/fleet/resources
   limits: null,       // /api/fleet/claude-limits
+  reconcilers: null,  // /api/reconcilers, each loop skein runs by itself and its last pass
   place: "inbox",     // inbox | fleet | settings | box | setup (firstrun.js)
   box: null,          // the box on screen when place is "box"
   setting: "cost",    // which of Settings' pages: a key of SETTING_PAGES (settings.js)
@@ -1052,6 +1053,8 @@ function wallUnauthorised() {
     + ` whole of the access.</div>`
     + `</div>`;
   document.body.append(el);
+  // poll-check: a page with no token has no event stream to be told on; asking is how it learns
+  // the token arrived.
   NOAUTH.timer = setInterval(askAgain, 2000);
   window.addEventListener("focus", askAgain);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) askAgain(); });
@@ -1946,6 +1949,17 @@ function flJobLine(l, right, ended) {
     + `<span class="fjc"><span class="fcmd" title="${esc(l.command)}">${esc(l.cmd)}</span><span class="fwhere">${esc(l.where)}</span></span>`
     + `<span class="fjl">${said}</span></div>${right}</div>`;
 }
+// The loops skein runs by itself, under the heavy jobs (SKEIN-1523): one plain line each, what
+// it keeps and how its last pass went (`fleetReconcilers`, cockpit/src/fleet.mjs).
+function flReconcilers() {
+  const lines = fleetReconcilers(NX.reconcilers, Date.now());
+  if (!lines.length) return "";
+  return `<div class="fjhead freconhead"><span class="fjtitle">Kept by skein</span><span class="dim">checked by itself, nobody waiting</span></div>`
+    + lines.map(r => `<div class="fjob frecon" data-reconciler="${esc(r.name)}"><div class="fjt">`
+      + `<span class="fjc"><span class="fcmd">${esc(r.name)}</span><span class="fwhere">${esc(r.keeps)}</span></span>`
+      + `<span class="fjl"><span class="fend${r.tone ? ` ${r.tone}` : ""}">${esc(r.said)}</span>`
+      + (r.ago ? ` · last ran ${esc(r.ago)}` : "") + `</span></div></div>`).join("");
+}
 function flStop(l, word) {
   const busy = FL.stopping.has(l.key);
   return `<button type="button" class="fbtn" data-stop data-box="${esc(l.box)}" data-id="${esc(l.id)}"${busy ? " disabled" : ""}`
@@ -2051,7 +2065,8 @@ function renderFleet() {
     + (j.waiting.length ? j.waiting.map(l => flJobLine(l, flFront(l) + flStop(l, "Cancel"))).join("") : none("Nothing waiting."))
     + sub("Finished", "last hour")
     + (j.finished.length ? j.finished.map(l => flJobLine({ ...l, line: "" }, `<span class="dim fago">${esc(l.ago)}</span>`, l)).join("") : none("Nothing finished in the last hour."))
-    + `<div class="note">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>. A job never uses more than its grant; spare cores are lent while nobody waits.</div>`;
+    + `<div class="note">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>. A job never uses more than its grant; spare cores are lent while nobody waits.</div>`
+    + flReconcilers();
 
   list.innerHTML = `<div class="fpage"><div class="fmain">${pulse}<div class="fscroll">${head}${boxes}</div>${measuring}</div>`
     + `<aside class="fjobs" aria-label="Heavy jobs">${jobs}</aside></div>`;
@@ -2078,6 +2093,8 @@ async function loadFleet() {
   renderFleet();
   renderRail();
 }
+// poll-check: each box's load is a half-second sample nothing takes unless asked, and a stalled
+// queue is its tick not turning, which no event from it can say (loadFleet, above).
 setInterval(() => { if (NX.place === "fleet" && !document.hidden) loadFleet(); }, 5000);
 
 document.getElementById("fleetlist").addEventListener("click", async e => {
@@ -2610,6 +2627,8 @@ function fsForgetTunnelHtml() {
 let fsForgetTimer = 0;
 function fsForgetWatch() {
   if (fsForgetTimer || !(FS.forget.tunnel && FS.forget.tunnel.watch)) return;
+  // poll-check: a handshake at the tunnel's near end, answered only when asked, about an ssh the
+  // person ends in their own terminal, which nothing of skein's sees.
   fsForgetTimer = setInterval(async () => {
     const T = FS.forget.tunnel;
     if (!T || !T.watch || !fsEl || fsEl.hidden) { clearInterval(fsForgetTimer); fsForgetTimer = 0; return; }
@@ -2679,6 +2698,7 @@ function fsJoinNeedsTunnel(status, text, body) {
 // stream (SKEIN-1938). It stops once every tunnel is up and no join waits, or Fleet is left.
 function fsTunnelWatch() {
   if (FT.timer) return;
+  // poll-check: a handshake at the tunnel's near end, as the comment above says.
   FT.timer = setInterval(fsTunnelTick, 2000);
 }
 async function fsTunnelTick() {
@@ -5305,6 +5325,7 @@ function repoMovePoll() {
     }
     renderRepoMove();
   };
+  // poll-check: "Written so far" is a size read off the disk when asked, as the comment above says.
   MV.poll = setInterval(tick, 1000);
   tick();
 }
@@ -7370,16 +7391,18 @@ if (memEl) {
 //
 // The messages boxes hand each other, and the ones skein delivered, as `GET /api/mailbox` lists
 // them: newest first, across every repo's store and every box's own inbox (src/mailbox.rs). Off the
-// main path: a dialog opened from the palette, read while it is open and every five seconds after,
-// since nothing pushes mail to the page: boxes write their messages, and the "seen by" marks, into
-// the store themselves, so no write of skein's could name `/api/mailbox` on the event stream, and
-// noticing them would take a watcher on every repo's store kept for one dialog (SKEIN-1938). Nothing is sent from here — the current cockpit's send and
-// broadcast are not carried over (docs/designs/cockpit-swap.md, step 1 item 7).
+// main path: a dialog opened from the palette, read when it opens and again when the event stream
+// names `/api/mailbox` (`NX_STALE`, boot.js). Boxes write their messages, and the "seen by" marks,
+// into the store themselves, so no write of skein's names it: the stream's producer looks at the
+// mailbox's files every four seconds while a page is open, a `stat` of each and no read
+// (`mailbox::mark`, SKEIN-1523), and this reads them only when that look says something moved.
+// Nothing is sent from here — the current cockpit's send and broadcast are not carried over
+// (docs/designs/cockpit-swap.md, step 1 item 7).
 //
 // What each row says is cockpit/src/mailbox.mjs's; this draws it. `sender` is the server's: "you"
 // for what skein delivered, and a box's own claim, said to be unchecked, for the rest.
 const MB = { open: false, rows: undefined, err: "" };
-let mbPoll = null, mbTicket = 0;
+let mbTicket = 0;
 const mbEl = document.createElement("div");
 mbEl.id = "mailbox";
 mbEl.className = "rpover";
@@ -7394,13 +7417,11 @@ function openMailboxReader() {
   mbEl.hidden = false;
   renderMailbox();
   loadMailboxReader();
-  if (!mbPoll) mbPoll = setInterval(loadMailboxReader, 5000);
 }
 function closeMailboxReader() {
   MB.open = false;
   mbEl.hidden = true;
   mbEl.innerHTML = "";
-  if (mbPoll) { clearInterval(mbPoll); mbPoll = null; }
   // An answer still on its way is for a dialog that is gone.
   mbTicket++;
 }
@@ -8126,6 +8147,16 @@ async function loadMachine() {
   renderRail();
   renderFleet();
 }
+// The loops skein runs by itself, as the stream carries them (`reconcilers`, SKEIN-1523), and as
+// `/api/reconcilers` answers for a page that fell behind it.
+function takeReconcilers(list) {
+  if (!Array.isArray(list)) return;
+  NX.reconcilers = list;
+  renderFleet();
+}
+async function loadReconcilers() {
+  try { takeReconcilers((await readJson("/api/reconcilers")).reconcilers); } catch { /* the last list stays up */ }
+}
 // The rail's gauges as the stream carries them (`gauges`, src/stream.rs's `Gauges`; SKEIN-1523).
 function takeGauges(tick) {
   const g = gaugesFrom(tick);
@@ -8152,6 +8183,8 @@ const NX_STALE = {
   "/api/fleet/jobs": () => loadJobs(),
   "/api/update": () => { if (updShown()) loadUpdate(true); },
   "/api/machine/peers": () => fsPeersAgain(),
+  // The boxes wrote mail; read again only while the reader is open (mailbox.js).
+  "/api/mailbox": () => { if (MB.open) loadMailboxReader(); },
 };
 // The routes an open dialog is waiting on (nxStaleWait), each with the set of what wakes its waits:
 // a route of its own, such as one act's, that the stream names when its answer changes (SKEIN-1938).
@@ -8202,12 +8235,14 @@ function follow() {
     takeQueue(body);
   });
   events.addEventListener("gauges", e => takeGauges(tick(e)));
+  events.addEventListener("reconcilers", e => takeReconcilers((tick(e) || {}).reconcilers));
   events.addEventListener("stale", e => { for (const ask of staleAsks(NX_STALE, NX_WAITS, (tick(e) || {}).route)) ask(); });
   // Ticks this page missed: everything the stream carries or names is asked again.
   events.addEventListener("behind", () => {
     loadBoxes();
     loadQueue();
     loadMachine();
+    loadReconcilers();
     for (const ask of [...Object.values(NX_STALE), ...nxEveryWait()]) ask();
   });
   // A terminal slot came free: a terminal refused for the cap reopens (box.js).

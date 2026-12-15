@@ -88,6 +88,16 @@ async function loadMachine() {
   renderRail();
   renderFleet();
 }
+// The loops skein runs by itself, as the stream carries them (`reconcilers`, SKEIN-1523), and as
+// `/api/reconcilers` answers for a page that fell behind it.
+function takeReconcilers(list) {
+  if (!Array.isArray(list)) return;
+  NX.reconcilers = list;
+  renderFleet();
+}
+async function loadReconcilers() {
+  try { takeReconcilers((await readJson("/api/reconcilers")).reconcilers); } catch { /* the last list stays up */ }
+}
 // The rail's gauges as the stream carries them (`gauges`, src/stream.rs's `Gauges`; SKEIN-1523).
 function takeGauges(tick) {
   const g = gaugesFrom(tick);
@@ -114,6 +124,8 @@ const NX_STALE = {
   "/api/fleet/jobs": () => loadJobs(),
   "/api/update": () => { if (updShown()) loadUpdate(true); },
   "/api/machine/peers": () => fsPeersAgain(),
+  // The boxes wrote mail; read again only while the reader is open (mailbox.js).
+  "/api/mailbox": () => { if (MB.open) loadMailboxReader(); },
 };
 // The routes an open dialog is waiting on (nxStaleWait), each with the set of what wakes its waits:
 // a route of its own, such as one act's, that the stream names when its answer changes (SKEIN-1938).
@@ -164,12 +176,14 @@ function follow() {
     takeQueue(body);
   });
   events.addEventListener("gauges", e => takeGauges(tick(e)));
+  events.addEventListener("reconcilers", e => takeReconcilers((tick(e) || {}).reconcilers));
   events.addEventListener("stale", e => { for (const ask of staleAsks(NX_STALE, NX_WAITS, (tick(e) || {}).route)) ask(); });
   // Ticks this page missed: everything the stream carries or names is asked again.
   events.addEventListener("behind", () => {
     loadBoxes();
     loadQueue();
     loadMachine();
+    loadReconcilers();
     for (const ask of [...Object.values(NX_STALE), ...nxEveryWait()]) ask();
   });
   // A terminal slot came free: a terminal refused for the cap reopens (box.js).

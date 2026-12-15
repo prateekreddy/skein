@@ -25,6 +25,17 @@ function flJobLine(l, right, ended) {
     + `<span class="fjc"><span class="fcmd" title="${esc(l.command)}">${esc(l.cmd)}</span><span class="fwhere">${esc(l.where)}</span></span>`
     + `<span class="fjl">${said}</span></div>${right}</div>`;
 }
+// The loops skein runs by itself, under the heavy jobs (SKEIN-1523): one plain line each, what
+// it keeps and how its last pass went (`fleetReconcilers`, cockpit/src/fleet.mjs).
+function flReconcilers() {
+  const lines = fleetReconcilers(NX.reconcilers, Date.now());
+  if (!lines.length) return "";
+  return `<div class="fjhead freconhead"><span class="fjtitle">Kept by skein</span><span class="dim">checked by itself, nobody waiting</span></div>`
+    + lines.map(r => `<div class="fjob frecon" data-reconciler="${esc(r.name)}"><div class="fjt">`
+      + `<span class="fjc"><span class="fcmd">${esc(r.name)}</span><span class="fwhere">${esc(r.keeps)}</span></span>`
+      + `<span class="fjl"><span class="fend${r.tone ? ` ${r.tone}` : ""}">${esc(r.said)}</span>`
+      + (r.ago ? ` · last ran ${esc(r.ago)}` : "") + `</span></div></div>`).join("");
+}
 function flStop(l, word) {
   const busy = FL.stopping.has(l.key);
   return `<button type="button" class="fbtn" data-stop data-box="${esc(l.box)}" data-id="${esc(l.id)}"${busy ? " disabled" : ""}`
@@ -130,7 +141,8 @@ function renderFleet() {
     + (j.waiting.length ? j.waiting.map(l => flJobLine(l, flFront(l) + flStop(l, "Cancel"))).join("") : none("Nothing waiting."))
     + sub("Finished", "last hour")
     + (j.finished.length ? j.finished.map(l => flJobLine({ ...l, line: "" }, `<span class="dim fago">${esc(l.ago)}</span>`, l)).join("") : none("Nothing finished in the last hour."))
-    + `<div class="note">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>. A job never uses more than its grant; spare cores are lent while nobody waits.</div>`;
+    + `<div class="note">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>. A job never uses more than its grant; spare cores are lent while nobody waits.</div>`
+    + flReconcilers();
 
   list.innerHTML = `<div class="fpage"><div class="fmain">${pulse}<div class="fscroll">${head}${boxes}</div>${measuring}</div>`
     + `<aside class="fjobs" aria-label="Heavy jobs">${jobs}</aside></div>`;
@@ -157,6 +169,8 @@ async function loadFleet() {
   renderFleet();
   renderRail();
 }
+// poll-check: each box's load is a half-second sample nothing takes unless asked, and a stalled
+// queue is its tick not turning, which no event from it can say (loadFleet, above).
 setInterval(() => { if (NX.place === "fleet" && !document.hidden) loadFleet(); }, 5000);
 
 document.getElementById("fleetlist").addEventListener("click", async e => {

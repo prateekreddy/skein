@@ -1353,6 +1353,32 @@ function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, 
   return rows;
 }
 
+// The loops skein runs by itself, from the stream's `reconcilers` (or `/api/reconcilers`, each a
+// `reconcile::Status`; SKEIN-1523): one line each, `{ name, keeps, said, tone, ago }`. `said` is
+// "ok", or the failure in the reconciler's own words with how many passes in a row failed; `ago`
+// is how long since its last pass ended, at `now` (ms). A reconciler that has not finished a pass
+// says so rather than look like one that passed.
+function fleetReconcilers(list, now) {
+  if (!Array.isArray(list)) return [];
+  return list.filter(r => r && typeof r.name === "string").map(r => {
+    const ended = Date.parse(r.last_ended || "");
+    const ago = Number.isFinite(ended) ? `${fleetSpan(Math.max(0, now - ended) / 1000)} ago` : "";
+    let said, tone;
+    if (r.last === "failed") {
+      const times = r.failures > 1 ? ` (${r.failures} times in a row)` : "";
+      said = `failed${times}: ${r.error || "it gave no reason"}`;
+      tone = "fail";
+    } else if (r.last === "ok") {
+      said = "ok";
+      tone = "pass";
+    } else {
+      said = r.running ? "running its first pass" : "not run yet";
+      tone = "";
+    }
+    return { name: r.name, keeps: String(r.keeps || ""), said, tone, ago };
+  });
+}
+
 // A span of seconds, short: `40s`, `3 min`, `2 h 5 min`.
 function fleetSpan(secs) {
   const s = Math.max(0, Math.round(Number(secs) || 0));
