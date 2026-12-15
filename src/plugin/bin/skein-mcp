@@ -1729,10 +1729,28 @@ def own_requests(kind, queue, refused=()):
             seen.add(rid)
             rows.append((rid, dict(body, id=rid, asked=str(env.get("at", "")))))
     for name, r in read_dir_json(own_queue(queue)):
-        rid = str(r.get("id") or name[: -len(".json")])
-        if rid not in seen:
+        rid = drop_box_id(kind, name, r)
+        if rid is not None and rid not in seen:
             rows.append((rid, r))
     return rows
+
+
+def drop_box_id(kind, name, r):
+    """The id skein reads a request in an old drop-box by, or None when skein reads it as none.
+
+    A package or write request goes by its `id` field: skein reads the file into its request and
+    drops one with no id (`substrate::requests_from`, `gitgate::decide::requests_from`). A question
+    in the old drop-box goes by its `id` field when that can be an id, and else by its file's name,
+    as skein moves it into the outbox (`asks::envelope_of_old`); one with neither is not moved.
+    Never `str()` of the field: a number there is no id to skein, so it is none here either.
+    """
+    field = r.get("id")
+    if kind != "question":
+        return field if isinstance(field, str) and field else None
+    if isinstance(field, str) and REQUEST_ID.fullmatch(field):
+        return field
+    stem = name[: -len(".json")]
+    return stem if REQUEST_ID.fullmatch(stem) else None
 
 
 def waiting_in(kind, queue, answers):
@@ -1788,7 +1806,10 @@ def own_withdrawals(answers):
         target = env.get("withdraws")
         if env.get("kind") != "withdraw" or not isinstance(target, str):
             continue
-        wid = str(env.get("id") or name[: -len(".json")])
+        # An envelope's id is its file's name, as skein reads it, never the `id` written inside.
+        wid = name[: -len(".json")]
+        if not REQUEST_ID.fullmatch(wid):
+            continue
         _answer, decision, why = answer_for("withdraw", wid, answers)
         if decision == "refused":
             out[target] = (wid, why if isinstance(why, str) else "")
@@ -2332,7 +2353,8 @@ def withdraw(args):
     Never a deletion: a file gone from the outbox looks exactly like one lost by accident, and skein
     has its own copy anyway. skein takes the withdrawal while the request still waits, and its
     answer then reads `withdrawn`; a request already decided keeps its decision, and the withdrawal
-    is answered `refused` saying what it was decided as. Either way `skein_requests` says.
+    is answered `refused` saying what it was decided as. Either way `skein_requests` says. A request
+    skein itself refused, or a file it never reads, is refused here without writing anything.
     """
     rid = args.get("id")
     if not isinstance(rid, str) or not REQUEST_ID.fullmatch(rid):
@@ -2351,13 +2373,28 @@ def withdraw(args):
         name[: -len(".json")]: env for name, env in files if REQUEST_ID.fullmatch(name[: -len(".json")])
     }
     target = filed.get(rid)
-    refusal = envelope_refusals(inbox_answers()).get(rid)
+    answers = inbox_answers()
+    refusal = envelope_refusals(answers).get(rid)
     if refusal is not None:
         return reply(
             {"error": "refused-unread", "id": rid, "why": refusal[1]},
             "skein: %s was refused when skein read it (%s), so it was never a request and there is "
             "nothing to withdraw." % (rid, refusal[1] or "no reason given"),
         )
+    # A request skein refused when it read it, such as a question over the limit, never reached
+    # the owner, and skein refuses a withdrawal of it (`asks::judge_withdrawal`), so the box is told
+    # now rather than left to wait for that (SKEIN-1910). Every queue whose answer can be `refused`
+    # but two: `envelope` is said above, and a withdrawal of a withdrawal is no request, below.
+    for queue, states in STATES.items():
+        if queue in ("withdraw", "envelope") or "refused" not in states:
+            continue
+        _answer, decision, why = answer_for(queue, rid, answers)
+        if decision == "refused":
+            return reply(
+                {"error": "refused", "id": rid, "queue": queue, "why": why or ""},
+                "skein: %s was refused when skein read it (%s), so it never reached the owner and "
+                "there is nothing to withdraw." % (rid, why or "no reason given"),
+            )
     if target is None:
         # A file skein never reads, whose text names this id: a withdrawal of it would be refused.
         unread = {name for name, _st in unreadable_files(outbox)}

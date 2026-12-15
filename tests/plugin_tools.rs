@@ -1635,6 +1635,106 @@ fn a_withdrawal_of_a_file_skein_never_reads_is_refused_naming_the_file() {
     );
 }
 
+/// **`skein_withdraw` refuses, up front, a question skein already refused when it read it, quoting
+/// skein's why** (SKEIN-1910). skein refuses a withdrawal of it (`asks::judge_withdrawal`), so
+/// writing one only made the box wait to be told.
+///
+/// What would make it fail: the withdrawal written into the outbox (an `id` comes back, and an
+/// envelope is there beside the question); the refusal not quoting skein's why.
+#[test]
+fn a_withdrawal_of_a_question_skein_refused_is_refused_with_its_why() {
+    let b = Box_::new("skein-tools-it-withdraw-refused");
+    let outbox = "fleet/.skein/outbox/example";
+    b.put(
+        &format!("{outbox}/q-1.json"),
+        &json!({"schema": 1, "id": "q-1", "kind": "question", "at": "2026-12-15T10:00:00Z",
+                "body": {"question": "keep it?", "options": ["Keep it"]}})
+        .to_string(),
+    );
+    let why = "you already have 5 questions waiting; ask again once one is answered or dismissed";
+    b.answered(
+        1,
+        &answer_json("question", "q-1", "refused", Some(why), &stamp_ago(60)),
+    );
+
+    let (got, said) = b.call_said("example", "skein_withdraw", json!({"id": "q-1"}));
+    assert_eq!(
+        (&got["error"], &got["queue"], &got["why"]),
+        (&json!("refused"), &json!("question"), &json!(why)),
+        "{got}"
+    );
+    assert_eq!(
+        said,
+        "skein: q-1 was refused when skein read it (you already have 5 questions waiting; ask \
+         again once one is answered or dismissed), so it never reached the owner and there is \
+         nothing to withdraw."
+    );
+    let left: Vec<String> = fs::read_dir(b.at(outbox))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left, ["q-1.json"], "a withdrawal was written");
+}
+
+/// **`skein_requests` reads a request's id as skein does: an outbox envelope's from its file name,
+/// and a request in an old drop-box from its `id` field only where skein reads that field**
+/// (SKEIN-1910).
+///
+/// Planted: the withdrawal `x-late.json`, whose text says `"id": "x-other"`, refused by skein under
+/// its file's name; an old drop-box question whose `id` is a number, which skein moves under its
+/// file's name; and a package request with no `id`, which skein drops.
+///
+/// What would make it fail: the withdrawal read by its `id` field (q-4 has no `withdrawal`); the
+/// number read as the id `7`; the package request listed under its file's name.
+#[test]
+fn a_request_id_is_read_as_skein_reads_it() {
+    let b = Box_::new("skein-tools-it-ids");
+    let outbox = "fleet/.skein/outbox/example";
+    b.put(
+        &format!("{outbox}/q-4.json"),
+        &json!({"schema": 1, "id": "q-4", "kind": "question", "at": "2026-12-15T10:04:00Z",
+                "body": {"question": "keep it?", "options": ["Keep it"]}})
+        .to_string(),
+    );
+    b.put(
+        &format!("{outbox}/x-late.json"),
+        &json!({"schema": 1, "id": "x-other", "kind": "withdraw", "at": "2026-12-15T10:09:00Z",
+                "withdraws": "q-4"})
+        .to_string(),
+    );
+    let late = "question q-4 was already answered at 2026-12-15T10:08:00Z, before skein read your withdrawal";
+    b.answered(
+        1,
+        &answer_json("withdraw", "x-late", "refused", Some(late), &stamp_ago(30)),
+    );
+    b.put(
+        "fleet/.skein/asks/requests/example/q-old.json",
+        &json!({"id": 7, "question": "still there?", "asked": "2026-12-15T09:00:00Z"}).to_string(),
+    );
+    b.put(
+        "fleet/.skein/substrate/requests/example/p-noid.json",
+        &json!({"kind": "apt", "packages": ["jq"], "asked": "2026-12-15T09:30:00Z"}).to_string(),
+    );
+
+    let got = b.call("example", "skein_requests", json!({}));
+    let mut rows: Vec<Value> = got["requests"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{got}"))
+        .iter()
+        .map(|r| json!([r["queue"], r["id"], r["withdrawal"]]))
+        .collect();
+    rows.sort_by_key(|r| r[1].to_string());
+    assert_eq!(
+        rows,
+        vec![
+            json!(["question", "q-4", {"id": "x-late", "state": "refused", "why": late}]),
+            json!(["question", "q-old", null]),
+        ],
+        "{got}"
+    );
+}
+
 /// **A box replaces a question with `skein_ask_person`'s `supersedes` and takes one back with
 /// `skein_withdraw`, each an envelope in its outbox; `skein_requests` lists a withdrawn or replaced
 /// question for a day, and says what a question withdrawn too late was decided as** (SKEIN-1517,
