@@ -664,49 +664,49 @@ cited_by = ["docs/recovery-survey.md"]
 line = "/// `bwrap`'s package is `bubblewrap`. The README's `shell` image carries all three; a box start"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:2180"]
+["src/bin/skein.rs:2181"]
 line = "return Err(skein::runtime::runtime_refusal(&agent));"
 window = "if !skein::runtime::valid_runtime(&agent) {\u000breturn Err(skein::runtime::runtime_refusal(&agent));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:2210"]
+["src/bin/skein.rs:2211"]
 line = "let Some((program, args)) = argv.split_first() else {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:2218"]
+["src/bin/skein.rs:2219"]
 line = "\"{program} exited non-zero ({s}) — what it printed is above this line\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:2221"]
+["src/bin/skein.rs:2222"]
 line = "\"sbx\" => \"sbx not found on PATH — attaching from the host needs the sbx CLI\".into(),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:2225"]
+["src/bin/skein.rs:2226"]
 line = "\"running {program}: {e} — it did not start, so nothing reached the box\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:2320"]
+["src/bin/skein.rs:2321"]
 line = "\"{} of {total} box{} could not be copied out ({}) — that work is still only inside \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:2393"]
+["src/bin/skein.rs:2356"]
+line = ".filter(|(_, v)| !v.trim().is_empty())"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein.rs:2361"]
+line = "\"\\n\\nThe size you asked for ({asked}) is not in that create line — it renders the size \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein.rs:2376"]
+line = "return Err(skein::runtime::runtime_refusal(runtime));"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein.rs:2394"]
 line = "return Err(skein::runtime::runtime_refusal(&agent));"
 window = "if !skein::runtime::valid_runtime(&agent) {\u000breturn Err(skein::runtime::runtime_refusal(&agent));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:2355"]
-line = ".filter(|(_, v)| !v.trim().is_empty())"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein.rs:2360"]
-line = "\"\\n\\nThe size you asked for ({asked}) is not in that create line — it renders the size \\"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein.rs:2375"]
-line = "return Err(skein::runtime::runtime_refusal(runtime));"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein.rs:2404"]
+["src/bin/skein.rs:2405"]
 line = "skein::fleet::ensure_box_session(name)?;"
 cited_by = ["docs/recovery-survey.md"]
 
