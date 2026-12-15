@@ -844,10 +844,36 @@ fn forward(host: &str, local: u16, to: String) -> std::sync::Arc<std::sync::atom
 /// every other socket here lives in, and macOS's ephemeral range starts at 49152. Every other
 /// socket in these tests is bound to, or connects from, 127.0.0.1, so 127.0.0.2 is the Mac's own
 /// address as the real one is. Where the kernel routes only 127.0.0.1 (macOS), it falls back.
-fn the_macs_loopback() -> &'static str {
-    match std::net::TcpListener::bind("127.0.0.2:0") {
-        Ok(_) => "127.0.0.2",
+///
+/// **One address per test, named by the caller** (SKEIN-1905). Each test is its own Mac, with a
+/// home of its own, so neither knows the near end the other's skein picked, and the pick is a hash
+/// of the far machine's port, which is a different port-0 listener on every run. On one shared
+/// address the two SSH tests ask for the same port about once in 2,000 runs while both tunnels are
+/// open, and the second stand-in cannot hold it: "Address already in use". The real Macs could not
+/// collide, being two machines.
+fn the_macs_loopback(own: &'static str) -> &'static str {
+    match std::net::TcpListener::bind((own, 0)) {
+        Ok(_) => own,
         Err(_) => "127.0.0.1",
+    }
+}
+
+/// A listener on `host` whose port no tunnel can be given: one outside
+/// `FIRST_LOCAL..FIRST_LOCAL + LOCALS` (SKEIN-1905). A port-0 bind on the Mac's address is taken
+/// from the ephemeral range, which contains that one, so a stand-in warden held there for the
+/// whole test could sit on the very port its own skein then picks for the tunnel, and the
+/// stand-in tunnel could not hold it. Ports refused on the way are held until one is found, so the
+/// kernel cannot hand the same one back.
+fn a_listener_no_tunnel_wants(host: &str) -> std::net::TcpListener {
+    use skein::machine::tunnel::{FIRST_LOCAL, LOCALS};
+    let mut refused = Vec::new();
+    loop {
+        let listener = std::net::TcpListener::bind((host, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        if !(FIRST_LOCAL..FIRST_LOCAL + LOCALS).contains(&port) {
+            return listener;
+        }
+        refused.push(listener);
     }
 }
 
@@ -872,7 +898,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
     // No warden listens there, so the person is given the line; it is also where the tunnel's
     // near end is looked for.
-    let mac = the_macs_loopback();
+    let mac = the_macs_loopback("127.0.0.2");
     let (_max, max) = machine_asking(&max_home, "m3-max", None, &format!("{mac}:1"));
     let port = machine_port(&mini_home);
     let far = port.rsplit(':').next().unwrap().to_string();
@@ -1004,8 +1030,8 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
     let far = port.rsplit(':').next().unwrap().to_string();
 
     let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let mac = the_macs_loopback();
-    let warden = std::net::TcpListener::bind((mac, 0)).unwrap();
+    let mac = the_macs_loopback("127.0.0.3");
+    let warden = a_listener_no_tunnel_wants(mac);
     let warden_port = warden.local_addr().unwrap().port();
     {
         let asked = asked.clone();
