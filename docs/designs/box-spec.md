@@ -21,12 +21,12 @@ drift with every edit; the landmark in the third column is what to search for.
 | F | 1098–1306 | `own_dir`, `pin_dir` | the box's own directories, held by descriptor | box root |
 | G | 1306–2005 | `seed_paths=`, `merge_login`, `skein_telemetry=` | seeded dotfiles, login merge, `.claude.json` and settings writes | sandbox home, `SKEIN_BOX_TELEMETRY` |
 | H | 2005–2165 | `binds=(--bind-fd`, `overlay_paths` | the private home, overlays, read-only paths | box root, `$HOME` |
-| I | 2165–2318 | `sudo_real=`, `start_id=` | the sudo shim; a live session kept; the start id | none |
+| I | 2165–2318 | `sudo_real=`, `start_id=` | the sudo shim (writes the box's two values in front of `src/sudo-shim.sh`, slice 7); a live session kept; the start id | none |
 | J | 2318–2421 | `cgroup_root=` | the box's cgroup and ceiling; writes whether it took to `limits.state` in `$state` (slice 5) | `<limits>` positional |
 | K | 2421–2458 | `proxy-managed`, drop-boxes, outbox | placeholder key dropped; the box's request drop-boxes | none |
 | L | 2458–3057 | `if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]` | **the walls**: mount cover, fleet root, state, `private/`, repo caches and tools, `/run`, peer network, shell env file | `SKEIN_BOX_PRIVILEGED`, `SKEIN_FLEET_MOUNTS`, `SKEIN_BOX_STORE`, `SKEIN_BOX_MASTER`, `SKEIN_BOX_KINDS` |
 | M | 3057–3061 | `announce="${SKEIN_BOX_NOTICE-}"` | nothing now: prints the spec's notice (slice 1) | `SKEIN_BOX_NOTICE` |
-| N | 2948–3348 | `box_version()`, `toolchain=`, `browsers=` | agent CLI, Rust toolchain and browser binds of the entries the spec names (slice 4) | `SKEIN_BOX_VERSIONS`, the depot |
+| N | 2948–3348 | `box_version()`, `toolchain=`, `browsers=` | agent CLI, Rust toolchain and browser binds of the entries the spec names (slice 4); writes the box's values in front of `src/rustup-shim.sh` (slice 7) | `SKEIN_BOX_VERSIONS`, the depot |
 | O | 3405–3656 | `{ # the GitHub block` | `NO_PROXY`, ssh-agent cover, gitconfig; writes the box's values in front of `src/gh-shim.sh` and `src/git-shim.sh` (slice 7) | `SKEIN_BOX_REPO`, `SKEIN_FLEET_NAME` |
 | P | 3935–3953 | `docker_real=` | the Docker shim: binds the real `docker` and writes the box's three values in front of `src/docker-shim.sh` (slice 7) | none |
 | Q | 4274–4278 | `Who this box is` | nothing now: the spec sets the identity on the launcher (slice 2) | none |
@@ -146,8 +146,20 @@ drift with every edit; the landmark in the third column is what to search for.
    and `a_change_to_a_shim_body_moves_the_launcher_revision` holds each body to it. Proof:
    `tests/git_write_request.rs` and `tests/isolation_bwrap/sshagent.rs`, which lift the block
    with the `launcher_dir` the launcher's top sets, and the gh token test in
-   `tests/fleet_launch/environment.rs`, which runs `gh-shim.sh`. The sudo shim and its cover (I)
-   remain.
+   `tests/fleet_launch/environment.rs`, which runs `gh-shim.sh`.
+
+   *The sudo shim (I) and the rustup shim (N) are done, and with them slice 7*: their bodies are
+   `src/sudo-shim.sh` and `src/rustup-shim.sh` (`SUDO_SHIM_SH`, `RUSTUP_SHIM_SH`), read from
+   `launcher_dir` after the box's values. What stays in the launcher is per start: whether there is
+   a regular-file `sudo` to bind over (skipped otherwise, since a failed bind stops the box), the
+   launcher path the request is filed through, and rustup's missing and area toolchains.
+   `launcher_parts()` is the launcher and all five bodies. Every body has a test that runs what
+   the launcher writes and fails without the body: `the_shim_a_box_gets_can_actually_reach_the_queue`
+   (`tests/substrate_request.rs`) for sudo, the toolchain boxes of
+   `tests/fleet_launch/versions.rs` for rustup,
+   `the_gh_a_box_gets_is_the_launchers_shim_and_hands_it_the_boxs_own_token`
+   (`tests/git_write_request.rs`) for gh, that file's push tests for git, and `dockershim.rs` for
+   docker.
 8. **The walls (L)**. Last and largest: the spec's mounts become a typed list of bind operations,
    rendered to bwrap arguments in the order the cover needs (ancestors before entitlements).
    Proof: the whole `tests/isolation_bwrap/` suite, unchanged, against the rendered argv.
