@@ -1687,12 +1687,13 @@ pub fn shorten(p: &str) -> String {
 /// [`shorten`] against a home it is handed rather than `$HOME`, so a test can name one without
 /// moving `$HOME` under every other test in the process (SKEIN-1868).
 fn shorten_under(p: &str, home: Option<&str>) -> String {
-    if let Some(home) = home.filter(|h| !h.is_empty()) {
-        if p.starts_with(home) {
-            return format!("~{}", &p[home.len()..]);
-        }
+    match home
+        .filter(|h| !h.is_empty())
+        .and_then(|h| p.strip_prefix(h))
+    {
+        Some(rest) => format!("~{rest}"),
+        None => p.to_string(),
     }
-    p.to_string()
 }
 
 /// A duration in seconds as the fleet says it: `12s ago`, `4m ago`, `3h ago`, `2d ago`.
