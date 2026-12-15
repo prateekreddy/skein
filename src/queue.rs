@@ -35,8 +35,6 @@ pub enum Need {
     You = 0,
     /// It finished, or it is waiting for you to look. Nothing is burning; something is owed.
     YourAttention = 1,
-    /// Finished work you have not acknowledged.
-    Done = 2,
     /// The machine is working. Nothing is owed.
     Machine = 3,
     /// Over, and nobody is waiting.
@@ -280,7 +278,6 @@ fn need_of_box(view: &BoxView) -> Need {
     match view.tier {
         0 => Need::You,
         1 => Need::YourAttention,
-        2 => Need::Done,
         3 => Need::Machine,
         4 => Need::Quiet,
         _ => Need::Gone,
@@ -1207,6 +1204,43 @@ mod tests {
         );
     }
 
+    /// **Each word a turn state's writers say ranks a box in the Inbox as it did before `done` went**
+    /// (SKEIN-1523): through the board's own status (`state::box_status::derive`) and its tier, on
+    /// a running box. The words are the ones `box_status` holds to their writers.
+    ///
+    /// What would make it fail: a tier moved or dropped from [`need_of_box`] with tier 2 (`working`
+    /// or `ended` ranked as something else), or a written word whose status took another tier.
+    #[test]
+    fn the_words_the_plugin_and_the_engine_write_rank_a_box_as_they_did() {
+        use crate::state::box_status::{derive, Live, Observed, NOT_REPORTING};
+        for (turn, need) in [
+            ("error", Need::You),
+            ("blocked", Need::You),
+            ("waiting", Need::YourAttention),
+            ("working", Need::Machine),
+            ("compacting", Need::Machine),
+            ("ended", Need::Quiet),
+            (NOT_REPORTING, Need::Quiet),
+        ] {
+            let shown = derive(&Observed {
+                turn: turn.into(),
+                live: Live::Running,
+                last_seen_secs: None,
+                starting: false,
+                start_failure: None,
+                failed_after_up: false,
+            });
+            assert_eq!(
+                need_of_box(&BoxView {
+                    tier: shown.tier,
+                    ..Default::default()
+                }),
+                need,
+                "{turn}"
+            );
+        }
+    }
+
     /// A box's rank is the board's tier, not a second ladder.
     ///
     /// Two ladders for one box is the disagreement this whole module exists to prevent, and the
@@ -1216,7 +1250,6 @@ mod tests {
         for (tier, need) in [
             (0, Need::You),
             (1, Need::YourAttention),
-            (2, Need::Done),
             (3, Need::Machine),
             (4, Need::Quiet),
             (5, Need::Gone),

@@ -595,8 +595,9 @@ pub fn fleet_workspace() -> String {
 /// Is `sandbox` known to exist — which, from in here, means: is it the one this process is in?
 ///
 /// **In-fleet, one sandbox is answerable without asking anything: the one this process is standing
-/// in.** `fleet_boxes` returns `None` in here by design (`sbx ls` is a question about the host's
-/// machine), and every caller that read that as "cannot tell" then declined to act — `skein doctor`
+/// in.** The `sbx ls` listing answered `None` in here by design (it is a question about the host's
+/// machine, and it is gone now, SKEIN-1513), and every caller that read that as "cannot tell" then
+/// declined to act — `skein doctor`
 /// printed its own live sandbox as *"cannot tell if it exists"*, and `volume::migrate`'s refusal
 /// stopped firing, so a volume could be moved out from under running boxes.
 ///
@@ -838,15 +839,11 @@ mod tests {
         // fleet root left at `/boxes` has this test sudo one into existence on whatever machine it
         // runs on. It did, once, before this line.
         std::env::set_var("SKEIN_FLEET_ROOT", root.as_ref() as &std::path::Path);
-        // An `sbx ls` that answers nothing, so a build that still consulted it cannot pass by luck.
-        std::env::set_var("SKEIN_LS_CMD", "exit 1");
-
         let said = match ensure_fleet("skein-fleet") {
             Ok(()) => String::new(),
             Err(why) => why,
         };
 
-        std::env::remove_var("SKEIN_LS_CMD");
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");
 

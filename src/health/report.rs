@@ -67,7 +67,6 @@ impl CheckLabel {
 /// In [`HealthReport::checks_with_banner`]'s order, which is the order the page lists them in;
 /// `every_check_has_one_label_and_every_surface_reads_it` holds the two level.
 pub const CHECK_LABELS: [CheckLabel; HealthReport::CHECK_COUNT] = [
-    CheckLabel::named("sbx", "sbx"),
     CheckLabel::named("git", "git"),
     // Not about the `gh` CLI any more: "curl is installed" and "GitHub can be connected to at
     // all" (SKEIN-548, SKEIN-926) — so it is named for the second.
@@ -113,7 +112,7 @@ pub fn label(key: &str) -> &'static str {
 impl HealthReport {
     /// How many checks [`HealthReport::checks`] returns — the length of its array, named rather
     /// than written into the signature so that [`CHECK_LABELS`] can be sized by it.
-    pub const CHECK_COUNT: usize = 15;
+    pub const CHECK_COUNT: usize = 14;
 
     /// Every check in the report, by its name on the wire, each with whether it turns the banner
     /// red ([`OnBanner`]). One list, so a check added to the struct and forgotten here shows up as
@@ -149,7 +148,6 @@ impl HealthReport {
     ) -> [(&'static str, &HealthCheck, OnBanner); Self::CHECK_COUNT] {
         use OnBanner::{Counted, NotCounted};
         let HealthReport {
-            sbx,
             git,
             gh,
             probes,
@@ -182,7 +180,6 @@ impl HealthReport {
             counted: _,
         } = self;
         [
-            ("sbx", sbx, Counted),
             ("git", git, Counted),
             // **Counted since SKEIN-1003, and it is the item's whole point.** This check is not
             // about the `gh` CLI any more: it is "curl is installed" and `github_reach_health` —
@@ -311,7 +308,6 @@ pub struct HealthReport {
     /// surface every deployment serves — the cockpit, curl, and a box all reach it — so it is where
     /// "is the fix deployed" gets answered without grepping HTML for marker strings.
     pub build: &'static str,
-    pub sbx: HealthCheck,
     pub git: HealthCheck,
     pub gh: HealthCheck,
     pub probes: HealthCheck,
@@ -541,9 +537,6 @@ pub fn health_report() -> HealthReport {
         // kernel's global OOM killer picks a victim by badness rather than by blame.
         None => no_memory_ceiling(),
     };
-    let fleet = fleet_boxes();
-    let fleet_degraded = fleet_degraded();
-    let sbx = sbx_health(&fleet, fleet_degraded);
     let tool = |name: &str, required: bool| match (program_on_path(name), required) {
         (true, _) => HealthCheck::satisfied("available"),
         (false, true) => missing_tool(name),
@@ -584,12 +577,6 @@ pub fn health_report() -> HealthReport {
     };
 
     let repos = load_repos();
-    let fleet_names = fleet.as_ref().map(|boxes| {
-        boxes
-            .iter()
-            .map(|box_| box_.name.as_str())
-            .collect::<BTreeSet<_>>()
-    });
     let mut probe_errors = Vec::new();
     let mut mailbox_errors = Vec::new();
     let mut trust_asking: Vec<(String, TrustPrompt)> = Vec::new();
@@ -634,12 +621,6 @@ pub fn health_report() -> HealthReport {
                 continue;
             };
             let box_name = name.as_str();
-            if fleet_names
-                .as_ref()
-                .is_some_and(|names| !names.contains(box_name))
-            {
-                continue;
-            }
             let path = crate::reports::report(box_name, crate::reports::BOOT);
             let boot = crate::boxfile::read_text(&path, crate::boxfile::SIGNAL_CAP)
                 .ok()
@@ -739,7 +720,6 @@ pub fn health_report() -> HealthReport {
         counted: Vec::new(),
         build: BUILD_REVISION,
         labels: &CHECK_LABELS,
-        sbx,
         git,
         gh,
         probes,
@@ -1166,13 +1146,13 @@ mod tests {
 
     /// A missing tool is one fault, and does not make its dependents look broken too.
     ///
-    /// The property the tri-state bought, pinned so it cannot be lost. `sbx` is how skein reaches
-    /// every box, so the intuition is that losing it should light up the whole report — and the
-    /// intuition is wrong, which is exactly why this is worth asserting: the other checks are
+    /// The property the tri-state bought, pinned so it cannot be lost. `git` is how skein reaches
+    /// every repository, so the intuition is that losing it should light up the whole report — and
+    /// the intuition is wrong, which is exactly why this is worth asserting: the other checks are
     /// answered from the host, and the ones that would need the fleet report `unknown` rather than
     /// inventing a fault. Five red cards for one cause is the failure this rules out.
     ///
-    /// `warden` is in the allowed list beside the three tools, and it is not one: it is a service on
+    /// `warden` is in the allowed list beside the two tools, and it is not one: it is a service on
     /// a port. Same category all the same — an absent dependency skein needs, reported once, with
     /// one command that clears it — and the property being pinned is unchanged, that its absence
     /// must not make anything downstream of it look broken too.
@@ -1184,11 +1164,10 @@ mod tests {
     /// wherever a tool is genuinely absent.
     ///
     /// It used to force the host deployment before reading the report, because `sbx` was the
-    /// missing tool it counted on: in-fleet `sbx_health` is satisfied by construction, so running
-    /// the suite from inside the fleet flipped its subject out from under it (SKEIN-471). With one
-    /// deployment left (SKEIN-576) there is nothing to force and `sbx` is no longer one of the
-    /// tools that can be missing — so it comes off both lists below, and `git` carries the
-    /// "is it sharp at all" half.
+    /// missing tool it counted on, and running the suite from inside the fleet flipped its subject
+    /// out from under it (SKEIN-471). With one deployment left (SKEIN-576) `sbx` stopped being a
+    /// tool that can be missing, and its row went with the `sbx ls` listing (SKEIN-1513), so `git`
+    /// carries the "is it sharp at all" half.
     ///
     /// The same thing happened a second time and from the other side: with `$SKEIN_FLEET_ROOT`
     /// unset the report measured the disk of the fleet this suite runs on, so the verdict became a
@@ -1266,12 +1245,6 @@ mod tests {
                 .all(|name| [label("git"), label("gh"), label("warden")].contains(name)),
             "something that is not a tool is reported broken, which on a machine with no fleet \
              means a check invented a fault out of a question it could not put: {faults:?}"
-        );
-        // A missing `sbx` is not among them, and that is asserted rather than left to the list
-        // above — the list is a permission and this is the specific thing it must not permit.
-        assert!(
-            !faults.contains(&"sbx"),
-            "a host-only tool skein does not use was reported as broken: {faults:?}"
         );
         // And where a tool IS missing it is named, so this is not passing by finding nothing.
         if !program_on_path("git") {
@@ -1512,7 +1485,7 @@ mod tests {
     /// thing a test moves. `health_report`'s own fixture cannot do this job: it has a fault of its
     /// own (no warden answers a test process, by design), so `ok` is already false there.
     ///
-    /// The literal names all 28 fields, which is deliberate and costs nothing to keep: a field
+    /// The literal names all 27 fields, which is deliberate and costs nothing to keep: a field
     /// added to `HealthReport` stops this compiling, in the same breath as the destructuring in
     /// `checks_with_banner`.
     fn every_check_satisfied() -> HealthReport {
@@ -1524,7 +1497,6 @@ mod tests {
             counted: Vec::new(),
             build: BUILD_REVISION,
             labels: &CHECK_LABELS,
-            sbx: satisfied(),
             git: satisfied(),
             gh: satisfied(),
             probes: satisfied(),
@@ -1743,11 +1715,6 @@ mod tests {
             days,
         };
         let refused = || Life::Unanswered("GitHub said 401 Bad credentials".into());
-        let ssh = crate::repos::SshLeft {
-            id: "web".into(),
-            source: "git@git.example.org:acme/web.git".into(),
-            url: "git@git.example.org:acme/web.git".into(),
-        };
         let volume = VolumeDisk {
             path: "/home/agent/.skein".into(),
             total: 100_000,
@@ -1833,34 +1800,11 @@ mod tests {
             ),
             (
                 "repairs",
-                repairs_from(
-                    Some(&Err("no".into())),
-                    None,
-                    None,
-                    &serde_json::Value::Null,
-                ),
+                repairs_from(Some(&Err("no".into())), None, &serde_json::Value::Null),
             ),
             (
                 "repairs",
-                repairs_from(
-                    None,
-                    None,
-                    Some(&Err("no".into())),
-                    &serde_json::Value::Null,
-                ),
-            ),
-            (
-                "repairs",
-                repairs_from(None, None, Some(&Ok(vec![ssh])), &serde_json::Value::Null),
-            ),
-            (
-                "repairs",
-                repairs_from(
-                    None,
-                    None,
-                    None,
-                    &serde_json::json!({"failed": "sudo refused"}),
-                ),
+                repairs_from(None, None, &serde_json::json!({"failed": "sudo refused"})),
             ),
         ];
         // A box's row puts its fault on one of the two checks: `probes` for one whose signals do

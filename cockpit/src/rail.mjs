@@ -64,7 +64,7 @@ export function railNote(box, groupOf) {
   if (g === "error") return "error";
   if (g === "stale") return "stopped";
   if (g === "working") return "";
-  if (g === "done" || g === "waiting") return box.age ? `done ${box.age}` : "done";
+  if (g === "waiting") return box.age ? `done ${box.age}` : "done";
   return g;
 }
 

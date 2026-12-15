@@ -45,7 +45,6 @@ import path from "node:path";
 import { fixtureRoot, freshFixture, harness, openDoor } from "./lift.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 
 const API_TOKEN = "c".repeat(64);
 
@@ -72,12 +71,6 @@ fs.mkdirSync(path.join(fx, "fleet"), { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), "{}");
 fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
-// The stand-in for sbx: the terminal route asks the fleet for the box's directory on its way past,
-// and without this that question reaches whatever `sbx` the machine happens to have.
-const bin = path.join(fx, "bin");
-fs.mkdirSync(bin);
-const sbx = path.join(bin, "sbx");
-writeExecutable(sbx, "#!/usr/bin/env bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
 
 const door = await openDoor();
 const port = door.port;
@@ -87,9 +80,7 @@ await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: path.join(fx, "fleet"),
-    SKEIN_LS_CMD: `${sbx} ls --json`,
     SKEIN_LAUNCH_CMD: LAUNCH_CMD,
-    PATH: `${bin}:${process.env.PATH}`,
   },
 });
 

@@ -63,8 +63,8 @@ skein_apt_install() {
 # The numbers are set by the tightest deadline around them, not by the slowest mirror: at worst
 # 120 waiting + 120 + 180 + 5 + 180 = 605s of apt, and the fleet's launch runs npm after it inside
 # one 900s `sbx exec`, so npm has 240 of what is left. Longer bounds here are a deadline that fires
-# on the caller's side instead, where it says nothing about apt. `fleet::start`'s
-# `the_provisioning_budget_outlasts_the_script` reads them out of the startup kit's copy.
+# on the caller's side instead, where it says nothing about apt. `tools/provision-budget-check.py`
+# reads them out of the startup kit's copy.
 
 # `timeout SECS COMMAND...` where the image has `timeout`, and the command unbounded where it does
 # not. coreutils is essential on Debian, so that is rare, but bootstrap.sh runs on whatever image

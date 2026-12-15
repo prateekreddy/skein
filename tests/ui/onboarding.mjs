@@ -320,19 +320,6 @@ await check("a machine with nothing on it opens on the first-run walk", async ()
   await mustSee("#place-setup.on .frstep.now", "the first-run walk's open step");
 });
 
-// **The sandbox's own check is on the walk, and it reads as answering because it does.** It is the
-// one thing a new person cannot fix from inside the cockpit, so a false negative sends them
-// installing something they already have. Asked of health first, because `unknown` there would
-// mean sbx did not answer and this check would be about nothing.
-//
-// Fails on: `frChecks` reading anything but `sbx.level === "satisfied"` as answering.
-await check("the walk says the sandbox answers, because it does", async () => {
-  const h = await (await fetch(`http://127.0.0.1:${port}/api/health`, { headers: authHeader() })).json();
-  if (h.sbx?.level !== "satisfied") throw new Error(`health says sbx is unusable on a machine where it answers: ${JSON.stringify(h.sbx)}`);
-  const said = ((await (await mustSee("#setup .frside", "the walk's checks")).textContent()) || "");
-  if (!said.includes("✓ The sandbox answers")) throw new Error(`the walk's checks do not say the sandbox answers: ${said.slice(0, 300)}`);
-});
-
 // **The warden is on the walk as information, never as a step** (SKEIN-1184,
 // docs/decisions/warden-audits-and-observes.md). Without one skein shows the person the command, so a fleet
 // without one is ready.

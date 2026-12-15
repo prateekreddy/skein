@@ -1,320 +1,38 @@
-//! What `sbx` says about the boxes it holds — and what to do when it will not say.
+//! A box's run state, its checkout and its branch, as skein reads them from inside the fleet.
 //!
-//! The sandbox tool is a subprocess, on the path of every board refresh, and it is the one call
-//! that made a struggling machine worse: asking a busy sandbox how it feels every two seconds is
-//! how a slow daemon became an unresponsive one. So every reader here goes through a
-//! [`crate::util::Gate`] — remembered, asked by one caller at a time, and asked *less* often while
-//! the answer keeps failing.
-//!
-//! Two rules that look like defensiveness and are not. A transient failure serves the last good
-//! answer rather than an empty one, because an empty list is indistinguishable from "every box is
-//! gone" and the board would act on it. And the reason a listing failed is remembered separately
-//! from the listing, so "no boxes" and "sbx did not answer" are different sentences on screen.
-//!
-//! The parsing is tolerant on purpose: `sbx ls` has changed key names across versions, so the
-//! readers try several and a field that is missing stays empty rather than failing the whole list.
+//! The module keeps its old name, and the name is the history: it was what `sbx` said about the
+//! boxes it held, back when a box was a sandbox of its own and `sbx ls` was the register of which
+//! boxes existed. A box is not a sandbox any more, and `sbx ls` is a question about the host's
+//! machine that a process inside the fleet cannot put, so the listing, its parser and the
+//! `$SKEIN_LS_CMD` seam that stood in for it are gone (SKEIN-1513). What is left reads the placement
+//! records and the box's own files, which answer the same questions without a subprocess.
 
 use crate::fleet::fleet_liveness;
 use crate::place::shared_record;
-use crate::util::valid_name;
-use crate::util::{clip, output_with_timeout_why, Gate};
-use std::env;
-use std::process::Command;
-use std::time::Duration;
 
-/// What sbx itself reports about a box's run state (from `sbx ls`).
+/// A box's run state, as the fleet's liveness sweep reports it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Liveness {
     Running,
     Stopped,
 }
 
-/// A box as sbx itself sees it (`sbx ls --json`) — the source of record for the fleet, so a box
-/// shows up because it's a sandbox sbx knows about, not because it wrote itself into a registry.
-#[derive(Clone, Debug)]
-pub struct SbxBox {
-    pub name: String,
-    /// The runtime's id (`claude`) — the per-runtime seam for the (later) turn-state adapter.
-    pub agent: String,
-    /// Run state; `None` if sbx reports an unrecognised status (caller falls back to lastSeen).
-    pub live: Option<Liveness>,
-    /// The repo workspace (the shared store's mount is excluded). May be empty.
-    pub dir: String,
-}
-
-/// Micro-cache over `sbx ls`: `load_views` used to re-run it once at the top and then again via
-/// `lookup_dir` for every box with no placement record (`read_journal` → `lookup_dir` →
-/// `fleet_boxes`) — an N-box fleet paid 1+N subprocess spawns per 2s tick, times open browser tabs.
+/// One box's run state: its placement record's anchor, asked of the fleet's liveness sweep.
 ///
-/// A [`Gate`] rather than a plain cache, because the tabs were still multiplying: the answer is
-/// only remembered once the first `sbx ls` *returns*, so every tab that missed together spawned its
-/// own. See the note on `Gate` — it also carries the last good answer and the backoff that lets a
-/// struggling daemon recover instead of being re-asked every 1.5s forever.
-static FLEET_GATE: Gate<Vec<SbxBox>> = Gate::new();
-
-/// Forget the remembered listing, so the next caller waits for the truth. **A test hook**: nothing
-/// in production calls it (SKEIN-1893).
-///
-/// It was written for an act that changes the listing, a sandbox created or destroyed, and skein
-/// performs neither any more: fleet lifecycle is on the host (architecture §5), and the create and resize that
-/// once settled this gate are deleted (SKEIN-1826, SKEIN-1811). What still needs it is a test that
-/// pins `$SKEIN_LS_CMD` to a listing of its own. The gate is process-global, and from `tests/` it is
-/// live (`cfg!(test)` is false for the library they link), so without this the listing such a test
-/// reads is the previous test's.
-pub fn forget_fleet_boxes() {
-    FLEET_GATE.invalidate();
-}
-
-/// How often skein is willing to spawn `sbx ls` while it is answering.
-const FLEET_FRESH: Duration = Duration::from_millis(1500);
-
-/// Enumerate the machine's sandboxes, **which only `$SKEIN_LS_CMD` can do** (run via `sh -c`; it
-/// must emit the `sbx ls --json` shape). Without it this is `None`, with the reason recorded for
-/// [`fleet_failure`]: skein runs inside the fleet, and `sbx ls` is a question about the host that
-/// only the warden can ask (`warden/src/sightings.rs`). `None` too when the command errs, times out
-/// or prints something that is not a listing — callers then fall back to the placement records.
-/// Micro-cached — see [`FLEET_GATE`].
-///
-/// There used to be a `Command::new("sbx")` arm here for when the variable was unset. The early
-/// return below made it unreachable, and it read as though this process could still ask `sbx`.
-pub fn fleet_boxes() -> Option<Vec<SbxBox>> {
-    // Zero: tests swap $SKEIN_LS_CMD per case and run in parallel — a process-wide gate would serve
-    // one test's fleet to another. Prod (server/CLI) keeps it.
-    let fresh = if cfg!(test) {
-        Duration::ZERO
-    } else {
-        FLEET_FRESH
-    };
-    FLEET_GATE.get(fresh, || {
-        let Some(asked) = env::var("SKEIN_LS_CMD").ok().filter(|s| !s.is_empty()) else {
-            // `sbx ls` is a question about the *machine*, and in-fleet skein is not standing on it.
-            // `None` already means "sbx could not be consulted, fall back to the registry", which is the
-            // right behaviour — but the reason has to be recorded or the board reports a broken sbx for
-            // a deployment where its absence is correct. An override still wins: a test or a proxy that
-            // can answer the question is answering it, whatever this process is running inside.
-            remember_fleet_failure(Some(
-                "skein is running inside the fleet, and `sbx ls` asks about the host's machine — \
-                 which boxes exist is read from their placement records instead"
-                    .into(),
-            ));
-            return None;
-        };
-        let label = format!("`{asked}`");
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c").arg(&asked);
-        // Bounded: a wedged sbx daemon used to hang this .output() forever — and with it every
-        // fleet-snapshot task, accumulating stuck blocking threads until the board went permanently
-        // blank. A timeout degrades to the registry fallback instead.
-        let got = output_with_timeout_why(&mut cmd, Duration::from_secs(5))
-            .and_then(|o| match o.status.success() {
-                true => Ok(o),
-                false => Err(format!(
-                    "{label} exited {}{}",
-                    o.status
-                        .code()
-                        .map(|c| c.to_string())
-                        .unwrap_or_else(|| "on a signal".into()),
-                    match String::from_utf8_lossy(&o.stderr).trim() {
-                        "" => String::new(),
-                        said => format!(" — {}", clip(said, 200)),
-                    }
-                )),
-            })
-            .and_then(|o| {
-                let out = String::from_utf8_lossy(&o.stdout);
-                parse_boxes_checked(&out).ok_or_else(|| {
-                    format!(
-                        "{label} answered, but not with a fleet listing skein can read{}",
-                        match out.trim() {
-                            "" => " — it printed nothing at all".to_string(),
-                            said => format!(": {}", clip(said.lines().next().unwrap_or(""), 200)),
-                        }
-                    )
-                })
-            });
-        match got {
-            Ok(boxes) => {
-                remember_fleet_failure(None);
-                Some(boxes)
-            }
-            Err(why) => {
-                remember_fleet_failure(Some(why));
-                None
-            }
+/// `None` is "cannot tell", never "stopped": a box skein never placed has no anchor to ask, and a
+/// placed box missing from the sweep is one the sandbox could not answer for.
+pub(crate) fn box_liveness(name: &str) -> Option<Liveness> {
+    // Its anchor IS its liveness: the tmux server lives exactly as long as the box, so a live pid
+    // is a running box and a dead one is a stopped box with its tree intact. Asked of the sandbox,
+    // not of the host's /proc — see `fleet_liveness`.
+    shared_record(name)?;
+    fleet_liveness().get(name).map(|live| {
+        if *live {
+            Liveness::Running
+        } else {
+            Liveness::Stopped
         }
     })
-}
-
-/// Why the last `sbx ls` produced no fleet, or `None` when it produced one.
-///
-/// [`fleet_boxes`] answers with an `Option`, and four unrelated failures arrive as the same `None`:
-/// sbx is not on this process's PATH, the call outlived its budget, it exited non-zero, or it
-/// printed something that is not a listing. Every caller then says a version of "sbx did not
-/// answer" — true of one of those four and misleading about the other three. The one that sent a
-/// user looking in the wrong place was PATH: `sbx ls` worked in their terminal, so the message read
-/// as skein being wrong about a working sbx.
-///
-/// Written by whichever call actually ran, rather than recomputed by asking again, because a second
-/// ask is a different question: a daemon that has recovered would report success while the board is
-/// still showing the failure that is being explained.
-static FLEET_WHY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-fn remember_fleet_failure(why: Option<String>) {
-    if let Ok(mut slot) = FLEET_WHY.lock() {
-        *slot = why;
-    }
-}
-
-/// The last [`fleet_boxes`] failure in words, for the places that report one: the server's log, the
-/// health banner and `skein doctor`.
-pub fn fleet_failure() -> Option<String> {
-    FLEET_WHY.lock().ok().and_then(|why| why.clone())
-}
-
-/// Whether the fleet snapshot on offer is a remembered one because the last `sbx ls` failed. The
-/// cockpit says so rather than presenting stale data as live.
-pub fn fleet_degraded() -> bool {
-    FLEET_GATE.degraded()
-}
-
-/// One box's run-state from sbx — a single-box view of [`fleet_boxes`].
-pub(crate) fn box_liveness(name: &str) -> Option<Liveness> {
-    // A shared box is not in `sbx ls` — no sandbox carries its name — so asking there reports every
-    // one of them as gone. Its anchor IS its liveness: the tmux server lives exactly as long as the
-    // box, so a live pid is a running box and a dead one is a stopped box with its tree intact.
-    if shared_record(name).is_some() {
-        // Asked of the sandbox, not of the host's /proc — see `fleet_liveness`. A box missing from
-        // the sweep is one the sandbox could not answer for (it is stopped, or sbx did not reply),
-        // and "cannot tell" is `None`, not "stopped".
-        return fleet_liveness().get(name).map(|live| {
-            if *live {
-                Liveness::Running
-            } else {
-                Liveness::Stopped
-            }
-        });
-    }
-    fleet_boxes()?
-        .into_iter()
-        .find(|b| b.name == name)
-        .and_then(|b| b.live)
-}
-
-const LS_NAME_KEYS: &[&str] = &[
-    "name", "Name", "NAME", "sandbox", "SANDBOX", "vmId", "vmid", "VmId", "id", "ID",
-];
-const LS_STATUS_KEYS: &[&str] = &["status", "Status", "STATUS", "state", "State"];
-const LS_AGENT_KEYS: &[&str] = &["agent", "Agent", "AGENT"];
-const LS_WS_KEYS: &[&str] = &[
-    "workspaces",
-    "Workspaces",
-    "workspace",
-    "Workspace",
-    "WORKSPACE",
-];
-
-/// Parse `sbx ls --json` defensively: tolerate NDJSON (one object per line — a common Docker-CLI
-/// `--json` shape) or a single array / `{sandboxes:[..]}` / `{name:{..}}` document, and varied key
-/// casings. Boxes without a (valid) name are skipped.
-#[cfg(test)]
-pub(crate) fn parse_boxes(json: &str) -> Vec<SbxBox> {
-    parse_boxes_checked(json).unwrap_or_default()
-}
-
-/// Parse a syntactically valid sbx fleet response. `Some([])` is materially different from `None`:
-/// an empty array/map authoritatively says no boxes exist, while `None` means the command output was
-/// not a fleet document and callers may use last-known-good/cold-start fallback.
-pub(crate) fn parse_boxes_checked(json: &str) -> Option<Vec<SbxBox>> {
-    use serde_json::Value;
-    let lines = json
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect::<Vec<_>>();
-    if lines.is_empty() {
-        return None;
-    }
-    // Multi-line NDJSON is valid only when every line is an object. Do not silently discard an API
-    // error/malformed line and present the remainder as an authoritative fleet.
-    let entries = if lines.len() > 1 {
-        let ndjson = lines
-            .iter()
-            .map(|line| {
-                serde_json::from_str::<Value>(line)
-                    .ok()
-                    .filter(Value::is_object)
-            })
-            .collect::<Option<Vec<_>>>();
-        match ndjson {
-            Some(entries) => entries,
-            None => collect_ls_entries_checked(serde_json::from_str::<Value>(json).ok()?)?,
-        }
-    } else {
-        collect_ls_entries_checked(serde_json::from_str::<Value>(json).ok()?)?
-    };
-    let mut out = Vec::new();
-    for e in entries {
-        let obj = match e.as_object() {
-            Some(o) => o,
-            None => continue,
-        };
-        let name = match LS_NAME_KEYS
-            .iter()
-            .find_map(|k| obj.get(*k).and_then(Value::as_str))
-        {
-            Some(n) if valid_name(n) => n.to_string(),
-            _ => continue,
-        };
-        let agent = LS_AGENT_KEYS
-            .iter()
-            .find_map(|k| obj.get(*k).and_then(Value::as_str))
-            .unwrap_or("")
-            .to_string();
-        let live = LS_STATUS_KEYS
-            .iter()
-            .find_map(|k| obj.get(*k).and_then(Value::as_str))
-            .and_then(|s| {
-                if s.eq_ignore_ascii_case("running") {
-                    Some(Liveness::Running)
-                } else if s.eq_ignore_ascii_case("stopped") {
-                    Some(Liveness::Stopped)
-                } else {
-                    None
-                }
-            });
-        let dir = LS_WS_KEYS
-            .iter()
-            .find_map(|k| obj.get(*k))
-            .map(repo_workspace)
-            .unwrap_or_default();
-        out.push(SbxBox {
-            name,
-            agent,
-            live,
-            dir,
-        });
-    }
-    Some(out)
-}
-
-/// Pick the repo workspace from a box's `workspaces` value: the path that isn't the shared store,
-/// `…/store/data`, or a `.claude` store from before SKEIN-1330 or kept elsewhere with the old `--store`.
-/// Accepts an array or a single string; empty if none.
-fn repo_workspace(ws: &serde_json::Value) -> String {
-    use serde_json::Value;
-    let paths: Vec<&str> = match ws {
-        Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
-        Value::String(s) => vec![s.as_str()],
-        _ => vec![],
-    };
-    paths
-        .iter()
-        .find(|p| {
-            let p = p.trim_end_matches('/');
-            !p.ends_with("/.claude") && !p.ends_with("/store/data")
-        })
-        .or_else(|| paths.first())
-        .map(|s| s.to_string())
-        .unwrap_or_default()
 }
 
 /// The current branch of the git working tree at `dir`, read host-side — so skein can show a box's
@@ -382,69 +100,22 @@ fn branch_at(dir: &std::path::Path) -> Option<String> {
     (!branch.is_empty()).then(|| branch.to_string())
 }
 
-/// Reduce a single `sbx ls --json` document to a flat list of per-box objects, covering an array,
-/// an `{key: [..]}` wrapper, or a `{name: {..}}` map (the box name is injected as `name`).
-fn collect_ls_entries_checked(v: serde_json::Value) -> Option<Vec<serde_json::Value>> {
-    use serde_json::Value;
-    match v {
-        Value::Array(a) => Some(a),
-        Value::Object(o) => {
-            if o.is_empty() {
-                return Some(vec![]);
-            }
-            if LS_NAME_KEYS
-                .iter()
-                .any(|key| o.get(*key).and_then(Value::as_str).is_some())
-            {
-                return Some(vec![Value::Object(o)]); // one-line NDJSON with exactly one box
-            }
-            if let Some(arr) = o.values().find_map(Value::as_array) {
-                return Some(arr.clone());
-            }
-            if !o.values().all(Value::is_object) {
-                return None; // e.g. {"error":"API error"} is not an empty fleet
-            }
-            Some(
-                o.into_iter()
-                    .filter_map(|(k, mut val)| match val {
-                        Value::Object(ref mut m) => {
-                            m.insert("name".into(), Value::String(k));
-                            Some(val)
-                        }
-                        _ => None,
-                    })
-                    .collect(),
-            )
-        }
-        _ => None,
-    }
-}
-
 /// Look up a box's checkout by name: what skein recorded, never what the box says.
 ///
 /// A placed box's checkout is its placement record's `tree`, which skein writes when it starts the
 /// box. Its registry entry's `dir` came first until SKEIN-1954, and the box writes that entry: a box
 /// could name any directory skein can read, and the Files tab's host fallback listed it, and
-/// `digest::read_journal` read a journal out of it. A box the fleet never placed answers from
-/// `sbx ls`, which is the sandbox runtime's word.
+/// `digest::read_journal` read a journal out of it. A box the fleet never placed has no checkout
+/// skein can name.
 pub fn lookup_dir(name: &str) -> Option<String> {
-    if let Some(tree) = shared_record(name)
+    shared_record(name)
         .map(|r| r.tree)
         .filter(|t| !t.is_empty())
-    {
-        return Some(tree);
-    }
-    fleet_boxes()?
-        .into_iter()
-        .find(|b| b.name == name)
-        .map(|b| b.dir)
-        .filter(|d| !d.is_empty())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::load_views;
     use crate::config::{load_config, save_config, Config};
     use crate::place::{forget_place, record_place, PlaceRecord};
     use crate::repos::REPOS_CACHE;
@@ -624,171 +295,9 @@ mod tests {
         );
     }
 
-    /// Four different faults, four different sentences.
-    ///
-    /// `fleet_boxes` answers `Option`, so a caller can only say "no fleet" — and every one of them
-    /// said a version of "sbx did not answer". That is true of one of the four, and it sent a user
-    /// looking at the wrong thing: their `sbx ls` worked in a terminal, so the message read as skein
-    /// being wrong rather than as skein being started without the PATH that finds it.
-    #[test]
-    fn a_fleet_that_could_not_be_listed_says_why_not() {
-        let _g = env_lock();
-        let home = tempdir();
-        env::set_var("SKEIN_HOME", &home);
-
-        env::set_var("SKEIN_LS_CMD", "echo 'sbx: daemon not running' >&2; exit 3");
-        assert!(fleet_boxes().is_none());
-        let why = fleet_failure().expect("a failure with no reason is the bug being fixed");
-        assert!(why.contains("exited 3"), "{why}");
-        // What it said on the way out. A non-zero exit with the tool's own complaint discarded is a
-        // diagnosis thrown away at the only moment it was available.
-        assert!(why.contains("daemon not running"), "{why}");
-
-        // Answered, but not with a listing — an older sbx, a `--json` it does not know, a wrapper
-        // printing a banner. Reported as "did not answer" this looks like a dead daemon.
-        env::set_var("SKEIN_LS_CMD", "echo not-json-at-all");
-        assert!(fleet_boxes().is_none());
-        let why = fleet_failure().expect("a reason");
-        assert!(why.contains("not with a fleet listing"), "{why}");
-        assert!(
-            why.contains("not-json-at-all"),
-            "the output it did give: {why}"
-        );
-
-        // And a success clears it, so a stale reason is never reported over a working fleet.
-        env::set_var("SKEIN_LS_CMD", "echo '[]'");
-        assert_eq!(fleet_boxes().map(|b| b.len()), Some(0));
-        assert_eq!(fleet_failure(), None);
-
-        env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_HOME");
-    }
-
-    fn by_name<'a>(v: &'a [SbxBox], n: &str) -> &'a SbxBox {
-        v.iter().find(|b| b.name == n).expect("box present")
-    }
-
-    #[test]
-    fn parse_boxes_tolerates_shapes() {
-        // NDJSON (Docker-CLI --json), mixed casing, an unknown status, and a stopped box.
-        let nd = r#"{"name":"a","status":"running"}
-{"SANDBOX":"b","STATUS":"stopped"}
-{"name":"c","status":"paused"}"#;
-        let v = parse_boxes(nd);
-        assert_eq!(by_name(&v, "a").live, Some(Liveness::Running));
-        assert_eq!(by_name(&v, "b").live, Some(Liveness::Stopped));
-        assert_eq!(by_name(&v, "c").live, None); // unknown status → box still listed, falls back
-
-        // A single JSON array document with a workspace path.
-        let arr = r#"[{"name":"x","state":"running","workspace":"/repo/x"}]"#;
-        assert_eq!(by_name(&parse_boxes(arr), "x").dir, "/repo/x");
-        assert_eq!(
-            by_name(
-                &parse_boxes(r#"{"name":"solo","status":"running"}"#),
-                "solo"
-            )
-            .live,
-            Some(Liveness::Running)
-        );
-
-        // A name-keyed object map: {name: {..}}.
-        let obj = r#"{"z":{"status":"running"}}"#;
-        assert_eq!(
-            by_name(&parse_boxes(obj), "z").live,
-            Some(Liveness::Running)
-        );
-
-        // Garbage is unavailable; a valid empty document is authoritative.
-        assert!(parse_boxes("not json").is_empty());
-        assert!(parse_boxes("[]").is_empty());
-        assert!(parse_boxes_checked("not json").is_none());
-        assert_eq!(parse_boxes_checked("[]").unwrap().len(), 0);
-        assert_eq!(parse_boxes_checked(r#"{"sandboxes":[]}"#).unwrap().len(), 0);
-        assert!(parse_boxes_checked(r#"{"error":"API error"}"#).is_none());
-        // Invalid names are skipped.
-        assert!(parse_boxes(r#"[{"name":"../escape","status":"running"}]"#).is_empty());
-    }
-
-    #[test]
-    fn parse_boxes_real_sbx_schema() {
-        // The actual `sbx ls --json` shape (captured from the host): a {"sandboxes":[...]} wrapper,
-        // lowercase name/status/agent, and a workspaces array (repo + shared .claude store).
-        let real = r#"{
-          "sandboxes": [
-            { "name": "claude-agent-memory-consolidation", "id": "59eb", "agent": "claude",
-              "status": "stopped", "workspaces": ["/x/agent-memory-consolidation"] },
-            { "name": "thing-feat-calender", "id": "2b78", "agent": "claude", "status": "running",
-              "ports": [{"host_ip":"127.0.0.1","host_port":49161,"sandbox_port":9418,"protocol":"tcp"}],
-              "workspaces": ["/x/gadget-demo", "/x/skein-shared/.claude"] },
-            { "name": "thing-master", "id": "f1bf", "agent": "claude", "status": "running",
-              "workspaces": ["/x/thing"] }
-          ]
-        }"#;
-        let v = parse_boxes(real);
-        assert_eq!(v.len(), 3);
-        let calender = by_name(&v, "thing-feat-calender");
-        assert_eq!(calender.live, Some(Liveness::Running));
-        assert_eq!(calender.agent, "claude");
-        // the repo workspace is chosen, the shared .claude store is excluded.
-        assert_eq!(calender.dir, "/x/gadget-demo");
-        assert_eq!(
-            by_name(&v, "claude-agent-memory-consolidation").live,
-            Some(Liveness::Stopped)
-        );
-        assert_eq!(by_name(&v, "thing-master").dir, "/x/thing");
-    }
-
-    /// **A store renamed to `store/data` is still not taken for the box's workspace** (SKEIN-1330).
-    /// Listed first on purpose: `repo_workspace` takes the first path it does not recognise as a
-    /// store, so a store it no longer recognised would be the answer.
-    ///
-    /// What would make this fail: `repo_workspace` knowing a store only by a `/.claude` suffix.
-    #[test]
-    fn a_store_named_data_is_not_the_workspace() {
-        let ws = serde_json::json!(["/h/.skein/repos/web/store/data/", "/x/web"]);
-        assert_eq!(repo_workspace(&ws), "/x/web");
-        let ws = serde_json::json!(["/h/.skein/repos/web/store/.claude", "/x/web"]);
-        assert_eq!(repo_workspace(&ws), "/x/web");
-    }
-
-    #[test]
-    fn transient_fleet_failure_reuses_last_good_and_empty_success_replaces_it() {
-        let box_ = SbxBox {
-            name: "live-box".into(),
-            agent: "claude".into(),
-            live: Some(Liveness::Running),
-            dir: "/work".into(),
-        };
-        // A minute, so nothing here ages out mid-test: what is under test is which answer the gate
-        // hands back, not when it decides to ask again.
-        let long = Duration::from_secs(60);
-        // Static because the gate now refreshes behind its caller, which needs it to outlive the
-        // call. Every `get` here is preceded by an `invalidate`, so nothing carries between cases.
-        static GATE: Gate<Vec<SbxBox>> = Gate::new();
-        let gate = &GATE;
-        gate.invalidate();
-
-        assert_eq!(gate.get(long, || Some(vec![box_])).unwrap().len(), 1);
-        assert!(!gate.degraded());
-
-        // A failure must not report the fleet gone — the board would blank itself on one slow tick.
-        gate.invalidate();
-        assert_eq!(gate.get(long, || None).unwrap()[0].name, "live-box");
-        assert!(gate.degraded());
-
-        // An empty fleet is an *answer*, not a failure: it replaces last-known-good, and the boxes
-        // that were there do not come back the next time sbx cannot be reached.
-        gate.invalidate();
-        assert!(gate.get(long, || Some(vec![])).unwrap().is_empty());
-        assert!(!gate.degraded());
-        gate.invalidate();
-        assert!(gate.get(long, || None).unwrap().is_empty());
-        assert!(gate.degraded());
-    }
-
-    // Three resolutions that all asked `sbx ls` who a box is. A box in the fleet is not a sandbox
-    // and never appears there, so each one quietly failed for the whole fleet: its workspace was
-    // unknown.
+    // Three resolutions once asked `sbx ls` who a box is. A box in the fleet is not a sandbox and
+    // never appeared there, so each one quietly failed for the whole fleet: its workspace was
+    // unknown. The placement record answers instead.
     #[test]
     fn a_box_in_the_fleet_can_still_be_found_by_name() {
         let _g = env_lock();
@@ -798,8 +307,6 @@ mod tests {
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         fs::write(home.join("sandboxes.json"), "{}").unwrap();
-        // `sbx ls` knows nothing — the fleet's normal state.
-        env::set_var("SKEIN_LS_CMD", "echo '[]'");
         save_config(&Config {
             fleet_sandbox: "skein-fleet".into(),
             ..load_config()
@@ -823,142 +330,10 @@ mod tests {
         assert_eq!(
             lookup_dir("web-main").as_deref(),
             Some("/boxes/web-main/tree"),
-            "a placed box knows its own checkout even when sbx has never heard of it"
+            "a placed box knows its own checkout from its placement record"
         );
-        env::remove_var("SKEIN_LS_CMD");
         forget_place("web-main");
         env::remove_var("SKEIN_HOME");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-
-    // Migration STOPS the old sandbox rather than destroying it — that is the undo. So `sbx ls`
-    // goes on listing a stopped sandbox with the box's name long after the box itself moved into
-    // the fleet and is running there. Read liveness off that row and every migrated box shows
-    // `stale` on the board while working, which is exactly what happened: the board and the per-box
-    // session view disagreed about the same box at the same moment, because only one of them asked
-    // `box_liveness`.
-    #[test]
-    fn a_migrated_boxs_stopped_old_sandbox_does_not_make_it_look_dead() {
-        let _g = env_lock();
-        let home = tempdir();
-        env::set_var("SKEIN_HOME", &home);
-        // The box's repo, whose store is where its registry entry and turn state are read from.
-        register_store(&home, &["demo"]);
-        fs::write(
-            home.join("sandboxes.json"),
-            format!(
-                r#"{{"demo-task":{{"branch":"b","lastSeen":"{}"}}}}"#,
-                secs_ago(20)
-            ),
-        )
-        .unwrap();
-        // The box's own turn state, as its hooks write it. It used to be a `status` in the
-        // registry row, which nothing writes and the board no longer reads. In the box's own
-        // reports, under the fleet root pinned below (SKEIN-1896).
-        let reports = crate::testutil::fleet_root_beside(&home).join(".skein/reports/demo-task");
-        fs::create_dir_all(&reports).unwrap();
-        fs::write(
-            reports.join("turn.json"),
-            format!(
-                r#"{{"status":"waiting","ts":"{}","box":"demo-task"}}"#,
-                secs_ago(20)
-            ),
-        )
-        .unwrap();
-        // The husk the migration left behind, still carrying the box's name.
-        env::set_var(
-            "SKEIN_LS_CMD",
-            r#"echo '[{"name":"skein-fleet"},{"name":"demo-task","status":"stopped"}]'"#,
-        );
-        let mut config = load_config();
-        config.fleet_sandbox = "skein-fleet".into();
-        save_config(&config).unwrap();
-        // The fleet's own liveness sweep — the only thing that knows whether the box is running.
-        //
-        // It was a fake `sbx` on `$PATH`, standing in for the sweep's `sbx exec` hop; there is no
-        // hop (SKEIN-576), so the fake was bypassed and the sweep read the real `/boxes`
-        // (SKEIN-530). The sweep's actual question for a box whose anchor is from another boot is
-        // whether something accepts on its socket, so this answers it by binding one — and the two
-        // states below are a live listener and the stale socket file it leaves behind.
-        let root = crate::testutil::fleet_root_beside(&home);
-        env::set_var("SKEIN_FLEET_ROOT", &root);
-        fs::create_dir_all(root.join("demo-task")).unwrap();
-        let sock = root.join("demo-task/session.sock");
-
-        record_place(
-            "demo-task",
-            &PlaceRecord {
-                sandbox: "skein-fleet".into(),
-                ns_pid: 1,
-                home: "/boxes/demo-task/home".into(),
-                tree: "/boxes/demo-task/tree".into(),
-                sock: sock.to_string_lossy().into_owned(),
-                generation: "test-boot".into(),
-                ns_start: 1,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-
-        let state_of = || {
-            load_views()
-                .into_iter()
-                .find(|v| v.name == "demo-task")
-                .expect("the migrated box must still be on the board")
-                .state
-        };
-
-        let listening = std::os::unix::net::UnixListener::bind(&sock).expect("a listener");
-        assert_eq!(
-            state_of(),
-            "waiting",
-            "the box's own turn state, not the state of the sandbox it moved out of"
-        );
-
-        // And the reverse, so this is a fix rather than a suppression: when the box's session really
-        // is gone, the board still says so. The socket file outlives the server, which is precisely
-        // the husk-shaped case this test is about — one layer down.
-        crate::testutil::close_listener(listening);
-        assert_eq!(state_of(), "stale");
-
-        forget_place("demo-task");
-        env::remove_var("SKEIN_FLEET_ROOT");
-        env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_HOME");
-        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-
-    /// `sbx ls` is a question about the machine, and in-fleet skein is not standing on it.
-    ///
-    /// The answer is the same `None` a missing or wedged sbx gives — callers already fall back to
-    /// the registry, so nothing new has to learn a third state. What is new is the reason: without
-    /// it the board reports a broken sbx for a deployment where its absence is correct, which is a
-    /// fault nobody can clear sitting on top of the one thing they wanted to know.
-    #[test]
-    fn in_the_fleet_the_machine_listing_is_a_question_skein_cannot_put() {
-        let _g = crate::testutil::env_lock();
-        env::remove_var("SKEIN_LS_CMD");
-        crate::fleet::forget_fleet_liveness();
-        FLEET_GATE.invalidate();
-
-        assert!(
-            fleet_boxes().is_none(),
-            "skein answered a question about the host's machine from inside the sandbox"
-        );
-        let why = fleet_failure().unwrap_or_default();
-        assert!(
-            why.contains("inside the fleet") && why.contains("placement records"),
-            "the reason does not say it is the deployment rather than a broken sbx: {why:?}"
-        );
-
-        // An override still wins. Something that CAN answer the question is answering it, whatever
-        // this process happens to be running inside — a test, a proxy, a future host-side reporter.
-        env::set_var("SKEIN_LS_CMD", r#"echo '[{"name":"skein-fleet"}]'"#);
-        FLEET_GATE.invalidate();
-        let listed = fleet_boxes().expect("an override answers even in-fleet");
-        assert!(listed.iter().any(|b| b.name == "skein-fleet"));
-
-        env::remove_var("SKEIN_LS_CMD");
-        FLEET_GATE.invalidate();
     }
 }

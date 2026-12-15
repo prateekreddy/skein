@@ -109,18 +109,15 @@ pub use crate::state::access::Grant;
 /// Every request id skein is willing to act on.
 ///
 /// An id is a **filename**, `<box>/<id>.json` on the host, where the owner's answer is kept
-/// ([`super::decision_path`]), so `..` and a slash have to go. It was also a **shell word** while
-/// the answer was written back into the box's own request by a script the host ran, which is why
-/// the check is this strict: the old one ("not empty, no slash, no `..`") left `;`, `$`, a
-/// backtick, a pipe, an ampersand, a space and a newline all legal. That write-back went with
-/// slice 8 of `docs/designs/one-outbox.md` (SKEIN-1517), and the shape stays: it is the shape
-/// every queue's ids have (`outbox::id_is_nameable`).
+/// ([`super::decision_path`]), so `..` and a slash have to go. It is also held to the strict shape
+/// every queue's ids have (`outbox::id_is_nameable`), so `;`, `$`, a backtick, a pipe, an
+/// ampersand, a space and a newline are refused wherever an id ends up.
 ///
 /// A whitelist of shapes rather than a blacklist of tricks, the same way [`slug_is_nameable`] and
 /// [`crate::substrate`]'s package check are, and for the same reason: a blacklist is a list of the
 /// attacks somebody thought of. Every id this fleet files is `w-` and eight hex digits
-/// (`box-session.sh`, `request_write`), or `date -u +%Y%m%d-%H%M%S-$$` from a launcher started
-/// before slice 8, both of which this admits with room to spare.
+/// (`box-session.sh`, `request_write`), or `date -u +%Y%m%d-%H%M%S-$$` in an older record, both
+/// of which this admits with room to spare.
 pub(super) fn id_is_nameable(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -163,10 +160,10 @@ pub fn slug_from_url(url: &str) -> Option<String> {
     if url.is_empty() {
         return None;
     }
-    // A filesystem path is not a remote. skein used to adopt repos in place, so a `repos.json`
-    // written before that was refused can still hold `/Users/…/code/thing` in `repo.source` — and
-    // without this that parses to `Users/…`, a repository that does not exist, which would be
-    // minted against and refused with a message about the wrong thing.
+    // A filesystem path is not a remote. A `repos.json` can still hold one, such as
+    // `/Users/…/code/thing`, in `repo.source`, and without this that parses to `Users/…`, a
+    // repository that does not exist, which would be minted against and refused with a message
+    // about the wrong thing.
     if url.starts_with('/') || url.starts_with('.') || url.starts_with('~') {
         return None;
     }
@@ -291,10 +288,9 @@ mod tests {
 
     #[test]
     fn a_repo_registered_from_a_local_path_is_not_mistaken_for_a_github_one() {
-        // Registration refuses a path now, but a `repos.json` written before it did still carries
-        // one. Reading `/Users/me/code/x` as the repository `Users/me` would have the host mint
-        // against a repo that does not exist and refuse the box with a message about the wrong
-        // thing entirely.
+        // Registration refuses a path, but a `repos.json` can still carry one. Reading
+        // `/Users/me/code/x` as the repository `Users/me` would have the host mint against a repo
+        // that does not exist and refuse the box with a message about the wrong thing entirely.
         assert_eq!(slug_from_url("/Users/me/code/thing"), None);
         assert_eq!(slug_from_url("./relative/path"), None);
         assert_eq!(slug_from_url("~/code/thing"), None);
@@ -409,13 +405,11 @@ mod tests {
         assert!(bad.problem().is_some());
     }
 
-    /// An id is a filename and was a shell word, so it is checked like both.
+    /// An id is a filename and can reach a shell, so it is checked like both.
     ///
-    /// The check used to be "not empty, no slash, no `..`" — a path check on a value that also
-    /// reached a shell, which left `;`, `$`, a backtick, a pipe, a space and a newline all
-    /// legal. The strict [`crate::util::valid_name`] was being applied to `box_name` instead,
-    /// which was not the field that got shelled: the validation was real and pointed at the wrong
-    /// column.
+    /// A path check alone ("not empty, no slash, no `..`") would leave `;`, `$`, a backtick, a
+    /// pipe, a space and a newline all legal. The id is the field held to a strict shape, not only
+    /// `box_name`.
     #[test]
     fn an_id_that_is_not_a_plain_name_is_refused() {
         let ok = Request {

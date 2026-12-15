@@ -237,6 +237,7 @@ function repoMovePoll() {
     }
     renderRepoMove();
   };
+  // poll-check: "Written so far" is a size read off the disk when asked, as the comment above says.
   MV.poll = setInterval(tick, 1000);
   tick();
 }

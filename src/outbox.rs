@@ -981,9 +981,8 @@ mod tests {
             "q-0b000005",
             &question_envelope("q-0b000005", "x").replace("\"schema\":1", "\"schema\":2"),
         );
-        // There is no "kind skein does not read yet" row any more: since slice 8 every kind in
-        // `KINDS` has its judge, and a kind outside `KINDS` is the `poem` row above, refused
-        // before any judge reads it.
+        // Every kind in `KINDS` has its judge, so the only unread kind is one outside `KINDS`:
+        // the `poem` row above, refused before any judge reads it.
 
         assert!(pass().is_empty());
         assert_eq!(questions(), vec![], "a refused envelope reached the owner");

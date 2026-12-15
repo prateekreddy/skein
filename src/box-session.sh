@@ -14,7 +14,7 @@
 # the difference between a box that works and one that cannot start. The agent's login is a file in
 # $HOME, `~/.claude/.credentials.json`, so a box handed an empty private $HOME has no way to
 # authenticate one; the launcher merges the login keys into each box's own copy at every start
-# (`merge_login` below).
+# (`skein box-start`, `fleet::boxstart::sync_login`).
 #
 # The `claude` a box runs is the first file of that name on the box's PATH.
 # `box_path` below puts the box's own `~/.local/bin` first and the npm prefix
@@ -27,7 +27,7 @@
 # `/usr/local/bin/claude` further down the PATH is not one a box reaches while the prefix has one.
 #
 # A box shares no part of the sandbox's home read-write (`share_paths` is gone, SKEIN-1350). The
-# person's shell and git setup are seeded from the sandbox's copy on first start (`seed_paths`), and
+# person's shell and git setup are seeded from the sandbox's copy on first start (`fleet::boxstart::SEED_PATHS`), and
 # each box diverges from there.
 #
 # usage: [SKEIN_FLEET_LIMITS=…] box-session.sh <box> <root> <pidfile> <session> <state> <limits> <cmd…>
@@ -909,7 +909,7 @@ unset SKEIN_FLEET_LIMITS
 # A box skein made to run another machine's heavy job: code from another machine, so another repo's
 # code, and given nothing of this machine's but its namespace, its cgroup, its own tools area and the
 # sandbox's network (it may fetch crates and packages, as any box can). So no agent login (the seed
-# of `oauthAccount` and the credential loop below skip it), none of the credential proxy's
+# of `oauthAccount` and the login's move in `skein box-start` skip it), none of the credential proxy's
 # placeholder keys, no MCP gateway, no SSH agent or its gateway and no GitHub secret (skein never
 # lets those names in: `place::VISITING_REMOVES`), no peer network
 # (neither half of it, below) and no Docker socket (an empty file over it, beside the `/run` cover):
@@ -991,41 +991,6 @@ real_name() {
     *) printf '%s' "$root_real${1#"$root"}" ;;
   esac
 }
-# Why `$1` is not a directory of this box's own, or nothing when it is.
-own_dir_problem() {
-  local want got
-  want="$(real_name "$1")"
-  if [ -L "$1" ]; then
-    printf 'is a symbolic link (to %s)' "$(readlink -- "$1" 2>/dev/null)"
-  elif [ ! -d "$1" ]; then
-    printf 'is not a directory'
-  elif [ ! -O "$1" ]; then
-    printf 'is owned by uid %s, not by uid %s' "$(stat -c %u -- "$1" 2>/dev/null)" "$(id -u)"
-  else
-    got="$(cd -P -- "$1" 2>/dev/null && pwd -P)"
-    [ "$got" = "$want" ] || printf 'resolves to %s rather than to itself' "${got:-nothing}"
-  fi
-}
-# `own_dir <path under $root> [make]`: refuse the start unless the path is a directory of the box's
-# own. With `make`, an absent one is created first; without it, an absent one passes. Parents are
-# checked before children by the order of the calls, so `mkdir` without -p never walks through
-# anything unchecked.
-own_dir() {
-  local why
-  if [ "${2-}" = make ] && [ ! -e "$1" ] && [ ! -L "$1" ]; then
-    mkdir -- "$1" 2>/dev/null
-  fi
-  [ -e "$1" ] || [ -L "$1" ] || [ "${2-}" = make ] || return 0
-  why="$(own_dir_problem "$1")"
-  [ -z "$why" ] && return 0
-  local named="$1"
-  case "$1" in "/proc/$$/fd/"*) named="$(real_name "$1")" ;; esac
-  echo "skein: $box cannot start: $named $why. The launcher binds or writes this path at fleet \
-scope, so it must be a real directory belonging to the box. If the box's own directory was moved \
-aside, move it back to $named; otherwise move this one aside from outside the box and start the box \
-again, and an empty one is made." >&2
-  exit 1
-}
 # `pin_dir <var> <path>`: open the directory at the path, refuse the start unless the directory
 # that opened is the box's own and is the one the path names, and set `<var>` to a path that reaches
 # it through the open descriptor. The path is either under `$root`, or under a directory already
@@ -1051,11 +1016,29 @@ ${got:-nothing that opens}). The launcher binds or writes this path at fleet sco
 real directory belonging to the box; stop whatever in the box is still running and start it again." >&2
   exit 1
 }
-own_dir "$home" make
-own_dir "$tmp" make
-own_dir "$home/.local" make
-own_dir "$home/.local/state" make
-own_dir "$root/bin" make
+# --- The box's own directories, and its home's files: `skein box-start` (SKEIN-1518, slice 9) ----
+#
+# skein makes each directory below and checks it by opening it: `openat` from the one above, with
+# `O_NOFOLLOW`, so a link at any of the names is refused before anything is written through it, and
+# the descriptor that opened is asked whether it is a directory of this uid's. Then it writes the
+# home's files through those descriptors: the seed (`fleet::boxstart::SEED_PATHS`), a new box's
+# empty `.claude` and the `oauthAccount` its login belongs to, the login's move in the one direction
+# that cannot be poisoned (`fleet::boxstart::sync_login`), the onboarding flag, the tree's trust,
+# `crossSessionInbound` and the telemetry setting. Each reason is beside its code in
+# `src/fleet/boxstart.rs`. It refuses the start, naming the path, rather than repairing what it
+# finds. `pin_dir` below then holds the same directories for bwrap's `--bind-fd`, and checks them
+# once more through its own descriptors.
+#
+# skein names itself in `SKEIN_BOX_START` (`fleet::box_start_bin`). With none there, the box does
+# not start: its home would go unchecked and its login unshared, and saying so is the honest end.
+box_start="${SKEIN_BOX_START-}"
+unset SKEIN_BOX_START
+if [ -z "$box_start" ] || [ ! -f "$box_start" ] || [ ! -x "$box_start" ]; then
+  echo "skein: $box cannot start: there is no skein at ${box_start:-the path skein names} to make and check its home with. Updating skein in this sandbox puts it back." >&2
+  exit 1
+fi
+"$box_start" box-start "$box" "$root" "${visiting:+1}" "${SKEIN_BOX_TELEMETRY-0}" || exit 1
+unset box_start SKEIN_BOX_TELEMETRY
 # `open_new <held dir> <name>`: make a new file beside `<name>` in a directory `pin_dir` holds, and
 # hold it open for writing in `new_fd`. Made and opened in one call, `set -C` being `O_CREAT|O_EXCL`,
 # so there is no moment at which the new name is in the directory and not yet open. `mktemp` and a
@@ -1118,8 +1101,9 @@ chmod 700 "$home_at" "$tmp_at" 2>/dev/null || true
 # left: bwrap makes the upper layer as a tmpfs INSIDE the namespace, which makes it private to the
 # box by construction and gives it exactly the box's lifetime.)
 #
-# Seeded into the box on first start and diverging from there: the person's shell and git setup. Claude Code's two are not on the list, and the next two paragraphs say what reaches
-# a new box from them instead.
+# Seeded into the box on first start by `skein box-start` and diverging from there: the person's
+# shell and git setup (`fleet::boxstart::SEED_PATHS`). Claude Code's two are not on the list, and the
+# next two paragraphs say what reaches a new box from them instead.
 #
 # **`.claude` and `.claude.json` used to be copied whole, and they were removed on purpose**
 # (SKEIN-1235; the owner, 2026-09-29: "Not just login but whatever default stuff added to boxes").
@@ -1132,14 +1116,14 @@ chmod 700 "$home_at" "$tmp_at" 2>/dev/null || true
 # arrived by copy (SKEIN-1233, one level up). So a new box's Claude Code home now holds what skein
 # gives every box and nothing else:
 #
-#   * the login, `.claude/.credentials.json`: the login keys only, by `merge_login` in the credential
-#     loop below, which creates the file in a box that has none. The file's `mcpOAuth` grants are per
-#     repo and stay where they are, as that loop has always left them.
-#   * the account that login belongs to, `oauthAccount` in `.claude.json`, just after the seed loop.
+#   * the login, `.claude/.credentials.json`: the login keys only, by `fleet::boxstart::sync_login`,
+#     which creates the file in a box that has none. The file's `mcpOAuth` grants are per
+#     repo and stay where they are, as the login's move has always left them.
+#   * the account that login belongs to, `oauthAccount` in `.claude.json`, just after the seed.
 #     Claude Code writes it at the same `/login` that writes the credential, so it is part of the
 #     login rather than the privileged box's state. The only key copied from that file.
 #   * `hasCompletedOnboarding` and the tree's workspace trust in `.claude.json`, `crossSessionInbound`
-#     and the telemetry-plugin default in `.claude/settings.json` — all written below, every start.
+#     and the telemetry-plugin default in `.claude/settings.json` — all written by `skein box-start`, every start.
 #   * the tracker's `SYNC_MCP_URL` in `.claude/settings.json` (`sync-install.sh`), skein's block in
 #     `.claude/CLAUDE.md` (the kit's `agent-guide.sh`), and the memory link under `projects/` into the
 #     repo's store (`sandbox-bootstrap.sh`) — each written inside the box, by the kit as it starts or
@@ -1160,7 +1144,6 @@ chmod 700 "$home_at" "$tmp_at" 2>/dev/null || true
 # at that stamp before writing its gateway URL or its CLAUDE.md block. SKEIN-1233 was the same leak
 # through the plugin marker. So a new box's `~/.local/state` now starts empty and holds only what
 # that box writes. Existing boxes keep what they have.
-seed_paths=(".gitconfig" ".bashrc" ".profile")
 # **Nothing from the sandbox's home is bound read-write into a box any more** (SKEIN-1350). A list
 # called `share_paths` did that, and every entry it ever had was a way for one box to decide what
 # another runs. `.local` went first (SKEIN-963): `~/.local/bin` is first on every box's PATH, so a
@@ -1204,7 +1187,7 @@ seed_paths=(".gitconfig" ".bashrc" ".profile")
 # Bound back private, the stamps a box writes are its own and survive its restarts. That also closes
 # a smaller defect nobody had filed — the stamp directory was SHARED, so one box's stamp answered for
 # a box that had never run the install. It is no longer SEEDED as well, because a copy of the
-# sandbox's stamps is that same defect again, one copy at a time (SKEIN-1234, beside `seed_paths`).
+# sandbox's stamps is that same defect again, one copy at a time (SKEIN-1234, beside the seed above).
 overlay_paths=(".local")
 
 # `.claude/sessions` was a fifth entry here, and the reason it is not is the whole of SKEIN-572.
@@ -1229,633 +1212,6 @@ overlay_paths=(".local")
 # neither when one cannot be prepared. Discovery without transport is the worst of the three states, because the registry says a
 # box is live, peers address it on that word, and nothing on either end reports the loss.
 
-for rel in "${seed_paths[@]}"; do
-  mine="$home_at/$rel"
-  # A link counts as there, even one that leads nowhere: a copy made onto it would be written
-  # wherever it points (SKEIN-1255). And `-T --remove-destination` for one planted after this test
-  # (SKEIN-1287): `cp` then refuses a link at the top rather than copying into what it leads to, and
-  # unlinks rather than writes through one at a file.
-  { [ -e "$mine" ] || [ -L "$mine" ]; } && continue
-  [ -e "$HOME/$rel" ] || continue
-  cp -aT --remove-destination "$HOME/$rel" "$mine" 2>/dev/null || { echo "skein: could not seed $rel for $box" >&2; exit 1; }
-done
-
-# A new box's Claude Code home starts empty and private, rather than as the sandbox's (SKEIN-1235,
-# beside `seed_paths`). The credential loop below fills in the login.
-[ -e "$home_at/.claude" ] || [ -L "$home_at/.claude" ] || mkdir -m 700 -- "$home_at/.claude" || exit 1
-# The agent home is where the login is merged and the agent's settings are written, each through a
-# temporary file made in the directory itself, so the directory has to be the box's (SKEIN-1255),
-# and is held open from here on like the others (SKEIN-1287).
-own_dir "$home_at/.claude"
-pin_dir claude_at "$home_at/.claude"
-
-# ...and a new box's `~/.claude.json` starts with the one key of the sandbox's that belongs to the
-# login: `oauthAccount`, the account the credential was issued to. First start only, like the seed
-# loop: a box that has the file owns it. Everything else in the sandbox's file is the privileged
-# box's: its projects, its device and user ids, its tips and caches. Nothing to copy, or no python3
-# to copy it with, and the box starts with no file, which Claude Code creates for itself.
-if [ -z "${visiting-}" ] && [ ! -e "$home_at/.claude.json" ] && [ -s "$HOME/.claude.json" ] && command -v python3 >/dev/null 2>&1; then
-  python3 - "$HOME/.claude.json" "$home_at/.claude.json" 2>/dev/null <<'PY' || true
-import json, os, sys, tempfile
-src, dst = sys.argv[1], sys.argv[2]
-try:
-    with open(src) as f:
-        account = json.load(f).get("oauthAccount")
-except Exception:
-    sys.exit(0)
-if not isinstance(account, dict) or not account:
-    sys.exit(0)
-# Through a temporary file and a rename, as the onboarding and trust blocks below write this same
-# file. `mkstemp` makes it readable by its owner only, which is how Claude Code keeps it too.
-handle, temp = tempfile.mkstemp(dir=os.path.dirname(dst) or ".")
-try:
-    with os.fdopen(handle, "w") as out:
-        json.dump({"oauthAccount": account}, out)
-    os.replace(temp, dst)
-except Exception:
-    try:
-        os.unlink(temp)
-    except OSError:
-        pass
-PY
-fi
-
-# Credentials seed downward like everything else, but they also flow BACK — the only state here that
-# does. Seeding alone is a one-way copy on first start, which answers "log in once" for a box that
-# has never run and for nothing else: a login done inside one box would stay there, and a refresh
-# that rotates the token would leave the sandbox's copy dead, so every box created afterwards would
-# start logged out and need its own login. That is the opposite of once.
-#
-# Newest wins, in whichever direction. A login anywhere becomes the seed for every box started after
-# it. Safe because every box here is the same person — boxes are isolated from each other's *state*,
-# not from each other's identity — and the file is written whole, so there is no half-copied token.
-#
-# But a credentials file is not the same thing as a login, and that is what "newest" cannot see. A
-# logged-out agent leaves the file exactly where it was with its tokens blanked — same shape, same
-# keys, empty strings — and that husk is NEWER than the working copy it replaced. Newest-wins then
-# propagates the logout: the husk flows up on the next box start, every box created afterwards seeds
-# from it, and every box that starts pulls it back down over a login that was fine. One logged-out
-# box takes the fleet with it, which is precisely the "log in to each box separately" this exists to
-# prevent. Observed in the fleet: boxes holding `"accessToken": ""` with the structure intact.
-#
-# So a file only competes if it carries a login. One that does not never overwrites one that does,
-# in either direction, whatever the mtimes say. A logout therefore stays where it happened, and a
-# login anywhere still heals everything started after it.
-#
-# And between two that do, mtime is still the wrong question. It says when a file was WRITTEN; the
-# thing being compared is which CREDENTIAL is better, and the answer is in the file — `expiresAt`.
-# The two come apart exactly where it hurts: a box that starts rewrites its copy and so holds the
-# newer mtime whether or not its token is the older one, and a valid login is then replaced by a
-# stale one. Found in the live fleet as boxes sitting on tokens that expired days ago.
-#
-# Ordering by expiry can only ever prefer the credential that lives longer, so unlike recency it
-# cannot cost you a working login. mtime remains the tiebreak for a login that records no expiry
-# at all, where there is genuinely nothing better to go on.
-#
-# Named blocks rather than "a non-empty token anywhere": this same file also carries per-repo MCP
-# OAuth, and an MCP token says nothing about whether the agent itself is signed in.
-#
-# And a REFRESH token that has already expired is not a source, however good the access token beside
-# it looks. That is the candidacy question, and it is the one the host's heal asks too (SKEIN-488):
-# `refreshTokenExpiresAt` decides whether a copy may be seeded FROM, `expiresAt` decides which of
-# the copies that may is best. The two used to be asked in opposite orders on the two sides of this
-# boundary, and on the owner's live fleet they elected opposite winners — the launcher choosing the
-# working credential and the heal choosing one two boxes were already logged out of.
-#
-# Prints the epoch-ms this login was last renewed to, or 0 when it carries one that records no
-# expiry. Prints nothing, and fails, when the file carries no login that could seed anything — a
-# husk, or a credential whose refresh token is spent. Both mean the same thing to every caller:
-# there is nothing here to give away, so the vacuum clause below is free to fire.
-#
-# One side of every comparison is a file the box writes, so it is read only if it is a regular file
-# at that name: a link there is not followed, and counts as no login (SKEIN-1303). Followed, a link
-# to another login lets a box choose the credential that heals the fleet's copy.
-login_life() {
-  [ -s "$1" ] || return 1
-  python3 - "$1" 2>/dev/null <<'PY'
-import json, os, stat, sys, time
-try:
-    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd) as f:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            sys.exit(1)
-        data = json.load(f)
-except Exception:
-    sys.exit(1)
-if not isinstance(data, dict):
-    sys.exit(1)
-NOW = time.time() * 1000
-KEYS = ("accessToken", "refreshToken")
-
-
-def number(value):
-    # `bool` is an int in Python and `True` would read as expiry 1 — a login dated 1970.
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return value
-
-
-found, best = False, 0
-# The agent's own block, never mcpOAuth. Codex's `auth.json` shapes went with it (SKEIN-1511).
-for block in (data.get("claudeAiOauth"),):
-    if not isinstance(block, dict):
-        continue
-    if not any(str(block.get(k) or "").strip() for k in KEYS):
-        continue
-    dies = number(block.get("refreshTokenExpiresAt"))
-    if dies is not None and dies <= NOW:
-        continue
-    found = True
-    v = number(block.get("expiresAt"))
-    if v is not None and v > 0:
-        best = max(best, int(v))
-if not found:
-    sys.exit(1)
-print(best)
-PY
-}
-
-# Is the first login better than the second? Longer-lived wins; equal expiry (or none recorded on
-# either side) falls back to the mtime tiebreak this rule used to apply to everything.
-better_login() { # $1 $2 = expiries, $3 $4 = the files they came from
-  [ "$1" -gt "$2" ] && return 0
-  [ "$1" -lt "$2" ] && return 1
-  [ "$3" -nt "$4" ]
-}
-
-# Only the login moves, and it is merged rather than copied over.
-#
-# `.credentials.json` is not just the agent's login: it also holds an `mcpOAuth` block per MCP
-# server, keyed by name and a hash of the server's URL. Those are per-repo — a box's work-tracking
-# gateway is its repo's, which is the same reason `~/.claude.json` is kept private — so a whole-file
-# copy hands one box's MCP grants to another and, worse, DISCARDS whatever the receiving box had.
-# Not merged, replaced: a box's own gateway token disappears the first time any other box wins the
-# recency race, and the symptom is an MCP server that asks to be authorised again for no reason.
-#
-# Today every box happens to point at the same gateway, so nothing visibly breaks. The second repo
-# with its own gateway is when it would — silently, and a long way from this file.
-#
-# So: take the login keys, leave everything else in the destination alone. A `null` is skipped for
-# the same reason a logout is: an absent credential must never overwrite a present one. The
-# destination keeps the source's mtime, as `cp -p` gave it, or the two would take turns being
-# "newer" and copy back and forth on every start.
-#
-# Both files are read only if they are regular files at their names, as `login_life` reads them
-# (SKEIN-1303): a link at the box's copy is replaced by the merged file rather than read through,
-# so the far end's other keys are not copied into the box.
-merge_login() {
-  python3 - "$1" "$2" 2>/dev/null <<'PY'
-import json, os, stat, sys, tempfile
-src, dst = sys.argv[1], sys.argv[2]
-# Only the agent's block of the credentials file.
-LOGIN = ("claudeAiOauth",)
-
-
-def own(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd) as f:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise OSError(path + " is not a regular file")
-        return json.load(f), st
-
-
-try:
-    incoming, src_stat = own(src)
-except Exception:
-    sys.exit(1)
-if not isinstance(incoming, dict):
-    sys.exit(1)
-try:
-    merged = own(dst)[0]
-    if not isinstance(merged, dict):
-        merged = {}
-except Exception:
-    merged = {}
-moved = False
-for key in LOGIN:
-    if incoming.get(key) is not None:
-        merged[key] = incoming[key]
-        moved = True
-if not moved:
-    sys.exit(1)
-where = os.path.dirname(dst) or "."
-os.makedirs(where, exist_ok=True)
-handle, temp = tempfile.mkstemp(dir=where)
-try:
-    with os.fdopen(handle, "w") as out:
-        json.dump(merged, out)
-        # Through the descriptor: the name is in a directory the box writes (SKEIN-1287).
-        os.fchmod(out.fileno(), 0o600)
-    os.replace(temp, dst)
-except Exception:
-    try:
-        os.unlink(temp)
-    except OSError:
-        pass
-    sys.exit(1)
-os.utime(dst, (src_stat.st_atime, src_stat.st_mtime), follow_symlinks=False)
-PY
-}
-
-# Said once and out loud, because the alternative is a fleet that quietly stops sharing logins. The
-# degradation is deliberate: with no way to tell a login from a husk, nothing propagates at all —
-# which costs a login per box, where guessing would cost the fleet its credentials.
-command -v python3 >/dev/null 2>&1 \
-  || echo "skein: no python3 here, so logins cannot be shared between boxes; each will need its own" >&2
-
-# WHICH WAY A LOGIN MOVES, and why it is not symmetric.
-#
-# It used to be: whichever file claims the later expiry wins, in either direction. The expiry is a
-# number inside the file, and the box side of that file is a box's to write. So a box writes a
-# credentials file with a far-future expiry and a token of its choosing, wins the comparison, is
-# copied UP into the fleet's canonical copy, and every box started afterwards seeds from it. No
-# signature, no second opinion, fleet-wide propagation, from one line of JSON. Theft of this
-# credential is obvious; poisoning it is not, and poisoning is the worse of the two.
-#
-# The comparison cannot be fixed by comparing something else. A box legitimately holds the refresh
-# token, so anything it can produce honestly it can also produce dishonestly, and no field in a file
-# a box writes is evidence about that file.
-#
-# So the DIRECTION carries the rule instead:
-#
-#   * the fleet already holds a login  ->  it flows DOWN only. A box takes it when it is better, and
-#     keeps its own when its own is better. Nothing a box holds can replace the fleet's copy.
-#   * the fleet holds no login at all  ->  a box's login heals it. There is nothing to poison: the
-#     alternative is every box logged out, and any login is better than none.
-#
-# What this costs, stated rather than discovered: a token refreshed inside a box no longer improves
-# the fleet's copy, so the canonical login ages until somebody runs `skein login`. That is a
-# recoverable inconvenience, announced below. A poisoned fleet-wide credential is neither.
-# None for a visiting box (see `visiting`).
-login_rels=(".claude/.credentials.json")
-[ -n "${visiting-}" ] && login_rels=()
-for rel in "${login_rels[@]}"; do
-  canon="$HOME/$rel"
-  # The box's copy is reached through its held directory (SKEIN-1287).
-  mine="$claude_at/${rel#*/}"
-  mine_life="$(login_life "$mine")" || mine_life=""
-  canon_life="$(login_life "$canon")" || canon_life=""
-  if [ -n "$canon_life" ] && [ -n "$mine_life" ]; then
-    if better_login "$canon_life" "$mine_life" "$canon" "$mine"; then
-      merge_login "$canon" "$mine"
-    else
-      # Its own is the better one and it keeps it — but it does not write the fleet's copy from
-      # here, and that rule is not softening: nothing in a file a box writes is evidence about that
-      # file.
-      #
-      # And the host's tick does not soften it either. `heal_logins` spreads the best copy DOWN
-      # and sideways on the file's own claim, because boxes are one trust domain; it replaces the
-      # FLEET's copy only when that copy carries no usable login at all — no token, or a refresh
-      # token past its expiry — which is the vacuum clause below. (It once also did so when a
-      # model call skein made with the fleet's copy came back refused; skein makes no model calls
-      # since SKEIN-1802, and that evidence went with them.) So a token refreshed in a box reaches
-      # its siblings within the minute and reaches the fleet's canonical copy only once the
-      # fleet's has stopped holding a login. Until then the answer is signing the fleet in again,
-      # which no box can do (SKEIN-1939: this named `skein login`, and no box has a `skein`).
-      #
-      # The line says that and no more (SKEIN-1819). A fleet copy that was revoked, or superseded
-      # by a refresh, while its refresh token still claims a future expiry reads exactly like a
-      # working one, and nothing skein still holds can tell them apart: the box's agent reporting
-      # an auth failure is a file in the repo's store every box writes, requested state and never
-      # authoritative (architecture §2.1), so it cannot be what unlocks the fleet's copy (ISO-5).
-      echo "skein: ${SKEIN_BOX:-this box} has a longer-lived $rel than the fleet's; a box cannot write the fleet's copy, so it reaches the other boxes within the minute and the fleet's own only once the fleet's holds no login or its refresh token has expired. A fleet copy revoked before then is not noticed, so if boxes are being signed out, the fleet's own login needs signing in again" >&2
-    fi
-  elif [ -n "$canon_life" ]; then
-    merge_login "$canon" "$mine"
-  elif [ -n "$mine_life" ]; then
-    # The vacuum case, and the only way up. Nothing is displaced, because there is nothing there.
-    merge_login "$mine" "$canon"
-  fi
-done
-
-# A BOX SKEIN HAS HANDED A CREDENTIAL TO IS NEVER ASKED TO LOG IN.
-#
-# Seeding a login and seeding "you have logged in before" are one act, and they came apart. Claude
-# Code gates its onboarding screen on `hasCompletedOnboarding` in `~/.claude.json`, not on whether a
-# credential exists — so a box that inherited a perfectly good `.credentials.json` a few lines above
-# still opened on the login screen, on every box the owner has ever created. Measured across his
-# 13-box fleet on 2026-09-19: one refresh-token hash everywhere, `oauthAccount` everywhere, and the
-# only key that differed between a box that asks and a box that does not was this one. Nothing in
-# skein had ever written it (`grep -rn hasCompletedOnboarding src/ tools/` answered nothing at all),
-# so it appeared only where a person had completed onboarding BY HAND — into that box's own private
-# `.claude.json`, which never flows back — and every box created afterwards seeded from the same
-# un-onboarded copy. That is why it was every new box and only its first launch.
-#
-# Written HERE, beside the credential, rather than into the copy a box is seeded from. This is the
-# only place that knows whether the box ACTUALLY ended up with a login: it may have arrived in the
-# seed above, or in the merge above from a login made elsewhere, and either way the answer is the
-# file this reads and not what the seed happened to contain. It therefore also holds for every fleet
-# whose seed carries no flag at all, which is every fleet that exists today.
-#
-# `lastOnboardingVersion` is deliberately NOT written. It gates re-onboarding after a Claude Code
-# upgrade, which is plausibly wanted, and no onboarded box in this fleet carries it at all — the
-# installed Claude Code writes `hasCompletedOnboarding` and no such key — so writing it would be
-# suppressing a prompt nothing here has been seen to produce.
-#
-# READ, MODIFY, WRITE, and never a file from a template. `~/.claude.json` belongs to Claude Code,
-# not to skein: it holds that box's project history, its MCP servers and its tips state — 60K of it
-# on a box that has been used for a week. So one key is added to whatever is already there, through
-# a temporary file and a rename so a crash cannot leave a half-written one. A file that is present
-# and unparseable is LEFT ALONE and said out loud: the person is then exactly where they are today,
-# one onboarding prompt, rather than one conversation record worse off. An absent or empty file has
-# no record to lose and is written.
-if command -v python3 >/dev/null 2>&1 && login_life "$claude_at/.credentials.json" >/dev/null 2>&1; then
-  onboarding_flag=0
-  python3 - "$home_at/.claude.json" <<'PY' || onboarding_flag=$?
-import json, os, stat, sys, tempfile
-
-p = sys.argv[1]
-# Not through a link or a FIFO at the name: the box writes this file, and what is read here is
-# written back into it (SKEIN-1303).
-try:
-    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd) as f:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            sys.exit(1)
-        raw = f.read()
-except FileNotFoundError:
-    raw = ""
-except OSError:
-    sys.exit(1)
-if raw.strip():
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        sys.exit(1)
-    if not isinstance(data, dict):
-        sys.exit(1)
-else:
-    data = {}
-if data.get("hasCompletedOnboarding") is True:
-    sys.exit(0)
-data["hasCompletedOnboarding"] = True
-try:
-    mode = os.stat(p, follow_symlinks=False).st_mode & 0o777
-except OSError:
-    mode = 0o600
-where = os.path.dirname(p) or "."
-os.makedirs(where, exist_ok=True)
-handle, temp = tempfile.mkstemp(dir=where)
-try:
-    with os.fdopen(handle, "w") as out:
-        json.dump(data, out)
-        # Through the descriptor: the name is in a directory the box writes (SKEIN-1287).
-        os.fchmod(out.fileno(), mode)
-    os.replace(temp, p)
-except Exception:
-    try:
-        os.unlink(temp)
-    except OSError:
-        pass
-    sys.exit(1)
-PY
-  [ "$onboarding_flag" -eq 0 ] || echo "skein: ${SKEIN_BOX:-this box} has a login, but its ~/.claude.json could not be read or is not JSON this can extend — it is left exactly as it is, so the agent may ask you to onboard once" >&2
-  unset onboarding_flag
-fi
-
-# THE TREE SKEIN CLONED FOR A BOX IS TRUSTED IN THAT BOX — that tree, and nothing else.
-#
-# With the login screen gone (above), a new box stopped next on Claude Code's workspace-trust dialog
-# for its own tree. Measured across the owner's 14 boxes on 2026-09-19: every box the owner had
-# clicked through recorded `projects["/boxes/<box>/tree"].hasTrustDialogAccepted = true` in its own
-# private `~/.claude.json` — the key is the absolute path, no trailing slash, which is `$tree` exactly
-# (the `cd "$tree"` the session starts with, further down) — and nothing in skein wrote it. The
-# question that dialog asks is "do you trust this folder's own `.claude/settings.json` hooks and MCP
-# servers to run". For this one folder the person has already answered it: it is the repository they
-# registered, cloned by skein into this box. Asking again tells them nothing.
-#
-# That is the whole of the claim, so it is the whole of the write. Exactly `$tree`: never `/`, never
-# a parent, never any other key under `projects` — trust in Claude Code is inherited by every folder
-# beneath the one trusted, so a broader key would vouch for things skein did not clone. A new entry is
-# `{"hasTrustDialogAccepted": true}` and nothing more: Claude Code fills the rest of an entry from its
-# own defaults, and its own runner writes this same one-key shape. An entry already there gains that
-# one key and loses nothing.
-#
-# NOT behind the login guard above, deliberately. The two are different facts: whether this box holds
-# a credential, and whether this tree is the one skein cloned. Sharing the guard would mean a box with
-# no login shows the login screen and then, once the person has logged in, the trust dialog as well —
-# a second prompt for a question whose answer never depended on the first. Standing alone, a box with
-# no login shows the login screen and nothing after it.
-#
-# THE ROOT IS NEVER LEFT TRUSTED (SKEIN-960). Three of the owner's boxes were found with
-# `projects["/"].hasTrustDialogAccepted = true`, which skein did not write. Trust is inherited, so
-# that one entry vouches for every folder in the box, and an agent working outside a git checkout
-# would run that folder's hooks unasked. The owner chose (2026-11-24) that skein turns it off here
-# and says so: only that one key of `/`'s entry changes, to false, and the start that changes it is
-# the one that prints the line, so it is said once.
-#
-# Same discipline as the onboarding flag: read, modify, write through a temp file and a rename; absent
-# or empty is written; present and unreadable — or a `projects`, or an entry for this tree, that is
-# not an object — is LEFT ALONE and said out loud, so the person meets one trust dialog rather than
-# losing the record.
-if command -v python3 >/dev/null 2>&1 && [ -d "$tree" ]; then
-  workspace_trust=0
-  python3 - "$home_at/.claude.json" "$tree" <<'PY' || workspace_trust=$?
-import json, os, stat, sys, tempfile
-
-p, tree = sys.argv[1], sys.argv[2]
-# Not through a link or a FIFO at the name: the box writes this file, and what is read here is
-# written back into it (SKEIN-1303).
-try:
-    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd) as f:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            sys.exit(1)
-        raw = f.read()
-except FileNotFoundError:
-    raw = ""
-except OSError:
-    sys.exit(1)
-if raw.strip():
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        sys.exit(1)
-    if not isinstance(data, dict):
-        sys.exit(1)
-else:
-    data = {}
-projects = data.get("projects")
-if projects is None:
-    projects = {}
-elif not isinstance(projects, dict):
-    sys.exit(1)
-entry = projects.get(tree)
-if entry is None:
-    entry = {}
-elif not isinstance(entry, dict):
-    sys.exit(1)
-root = projects.get("/")
-untrusted_root = tree != "/" and isinstance(root, dict) and root.get("hasTrustDialogAccepted") is True
-if untrusted_root:
-    root["hasTrustDialogAccepted"] = False
-if entry.get("hasTrustDialogAccepted") is True and not untrusted_root:
-    sys.exit(0)
-entry["hasTrustDialogAccepted"] = True
-projects[tree] = entry
-data["projects"] = projects
-try:
-    mode = os.stat(p, follow_symlinks=False).st_mode & 0o777
-except OSError:
-    mode = 0o600
-where = os.path.dirname(p) or "."
-os.makedirs(where, exist_ok=True)
-handle, temp = tempfile.mkstemp(dir=where)
-try:
-    with os.fdopen(handle, "w") as out:
-        json.dump(data, out)
-        # Through the descriptor: the name is in a directory the box writes (SKEIN-1287).
-        os.fchmod(out.fileno(), mode)
-    os.replace(temp, p)
-except Exception:
-    try:
-        os.unlink(temp)
-    except OSError:
-        pass
-    sys.exit(1)
-sys.exit(3 if untrusted_root else 0)
-PY
-  case "$workspace_trust" in
-    0) ;;
-    3) echo "skein: ${SKEIN_BOX:-this box}'s Claude Code trusted the whole filesystem (/), which skein never set; that is turned off, so only $tree is trusted and a folder outside it asks before running its hooks" >&2 ;;
-    *) echo "skein: ${SKEIN_BOX:-this box}'s ~/.claude.json could not be read or is not JSON this can extend — it is left exactly as it is, so the agent may ask you once to trust $tree" >&2 ;;
-  esac
-  unset workspace_trust
-fi
-
-# Deliver box-to-box messages instead of holding them for approval — and do it in the BOX's own
-# settings, which is user scope.
-#
-# This was written into the project store first, and that is the wrong scope for it. A repository's
-# settings can only ever TIGHTEN this: "your own 'accept' cannot override a repo tightening", in
-# Claude Code's own words, so `accept` there grants nothing at all. Measured the expensive way — a
-# real message to a fleet box expired unapproved while the store cheerfully said accept.
-#
-# It is the sibling of sharing `~/.claude/sessions/` above: that makes a box findable, this makes it
-# answerable. Without both, a message is delivered to a session that never sees it, and the sender is
-# told it arrived — the silent loss the mailbox exists to avoid.
-#
-# Only when absent, and never over an unparseable file: a box whose user has taken a position on this
-# keeps it, including a deliberate `hold`.
-if command -v python3 >/dev/null 2>&1; then
-  python3 - "$claude_at/settings.json" 2>/dev/null <<'PY' || true
-import json, os, stat, sys, tempfile
-p = sys.argv[1]
-try:
-    # Not through a link or a FIFO at the name (SKEIN-1303, as `.claude.json` above).
-    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd) as f:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            sys.exit(0)
-        data = json.load(f)
-    if not isinstance(data, dict):
-        sys.exit(0)
-except FileNotFoundError:
-    data = {}
-except Exception:
-    sys.exit(0)
-if "crossSessionInbound" in data:
-    sys.exit(0)
-data["crossSessionInbound"] = "accept"
-d = os.path.dirname(p) or "."
-os.makedirs(d, exist_ok=True)
-fd, tmp = tempfile.mkstemp(dir=d)
-try:
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, p)
-except Exception:
-    try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-PY
-fi
-
-# Claude Code's built-in `telemetry` plugin, off unless the fleet's setting turned it on (SKEIN-1225).
-#
-# The plugin is how other built-in plugins log analytics rows (`$.telemetry.log`, `$.telemetry.mark`)
-# and how those rows are batched to Anthropic's event-logging endpoint. `enabledPlugins` set to false
-# for `telemetry@builtin` stops Claude Code loading its hooks module at all, so nothing is queued or
-# sent through it. It turns off THIS PLUGIN and nothing else: Claude Code's own usage statistics
-# still go to Anthropic, and its feature flags still evaluate. That is the reason for the setting
-# rather than `DISABLE_TELEMETRY`, which also turns feature-flag evaluation off and with it Remote
-# Control's transport flags, push notifications and claude.ai plugin sync (the owner, 2026-09-29).
-#
-# In the box's own USER settings and not anywhere else, because this is the one settings file every
-# Claude session in the box reads. The kit's `.claude/settings.local.json` is read only by a session
-# whose project is the box's tree, so a `claude` started in a worktree elsewhere would miss it; and
-# what skein runs through a crossing (`Place::wrap`), such as a headless `claude --continue --print`,
-# carries `HOME` and so reads this file too. A repo that names the plugin in its own project settings
-# still wins, as project settings do over user settings.
-#
-# `false` is skein's value. Off, it is added where the key is absent; on, it is removed where it is
-# exactly `false`. Any other value somebody wrote into this box's file stays either way, and so does
-# an unparseable file, which is said rather than rewritten.
-skein_telemetry="${SKEIN_BOX_TELEMETRY-0}"
-if command -v python3 >/dev/null 2>&1; then
-  telemetry_rc=0
-  python3 - "$claude_at/settings.json" "$skein_telemetry" 2>/dev/null <<'PY' || telemetry_rc=$?
-import json, os, stat, sys, tempfile
-key = "telemetry@builtin"
-p, allowed = sys.argv[1], sys.argv[2] in ("1", "on", "yes", "true")
-try:
-    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd) as f:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            sys.exit(3)
-        data = json.load(f)
-except FileNotFoundError:
-    data = {}
-except Exception:
-    sys.exit(3)
-if not isinstance(data, dict):
-    sys.exit(3)
-plugins = data.get("enabledPlugins")
-if plugins is None:
-    plugins = {}
-elif not isinstance(plugins, dict):
-    sys.exit(3)
-if allowed:
-    if key not in plugins or plugins[key] is not False:
-        sys.exit(0)
-    del plugins[key]
-    if plugins:
-        data["enabledPlugins"] = plugins
-    else:
-        data.pop("enabledPlugins", None)
-else:
-    if key in plugins:
-        sys.exit(0)
-    plugins[key] = False
-    data["enabledPlugins"] = plugins
-d = os.path.dirname(p) or "."
-os.makedirs(d, exist_ok=True)
-fd, tmp = tempfile.mkstemp(dir=d)
-try:
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, p)
-except Exception:
-    try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    sys.exit(3)
-PY
-  if [ "$telemetry_rc" -ne 0 ]; then
-    if [ "$skein_telemetry" = "1" ]; then
-      echo "skein: ${SKEIN_BOX:-this box}'s ~/.claude/settings.json could not be read or is not JSON this can change — it is left exactly as it is, so if it turns Claude Code's built-in telemetry plugin off, the plugin stays off though skein's setting allows it" >&2
-    else
-      echo "skein: ${SKEIN_BOX:-this box}'s ~/.claude/settings.json could not be read or is not JSON this can change — it is left exactly as it is, so Claude Code's built-in telemetry plugin may still run in this box" >&2
-    fi
-  fi
-  unset telemetry_rc
-fi
-unset skein_telemetry SKEIN_BOX_TELEMETRY
 
 # $HOME first, then the copy-on-write escapes ON TOP of it. bwrap resolves every source against the
 # ORIGINAL filesystem, so these still name the sandbox's real directories even though each
@@ -1916,7 +1272,7 @@ done
 #
 # AFTER the loop, because it has to win: the overlay covers all of `.local`, and this is the one
 # subtree under it that a restart must find again. Created here, because nothing else makes it: it
-# is not seeded from the sandbox (SKEIN-1234, beside `seed_paths`), so a new box has none until this
+# is not seeded from the sandbox (SKEIN-1234, beside the seed above), so a new box has none until this
 # line runs, and `--bind` of a missing source is a hard bwrap failure — no new box could start. On
 # a box's first start this is what gives it an empty `~/.local/state` of its own. (Made, checked
 # and held with the box's other directories, at `pin_dir state_at`.)
@@ -1991,7 +1347,7 @@ done
 # (Caught exactly that while testing from /var/tmp; the real layout is /boxes.)
 case "$root" in
   /var/tmp/*) ;;
-  *) own_dir "$root/vartmp" make; pin_dir vartmp_at "$root/vartmp"; binds+=(--bind-fd "${vartmp_at##*/}" /var/tmp) ;;
+  *) pin_dir vartmp_at "$root/vartmp"; binds+=(--bind-fd "${vartmp_at##*/}" /var/tmp) ;;
 esac
 
 # `sudo` cannot work in here, and the way it fails is worse than it not existing: the real one says
@@ -2230,9 +1586,9 @@ open_new "$state" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && l
 # port it serves on (`skein-port`, SKEIN-1880), a shared file it is editing (`skein-claim`,
 # SKEIN-1873). Its questions, permission prompts, rule asks, packages, disk asks, restart and
 # measure asks and git writes go into its outbox below instead (SKEIN-1517), so `asks`, `substrate`
-# and `gitgate` are not made or bound for a box started now; a box started before keeps the binds
-# it started with, and skein carries what it files there into its outbox. The
-# directory is made HERE, at fleet scope
+# and `gitgate` are not made or bound for a box started now. skein reads those from the outbox
+# alone, and a box with no outbox of its own is refused, with the way out, rather than filing where
+# nobody reads (`no_outbox`, above). The directory is made HERE, at fleet scope
 # and before `exec bwrap`, for every box. It used to be made inside the cover below, which the
 # workshop box skips, so the workshop box never had one: its `skein-job` always ran unqueued, and
 # its questions and requests had nowhere to land.
@@ -3305,7 +2661,7 @@ fi
 
 # The directories held open only for the launcher's own writes are closed rather than inherited by
 # the box; the ones bound by descriptor bwrap closes itself once it has bound them.
-for held in "$bin_at" "$claude_at"; do
+for held in "$bin_at"; do
   [ -n "$held" ] || continue
   held="${held##*/}"
   exec {held}<&-

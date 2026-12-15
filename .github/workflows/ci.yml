@@ -220,6 +220,10 @@ jobs:
       # registers, and every registered handler no page asks for is declared with why. axum will not
       # list its routes, and the requests are URLs nobody has written yet (SKEIN-246, SKEIN-308).
       - run: tools/gates.sh run route-check
+      # No timer in the page asks an /api/ route on a clock unless a comment says why no event can:
+      # the page is told on the event stream, and the rule is about the next timer somebody writes,
+      # which no browser test can see (SKEIN-1523).
+      - run: tools/gates.sh run poll-check
       # A test starts skein-server only through tests/common, which pins it away from the real warden,
       # and the browser harness pins the server it starts too: rules about a test or a harness edit
       # nobody has written yet (SKEIN-1130).
@@ -231,6 +235,9 @@ jobs:
       # bootstrap.sh and the kit carry src/package-install.sh byte for byte, and nothing else under
       # src/ installs a package another way: a copy edited by hand or a sixth copy (SKEIN-1198).
       - run: tools/gates.sh run package-install-check
+      # The kit's own bounds, read from the script, stay under PROVISION_BUDGET, and that under the
+      # agent launch's setup wait: a new `timeout` in the kit is a line nobody has written yet.
+      - run: tools/gates.sh run provision-budget-check
       # The four secrets rules of SKEIN-516: one writer for a 0600 credential, nothing on argv,
       # every header built from a `Secret`, a credential file under `private/`, and every test
       # credential visibly not one. The allow-lists, with their reasons, are in the tool.

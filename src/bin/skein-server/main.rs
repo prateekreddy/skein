@@ -203,22 +203,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         eprintln!("skein-server: {e}");
         std::process::exit(1);
     }
-    // **Every credential into `private/`** (SKEIN-1152), before anything reads or writes one: the
-    // writers refuse any other place, and nothing reads the old one. A no-op after the first start.
-    match skein::volume::private::move_into_private() {
-        Ok(said) => {
-            for line in said {
-                eprintln!("skein: {line}");
-            }
-        }
-        Err(e) => {
-            eprintln!(
-                "skein-server: could not move skein's credentials into private/ ({e}); nothing \
-                 reads them where they are, so fix that and start again"
-            );
-            std::process::exit(1);
-        }
-    }
     // Install skein's turn-state probe into the shared store (idempotent), so every box reports
     // working/waiting/needs-input + task without the repo shipping hooks. Best-effort.
     if let Err(e) = skein::probes::ensure_probe_all() {
@@ -229,35 +213,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     if let Err(e) = skein::fleet::ensure_fleet_kit() {
         eprintln!("{}", fleet_kit_not_written(&e));
     }
-    // **The one-time move to GitHub identities** (SKEIN-1599), before any route can store a token:
-    // a token stored first would move everything offline, with every credential in one identity.
-    // A no-op once `identities.json` exists. It asks GitHub who each token is, so it is off the
-    // async runtime; every secret stays where it is, and a failure leaves the old file in use.
-    match tokio::task::spawn_blocking(skein::gitgate::migrate_identities).await {
-        Ok(Ok(Some(said))) => eprintln!("skein: {said}"),
-        Ok(Ok(None)) => {}
-        Ok(Err(e)) => eprintln!(
-            "skein: your GitHub credentials were not moved to identities ({e}); the stored \
-             tokens are still used as before, and the move is tried again at the next start"
-        ),
-        Err(e) => eprintln!("skein: the move to GitHub identities stopped: {e}"),
-    }
-    // **Every inbox's answers to fields** (SKEIN-1517): a box's tools read an answer's fields and
-    // never its sentence, so an answer written before the fields existed is given them here, once.
-    // A no-op once every answer has them.
-    match tokio::task::spawn_blocking(skein::mailbox::type_old_answers).await {
-        Ok((_, 0)) => {}
-        Ok((_, unread)) => eprintln!(
-            "skein: {unread} answer(s) in the boxes' inboxes are in no shape skein wrote, so their \
-             boxes will read those requests as still waiting"
-        ),
-        Err(e) => eprintln!("skein: the move of the boxes' answers to fields stopped: {e}"),
-    }
-    // And a revocation a box was told before the records carried one, onto its record, so the
-    // inbox pass below does not put `granted` back (SKEIN-1517). Before that pass starts.
-    if let Err(e) = tokio::task::spawn_blocking(skein::inbox::carry_old_revocations).await {
-        eprintln!("skein: the boxes' old revocations were not carried to their records: {e}");
-    }
     // **Each box's reports out of the repo's store** (SKEIN-1896): turn state, the engine's word,
     // the agent's launch, its last words and its task, each into the box's own directory, which
     // only that box can write. A no-op once no store holds one.
@@ -265,25 +220,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         Ok(0) => {}
         Ok(n) => eprintln!("skein: {n} box report(s) moved out of the repos' stores"),
         Err(e) => eprintln!("skein: the move of the boxes' reports stopped: {e}"),
-    }
-    // **The move to HTTPS** (SKEIN-1671): skein speaks only HTTPS to git hosts, so a repo registered
-    // by a GitHub SSH address is rewritten to its https one, in `repos.json` and on its mirror,
-    // before anything fetches. A no-op once nothing is left to move. A repo on another host's SSH
-    // address cannot be carried over, and is put to the owner by the `repairs` check.
-    let moved = tokio::task::spawn_blocking(skein::repos::migrate_ssh_sources)
-        .await
-        .unwrap_or_else(|e| Err(format!("the move stopped: {e}")));
-    skein::health::record_ssh_move(&moved);
-    match &moved {
-        Ok(done) if !done.moved.is_empty() => eprintln!(
-            "skein: repos registered by an SSH address now use HTTPS: {}",
-            done.moved.join(", ")
-        ),
-        Ok(_) => {}
-        Err(e) => eprintln!(
-            "skein: repos registered by an SSH address were not moved to HTTPS ({e}); the move is \
-             tried again at the next start"
-        ),
     }
     // **Departed boxes' git tokens, swept** (SKEIN-1879): a destroy removes a box's tokens, but
     // boxes destroyed before it did left theirs behind. Which boxes are departed is the same answer
@@ -360,8 +296,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .map(|_| ())
         .unwrap_or_else(|e| eprintln!("{}", watchdog_not_started(&e)));
     // The loops on `skein::reconcile`'s registry, each listed by `/api/reconcilers` with its last
-    // run and result (SKEIN-1516): every unattended loop but the four `reconcilers.rs` names, which
-    // are started here.
+    // run and result (SKEIN-1516): every unattended loop but the six `reconcilers::OUTSIDE`
+    // names, which are started here.
     start_reconcilers();
     // **The warden, said at boot.** Optional (SKEIN-1184, `docs/decisions/warden-audits-and-observes.md`):
     // without one skein shows the person the command instead, so this is one line saying which
@@ -508,6 +444,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/versions", get(api_versions))
         // Every unattended loop on the reconciler registry, with its last run and result.
         .route("/api/reconcilers", get(api_reconcilers))
+        .route("/api/reconcilers/outside", get(api_reconcilers_outside))
         .route("/api/fleet/versions/rollout", post(api_versions_rollout))
         .route("/api/fleet/versions/clean", post(api_versions_clean))
         // A box's questions for its owner (SKEIN-1061); each is answered by its ref, as every row

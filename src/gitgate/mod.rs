@@ -1,12 +1,12 @@
 //! Which repositories a box may push to, and how it asks for one it may not.
 //!
-//! Every box in this fleet used to hold the same GitHub credential: a user token with `repo`,
-//! `admin:public_key`, `gist` and `read:org`, reaching **460 repositories** read and write, plus a
-//! forwarded ssh-agent socket signing for anything that key could reach. Ten boxes, one identity.
-//! An agent that misread a remote could push to any of them, and `admin:public_key` let one add a
-//! key to the account — access that outlives the sandbox and appears nowhere in skein.
+//! A box holds no account-wide GitHub credential. One user token with `repo`, `admin:public_key`,
+//! `gist` and `read:org` shared by every box would reach every repository the account can, read and
+//! write: an agent that misread a remote could push to any of them, and `admin:public_key` would
+//! let one add a key to the account — access that outlives the sandbox and appears nowhere in
+//! skein.
 //!
-//! What replaces it is two credentials with different shapes:
+//! What a box holds instead is two credentials with different shapes:
 //!
 //! * **read** — a read-only credential (`contents: read` + `metadata: read`): a per-owner App
 //!   installation token, or the optional cross-repo read PAT. It is delivered as a FILE the host
@@ -69,38 +69,35 @@
 //! There is no opt-out: the `fleet` scope, which kept the proxy and the account-wide token, was
 //! removed on 2026-12-10 (SKEIN-1643).
 //!
-//! It is also no longer only a fleet→GitHub wall. A box's token file used to be readable by every
-//! other box — same uid, and every box's state directory in view — so scoping one box was worth
-//! whatever the *least* careful box in the fleet did. [`crate::fleet::session_script`] now gives each
-//! box a mount namespace in which no other box's directory exists, which is what makes a per-box
-//! token mean per-box. Two exceptions, both deliberate and both named: the workshop box opts out
-//! (see [`crate::fleet::box_is_privileged`]), and the credential helper still cannot contain
-//! anything *within* a box — which is what the ticks above cannot change.
+//! It is a wall between boxes too. Every box has the same uid, so a token file another box could
+//! see would make scoping one box worth whatever the *least* careful box in the fleet did.
+//! [`crate::fleet::session_script`] gives each box a mount namespace in which no other box's
+//! directory exists, which is what makes a per-box token mean per-box. Two exceptions, both
+//! deliberate and both named: the workshop box opts out (see [`crate::fleet::box_is_privileged`]),
+//! and the credential helper still cannot contain anything *within* a box — which is what the ticks
+//! above cannot change.
 //!
-//! **How this module reaches GitHub: through [`crate::github`], and through nothing else.** It used
-//! to have its own curl wrapper — a `--config` document for the JWT, a spawn, a JSON parse — which
-//! was the second copy of a client that already existed, and the poorer copy of it. Three things it
-//! did not have, each one bought by a live failure over there:
+//! **How this module reaches GitHub: through [`crate::github`], and through nothing else.** That
+//! client gives it three things a client of its own would have to get right again:
 //!
-//! * **The HTTP status.** It never asked for one, so "is this an error" was guessed from the body:
-//!   a `message` and neither a `token` nor an `id`. GitHub's refusals routinely carry an `id`, and
-//!   one of those came back as *success* — which [`check_token`] then read as a live token that has
-//!   lost its push rights, an answer that discards a working credential.
-//! * **The request body off argv.** It spent one as `-d <body>`, readable by every process on the
-//!   host, in the same call whose credential the `--config` document beside it existed to hide.
-//! * **The rate-limit hold, and a deadline skein can describe.** `--max-time 20` ends a call; it
-//!   cannot tell anyone whether GitHub said nothing or was still talking, and it does not stop the
+//! * **The HTTP status.** "Is this an error" is read from the status, never guessed from the body:
+//!   GitHub's refusals routinely carry an `id`, and a body read as *success* would have
+//!   [`check_token`] call a live token one that has lost its push rights, an answer that discards
+//!   a working credential.
+//! * **The request body off argv.** A body passed as `-d <body>` would be readable by every process
+//!   on the host, in the same call whose credential is kept off it.
+//! * **The rate-limit hold, and a deadline skein can describe.** A bare `--max-time` ends a call
+//!   but cannot tell anyone whether GitHub said nothing or was still talking, and does not stop the
 //!   next doomed request from being sent.
 //!
-//! So an App-token mint now waits behind the same hold as the review queue, is cut off by the same
+//! So an App-token mint waits behind the same hold as the review queue, is cut off by the same
 //! deadline with the same sentence, and reads GitHub's status rather than sniffing its body.
 //!
 //! ## Layout
 //!
-//! One file per question, and this one is wiring: every name that resolved as `crate::gitgate::X`
-//! before the split still does, through the `pub use` of each file below, at the visibility it
-//! had. Tests sit in a `mod tests` beside the code they test; helpers two files share are in
-//! `testkit.rs`.
+//! One file per question, and this one is wiring: every name is reachable as `crate::gitgate::X`,
+//! through the `pub use` of each file below. Tests sit in a `mod tests` beside the code they test;
+//! helpers two files share are in `testkit.rs`.
 
 use crate::secret::Secret;
 use serde::{Deserialize, Serialize};

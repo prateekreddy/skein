@@ -4,7 +4,7 @@
 // `door.close()`, same 100×100ms poll, same `srv.kill(); throw` — and the same three paragraphs of
 // comment pasted with them, so the subtle part (the inherited socket) was explained six times and
 // owned by nobody. What actually differed between the copies was the environment, which is the one
-// thing that belongs to a suite: its registry, its stubbed `sbx`, its fake GitHub. So that is the
+// thing that belongs to a suite: its registry, its fleet root, its fake GitHub. So that is the
 // argument, and everything around it lives here.
 //
 // `lift.mjs` already makes this case for `openDoor` and `serverBinary` — one copy of a subtle thing
@@ -460,6 +460,12 @@ export async function startServer({ door, env = {}, token = "", cwd = REPO, trie
   // `program` is an argv to run in the server's place — `restart.mjs` runs the doorway, which then
   // runs the server — and it gets every pin above, because what it starts inherits them.
   const [bin, ...args] = program || [serverBinary()];
+  // A box start runs `skein box-start` from the fleet's installed skein, and this fixture fleet has
+  // none installed: the `skein` built beside the server is the one under test
+  // (`fleet::boxstart::box_start_bin`). A suite or runner that names one keeps it.
+  if (!spawnEnv.SKEIN_BOX_START_BIN) {
+    spawnEnv.SKEIN_BOX_START_BIN = path.join(path.dirname(program ? serverBinary() : bin), "skein");
+  }
   const srv = spawn(bin, args, {
     cwd,
     stdio: door.stdio,

@@ -73,8 +73,8 @@ pub enum ScopeStatus {
 
 /// Which credential a box actually receives — the answer to "can boxes push at all".
 ///
-/// Every box is scoped, so a box holds a credential of its own or nothing: the account-wide token a
-/// box used to keep when scoping was off, or not yet served, went with the switch (SKEIN-1643).
+/// Every box is scoped, so a box holds a credential of its own or nothing: there is no account-wide
+/// token to fall back to (SKEIN-1643).
 #[derive(Debug, Clone, PartialEq)]
 pub enum BoxCredential {
     /// Nothing is set up to issue one, so skein places no GitHub credential in a box at all. (What
@@ -193,11 +193,8 @@ mod tests {
 
     /// The slug is read from the repo's remote, in either spelling GitHub accepts.
     ///
-    /// This used to pin a different bug: reading only `repo.source` called an adopted-in-place repo
-    /// "not GitHub", so the launcher placed no token while *also* unsetting the account `GH_TOKEN`
-    /// and covering the ssh-agent — leaving the repo nothing to push with at all. Adoption is gone
-    /// and `source` is always a remote, so what is left to hold is that both URL forms resolve: an
-    /// SSH remote is not a repository skein may decline to recognise.
+    /// Both URL forms resolve: an SSH remote is not a repository skein may decline to recognise,
+    /// and a repository read as "not GitHub" gets no token, which leaves it nothing to push with.
     #[test]
     fn the_slug_comes_from_the_repos_remote_in_either_url_form() {
         for source in [
@@ -218,7 +215,7 @@ mod tests {
 
     #[test]
     fn a_repo_with_no_remote_anywhere_has_nowhere_to_push() {
-        // The one case the old behaviour got right, and it must stay right: no URL and no origin is
+        // No URL and no origin is
         // genuinely no GitHub identity, so no token is the honest answer rather than a missing one.
         //
         // Pinned through `fresh_home`, because a repo with no source sends `repo_slug` down

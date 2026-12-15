@@ -2682,6 +2682,42 @@ mod tests {
         );
     }
 
+    /// A failed ask serves the last good answer, and an empty answer is an answer.
+    ///
+    /// Moved here from the `sbx ls` listing it was written for (SKEIN-1513), because the behaviour
+    /// is the gate's and the liveness sweep and the resource figures still lean on it: a failure
+    /// must not report the fleet gone, or the board blanks itself on one slow tick.
+    #[test]
+    fn a_failed_ask_serves_the_last_good_answer_and_an_empty_one_replaces_it() {
+        // A minute, so nothing here ages out mid-test: what is under test is which answer the gate
+        // hands back, not when it decides to ask again. Every `get` is preceded by an `invalidate`,
+        // so nothing carries between cases.
+        let long = Duration::from_secs(60);
+        static GATE: Gate<Vec<String>> = Gate::new();
+        GATE.invalidate();
+
+        assert_eq!(
+            GATE.get(long, || Some(vec!["live-box".into()]))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(!GATE.degraded());
+
+        GATE.invalidate();
+        assert_eq!(GATE.get(long, || None).unwrap()[0], "live-box");
+        assert!(GATE.degraded());
+
+        // An empty answer replaces last-known-good, and what was there does not come back the next
+        // time the ask fails.
+        GATE.invalidate();
+        assert!(GATE.get(long, || Some(vec![])).unwrap().is_empty());
+        assert!(!GATE.degraded());
+        GATE.invalidate();
+        assert!(GATE.get(long, || None).unwrap().is_empty());
+        assert!(GATE.degraded());
+    }
+
     /// The exception, and why it is one: `invalidate` means skein has just *changed* the thing being
     /// asked about, so the remembered answer is wrong rather than merely old. Serving it while a
     /// refresh ran behind would show a box as stopped immediately after starting it.

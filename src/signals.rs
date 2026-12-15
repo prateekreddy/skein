@@ -172,7 +172,7 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     }
     // The engine's own word first: it is the one source that saw the moment rather than inferring
     // it (SKEIN-1360), and since SKEIN-1580 it decides every state it writes and its own silence.
-    if let Some((status, blocked_kind)) = engine_decides(&engine, edge.as_ref()) {
+    if let Some((status, blocked_kind)) = engine_decides(&engine) {
         return TurnState {
             status: Some(status.to_string()),
             blocked_kind,
@@ -181,11 +181,19 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
             launch,
         };
     }
-    // No word from the engine: a session whose mod did not load (the account's
-    // `tengu_plugin_hooks_modules` off, an older CLI), a state from a newer mod than this build, a
-    // `done` edge, or nothing at all before a session's first hook. The plugin's command hooks are
-    // what is left, read as written: nothing corrects an edge no hook clears (a dialog dismissed
-    // with `Esc`), and the row's `engine_health` says the mod is absent beside it.
+    // No word from the engine: a session with no mod, a state from a newer mod than this build, or
+    // nothing at all before a session's first hook. The plugin's command hooks are what is left,
+    // read as written: nothing corrects an edge no hook clears (a dialog dismissed with `Esc`), and
+    // the row's `engine_health` says the mod is absent beside it.
+    //
+    // **A session with no mod is a fleet that has one** (docs/inventory.md §9.1): every box loads
+    // skein's plugin, and its turn-state hooks, by the launcher's argv, but only the full variant
+    // names the hooks module the mod is (`register.tsx`). A fleet whose plugin switch is off
+    // loads the narrow variant, which carries the hooks and no module (`runtime::box_plugin`,
+    // `probes::plugin_install_under`), and an account whose `tengu_plugin_hooks_modules` is cached
+    // off loads no module from either. An older CLI is not one: the depot binds only a Claude Code
+    // at or above the floor that passed `tools/plugin-check.sh`, which loads the module
+    // (`fleet::versions::candidate`).
     TurnState {
         status: edge.map(|(status, _)| status),
         blocked_kind: "",
@@ -322,8 +330,7 @@ pub(crate) fn agent_launch(name: &str) -> Option<AgentLaunch> {
 /// wrote anything after it. Something written later is a session the record knows nothing of: a
 /// person who typed the agent's command into the shell the exit left. Then the record is history,
 /// and the engine or the hooks decide as before. A `started` record decides nothing: a process
-/// that is running says its own state. And `done` on the hook edge is a person's verdict, left to
-/// the edge as [`engine_decides`] leaves it.
+/// that is running says its own state.
 ///
 /// The edge is taken as written ([`edge_as_written`]), not as [`status_edge`] believes it: an
 /// old `working` is not believed as a state, and is still something written after the exit.
@@ -339,7 +346,7 @@ fn launch_decides(
     if launch.agent != agent || !launch.gone() {
         return false;
     }
-    if edge.is_some_and(|(status, at)| status == "done" || *at > launch.at) {
+    if edge.is_some_and(|(_, at)| *at > launch.at) {
         return false;
     }
     let beaten_since = match engine {
@@ -668,19 +675,11 @@ pub fn engine_session(name: &str) -> Option<(String, bool)> {
 /// the row says exactly that, `not-reporting`, rather than the hooks' or the registry's guess:
 /// a stale engine on a live box used to fall back to the inference, and with nothing written
 /// recently that read as `idle` while the box might be at work.
-///
-/// `done` on the hook edge is a person's verdict about the box, which the engine cannot contradict.
-fn engine_decides(
-    engine: &EngineRead,
-    edge: Option<&(String, i64)>,
-) -> Option<(&'static str, &'static str)> {
+fn engine_decides(engine: &EngineRead) -> Option<(&'static str, &'static str)> {
     let sig = match engine {
         EngineRead::Absent => return None,
         EngineRead::Fresh(sig) | EngineRead::Stale(sig) => sig,
     };
-    if edge.is_some_and(|(status, _)| status == "done") {
-        return None;
-    }
     if let EngineRead::Stale(_) = engine {
         return Some(match sig.state.as_str() {
             "ended" => ("ended", ""),
@@ -713,8 +712,7 @@ pub use crate::registry::NOT_REPORTING;
 /// is never restarted on an inference. `None` when the engine says nothing this build reads, which
 /// such a decision must treat as not knowing.
 pub fn engine_turn_state(name: &str) -> Option<String> {
-    engine_decides(&engine_signal(name), status_edge(name).as_ref())
-        .map(|(status, _)| status.to_string())
+    engine_decides(&engine_signal(name)).map(|(status, _)| status.to_string())
 }
 
 /// Whether skein's mod is reporting for this box, said quietly beside the row: [`mod_load`] as the
@@ -841,10 +839,10 @@ pub(crate) fn status_edge(name: &str) -> Option<(String, i64)> {
     // process dies mid-turn (crash/OOM: no hook fires again), "working" would otherwise stick to a
     // Running sandbox forever and the user would dutifully leave it alone. Past the threshold,
     // fall back to liveness ("live": sandbox up, no agent claim) — the next real turn event
-    // rewrites the file and the state snaps back. Outcome states (waiting/needs-input/error/
-    // ended/done) stay sticky: they describe how the turn ENDED, and age is expected.
+    // rewrites the file and the state snaps back. Outcome states (waiting/blocked/error/ended)
+    // stay sticky: they describe how the turn ENDED, and age is expected.
     // `at` is 0 for an edge with no readable time, which is believed as it always was.
-    let busy = matches!(status.as_str(), "working" | "running" | "compacting");
+    let busy = matches!(status.as_str(), "working" | "compacting");
     if busy && at != 0 && Utc::now().timestamp() - at > 45 * 60 {
         return None;
     }

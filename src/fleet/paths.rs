@@ -9,7 +9,7 @@ use super::*;
 /// both, so a root beneath either would be visible only from inside the box that owns it — and the
 /// tmux socket and anchor pidfile that skein reads from outside live in this root.
 ///
-/// `$SKEIN_FLEET_ROOT` overrides it, in the same spirit as `$SKEIN_LS_CMD` and `$SKEIN_LAUNCH_CMD`:
+/// `$SKEIN_FLEET_ROOT` overrides it, in the same spirit as `$SKEIN_LAUNCH_CMD`:
 /// `/boxes` needs root to create, so without this seam the launch path could only ever be exercised
 /// against a real sandbox — which is precisely the part that kept going untested.
 pub fn fleet_root() -> String {

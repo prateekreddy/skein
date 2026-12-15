@@ -60,8 +60,7 @@ fn start_and_read(
         .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
     plant_claude_rollout();
     let sandbox_home = sandbox_home_with_agent(&root);
-    pins.set("HOME", &sandbox_home)
-        .set("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"));
+    pins.set("HOME", &sandbox_home);
     let mut config = load_config();
     config.fleet_sandbox = FLEET.into();
     config.holds_repos = workshop;

@@ -33,7 +33,6 @@ import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mj
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
-import { writeExecutable } from "./harness/executable.mjs";
 
 const API_TOKEN = "i".repeat(64);
 const FLEET = "skein-inbox-fleet";
@@ -78,10 +77,6 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{
   id: "alpha", source: "/src/alpha", work: path.join(root, "work", "alpha"), store: path.join(root, "store", "alpha"),
   agent: "claude", check: "", plane_project: PROJECT, sync_connection: "t", review_queue: false,
 }]));
-const bin = path.join(root, "bin");
-fs.mkdirSync(bin);
-const sbx = path.join(bin, "sbx");
-writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
 fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
 fs.mkdirSync(path.join(fleet, BOX), { recursive: true });
 const listener = net.createServer(c => c.destroy());
@@ -127,10 +122,6 @@ const { log } = await startServer({
   env: {
     SKEIN_HOME: home,
     SKEIN_FLEET_ROOT: fleet,
-    SKEIN_LS_CMD: `${sbx} ls --json`,
-    PATH: `${bin}:${process.env.PATH}`,
-    // Set and empty, so a server started inside a box does not add that box to the fixture's fleet.
-    SKEIN_SELF: "",
   },
 });
 
@@ -548,9 +539,12 @@ await page.evaluate(() => loadQueue());
 // What would make this fail: `rule` rows dropped (no kind the Inbox knew), the rule before or
 // after not shown, the box's markup rendered rather than shown, or the reason left out.
 await check("a box's ask to change a rule shows the box, the rule before and after, and its reason", async () => {
-  if (!(await until(async () => (await rows()).length === 2))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
-  const tags = await page.locator("#inboxlist .qrow .tag").allInnerTexts();
-  if (JSON.stringify(tags.map(t => t.toLowerCase())) !== JSON.stringify(["standing rule", "standing rule"])) throw new Error(`tags: ${JSON.stringify(tags)}`);
+  // Waited for by what the rows are, not how many: the stubbed stream can draw the section
+  // before's two rows for a second after this one's queue (`streamFromRoutes`, SKEIN-1973).
+  const tags = async () => (await page.locator("#inboxlist .qrow .tag").allInnerTexts()).map(t => t.toLowerCase());
+  if (!(await until(async () => JSON.stringify(await tags()) === JSON.stringify(["standing rule", "standing rule"])))) {
+    throw new Error(`tags: got ${JSON.stringify(await tags())}, want ["standing rule","standing rule"]`);
+  }
   await page.locator("#inboxlist .qrow").first().click();
   if (!(await until(async () => (await detail.locator(".idafter").count()) === 1))) throw new Error(`detail: ${await detail.innerText()}`);
   if (await detail.locator(".idbox").first().innerText() !== BOX) throw new Error("the box is not named");
@@ -822,8 +816,17 @@ await check("a sign-in that did not take keeps the item, and says what the serve
   if ((await rows()).length !== 1) throw new Error(`rows: ${JSON.stringify(await rows())}`);
 });
 
-// What would make this fail: health not read again when the terminal closes (the item would stay
-// for up to 20 seconds, saying nothing), or the outcome not said once its item has gone.
+// What would make this fail: the queue not read again when the terminal closes (the item would
+// stay until the next read, saying nothing), health not read again then (no notice), or the outcome
+// not said once its item has gone.
+//
+// Two reads end the sign-in, and the page draws each as it lands: the queue's, which takes the
+// item away, and health's, after which the outcome is said (`ibLogin`). Health is the real
+// server's, so on a loaded runner it lands after the queue. And the stubbed stream can draw the
+// queue from before the sign-in for a second after (`streamFromRoutes`): its read began before the
+// stub changed, and the page takes a stream's queue as the newest. With health live the old login
+// row is hidden, so the page is calm under the old headline. So the headline and the notice are
+// each waited for, not read the moment the item goes (SKEIN-1973).
 await check("a sign-in that worked takes the item away at once and says so", async () => {
   await detail.locator(".opt", { hasText: "Log in to claude" }).click();
   if (!(await until(loginOpen))) throw new Error("no login terminal is on screen");
@@ -832,11 +835,13 @@ await check("a sign-in that worked takes the item away at once and says so", asy
   fakeQueue = [];
   fakeStanding = { standing: "calm" };
   await loginEnds("every new box inherits this claude login, and 1 existing box(es) now hold it: alpha-main");
-  if (!(await until(async () => (await page.locator(".icalm").count()) === 1, 3000))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
-  if (JSON.stringify(await headline()) !== JSON.stringify(["nothing waiting", "skein", 0])) throw new Error(`headline: ${JSON.stringify(await headline())}`);
-  const notes = await page.locator("#notices .ntext").allInnerTexts();
-  if (!notes.includes("Signed in to claude: every new box inherits this claude login, and 1 existing box(es) now hold it: alpha-main.")) {
-    throw new Error(`notices: ${JSON.stringify(notes)}`);
+  if (!(await until(async () => (await page.locator(".icalm").count()) === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  const calm = JSON.stringify(["nothing waiting", "skein", 0]);
+  if (!(await until(async () => JSON.stringify(await headline()) === calm))) throw new Error(`headline: got ${JSON.stringify(await headline())}, want ${calm}`);
+  const want = "Signed in to claude: every new box inherits this claude login, and 1 existing box(es) now hold it: alpha-main.";
+  const notes = () => page.locator("#notices .ntext").allInnerTexts();
+  if (!(await until(async () => (await notes()).includes(want)))) {
+    throw new Error(`notices: got ${JSON.stringify(await notes())}, want one saying ${JSON.stringify(want)}`);
   }
 });
 

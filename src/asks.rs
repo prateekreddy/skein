@@ -212,12 +212,14 @@ pub fn asks_dir() -> String {
     format!("{}/.skein/asks", crate::fleet::fleet_root())
 }
 
+/// The root of the question drop-boxes boxes filed in before the outbox. skein reads none of them,
+/// and no box started now is given one.
 pub(crate) fn requests_dir() -> String {
     format!("{}/requests", asks_dir())
 }
 
-/// One box's drop-box, spelled once so what removes it with the box is what reads it
-/// (`fleet::disk`'s `box_side_state`).
+/// One box's old question drop-box, spelled once so what sweeps it when the box departs
+/// (`fleet::disk`'s `box_side_state`) cannot drift from the layout.
 pub(crate) fn box_requests_dir(box_name: &str) -> String {
     format!("{}/{box_name}", requests_dir())
 }
@@ -982,8 +984,8 @@ mod tests {
 
     /// **A kind no judge reads is refused with a reason, never taken as a question** (SKEIN-1517).
     ///
-    /// `inbox::copy_box` hands this judge every envelope no other kind reads. Since slice 8 every
-    /// kind in `outbox::KINDS` has its own judge, so no envelope a box writes reaches here as
+    /// `inbox::copy_box` hands this judge every envelope no other kind reads. Every kind in
+    /// `outbox::KINDS` has its own judge, so no envelope a box writes reaches here as
     /// anything but a question or a withdrawal; a kind added to `KINDS` before its judge would, and
     /// this is the line that keeps it from being asked of the owner. The envelope is made by hand,
     /// since `outbox::read_envelope` refuses a kind outside `KINDS` before any judge sees it.
@@ -1244,8 +1246,8 @@ mod tests {
     /// **The owner's own words answer a question that offered options**, and an answer is still
     /// one line of at most [`MAX_BYTES`] (SKEIN-1466).
     ///
-    /// What would make it fail: `answer` refusing a label the question did not offer again, which
-    /// it did until SKEIN-1466; or the one-line, empty or [`MAX_BYTES`] checks dropped, so that a
+    /// What would make it fail: `answer` refusing a label the question did not offer; or the
+    /// one-line, empty or [`MAX_BYTES`] checks dropped, so that a
     /// refused reply below is recorded and the second answer is refused as already given.
     #[test]
     fn the_owners_own_words_answer_a_question_that_offered_options() {

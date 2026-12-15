@@ -1189,7 +1189,6 @@ mod tests {
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         crate::tracking::upsert_connection(Some("ours"), "ours", "https://plane.example", None)
             .unwrap();
         save_repos(&[Repo {

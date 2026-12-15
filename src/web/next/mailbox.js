@@ -2,16 +2,18 @@
 //
 // The messages boxes hand each other, and the ones skein delivered, as `GET /api/mailbox` lists
 // them: newest first, across every repo's store and every box's own inbox (src/mailbox.rs). Off the
-// main path: a dialog opened from the palette, read while it is open and every five seconds after,
-// since nothing pushes mail to the page: boxes write their messages, and the "seen by" marks, into
-// the store themselves, so no write of skein's could name `/api/mailbox` on the event stream, and
-// noticing them would take a watcher on every repo's store kept for one dialog (SKEIN-1938). Nothing is sent from here — the current cockpit's send and
-// broadcast are not carried over (docs/designs/cockpit-swap.md, step 1 item 7).
+// main path: a dialog opened from the palette, read when it opens and again when the event stream
+// names `/api/mailbox` (`NX_STALE`, boot.js). Boxes write their messages, and the "seen by" marks,
+// into the store themselves, so no write of skein's names it: the stream's producer looks at the
+// mailbox's files every four seconds while a page is open, a `stat` of each and no read
+// (`mailbox::mark`, SKEIN-1523), and this reads them only when that look says something moved.
+// Nothing is sent from here — the current cockpit's send and broadcast are not carried over
+// (docs/designs/cockpit-swap.md, step 1 item 7).
 //
 // What each row says is cockpit/src/mailbox.mjs's; this draws it. `sender` is the server's: "you"
 // for what skein delivered, and a box's own claim, said to be unchecked, for the rest.
 const MB = { open: false, rows: undefined, err: "" };
-let mbPoll = null, mbTicket = 0;
+let mbTicket = 0;
 const mbEl = document.createElement("div");
 mbEl.id = "mailbox";
 mbEl.className = "rpover";
@@ -26,13 +28,11 @@ function openMailboxReader() {
   mbEl.hidden = false;
   renderMailbox();
   loadMailboxReader();
-  if (!mbPoll) mbPoll = setInterval(loadMailboxReader, 5000);
 }
 function closeMailboxReader() {
   MB.open = false;
   mbEl.hidden = true;
   mbEl.innerHTML = "";
-  if (mbPoll) { clearInterval(mbPoll); mbPoll = null; }
   // An answer still on its way is for a dialog that is gone.
   mbTicket++;
 }

@@ -18,8 +18,7 @@ this tree has:
   * `.set(NAME, VALUE)`, which is `EnvPins::set` (`src/testutil.rs`, `tests/common/mod.rs`, the
     server binary's own copy) and anything else with that shape — a one-argument `.set(x)` is a
     `Cell` and is not read;
-  * `remove_var(NAME)` and `.unset(NAME)`;
-  * `.pin(NAME, VALUE)`, `tests/fleet_move.rs`'s pass-through to `EnvPins::set`.
+  * `remove_var(NAME)` and `.unset(NAME)`.
 
 `Command::env("PATH", …)`, `.envs(…)` and `--setenv PATH …` are NOT judged: they reach one child,
 not the process, and a child given a PATH with no shell on it is that test's own business.
@@ -95,7 +94,6 @@ WRITERS = {
     ("src/testutil.rs", "set"): "`EnvPins::set` itself; every `.set(\"PATH\", …)` call is judged",
     ("src/testutil.rs", "unset"): "`EnvPins::unset` itself; every `.unset(\"PATH\")` call is judged",
     ("tests/common/mod.rs", "put"): "the one writer behind `tests/common`'s `EnvPins::set` and its `Drop`",
-    ("tests/fleet_move.rs", "pin"): "`Staged::pin`, a pass-through to `EnvPins::set`; every `.pin(…)` call is judged",
     ("src/bin/skein.rs", "drop"): "two tests' `PutBack`, restoring `$SKEIN_HOME` and `$SKEIN_FLEET_ROOT`",
     ("src/bin/skein-server/main.rs", "set"): "the server binary's own `EnvPins::set`; its calls are judged",
     ("src/bin/skein-server/main.rs", "drop"): "the server binary's own `EnvPins` putting back what was there",
@@ -103,7 +101,7 @@ WRITERS = {
 
 # Methods that write the variable they are handed, judged at every call as `.set` is: each generic
 # writer above that callers reach by a method name of its own must have that name here.
-METHODS = ("set", "unset", "pin")
+METHODS = ("set", "unset")
 
 FN = re.compile(r"\bfn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)")
 CALL = re.compile(
@@ -502,7 +500,7 @@ def judge(raw, rel, whole, tree):
             line = text.count("\n", 0, m.start()) + 1
             args, _ = call_args(text, m.end())
             removal = m.group("free") == "remove_var" or m.group("method") == "unset"
-            if m.group("method") in ("set", "pin") and len(args) != 2:
+            if m.group("method") == "set" and len(args) != 2:
                 continue
             if not args:
                 continue
@@ -602,7 +600,6 @@ fn loop_with_path() {
         std::env::remove_var(var);
     }
 }
-fn pinned() { staged.pin("PATH", &*dir); }
 fn removed() { std::env::remove_var("PATH"); }
 fn unset() { pins.unset("PATH"); }
 fn unread_name(name: &str) { std::env::set_var(name, ""); }
@@ -635,7 +632,6 @@ SELF_CHECK_EXPECT = {
     "ambiguous_const": False,
     "loop_names": None,
     "loop_with_path": False,
-    "pinned": False,
     "removed": False,
     "unset": False,
     "unread_name": False,

@@ -32,15 +32,15 @@ tested less than the line the person runs.
   tunnel the warden says it ended is ended only when nothing holds its port
   (`src/machine/tunnel.rs:380`).
 - A setting or a first-run question that picks the warden or the prompt. Which route a tunnel takes
-  is detected (`src/warden_client.rs:838`).
+  is detected (`src/warden_client.rs:837`).
 - A prompt that only says what to type. Every prompt carries the command, why skein wants it, and
-  what happens if the person declines (`src/warden_client.rs:808`).
+  what happens if the person declines (`src/warden_client.rs:807`).
 
 **Enforced at.**
 
-- `src/warden_client.rs:1145`: the fleet's create and destroy are shown to the person, and are never
+- `src/warden_client.rs:1144`: the fleet's create and destroy are shown to the person, and are never
   sent to the warden.
-- `src/warden_client.rs:1334`: every prompt carries all three parts.
+- `src/warden_client.rs:1333`: every prompt carries all three parts.
 - `src/machine/tunnel.rs:625`: a forgotten machine's tunnel counts as ended only once nothing
   holds its port, and the person's line carries the near end the page watches.
 - `tests/warden_roundtrip.rs`: the real warden binary records, lists, and answers 404 for the

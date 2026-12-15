@@ -49,14 +49,12 @@ pub fn skein_home() -> PathBuf {
 /// gives on the sandbox side: a credential put in the right place is covered by having been put
 /// there, and [`crate::secret::write`] refuses a path with no `private` component, so the next
 /// credential cannot be written beside `config.json` by forgetting. Each module still names its own
-/// file under here; `volume::private::MOVED` is the one list of what moved in, for the start-up
-/// move.
+/// file under here.
 pub fn private_dir() -> PathBuf {
     private_dir_in(&skein_home())
 }
 
-/// [`private_dir`] for a volume that is not this process's `$SKEIN_HOME` — a restore's target, or
-/// the start-up move handed the home it is moving.
+/// [`private_dir`] for a volume that is not this process's `$SKEIN_HOME` — a restore's target.
 pub fn private_dir_in(home: &std::path::Path) -> PathBuf {
     home.join("private")
 }

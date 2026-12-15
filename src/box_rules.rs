@@ -1644,8 +1644,8 @@ mod tests {
     /// ask as waiting and before it takes the lock its records are appended under
     /// ([`WHILE_ANSWERING`]), until the other is there too or a moment has passed.
     ///
-    /// What would make it fail: the ask's answer read only before the lock, as it was before
-    /// SKEIN-1564: both accepts read it waiting, both append, and the rule is added twice.
+    /// What would make it fail: the ask's answer read only before the lock (SKEIN-1564): both
+    /// accepts read it waiting, both append, and the rule is added twice.
     #[test]
     fn two_accepts_of_one_rule_ask_sent_at_once_add_the_rule_once() {
         use std::sync::{Arc, Condvar, Mutex};
