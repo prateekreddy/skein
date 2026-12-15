@@ -775,7 +775,7 @@ which is reached solely when `pump_pty` returned a child's exit code.
 >   * **The box terminal's PTY cap — W → C.** `pty_limit_reached` quotes the limit and promises the
 >     pane comes back (`src/bin/skein-server/terminal.rs:284`); the refusal closes with `AFTER_WAIT_PTY`
 >     (`src/bin/skein-server/terminal.rs:86`); releasing a permit publishes `Tick::PtyFreed`
->     (`src/stream.rs:516`); the server forwards that as `pty-freed` (`src/bin/skein-server/events.rs:67`);
+>     (`src/stream.rs:561`); the server forwards that as `pty-freed` (`src/bin/skein-server/events.rs:67`);
 >     and the page reconnects every pane waiting on it (the old page's `boot.js`), offering no
 >     control, because a control beside a promise to come back is an invitation to press something
 >     that was not needed (the old page's `board.js`). Watched, and it recovers unasked.

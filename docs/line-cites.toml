@@ -1972,7 +1972,7 @@ cited_by = ["docs/citations.toml"]
 line = "Since `6e3f703` the sync repo is its own single-plugin marketplace (`plugin marketplace add"
 cited_by = ["docs/citations.toml"]
 
-["src/stream.rs:516"]
+["src/stream.rs:561"]
 line = "pub fn pty_freed() {"
 cited_by = ["docs/recovery-survey.md"]
 
