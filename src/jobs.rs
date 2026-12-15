@@ -63,7 +63,8 @@
 //! `skein-job bump` and `skein_repo`, which shows every box of the repo with its jobs, their places
 //! and when each waiting one is likely to start.
 //!
-//! Not yet: a box moving another box's job of its repo, the owner reordering from the cockpit.
+//! A box moves only its own jobs, and no box coordinates another's (the owner, 2026-12-15).
+//! Not yet: the owner reordering from the cockpit (SKEIN-1890).
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
