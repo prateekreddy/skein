@@ -220,6 +220,10 @@ jobs:
       # registers, and every registered handler no page asks for is declared with why. axum will not
       # list its routes, and the requests are URLs nobody has written yet (SKEIN-246, SKEIN-308).
       - run: tools/gates.sh run route-check
+      # No timer in the page asks an /api/ route on a clock unless a comment says why no event can:
+      # the page is told on the event stream, and the rule is about the next timer somebody writes,
+      # which no browser test can see (SKEIN-1523).
+      - run: tools/gates.sh run poll-check
       # A test starts skein-server only through tests/common, which pins it away from the real warden,
       # and the browser harness pins the server it starts too: rules about a test or a harness edit
       # nobody has written yet (SKEIN-1130).

@@ -313,6 +313,62 @@ pub fn load_mailbox() -> Vec<Message> {
     out
 }
 
+/// A fingerprint of everything [`load_mailbox`] reads — each message file's name, size and
+/// modification time, in every repo's shared mailbox and every box's inbox — taken without reading
+/// a message (SKEIN-1523). It moves when a message arrives, goes, or is written again (a box's
+/// "seen by" mark), so the event stream can tell a page with the mailbox open to read it again,
+/// in place of the page reading every message every five seconds. And the boxes the registry has,
+/// by name: a box that goes marks the messages to it as to a box that no longer exists, with no
+/// message file changing ([`Message::recipient_gone`]).
+///
+/// `symlink_metadata`, so a link a box planted is fingerprinted as the link and never followed.
+pub fn mark() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut seen: Vec<(PathBuf, u64, i128)> = Vec::new();
+    let mut look = |dir: &Path| {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            let at = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(-1, |d| d.as_nanos() as i128);
+            seen.push((p, meta.len(), at));
+        }
+    };
+    for store in all_stores() {
+        look(&store.join("mailbox"));
+    }
+    if let Ok(boxes) = fs::read_dir(crate::fleet::box_state_root()) {
+        for b in boxes.flatten() {
+            look(&b.path().join("inbox"));
+        }
+    }
+    seen.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    seen.hash(&mut h);
+    // The boxes `registry::all_sandboxes` lists, by their reports directories' names, without
+    // reading the entry each holds.
+    let mut boxes: Vec<std::ffi::OsString> = fs::read_dir(crate::reports::reports_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    boxes.sort();
+    boxes.hash(&mut h);
+    h.finish()
+}
+
 /// Flag each message addressed to one box the registry no longer has ([`Message::recipient_gone`]):
 /// every box with reports of its own (`registry::all_sandboxes`), so one the launcher started and
 /// nothing has destroyed.
@@ -1073,6 +1129,74 @@ mod tests {
     #[allow(unused_imports)]
     use crate::kit::ensure_store;
     use crate::repos::{save_repos, Repo};
+
+    /// **The mailbox's mark moves with what the reader would show, and only then** (SKEIN-1523).
+    /// The event stream tells a page with the mailbox open to read it again when this moves, so a
+    /// mark that misses a change is a message the open reader never shows.
+    ///
+    /// Made to fail by: the shared mailbox left out (a box's message arrives unseen), the box
+    /// inboxes left out (skein's own message arrives unseen), the size or the time left out of
+    /// the fingerprint (a "seen by" mark rewritten at the same name is unseen), the registry's
+    /// boxes left out (a recipient going is unseen), and a mark that moves on every look (the same
+    /// mailbox twice is news).
+    #[test]
+    fn the_mailbox_mark_moves_when_a_message_arrives_changes_or_goes() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let store = home.join("store");
+        std::fs::create_dir_all(store.join("mailbox")).unwrap();
+        std::fs::write(store.join("sandboxes.json"), r#"{"web-main":{"at":"x"}}"#).unwrap();
+        crate::testutil::register_store(&store, &["web"]);
+
+        let empty = mark();
+        assert_eq!(mark(), empty, "nothing changed, and the mark moved");
+        let msg = store.join("mailbox/one.json");
+        std::fs::write(
+            &msg,
+            r#"{"from":"web-other","to":"web-main","kind":"note","body":"hi","ts":"2026-01-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+        let one = mark();
+        assert_ne!(
+            one, empty,
+            "a box's message arrived and the mark did not move"
+        );
+        // A box marks it seen: the same name, written again, longer.
+        std::fs::write(
+            &msg,
+            r#"{"from":"web-other","to":"web-main","kind":"note","body":"hi","ts":"2026-01-01T00:00:00Z","seen_by":["web-main"]}"#,
+        )
+        .unwrap();
+        let seen = mark();
+        assert_ne!(seen, one, "a message written again did not move the mark");
+        send_message("web-main", "note", "from you").expect("delivered");
+        let yours = mark();
+        assert_ne!(
+            yours, seen,
+            "skein's own message arrived and the mark did not move"
+        );
+        std::fs::remove_file(&msg).unwrap();
+        let gone = mark();
+        assert_ne!(gone, yours, "a message went and the mark did not move");
+        // A box the registry has comes and goes: the messages to it are marked as to a box that
+        // no longer exists, or no longer so, with no message file changing.
+        let reports = std::path::PathBuf::from(crate::reports::reports_dir()).join("web-other");
+        std::fs::create_dir_all(&reports).unwrap();
+        let there = mark();
+        assert_ne!(
+            there, gone,
+            "a box arrived in the registry and the mark did not move"
+        );
+        std::fs::remove_dir_all(&reports).unwrap();
+        assert_eq!(
+            mark(),
+            gone,
+            "a box went from the registry and the mark did not move back"
+        );
+    }
 
     /// **A name that would climb out of the state directory is refused where it enters**
     /// (SKEIN-537). [`owner_inbox`] joins the name onto a path and takes a checked [`Name`], so

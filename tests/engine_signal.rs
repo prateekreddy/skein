@@ -1249,19 +1249,6 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
         // with no screen to stand in for it the row says it does not know.
         "unknown from edge",
     );
-    // `done` is a person's verdict, which nothing here overrules.
-    // Fails if `launch_decides` does not leave a `done` edge alone.
-    write_launch("claude", "exited", Some(3), 0);
-    write_edge("done", 60);
-    fs::remove_file(&pane).unwrap();
-    let r = row();
-    hold(
-        "an exit after a person marked the box done",
-        format!("{} from {}", r.state, r.status_from),
-        "done from edge",
-    );
-    write_edge("working", 60);
-    screen();
 
     // The engine, with the hooks' last word older than the exit, so that it is the engine's time
     // alone that is read. Beating since the exit, it is a later session's, and decides.

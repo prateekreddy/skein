@@ -562,7 +562,9 @@ depends_on = ["config", "fence", "place", "secret", "util", "warden_client"]
 # `config` for one path: `records` reads skein's per-box decision directories under its home, for
 # each kind's answers to the inbox (SKEIN-1517).
 # `state` for a box's inbox path, which `state::boxes` owns (SKEIN-1975).
-depends_on = ["boxfile", "config", "fleet", "registry", "state", "util"]
+# `reports` for one path, the reports directory, whose box names `mark` takes in so a recipient
+# that goes moves the mailbox's fingerprint (SKEIN-1523), without reading each box's entry.
+depends_on = ["boxfile", "config", "fleet", "registry", "reports", "state", "util"]
 
 [current.inbox]
 # Each box's inbox kept equal to skein's records (SKEIN-1517). `asks`, `substrate`, `gitgate`,
@@ -795,7 +797,9 @@ depends_on = ["boxfile", "digest", "probes", "registry", "reports", "util"]
 # `fleet` for the rail's gauges it carries (SKEIN-1523): `FleetResources` and `ClaudeLimits`, the
 # shapes `/api/fleet/resources` and `/api/fleet/claude-limits` answer. Types only; the producer in
 # the server reads them. `board` already names `fleet`, so the edge adds no knot.
-depends_on = ["board", "fleet", "queue"]
+# `reconcile` for `Status`, the shape `/api/reconcilers` answers, which it carries to the Fleet page
+# when a pass ended (SKEIN-1523). `reconcile` depends on nothing, so it cannot reach back.
+depends_on = ["board", "fleet", "queue", "reconcile"]
 
 [current.asks]
 # A box's questions for the fleet's owner (SKEIN-1061), shaped as `gitgate`'s write requests are:

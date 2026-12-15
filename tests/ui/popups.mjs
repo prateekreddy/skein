@@ -487,12 +487,13 @@ await check("with no popup open, \"/\" focuses the rail filter", async () => {
 });
 
 // Closing goes through the popup's own close, not a bare hide: the mailbox's close is the one with
-// a visible side, the poll it stops. Fails if the backdrop click hides it without `closeMailboxReader`.
-await check("a click outside the mailbox closes it the way its × does, stopping its poll", async () => {
+// a visible side, the reader no longer open, so the event stream's `stale /api/mailbox` reads
+// nothing for it (SKEIN-1523). Fails if the backdrop click hides it without `closeMailboxReader`.
+await check("a click outside the mailbox closes it the way its × does, so nothing reads it after", async () => {
   await openPopup("mailbox", () => openMailboxReader());
   await page.mouse.click(BACKDROP.x, BACKDROP.y);
-  const poll = await page.evaluate(() => mbPoll);
-  if (poll !== null) throw new Error(`the poll is still ${poll}`);
+  const open = await page.evaluate(() => MB.open);
+  if (open !== false) throw new Error(`the reader still says it is open: ${open}`);
 });
 
 // The exception. Fails if the sign-in is given a backdrop close like the others.
