@@ -72,14 +72,14 @@ says in as many words that the tree its user works in "is not in the sandbox at 
 stronger than the read-only bind it replaced.
 
 The cover was the second half, and it is built. The launcher is *given* the mount set, tmpfses every
-path in it (`src/fleet/walls.rs:430`) and binds back only the one store this box is entitled to
-(`src/fleet/walls.rs:441`) — the inversion §9.5.2 asks for, not an enumeration. So:
+path in it (`src/fleet/walls.rs:500`) and binds back only the one store this box is entitled to
+(`src/fleet/walls.rs:511`) — the inversion §9.5.2 asks for, not an enumeration. So:
 
 - **across repos, the file boundary holds for a covered box.** Another repo's store, launch specs
   and status are under a tmpfs. It does not hold for an **uncovered** one: a box skein matched to
   no repository has no mount manifest, and that is deliberately read as "no cover" rather than
   "cover with nothing bound back", which would take the box's store away
-  (`src/fleet/walls.rs:415`). A fleet that has not had its boxes restarted onto a current
+  (`src/fleet/walls.rs:485`). A fleet that has not had its boxes restarted onto a current
   launcher is still in the old state.
 - **the box → host code-execution path has lost both of its named instances, and its shape
   survives.** The two host-side git calls this section cited ran against a repo's *working checkout*
