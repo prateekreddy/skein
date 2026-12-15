@@ -50,6 +50,9 @@ use std::path::{Path, PathBuf};
 /// An agent CLI as the depot holds it: one npm prefix per version, holding that one package.
 pub const AGENT_CLI: Kind = Kind {
     name: "agent-cli",
+    at: None,
+    noun: "an agent-cli entry",
+    bookkeeping: &[],
     entry_is_nameable: cli_entry_is_nameable,
     // npm's `bin/<command>` is a relative link into the package, and that is how a prefix says
     // which file the command is.
@@ -65,6 +68,9 @@ pub const AGENT_CLI: Kind = Kind {
 /// A Rust toolchain as the depot holds it: the directory rustup keeps under `toolchains/<name>`.
 pub const RUST_TOOLCHAIN: Kind = Kind {
     name: "rust-toolchain",
+    at: None,
+    noun: "a rust-toolchain entry",
+    bookkeeping: &[],
     entry_is_nameable: toolchain_is_nameable,
     // The fleet's toolchain has none (`find -type l`, 2026-10-30); a relative one inside the entry
     // is harmless, so a future component that adds one is not refused for it.
@@ -81,6 +87,9 @@ pub const RUST_TOOLCHAIN: Kind = Kind {
 /// so it is not in [`CLIS`].
 pub const TYPESCRIPT: Kind = Kind {
     name: "typescript",
+    at: None,
+    noun: "a typescript entry",
+    bookkeeping: &[],
     entry_is_nameable: typescript_entry_is_nameable,
     // npm's `bin/tsc` is a relative link into the package, as an agent CLI's command is.
     links: Links::Internal,
