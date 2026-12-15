@@ -1146,33 +1146,33 @@ cited_by = ["docs/residue.toml"]
 line = "pub fn box_declared(name: &Name) -> std::path::PathBuf {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/fleet/disk.rs:226"]
+["src/fleet/disk.rs:270"]
 line = "// ──────────── the substrate: what skein installs beside the boxes, and what nobody claims ────────"
 cited_by = ["docs/decisions/build-output-stays-in-the-worktree.md"]
 
-["src/fleet/disk.rs:228"]
+["src/fleet/disk.rs:272"]
 line = "// `<fleet root>/.skein` is the one entry in the fleet root that is not a box, and on 2026-09-05 it"
 cited_by = ["docs/decisions/build-output-stays-in-the-worktree.md"]
 
-["src/fleet/disk.rs:401"]
+["src/fleet/disk.rs:445"]
 line = "pub fn substrate_strays() -> Result<Vec<Stray>, String> {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/disk.rs:405"]
+["src/fleet/disk.rs:449"]
 line = "return Err(format!("
 window = "if installed.is_empty() {\u000breturn Err(format!(\u000b\"skein could not work out which directories under {dir} are its own, so it will not \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/disk.rs:406"]
+["src/fleet/disk.rs:450"]
 line = "\"skein could not work out which directories under {dir} are its own, so it will not \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/disk.rs:418"]
+["src/fleet/disk.rs:462"]
 line = "\"skein can see no boxes at all — neither a directory in {root} nor a placement record \\"
 window = "return Err(format!(\u000b\"skein can see no boxes at all — neither a directory in {root} nor a placement record \\\u000bin {places} — so every directory under {dir} would read as belonging to nobody. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/disk.rs:509"]
+["src/fleet/disk.rs:553"]
 line = "return Err(format!(\"unusable box name {name:?}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
