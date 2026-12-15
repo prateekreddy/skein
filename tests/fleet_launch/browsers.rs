@@ -78,7 +78,7 @@ fn run_in_box(name: &str, workshop: bool, agent: &str, report: &str) -> String {
     let _ = fs::remove_file(&report_path);
     let limits = fs::read_to_string(format!(
         "{}/limits.state",
-        box_root(&skein::util::Name::new(name).unwrap())
+        box_state(&skein::util::Name::new(name).unwrap())
     ))
     .unwrap_or_default();
     let _ = Command::new("tmux")
@@ -517,7 +517,7 @@ fn end_box(name: &str, anchor: u32) {
     forget_place(name);
     let limits = fs::read_to_string(format!(
         "{}/limits.state",
-        box_root(&skein::util::Name::new(name).unwrap())
+        box_state(&skein::util::Name::new(name).unwrap())
     ))
     .unwrap_or_default();
     let _ = Command::new("tmux")

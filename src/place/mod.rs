@@ -79,9 +79,8 @@ use std::time::Duration;
 /// that binary [`taken`] is a function returning `None` with nothing behind it: no static, no lock,
 /// no branch on anything.
 ///
-/// [`tests::no_box_can_reach_the_execution_seam_and_a_shipped_skein_has_none`] asserts both halves
-/// against the source, because they
-/// are properties of what the code *is allowed to contain* rather than of what it computes.
+/// `tools/body-check.py` holds both halves, because they are properties of what the code *is
+/// allowed to contain* rather than of what it computes.
 #[cfg(debug_assertions)]
 pub mod seam {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -274,90 +273,10 @@ pub use run::*;
 mod tests {
     use super::*;
 
-    /// **A box cannot reach the execution seam**, and a shipped skein does not have one.
+    /// The seam actually stands in — otherwise `tools/body-check.py`'s rules on it guard nothing.
     ///
-    /// The seam stands in for what a fleet-scope script runs, so anything that could select it from
-    /// outside this process would be ISO-1 deleted and re-spelled under a new name: ISO-1 buys the
-    /// property that a box cannot change what a fleet-scope script resolves to, and `~/.local/bin`
-    /// is bound read-WRITE into every box on a shared uid. A hook a box could set is that property
-    /// gone, with the added insult of being the mechanism that was added to make the tests safe.
-    ///
-    /// Asserted against the source, because both halves are properties of what the module is
-    /// *allowed to contain* rather than of what it computes — the same technique as
-    /// `tests/fleet_create_mounts.rs`.
-    /// A behavioural test cannot cover this: it would have to enumerate the variable names nobody
-    /// has thought of yet, which is the wrong quantifier. This one says "consults nothing".
-    ///
-    /// **What makes this fail**, and it is the obvious change somebody reaches for when a fixture
-    /// is awkward to install: making the executor selectable at runtime — an `std::env::var` in the
-    /// seam, a path it reads, a config key it consults. Any of those, and the first assertion
-    /// fires. Dropping the `debug_assertions` gate fires the second.
-    #[test]
-    fn no_box_can_reach_the_execution_seam_and_a_shipped_skein_has_none() {
-        let source = include_str!("mod.rs");
-        // The module as written, from its declaration to the one that replaces it in a release
-        // build. Bounded rather than "to the end of the file" so the test module below — which
-        // legitimately installs substitutions — is not what gets scanned.
-        let start = source
-            .find("#[cfg(debug_assertions)]\npub mod seam {")
-            .expect("the seam module is gone, or no longer behind `debug_assertions`");
-        // To the module's own closing brace — the first `}` at column 0 after it opens — and not
-        // to the next thing that looks like a boundary. An earlier version of this ended the span
-        // at the release module, and deleting that module silently widened the scan into the test
-        // code below, which reads environment variables for its own reasons: the assertion still
-        // fired, for entirely the wrong reason, and said so in a message about ISO-1.
-        let end = source[start..]
-            .find("\n}\n")
-            .expect("the seam module has no closing brace at column 0")
-            + start;
-        let module = &source[start..end];
-
-        // **It consults nothing.** Every way of asking the world what to do, by the spelling this
-        // codebase uses for it.
-        for reach in [
-            "std::env::var",
-            "env::var",
-            "var_os",
-            "read_to_string",
-            "File::open",
-            "load_config",
-            "fleet_sandbox()",
-            "PATH",
-        ] {
-            assert!(
-                !module.contains(reach),
-                "the execution seam reads `{reach}`, which makes what a fleet-scope script runs \
-                 selectable from outside this process — a box writes into `~/.local/bin` on a \
-                 shared uid, and ISO-1 exists because of it"
-            );
-        }
-
-        // **And the release build has no seam.** Found by its own exact declaration rather than by
-        // where it happens to sit, so deleting it fails here rather than widening the scan above.
-        let ships = source
-            .find("#[cfg(not(debug_assertions))]\npub mod seam {")
-            .expect("nothing replaces the seam in a release build, so a shipped skein has one");
-        let shipped = &source[ships..];
-        let shipped = &shipped[..shipped
-            .find("\n}\n")
-            .expect("the release seam has no closing brace at column 0")];
-        assert!(
-            !shipped.contains("static") && !shipped.contains("Mutex"),
-            "the release build carries the machinery to hold a substitution:\n{shipped}"
-        );
-        assert!(
-            shipped.contains("None"),
-            "the release build's seam does not answer `None`, so it stands in for something:\n\
-             {shipped}"
-        );
-    }
-
-    /// The seam actually stands in — otherwise the two assertions above guard nothing.
-    ///
-    /// Paired with the test above deliberately: "nothing can reach it" is cheap to satisfy by
-    /// having it not work at all, and a guard on a mechanism that does nothing is the shape of the
-    /// tests this repo has been bitten by. This one drives a real fleet-scope `exec` through the
-    /// substitution and reads back what the substitute printed.
+    /// "Nothing can reach it" is cheap to satisfy by having it not work at all, so this drives a
+    /// real fleet-scope `exec` through the substitution and reads back what the substitute printed.
     #[test]
     fn the_seam_stands_in_for_what_a_fleet_scope_command_would_have_run() {
         let _g = crate::testutil::env_lock();

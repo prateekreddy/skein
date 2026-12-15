@@ -948,6 +948,7 @@ const NX = {
   archived: [],       // the archived ones among them, which the rail leaves out (SKEIN-1657)
   archivedNotes: {},  // what the rail says after each archived one's name: moved, moving, archived (SKEIN-1778)
   queue: [],          // /api/queue's `waiting` rows
+  standing: null,     // and its `standing`, which the Inbox's headline and the tab title say
   queueAt: 0,         // when they arrived, so their ages keep advancing
   health: null,       // /api/health, for the logins the Inbox lists (inbox.js, cockpit/src/login.mjs)
   boxesAt: 0,
@@ -1394,7 +1395,8 @@ async function loadInboxLists() {
     readJson("/api/fleet/git-grants").catch(() => null),
     readJson("/api/fleet/rule-asks").catch(() => null),
     readJson("/api/fleet/disk-asks").catch(() => null),
-    // Whose login is dead, which the queue has no row for (cockpit/src/login.mjs).
+    // Whether a login is live and which boxes wait at the sign-in screen (cockpit/src/login.mjs);
+    // a dead login's item is the queue's row.
     readJson("/api/health").catch(() => null),
   ]);
   if (ticket < ibListsDrawn) return;
@@ -1410,8 +1412,9 @@ async function loadInboxLists() {
   renderInbox();
 }
 
-// The fleet's dead logins first, then the queue's items (`loginsAndItems`, cockpit/src/login.mjs).
-const ibItems = () => loginsAndItems(inboxItems(NX.queue), NX.health, localStamp);
+// The queue's dead logins first, then its other items (`loginsAndItems`, cockpit/src/login.mjs): one
+// read, the one the headline's standing was derived from.
+const ibItems = () => loginsAndItems(NX.queue, inboxItems(NX.queue), NX.health, localStamp);
 const ibSelected = items => items.find(i => i.key === IB.sel) || null;
 // An age on the page carries the two numbers it is made of — `age_secs` as observed, and when the
 // page received it — so `tickAges` can re-draw the words alone, every second, with nothing else
@@ -1429,11 +1432,17 @@ function tickAges() {
 setInterval(tickAges, 1000);
 const ibNarrow = () => window.matchMedia("(max-width: 900px)").matches;
 
+// The headline and the tab title are the server's standing, never a count of the rows (SKEIN-1961).
+function ibHeadline() {
+  const h = inboxHeadline(NX.standing);
+  document.title = h.count ? `(${h.count}) skein` : "skein";
+  document.getElementById("inboxsub").textContent = h.sub;
+}
+
 function renderInbox() {
   const items = ibItems();
   const n = items.length;
-  document.title = n ? `(${n}) skein` : "skein";
-  document.getElementById("inboxsub").textContent = n ? `${n} need${n === 1 ? "s" : ""} you` : (NX.queueAt ? "nothing waiting" : "");
+  ibHeadline();
   // A request whose record is not in hand has nothing to press, so the lists are read again when
   // the set of requests changes, and at most every 20 seconds besides.
   const ids = items.filter(i => i.id).map(i => i.key).join(" ");
@@ -7783,7 +7792,7 @@ function palNewBoxIn(id) {
 function palCommands() {
   if (palMode === "new-box") return palNewBoxCommands();
   const places = [
-    { sec: "Places", label: "Inbox", meta: paletteInboxMeta(ibItems()), run: () => go("inbox") },
+    { sec: "Places", label: "Inbox", meta: inboxHeadline(NX.standing).sub, run: () => go("inbox") },
     { sec: "Places", label: "Fleet", run: () => go("fleet") },
     { sec: "Places", label: "Settings", run: () => go("settings") },
     ...SETTING_PAGES.map(p => ({
@@ -8084,10 +8093,12 @@ async function loadQueue() {
     takeQueue(body);
   } catch { /* the last rows stay up */ }
 }
-// The Inbox from `/api/queue` or from the stream's `queue` event, which carries the same body.
+// The Inbox from `/api/queue` or from the stream's `queue` event, which carries the same body: the
+// rows, and the standing derived from them that the headline says (`inboxHeadline`).
 function takeQueue(body) {
   if (!body || !Array.isArray(body.waiting)) return;
   NX.queue = body.waiting;
+  NX.standing = body.standing && typeof body.standing === "object" ? body.standing : null;
   NX.queueAt = Date.now();
   renderAll();
 }

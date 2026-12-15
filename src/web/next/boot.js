@@ -49,10 +49,12 @@ async function loadQueue() {
     takeQueue(body);
   } catch { /* the last rows stay up */ }
 }
-// The Inbox from `/api/queue` or from the stream's `queue` event, which carries the same body.
+// The Inbox from `/api/queue` or from the stream's `queue` event, which carries the same body: the
+// rows, and the standing derived from them that the headline says (`inboxHeadline`).
 function takeQueue(body) {
   if (!body || !Array.isArray(body.waiting)) return;
   NX.queue = body.waiting;
+  NX.standing = body.standing && typeof body.standing === "object" ? body.standing : null;
   NX.queueAt = Date.now();
   renderAll();
 }

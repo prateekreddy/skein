@@ -1,9 +1,11 @@
 // The fleet's agent login, as the Inbox lists it and as its terminal reports it (SKEIN-1725).
 //
-// **Two things in `/api/health` say a login needs the owner.** `expired_logins` is the fleet's own
-// login for a runtime, found dead (`fleet::expired_logins`): every box is handed that login when it
-// starts, so while it is dead a box that starts or restarts has no working one. It is not a check,
-// so `/api/queue` has no row for it, and the Inbox makes one here. The `agent_login` check is a box
+// **Two things say a login needs the owner.** A `login` row on `/api/queue` is the fleet's own
+// login for a runtime, found dead (`fleet::expired_logins`, `queue::Source::Login`): every box is
+// handed that login when it starts, so while it is dead a box that starts or restarts has no
+// working one. Its item is drawn from that row, the read the Inbox's headline (`queue::Standing`)
+// counts, so the two cannot disagree while a login dies or comes back (SKEIN-1964); it was drawn
+// from `/api/health`, read on another clock. The `agent_login` check is a box
 // that will open on Claude Code's sign-in screen (`health::prompts::login_health`); that is a queue
 // row already, a failed check, and its fix starts with "Log in to claude" when the fleet holds no
 // working Claude login (`logins` does not list it). Both get the same answer: the agent's own sign-in, in a
@@ -14,18 +16,20 @@
 // of it (`fleet::after_login`, or "login exited N — nothing changed"). The last of those that is not
 // the coaching is the outcome the page shows when the terminal closes.
 
-// The Inbox's items for the fleet's dead logins, one per runtime, ahead of the queue's rows: a
-// login is what every box's next start depends on. `stamp` formats the server's UTC moment in the
-// reader's zone (`localStamp`). Every word the server or the runtime wrote is escaped by the page.
-export function loginItems(health, stamp = s => s) {
-  const dead = health && Array.isArray(health.expired_logins) ? health.expired_logins : [];
+// The Inbox's items for the fleet's dead logins, one per runtime, ahead of the queue's other rows: a
+// login is what every box's next start depends on. `rows` is `/api/queue`'s `waiting`; a `login`
+// row names its runtime and carries when its login died as `asked`. `stamp` formats the server's
+// UTC moment in the reader's zone (`localStamp`). Every word the server or the runtime wrote is
+// escaped by the page.
+export function loginItems(rows, stamp = s => s) {
+  const dead = (Array.isArray(rows) ? rows : []).filter(r => r && r.source === "login");
   const seen = new Set();
   const out = [];
   for (const l of dead) {
-    const runtime = l && typeof l.runtime === "string" ? l.runtime.trim() : "";
+    const runtime = typeof l.name === "string" ? l.name.trim() : "";
     if (!runtime || seen.has(runtime)) continue;
     seen.add(runtime);
-    const at = l.expired_at ? stamp(l.expired_at) : "";
+    const at = l.asked ? stamp(l.asked) : "";
     const text = `The fleet's ${runtime} login expired${at ? ` ${at}` : ""}.`;
     out.push({
       key: `login/${runtime}`,
@@ -102,17 +106,18 @@ export function loginRestarted(name, plan, answer, health) {
   return { ok: false, text: `${plan.done} It still opens on Claude Code's sign-in screen, so its start did not take the fleet's login. Open the box to see its screen, or restart it again.` };
 }
 
-// The Inbox's whole list: the fleet's dead logins first, then the queue's items, the `agent_login`
-// row among them carrying the login it offers (`loginForCheck`) or the boxes it offers to restart
-// (`loginRestarts`).
-export function loginsAndItems(items, health, stamp) {
+// The Inbox's whole list: the queue's dead logins first (`rows`, `/api/queue`'s `waiting`), then
+// its other items (`items`, `inboxItems` of the same rows), the `agent_login` row among them
+// carrying the login it offers (`loginForCheck`) or the boxes it offers to restart
+// (`loginRestarts`), which `/api/health` decides.
+export function loginsAndItems(rows, items, health, stamp) {
   const rest = (Array.isArray(items) ? items : []).map(i => {
     const login = loginForCheck(i, health);
     if (login) return { ...i, login };
     const restarts = loginRestarts(i, health);
     return restarts.length ? { ...i, restarts } : i;
   });
-  return [...loginItems(health, stamp), ...rest];
+  return [...loginItems(rows, stamp), ...rest];
 }
 
 // The server's sentence in one text frame of the login terminal, or "" for a frame that is not an

@@ -2291,13 +2291,12 @@ else
   # box's runaway build from killing every other box in the sandbox.
   echo "skein: no cgroup delegation in this sandbox; $box runs WITHOUT a memory ceiling, so a runaway build in it can take the whole fleet down" >&2
 fi
-# Recorded in the box, and reported to skein. The file is the box's own copy and nothing on the host
-# can read it — `$root` is inside the sandbox — which is why "nothing read it" was true for as long
-# as it existed. The report goes out the way the anchor and the launcher revision do: over the
-# channel skein already opened, into the placement record, where the board reads it for free.
-# Renamed over its target like every write under `$root` (SKEIN-1255).
-open_new "$root" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && land_new =rw || drop_new
-printf "SKEIN_LIMITS %s\n" "$limits_state"
+# Recorded in the box's host state directory, where skein reads it (`fleet::limits::ceiling_said`,
+# SKEIN-1518 slice 5): the one half of the ceiling skein cannot decide in advance, whether the
+# write took. Not under `$root`, which every box writes, so a box cannot make itself read as capped;
+# `$state` is bound into a covered box read-only, and its path is the same on the host. Renamed
+# over its target like every file this launcher writes (SKEIN-1255).
+open_new "$state" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && land_new =rw || drop_new
 
 # No box is handed the sandbox's placeholder Anthropic key (SKEIN-1813).
 #
@@ -4331,14 +4330,13 @@ tmux_bin="$(command -v tmux || true)"
 # so), starts the box unscoped with a sentence, the way the overlay above falls back: a fleet whose
 # every box refuses to start is the one failure this file must never have.
 #
-# **And says which on STDOUT, as `SKEIN_SIGNALS`** (SKEIN-1901), beside the launcher revision
-# below, because the sentence on stderr is dropped when the start succeeds (SKEIN-846) and a box
-# that can signal skein looked like every other box. `scoped`, or `unscoped` and the kernel's
-# reason, are the helper's answer to `--check`, since only it knows what the kernel offers;
-# `unscoped no-skein` and `workshop` are the two cases decided here. A helper too old to answer
-# leaves it unsaid, which skein reads as neither. skein keeps the line in the box's placement
-# record (`fleet::signals_from_launch`). Printed after this block rather than in it, so a fragment
-# that lifts the block to run a probe the way the session runs is not handed a line of output.
+# **And records which in `signals.state`** (SKEIN-1901), because the sentence on stderr is dropped
+# when the start succeeds (SKEIN-846) and a box that can signal skein looked like every other box.
+# `scoped`, or `unscoped` and the kernel's reason, are the helper's answer to `--check`, since only
+# it knows what the kernel offers; `unscoped no-skein` and `workshop` are the two cases decided
+# here. A helper too old to answer leaves the file empty, which skein reads as neither. skein keeps
+# it in the box's placement record (`fleet::signals_said`). Written after this block rather than
+# in it, so a fragment that lifts the block to run a probe the way the session runs writes nothing.
 scope_cmd=()
 signals=workshop
 if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then
@@ -4360,7 +4358,12 @@ fi
 # the only moment the answer exists. The namespace is about to be made, and afterwards nothing on
 # the host can ask which script made it — so it is said here and recorded in the placement.
 printf "SKEIN_LAUNCHER %s\n" "$launcher_revision"
-[ -z "$signals" ] || printf 'SKEIN_SIGNALS %s\n' "$signals"
+# In the box's host state directory, beside `limits.state` and for its reason (SKEIN-1518, slice
+# 5): every box writes its root, so a file there is one a box could rewrite to read as scoped, and
+# a covered box has `$state` read-only. Removed first, so a write that fails leaves no earlier
+# start's answer to be read as this one's.
+rm -f -- "$state/signals.state"
+open_new "$state" signals.state && printf '%s\n' "$signals" >&"$new_fd" && land_new =rw || drop_new
 unset signals
 
 # SURFACE 1 — the box's own terminal (SKEIN-846).

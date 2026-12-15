@@ -396,10 +396,6 @@ depends_on = [
   # whether a word was a runtime, to refuse junk in the in-place update's output; that update is
   # gone (SKEIN-1655). The dependency is one direction only: `runtime` knows nothing about fleets.
   "runtime",
-  # `scope` for one name: `signals_from_launch` reads the line `scope::FACT` names, which the
-  # signal-wall helper prints and the launcher prints in its place when there is no helper to run
-  # (SKEIN-1901). Spelled once, where the helper prints it. `scope` depends on nothing.
-  "scope",
   # `secret` for the credential this module handles directly: the fleet's kept copy of an agent
   # login, which it saves out of a sandbox. The in-sandbox agent's own token was the other one, and
   # went with the agent (SKEIN-521).

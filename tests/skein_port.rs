@@ -13,7 +13,7 @@
 
 mod common;
 
-use common::Scratch;
+use common::{fixture_port, free_port, Scratch};
 use std::fs;
 use std::net::TcpListener;
 use std::path::Path;
@@ -57,15 +57,6 @@ fn granted(out: Output) -> (u16, String) {
     (port, stderr)
 }
 
-/// A port nothing listens on as the test starts: the kernel's own pick, released.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// **The item's bar.** Box `a` asks for a free port and gets it; box `b` asks for the same one,
 /// before anything has bound it, and gets another, told on stderr that `a` holds it. `a` asking
 /// again gets its own port back, so a suite run twice in one box keeps its server's port.
@@ -76,7 +67,9 @@ fn free_port() -> u16 {
 #[test]
 fn two_boxes_asking_for_one_port_get_different_ones_and_the_second_hears_who_holds_it() {
     let dir = fleet("skein-port-two", &["a", "b"]);
-    let asked = free_port();
+    // Below the ephemeral range and locked: no sibling's `bind(0)` lands on it before `a` asks.
+    let held = fixture_port();
+    let asked = held.port;
 
     let (first, _) = granted(ask(dir.path(), "a", asked).output().unwrap());
     assert_eq!(first, asked, "box a was not given a port nothing held");
@@ -125,6 +118,7 @@ fn boxes_asking_at_once_get_different_ports() {
     let names: Vec<String> = (0..8).map(|i| format!("box{i}")).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let dir = fleet("skein-port-race", &refs);
+    // Whoever takes this number, the eight answers must still differ: its taker does not matter.
     let asked = free_port();
 
     let children: Vec<_> = names
@@ -154,7 +148,8 @@ fn boxes_asking_at_once_get_different_ports() {
 #[test]
 fn an_hour_old_claim_on_a_port_nothing_serves_holds_nothing() {
     let dir = fleet("skein-port-stale", &["a", "b"]);
-    let asked = free_port();
+    let held = fixture_port();
+    let asked = held.port;
     let claim = dir.path().join(QUEUE).join("a").join(asked.to_string());
     fs::create_dir_all(claim.parent().unwrap()).unwrap();
     fs::write(&claim, "{}").unwrap();
@@ -186,7 +181,8 @@ fn a_claim_lands_in_the_boxs_own_port_queue_and_the_jobs_drop_box_is_not_read() 
     for b in ["a", "b"] {
         fs::create_dir_all(jobs.join(b)).unwrap();
     }
-    let asked = free_port();
+    let held = fixture_port();
+    let asked = held.port;
 
     let (got, said) = granted(ask(dir.path(), "a", asked).output().unwrap());
     assert_eq!(got, asked, "{said}");
@@ -205,7 +201,8 @@ fn a_claim_lands_in_the_boxs_own_port_queue_and_the_jobs_drop_box_is_not_read() 
     );
 
     // A claim of the old shape, fresh, on a port nothing serves: not read, so not held.
-    let other = free_port();
+    let held_other = fixture_port();
+    let other = held_other.port;
     let old = jobs.join("a/ports").join(other.to_string());
     fs::create_dir_all(old.parent().unwrap()).unwrap();
     fs::write(&old, "{}").unwrap();
