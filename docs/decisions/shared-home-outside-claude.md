@@ -2,9 +2,9 @@
 
 **Decision.** For a store skein manages, `$SKEIN_HOME/repos/<id>/store/.claude`, the directory every
 box links `$HOME/shared` to is `$SKEIN_HOME/repos/<id>/store/shared-home`: a sibling of `.claude`,
-not `store/.claude/shared-home`. skein moves an existing one across once, when it next prepares the
-store. It refuses rather than merges when both places hold files, and it never follows a link at
-either place. A store of any other shape, which only the old `skein add --store` made (gone since SKEIN-1607), keeps its shared
+not `store/.claude/shared-home`. skein moved an existing one across once, when it next prepared the
+store; that move was removed under SKEIN-1513, when every store had been moved, and the old place
+is not read now. It never follows a link at the new place. A store of any other shape, which only the old `skein add --store` made (gone since SKEIN-1607), keeps its shared
 files inside itself, as before.
 
 **Since SKEIN-1330** the store itself is no longer named `.claude`: it is `store/data`, beside
@@ -63,15 +63,16 @@ fleet, so its boxes refuse to link `$HOME/shared` and say why.
 
 - Putting anything a box works with under a `.claude` path, where every write to it prompts.
 - Making the shared home from inside a box. The host makes it, and the launcher binds it.
-- Merging two shared homes, or following a link at either one, when moving between them.
-- Linking `$HOME/shared` past files still at the old place, which would hide them.
+- Following a link at the shared home's place.
+- Moving or merging a shared home from the old place: since SKEIN-1513 the old place is not read.
 
 **Enforced at.**
 
-- `kit::shared_home_dir` and `kit::ensure_shared_home` (`src/kit.rs`): where the files live, and the
-  move. Tests `an_old_shared_home_is_moved_beside_the_store_once`,
-  `two_shared_homes_with_files_are_refused_and_nothing_moves` and
-  `a_link_at_either_shared_home_is_refused_and_not_followed`.
+- `kit::shared_home_dir` and `kit::ensure_shared_home` (`src/kit.rs`): where the files live. Test
+  `a_link_at_the_shared_home_is_refused_and_not_followed`. The move off the old place ran once per
+  store and was removed under SKEIN-1513, when no store on the fleet had a shared home inside it
+  left, and with it the box's refusal to link past files there: a directory at the old place is
+  now not read. Test `an_old_shared_home_inside_the_store_is_left_where_it_is_and_not_read`.
 - `skein_shared_home` (`src/probe/box-self.sh`) and `src/store/shared-home.sh`: the box's half. Test
   `shared_home_links_beside_the_store_and_repairs_an_old_link` (`src/kit.rs`), which also checks
   that no part of the link's target is a `.claude` directory.

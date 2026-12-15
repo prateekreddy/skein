@@ -333,82 +333,34 @@ fn is_a_store(dir: &Path) -> bool {
     real(dir) && real(&dir.join("skein"))
 }
 
-/// Make the store's shared home, moving it out of the store's `.claude` the first time.
+/// Make the store's shared home: for a store skein manages, the sibling [`shared_home_dir`] names.
 ///
-/// Until SKEIN-1324 it was `<store>/shared-home` for every store. For a store skein manages it is
-/// now the sibling ([`shared_home_dir`]), and an existing one is moved there **once**, by a rename:
-///
-/// * only the old one is there: it is renamed to the new place, contents and all;
-/// * only the new one is there: nothing to do, which is every run after the first;
-/// * both are there and the old one is empty: the empty one is removed;
-/// * both are there and the old one holds anything: **refused**, naming both paths, and nothing
-///   moves. Merging two sets of somebody's files is a decision about their files, and a silent one
-///   is how the copy they meant to keep loses;
-/// * either path is a link, or something other than a directory: refused, and never followed. The
-///   store is writable from every box of the repo, so a link there is something a box could have
-///   put there, and following it would move or create files wherever it points.
-///
-/// A box refuses to link `$HOME/shared` while the old directory still holds anything
-/// (`src/store/shared-home.sh`), so a refusal here is seen in the box as well as here.
+/// A directory at the old place, `<store>/shared-home` (the place until SKEIN-1324), is **not
+/// read and not moved**: the move ran once per store and was removed under SKEIN-1513, when no
+/// store on the fleet had one left. A link at the new place is refused and never followed. The
+/// store is writable from every box of the repo, so a link there is something a box could have
+/// put there, and following it would create files wherever it points.
 fn ensure_shared_home(store: &Path) -> Result<(), String> {
     let new = shared_home_dir(store);
-    let old = store.join("shared-home");
-    if new == old {
+    if new == store.join("shared-home") {
         // A store kept elsewhere: unchanged from before SKEIN-1324.
         return fs::create_dir_all(&new).map_err(|e| format!("mkdir {}: {e}", new.display()));
     }
-    let old_is_dir = real_dir(&old)?;
-    let new_is_dir = real_dir(&new)?;
-    match (old_is_dir, new_is_dir) {
-        (false, false) => make_dir_no_follow(&new),
-        (false, true) => Ok(()),
-        (true, false) => fs::rename(&old, &new).map_err(|e| {
-            format!(
-                "could not move this repo's shared files from {} to {}: {e}. Nothing was moved; \
-                 move the folder there yourself and start the box again.",
-                old.display(),
-                new.display()
-            )
-        }),
-        (true, true) => {
-            let empty = fs::read_dir(&old)
-                .map_err(|e| format!("read {}: {e}", old.display()))?
-                .next()
-                .is_none();
-            if empty {
-                return fs::remove_dir(&old).map_err(|e| format!("rmdir {}: {e}", old.display()));
-            }
-            Err(format!(
-                "this repo's shared files are in two places, {} and {}, and skein will not merge \
-                 them. Nothing was moved, and $HOME/shared stays unlinked in this repo's boxes \
-                 until one is left: move what you want to keep into {}, remove {}, and start the \
-                 box again.",
-                old.display(),
-                new.display(),
-                new.display(),
-                old.display()
-            ))
-        }
-    }
+    make_dir_no_follow(&new)
 }
 
 /// Whether `path` is a directory, asked without following a link: `false` when nothing is there,
 /// and refused when a link or anything other than a directory is.
 fn real_dir(path: &Path) -> Result<bool, String> {
-    real_dir_of(path, "this repo's shared files")
-}
-
-/// [`real_dir`], with `what` naming what was being moved in the refusal.
-fn real_dir_of(path: &Path, what: &str) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => Err(format!(
-            "{} is a link, and skein does not follow a link for {what}. Nothing was moved; remove \
+            "{} is a link, and skein does not follow a link for this repo's shared files. Remove \
              the link and start the box again.",
             path.display()
         )),
         Ok(m) if m.is_dir() => Ok(true),
         Ok(_) => Err(format!(
-            "{} is not a folder, so {what} cannot go there. Nothing was moved; move it aside and \
+            "{} is not a folder, so this repo's shared files cannot go there. Move it aside and \
              start the box again.",
             path.display()
         )),
@@ -828,13 +780,15 @@ mod tests {
         }
     }
 
-    /// **An existing `store/.claude/shared-home` is moved beside `.claude`, once** (SKEIN-1324).
+    /// **A shared home at the old place, inside the store, is left where it is and not read**
+    /// (SKEIN-1513). Until then each start moved `<store>/shared-home` beside the store once
+    /// (SKEIN-1324); no store on the fleet had one left, so the move went. A store is still given
+    /// its shared home at the new place, empty.
     ///
-    /// What would make this fail: `ensure_shared_home` making the new directory without moving the
-    /// old one (the file stays behind and the new one is empty), copying instead of renaming (the
-    /// old one is still there), or `shared_home_dir` answering the old path for a managed store.
+    /// What would make this fail: the move put back (the file is gone from the old place and shows
+    /// up at the new one), or the refusal of two non-empty places put back (`ensure_store` errs).
     #[test]
-    fn an_old_shared_home_is_moved_beside_the_store_once() {
+    fn an_old_shared_home_inside_the_store_is_left_where_it_is_and_not_read() {
         let _g = env_lock();
         let home = tempdir();
         let mut pins = env_pins();
@@ -848,69 +802,24 @@ mod tests {
         ensure_store(&store).unwrap();
         assert_eq!(shared_home_dir(&store), new);
         assert_eq!(
-            fs::read_to_string(new.join("notes/case.md")).unwrap(),
-            "kept"
+            fs::read_to_string(old.join("notes/case.md")).unwrap(),
+            "kept",
+            "the old shared home was moved or changed"
         );
-        assert!(!old.exists(), "the old directory is still inside .claude");
-
-        // Every launch runs this again; the second run changes nothing.
-        fs::write(new.join("later.md"), "written after the move").unwrap();
-        ensure_store(&store).unwrap();
-        assert_eq!(
-            fs::read_to_string(new.join("notes/case.md")).unwrap(),
-            "kept"
+        assert!(
+            new.is_dir() && fs::read_dir(&new).unwrap().next().is_none(),
+            "the new shared home is missing, or something was carried into it"
         );
-        assert!(new.join("later.md").is_file());
-        assert!(!old.exists(), "a second run made the old directory again");
     }
 
-    /// **Two non-empty shared homes are refused, and nothing moves** — but an empty old one beside
-    /// a real new one is only a leftover, and goes.
+    /// **A link at the shared home's place is refused and never followed.** The store is writable
+    /// from every box of the repo, so a link there is something a box could have planted.
     ///
-    /// What would make this fail: merging the two, renaming one over the other, or answering `Ok`.
+    /// What would make this fail: `fs::metadata` (which follows) in place of `symlink_metadata`,
+    /// so the link reads as "already there", or `create_dir_all`, which accepts a link to a
+    /// directory.
     #[test]
-    fn two_shared_homes_with_files_are_refused_and_nothing_moves() {
-        let _g = env_lock();
-        let home = tempdir();
-        let mut pins = env_pins();
-        pins.set("SKEIN_HOME", &home);
-        let store = managed_store(&home);
-        let old = store.join("shared-home");
-        let new = store.parent().unwrap().join("shared-home");
-        fs::create_dir_all(&old).unwrap();
-        fs::create_dir_all(&new).unwrap();
-        fs::write(old.join("a.md"), "old").unwrap();
-        fs::write(new.join("b.md"), "new").unwrap();
-
-        let err = ensure_store(&store).unwrap_err();
-        assert!(
-            err.contains(&old.display().to_string()) && err.contains(&new.display().to_string()),
-            "the refusal must name both places: {err}"
-        );
-        assert_eq!(fs::read_to_string(old.join("a.md")).unwrap(), "old");
-        assert_eq!(fs::read_to_string(new.join("b.md")).unwrap(), "new");
-        assert!(
-            !new.join("a.md").exists() && !old.join("b.md").exists(),
-            "merged"
-        );
-        // The rest of the store was still made: the refusal costs `~/shared`, nothing else.
-        assert!(store.join("skein/bin/shared-home.sh").is_file());
-
-        // An empty leftover beside a real one is removed, and that is all.
-        fs::remove_file(old.join("a.md")).unwrap();
-        ensure_store(&store).unwrap();
-        assert!(!old.exists());
-        assert_eq!(fs::read_to_string(new.join("b.md")).unwrap(), "new");
-    }
-
-    /// **A link at either place is refused and never followed.** The store is writable from every
-    /// box of the repo, so a link there is something a box could have planted.
-    ///
-    /// What would make this fail: `fs::metadata` (which follows) in place of `symlink_metadata` —
-    /// the old link then reads as a directory and is renamed to the new place, or the new link
-    /// reads as "already there" — or `create_dir_all`, which accepts a link to a directory.
-    #[test]
-    fn a_link_at_either_shared_home_is_refused_and_not_followed() {
+    fn a_link_at_the_shared_home_is_refused_and_not_followed() {
         use std::os::unix::fs::symlink;
         let _g = env_lock();
         let home = tempdir();
@@ -919,25 +828,12 @@ mod tests {
         let elsewhere = tempdir();
         fs::write(elsewhere.join("private.txt"), "not the store's").unwrap();
 
-        // A link at the old place, with nothing at the new one.
         let store = managed_store(&home);
         fs::create_dir_all(&store).unwrap();
-        symlink(&elsewhere, store.join("shared-home")).unwrap();
         let new = store.parent().unwrap().join("shared-home");
-        let err = ensure_store(&store).unwrap_err();
-        assert!(err.contains("is a link"), "{err}");
-        assert!(
-            !new.exists() && !new.is_symlink(),
-            "the link was moved or followed"
-        );
-        assert!(store.join("shared-home").is_symlink());
-
-        // A link at the new place, with nothing at the old one.
-        fs::remove_file(store.join("shared-home")).unwrap();
         symlink(&elsewhere, &new).unwrap();
         let err = ensure_store(&store).unwrap_err();
         assert!(err.contains("is a link"), "{err}");
-        assert!(!store.join("shared-home").exists());
         assert_eq!(
             fs::read_dir(&elsewhere).unwrap().count(),
             1,
@@ -1000,9 +896,9 @@ mod tests {
     /// **`$HOME/shared` points beside `.claude` for a managed store, and an old link is repaired**
     /// — the box's half of SKEIN-1324. Nothing under a `.claude` directory is its target.
     ///
-    /// Also what it refuses: files still at the old place (linking past them would hide them), and
-    /// a missing sibling, which it must NOT make — in a covered box that would be a tmpfs, and the
-    /// files written there would vanish with the box.
+    /// Also what it refuses: a missing sibling, which it must NOT make — in a covered box that would
+    /// be a tmpfs, and the files written there would vanish with the box. Files at the old place
+    /// are not read, and do not stop the link (SKEIN-1513).
     ///
     /// What would make this fail: `shared-home.sh` going back to `$store/shared-home`, its
     /// `mkdir -p` of the canonical directory coming back, or `skein_shared_home` in box-self.sh
@@ -1040,12 +936,15 @@ mod tests {
             target.display()
         );
 
-        // Files back at the old place: refused, and the link is left alone.
+        // Files at the old place are not read (SKEIN-1513): the box links the new place anyway.
         fs::create_dir_all(store.join("shared-home")).unwrap();
         fs::write(store.join("shared-home/stray.md"), "x").unwrap();
         let out = run();
-        assert!(!out.status.success(), "linked past files at the old place");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("still holds shared files"));
+        assert!(
+            out.status.success(),
+            "files at the old place stopped the link: {out:?}"
+        );
+        assert_eq!(fs::read_link(box_home.join("shared")).unwrap(), new);
         fs::remove_dir_all(store.join("shared-home")).unwrap();
 
         // The sibling gone: refused, and not made.
