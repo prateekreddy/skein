@@ -1296,17 +1296,21 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// **Claude Code's trust and login prompts are failed health checks, from the box's boot record
-/// and with no screen at all** (SKEIN-1628). The kit writes `agent_trust` and `agent_login` into
-/// `<store>/skein/boot/<box>.json` at every start, read off the files Claude Code decides both
-/// prompts from; there is no `<store>/status/<box>.pane.json` anywhere in this fleet. Each check
-/// is a fault naming the box with a fix naming it, the shape the work queue's setup rows are made
-/// from; and once the box's mod has reported after the record, its session is past both prompts
-/// and neither check names it.
+/// **Claude Code's trust and login prompts are failed health checks, with no screen at all**
+/// (SKEIN-1628). The kit writes `agent_trust` into `<store>/skein/boot/<box>.json` at every start,
+/// read off the file Claude Code decides the trust dialog from; the login is read from the box's
+/// own home whenever the report is made (SKEIN-1516); there is no `<store>/status/<box>.pane.json`
+/// anywhere in this fleet. Each check is a fault naming the box with a fix naming it, the shape
+/// the work queue's setup rows are made from; and once the box's mod has reported after the
+/// record, its session is past both prompts and neither check names it.
+///
+/// The record carries `agent_login: absent`, as a kit from before SKEIN-1516 wrote it, and the
+/// fleet then shares a working login into the box's home: the login check follows the home.
 ///
 /// What would make it fail: either check left out of `health_report` or reading the screen (the
-/// first two assertions); `got_past` not consulted, so a box whose session loaded stays a fault
-/// until its next restart (the last).
+/// first two assertions); the login read from the record rather than the home (a box with a
+/// working login still said to have none); `got_past` not consulted, so a box whose session
+/// loaded stays a fault until its next restart (the last).
 #[test]
 fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
     let _env = common::env_lock();
@@ -1347,6 +1351,9 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
         .to_string(),
     )
     .unwrap();
+    // The box's home, under the fleet root `fleet_with_the_box` pinned, with no login in it yet.
+    let home = root.join("boxes").join(NAME).join("home");
+    fs::create_dir_all(home.join(".claude")).unwrap();
 
     let report = skein::health::health_report();
     assert!(
@@ -1374,6 +1381,32 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
             "`{what}` is not in the list the work queue's setup rows are made from"
         );
     }
+
+    // The fleet shares a working login in, and Claude Code there has onboarded: the record still
+    // says `absent`, and the box is no longer at the sign-in screen's door.
+    let credential = home.join(".claude/.credentials.json");
+    fs::write(
+        &credential,
+        serde_json::json!({"claudeAiOauth": {
+            "accessToken": "a", "refreshToken": "r",
+            "refreshTokenExpiresAt": (chrono::Utc::now() + chrono::Duration::days(30)).timestamp_millis(),
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        home.join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true}"#,
+    )
+    .unwrap();
+    let report = skein::health::health_report();
+    assert!(
+        !report.agent_login.is_fault() && report.agent_trust.is_fault(),
+        "a box whose home holds a working login is said to be at the sign-in screen, from the \
+         word its boot record was written with: {:?}",
+        report.agent_login
+    );
+    fs::remove_file(&credential).unwrap();
 
     // The shell that ran the agent says its environment (SKEIN-1705), after the boot record:
     // `CLAUDE_CODE_SANDBOXED` opens no trust dialog, `CLAUDE_CODE_IGNORE_PERSISTED_TRUST` opens it

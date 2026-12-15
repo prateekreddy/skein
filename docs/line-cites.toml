@@ -98,7 +98,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:514"]
+["docs/modules.toml:517"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -1572,44 +1572,44 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records the health report's registry line as it read it. SKEIN-1950 cut that line with the single-repo registry it reported on, so there is no line left to re-point it at."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:762"]
+["src/health/report.rs:766"]
 line = "report.ok = report.first_counted_fault().is_none() && report.stale_boxes.is_empty();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:770"]
+["src/health/report.rs:774"]
 line = "format!(\"`{name}` is not on PATH, and skein needs it\"),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:780"]
+["src/health/report.rs:784"]
 line = "fn no_curl() -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:791"]
+["src/health/report.rs:795"]
 line = "fn probes_line(repos: usize, errors: &[String]) -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:809"]
+["src/health/report.rs:813"]
 line = "fn mailbox_line(errors: &[String]) -> HealthCheck {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:892"]
+["src/health/report.rs:896"]
 line = "\"{} running outside that ceiling entirely: {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:925"]
+["src/health/report.rs:929"]
 line = "\"this sandbox does not delegate cgroups, so skein cannot bound a box in it — \\"
 distant = "the sentence for the other two causes, which the row contrasts with `no-limit-computed`; that cause is handled twenty lines above (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:942"]
+["src/health/report.rs:946"]
 line = "&format!(\"no signals from running boxes: {}\", dark_boxes.join(\", \")),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:981"]
+["src/health/report.rs:985"]
 line = "\"hook signals filed under the wrong box's name, so they are refused: {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:1004"]
+["src/health/report.rs:1008"]
 line = "format!(\"install {name} in a directory on the server's PATH: {path}\")"
 cited_by = ["docs/recovery-survey.md"]
 

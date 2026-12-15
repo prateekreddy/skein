@@ -501,7 +501,10 @@ depends_on = ["secret", "util"]
 # its session loaded and so is past Claude Code's trust and login prompts (SKEIN-1628). The same
 # reader the board uses, so the check and the row cannot disagree about whether the mod reported.
 # Nothing in `signals` depends on `health`.
-depends_on = ["board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "repos", "resource_signal", "runtime", "sbx", "signals", "util", "warden_client"]
+# `boxfile` and `state` for the agent-login check (SKEIN-1516): it reads the credential and
+# `~/.claude.json` from the box's own home, a box's files read without following its links, and
+# `state::login` judges them into the one answer. Neither depends on `health`.
+depends_on = ["board", "boxfile", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "repos", "resource_signal", "runtime", "sbx", "signals", "state", "util", "warden_client"]
 
 [current.help]
 # What `skein help` prints, and nothing else: a constant, so no edges. In the library rather than
