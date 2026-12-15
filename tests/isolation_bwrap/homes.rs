@@ -6,16 +6,17 @@ use super::*;
 
 // --- The home binds: what one box can decide about another box's PATH (SKEIN-963, SKEIN-968) -----
 
-/// The launcher's two `$HOME`-relative path lists, lifted as written.
+/// The launcher's `$HOME`-relative path list the binds are built from, lifted as written. The seed
+/// list is skein's own now (`fleet::boxstart::SEED_PATHS`), and no bind reads it.
 ///
-/// `seed_paths` and `overlay_paths` — exactly one assignment of each at column 0,
+/// `overlay_paths` — exactly one assignment at column 0,
 /// and it **refuses to run** rather than returning a short list: a landmark that moved and a
 /// launcher that stopped classifying a path are indistinguishable by a missing line alone.
 fn path_lists_block() -> String {
     let src = fs::read_to_string(script("box-session.sh")).unwrap();
     let lines: Vec<&str> = src.lines().collect();
     let mut picked: Vec<&str> = Vec::new();
-    for want in ["seed_paths=(", "overlay_paths=("] {
+    for want in ["overlay_paths=("] {
         let found: Vec<&str> = lines
             .iter()
             .filter(|l| l.starts_with(want))

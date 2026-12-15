@@ -117,7 +117,10 @@ impl Swap {
             .env("SKEIN_BOX_STORE", self.dir.join("store"))
             // The walls skein hands every box that is not the workshop box (SKEIN-1518, slice 8),
             // from this fixture's paths; no manifest, as `session_script` passed none here before.
-            .env("SKEIN_BOX_WALLS", self.walls());
+            .env("SKEIN_BOX_WALLS", self.walls())
+            // The skein that makes and checks the box's own directories (SKEIN-1518, slice 9): the
+            // one under test, as `BoxSpec::render` names it for a fixture fleet.
+            .env("SKEIN_BOX_START", env!("CARGO_BIN_EXE_skein"));
         cmd
     }
 
@@ -196,12 +199,14 @@ fn listing(p: &Path) -> Vec<String> {
 /// leads to a decoy directory outside the box's root, which stands for another box's home or the
 /// fleet's own state.
 ///
-/// What makes each case fail, named before it was written and then done: deleting that path's
-/// `own_dir` call from `box-session.sh`. The start then goes ahead: for `home` the box is started
-/// with the decoy bound as its HOME and the launcher writes `.claude.json` and the gitconfig into
-/// it; for `tmp` the start id lands in the decoy; for `.local/state` and `bin` the launcher creates
-/// or writes into the decoy. The exit status, the absence of a running box, and the decoy's
-/// listing each fail.
+/// Since SKEIN-1518 slice 9 the check is `skein box-start`'s (`fleet::boxstart::hold`): each
+/// directory is opened from the one above it with `O_NOFOLLOW`, so the link is refused at the open,
+/// before anything is written through it. What makes a case fail: dropping `O_NOFOLLOW` from that
+/// directory's open. The open then follows the link to the decoy, which is a directory this uid
+/// owns and passes the rest of the check, and the start writes through it: for `home`,
+/// `.claude/` and `.claude.json` land in the decoy, which the listing assertion catches. The
+/// launcher's later `pin_dir` still refuses the start, so it is the decoy's listing and the
+/// refusal's wording (a link, named) that tell the two checks apart.
 #[test]
 fn a_box_whose_own_directory_was_swapped_for_a_link_is_refused() {
     if !can_host_a_box() {
@@ -708,57 +713,50 @@ fn a_box_credentials_file_that_is_a_link_is_not_its_login() {
 /// **Each of the two readers in the login merge refuses a link on its own** (SKEIN-1303).
 ///
 /// The whole-launcher test above needs both to be broken before it fails, because either one alone
-/// stops the promotion. This runs each by itself, lifted out of the launcher:
+/// stops the promotion. This runs each by itself, as `skein box-start` calls them:
 ///
-/// * `login_life` on a link to a valid login answers "no login". Fails if its open loses
-///   `O_NOFOLLOW`: the decoy's login is then judged the box's.
+/// * `has_login` on a box whose credentials file is a link to a valid login answers "no login".
+///   Fails if `read_regular` loses `O_NOFOLLOW`: the decoy's login is then judged the box's.
 /// * `merge_login` into a box's copy that is a link replaces the link with a file holding the
 ///   login, and nothing else from what the link led to. Fails if its read of the destination
 ///   loses `O_NOFOLLOW`: the decoy's other keys are merged in and copied into the box.
 #[test]
 fn the_login_merge_reads_neither_side_through_a_link() {
-    use super::onboarding::launcher_block;
+    use skein::fleet::boxstart::{has_login, merge_login, LOGIN_REL};
     let dir = scratch_named("swapmerge");
-    let decoy = dir.join("decoy.json");
+    let [decoy_dir, canon_dir, mine_dir] = ["decoy", "canon", "mine"].map(|d| {
+        let at = dir.join(d);
+        fs::create_dir_all(&at).unwrap();
+        at
+    });
+    let decoy = decoy_dir.join(LOGIN_REL);
     fs::write(
         &decoy,
         r#"{"claudeAiOauth":{"accessToken":"skein-test-decoy","expiresAt":9999999999999},"skein-test-other":"from-the-decoy"}"#,
     )
     .unwrap();
-    let canon = dir.join("canon.json");
     fs::write(
-        &canon,
+        canon_dir.join(LOGIN_REL),
         r#"{"claudeAiOauth":{"accessToken":"skein-test-canon","expiresAt":9999999999999}}"#,
     )
     .unwrap();
-    let mine = dir.join("mine.json");
+    let mine = mine_dir.join(LOGIN_REL);
     symlink(&decoy, &mine).unwrap();
-    let run = |call: String| {
-        Command::new("bash")
-            .arg("-c")
-            .arg(format!(
-                "set -uo pipefail\n{}\n{}\n{call}",
-                launcher_block("login_life() {", "}"),
-                launcher_block("merge_login() {", "}"),
-            ))
-            .output()
-            .expect("bash runs the launcher's login functions")
-    };
-    let q = |p: &Path| skein::util::sh_quote(p.to_string_lossy().as_ref());
+    let held = super::onboarding::held;
 
-    let life = run(format!("login_life {}", q(&mine)));
     assert!(
-        !life.status.success(),
-        "login_life read a login through a link: {}",
-        String::from_utf8_lossy(&life.stdout)
+        !has_login(&held(&mine_dir)),
+        "a login was read through a link"
     );
     assert!(
-        run(format!("login_life {}", q(&decoy))).status.success(),
+        has_login(&held(&decoy_dir)),
         "the control: the decoy read by its own name is a login"
     );
 
-    let merged = run(format!("merge_login {} {}", q(&canon), q(&mine)));
-    assert!(merged.status.success(), "merge_login failed");
+    assert!(
+        merge_login(&held(&canon_dir), &held(&mine_dir)),
+        "merge_login failed"
+    );
     assert!(
         fs::symlink_metadata(&mine).unwrap().file_type().is_file(),
         "the box's copy is still a link after the merge"

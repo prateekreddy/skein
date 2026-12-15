@@ -1,0 +1,1056 @@
+//! `skein box-start`: a box's own directories made, checked and held, and its home's files written
+//! through them (SKEIN-1518, slice 9 step 1).
+//!
+//! The launcher runs this in the sandbox, at fleet scope, before it pins the same directories for
+//! bwrap. It was the launcher's own bash and python until this slice: `own_dir`, the seed loop, the
+//! login's direction, the onboarding flag, the tree's trust, `crossSessionInbound` and the telemetry
+//! setting (regions F, G and H of `docs/designs/box-spec.md`).
+//!
+//! **Every directory is reached by `openat` from the one above it, with `O_NOFOLLOW`.** A box's root
+//! is a directory the box writes, and a box's processes can outlive its stop (nothing unshares the
+//! pid namespace), so between one start's check and its use a directory can become a link to
+//! anywhere this uid reaches (SKEIN-1254, SKEIN-1287). Opened without following, a link at any of
+//! the names is refused before anything is written through it: there is no separate check whose
+//! answer can go stale, because the open is the check. Then the descriptor is asked what it holds
+//! (a directory, owned by this uid), and every file below is made, read and renamed relative to it.
+//!
+//! The root itself is opened as named: it is skein's path for the box, under the fleet root, and a
+//! link above it is the fleet's layout rather than the box's doing.
+
+use std::ffi::CString;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+/// The verb the launcher runs: `skein box-start <box> <root> <visiting> <telemetry>`.
+pub const VERB: &str = "box-start";
+
+/// Seeded into a new box from the sandbox's home on its first start and diverging from there: the
+/// person's shell and git setup. Claude Code's own two are not on the list (SKEIN-1235); the login
+/// and the account it belongs to reach a box by [`sync_login`] and the `oauthAccount` copy instead.
+pub const SEED_PATHS: [&str; 3] = [".gitconfig", ".bashrc", ".profile"];
+
+/// The credentials file, relative to the agent's home, whose login moves between a box and the
+/// sandbox. Only its `claudeAiOauth` block moves ([`LOGIN_BLOCK`]).
+pub const LOGIN_REL: &str = ".credentials.json";
+
+/// The block of [`LOGIN_REL`] that is the agent's login. Its `mcpOAuth` grants are per repo and stay
+/// where they are.
+pub const LOGIN_BLOCK: &str = "claudeAiOauth";
+
+/// A directory held open, and the path it was reached by, for what is said about it.
+pub struct Held {
+    fd: OwnedFd,
+    pub shown: String,
+}
+
+impl Held {
+    fn raw(&self) -> RawFd {
+        self.fd.as_raw_fd()
+    }
+
+    /// Open a directory by its path, following links: the sandbox's own home, or a test's stand-in
+    /// for a box's. Never a directory of a box's below its root; those are [`hold`]'s.
+    pub fn open_path(path: &Path) -> std::io::Result<Held> {
+        let c = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        // SAFETY: a valid NUL-terminated path; the result is checked before it is owned.
+        let fd = unsafe {
+            libc::open(
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Held {
+            // SAFETY: `fd` was just opened and is owned by nothing else.
+            fd: unsafe { OwnedFd::from_raw_fd(fd) },
+            shown: path.display().to_string(),
+        })
+    }
+}
+
+fn name_c(name: &str) -> std::io::Result<CString> {
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    CString::new(name).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+}
+
+fn check(rc: libc::c_int) -> std::io::Result<libc::c_int> {
+    if rc < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(rc)
+    }
+}
+
+/// What is at `name` in `dir`, without following a link there.
+fn lstat_at(dir: RawFd, name: &str) -> std::io::Result<libc::stat> {
+    let c = name_c(name)?;
+    // SAFETY: an all-zero `stat` is a valid value for the kernel to fill.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: valid descriptor, NUL-terminated name, and a `stat` to write into.
+    check(unsafe { libc::fstatat(dir, c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) })?;
+    Ok(st)
+}
+
+fn fstat(fd: RawFd) -> std::io::Result<libc::stat> {
+    // SAFETY: as in `lstat_at`.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid descriptor and a `stat` to write into.
+    check(unsafe { libc::fstat(fd, &mut st) })?;
+    Ok(st)
+}
+
+fn is(st: &libc::stat, kind: libc::mode_t) -> bool {
+    st.st_mode & libc::S_IFMT == kind
+}
+
+fn uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+fn readlink_at(dir: RawFd, name: &str) -> String {
+    let Ok(c) = name_c(name) else {
+        return String::new();
+    };
+    let mut buf = vec![0u8; 4096];
+    // SAFETY: a valid descriptor and name, and a buffer of the length passed.
+    let n = unsafe {
+        libc::readlinkat(
+            dir,
+            c.as_ptr(),
+            buf.as_mut_ptr() as *mut libc::c_char,
+            buf.len(),
+        )
+    };
+    if n < 0 {
+        return String::new();
+    }
+    buf.truncate(n as usize);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn mkdir_at(dir: RawFd, name: &str, mode: libc::mode_t) -> std::io::Result<()> {
+    let c = name_c(name)?;
+    // SAFETY: a valid descriptor and NUL-terminated name.
+    check(unsafe { libc::mkdirat(dir, c.as_ptr(), mode) }).map(|_| ())
+}
+
+/// The directory `name` under `parent`, opened without following a link, and the box's own: the
+/// whole of the check. `make` creates an absent one first, with `mode` (the umask applies).
+///
+/// The refusal names the path and why, in the words the launcher's `own_dir` used, so a person who
+/// meets one knows what to move. It is a refusal, never a repair: whether the real directory was
+/// moved aside or never existed is not knowable here, and a wrong guess loses the box's login or
+/// mounts the wrong thing.
+pub fn hold(
+    parent: &Held,
+    name: &str,
+    make: Option<libc::mode_t>,
+    box_name: &str,
+) -> Result<Held, String> {
+    let shown = format!("{}/{name}", parent.shown);
+    if let Some(mode) = make {
+        match mkdir_at(parent.raw(), name, mode) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => {}
+        }
+    }
+    let refuse = |why: String| {
+        format!(
+            "skein: {box_name} cannot start: {shown} {why}. The launcher binds or writes this path \
+             at fleet scope, so it must be a real directory belonging to the box. If the box's own \
+             directory was moved aside, move it back to {shown}; otherwise move this one aside from \
+             outside the box and start the box again, and an empty one is made."
+        )
+    };
+    let c = name_c(name).map_err(|_| refuse("is not a name a directory can have".into()))?;
+    // SAFETY: a valid descriptor and NUL-terminated name; the result is checked before it is owned.
+    let fd = unsafe {
+        libc::openat(
+            parent.raw(),
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let err = std::io::Error::last_os_error();
+        let why = match lstat_at(parent.raw(), name) {
+            Ok(st) if is(&st, libc::S_IFLNK) => format!(
+                "is a symbolic link (to {})",
+                readlink_at(parent.raw(), name)
+            ),
+            Ok(st) if !is(&st, libc::S_IFDIR) => "is not a directory".to_string(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "is not there".to_string(),
+            _ => format!("could not be opened ({err})"),
+        };
+        return Err(refuse(why));
+    }
+    // SAFETY: `fd` was just opened and is owned by nothing else.
+    let held = Held {
+        fd: unsafe { OwnedFd::from_raw_fd(fd) },
+        shown: shown.clone(),
+    };
+    let st = fstat(held.raw()).map_err(|e| refuse(format!("could not be read ({e})")))?;
+    if !is(&st, libc::S_IFDIR) {
+        return Err(refuse("is not a directory".into()));
+    }
+    if st.st_uid != uid() {
+        return Err(refuse(format!(
+            "is owned by uid {}, not by uid {}",
+            st.st_uid,
+            uid()
+        )));
+    }
+    Ok(held)
+}
+
+/// The contents of the regular file `name` in `dir`: `Ok(None)` when there is none, `Err` when
+/// something other than a regular file is at the name (a link is not followed, and a FIFO is not
+/// waited on), or it cannot be read. A file a box writes is read only if it is what it claims to
+/// be at that name (SKEIN-1303).
+pub fn read_regular(dir: &Held, name: &str) -> Result<Option<Vec<u8>>, ()> {
+    let c = name_c(name).map_err(|_| ())?;
+    // SAFETY: a valid descriptor and NUL-terminated name; checked before it is owned.
+    let fd = unsafe {
+        libc::openat(
+            dir.raw(),
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return match std::io::Error::last_os_error().kind() {
+            std::io::ErrorKind::NotFound => Ok(None),
+            _ => Err(()),
+        };
+    }
+    // SAFETY: just opened, owned by nothing else.
+    let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    let st = fstat(file.as_raw_fd()).map_err(|_| ())?;
+    if !is(&st, libc::S_IFREG) {
+        return Err(());
+    }
+    let mut out = Vec::new();
+    file.read_to_end(&mut out).map_err(|_| ())?;
+    Ok(Some(out))
+}
+
+/// Times to give a file: `(atime, mtime)`, each `(seconds, nanoseconds)`.
+type Times = ((i64, i64), (i64, i64));
+
+fn times_of(st: &libc::stat) -> Times {
+    (
+        (st.st_atime, st.st_atime_nsec),
+        (st.st_mtime, st.st_mtime_nsec),
+    )
+}
+
+/// Make `name` in `dir` hold `body`: written to a new file made in the same directory with
+/// `O_CREAT|O_EXCL|O_NOFOLLOW`, given its mode and times through the descriptor, then renamed over
+/// the name, which replaces a link there rather than writing through it.
+pub fn write_new(
+    dir: &Held,
+    name: &str,
+    body: &[u8],
+    mode: u32,
+    times: Option<Times>,
+) -> Result<(), String> {
+    name_c(name).map_err(|_| format!("{name} is not a file name"))?;
+    let temp = format!(
+        ".{name}.{}.{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or_default()
+    );
+    let tc = name_c(&temp).map_err(|_| format!("{temp} is not a file name"))?;
+    // SAFETY: a valid descriptor and NUL-terminated name; checked before it is owned.
+    let fd = unsafe {
+        libc::openat(
+            dir.raw(),
+            tc.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        return Err(format!(
+            "could not make a file in {}: {}",
+            dir.shown,
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: just opened, owned by nothing else.
+    let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    let unlink = || {
+        // SAFETY: a valid descriptor and NUL-terminated name.
+        unsafe { libc::unlinkat(dir.raw(), tc.as_ptr(), 0) };
+    };
+    let written = file.write_all(body).and_then(|_| {
+        // SAFETY: a valid descriptor.
+        check(unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) })?;
+        if let Some(((a, an), (m, mn))) = times {
+            let ts = [
+                libc::timespec {
+                    tv_sec: a as libc::time_t,
+                    tv_nsec: an as _,
+                },
+                libc::timespec {
+                    tv_sec: m as libc::time_t,
+                    tv_nsec: mn as _,
+                },
+            ];
+            // SAFETY: a valid descriptor and two timespecs.
+            check(unsafe { libc::futimens(file.as_raw_fd(), ts.as_ptr()) })?;
+        }
+        Ok(())
+    });
+    if let Err(e) = written {
+        unlink();
+        return Err(format!("could not write {}/{name}: {e}", dir.shown));
+    }
+    drop(file);
+    let nc = name_c(name).map_err(|_| format!("{name} is not a file name"))?;
+    // SAFETY: valid descriptors and NUL-terminated names.
+    if unsafe { libc::renameat(dir.raw(), tc.as_ptr(), dir.raw(), nc.as_ptr()) } < 0 {
+        let e = std::io::Error::last_os_error();
+        unlink();
+        return Err(format!("could not put {}/{name} in place: {e}", dir.shown));
+    }
+    Ok(())
+}
+
+/// Is something at `name` in `dir`, a link counting as there even when it leads nowhere: a copy
+/// made onto it would be written wherever it points (SKEIN-1255).
+fn there(dir: &Held, name: &str) -> bool {
+    lstat_at(dir.raw(), name).is_ok()
+}
+
+/// Copy `src`, as `cp -a` would, to `name` in `dir`: a link as a link, a file with its mode and
+/// times, a directory with everything in it, each made relative to a held directory.
+fn copy_into(src: &Path, dir: &Held, name: &str) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let kind = meta.file_type();
+    if kind.is_symlink() {
+        let target = std::fs::read_link(src).map_err(|e| format!("{}: {e}", src.display()))?;
+        let t = CString::new(target.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+        let c = name_c(name).map_err(|e| e.to_string())?;
+        // SAFETY: NUL-terminated strings and a valid descriptor.
+        check(unsafe { libc::symlinkat(t.as_ptr(), dir.raw(), c.as_ptr()) })
+            .map(|_| ())
+            .map_err(|e| format!("{}/{name}: {e}", dir.shown))
+    } else if kind.is_file() {
+        let body = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
+        let c = CString::new(src.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+        // SAFETY: as in `lstat_at`.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: a NUL-terminated path and a `stat` to write into.
+        check(unsafe { libc::lstat(c.as_ptr(), &mut st) }).map_err(|e| e.to_string())?;
+        write_new(dir, name, &body, st.st_mode & 0o7777, Some(times_of(&st)))
+    } else if kind.is_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        mkdir_at(dir.raw(), name, 0o700).map_err(|e| format!("{}/{name}: {e}", dir.shown))?;
+        let inner = hold(dir, name, None, "")?;
+        for entry in std::fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let child = entry.file_name();
+            copy_into(&entry.path(), &inner, &child.to_string_lossy())?;
+        }
+        // SAFETY: a valid descriptor.
+        check(unsafe {
+            libc::fchmod(
+                inner.raw(),
+                (meta.permissions().mode() & 0o7777) as libc::mode_t,
+            )
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    } else {
+        Err(format!(
+            "{} is not a file, a link or a directory",
+            src.display()
+        ))
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// The login: which copy is a login, which is better, and which way it moves (H)
+// ------------------------------------------------------------------------------------------------
+
+/// How long the login in a credentials file lives: the epoch-ms it was last renewed to, or 0 when
+/// it records no expiry. `None` when it carries no login that could seed anything: no token in the
+/// agent's block, a refresh token already past its expiry, or no such block at all. Both mean there
+/// is nothing here to give away, and the vacuum clause of [`sync_login`] is free to fire.
+///
+/// `refreshTokenExpiresAt` decides whether a copy may be seeded FROM; `expiresAt` decides which of
+/// those is best. The host's heal asks the same two in the same order (SKEIN-488,
+/// `fleet::login`): asked the other way round on the two sides, they once elected opposite winners
+/// on the owner's live fleet.
+///
+/// Named blocks rather than "a non-empty token anywhere": the same file carries per-repo MCP OAuth,
+/// and an MCP token says nothing about whether the agent itself is signed in.
+pub fn login_life(bytes: &[u8], now_ms: f64) -> Option<i64> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let data: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let block = data.as_object()?.get(LOGIN_BLOCK)?.as_object()?;
+    // Python's `str(value or "").strip()`: a falsy value is no token, any other is its text.
+    let token = |v: Option<&serde_json::Value>| match v {
+        None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => false,
+        Some(serde_json::Value::String(s)) => !s.trim().is_empty(),
+        Some(serde_json::Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
+        Some(serde_json::Value::Array(a)) => !a.is_empty(),
+        Some(serde_json::Value::Object(o)) => !o.is_empty(),
+        Some(serde_json::Value::Bool(true)) => true,
+    };
+    if !token(block.get("accessToken")) && !token(block.get("refreshToken")) {
+        return None;
+    }
+    // A boolean is not a number here: `true` would read as expiry 1, a login dated 1970.
+    let number =
+        |v: Option<&serde_json::Value>| v.and_then(|v| v.as_number()).and_then(|n| n.as_f64());
+    if number(block.get("refreshTokenExpiresAt")).is_some_and(|dies| dies <= now_ms) {
+        return None;
+    }
+    Some(match number(block.get("expiresAt")) {
+        Some(v) if v > 0.0 => v as i64,
+        _ => 0,
+    })
+}
+
+fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or_default()
+}
+
+/// Is the first login better than the second? Longer-lived wins; equal expiry (or none recorded on
+/// either side) falls back to which file was written later, the tiebreak this rule used to apply to
+/// everything. `mtime`s as `(seconds, nanoseconds)`; `None` for a file that is not there.
+pub fn better_login(
+    a: i64,
+    b: i64,
+    a_mtime: Option<(i64, i64)>,
+    b_mtime: Option<(i64, i64)>,
+) -> bool {
+    if a != b {
+        return a > b;
+    }
+    match (a_mtime, b_mtime) {
+        (Some(x), Some(y)) => x > y,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// One side of the login's move: a held directory and the credentials file's name in it.
+struct Copy<'a> {
+    dir: &'a Held,
+}
+
+impl Copy<'_> {
+    fn bytes(&self) -> Option<Vec<u8>> {
+        read_regular(self.dir, LOGIN_REL).ok().flatten()
+    }
+
+    fn life(&self, now: f64) -> Option<i64> {
+        login_life(&self.bytes()?, now)
+    }
+
+    fn stat(&self) -> Option<libc::stat> {
+        let st = lstat_at(self.dir.raw(), LOGIN_REL).ok()?;
+        is(&st, libc::S_IFREG).then_some(st)
+    }
+}
+
+/// Only the login moves, and it is merged rather than copied over: the agent's block is taken, and
+/// everything else in the destination (each MCP server's grant, which is per repo) is left alone. A
+/// `null` block is skipped for the reason a logout is: an absent credential must never overwrite a
+/// present one. The destination keeps the source's times, as `cp -p` gave it, or the two would take
+/// turns being newer and copy back and forth on every start. Both files are read only if they are
+/// regular files at their names (SKEIN-1303).
+pub fn merge_login(from: &Held, to: &Held) -> bool {
+    let (from, to) = (Copy { dir: from }, Copy { dir: to });
+    let Some(incoming) = from
+        .bytes()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+    else {
+        return false;
+    };
+    let Some(block) = incoming.as_object().and_then(|o| o.get(LOGIN_BLOCK)) else {
+        return false;
+    };
+    if block.is_null() {
+        return false;
+    }
+    let mut merged = to
+        .bytes()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}));
+    merged[LOGIN_BLOCK] = block.clone();
+    let Some(st) = from.stat() else {
+        return false;
+    };
+    let Ok(body) = serde_json::to_vec(&merged) else {
+        return false;
+    };
+    write_new(to.dir, LOGIN_REL, &body, 0o600, Some(times_of(&st))).is_ok()
+}
+
+/// **Which way a login moves between a box and the sandbox, and why it is not symmetric.**
+///
+/// Newest wins was the first rule, in either direction, and the expiry it compared is a number
+/// inside a file a box writes. A box could write a far-future expiry and a token of its choosing,
+/// win, be copied up into the fleet's canonical copy and be seeded into every box started after.
+/// No field in a file a box writes is evidence about that file, so the direction carries the rule:
+///
+///   * the fleet holds a login: it flows DOWN only. A box takes it when it is better, and keeps its
+///     own when its own is better. Nothing a box holds replaces the fleet's copy.
+///   * the fleet holds no login at all: a box's login heals it. There is nothing to poison, and the
+///     alternative is every box logged out.
+///
+/// What that costs is said rather than discovered: a token refreshed in a box does not improve the
+/// fleet's copy. The host's tick (`fleet::login::heal_logins`) spreads the best copy down and
+/// sideways within the minute, and replaces the fleet's own only when it carries no usable login,
+/// which is the vacuum case here. A fleet copy revoked while its refresh token still claims a future
+/// expiry reads exactly like a working one, and nothing skein holds can tell them apart (SKEIN-1819).
+///
+/// `mine` is the box's agent home, held; `canon` the sandbox's. `tell` gets the one sentence this can
+/// say, about a box whose own login outlives the fleet's.
+pub fn sync_login(mine: &Held, canon: &Held, box_name: &str, tell: &mut dyn FnMut(&str)) {
+    let now = now_ms();
+    let mine = Copy { dir: mine };
+    let canon = Copy { dir: canon };
+    let rel = format!(".claude/{LOGIN_REL}");
+    match (canon.life(now), mine.life(now)) {
+        (Some(c), Some(m)) => {
+            let mtime = |st: Option<libc::stat>| st.map(|s| (s.st_mtime, s.st_mtime_nsec));
+            if better_login(c, m, mtime(canon.stat()), mtime(mine.stat())) {
+                merge_login(canon.dir, mine.dir);
+            } else {
+                tell(&format!(
+                    "skein: {box_name} has a longer-lived {rel} than the fleet's; a box cannot write \
+                     the fleet's copy, so it reaches the other boxes within the minute and the \
+                     fleet's own only once the fleet's holds no login or its refresh token has \
+                     expired. A fleet copy revoked before then is not noticed, so if boxes are being \
+                     signed out, the fleet's own login needs signing in again"
+                ));
+            }
+        }
+        (Some(_), None) => {
+            merge_login(canon.dir, mine.dir);
+        }
+        (None, Some(_)) => {
+            // The vacuum case, and the only way up: nothing is displaced, because nothing is there.
+            merge_login(mine.dir, canon.dir);
+        }
+        (None, None) => {}
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Claude Code's two files in the box's home: read, modify, write (G)
+// ------------------------------------------------------------------------------------------------
+
+/// What [`edit_json`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Edited {
+    /// Written, or nothing needed writing.
+    Done,
+    /// The edit said so itself: a value it reports on (the root's trust turned off).
+    Said,
+    /// The file is present and could not be read, or is not JSON the edit can extend: left as it is.
+    LeftAlone,
+}
+
+/// The edit's answer: whether to write, and whether it has something to say.
+pub enum Change {
+    Keep,
+    Write,
+    WriteAndSay,
+}
+
+/// **Read, modify, write, and never a file from a template.** These files are Claude Code's, not
+/// skein's: `~/.claude.json` holds a box's project history, its MCP servers and its tips. So one key
+/// changes in whatever is there, through a new file and a rename. A file present and unreadable, or
+/// not an object, is LEFT ALONE and said out loud by the caller: the person is then one prompt worse
+/// off rather than one conversation record. An absent or empty `~/.claude.json` has nothing to
+/// lose, and the mode of one that is there is kept (a new one is `0600`). `settings` is the other
+/// file, `~/.claude/settings.json`, written as it always was: an empty one is left alone like an
+/// unreadable one, a written one is `0600`, indented, and ended with a newline.
+pub fn edit_json(
+    dir: &Held,
+    name: &str,
+    settings: bool,
+    edit: &mut dyn FnMut(&mut serde_json::Map<String, serde_json::Value>) -> Result<Change, ()>,
+) -> Edited {
+    let raw = match read_regular(dir, name) {
+        Ok(raw) => raw.unwrap_or_default(),
+        Err(()) => return Edited::LeftAlone,
+    };
+    let mut data = if !settings && String::from_utf8_lossy(&raw).trim().is_empty() {
+        serde_json::Map::new()
+    } else {
+        match serde_json::from_slice::<serde_json::Value>(&raw) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => return Edited::LeftAlone,
+        }
+    };
+    let said = match edit(&mut data) {
+        Err(()) => return Edited::LeftAlone,
+        Ok(Change::Keep) => return Edited::Done,
+        Ok(Change::Write) => false,
+        Ok(Change::WriteAndSay) => true,
+    };
+    let mode = match settings {
+        true => 0o600,
+        false => lstat_at(dir.raw(), name)
+            .map(|st| st.st_mode & 0o777)
+            .unwrap_or(0o600),
+    };
+    let value = serde_json::Value::Object(data);
+    let body = if settings {
+        serde_json::to_string_pretty(&value).map(|s| s + "\n")
+    } else {
+        serde_json::to_string(&value)
+    };
+    let Ok(body) = body else {
+        return Edited::LeftAlone;
+    };
+    match write_new(dir, name, body.as_bytes(), mode, None) {
+        Ok(()) if said => Edited::Said,
+        Ok(()) => Edited::Done,
+        Err(_) => Edited::LeftAlone,
+    }
+}
+
+/// `hasCompletedOnboarding`, set in the box's `~/.claude.json` once it holds a login.
+///
+/// **A box skein has handed a credential to is never asked to log in.** Claude Code gates its
+/// onboarding screen on this key, not on whether a credential exists, so a box that inherited a
+/// good login still opened on the login screen. Written here, beside the credential, because this is
+/// the one place that knows the box actually ended up with one. `lastOnboardingVersion` is not
+/// written: it gates re-onboarding after an upgrade, which is plausibly wanted.
+fn onboard(home: &Held) -> Edited {
+    edit_json(home, ".claude.json", false, &mut |data| {
+        if data.get("hasCompletedOnboarding") == Some(&serde_json::Value::Bool(true)) {
+            return Ok(Change::Keep);
+        }
+        data.insert("hasCompletedOnboarding".into(), true.into());
+        Ok(Change::Write)
+    })
+}
+
+/// **The tree skein cloned for a box is trusted in that box: that tree, and nothing else.** The
+/// person registered the repository, so the workspace-trust dialog for exactly `tree` asks a
+/// question already answered. Never `/` or a parent: trust is inherited by every folder beneath.
+/// And the root is never left trusted (SKEIN-960): a `projects["/"]` trusted by hand is turned off,
+/// one key, and said ([`Edited::Said`]). Not behind the login, deliberately: the two are different
+/// facts, and sharing the guard would show a box the login screen and then the trust dialog too.
+fn trust_tree(home: &Held, tree: &str) -> Edited {
+    edit_json(home, ".claude.json", false, &mut |data| {
+        let projects = data
+            .entry("projects")
+            .or_insert_with(|| serde_json::json!({}));
+        if projects.is_null() {
+            *projects = serde_json::json!({});
+        }
+        let projects = projects.as_object_mut().ok_or(())?;
+        match projects.get(tree) {
+            None | Some(serde_json::Value::Null) => {
+                projects.insert(tree.into(), serde_json::json!({}));
+            }
+            Some(serde_json::Value::Object(_)) => {}
+            Some(_) => return Err(()),
+        }
+        let mut untrusted_root = false;
+        if tree != "/" {
+            if let Some(root) = projects.get_mut("/").and_then(|r| r.as_object_mut()) {
+                if root.get("hasTrustDialogAccepted") == Some(&serde_json::Value::Bool(true)) {
+                    root.insert("hasTrustDialogAccepted".into(), false.into());
+                    untrusted_root = true;
+                }
+            }
+        }
+        let entry = projects
+            .get_mut(tree)
+            .and_then(|e| e.as_object_mut())
+            .ok_or(())?;
+        if entry.get("hasTrustDialogAccepted") == Some(&serde_json::Value::Bool(true))
+            && !untrusted_root
+        {
+            return Ok(Change::Keep);
+        }
+        entry.insert("hasTrustDialogAccepted".into(), true.into());
+        Ok(if untrusted_root {
+            Change::WriteAndSay
+        } else {
+            Change::Write
+        })
+    })
+}
+
+/// Box-to-box messages delivered rather than held for approval, in the box's USER settings: a
+/// repository's settings can only tighten this, so `accept` there grants nothing. Only when absent:
+/// a box whose user took a position keeps it, a deliberate `hold` included.
+fn accept_peers(claude: &Held) -> Edited {
+    edit_json(claude, "settings.json", true, &mut |data| {
+        if data.contains_key("crossSessionInbound") {
+            return Ok(Change::Keep);
+        }
+        data.insert("crossSessionInbound".into(), "accept".into());
+        Ok(Change::Write)
+    })
+}
+
+/// Claude Code's built-in `telemetry` plugin, off unless the fleet's setting turned it on
+/// (SKEIN-1225), in the box's user settings, the one file every Claude session in the box reads.
+/// `false` is skein's value: off, it is added where the key is absent; on, it is removed where it is
+/// exactly `false`. Any other value somebody wrote stays either way.
+fn telemetry(claude: &Held, allowed: bool) -> Edited {
+    const KEY: &str = "telemetry@builtin";
+    edit_json(claude, "settings.json", true, &mut |data| {
+        let mut plugins = match data.get("enabledPlugins") {
+            None | Some(serde_json::Value::Null) => serde_json::Map::new(),
+            Some(serde_json::Value::Object(p)) => p.clone(),
+            Some(_) => return Err(()),
+        };
+        if allowed {
+            if plugins.get(KEY) != Some(&serde_json::Value::Bool(false)) {
+                return Ok(Change::Keep);
+            }
+            plugins.remove(KEY);
+            if plugins.is_empty() {
+                data.remove("enabledPlugins");
+            } else {
+                data.insert("enabledPlugins".into(), plugins.into());
+            }
+        } else {
+            if plugins.contains_key(KEY) {
+                return Ok(Change::Keep);
+            }
+            plugins.insert(KEY.into(), false.into());
+            data.insert("enabledPlugins".into(), plugins.into());
+        }
+        Ok(Change::Write)
+    })
+}
+
+/// The `oauthAccount` of the sandbox's `~/.claude.json`, the account the login was issued to, as a
+/// new box's whole `~/.claude.json`: the only key of that file that is the login's rather than the
+/// workshop box's (SKEIN-1235). First start only: a box that has the file owns it.
+fn seed_account(home: &Held, sandbox_home: &Path) {
+    if there(home, ".claude.json") {
+        return;
+    }
+    let Ok(raw) = std::fs::read(sandbox_home.join(".claude.json")) else {
+        return;
+    };
+    let Some(account) = serde_json::from_slice::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("oauthAccount").cloned())
+        .filter(|a| a.as_object().is_some_and(|o| !o.is_empty()))
+    else {
+        return;
+    };
+    if let Ok(body) = serde_json::to_vec(&serde_json::json!({ "oauthAccount": account })) {
+        let _ = write_new(home, ".claude.json", &body, 0o600, None);
+    }
+}
+
+/// Does the box's `~/.claude`, held, carry what [`login_life`] calls a login, in a regular file at
+/// [`LOGIN_REL`]?
+pub fn has_login(claude: &Held) -> bool {
+    read_regular(claude, LOGIN_REL)
+        .ok()
+        .flatten()
+        .and_then(|b| login_life(&b, now_ms()))
+        .is_some()
+}
+
+/// The onboarding flag, written when the box's own `~/.claude` holds what [`login_life`] calls a
+/// login, and the sentence for a `~/.claude.json` it could not extend. `home` and `claude` are the
+/// box's agent home and its `.claude`, held.
+pub fn say_onboarding(box_name: &str, home: &Held, claude: &Held, tell: &mut dyn FnMut(&str)) {
+    if has_login(claude) && onboard(home) == Edited::LeftAlone {
+        tell(&format!(
+            "skein: {box_name} has a login, but its ~/.claude.json could not be read or is not JSON \
+             this can extend — it is left exactly as it is, so the agent may ask you to onboard once"
+        ));
+    }
+}
+
+/// The tree's trust ([`trust_tree`]), and what is said about it: a root that was trusted, once, and
+/// a file that could not be extended.
+pub fn say_trust(box_name: &str, home: &Held, tree: &str, tell: &mut dyn FnMut(&str)) {
+    match trust_tree(home, tree) {
+        Edited::Done => {}
+        Edited::Said => tell(&format!(
+            "skein: {box_name}'s Claude Code trusted the whole filesystem (/), which skein never \
+             set; that is turned off, so only {tree} is trusted and a folder outside it asks \
+             before running its hooks"
+        )),
+        Edited::LeftAlone => tell(&format!(
+            "skein: {box_name}'s ~/.claude.json could not be read or is not JSON this can extend \
+             — it is left exactly as it is, so the agent may ask you once to trust {tree}"
+        )),
+    }
+}
+
+/// The telemetry plugin's setting ([`telemetry`]) from the fleet's `setting` as the launcher was
+/// handed it (`1`, `on`, `yes` or `true` allow it), and the sentence for a file it could not change.
+pub fn say_telemetry(box_name: &str, claude: &Held, setting: &str, tell: &mut dyn FnMut(&str)) {
+    let allowed = matches!(setting, "1" | "on" | "yes" | "true");
+    if self::telemetry(claude, allowed) != Edited::LeftAlone {
+        return;
+    }
+    tell(&if setting == "1" {
+        format!(
+            "skein: {box_name}'s ~/.claude/settings.json could not be read or is not JSON this \
+             can change — it is left exactly as it is, so if it turns Claude Code's built-in \
+             telemetry plugin off, the plugin stays off though skein's setting allows it"
+        )
+    } else {
+        format!(
+            "skein: {box_name}'s ~/.claude/settings.json could not be read or is not JSON this \
+             can change — it is left exactly as it is, so Claude Code's built-in telemetry \
+             plugin may still run in this box"
+        )
+    });
+}
+
+// ------------------------------------------------------------------------------------------------
+// The verb
+// ------------------------------------------------------------------------------------------------
+
+/// The skein the launcher runs `box-start` with: the fleet's own, under the fleet root's `.skein`,
+/// which every covered box sees read-only and none writes. `$SKEIN_BOX_START_BIN` is a test's seam,
+/// for a fixture fleet with no installed skein: the test names the binary cargo built. Nothing in
+/// production sets it.
+pub fn box_start_bin() -> String {
+    match std::env::var("SKEIN_BOX_START_BIN") {
+        Ok(bin) if !bin.is_empty() => bin,
+        _ => format!("{}/.skein/skein", super::fleet_root()),
+    }
+}
+
+/// Everything the start does to a box's own directories before bwrap is built, in the launcher's
+/// old order. Sentences go to `tell`; a refusal is the `Err`, and the start does not go on.
+pub fn prepare(
+    box_name: &str,
+    root: &Path,
+    sandbox_home: &Path,
+    visiting: bool,
+    telemetry: &str,
+    tell: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let root_held = Held::open_path(root).map_err(|e| {
+        format!(
+            "skein: {box_name} cannot start: its root {} cannot be entered ({e})",
+            root.display()
+        )
+    })?;
+    let home = hold(&root_held, "home", Some(0o777), box_name)?;
+    let tmp = hold(&root_held, "tmp", Some(0o777), box_name)?;
+    let local = hold(&home, ".local", Some(0o777), box_name)?;
+    hold(&local, "state", Some(0o777), box_name)?;
+    hold(&root_held, "bin", Some(0o777), box_name)?;
+    // /var/tmp is private too, but only when the box root is not under it, or the bind would hide the
+    // box's own tree from inside.
+    if !root.starts_with("/var/tmp/") {
+        hold(&root_held, "vartmp", Some(0o777), box_name)?;
+    }
+    // 0700: this holds the box's tracker token and its agent credentials.
+    for d in [&home, &tmp] {
+        // SAFETY: a valid descriptor.
+        unsafe { libc::fchmod(d.raw(), 0o700) };
+    }
+
+    for rel in SEED_PATHS {
+        if there(&home, rel) || !sandbox_home.join(rel).exists() {
+            continue;
+        }
+        copy_into(&sandbox_home.join(rel), &home, rel)
+            .map_err(|_| format!("skein: could not seed {rel} for {box_name}"))?;
+    }
+
+    // A new box's Claude Code home starts empty and private (SKEIN-1235).
+    let claude = hold(&home, ".claude", Some(0o700), box_name)?;
+    if !visiting {
+        seed_account(&home, sandbox_home);
+        // A sandbox with no `~/.claude` has no login to give and nowhere to take one: the move has
+        // nothing to do, as it had when the temporary file could not be made there.
+        if let Ok(canon) = Held::open_path(&sandbox_home.join(".claude")) {
+            sync_login(&claude, &canon, box_name, tell);
+        }
+    }
+
+    say_onboarding(box_name, &home, &claude, tell);
+    let tree = root.join("tree");
+    if tree.is_dir() {
+        say_trust(box_name, &home, &tree.to_string_lossy(), tell);
+    }
+    accept_peers(&claude);
+    say_telemetry(box_name, &claude, telemetry, tell);
+    Ok(())
+}
+
+/// `skein box-start <box> <root> <visiting> <telemetry>`, as the launcher runs it: `HOME` is the
+/// sandbox's home, `visiting` and `telemetry` are `1` or anything else. Exits 0 when the box may
+/// go on starting, 1 with the reason on stderr when it may not.
+pub fn run(args: &[String]) -> ! {
+    let [box_name, root, visiting, telemetry] = args else {
+        eprintln!(
+            "skein: {VERB} takes a box, its root, and whether it is visiting and allows telemetry"
+        );
+        std::process::exit(2);
+    };
+    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
+        eprintln!("skein: {box_name} cannot start: there is no HOME to seed its home from");
+        std::process::exit(1);
+    };
+    let flag = |v: &str| matches!(v, "1" | "on" | "yes" | "true");
+    match prepare(
+        box_name,
+        Path::new(root),
+        Path::new(&home),
+        flag(visiting),
+        telemetry,
+        &mut |line| eprintln!("{line}"),
+    ) {
+        Ok(()) => std::process::exit(0),
+        Err(why) => {
+            eprintln!("{why}");
+            std::process::exit(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::tempdir;
+
+    /// The names in a directory, sorted, with each one's mode: what a write through a link into it
+    /// would change.
+    fn listing(dir: &Path) -> Vec<(String, u32)> {
+        use std::os::unix::fs::MetadataExt;
+        let mut names: Vec<(String, u32)> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                let mode = std::fs::symlink_metadata(e.path()).unwrap().mode();
+                (e.file_name().to_string_lossy().into_owned(), mode)
+            })
+            .collect();
+        names.sort();
+        let own = std::fs::metadata(dir).unwrap().mode();
+        names.push((".".into(), own));
+        names
+    }
+
+    /// **A link at any of a box's own directories is refused at its open, and nothing is written
+    /// through it** (SKEIN-1518 slice 9; SKEIN-1254, SKEIN-1287).
+    ///
+    /// Each directory gets its own box root, with a link at that one name leading to a decoy
+    /// directory outside the root: a directory this uid owns, as another box's home or the fleet's
+    /// own state is. The sandbox's home has a `.gitconfig` to seed and a login to move, and the box
+    /// a tree to trust, so every write the start makes has somewhere to land if the link is followed.
+    /// The control is the same root with no link, which starts.
+    ///
+    /// What makes it fail: dropping `O_NOFOLLOW` from [`hold`]'s open. The open then follows the
+    /// link into the decoy, which passes the owner check, and the start writes through it: the
+    /// seed, `.claude/`, the login and `.claude.json` for `home`, the mode for `tmp`, the login and
+    /// settings for `home/.claude`. The refusal assertion fails for every name, and the listing for
+    /// most of them.
+    #[test]
+    fn a_link_at_any_of_a_boxs_own_directories_is_refused_and_nothing_is_written_through_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir();
+        let base: &Path = dir.as_ref();
+        let sandbox = base.join("sandbox-home");
+        std::fs::create_dir_all(sandbox.join(".claude")).unwrap();
+        std::fs::write(sandbox.join(".gitconfig"), "[user]\n\tname = skein-test\n").unwrap();
+        std::fs::write(
+            sandbox.join(".claude").join(LOGIN_REL),
+            r#"{"claudeAiOauth":{"accessToken":"skein-test-canon","expiresAt":9999999999999}}"#,
+        )
+        .unwrap();
+        let mut names = vec![
+            "home",
+            "tmp",
+            "home/.local",
+            "home/.local/state",
+            "bin",
+            "home/.claude",
+        ];
+        if !base.starts_with("/var/tmp/") {
+            names.push("vartmp");
+        }
+        for (i, rel) in names.into_iter().enumerate() {
+            let root = base.join(format!("box-{i}"));
+            std::fs::create_dir_all(root.join("tree")).unwrap();
+            let decoy = base.join(format!("decoy-{i}"));
+            std::fs::create_dir_all(&decoy).unwrap();
+            std::fs::write(decoy.join("sentinel"), "nothing may write here\n").unwrap();
+            std::fs::set_permissions(&decoy, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if let Some(parent) = Path::new(rel).parent() {
+                std::fs::create_dir_all(root.join(parent)).unwrap();
+            }
+            std::os::unix::fs::symlink(&decoy, root.join(rel)).unwrap();
+            let before = listing(&decoy);
+
+            let mut said = String::new();
+            let got = prepare("skein-test", &root, &sandbox, false, "0", &mut |l| {
+                said.push_str(l)
+            });
+
+            let why = got.expect_err(&format!(
+                "{rel} was a link to a directory outside the box, and the start went on"
+            ));
+            assert!(
+                why.contains(&format!("{} is a symbolic link", root.join(rel).display()))
+                    && why.contains("cannot start"),
+                "the refusal for {rel} does not name the path and what is wrong with it: {why}"
+            );
+            assert_eq!(
+                listing(&decoy),
+                before,
+                "the start was refused but something was written through the link at {rel}"
+            );
+        }
+
+        // The control: the same start with no link goes through, and writes what a link would
+        // have let through, so the assertions above have something to miss.
+        let root = base.join("plain");
+        std::fs::create_dir_all(root.join("tree")).unwrap();
+        prepare("skein-test", &root, &sandbox, false, "0", &mut |_| {})
+            .expect("a box root with no link starts");
+        for made in [
+            "home/.gitconfig",
+            "home/.claude.json",
+            "home/.claude/.credentials.json",
+            "home/.claude/settings.json",
+            "home/.local/state",
+            "tmp",
+            "bin",
+        ] {
+            assert!(
+                root.join(made).exists(),
+                "the control start did not make {made}"
+            );
+        }
+    }
+}

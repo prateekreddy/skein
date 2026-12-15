@@ -1111,8 +1111,14 @@ pub fn register_store(store: &Path, ids: &[&str]) {
 }
 
 /// Start pinning environment variables. See [`EnvPins`].
+///
+/// Every set of pins starts with one: `$SKEIN_BOX_START_BIN` at the `skein` cargo built for this
+/// run. A box start runs `skein box-start` from the fleet's installed skein, and a fixture fleet has
+/// none installed; this names the binary under test instead (`fleet::boxstart::box_start_bin`).
 pub fn env_pins() -> EnvPins {
-    EnvPins(Vec::new())
+    let mut pins = EnvPins(Vec::new());
+    pins.set("SKEIN_BOX_START_BIN", env!("CARGO_BIN_EXE_skein"));
+    pins
 }
 
 impl EnvPins {

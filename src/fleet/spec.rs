@@ -25,6 +25,8 @@ use crate::place::{INHERITED_ENV, VISITING_REMOVES};
 /// which a test fills in field by field.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BoxSpec {
+    /// The skein the launcher runs `box-start` with ([`super::boxstart::box_start_bin`]).
+    pub start_bin: String,
     /// The workshop box: exempt from the mount cover by a switch somebody threw. Already `false`
     /// for a visiting box, which is never the workshop box whatever the switch says.
     pub privileged: bool,
@@ -135,6 +137,7 @@ impl BoxSpec {
         let inherits = inherits(visiting.is_some());
         let store = repo_for_box(name).map(|r| r.store).unwrap_or_default();
         BoxSpec {
+            start_bin: super::boxstart::box_start_bin(),
             // The launcher's own rule, made here: a visiting box is never the workshop box.
             privileged: visiting.is_none() && box_is_privileged(name),
             visiting: visiting.is_some(),
@@ -314,7 +317,7 @@ impl BoxSpec {
              SKEIN_BOX_WALLS={walls_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
              SKEIN_BOX_TELEMETRY={telemetry_q} SKEIN_BOX_NOTICE={notice_q} \
              SKEIN_FLEET_NAME={fleetname_q} SKEIN_BOX_VERSIONS={versions_q} {kinds_env}\
-             SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} {identity}\
+             SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} SKEIN_BOX_START={start_q} {identity}\
              env \"${{skein_odd[@]}}\" {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
             launcher = sh_quote(&box_session_path()),
             cgroup_q = sh_quote(&self.cgroup_root),
@@ -343,6 +346,7 @@ impl BoxSpec {
             versions_q = sh_quote(&super::versions::versions_env(&self.versions)),
             visiting_q = sh_quote(if self.visiting { "1" } else { "" }),
             tools_q = sh_quote(&self.tools),
+            start_q = sh_quote(&self.start_bin),
             cmd_q = sh_quote(agent_command),
         )
     }

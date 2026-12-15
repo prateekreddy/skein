@@ -17,32 +17,19 @@ use super::*;
 /// The settings key Claude Code reads to enable or disable its built-in `telemetry` plugin.
 const PLUGIN: &str = "telemetry@builtin";
 
-/// Run the launcher's telemetry-plugin block against one fixture home, with `$SKEIN_BOX_TELEMETRY`
-/// set to `setting` or, for `None`, not set at all — which is what an older host passes.
+/// Run `skein box-start`'s telemetry step against one fixture home, with `$SKEIN_BOX_TELEMETRY`
+/// set to `setting` or, for `None`, not set at all — which is what an older host passes, and which
+/// the launcher hands on as `0`.
 fn run_telemetry_block(home: &Path, setting: Option<&str>) -> std::process::Output {
-    let block = launcher_block(
-        "skein_telemetry=",
-        "unset skein_telemetry SKEIN_BOX_TELEMETRY",
-    );
-    assert!(
-        block.contains(PLUGIN),
-        "the lifted block no longer names the plugin it is meant to turn off, so this harness is \
-         running something that cannot answer the question it was written for"
-    );
-    let set = match setting {
-        Some(v) => format!("export SKEIN_BOX_TELEMETRY={}\n", skein::util::sh_quote(v)),
-        None => "unset SKEIN_BOX_TELEMETRY\n".into(),
-    };
-    Command::new("bash")
-        .arg("-c")
-        .arg(format!(
-            // `claude_at` is the held `~/.claude` the launcher writes through (SKEIN-1287); here the
-            // plain path stands in for it.
-            "set -uo pipefail\nhome='{}'\nclaude_at=\"$home/.claude\"\n{set}{block}",
-            home.display()
-        ))
-        .output()
-        .expect("bash runs the launcher's telemetry-plugin block")
+    let claude_at = super::onboarding::held(&home.join(".claude"));
+    super::onboarding::said_by(|tell| {
+        skein::fleet::boxstart::say_telemetry(
+            "skein-test",
+            &claude_at,
+            setting.unwrap_or("0"),
+            tell,
+        )
+    })
 }
 
 /// One row of the table below: the case, `$SKEIN_BOX_TELEMETRY`, the box's `settings.json` before
@@ -76,9 +63,6 @@ fn settings_of(home: &Path) -> Option<serde_json::Value> {
 ///   * writing over an unparseable file — `left exactly as it was` fails on the byte comparison.
 #[test]
 fn a_box_runs_without_the_telemetry_plugin_unless_the_fleet_allows_it() {
-    if !have("python3") {
-        return skip("the launcher writes this key with python3, and there is none here");
-    }
     let off = || Some(serde_json::Value::Bool(false));
     let dir = scratch_named("telemetry");
     let cases: [Case; 10] = [
