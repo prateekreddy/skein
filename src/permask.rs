@@ -305,6 +305,13 @@ pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
 /// A prompt is taken when it reads as one. A withdrawal is how the plugin settles a prompt the
 /// owner did not answer here (§4 of the design): taken while the prompt still waits, and refused,
 /// naming the answer, once the owner has answered it.
+///
+/// **That refusal is told in the `permission` queue, not `withdraw`** (SKEIN-1912). It comes only
+/// when the owner answered in the Inbox while the call was settled another way, by the person in
+/// the terminal or by the turn ending, so the call is already over and the refusal asks nothing of
+/// the agent. Told as a refused withdrawal, `wake.ts` woke an idle agent with it and `mailbox.sh`
+/// handed it over as mail; neither tells a `permission` answer, so the agent hears of the prompt
+/// only from the call itself.
 pub fn judge(
     box_name: &str,
     env: &crate::outbox::Envelope,
@@ -321,16 +328,19 @@ pub fn judge(
         })
     };
     if let Some(a) = answered(box_name, target) {
-        return refused(format!(
-            "permission prompt {target} was already {} from the Inbox at {}, before skein read \
-             your withdrawal",
-            match a.decision {
-                Decision::Allow => "allowed",
-                Decision::Always => "always allowed",
-                Decision::Deny => "denied",
-            },
-            crate::mailbox::stamp_of(&a.decided)
-        ));
+        return Err(Refusal {
+            queue: KIND.into(),
+            why: format!(
+                "it withdraws permission prompt {target}, which was already {} from the Inbox at \
+                 {}, before skein read the withdrawal; that answer stands",
+                match a.decision {
+                    Decision::Allow => "allowed",
+                    Decision::Always => "always allowed",
+                    Decision::Deny => "denied",
+                },
+                crate::mailbox::stamp_of(&a.decided)
+            ),
+        });
     }
     match crate::outbox::ended(box_name, target) {
         Some(e) if e.by != env.id => refused(format!(
@@ -867,6 +877,85 @@ mod tests {
         assert_eq!(told("toolu_2").0, "denied");
         assert_eq!(told(&withdrawal_of("toolu_2")).0, "refused");
         assert_eq!(crate::outbox::ended("web-main", "toolu_2"), None);
+    }
+
+    /// **A withdrawal the owner's answer made moot wakes nobody and is no mail: the box's inbox
+    /// tells it in the `permission` queue, which neither the wake nor the turn-boundary hooks
+    /// hand the agent** (SKEIN-1912).
+    ///
+    /// The race: the owner allows the prompt in the Inbox while the person answers it in the
+    /// terminal, so the plugin, which never read the owner's answer, files its withdrawal, and skein
+    /// reads it after the answer. The prompt's own answer is what stands. `mailbox.sh` is run as the
+    /// box's hooks run it, against the inbox skein wrote.
+    ///
+    /// What would make it fail: the refusal told in the `withdraw` queue, as slice 5 first told it
+    /// (`inbox` and `stop-check` hand it over, and `wake.ts`'s `toldRefusal` wakes the agent with
+    /// "skein refused your withdrawal"); `mailbox.sh`'s owner filter letting a `permission` answer
+    /// through (the prompt's own `granted` is mail).
+    #[test]
+    fn a_withdrawal_the_owners_answer_made_moot_wakes_nobody_and_is_no_mail() {
+        let (_g, _env, dir) = fleet();
+        let state = dir.join("boxes/web-main");
+        std::fs::create_dir_all(state.join("inbox")).unwrap();
+        let p = prompt("web-main", "toolu_1", "2026-12-10T12:00:00Z");
+        file("toolu_1", &envelope(&p));
+        assert!(crate::inbox::read_outboxes().is_empty());
+        answer_against(&p, Some(&p), Decision::Allow).expect("answered");
+        let wid = withdrawal_of("toolu_1");
+        file(
+            &wid,
+            &json!({"schema": 1, "id": wid, "kind": "withdraw",
+                "at": "2026-12-10T12:01:00Z", "withdraws": "toolu_1"})
+            .to_string(),
+        );
+        assert!(crate::inbox::read_outboxes().is_empty());
+        assert_eq!(told("toolu_1").0, "granted");
+
+        let store = dir.join("store").join(".claude");
+        crate::kit::ensure_store(&store).unwrap();
+        let mailbox_sh = store.join("skein").join("bin").join("mailbox.sh");
+        for hook in ["inbox", "stop-check"] {
+            let out = crate::testutil::box_shell(&dir)
+                .arg(&mailbox_sh)
+                .arg(hook)
+                .env("SKEIN_BOX", "web-main")
+                .env("SANDBOX_VM_ID", "the-shared-sandbox")
+                .env("SKEIN_STATE", &state)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("run mailbox.sh");
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                out.status.success() && said.trim().is_empty(),
+                "`mailbox.sh {hook}` handed the agent a permission prompt's answers as mail \
+                 ({}): {said}",
+                out.status
+            );
+        }
+
+        let name = crate::util::Name::new("web-main").unwrap();
+        let answers: Vec<crate::mailbox::Answers> =
+            std::fs::read_dir(crate::mailbox::owner_inbox(&name))
+                .unwrap()
+                .flatten()
+                .filter_map(|e| {
+                    let m: Value = serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()?;
+                    serde_json::from_value(m["answers"].clone()).ok()
+                })
+                .collect();
+        let moot = answers
+            .iter()
+            .find(|a| a.request == wid)
+            .unwrap_or_else(|| panic!("the withdrawal was not answered: {answers:?}"));
+        assert_eq!(
+            (moot.queue.as_str(), moot.state.as_str()),
+            ("permission", "refused"),
+            "told outside the permission queue, wake.ts's toldRefusal wakes the agent: {moot:?}"
+        );
     }
 
     /// **A running box started before slice 5 keeps working: a prompt in its old drop-box reaches

@@ -376,6 +376,8 @@ real login or key; the probe and its logs are in the shared notes,
   `SKEIN_STATE`, filed `asks/requests/<box>/permission/<id>.json`, applied an answer written to
   `$SKEIN_STATE/permission/<id>.json`, and removed its file when the person answered in the dialog
   and when they pressed `Esc`. So the Inbox answer SKEIN-1592 built needs no further engine change.
+  That is the path before slice 5 of `docs/designs/one-outbox.md`, which files the prompt in the
+  box's outbox and settles it with a `withdraw` envelope instead of removing a file.
 * **A usage limit reaches the mod twice before the turn ends.** With a subscription's 429 and its
   `anthropic-ratelimit-unified-*` headers, the screen says "Usage limit reached"; the mod hears
   `session.measure` with `rateLimits` `[{kind: 'five_hour', percentUsed: 100, resetsAt}]` and

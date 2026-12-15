@@ -383,6 +383,36 @@ test('a refusal of what the box filed, and the note that its rewrite changes not
   expect(b.submitted.length).toBe(1)
 })
 
+// What would make it fail: a refusal in the `permission` or `rule` queue waking a session, or any
+// other answer to a prompt (SKEIN-1912). A refused prompt is the plugin's envelope, not the agent's,
+// and the person still has the engine's dialog; a withdrawal the owner's answer made moot is told
+// in the prompt's own queue (`permask::judge`), since the call it was for is already over; a rule
+// ask is one the agent does not wait on. Watched: with `toldRefusal` naming an unknown queue as
+// `your request`, all three refusals woke it.
+test("a prompt's answers and a refused rule ask wake nothing", async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  const answer = (queue: string, id: string, state: string, why?: string) =>
+    owner({ request: id, queue, state, ...(why === undefined ? {} : { why }) })
+  b.files.set(`${INBOX}/answer.permission.toolu_1.granted.json`, answer('permission', 'toolu_1', 'granted'))
+  b.files.set(`${INBOX}/answer.permission.toolu_2.withdrawn.json`, answer('permission', 'toolu_2', 'withdrawn'))
+  b.files.set(
+    `${INBOX}/answer.permission.x-toolu_1.refused.json`,
+    answer(
+      'permission',
+      'x-toolu_1',
+      'refused',
+      'it withdraws permission prompt toolu_1, which was already allowed from the Inbox at 2026-11-02T11:00:00Z, before skein read the withdrawal; that answer stands',
+    ),
+  )
+  b.files.set(`${INBOX}/answer.permission.toolu_3.refused.json`, answer('permission', 'toolu_3', 'refused', 'its body is not a prompt'))
+  b.files.set(`${INBOX}/answer.rule.p-1.refused.json`, answer('rule', 'p-1', 'refused', 'it names at most 32 rules'))
+
+  await b.clock.advance(TICK * 2)
+  expect(b.submitted).toEqual([])
+  expect(b.files.has(SEEN)).toBe(false)
+})
+
 // What would make it fail: a message in the shared mailbox told as anything but its sender's own
 // unverified words, so that a box which names itself `skein` and writes an answer reads as the
 // owner, or told and then told again at the next tick. Watched: with `(its own words,

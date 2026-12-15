@@ -36,8 +36,8 @@ package shim depends on this to merge the same package asked for by two boxes.
 | **write**, `gitgate/requests/<box>/<id>.json` | `{id, box, repo, reason, asked}`. Written by the git shim on a refused push (`src/box-session.sh:4009`, reason `pushing <branch>`), or by `skein_request_write` | `gitgate::list` (1 production caller) and `gitgate::fleet_requests` (2) | The decision is on the host, the grant is in `git-grants.json`, and the token lands in the box's read-only token directory. The inbox gets `write request <id>, granted\|denied\|revoked`, and the courtesy `state` is written back | The token still arrives, so the push works. The dedupe has the same failure as the package shim |
 | **disk**, `disk-allowance` in the package drop-box | One file with no extension, `{id: d-…, size, why, asked}`, written by `skein_request_disk` | `diskask::fleet_asks` (2) and `diskask::for_box` (1, the signal writer) | The decision is in the box's declared state, one per box. The inbox gets `disk request <id>, approved\|denied`, and the signal file carries the same thing as `disk_ask` | The signal file is rewritten every tick, so the answer survives a lost line, but `skein_requests` reads only the inbox |
 | **question**, `asks/requests/<box>/<id>.json` | `{id: q-…, question, options, recommended, item, asked}`, written by `skein_ask_person` | `asks::fleet_asks` (2) and `asks::list` (1) | The decision is kept on the host at `asks/<box>/<id>.json`, written **before** the inbox line (`src/asks.rs:868`). The inbox gets `question <id> "<question>", answered "<answer>"` or `… was dismissed without an answer` | The box reads the question as waiting for ever, and the question keeps one of its five slots. Five lost lines leave the box unable to ask anything |
-| **permission**, `asks/requests/<box>/permission/<id>.json` | `{shape: permask-1, id, session, tool, input, rules, …}`, written by the plugin on the engine's own `PermissionRequest` | `permask::fleet_prompts` (3) | `$SKEIN_STATE/permission/<id>.json`, typed, naming the id. The box polls for it | The engine's own dialog is still open, so nothing is stranded. When the call settles, the box deletes its file, which is today's only withdraw |
-| **rule**, `asks/requests/<box>/rule/<id>.json` | `rule-ask-1`, the box's proposal to change a rule the owner set | `box_rules::fleet_rule_asks` (1) | The owner's record `$SKEIN_STATE/rules.jsonl`, read-only in the box | The box folds the log again whenever it reads it |
+| **permission**, `asks/requests/<box>/permission/<id>.json` | `{shape: permask-1, id, session, tool, input, rules, …}`, written by the plugin on the engine's own `PermissionRequest` | `permask::fleet_prompts` (3) | `$SKEIN_STATE/permission/<id>.json`, typed, naming the id. The box polls for it | The engine's own dialog is still open, so nothing is stranded. When the call settles, the box deletes its file, which is today's only withdraw. This row is the path before slice 5 (§3), which moved the prompt into the outbox as a `permission` envelope settled by a `withdraw` |
+| **rule**, `asks/requests/<box>/rule/<id>.json` | `rule-ask-1`, the box's proposal to change a rule the owner set | `box_rules::fleet_rule_asks` (1) | The owner's record `$SKEIN_STATE/rules.jsonl`, read-only in the box | The box folds the log again whenever it reads it. This row is the path before slice 5 (§3), which moved the ask into the outbox as a `rule` envelope |
 | **restart**, `restart-when-idle`, and **measure**, `measure-disk`, both in the package drop-box | A file whose presence is the whole request | `fleet::versions::restart_requested` and the resource signal writer | For a restart, skein deletes the file and leaves a `restarted` note. For a measurement, the signal file updates | A request that is only a file's presence cannot be lost. `skein_resources restart: cancel` deletes the file, which is the other withdraw that exists |
 | **job**, `jobs/requests/<box>/<id>.json` plus `.bump`, `.files`, `.out` and `.exit` side files | `{id: j-…, class, argv, cwd, pid, state, cores, …}`, written by `skein-job` | `jobs::read_requests` (1), on a two-second tick | `signals/jobs.json`, typed and keyed by id, which the wrapper polls each second. skein also writes `<id>.given-up` **into the box's drop-box** for remote jobs | After 30 s with no answer, the wrapper runs anyway under the box's own lock (`src/plugin/bin/skein-job:371`) and never asks again |
 | **port**, `ports/requests/<box>/<port>` | The file's name and mtime, from `skein-port` | **nothing in skein** (`src/ports.rs`). Other boxes read it | Synchronous, on stdout | Not applicable: this is a lease between boxes, not a request to skein |
@@ -298,6 +298,40 @@ nothing added:
 | a box filing, withdrawing or superseding | an Act of the box's. To skein it is only *requested* state to read |
 | installing a granted package | an **Operation**: desired "installed", checked against the decision record |
 
+### 2.7 Prompts and rule asks: what the agent is told
+
+Slice 5 moved the two kinds the agent does not ask for the way it asks a question. A permission
+prompt is filed by the plugin from the engine's own `PermissionRequest`, and a rule ask is also a
+record in the box's own log. Four choices follow from that (SKEIN-1912).
+
+* **A rule ask cannot be withdrawn.** skein refuses the withdrawal in the `withdraw` queue: "a rule
+  ask cannot be taken back" (`box_rules::judge`). The ask is a `propose` record in the box's own
+  log too, and nothing in that log takes one back: only the owner's accept or decline ends it, in
+  `box_rules::fold` and in the keeper's copy of it. The Rules tab folds that log
+  (`box_rules::read_box_rules`), and the keeper lists the ask after every compaction as not yet
+  answered. A withdrawal skein took would clear the Inbox's card while both of those went on
+  showing the ask as waiting.
+* **A permission prompt's answers are not mail.** The box's `mailbox.sh` leaves every answer in the
+  `permission` queue out of what its turn-boundary hooks hand the agent. Each prompt has at least
+  two answers, `received` and then `granted`, `denied` or `withdrawn`, and `stop-check` blocks the
+  stop while an unread one is left, so as mail every prompt would hold up the agent's next stop
+  for words about a call that is already over. The plugin reads the owner's answer where it waits
+  on it, `permission/<id>.json`.
+* **A refused `permission` or `rule` answer does not wake the agent.** `wake.ts` wakes for a
+  refused question, a refused envelope and a refused withdrawal (§2.5), and for no other queue. A
+  permission envelope is the plugin's, not the agent's, and while skein refuses it the engine's
+  own dialog is still open in the terminal, so nothing waits on skein. A rule ask is not waited on
+  either: `remember_rule` and `change_rule` return at once, saying the rule stands as it is until
+  the owner accepts. What this leaves open: nothing in the box reads a rule ask's refusal, so the
+  keeper goes on listing a refused ask as not yet answered.
+* **A withdrawal the owner's answer made moot is told in the `permission` queue.** The plugin
+  withdraws a prompt when its call returns or its turn ends before it read the owner's answer. When
+  the owner answered in the Inbox at the same moment, skein reads the withdrawal after the answer
+  and refuses it (§4), and the answer stands. The call is already over, so the refusal asks
+  nothing of the agent: `permask::judge` tells it in the prompt's own queue, where the two rules
+  above keep it out of the wake and out of the mail. Told in the `withdraw` queue, as slice 5 first
+  told it, it woke an idle agent with "skein refused your withdrawal".
+
 ## 3. Migration, in slices
 
 Each slice can be merged on its own, and each carries its own one-time move of whatever already
@@ -427,11 +461,12 @@ real ask.
 * **If it is still waiting**, it becomes `withdrawn` in skein's record and in the inbox, and its card
   leaves the Inbox at once. It is listed under "Answered today" as *Withdrawn by `<box>`, 10:03*.
   A permission prompt the engine has settled leaves the same way, without that line.
-* **If it was already decided**, the withdrawal is answered `refused`, with the decision named. One
-  exception: a **granted write** that is withdrawn ends the grant, the way the owner's **Revoke**
-  does, and its answer is `revoked`. Giving a token back never needs the owner, and that is the
-  SKEIN-1489 case after a grant. An installed package and a raised disk allowance cannot be taken
-  back this way, and the answer says so.
+* **If it was already decided**, the withdrawal is answered `refused`, with the decision named. For a
+  permission prompt that answer is in the `permission` queue (§2.7). One exception: a **granted
+  write** that is withdrawn ends the grant, the way the owner's **Revoke** does, and its answer is
+  `revoked`. Giving a token back never needs the owner, and that is the SKEIN-1489 case after a
+  grant. An installed package and a raised disk allowance cannot be taken back this way, and the
+  answer says so.
 * **The race** has one order, skein's. The decision and the copied withdrawal are both written under
   the request's lock, and whichever is written first wins. A press that loses is refused in the
   card: *`<box>` withdrew this at 10:03. Nothing was sent.* For a question the owner was typing an
