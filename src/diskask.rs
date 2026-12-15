@@ -204,6 +204,22 @@ fn decision(box_name: &Name, id: &str) -> Option<Decision> {
     read(&format!("{DECISION_FLAG}.{id}")).or_else(|| read(DECISION_FLAG).filter(|d| d.id == id))
 }
 
+/// What a second answer to disk ask `id` is told (`mailbox::answered_first`): `approved` or
+/// `denied`, and when.
+pub fn first_answer(box_name: &str, id: &str) -> Option<String> {
+    let d = decision(&Name::new(box_name)?, id)?;
+    Some(crate::mailbox::answered_first(
+        box_name, "disk ask", &d.state, &d.decided,
+    ))
+}
+
+/// The refusal of an answer that came second: what the first said, and when; `state` when skein
+/// has no record of it to read.
+fn answered_first(name: &Name, id: &str, state: &str) -> String {
+    first_answer(name.as_str(), id)
+        .unwrap_or_else(|| format!("this ask is already {state}; an ask is decided once"))
+}
+
 /// The host's answer over an ask, for the one id it names. What the box wrote is never read here.
 fn decided_over(box_name: &Name, mut ask: Ask) -> Ask {
     match decision(box_name, &ask.id) {
@@ -548,10 +564,7 @@ fn decide_locked(name: &Name, rendered: &Ask, approve: bool) -> Result<Ask, Stri
     let current = copied_ask(name, &rendered.id)
         .ok_or_else(|| format!("{name} has no disk ask {}", rendered.id))?;
     if current.state != "waiting" {
-        return Err(format!(
-            "this ask is already {}; an ask is decided once",
-            current.state
-        ));
+        return Err(answered_first(name, &current.id, &current.state));
     }
     if let Some(e) = crate::outbox::ended(name.as_str(), &current.id) {
         return Err(match e.state.as_str() {
@@ -597,7 +610,13 @@ fn decide_locked(name: &Name, rendered: &Ask, approve: bool) -> Result<Ask, Stri
     let body = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
     // The record and its answer under the box's inbox lock (`mailbox::with_inbox_lock`).
     crate::mailbox::with_inbox_lock(name.as_str(), || {
-        crate::fleet::declared_write(name, &format!("{DECISION_FLAG}.{}", current.id), &body)?;
+        // **The commit is the exclusive create** (SKEIN-1564). An approval sets the allowance
+        // first, on purpose, and what keeps a second answer from setting it is the read under this
+        // box's requests lock above; the create is what makes a second answer impossible to record.
+        let flag = format!("{DECISION_FLAG}.{}", current.id);
+        if !crate::fleet::declared_write_once(name, &flag, &body)? {
+            return Err(answered_first(name, &current.id, "answered"));
+        }
         if let Err(e) = crate::mailbox::send_answer(
             name.as_str(),
             KIND,

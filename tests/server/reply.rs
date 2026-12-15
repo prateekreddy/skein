@@ -277,3 +277,73 @@ fn a_ref_is_never_given_twice_across_a_restart() {
         "{raw}"
     );
 }
+
+/// **Two answers to one question sent at once, from two threads: one decision, and the other is
+/// answered 409 with what the first said** (SKEIN-1564), through the real route.
+///
+/// Who wins is the server's to decide; what is asserted is that exactly one does, that the host
+/// records the winner's words and the box is sent one answer, and that the loser's 409 names them.
+/// `asks::tests::two_answers_sent_at_once_one_counts_and_the_other_is_told_the_first` holds the
+/// two inside the gap; this one proves the route says it.
+///
+/// **What would make it fail**: both answers recorded, or the box sent two; the second answered
+/// with the judge's generic refusal (400) instead of a conflict; the 409 not naming the first
+/// answer.
+#[test]
+fn two_answers_to_one_question_sent_at_once_one_counts_and_the_other_hears_the_first() {
+    let home = fresh_home("reply-race");
+    let queue = fleet_root_in(&home).join(".skein/asks/requests/web-main");
+    std::fs::create_dir_all(&queue).unwrap();
+    std::fs::write(
+        queue.join("q-3ace0001.json"),
+        r#"{"id":"q-3ace0001","box":"web-main","question":"staging or the stub?",
+            "options":["Staging","The stub"],"asked":"2026-12-15T10:00:00Z"}"#,
+    )
+    .unwrap();
+    let (_kid, addr) = serve(&home, None);
+    let r = ref_of(&addr, "question", "q-3ace0001");
+
+    let together = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let sent: Vec<_> = ["Staging", "The stub"]
+        .into_iter()
+        .map(|label| {
+            let (addr, r, together) = (addr.clone(), r.clone(), together.clone());
+            std::thread::spawn(move || {
+                let body = serde_json::json!({"question": "staging or the stub?",
+                    "options": ["Staging", "The stub"], "answer": label});
+                together.wait();
+                let (code, raw) = http_post(
+                    &addr,
+                    &format!("/api/queue/{r}"),
+                    "Content-Type: application/json\r\n",
+                    body.to_string().as_bytes(),
+                );
+                (label, code, raw)
+            })
+        })
+        .collect();
+    let said: Vec<_> = sent.into_iter().map(|t| t.join().unwrap()).collect();
+
+    let mut codes: Vec<u16> = said.iter().map(|(_, c, _)| *c).collect();
+    codes.sort();
+    assert_eq!(codes, [200, 409], "{said:?}");
+    let first = said.iter().find(|(_, c, _)| *c == 200).unwrap().0;
+    let (_, _, lost) = said.iter().find(|(_, c, _)| *c == 409).unwrap();
+    let sentence = lost.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    assert!(
+        sentence.starts_with("web-main's question was already answered, at ")
+            && sentence.ends_with(&format!(
+                ": \"{first}\". Yours came second, so it changed nothing."
+            )),
+        "{lost}"
+    );
+    let record: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(home.join("asks/web-main/q-3ace0001.json")).expect("no decision recorded"),
+    )
+    .unwrap();
+    assert_eq!(record["answer"], first, "{record}");
+    let sent_to_box = std::fs::read_dir(home.join("boxes/web-main/inbox"))
+        .unwrap()
+        .count();
+    assert_eq!(sent_to_box, 1, "the box was sent {sent_to_box} answers");
+}

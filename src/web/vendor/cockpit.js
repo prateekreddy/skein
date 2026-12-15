@@ -3193,6 +3193,21 @@ function inboxStale(refusal, when) {
   return null;
 }
 
+// What the card says when its answer was refused, from the route's status and body. The box
+// withdrew or replaced the question first ([`inboxStale`]); or another answer got there first, the
+// route's 409 in words (SKEIN-1564), which says what that answer was and is said whole, and the
+// card is `answered`, so a line typed on it goes; or the server's own words, and the status when
+// it gave none.
+function inboxRefused(status, body, when) {
+  const said = String(body || "").trim();
+  let refusal = null;
+  try { refusal = JSON.parse(said); } catch { /* a refusal in words */ }
+  const stale = inboxStale(refusal, when);
+  if (stale) return { text: stale.text, withdrawn: stale.withdrawn, answered: false };
+  if (status === 409 && said && !refusal) return { text: said, withdrawn: false, answered: true };
+  return { text: said || `Not recorded (HTTP ${status}).`, withdrawn: false, answered: false };
+}
+
 // The item that took over a question's card, when the item `key` names is gone from `items`: the
 // question of the same box whose record says it supersedes that one. Its key, or null. So the
 // selection, and what the owner was typing, stay on the card as it changes (the owner's answer 3).

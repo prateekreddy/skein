@@ -1289,7 +1289,7 @@ mod tests {
         assert!(pass().is_empty());
         let (copying, copier) = std::sync::mpsc::channel();
         let copying = std::sync::Mutex::new(copying);
-        *crate::asks::WHILE_DECIDING.lock().unwrap() = Some(Box::new(move || {
+        *crate::asks::WHILE_DECIDING.lock().unwrap() = Some(std::sync::Arc::new(move || {
             withdraw("x-12000001", "q-12000001");
             let copy = std::thread::spawn(crate::inbox::read_outboxes);
             copying.lock().unwrap().send(copy).unwrap();

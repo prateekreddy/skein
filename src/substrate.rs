@@ -773,12 +773,7 @@ fn decide_once(
     let path = decision_path(&rendered.box_name, &rendered.id).ok_or("unusable request id")?;
     match decision_or_why(&rendered.box_name, &rendered.id) {
         Ok(None) => {}
-        Ok(Some((_, already))) => {
-            return Err(format!(
-                "request {} is already {} — a decision is made once",
-                rendered.id, already.state
-            ))
-        }
+        Ok(Some(_)) => return Err(answered_first(rendered)),
         // **A guard is not a store, so it does not get to fall back to a default** (SKEIN-418).
         // `record`'s file has a value in it and refusing there is about not destroying it; this
         // file's value is that it EXISTS, and the whole of the guard is asking whether it does.
@@ -811,7 +806,15 @@ fn decide_once(
     // The record and its answer under the box's inbox lock, so a pass over the inbox never writes
     // an answer read from the record before this one (`mailbox::with_inbox_lock`).
     crate::mailbox::with_inbox_lock(&rendered.box_name, || {
-        write_decision(&path, &decided)?;
+        // **The commit is the exclusive create** (SKEIN-1564): of two answers, the record that
+        // lands first counts, and the other is refused with what it said. The install's outcome
+        // is written over it later ([`install_outcome`]); the decision itself never is.
+        let dir = path.parent().ok_or("no decisions directory")?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+        let body = serde_json::to_vec_pretty(&decided).map_err(|e| e.to_string())?;
+        if !crate::util::write_once(&path, dir, &body)? {
+            return Err(answered_first(rendered));
+        }
 
         // The answer the box can believe (SKEIN-1142), worded as the owner approved it: an approval
         // here is "granted" to the box, the word its write requests get too. One answer in its own
@@ -834,6 +837,29 @@ fn decide_once(
         Ok(())
     })?;
     Ok(decided)
+}
+
+/// The refusal of an answer that came second: what the first said, and when.
+fn answered_first(rendered: &Request) -> String {
+    first_answer(&rendered.box_name, &rendered.id)
+        .unwrap_or_else(|| format!("package request {} already has an answer", rendered.id))
+}
+
+/// What a second answer to package request `id` is told (`mailbox::answered_first`): `approved`
+/// or `denied`, and when. An install's outcome is written on the same record after an approval,
+/// and reads as the approval it followed.
+pub fn first_answer(box_name: &str, id: &str) -> Option<String> {
+    let d = decision(box_name, id)?;
+    let said = match d.state.as_str() {
+        "denied" => "denied",
+        _ => "approved",
+    };
+    Some(crate::mailbox::answered_first(
+        box_name,
+        "package request",
+        said,
+        &d.decided,
+    ))
 }
 
 fn write_decision(path: &std::path::Path, req: &Request) -> Result<(), String> {
@@ -2299,7 +2325,9 @@ mod tests {
 
         let again = decided(&mine, true, true);
         assert!(
-            again.as_ref().is_err_and(|e| e.contains("already denied")),
+            again
+                .as_ref()
+                .is_err_and(|e| e.contains(": denied. Yours came second")),
             "a denial recorded before the per-box layout was approved over: {again:?}"
         );
 
@@ -2383,7 +2411,7 @@ mod tests {
         // that was given: still denied, and still refusing a second decision.
         std::fs::write(&path, serde_json::to_vec_pretty(&denied).unwrap()).unwrap();
         let why = decided(&rendered, true, true).unwrap_err();
-        assert!(why.contains("already denied"), "{why}");
+        assert!(why.contains(": denied. Yours came second"), "{why}");
 
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");

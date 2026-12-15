@@ -614,6 +614,33 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
     out
 }
 
+/// [`write_decision`] for the first record of a decision, which never replaces one: `Ok(false)`
+/// when the request already had its answer (`util::write_once`).
+fn commit_decision(path: &std::path::Path, req: &Request) -> Result<bool, String> {
+    let dir = path.parent().ok_or("no decisions directory")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    let body = serde_json::to_vec_pretty(req).map_err(|e| e.to_string())?;
+    crate::util::write_once(path, dir, &body)
+}
+
+/// The refusal of an answer that came second: what the first said, and when.
+fn answered_first(current: &Request) -> String {
+    first_answer(&current.box_name, &current.id)
+        .unwrap_or_else(|| format!("write request {} already has an answer", current.id))
+}
+
+/// What a second answer to write request `id` is told (`mailbox::answered_first`): `granted` or
+/// `denied`, and when. A grant revoked since still says `granted`: that was the answer.
+pub fn first_answer(box_name: &str, id: &str) -> Option<String> {
+    let d = decision_or_why(box_name, id).ok()??;
+    Some(crate::mailbox::answered_first(
+        box_name,
+        "write request",
+        &d.state,
+        &d.decided,
+    ))
+}
+
 fn write_decision(path: &std::path::Path, req: &Request) -> Result<(), String> {
     let dir = path.parent().ok_or("no decisions directory")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
@@ -682,13 +709,7 @@ fn decide_locked(
     let path = decision_path(&current.box_name, &current.id).ok_or("unusable request id")?;
     match decision_or_why(&current.box_name, &current.id) {
         Ok(None) => {}
-        Ok(Some(already)) => {
-            return Err(format!(
-                "request {} is already {} — a request is answered once; to take back a grant, \
-                 revoke it",
-                current.id, already.state
-            ))
-        }
+        Ok(Some(_)) => return Err(answered_first(&current)),
         // **A guard is not a store, so it does not get to fall back to a default** — substrate's
         // reason (SKEIN-418), and the size of the two mistakes is the same here. Refusing an id
         // nobody answered costs a person one file to move and one press again. Answering one that
@@ -727,7 +748,10 @@ fn decide_locked(
     // record anywhere else. The record and its answer under the box's inbox lock
     // (`mailbox::with_inbox_lock`).
     crate::mailbox::with_inbox_lock(&current.box_name, || {
-        write_decision(&path, &done).map_err(|e| {
+        // **The commit is the exclusive create** (SKEIN-1564). The grant above is written first,
+        // on purpose, and what keeps a second one from being written is the read under this
+        // box's requests lock; the create is what makes a second answer impossible to record.
+        let created = commit_decision(&path, &done).map_err(|e| {
             format!(
             "{} but skein could not record the answer ({e}), so the request will still be shown as \
              waiting",
@@ -738,6 +762,9 @@ fn decide_locked(
             }
         )
         })?;
+        if !created {
+            return Err(answered_first(&current));
+        }
         // The answer the box can believe (SKEIN-1142): one answer in its own read-only inbox,
         // after the record above and never instead of it. Best-effort, because the decision is
         // made and recorded either way; a lost one is put back from the record by `crate::inbox`.
@@ -1552,7 +1579,7 @@ mod tests {
 
         let denied = decide(&asked, false, None);
         assert!(
-            denied.as_ref().is_err_and(|e| e.contains("already granted")),
+            denied.as_ref().is_err_and(|e| e.contains("already answered, at ") && e.contains(": granted.")),
             "a denial after a grant was accepted ({denied:?}) — the row now reads denied while the \
              grant stays live and its token keeps being minted"
         );

@@ -707,6 +707,21 @@ pub fn stamp_of(when: &str) -> String {
         .unwrap_or_else(|_| now_stamp())
 }
 
+/// **What an answer that came second is told** (SKEIN-1564): that `box_name`'s `what` had its
+/// answer already, what that answer `said` and `at` what time, and that this one changed nothing.
+///
+/// Two answers to one request cannot both count: each kind commits its answer once (by an
+/// exclusive create, `util::write_once`, or for a rule ask under the lock its log is appended
+/// under), and the one that comes second is refused with this sentence, built from the record of
+/// the first, so whoever sent it learns what the box was told. Each kind's `first_answer` says it.
+pub fn answered_first(box_name: &str, what: &str, said: &str, at: &str) -> String {
+    format!(
+        "{box_name}'s {what} was already answered, at {}: {said}. Yours came second, so it \
+         changed nothing.",
+        stamp_of(at)
+    )
+}
+
 /// The fields of an answer to request `id` of `queue` in `state`, with nothing else said.
 pub fn answers_to(queue: &str, id: &str, state: &str) -> Answers {
     Answers {

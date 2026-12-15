@@ -450,6 +450,63 @@ pub(crate) fn unguessable() -> u64 {
 }
 
 pub(crate) fn write_atomic(path: &Path, dir: &Path, bytes: &[u8]) -> Result<(), String> {
+    placed(path, dir, bytes, true).map(|_| ())
+}
+
+/// [`write_atomic`] that **never replaces anything**: the first writer of `path` wins, and every
+/// later one is told so with `Ok(false)` and leaves the file as the first wrote it (SKEIN-1564).
+///
+/// This is how an owner's decision is committed. A read of "nobody has answered" followed by a
+/// rename was two steps, and two answers that both read before either renamed both counted, the
+/// second written over the first. Here the commit is one step the kernel decides:
+/// `renameat2(RENAME_NOREPLACE)`, which refuses an existing name, so of two answers exactly one
+/// lands whatever the timing. The whole file is still written and flushed before it gets its name,
+/// so a reader never sees half an answer. A filesystem without `RENAME_NOREPLACE` gets `link(2)`,
+/// which refuses an existing name too.
+pub(crate) fn write_once(path: &Path, dir: &Path, bytes: &[u8]) -> Result<bool, String> {
+    placed(path, dir, bytes, false)
+}
+
+/// Move the temporary `from` to `to` unless something is already called `to`: `Ok(false)` then,
+/// with `from` left for the caller to remove.
+fn rename_once(from: &Path, to: &Path) -> std::io::Result<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| {
+        std::ffi::CString::new(p.as_os_str().as_bytes())
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+    };
+    let (f, t) = (c(from)?, c(to)?);
+    // SAFETY: both are valid NUL-terminated paths for the duration of the call.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            f.as_ptr(),
+            libc::AT_FDCWD,
+            t.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc == 0 {
+        return Ok(true);
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::EEXIST) => Ok(false),
+        Some(libc::EINVAL) | Some(libc::ENOSYS) => match fs::hard_link(from, to) {
+            Ok(()) => {
+                let _ = fs::remove_file(from);
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e),
+        },
+        _ => Err(e),
+    }
+}
+
+/// The write [`write_atomic`] and [`write_once`] share; `replace` says which. `Ok(false)` only
+/// from [`write_once`], when `path` was already there.
+fn placed(path: &Path, dir: &Path, bytes: &[u8], replace: bool) -> Result<bool, String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     // pid + per-call counter: a pid-only temp name let two threads of the same process writing
@@ -501,12 +558,20 @@ pub(crate) fn write_atomic(path: &Path, dir: &Path, bytes: &[u8]) -> Result<(), 
         let _ = fs::remove_file(&tmp);
         return Err(format!("writing temp: {e}"));
     }
-    fs::rename(&tmp, path).map_err(|e| {
+    let moved = match replace {
+        true => fs::rename(&tmp, path).map(|()| true),
+        false => rename_once(&tmp, path),
+    };
+    let moved = moved.map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("renaming into place: {e}")
     })?;
+    if !moved {
+        let _ = fs::remove_file(&tmp);
+        return Ok(false);
+    }
     let _ = fs::File::open(dir).and_then(|d| d.sync_all());
-    Ok(())
+    Ok(true)
 }
 
 /// Run a command with a hard wall-clock bound: kill + reap on expiry, `None` on timeout/spawn
@@ -2820,8 +2885,8 @@ mod tests {
     fn an_atomic_write_is_flushed_before_the_rename_and_leaves_no_temp_behind() {
         let src = include_str!("util.rs");
         let at = src
-            .find("pub(crate) fn write_atomic(")
-            .expect("no `write_atomic` in this file");
+            .find("fn placed(")
+            .expect("no `placed`, the write `write_atomic` makes, in this file");
         let body = &src[at..at + src[at..].find("\n}\n").expect("a fn with no end")];
         let rename = body
             .find("fs::rename")
@@ -2856,6 +2921,27 @@ mod tests {
             leftovers.is_empty(),
             "a failed atomic write left its temp file behind: {leftovers:?}"
         );
+    }
+
+    /// **A write made once is never replaced: the first writer's bytes stay, and the second is
+    /// told `false` and leaves no temp behind** (SKEIN-1564).
+    ///
+    /// What would make it fail: [`write_once`] renaming over what is there (the second's bytes
+    /// win, and it is told it wrote), or its refused temp left in the directory.
+    #[test]
+    fn a_write_made_once_keeps_the_first_and_tells_the_second() {
+        let dir = tempdir();
+        let dir = dir.as_ref() as &std::path::Path;
+        let path = dir.join("answer.json");
+        assert_eq!(write_once(&path, dir, b"first"), Ok(true));
+        assert_eq!(write_once(&path, dir, b"second"), Ok(false));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+        let names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["answer.json"]);
     }
 
     /// **"Not there" and "there and unreadable" are different answers.**
