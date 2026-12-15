@@ -597,10 +597,12 @@ pub fn edit_json(
     edit: &mut dyn FnMut(&mut serde_json::Map<String, serde_json::Value>) -> Result<Change, ()>,
 ) -> Edited {
     let raw = match read_regular(dir, name) {
-        Ok(raw) => raw.unwrap_or_default(),
+        Ok(Some(raw)) => raw,
+        Ok(None) => Vec::new(),
         Err(()) => return Edited::LeftAlone,
     };
-    let mut data = if !settings && String::from_utf8_lossy(&raw).trim().is_empty() {
+    let absent = !there(dir, name);
+    let mut data = if (absent || !settings) && String::from_utf8_lossy(&raw).trim().is_empty() {
         serde_json::Map::new()
     } else {
         match serde_json::from_slice::<serde_json::Value>(&raw) {
