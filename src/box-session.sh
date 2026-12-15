@@ -16,7 +16,7 @@
 # authenticate one; the launcher merges the login keys into each box's own copy at every start
 # (`merge_login` below).
 #
-# The `claude` a box runs is the first file of that name on the box's PATH (`src/agentpath.rs`).
+# The `claude` a box runs is the first file of that name on the box's PATH.
 # `box_path` below puts the box's own `~/.local/bin` first and the npm prefix
 # `/usr/local/share/npm-global/bin` second (`BOX_PATH_HEAD`, src/place/crossing.rs), and that
 # prefix's `claude` is the depot's copy at the version skein rolled out (`SKEIN_BOX_VERSIONS`, the

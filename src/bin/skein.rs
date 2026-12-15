@@ -1657,96 +1657,36 @@ fn cmd_doctor() -> Result<(), String> {
             }
         }
 
-        // **The earliest file named `claude` on a box's PATH is the one that runs** — SKEIN-870.
-        //
-        // Beside the three tools above because it is the same question one layer in: those ask
-        // whether the SANDBOX has what a box needs, this asks whether the thing a box would resolve
-        // as its agent is the agent. It is the one that was false here and said nothing — a
-        // 500-byte "native binary not installed" stub, mode 644, sat at the head of every box's
-        // PATH while every surface reported a healthy fleet, because `command -v` skips a file
-        // without the execute bit and answers with the next one down.
-        //
-        // **Asked of the sandbox, once — not of each box, and that is not an approximation.** A
-        // box's PATH is `place::box_path(home)`, and `home` in a placement record is documented as
-        // the SANDBOX's own path rather than a private directory: `box-session.sh` binds `.local`
-        // back through from the sandbox into every box, and `/usr/local/share/npm-global/bin` is
-        // outside $HOME and so is the sandbox's own directory in every namespace. So the files this
-        // reads ARE the files a box resolves, and asking eleven boxes would be eleven crossings for
-        // eleven copies of one answer — which for a diagnostic somebody runs while something is
-        // already wrong is a cost with nothing on the other side of it.
-        //
-        // The cost of that choice, stated rather than hidden: this cannot see a box that was
-        // started under an older launcher and is carrying a different PATH (`PlaceRecord::launcher`
-        // records which cover a box was born under, and the isolation row above reports it), and it
-        // cannot see a PATH an agent changed inside its own session. Both are narrower than the
-        // class this catches, and neither is reachable without entering every box.
-        //
-        // Two probes, not one, and it spawns — so here rather than in `health_report`, which every
-        // open board polls every fifteen seconds. Same reason as the model line above.
+        // **The Claude Code the boxes run** (SKEIN-1926): the depot entry `versions.json` rolls out,
+        // which every box binds since SKEIN-1372 and gets no other way since SKEIN-1382. Read from
+        // the record, the depot and each box's placement record, so it crosses into nothing. It
+        // used to read the sandbox's own npm prefix, whose copy no box runs.
         {
-            let ask = |script: &str| {
-                place
-                    .exec(script, std::time::Duration::from_secs(30))
-                    .ok()
-                    .map(|o| o.to_string())
-            };
-            // The homes the placements actually record, deduped — in practice one, because every
-            // box's home is the sandbox's own path. Read from the records rather than assumed, so
-            // that a fleet where that stops being true gets a row per home instead of one confident
-            // answer about a PATH no box has. A fleet with no boxes yet has no placement to read,
-            // and the sandbox's own $HOME is what the next box would be handed.
-            //
-            // Records skein could not read are said on a line of their own (SKEIN-360), and the
-            // check goes on with the homes it could read, or the sandbox's own when it read none:
-            // a box whose record is unreadable is not reached by this row, and the row says so.
             let placed = match skein::place::placed_boxes(&fleet) {
                 Ok(placed) => placed,
                 Err(why) => {
                     println!(
-                        "{WARN} box agent     could not list the boxes ({why}); checking the PATH \
-                         the sandbox would hand a new box instead"
+                        "{WARN} box agent     could not list the boxes ({why}), so which of them \
+                         are still to move onto the rollout is not known"
                     );
                     Default::default()
                 }
             };
             for unreadable in &placed.unreadable {
                 println!(
-                    "{WARN} box agent     {}'s placement record could not be read ({}), so its \
-                     home is not checked here",
+                    "{WARN} box agent     {}'s placement record could not be read ({}), so which \
+                     Claude Code it runs is not known here",
                     unreadable.name, unreadable.why
                 );
             }
-            let mut homes: Vec<String> = placed
-                .boxes
-                .into_iter()
-                .map(|(_, record)| record.home)
-                .filter(|home| !home.is_empty())
-                .collect();
-            homes.sort();
-            homes.dedup();
-            if homes.is_empty() {
-                homes.extend(
-                    ask("printf '%s' \"$HOME\"")
-                        .map(|home| home.trim().to_string())
-                        .filter(|home| !home.is_empty()),
-                );
-            }
-            if homes.is_empty() {
-                println!(
-                    "{WARN} box agent     no box PATH to check — nothing is placed and the sandbox \
-                     did not say what HOME a box would get"
-                );
-            }
-            for home in &homes {
-                let a = skein::agentpath::agent_on_box_path(home, &ask);
-                let mark = match a.level {
-                    skein::health::Level::Satisfied => OK,
-                    skein::health::Level::Unsatisfied => BAD,
-                    skein::health::Level::Unknown => WARN,
-                };
-                println!("{mark} box agent     {}", a.detail);
-                check_way_out(&a);
-            }
+            let a = skein::health::box_agent(&placed.boxes);
+            let mark = match a.level {
+                skein::health::Level::Satisfied => OK,
+                skein::health::Level::Unsatisfied => BAD,
+                skein::health::Level::Unknown => WARN,
+            };
+            println!("{mark} box agent     {}", a.detail);
+            check_way_out(&a);
         }
         // The ceiling is the whole reason one runaway box does not take the others down.
         // The cgroup root through its guard, which a test must pin (SKEIN-1840): this probe makes

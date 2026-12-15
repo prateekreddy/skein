@@ -34,17 +34,17 @@ pub(crate) const FLEET_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/u
 /// This constant is unchanged: a crossing lands in the box's own mount namespace, so it inherits
 /// both of those without having to know about either.
 ///
-/// The PATH stays as it is because the ORDER is what callers depend on — `crate::agentpath` asks
-/// whether the first `claude` on it is the agent — and the answer to "can a box change what that
-/// resolves to" is now a mount rather than a path edit.
+/// The PATH stays as it is because the ORDER is what a box depends on — the first `claude` on it
+/// is the one the box runs — and the answer to "can a box change what that resolves to" is now a
+/// mount rather than a path edit.
 const BOX_PATH_HEAD: &str = "/usr/local/share/npm-global/bin";
 
 /// The PATH a box runs on, built from the `home` in its placement — `Place::wrap` exports exactly
 /// this, and exports it from here so there is only one of it.
 ///
-/// **A second copy of this string is the bug, not the convenience.** `crate::agentpath` asks whether
-/// the first `claude` on a box's PATH is the agent, and a check written from its own idea of what
-/// that PATH is would be two lists inside one binary — the shape SKEIN-678 caught in the mount
+/// **A second copy of this string is the bug, not the convenience.** Anything that asks what a box
+/// resolves on its PATH, written from its own idea of what that PATH is, would be two lists inside
+/// one binary — the shape SKEIN-678 caught in the mount
 /// check, where the row and the thing it checked were built from different sets, and the row
 /// reported healthy on the one fleet it existed to catch.
 ///

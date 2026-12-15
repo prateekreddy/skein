@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+mod agent;
 mod check;
 mod disk;
 mod prompts;
@@ -31,6 +32,7 @@ mod testkit;
 mod token;
 mod volume;
 
+pub use agent::*;
 pub use check::*;
 pub use disk::*;
 pub use prompts::*;
