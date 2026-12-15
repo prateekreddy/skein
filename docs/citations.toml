@@ -62,6 +62,11 @@ commit = "1715a2bd966ebfe542aa33e5a3036e1836d3cd77"
 subject = "feat(server)!: the settings, cleans and saves the owner dropped go with the old page (SKEIN-1735)"
 date = "2026-12-12T00:23:57Z"
 
+[citations."1de8092f"]
+commit = "1de8092fe58c76430f2afd98d3a7cffce6a3bdb9"
+subject = "Merge branch 'rebuild/measure'"
+date = "2026-12-15T15:32:18Z"
+
 [citations."1e97da5"]
 commit = "1e97da565c9124c2091a1f22641b98760cfea4b1"
 subject = "feat(warden): four endpoints, and the two that only report cannot be built out"
