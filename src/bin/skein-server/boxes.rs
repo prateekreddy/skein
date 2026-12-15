@@ -156,12 +156,14 @@ fn keep_a_launch_that_never_ran(id: String, name: String) {
         );
         // Drained to the end rather than polled: the empty chunk is the act's own "there will be no
         // more", and a closed channel is the only other thing that cannot be mistaken for a slow act.
-        while !ended {
-            match rest.recv().await {
-                Ok(chunk) if chunk.is_empty() => break,
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(_) => break,
+        if !ended {
+            loop {
+                match rest.recv().await {
+                    Ok(chunk) if chunk.is_empty() => break,
+                    Ok(_) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => break,
+                }
             }
         }
         // The create ran in a child, whose settle reached the child's gates; these are this
