@@ -391,6 +391,32 @@ jq_will_run() {
   return 1
 }
 
+# **The agent session this box's engine names now**, or nothing (SKEIN-1951): the `session` of the
+# box's engine signal, `<store>/status/<box>.mod.json`, which the plugin's attention module writes
+# and moves to the new session at a `/clear` or a resume (`keep`). What an envelope's `session`
+# is stamped from, by both shims below and by skein-mcp (`--live-session`), because it is what the
+# host judges an answer late against (`transcript::session_ended`): stamped from anything else, the
+# two can disagree. `CLAUDE_CODE_SESSION_ID` was that source, and it is fixed when a process
+# starts, so skein-mcp, started once with the CLI, went on naming the session a `/clear` had ended.
+# The store and the box are box-self.sh's answer, as they are for the module that writes the file;
+# nothing is printed where either is unknown, or the file is not the mod's for this box, and then
+# the envelope names no session, and no answer to it is late for its session's sake.
+live_session() (
+  self="${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/box-self.sh"
+  [ -r "$self" ] && . "$self" 2>/dev/null || exit 0
+  root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+  store="$(skein_box_store "$root")" && name="$(skein_box_name)" || exit 0
+  jq -r --arg box "$name" \
+    'select(.from == "mod" and .box == $box) | .session // empty
+      | select(type == "string" and test("^[A-Za-z0-9_-]{1,128}$"))' \
+    "$store/status/$name.mod.json" 2>/dev/null || true
+)
+
+if [ "${1-}" = "--live-session" ]; then
+  live_session
+  exit 0
+fi
+
 # Where a box files a request for a system package, and where the host reads it back.
 #
 # The fleet root rather than the shared `.claude` store, and that distinction is the whole point: the
@@ -627,10 +653,10 @@ request_package() {
        --args "${packages[@]}" 2>&1 >"$tmp")" || rc=$?
   else
     # The envelope of §2.2: the box's clock in `at`, trusted for nothing, and the agent session
-    # that asked when this runs under one, so an answer that comes once another session runs here
+    # its engine names now (`live_session`), so an answer that comes once another session runs here
     # is told as late (SKEIN-1566, `transcript::answered_late`).
     said="$(jq -n --arg id "$id" --arg manager "$kind" --arg why "$why" --arg at "$asked" \
-       --arg session "${CLAUDE_CODE_SESSION_ID-}" \
+       --arg session "$(live_session)" \
        '{schema:1, id:$id, kind:"package", at:$at,
          body:{manager:$manager, packages:$ARGS.positional, why:$why}}
         + (if ($session | test("^[A-Za-z0-9_-]{1,128}$")) then {session:$session} else {} end)' \
@@ -843,7 +869,7 @@ request_write() {
   else
     # The envelope of §2.2, with the session that asked, as `request_package` writes it.
     said="$(jq -n --arg id "$id" --arg repo "$repo" --arg reason "$reason" --arg at "$asked" \
-       --arg session "${CLAUDE_CODE_SESSION_ID-}" \
+       --arg session "$(live_session)" \
        '{schema:1, id:$id, kind:"write", at:$at, body:{repo:$repo, reason:$reason}}
         + (if ($session | test("^[A-Za-z0-9_-]{1,128}$")) then {session:$session} else {} end)' \
        2>&1 >"$tmp")" || rc=$?

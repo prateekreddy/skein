@@ -19,6 +19,8 @@ type Box = {
   clock: MockClock
   /** The session's agents as the engine lists them; `null` is an engine that cannot say. */
   agents: { list: AgentInfo[] | null }
+  /** The session `$.session.id()` answers: a /clear moves it with no start. */
+  session: { id: string }
   writes: Written[]
   ran: (readonly string[])[]
   /** The last signal written to the box's file, parsed. */
@@ -46,7 +48,8 @@ function engine(
   on('classic.Stop', () => ({}))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('session.id', () => ({ value: 'session-1' }))
+  const session: Box['session'] = { id: 'session-1' }
+  on('session.id', () => ({ value: session.id }))
   on('fs.read', () => ({ value: MANIFEST }))
   on('fs.write', (_, e) => {
     writes.push({ path: e.path, signal: JSON.parse(e.text) as Record<string, unknown> })
@@ -78,7 +81,7 @@ function engine(
     return w.signal
   }
 
-  return { clock, agents, writes, ran, last, states: () => writes.map(w => w.signal.state) }
+  return { clock, agents, session, writes, ran, last, states: () => writes.map(w => w.signal.state) }
 }
 
 const NOON = Date.UTC(2026, 9, 30, 12, 0, 0)
@@ -508,6 +511,30 @@ test('a /clear leaves the person at a prompt, and any other end is the end', asy
   await $.session.end({ reason: 'prompt_input_exit', sessionId: 'session-1', resume } as never)
   expect(box.last().state).toBe('ended')
   expect(box.last().detail).toBe('prompt_input_exit')
+})
+
+// A /clear as the engine does it: the process goes on, `$.session.id()` answers another session,
+// and no `session.start` follows (the types' `SessionEndInput`). Every ask the box files is stamped
+// with the session this file names, and the host marks an answer late once it names another, so
+// the file must follow the swap (SKEIN-1951).
+//
+// What would make it fail: `keep` not reading the session bound now, as before SKEIN-1951, when the
+// file named the session the start read for as long as the process lived.
+test('a /clear moves the file to the session it binds, with no start', async ($, on) => {
+  const box = engine(on)
+  const resume = { sessionId: 'session-1', command: 'claude --resume session-1' }
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  expect(box.last().session).toBe('session-1')
+
+  box.session.id = 'session-2'
+  await $.session.end({ reason: 'clear', sessionId: 'session-1', resume } as never)
+  expect(box.last().session).toBe('session-2')
+  expect(box.last().state).toBe('waiting')
+
+  await $.turn.start({ text: 'again', turnId: 't2' })
+  expect(box.last().session).toBe('session-2')
+  expect(box.last().state).toBe('working')
 })
 
 // skein's own asks (SKEIN-1402): the tracker's `held` at a start is a query and then a call the
