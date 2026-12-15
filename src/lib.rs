@@ -58,6 +58,7 @@ pub mod place;
 pub mod ports;
 pub mod probes;
 pub mod queue;
+pub mod reconcile;
 pub mod registry;
 pub mod remotejob;
 pub mod reply;

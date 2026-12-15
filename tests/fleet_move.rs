@@ -1522,9 +1522,14 @@ fn an_update_whose_build_will_not_start_leaves_the_cockpit_on_the_build_before_i
 /// that tries again** (SKEIN-1557). The build before is made unable to start too, as a build would
 /// be that refuses what the new one did to the volume.
 ///
+/// Then the new build is mended and the retry the page names is run: it answers, and the `stopped`
+/// record goes with it (SKEIN-1516), since nothing else would remove it before the next install.
+///
 /// What would make it fail: the doorway going back to restarting a server that never answers, so
-/// the port accepts and says nothing (no page); a page naming only one of the two builds; or the
-/// links left pointing at the old build, so the retry it names would not try the new one first.
+/// the port accepts and says nothing (no page); a page naming only one of the two builds; the
+/// links left pointing at the old build, so the retry it names would not try the new one first;
+/// the record naming the build before, which is the `previous` link's to say; or the `stopped`
+/// record left after the retry answered.
 #[test]
 fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
     let _env = env_lock();
@@ -1585,6 +1590,54 @@ fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
         "the links were left on the old build, so the retry would not try the new one first: \
          current -> {:?}",
         fleet.link("current")
+    );
+    let state = release_state(&fleet);
+    assert!(
+        state.lines().any(|l| l == "state=stopped")
+            && state.lines().any(|l| l.starts_with("previous_why="))
+            && !state
+                .lines()
+                .any(|l| l.starts_with("previous=") || l.starts_with("previous_build=")),
+        "release-state is not the stopped event alone:\n{state}"
+    );
+
+    // The new build mended, renamed into place as an install would, and the retry run.
+    let new = fs::canonicalize(fleet.fleet_root.join(".skein/current")).unwrap();
+    let mended = fs::read_to_string(new.join("skein-server"))
+        .unwrap()
+        .replace("if BUILD.startswith(\"broken\"):", "if False:");
+    assert!(
+        mended.contains("if False:"),
+        "the stand-in has no refusal to mend"
+    );
+    crate::common::write_executable(new.join("skein-server.tmp"), &mended);
+    fs::rename(new.join("skein-server.tmp"), new.join("skein-server")).unwrap();
+    let retried = Command::new(fleet.fleet_root.join(".skein/start-door.sh"))
+        .env_clear()
+        .env("PATH", fleet.path())
+        .env("HOME", fleet.root.join("container-home"))
+        .env("SKEIN_FLEET_ROOT", &fleet.fleet_root)
+        .env("SKEIN_HOME", &fleet.home)
+        .env("SKEIN_SERVER_PORT", fleet.port.to_string())
+        .output()
+        .expect("start-door.sh ran");
+    assert!(
+        fleet.wait_answering("broken2"),
+        "the retry did not bring the mended build up; it answers as {:?}:\n{}",
+        fleet.answering(),
+        String::from_utf8_lossy(&retried.stderr)
+    );
+    let mut state = release_state(&fleet);
+    for _ in 0..50 {
+        if state.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        state = release_state(&fleet);
+    }
+    assert_eq!(
+        state, "",
+        "the build answers, and release-state still says nothing serves"
     );
 }
 
@@ -1659,17 +1712,23 @@ fn rolling_back_and_forward_serves_each_build_in_turn() {
         ),
         "the roll back did not leave the newer build as previous, to roll forward to"
     );
-    let state = release_state(&fleet);
-    for line in [
-        "state=rolled-back-by-person",
-        "serving=aaaa111",
-        "previous=bbbb222",
-    ] {
-        assert!(
-            state.lines().any(|l| l == line),
-            "release-state does not say {line:?}:\n{state}"
-        );
-    }
+    // The record keeps the event; which build serves and which one a roll forward starts are read
+    // from the links, as the pane is given them (SKEIN-1516).
+    assert_eq!(
+        release_state(&fleet),
+        "state=rolled-back-by-person\n",
+        "release-state is not the person's roll back, and only that"
+    );
+    let shown = skein::fleet::release_shown("aaaa111").expect("the roll back is not shown");
+    assert_eq!(
+        (
+            shown.state.as_str(),
+            shown.serving.as_str(),
+            shown.previous.as_str()
+        ),
+        ("rolled-back-by-person", "aaaa111", "bbbb222"),
+        "the pane is not told the build gone back to and the one to roll forward to"
+    );
     // A page read before the roll offers the old `previous`, which is the build now serving.
     assert_eq!(
         skein::fleet::roll_releases("aaaa111"),
@@ -1845,16 +1904,17 @@ fn a_new_doorway_that_does_not_start_is_replaced_by_the_one_before_it() {
         first,
         "the doorway on disk is not the one from before the update"
     );
-    let state = release_state(&fleet);
-    for line in [
-        format!("state={}", skein::fleet::DOORWAY_RESTORED),
-        "serving=bbbb222".to_string(),
-    ] {
-        assert!(
-            state.lines().any(|l| l == line),
-            "release-state does not say {line:?}:\n{state}\n{said}"
-        );
-    }
+    // The event alone: the build serving is the `current` link's (SKEIN-1516).
+    assert_eq!(
+        release_state(&fleet),
+        format!("state={}\n", skein::fleet::DOORWAY_RESTORED),
+        "release-state is not the doorway put back, and only that:\n{said}"
+    );
+    assert!(
+        fleet.link("current").starts_with("releases/bbbb222"),
+        "the build serving is not the current release: current -> {:?}",
+        fleet.link("current")
+    );
     assert!(
         !fleet
             .fleet_root

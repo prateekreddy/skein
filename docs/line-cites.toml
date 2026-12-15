@@ -98,7 +98,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:508"]
+["docs/modules.toml:514"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -273,52 +273,44 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let why = format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:135"]
+["src/bin/skein-server/main.rs:137"]
 line = "eprintln!(\"skein-server: {msg}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:199"]
+["src/bin/skein-server/main.rs:201"]
 line = "eprintln!(\"skein-server: {e}\");"
 window = "if let Err(e) = skein::volume::ensure_volume() {\u000beprintln!(\"skein-server: {e}\");\u000bstd::process::exit(1);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:366"]
-line = "match tokio::task::spawn_blocking(skein::fleet::heal_logins).await {"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:371"]
-line = "\"skein: a working login reached {} place(s) that had none\","
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:457"]
+["src/bin/skein-server/main.rs:391"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:841"]
+["src/bin/skein-server/main.rs:777"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:951"]
+["src/bin/skein-server/main.rs:887"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:957"]
+["src/bin/skein-server/main.rs:893"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1155"]
+["src/bin/skein-server/main.rs:1091"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1163"]
+["src/bin/skein-server/main.rs:1099"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1173"]
+["src/bin/skein-server/main.rs:1109"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1183"]
+["src/bin/skein-server/main.rs:1119"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -328,6 +320,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/memories.rs:51"]
 line = "(StatusCode::NOT_FOUND, skein::repos::no_such_repo(id)).into_response()"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/reconcilers.rs:38"]
+line = "let healed = skein::fleet::heal_logins()?;"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/repomove.rs:843"]
@@ -1657,7 +1653,7 @@ cited_by = ["docs/prose-symbols.toml"]
 historical = "`docs/inventory.md` cites `src/lib.rs:35-50` for what the module graph looked like BEFORE SKEIN-576 split it — “was `pub use <mod>::*` over sixteen modules”, past tense, and the point of the paragraph. Lines 61-76 today are `pub mod` declarations, so relocating the citation would move it onto code that does not support the sentence."
 cited_by = ["docs/inventory.md"]
 
-["src/lib.rs:79"]
+["src/lib.rs:80"]
 line = "mod testutil;"
 cited_by = ["docs/modules.toml"]
 
@@ -1947,7 +1943,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn shell_argv(name: &Name) -> Vec<String> {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/server-doorway.py:242"]
+["src/server-doorway.py:244"]
 line = "env[\"SKEIN_LISTEN_INHERITED_ONLY\"] = \"1\""
 cited_by = ["docs/decisions/the-cockpit-port-is-never-free.md"]
 
@@ -2030,11 +2026,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"the gateway at {base} could not be reached ({})\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/update.rs:545"]
+["src/update.rs:547"]
 line = "if sandbox.is_empty() || !believed_running() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/update.rs:807"]
+["src/update.rs:809"]
 line = "if sandbox.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 

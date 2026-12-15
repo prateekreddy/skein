@@ -5283,7 +5283,7 @@ function updVerdict(u) {
 }
 
 // The lasting line for an update whose build never answered, from `/api/update`'s `release`
-// (`fleet::ReleaseState`): `{ text, why }`, or null when the cockpit did not fall back. Only
+// (`state::release::Shown`): `{ text, why }`, or null when the cockpit did not fall back. Only
 // `rolled-back` is said here: with `stopped` nothing serves this page, and the doorway's own page
 // says it. `before-releases` is the release name bootstrap.sh gives an install from before releases
 // were kept, whose build has no revision to put in the slot.
@@ -5296,7 +5296,7 @@ function updFellBack(r) {
   return { text, why: r.failed_why ? UPD_WORDS.fellBackWhy(r.failed_why) : "" };
 }
 
-// The lasting line for a person's Roll back, from `/api/update`'s `release` (`fleet::ReleaseState`
+// The lasting line for a person's Roll back, from `/api/update`'s `release` (`state::release::Shown`
 // with `state` `rolled-back-by-person`): `{ text, why }`, or null when they did not roll back.
 // `serving` is the build they went back to and `previous` the newer one they left.
 function updRolledBack(r) {
@@ -5309,7 +5309,7 @@ function updRolledBack(r) {
 }
 
 // The lasting line for an update whose new doorway did not start, from `/api/update`'s `release`
-// (`fleet::ReleaseState` with `state` `doorway-restored`, `fleet::DOORWAY_RESTORED`): `{ text, why }`,
+// (`state::release::Shown` with `state` `doorway-restored`, `fleet::DOORWAY_RESTORED`): `{ text, why }`,
 // or null when the doorway was not put back. `serving` is the new build, which is answering.
 function updDoorwayRestored(r) {
   if (!r || r.state !== "doorway-restored") return null;

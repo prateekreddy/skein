@@ -203,7 +203,9 @@ depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", 
 # `signals` for one thing: `signals::engine_session`, handed to `transcript::ENGINE_SESSION` at the
 # start, so an answer is judged late once the session that asked has ended (SKEIN-1566) without
 # `transcript`, which is in the knot, depending on `signals`, which SKEIN-1735 cut out of it.
-depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "permask", "place", "probes", "queue", "remotejob", "reply", "repos", "resource_signal", "runtime", "sandbox", "sbx", "signals", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+# `reconcile` because this is the process that runs the reconcilers: it registers each loop it
+# moved onto the registry and serves `/api/reconcilers`, their last run and result (SKEIN-1516).
+depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "inbox", "jobs", "knock", "machine", "mailbox", "memories", "operation", "permask", "place", "probes", "queue", "reconcile", "remotejob", "reply", "repos", "resource_signal", "runtime", "sandbox", "sbx", "signals", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -399,6 +401,10 @@ depends_on = [
   # cadence and its Gate contract). The gates themselves stay here. Split that way so an Act can
   # declare what it disturbs without depending on the module that owns them.
   "signal",
+  # `state` for skein's own release (SKEIN-1516): `release_shown` reads `release-state` and the
+  # links into `state::release`, whose derive says what the Update pane is shown. `state` depends
+  # on nothing of `fleet`'s.
+  "state",
   "substrate",
   "util",
   "warden_client",
@@ -616,6 +622,12 @@ depends_on = ["kit", "registry", "repos", "runtime", "tracking", "util"]
 # SKEIN-1952).
 depends_on = ["asks", "board", "box_rules", "ci", "diskask", "gitgate", "health", "outbox", "permask", "place", "reply", "substrate"]
 
+[current.reconcile]
+# The registry of the loops `skein-server` runs, and their last run and result (SKEIN-1516). A
+# reconciler is a trait its owner implements, so this module names none of them and depends on
+# nothing; the server registers each.
+depends_on = []
+
 [current.registry]
 depends_on = ["mailbox", "repos", "sbx", "util"]
 
@@ -765,7 +777,7 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "trans
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
 # different one from `assets`, `knock` or `doorway` above, and it is worth saying which.
 #
-# **This whole unit is test code.** `src/lib.rs:79` is `mod testutil;` under the `#[cfg(test)]` on
+# **This whole unit is test code.** `src/lib.rs:80` is `mod testutil;` under the `#[cfg(test)]` on
 # the line above it, so
 # not one byte of `src/testutil.rs` is in a release build. The other empty rows say "this module
 # reaches nothing"; this one says "this module is not in the architecture", which is the same rule
@@ -783,7 +795,7 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "trans
 # `#[cfg(test)] mod tests` block.
 #
 # Empty rather than deleted, so the argument stays where the module is and the failure stays loud:
-# take the `#[cfg(test)]` off `src/lib.rs:79`'s declaration and `place` and `registry` come back,
+# take the `#[cfg(test)]` off `src/lib.rs:80`'s declaration and `place` and `registry` come back,
 # with nothing here allowing them.
 depends_on = []
 
@@ -858,7 +870,9 @@ depends_on = ["source"]
 # print without saying so.
 # `stream` for one call, `stale("/api/update")`, when the remote check lands behind the caller: the
 # cockpit's Update pane re-reads then instead of asking every second until it has (SKEIN-1523).
-depends_on = ["config", "fleet", "github", "health", "secret", "stream", "util"]
+# `state` for one type: `Available::release` is `state::release::Shown`, what the Update pane is
+# told about skein's own release (SKEIN-1516).
+depends_on = ["config", "fleet", "github", "health", "secret", "state", "stream", "util"]
 
 [current.warden_client]
 # docs/decisions/five-nouns-replace-the-primitives.md §14 calls this `warden-client` and gives it `operation`. `util` for `sh_quote`, which is the
