@@ -801,6 +801,8 @@ mod tests {
                 "SBX_CRED_XAI_MODE",
                 // SKEIN-1373: the repo's kinds, consumed by the launcher and held by no box.
                 "SKEIN_BOX_KINDS",
+                // SKEIN-1518: the start-up notice the box's spec decided, consumed by the launcher.
+                "SKEIN_BOX_NOTICE",
                 "SKEIN_BOX_STORE",
                 // SKEIN-1225: the telemetry switch, consumed by the launcher and held by no box.
                 "SKEIN_BOX_TELEMETRY",

@@ -150,7 +150,7 @@ impl BoxSpec {
     /// whichever copy of the launcher was installed when it was built, and an argument it did not
     /// expect would be read as part of the agent command; an old launcher ignores a variable.
     pub fn render(&self, name: &Name, session: &str, agent_command: &str) -> String {
-        let flag = |on: bool| if on { "1" } else { "0" };
+        let flag = |on: bool| sh_quote(if on { "1" } else { "0" });
         let kinds_env = match &self.kinds {
             Some(kinds) => format!("SKEIN_BOX_KINDS={} ", sh_quote(kinds)),
             None => String::new(),
@@ -186,7 +186,7 @@ impl BoxSpec {
             guard_q = sh_quote(&self.guarantees),
             fleetname_q = sh_quote(&self.fleet_name),
             versions_q = sh_quote(&self.versions),
-            visiting_q = if self.visiting { "1" } else { "''" },
+            visiting_q = sh_quote(if self.visiting { "1" } else { "" }),
             tools_q = sh_quote(&self.tools),
             cmd_q = sh_quote(agent_command),
         )
@@ -252,7 +252,7 @@ mod tests {
     fn the_rendered_start_carries_the_notice_and_the_inputs_it_came_from() {
         let name = Name::new("web-main").unwrap();
         let loose = spec(false, "").render(&name, "skein-shell", "exec bash -l");
-        assert!(loose.contains("SKEIN_BOX_PRIVILEGED=0 "), "{loose}");
+        assert!(loose.contains("SKEIN_BOX_PRIVILEGED='0' "), "{loose}");
         assert!(loose.contains("SKEIN_FLEET_MOUNTS='' "), "{loose}");
         assert!(
             loose.contains("SKEIN_BOX_NOTICE='web-main came up UNCOVERED"),
