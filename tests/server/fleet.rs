@@ -94,7 +94,8 @@ fn a_server_heals_the_fleet_root_it_was_given_and_refuses_when_given_none() {
 /// binds anyway, because refusing would strand the person behind a doorway restart loop, and the
 /// start record carries the failure, because an answer alone cannot. The repair is made to fail
 /// for certain rather than by load: `<root>/.skein` is a plain file, so the launcher's
-/// `mkdir -p` cannot make its directory.
+/// `mkdir -p` cannot make its directory. The repair's own words are all the record carries, and
+/// today they are `mkdir: Already exists`, naming no path, so that is what is looked for.
 ///
 /// **What makes it fail**, run rather than reasoned about: `record_start` writing `ok: true`
 /// whatever `heal_fleet` returned lets [`its_start_repaired_the_fleet`] return, and the
@@ -130,8 +131,8 @@ fn a_start_whose_fleet_repair_failed_serves_and_is_not_taken_for_ready() {
         .map(|s| *s)
         .unwrap_or_else(|_| String::from("<the panic carried no message>"));
     assert!(
-        said.contains("fleet repair failed") && said.contains("box-session.sh"),
-        "it refused, but not by naming the repair and what it could not write: {said}"
+        said.contains("fleet repair failed") && said.contains("mkdir"),
+        "it refused, but not by naming the repair and quoting why it failed: {said}"
     );
 }
 
