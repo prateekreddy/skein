@@ -23,7 +23,7 @@
 #                                          <cli> on PATH for <secs> seconds and did not find it
 #                                          (SKEIN-1685, `agent_session_shell`)
 #
-# Writes <store>/status/<box>.agent.json = {"box":..,"from":"launch","agent":..,"event":..,
+# Writes <fleet root>/.skein/reports/<box>/agent.json = {"box":..,"from":"launch","agent":..,"event":..,
 # "code":..,"ts":..}, whole, by rename; a `missing` record also carries "cli" and "waited", and a
 # `started` one the shell's "pid" and one "env": whether the agent's environment sets the two
 # variables that decide Claude Code's folder-trust dialog (SKEIN-1705), by name and 0 or 1, never a
@@ -89,9 +89,8 @@ here="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 . "$here/box-self.sh" 2>/dev/null || exit 0
 store="$(skein_box_store "$root")" || exit 0
 name="$(skein_box_name)" || exit 0
-dir="$store/status"
-mkdir -p "$dir" 2>/dev/null || exit 0
-record="$dir/$name.agent.json"
+dir="$(skein_box_reports)" || exit 0
+record="$dir/agent.json"
 
 # The watcher a `started` leaves: wait for the shell to go, then say `closed` as below.
 if [ "$event" = watch ]; then

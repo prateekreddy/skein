@@ -184,7 +184,8 @@ pub(crate) fn resolve_runtime(id: &str) -> &'static RuntimeAdapter {
 /// SKEIN-1678, and so could hold no `$`: the outer shell would have expanded it first.
 ///
 /// **It says what became of the agent's process** (SKEIN-1678): `box-launch.sh started` before the
-/// command and `exited <status>` once it returns, into `<store>/status/<box>.agent.json`
+/// command and `exited <status>` once it returns, into the box's own
+/// `agent.json` report ([`crate::reports::LAUNCH`], SKEIN-1896)
 /// (`signals::agent_launch`). An agent that never came up, or exited and left this shell, has no
 /// session to say so, and the board used to learn it from the screen alone. A box whose plugin has
 /// no `box-launch.sh` says nothing and starts its agent all the same. The `started` names this
@@ -208,7 +209,7 @@ pub(crate) const AGENT_CLI_WAIT_SECS: u32 = 20;
 
 /// What the attach shell runs when the agent's CLI is still not on PATH after its wait
 /// (`agent_session_shell`, SKEIN-1685): `box-launch.sh missing`, naming the command it looked for
-/// and for how long, into the same `<store>/status/<box>.agent.json` the guard writes. No guard
+/// and for how long, into the same `agent.json` report the guard writes. No guard
 /// runs in that branch, since no session is made, so without this the board learnt of a box with
 /// no CLI only from its screen. Each word single-quoted ([`sh_quote`]): the attach shell hands them
 /// to the script as written.
@@ -1026,7 +1027,11 @@ mod tests {
         std::fs::create_dir_all(store.join("skein")).unwrap();
         std::fs::create_dir_all(project.join(".claude")).unwrap();
         std::os::unix::fs::symlink(store.join("skein"), project.join(".claude/skein")).unwrap();
-        let record = store.join("status/thing-x.agent.json");
+        // The box's own reports, which the launcher makes (SKEIN-1896).
+        let record = dir
+            .join(".box-script/fleet")
+            .join(".skein/reports/thing-x/agent.json");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
         let sock = dir.join("t.sock");
 
         // This test's tmux server, and nobody else's: its own socket, no config, and taken down
@@ -1222,7 +1227,11 @@ mod tests {
         std::fs::create_dir_all(store.join("skein")).unwrap();
         std::fs::create_dir_all(project.join(".claude")).unwrap();
         std::os::unix::fs::symlink(store.join("skein"), project.join(".claude/skein")).unwrap();
-        let record = store.join("status/thing-x.agent.json");
+        // The box's own reports, which the launcher makes (SKEIN-1896).
+        let record = dir
+            .join(".box-script/fleet")
+            .join(".skein/reports/thing-x/agent.json");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
         let seen = dir.join("seen.json");
         let first = dir.join("first.json");
         let starts = dir.join("starts");

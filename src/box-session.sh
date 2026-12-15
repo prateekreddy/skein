@@ -2342,6 +2342,16 @@ unset asking drop
 outbox="${SKEIN_FLEET_ROOT:-/boxes}/.skein/outbox/$box"
 mkdir -p "$outbox" 2>/dev/null || true
 
+# --- This box's reports (SKEIN-1896) -------------------------------------------------------------
+#
+# `<fleet root>/.skein/reports/<box>/` is where the box writes what it says about itself: its turn
+# state, its engine's word, what became of its agent's process, its last words and its task
+# (`src/reports.rs`). They were in the repo's store, which every box of the repo can write, so any
+# box could set another's row on the board. Made here, for every box, for the outbox's reasons, and
+# covered and bound back below the same way.
+reports="${SKEIN_FLEET_ROOT:-/boxes}/.skein/reports/$box"
+mkdir -p "$reports" 2>/dev/null || true
+
 # --- One box cannot see another's files ----------------------------------------------------------
 #
 # Measured on this fleet, from inside a box, before any of this existed:
@@ -2505,7 +2515,7 @@ SKEIN_ANCESTOR_MOUNTS
   done
   unset drop
 
-  # --- the outbox: every box's hidden, this box's own bound back writable (SKEIN-1517) ----------
+  # --- the outbox and the reports: every box's hidden, this box's own bound back writable --------
   #
   # Unlike the drop-boxes above, whose queue roots every box can READ, no box sees another box's
   # outbox at all: a tmpfs covers `.skein/outbox`, this box's own directory is bound back over it,
@@ -2516,13 +2526,18 @@ SKEIN_ANCESTOR_MOUNTS
   # The box's own directory is bound only when it is a directory and not a link. bwrap follows a
   # link in a bind's source, so a link planted at `outbox/<box>` would bind its target, which could
   # be anything under `.skein`, writable into the box.
-  outbox_root="$fleet_root_dir/.skein/outbox"
-  if [ -d "$outbox_root" ]; then
-    binds+=(--tmpfs "$outbox_root")
-    [ -d "$outbox" ] && [ ! -L "$outbox" ] && binds+=(--bind "$outbox" "$outbox")
-    binds+=(--remount-ro "$outbox_root")
-  fi
-  unset outbox_root
+  #
+  # The box's reports are kept apart the same way, and for the same reason the other way round:
+  # what a box writes there is what the board shows of it (SKEIN-1896).
+  for own in "$outbox" "$reports"; do
+    own_root="${own%/*}"
+    if [ -d "$own_root" ]; then
+      binds+=(--tmpfs "$own_root")
+      [ -d "$own" ] && [ ! -L "$own" ] && binds+=(--bind "$own" "$own")
+      binds+=(--remount-ro "$own_root")
+    fi
+  done
+  unset own own_root
 
   binds+=(--bind "$root" "$root")
   # The state parent is a separate mount (the host's `~/.skein/boxes`), so it needs its own cover.
@@ -2642,7 +2657,7 @@ SKEIN_MOUNTS
   fi
   unset fleet_root_dir state_parent fleet_mount owned skip
 fi
-unset drop_boxes outbox
+unset drop_boxes outbox reports
 # Which store is this box's, recorded where every script skein ships into the box looks first
 # (`skein_box_store` in box-self.sh, SKEIN-1174): the checkout's git directory, beside the kit's
 # own markers there. Every one of them used to work it out from `.claude/skein` instead, and a repo

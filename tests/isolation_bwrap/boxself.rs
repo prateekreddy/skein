@@ -152,18 +152,24 @@ bash -c "$import" >/dev/null 2>>"$HOME/said"; echo "import $?"
 "#;
 
 /// What each script leaves in the store it found, relative to that store.
-const PER_BOX: [&str; 10] = [
-    "status/web-main.json",
-    "sessions/web-main.json",
+const PER_BOX: [&str; 7] = [
     "diffs/web-main.json",
     "journals/web-main.md",
-    "tasks/web-main.json",
     "telemetry/web-main.jsonl",
     "handoffs/web-main.claude.consumed.md",
     "sandboxes.json",
     "../shared-home/imported-thing.md",
     "hook-log/web-main.jsonl",
 ];
+
+/// What the turn-state, session and task probes leave in the box's own reports instead, once
+/// they have found the store (SKEIN-1896).
+const REPORTS: [&str; 3] = ["turn.json", "session.json", "task.json"];
+
+/// `web-main`'s own reports, under the fleet root.
+fn reports(fleet: &Fleet) -> PathBuf {
+    fleet.fleet_root.join(".skein/reports/web-main")
+}
 
 /// Run [`HOPS`] in a box of `web-main` born `born`, the workspace a mount when `workspace`.
 /// Returns what the box said: the lines of [`HOPS`], then `--- said ---` and every script's stderr.
@@ -272,6 +278,12 @@ fn a_box_whose_repo_tracks_claude_never_reports_into_its_checkout() {
                     "{rel} is not in the store the launcher recorded:\n{said}"
                 );
             }
+            for rel in REPORTS {
+                assert!(
+                    reports(&fleet).join(rel).exists(),
+                    "{rel} is not in the box's own reports:\n{said}"
+                );
+            }
             assert!(
                 fs::read_dir(store.join("mailbox")).is_ok_and(|mut d| d.next().is_some()),
                 "the mailbox sent nothing into the store:\n{said}"
@@ -306,6 +318,12 @@ fn a_box_whose_repo_tracks_claude_never_reports_into_its_checkout() {
                 new.is_empty(),
                 "a script with no record and no link found a store anyway: {new:?}\n{said}"
             );
+            for rel in REPORTS {
+                assert!(
+                    !reports(&fleet).join(rel).exists(),
+                    "a script with no store reported {rel} anyway:\n{said}"
+                );
+            }
             assert!(
                 !fleet.dir.join("home/shared").is_symlink(),
                 "$HOME/shared was linked with no store found:\n{said}"
@@ -360,6 +378,12 @@ fn every_script_reports_into_the_store_the_kit_linked() {
         assert!(
             store.join(rel).exists(),
             "{rel} is not in the store the kit linked:\n{said}"
+        );
+    }
+    for rel in REPORTS {
+        assert!(
+            reports(&fleet).join(rel).exists(),
+            "{rel} is not in the box's own reports:\n{said}"
         );
     }
     assert!(

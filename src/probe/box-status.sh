@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# skein box-status.sh — record THIS box's agent turn-state into the shared store so skein's fleet
+# skein box-status.sh — record THIS box's agent turn-state into its own reports (SKEIN-1896) so skein's fleet
 # view can show working / waiting / needs-input / blocked / error / compacting / ended.
 # SHIPPED AND INSTALLED BY SKEIN (not the repo) — written into <store>/skein/bin/ and wired from
 # <store>/settings.json. Modes (the hook event that drives each, in parens):
@@ -32,7 +32,7 @@
 # Why the counter: while the box waits on its own foreground sub-agents Claude Code fires a
 # Notification — without the counter that flips the row to "needs me" even though it's actively working.
 # It's reset at every turn boundary (working/waiting/error/ended) so it self-heals each turn.
-# Writes <store>/status/<vmid>.json = {"status":..,"detail":..?,"ts":..}. Idempotent, fail-soft, and
+# Writes <fleet root>/.skein/reports/<box>/turn.json = {"status":..,"detail":..?,"ts":..,"box":..}. Idempotent, fail-soft, and
 # prints NOTHING to stdout (a UserPromptSubmit hook's stdout would be injected into the prompt).
 set -uo pipefail
 
@@ -52,9 +52,10 @@ store="$(skein_box_store "$root")" || exit 0
 vmid="$(skein_box_name)" || exit 0
 ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?')"
 
-dir="$store/status"
-mkdir -p "$dir" 2>/dev/null || exit 0
-cfile="$dir/$vmid.agents"   # in-flight sub-agent counter (parallel Tasks → may exceed 1)
+# Into this box's own reports, which only it can write (SKEIN-1896): never made here, since the
+# launcher makes it at fleet scope and every other box's is under a read-only cover.
+dir="$(skein_box_reports)" || exit 0
+cfile="$dir/turn.agents"   # in-flight sub-agent counter (parallel Tasks → may exceed 1)
 
 # Heartbeat before any real work: one appended line proves the hook fired, so a box whose probes
 # are broken (store not linked, jq missing, script failing) is distinguishable from a box that's
@@ -152,20 +153,20 @@ write_status() { # $1 = status key, $2 = optional human detail
   else
     printf '{"status":"%s","ts":"%s","box":"%s"}\n' "$1" "$ts" "$vmid" >"$tmp" 2>/dev/null
   fi
-  mv "$tmp" "$dir/$vmid.json" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  mv "$tmp" "$dir/turn.json" 2>/dev/null || rm -f "$tmp" 2>/dev/null
 }
 
 # Where the box already is, as its own file records it — for the modes that must decide from the
 # current state rather than blindly overwrite it (`started`, `compacting`). Empty when there is no
 # file yet, which every caller must treat as "unknown", never as a state.
 current_status() {
-  sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([a-z-]*\)".*/\1/p' "$dir/$vmid.json" 2>/dev/null
+  sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([a-z-]*\)".*/\1/p' "$dir/turn.json" 2>/dev/null
 }
 # The human detail beside it, when there is one ("API error: rate limit"). Without this a state
 # restored across a compaction would come back stripped of the very thing that says why.
 current_detail() {
   command -v jq >/dev/null 2>&1 || return 0
-  jq -r '.detail // ""' "$dir/$vmid.json" 2>/dev/null
+  jq -r '.detail // ""' "$dir/turn.json" 2>/dev/null
 }
 
 case "$mode" in
@@ -231,7 +232,7 @@ case "$mode" in
     # `compacting` for the duration — this is a note to the next hook, not a claim about now.
     cur="$(current_status)"
     if [ -n "$cur" ] && [ "$cur" != "compacting" ]; then
-      printf '%s\n%s\n' "$cur" "$(current_detail)" >"$dir/$vmid.precompact" 2>/dev/null || true
+      printf '%s\n%s\n' "$cur" "$(current_detail)" >"$dir/turn.precompact" 2>/dev/null || true
     fi
     write_status compacting
     ;;
@@ -245,11 +246,11 @@ case "$mode" in
     # the idle Notification a full minute later — or the pane observer — happened to correct it.
     prev=""
     pdetail=""
-    if [ -r "$dir/$vmid.precompact" ]; then
-      { IFS= read -r prev; IFS= read -r pdetail; } <"$dir/$vmid.precompact" 2>/dev/null || true
+    if [ -r "$dir/turn.precompact" ]; then
+      { IFS= read -r prev; IFS= read -r pdetail; } <"$dir/turn.precompact" 2>/dev/null || true
       # Consume it: a note left behind by a compaction that died before PostCompact must not be
       # restored onto some later one.
-      rm -f "$dir/$vmid.precompact" 2>/dev/null || true
+      rm -f "$dir/turn.precompact" 2>/dev/null || true
     fi
     case "$prev" in
       waiting | blocked | needs-input | needs-decision | error | ended | done | working) ;;

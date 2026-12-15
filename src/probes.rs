@@ -291,6 +291,13 @@ fn probe_revision() -> String {
     format!("{hash:016x}")
 }
 
+/// **Once, at start: each box's reports out of every store skein reads** (SKEIN-1896): what these
+/// scripts and the plugin wrote into a store's `status/`, `sessions/` and `tasks/` before each box
+/// had a directory of its own ([`crate::reports::carry_old_reports_from`]). How many moved.
+pub fn carry_old_reports() -> usize {
+    crate::reports::carry_old_reports_from(&all_stores())
+}
+
 /// Install skein's turn-state probe into the shared store: write the hook scripts to
 /// `<store>/skein/bin/`, and take skein's own hooks back **out** of `<store>/settings.json`
 /// ([`store_settings`]: the repo's own hooks are preserved, re-runs change nothing). The hooks come

@@ -19,17 +19,15 @@ use super::*;
 /// reason as the status: it is the old session's last word, and the new one writes its own.
 ///
 /// Absent files are the normal case (a box being created for the first time), so this is silent.
-fn forget_turn_state(repo: &Repo, name: &str) {
-    let status = std::path::Path::new(&repo.store).join("status");
+fn forget_turn_state(name: &str) {
+    use crate::reports::{report, ENGINE, LAUNCH, PRECOMPACT, SUBAGENTS, TURN};
     for file in [
-        format!("{name}.json"),
-        format!("{name}.mod.json"),
+        TURN, ENGINE,
         // What the last session's shell said of its agent process (SKEIN-1678): an old exit would
         // read `ended` on the new box until its own agent session is made.
-        format!("{name}.agent.json"),
-        format!("{name}.agents"),
+        LAUNCH, SUBAGENTS, PRECOMPACT,
     ] {
-        let _ = std::fs::remove_file(status.join(file));
+        let _ = std::fs::remove_file(report(name, file));
     }
 }
 
@@ -1319,7 +1317,7 @@ fn start_box_inner(
     if has_session {
         eprintln!("skein: {name} already has a live session; keeping it");
     } else {
-        forget_turn_state(repo, name);
+        forget_turn_state(name);
         // Two minutes' budget, and the same silence problem as the provisioning below: the launcher
         // covers the mounts, makes the cgroup and starts tmux before it reports, so there is nothing
         // to see until it is done.
@@ -2742,64 +2740,58 @@ mod tests {
     // while sitting there alive. What the box did stays; what it is doing right now does not.
     #[test]
     fn a_new_session_does_not_inherit_the_previous_ones_turn_state() {
+        use crate::reports::{box_reports_dir, report, ENGINE, LAUNCH, SESSION, SUBAGENTS, TURN};
         use std::fs;
-        let store_tmp = tempdir();
-        let store = store_tmp.join("store").join(".claude");
-        for dir in ["status", "sessions", "hook-log", "telemetry"] {
-            fs::create_dir_all(store.join(dir)).unwrap();
+        let _g = env_lock();
+        let tmp = tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", tmp.join("home"));
+        pins.set("SKEIN_FLEET_ROOT", tmp.join("fleet"));
+        for name in ["bridge-main", "other-box"] {
+            fs::create_dir_all(box_reports_dir(name)).unwrap();
         }
-        let repo = Repo {
-            id: "bridge".into(),
-            source: String::new(),
-            store: store.to_string_lossy().into_owned(),
-            plane_project: String::new(),
-            sync_connection: String::new(),
-            ..Default::default()
-        };
-        let write = |rel: &str, body: &str| fs::write(store.join(rel), body).unwrap();
+        let write =
+            |name: &str, file: &str, body: &str| fs::write(report(name, file), body).unwrap();
         write(
-            "status/bridge-main.json",
+            "bridge-main",
+            TURN,
             r#"{"status":"ended","detail":"session ended: other"}"#,
         );
-        write("status/bridge-main.agents", "2");
+        write("bridge-main", SUBAGENTS, "2");
+        write("bridge-main", ENGINE, r#"{"from":"mod","state":"ended"}"#);
         write(
-            "status/bridge-main.agent.json",
+            "bridge-main",
+            LAUNCH,
             r#"{"box":"bridge-main","from":"launch","agent":"claude","event":"exited","code":1}"#,
         );
-        write(
-            "sessions/bridge-main.json",
-            r#"{"lastMessage":"shipped it"}"#,
-        );
-        write("hook-log/bridge-main.jsonl", "{\"event\":\"ended\"}\n");
-        write("telemetry/bridge-main.jsonl", "{\"total\":1}\n");
-        // Another box's state must be untouched: these all live in one shared directory.
-        write("status/other-box.json", r#"{"status":"working"}"#);
+        write("bridge-main", SESSION, r#"{"lastMessage":"shipped it"}"#);
+        // Another box's state must be untouched.
+        write("other-box", TURN, r#"{"status":"working"}"#);
 
-        forget_turn_state(&repo, "bridge-main");
+        forget_turn_state("bridge-main");
 
         assert!(
-            !store.join("status/bridge-main.json").exists(),
+            !report("bridge-main", TURN).exists(),
             "a dead session's last word must not greet the new one"
         );
         assert!(
-            !store.join("status/bridge-main.agents").exists(),
+            !report("bridge-main", SUBAGENTS).exists(),
             "the counter counts processes that died with the old session"
         );
         assert!(
-            !store.join("status/bridge-main.agent.json").exists(),
+            !report("bridge-main", ENGINE).exists(),
+            "the old session's engine said its last word, and the new one writes its own"
+        );
+        assert!(
+            !report("bridge-main", LAUNCH).exists(),
             "the last session's agent exited, and the new box would read `ended` from that"
         );
-        for kept in [
-            "sessions/bridge-main.json",
-            "hook-log/bridge-main.jsonl",
-            "telemetry/bridge-main.jsonl",
-            "status/other-box.json",
-        ] {
-            assert!(store.join(kept).exists(), "{kept} is history, not a claim");
+        for kept in [report("bridge-main", SESSION), report("other-box", TURN)] {
+            assert!(kept.exists(), "{} is history, not a claim", kept.display());
         }
 
         // A box being created for the first time has none of this, and that is not an error.
-        forget_turn_state(&repo, "brand-new");
+        forget_turn_state("brand-new");
     }
 
     // Every argument is quoted: a branch like `feat/auth` or a name with a space must reach the

@@ -403,6 +403,9 @@ depends_on = [
   "substrate",
   "util",
   "warden_client",
+  # `reports` for each box's own reports (SKEIN-1896): a start forgets the last session's turn
+  # state there, and a destroyed box's directory goes with its other box-side state.
+  "reports",
 ]
 
 [current.state]
@@ -565,6 +568,13 @@ depends_on = ["asks", "box_rules", "diskask", "fleet", "gitgate", "mailbox", "ou
 # depends on this module and never the other way.
 depends_on = ["boxfile", "config", "util"]
 
+[current.reports]
+# What a box reports about itself, in the directory under the fleet root only that box can write
+# (SKEIN-1896): where each file is, and the one move out of the repo's store. `util` for the fleet
+# root and a box's name. A leaf, out of the knot: the move is handed its stores by `probes`, and
+# `signals`, which reads the files, depends on this, never the other way.
+depends_on = ["util"]
+
 [current.place]
 # `secret` left with the fleet agent's token (SKEIN-521): the `Secret` wrapper was here to keep that
 # credential out of a log on its way to the transport, and there is no transport and no token.
@@ -579,7 +589,9 @@ depends_on = ["config", "scope", "util"]
 depends_on = ["util"]
 
 [current.probes]
-depends_on = ["kit", "registry", "repos", "runtime", "tracking", "util"]
+# `reports` for the one move of each box's reports out of every store (SKEIN-1896): `probes` holds
+# the list of stores and the scripts that wrote them there.
+depends_on = ["kit", "registry", "reports", "repos", "runtime", "tracking", "util"]
 
 [current.queue]
 # `board` because its boxes are the queue's first rows. The merge is here rather than in `board`:
@@ -707,7 +719,8 @@ depends_on = ["config", "repos", "util"]
 # session takes it (`first_task_path`, SKEIN-1675): a place no box can read.
 # `operation` for `BoxLifecycle`: `stop_box` and `destroy_box` settle what a stop and a destroy
 # declare, through `fleet::performing`, rather than each naming its own list (SKEIN-1893).
-depends_on = ["config", "diff", "fleet", "kit", "operation", "place", "registry", "repos", "runtime", "sbx", "tracking", "util", "warden_client"]
+# `reports` for the box's own reports, which a delisted box's files go with (SKEIN-1896).
+depends_on = ["config", "diff", "fleet", "kit", "operation", "place", "registry", "reports", "repos", "runtime", "sbx", "tracking", "util", "warden_client"]
 
 [current.sbx]
 # `boxfile` for `branch_at`, which reads `.git` and `HEAD` out of a box's tree, a directory the box
@@ -722,7 +735,8 @@ depends_on = ["kit", "place", "probes", "repos", "util"]
 
 [current.signals]
 # `boxfile` for every hook signal read out of the store, which the boxes write (SKEIN-1257).
-depends_on = ["boxfile", "digest", "registry", "util"]
+# `reports` for where each box's own signals are now (SKEIN-1896), each read through `boxfile`.
+depends_on = ["boxfile", "digest", "registry", "reports", "util"]
 
 [current.stream]
 # `board` for the shape it carries, and nothing else. §14 lists `stream` beside `api` for the same

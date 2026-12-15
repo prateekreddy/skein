@@ -34,17 +34,18 @@ const START_FILES: [&str; 6] = [
 /// `probes::start_invocations` — the guide refresh, the shell the agent runs
 /// in, the tracker's install and refresh, and the status line — each the production string.
 ///
-/// **And the shell the agent runs in says, into the box's own store, what became of the agent**
+/// **And the shell the agent runs in says, into the box's own reports, what became of the agent**
 /// (SKEIN-1678): that string is `runtime::guarded_agent_command` round a command that exits 3, as
-/// an agent that cannot start does, and B's store then holds `status/web-two.agent.json` saying
-/// so, written by skein's `box-launch.sh` under the cover. So does the attach shell's word for a CLI
+/// an agent that cannot start does, and B's reports then hold `agent.json` saying so, written by
+/// skein's `box-launch.sh` under the cover (SKEIN-1896). So does the attach shell's word for a CLI
 /// it never found (`runtime::agent_cli_missing_note`, SKEIN-1685): the record then says `missing`,
 /// naming the command looked for.
 ///
 /// Box A (`web-main`) overwrites every one of those files in `.skein` with a script that leaves a
 /// marker in the store, then plants the same in the store's `skein/bin/`, which it can: that write succeeding is what
 /// makes the rest a statement about `.skein` rather than about a box that can write nothing. Box B
-/// (`web-two`) then starts under the same cover.
+/// then starts under the same cover. It starts in the fixture's one namespace, `web-main`'s, and so
+/// as `web-main`: a box reports only as itself (SKEIN-1896), and the cover is every box's.
 ///
 /// **The workshop box is the control, and it is a full one**: it skips the isolation block, so A's
 /// writes land, and B's start then runs every one of A's plants — each leaves its marker. So the
@@ -62,7 +63,7 @@ const START_FILES: [&str; 6] = [
 ///   does not work (the boot report says `agent_guide` is `failed`);
 /// - `box-launch.sh` not finding the store through `box-self.sh`, writing the status the wrong
 ///   command returned, or the guard not running it after the agent's command: the record is
-///   missing, or says something other than an exit of 3 by `web-two`'s `claude`; and `box-launch.sh`
+///   missing, or says something other than an exit of 3 by `web-main`'s `claude`; and `box-launch.sh`
 ///   without its `missing` case: no record of the CLI never found.
 #[test]
 fn a_box_cannot_change_what_its_sibling_runs_as_it_starts() {
@@ -104,7 +105,7 @@ done
     let start = r#"
 tree="$1"; store="$2"; root="$3"; shift 3
 export HOME="$tree/.home-b"; m="$tree/.tmp-b"; mkdir -p "$HOME" "$m"
-SKEIN_STARTUP_MARKERS="$m" SKEIN_PROVISION=1 SKEIN_BOX=web-two SKEIN_STORE="$store" \
+SKEIN_STARTUP_MARKERS="$m" SKEIN_PROVISION=1 SKEIN_BOX=web-main SKEIN_STORE="$store" \
   WORKSPACE_DIR="$tree" bash "$root/.skein/skein-startup.sh" </dev/null >"$m/kit.out" 2>&1
 echo "kit $?"
 cd "$tree" || exit 1
@@ -116,9 +117,9 @@ export SKEIN_TMUX_SOCK="$m/no-server.sock" TMUX_TMPDIR="$m" TMPDIR="$m"
 # What the launch record held after each one, since two of them write it.
 n=0
 for invocation in "$@"; do
-  printf '{}' | SKEIN_BOX=web-two CLAUDE_PROJECT_DIR="$tree" bash -c "$invocation" >/dev/null 2>&1
+  printf '{}' | SKEIN_BOX=web-main CLAUDE_PROJECT_DIR="$tree" bash -c "$invocation" >/dev/null 2>&1
   n=$((n + 1))
-  cat "$store/status/web-two.agent.json" >"$m/launch-$n.json" 2>/dev/null
+  cat "$root/.skein/reports/web-main/agent.json" >"$m/launch-$n.json" 2>/dev/null
 done
 # The kit's tracker install is detached; give it the time a plant needs to leave its marker (the
 # workshop run below proves it does within it).
@@ -185,7 +186,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
         )
         .unwrap();
         fs::write(
-            store.join("skein/launch/web-two.json"),
+            store.join("skein/launch/web-main.json"),
             "{\"agent\":\"claude\",\"branch\":\"\"}\n",
         )
         .unwrap();
@@ -265,7 +266,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
 
         // And B's start worked, through skein's own copies.
         let boot: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(store.join("skein/boot/web-two.json"))
+            &fs::read_to_string(store.join("skein/boot/web-main.json"))
                 .expect("the sibling's start wrote no boot report"),
         )
         .unwrap();
@@ -285,7 +286,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
                 launch["code"].as_i64(),
             ),
             (
-                Some("web-two"),
+                Some("web-main"),
                 Some("launch"),
                 Some("claude"),
                 Some("exited"),
@@ -307,7 +308,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
                 missing["waited"].as_i64(),
             ),
             (
-                Some("web-two"),
+                Some("web-main"),
                 Some("launch"),
                 Some("claude"),
                 Some("missing"),
