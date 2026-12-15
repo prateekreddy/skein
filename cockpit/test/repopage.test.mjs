@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
 import {
-  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoMovedBack, repoRailNote, repoRemoval, repoRemoveArmed,
+  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoCi, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoMovedBack, repoRailNote, repoRemoval, repoRemoveArmed,
   repoStillOld, repoTracker,
 } from "../src/repopage.mjs";
 
@@ -243,4 +243,16 @@ test("a master copy that moved a branch backwards is said per branch, with the c
   assert.deepEqual(repoMovedBack({ machine_only: false, moved_back: rec.moved_back }), []);
   assert.deepEqual(repoMovedBack({ machine_only: true }), []);
   assert.deepEqual(repoMovedBack(null), []);
+});
+
+// Broken by: a line drawn for a repo whose CI is read (no `ci`), a grant invented for a 401 or
+// dropped for a 403, or the server's words replaced (SKEIN-1920).
+test("a repo's page says quietly that its CI is not watched, and how to grant Checks: read only when that is why", () => {
+  assert.equal(repoCi({ id: "web" }), null);
+  assert.equal(repoCi({ id: "web", ci: { says: "  " } }), null);
+  assert.deepEqual(repoCi({ id: "web", ci: { status: 401, says: "Not watched: GitHub refuses $GH_TOKEN (GitHub said 401: Bad credentials).", grant: "" } }), {
+    label: "not watched", says: "Not watched: GitHub refuses $GH_TOKEN (GitHub said 401: Bad credentials).", grant: "",
+  });
+  const checks = repoCi({ id: "web", ci: { status: 403, says: "Not watched: its token may not read check runs here.", grant: "If you want that alert, give that token Checks: read on GitHub." } });
+  assert.equal(checks.grant, "If you want that alert, give that token Checks: read on GitHub.");
 });

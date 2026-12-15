@@ -246,7 +246,9 @@ depends_on = []
 # a route the cockpit polls.
 # `scope` for `skein scope-signals` (SKEIN-1898): the launcher and every crossing run this binary to
 # put a box in its Landlock signal domain, and it is checked before anything else in `main` runs.
-depends_on = ["agentpath", "announce", "apiauth", "board", "config", "fence", "fleet", "gitgate", "health", "place", "registry", "repos", "runtime", "sandbox", "sbx", "scope", "sharedhome", "usage", "util", "volume"]
+# `ci` for `doctor`'s one line counting the repositories whose CI is not watched (SKEIN-1920): read
+# off `ci.json`, which the server's tick writes, so it asks GitHub nothing.
+depends_on = ["agentpath", "announce", "apiauth", "board", "ci", "config", "fence", "fleet", "gitgate", "health", "place", "registry", "repos", "runtime", "sandbox", "sbx", "scope", "sharedhome", "usage", "util", "volume"]
 
 [current."bin/skein-server"]
 # `dockerd` because this is the process that runs the Docker watchdog. `dockerd` is pid-1-parented

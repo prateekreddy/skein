@@ -115,6 +115,15 @@ function repoSettingRow(key, label, control, extra = "") {
     + `<span class="rpwhen">${esc(REPO_SETTING_WHEN[key] || "")}</span>${extra}`
     + `<div class="rpsaid${said && said.tone ? ` ${said.tone}` : ""}" data-said="${key}" aria-live="polite">${esc((said && said.text) || "")}</div></div>`;
 }
+// Its CI, said quietly when skein cannot read it (`repoCi`, SKEIN-1920); nothing when it can.
+function repoCiRow(rec) {
+  const ci = repoCi(rec);
+  if (!ci) return "";
+  return `<div class="rpset" data-row="ci"><div class="rpsk"><span class="rpsl">CI</span><span class="dim">${esc(ci.label)}</span></div>`
+    + `<span class="rpwhen" id="rpcisays">${esc(ci.says)}</span>`
+    + (ci.grant ? `<span class="rpwhen" id="rpcigrant">${esc(ci.grant)}</span>` : "") + `</div>`;
+}
+
 function repoKindsControl() {
   const k = RP.kinds;
   if (!k || !Array.isArray(k.known)) return `<span class="dim">not read</span>`;
@@ -193,6 +202,7 @@ function renderRepo() {
       html += repoLocalIdentityRow();
     } else {
       html += repoGithubIdentityRow(rec);
+      html += repoCiRow(rec);
     }
     html += repoSettingRow("base_branch", "New boxes branch from",
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);

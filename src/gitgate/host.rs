@@ -229,6 +229,29 @@ pub fn credential_lives(now: chrono::DateTime<chrono::Utc>) -> Vec<CredentialLif
             life: life_of(&token, now),
         });
     }
+    // And whatever a registered repository falls back to that the host's own choice passed over
+    // (SKEIN-1920). The host prefers any stored token to `gh`, but a repository with no token of its
+    // own reads with `$GH_TOKEN`, the read token or `gh` ([`credential_for_repo`]) — so while any
+    // token was stored, a `gh` login GitHub refused was never asked about here, and the repositories
+    // reading with it failed 401 with no line naming the credential. Asked once per credential, not
+    // per repository; a stored token is listed above under its own name.
+    for slug in crate::repos::load_repos()
+        .iter()
+        .filter_map(crate::gitgate::repo_slug)
+    {
+        let (source, token) = credential_for_repo(&slug, Need::Read);
+        let Some(token) = token else { continue };
+        if source == GhToken::WritePat || out.iter().any(|c| c.source == source) {
+            continue;
+        }
+        out.push(CredentialLife {
+            source,
+            label: source.label().to_string(),
+            id: String::new(),
+            repos: Vec::new(),
+            life: life_of(&token, now),
+        });
+    }
     out
 }
 
@@ -377,6 +400,59 @@ mod tests {
         assert_eq!(host_sends().as_deref(), Some("skein-test-pat-read"));
 
         crate::gitgate::set_read_pat("").unwrap();
+        crate::gitgate::forget_gh_login();
+    }
+
+    /// **A refused `gh` login that a repository falls back to is named, once, while a token is
+    /// stored** (SKEIN-1920). The live shape: a stored token for one repository makes it the host's
+    /// credential, so the `gh` login every other repository reads with was never asked about, and
+    /// their CI read 401 with nothing saying which credential GitHub refused.
+    ///
+    /// What fails it: dropping the fall-back loop from [`credential_lives`] (no `gh` reading, and
+    /// `b/two` and `b/three` missing from the refused repositories); listing it per repository (two
+    /// `gh` readings for the two repositories that fall back to it).
+    #[test]
+    fn a_refused_gh_login_a_repository_falls_back_to_is_named_once_while_a_token_is_stored() {
+        let _g = crate::testutil::env_lock();
+        let _hold = crate::github::HoldClear::new();
+        let home = crate::testutil::tempdir();
+        let root: &std::path::Path = home.as_ref();
+        let (mut env, _log) = host_with_gh(root, Some("skein-test-gh-cli-login"));
+        let api = crate::testutil::FakeGithub::start(vec![(
+            "/user".into(),
+            401,
+            r#"{"message":"Bad credentials"}"#.into(),
+            String::new(),
+        )]);
+        env.set("SKEIN_GITHUB_API", &api.url)
+            .set("SKEIN_FLEET_ROOT", root.join("boxes"));
+        store_token_for("a/one", "skein-test-pat-one");
+        let repo = |id: &str, slug: &str| crate::repos::Repo {
+            id: id.into(),
+            source: format!("https://github.com/{slug}.git"),
+            ..Default::default()
+        };
+        crate::repos::save_repos(&[
+            repo("one", "a/one"),
+            repo("two", "b/two"),
+            repo("three", "b/three"),
+        ])
+        .unwrap();
+        assert_eq!(
+            host_token_source(),
+            GhToken::WritePat,
+            "the fixture's host credential is not the stored token, so this proves nothing"
+        );
+
+        let lives = credential_lives(chrono::Utc::now());
+        let gh: Vec<&CredentialLife> = lives
+            .iter()
+            .filter(|c| c.source == GhToken::GhCli)
+            .collect();
+        assert_eq!(gh.len(), 1, "the gh login, once: {lives:?}");
+        assert!(gh[0].life.refused(), "{lives:?}");
+        let slugs: Vec<String> = ["a/one", "b/two", "b/three"].map(String::from).to_vec();
+        assert_eq!(refused_repos(&lives, &slugs), slugs);
         crate::gitgate::forget_gh_login();
     }
 

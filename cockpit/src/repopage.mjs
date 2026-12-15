@@ -308,3 +308,13 @@ export function repoMovedBack(rec) {
     };
   });
 }
+
+// Its CI, when skein cannot read it (SKEIN-1920): `GET /api/repos`'s `ci`, from `ci::not_watched`.
+// Quiet, because reading CI is optional and only the red-branch alert uses it: `null` for a repo
+// whose CI is read (or that has no GitHub remote), else what it says and, for a token that may not
+// read check runs, how to let it. Never a fault and never an Inbox row.
+export function repoCi(rec) {
+  const ci = rec && rec.ci;
+  if (!ci || typeof ci !== "object" || !String(ci.says || "").trim()) return null;
+  return { label: "not watched", says: String(ci.says).trim(), grant: String(ci.grant || "").trim() };
+}

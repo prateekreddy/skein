@@ -24,7 +24,8 @@ const INBOX_KINDS = {
   "setup": "Failed check",
   "permission": "Permission",
   "rule": "Standing rule",
-  // CI on a repository's default branch (`crate::ci`): red at a commit, or unreadable.
+  // CI on a repository's default branch (`crate::ci`): red at a commit. CI skein cannot read is no
+  // row (SKEIN-1920); the repository's page says it.
   "ci": "CI failed",
 };
 
@@ -57,16 +58,14 @@ export function inboxItems(rows) {
     }
     const identity = r.source === "setup" && inboxIdentityQuestion(r);
     if (r.source !== "setup" && r.source !== "box" && !r.name) continue;
-    // A CI row is about a repository, not a box: its name is the repository's `owner/name`, and
-    // CI skein cannot read is said as that, never drawn as a failure.
+    // A CI row is about a repository, not a box: its name is the repository's `owner/name`.
     const ci = r.source === "ci";
-    const unread = ci && r.state === "unreadable";
     out.push({
       key: inboxKeyOf(r),
       source: r.source,
-      tag: identity ? "Choose an identity" : unread ? "CI unreadable" : tag,
+      tag: identity ? "Choose an identity" : tag,
       // A question is not a fault, so it is not drawn as one.
-      bad: (r.source === "setup" && !identity) || (ci && !unread),
+      bad: (r.source === "setup" && !identity) || ci,
       box: r.source === "setup" || ci ? "" : r.name,
       check: r.source === "setup" ? (identity ? "GitHub identity" : r.name) : ci ? r.name : "",
       // Where the failing job is on GitHub, when GitHub said.
@@ -158,9 +157,7 @@ export function inboxSentence(text) {
 // row that is no request, what it is about.
 export function inboxKeyOf(r) {
   const id = r.id || (r.disk && r.disk.id) || "";
-  // A repository can have a red commit and CI skein cannot read at once: two items, two keys.
-  const ci = r.source === "ci" ? r.state || "" : "";
-  return `${r.source}/${r.name || ""}/${id || r.blocked || ci}`;
+  return `${r.source}/${r.name || ""}/${id || r.blocked || ""}`;
 }
 
 // The record a request row was drawn from, out of the lists the panels read, or null.

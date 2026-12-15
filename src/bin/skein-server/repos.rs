@@ -130,6 +130,8 @@ pub(super) async fn api_set_repo_settings(
 /// fetches lives in the mirror's `origin` — a `git` call only the host can make. A browser parsing
 /// `source` alone disagreed with the host about the same repo. Empty string ⇒ no GitHub remote.
 pub(super) async fn api_repos() -> Json<Vec<serde_json::Value>> {
+    // Why each repository's CI is not watched, from what the last tick kept (SKEIN-1920).
+    let ci = skein::ci::not_watched();
     Json(
         skein::repos::load_repos()
             .into_iter()
@@ -137,6 +139,10 @@ pub(super) async fn api_repos() -> Json<Vec<serde_json::Value>> {
                 let slug = skein::gitgate::repo_slug(&r).unwrap_or_default();
                 let mut value = serde_json::to_value(&r).unwrap_or_else(|_| serde_json::json!({}));
                 if let Some(fields) = value.as_object_mut() {
+                    // Its CI, when skein cannot read it: the page's quiet line, never an Inbox row.
+                    if let Some(not) = ci.get(&slug) {
+                        fields.insert("ci".into(), serde_json::to_value(not).unwrap_or_default());
+                    }
                     fields.insert("slug".into(), serde_json::Value::String(slug));
                     // A move's two halves in the words and the code the page shows, from the
                     // functions the command line says them with, so the page has no copy of either.

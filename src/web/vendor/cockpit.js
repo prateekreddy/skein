@@ -2610,7 +2610,8 @@ const INBOX_KINDS = {
   "setup": "Failed check",
   "permission": "Permission",
   "rule": "Standing rule",
-  // CI on a repository's default branch (`crate::ci`): red at a commit, or unreadable.
+  // CI on a repository's default branch (`crate::ci`): red at a commit. CI skein cannot read is no
+  // row (SKEIN-1920); the repository's page says it.
   "ci": "CI failed",
 };
 
@@ -2643,16 +2644,14 @@ function inboxItems(rows) {
     }
     const identity = r.source === "setup" && inboxIdentityQuestion(r);
     if (r.source !== "setup" && r.source !== "box" && !r.name) continue;
-    // A CI row is about a repository, not a box: its name is the repository's `owner/name`, and
-    // CI skein cannot read is said as that, never drawn as a failure.
+    // A CI row is about a repository, not a box: its name is the repository's `owner/name`.
     const ci = r.source === "ci";
-    const unread = ci && r.state === "unreadable";
     out.push({
       key: inboxKeyOf(r),
       source: r.source,
-      tag: identity ? "Choose an identity" : unread ? "CI unreadable" : tag,
+      tag: identity ? "Choose an identity" : tag,
       // A question is not a fault, so it is not drawn as one.
-      bad: (r.source === "setup" && !identity) || (ci && !unread),
+      bad: (r.source === "setup" && !identity) || ci,
       box: r.source === "setup" || ci ? "" : r.name,
       check: r.source === "setup" ? (identity ? "GitHub identity" : r.name) : ci ? r.name : "",
       // Where the failing job is on GitHub, when GitHub said.
@@ -2744,9 +2743,7 @@ function inboxSentence(text) {
 // row that is no request, what it is about.
 function inboxKeyOf(r) {
   const id = r.id || (r.disk && r.disk.id) || "";
-  // A repository can have a red commit and CI skein cannot read at once: two items, two keys.
-  const ci = r.source === "ci" ? r.state || "" : "";
-  return `${r.source}/${r.name || ""}/${id || r.blocked || ci}`;
+  return `${r.source}/${r.name || ""}/${id || r.blocked || ""}`;
 }
 
 // The record a request row was drawn from, out of the lists the panels read, or null.
@@ -4750,6 +4747,16 @@ function repoMovedBack(rec) {
         : `Or accept it: the mirror moves ${b} to ${short(m.now)}, and ${short(m.kept)} is no longer kept.`,
     };
   });
+}
+
+// Its CI, when skein cannot read it (SKEIN-1920): `GET /api/repos`'s `ci`, from `ci::not_watched`.
+// Quiet, because reading CI is optional and only the red-branch alert uses it: `null` for a repo
+// whose CI is read (or that has no GitHub remote), else what it says and, for a token that may not
+// read check runs, how to let it. Never a fault and never an Inbox row.
+function repoCi(rec) {
+  const ci = rec && rec.ci;
+  if (!ci || typeof ci !== "object" || !String(ci.says || "").trim()) return null;
+  return { label: "not watched", says: String(ci.says).trim(), grant: String(ci.grant || "").trim() };
 }
 
 // ── sizes.mjs ──
