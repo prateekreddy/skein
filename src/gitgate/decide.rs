@@ -11,24 +11,21 @@ pub fn gitgate_dir() -> String {
     format!("{}/.skein/gitgate", crate::fleet::fleet_root())
 }
 
-/// The queue root, and **one directory below it is a box's identity**.
+/// The old queue root, where a box started before its write requests moved into its outbox
+/// (SKEIN-1517, slice 8) still files them: `requests/<box>/<id>.json`, one directory per box, made
+/// by that box's launcher and bound read-write into it alone. skein carries each request found
+/// there into the box's outbox ([`carry_old_requests`]) and reads it from there.
 ///
-/// A request lives at `requests/<box>/<id>.json`. The launcher creates that directory outside the
-/// box's mount namespace and binds it — alone — read-write into that box, so the path a request was
-/// read from is the one thing about it no box chose. Everything else, the `box` field included, is
-/// a value the requester wrote, which is why [`list`] overwrites that field from the path.
-///
-/// **This queue is where getting it wrong costs the most.** [`decide`] builds the grant from the
-/// request's box as well as its repo, and [`refresh_tokens`] writes the minted installation token
-/// into the box the grant names — so a box able to file under another box's name could have a live
-/// GitHub write token placed in a box of its choosing, off one approval a person read as somebody
-/// else's ask. Architecture §8.4 orders the three steps for exactly this: bind the artifact, make
-/// the request path per box, *then* unmask the queue.
+/// **This queue is where getting it wrong costs the most**, and that is why the path and never a
+/// field says which box asked. [`decide`] builds the grant from the request's box as well as its
+/// repo, and [`refresh_tokens`] writes the minted installation token into the box the grant names,
+/// so a box able to file under another box's name could have a live GitHub write token placed in a
+/// box of its choosing, off one approval a person read as somebody else's ask.
 fn requests_dir() -> String {
     format!("{}/requests", gitgate_dir())
 }
 
-/// One box's drop-box in that queue, for the same reason as
+/// One box's old drop-box in that queue, for the same reason as
 /// [`crate::substrate::box_requests_dir`]: the directory outlives the box that asked through it,
 /// and whatever removes it has to address it by the spelling that reads it (SKEIN-736).
 pub(crate) fn box_requests_dir(box_name: &str) -> String {
@@ -137,48 +134,308 @@ pub fn token_reason_file(box_name: &crate::util::Name, slug: &str) -> String {
         .into_owned()
 }
 
-// ───────────────────────────── the queue ─────────────────────────────
+// ───────────────────────────── the outbox ─────────────────────────────
 
-/// Parse a JSON array of requests, the shape `boxfile::drop_box_objects` reads the queue into.
-///
-/// Malformed entries are dropped rather than failing the read: one unparseable file — a box writing
-/// a request while this runs — must not blank the cockpit's whole list.
-pub fn parse_requests(json: &str) -> Vec<Request> {
-    requests_from(serde_json::from_str::<Vec<serde_json::Value>>(json).unwrap_or_default())
+/// The kind of the envelope a write request is filed as (`crate::outbox`).
+pub const KIND: &str = "write";
+
+/// What a `write` envelope's body holds: the repository, `owner/name`, and the box's reason.
+#[derive(Deserialize)]
+struct Body {
+    #[serde(default)]
+    repo: String,
+    #[serde(default)]
+    reason: String,
 }
 
-/// [`parse_requests`], over values already parsed.
-fn requests_from(values: Vec<serde_json::Value>) -> Vec<Request> {
-    let mut out: Vec<Request> = values
+/// The request a box's `write` envelope makes, or why skein will not take it: every check
+/// [`Request::problem`] makes, at the copy, so a request nobody could grant is refused to the box
+/// with the reason rather than drawn as a card. Its box is the outbox it came from; an envelope
+/// has no field that could say otherwise.
+pub fn request_of(
+    box_name: &str,
+    env: &crate::outbox::Envelope,
+) -> Result<Request, crate::outbox::Refusal> {
+    let refused = |why: String| crate::outbox::Refusal {
+        queue: KIND.into(),
+        why,
+    };
+    if env.kind != KIND {
+        return Err(refused(format!("a {} is not a write request", env.kind)));
+    }
+    let body: Body = serde_json::from_value(env.body.clone())
+        .map_err(|e| refused(format!("its body is not a write request ({e})")))?;
+    let r = Request {
+        id: env.id.clone(),
+        box_name: box_name.to_string(),
+        repo: body.repo,
+        reason: body.reason,
+        asked: env.at.clone(),
+        state: "pending".into(),
+        ..Default::default()
+    };
+    match r.problem() {
+        Some(why) => Err(refused(why)),
+        None => Ok(r),
+    }
+}
+
+/// Every write request skein copied from this box and took, as its copy says it.
+fn copied_requests(box_name: &str) -> Vec<Request> {
+    crate::outbox::copied(box_name)
         .into_iter()
-        .filter_map(|v| serde_json::from_value::<Request>(v).ok())
-        .filter(|r: &Request| !r.id.is_empty())
+        .filter_map(|c| request_of(box_name, &c.envelope).ok())
+        .collect()
+}
+
+/// Whether this module judges `env`: a write request, or a withdrawal of one skein holds.
+pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
+    match env.kind.as_str() {
+        KIND => true,
+        "withdraw" => env
+            .withdraws
+            .as_deref()
+            .and_then(|t| crate::outbox::kind_of(box_name, t))
+            .is_some_and(|k| k == KIND),
+        _ => false,
+    }
+}
+
+/// **The judge of a write envelope, or of a withdrawal of one** (SKEIN-1517, slice 8), under the
+/// box's copy lock.
+///
+/// A request is taken when it reads as one ([`request_of`]). One that names a request in
+/// `supersedes` ends it while it still waits; once that one is answered, the new one is a request
+/// of its own. A `supersedes` that names no write request skein holds from this box is refused.
+///
+/// A withdrawal ends the request while it still waits, which is SKEIN-1489: a write filed by
+/// mistake leaves the owner's Inbox without costing them a card. Once the owner granted it, the
+/// withdrawal **gives the grant back** (§4 of the design, the owner's answer 2): it ends the grant
+/// for that box and repository as the owner's Revoke does ([`super::revoke`]), and the request
+/// reads `revoked`. A denied request, or a grant already ended, has nothing to give back, and the
+/// withdrawal is refused saying so.
+pub fn judge(
+    box_name: &str,
+    env: &crate::outbox::Envelope,
+) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
+    use crate::outbox::{Refusal, Take};
+    if env.kind == "withdraw" {
+        let target = env.withdraws.as_deref().unwrap_or_default();
+        let refused = |why: String| {
+            Err(Refusal {
+                queue: "withdraw".into(),
+                why,
+            })
+        };
+        match decision_or_why(box_name, target) {
+            Err(why) => {
+                return refused(format!(
+                    "skein cannot read the owner's answer to write request {target} ({why}), so \
+                     it cannot tell whether there is anything to take back"
+                ))
+            }
+            Ok(Some(d)) if d.state == "granted" && d.revoked.is_empty() => {
+                if let Err(why) = super::revoke(box_name, &d.repo) {
+                    return refused(format!(
+                        "skein could not give back the grant write request {target} was given \
+                         ({why})"
+                    ));
+                }
+                return match decision(box_name, target) {
+                    Some(d) if !d.revoked.is_empty() => Ok(Take::New),
+                    _ => refused(format!(
+                        "write request {target} was granted, but that grant had already ended, so \
+                         there was nothing to give back"
+                    )),
+                };
+            }
+            Ok(Some(d)) if d.state == "granted" => {
+                return refused(format!(
+                    "write request {target}'s grant was already taken back at {}",
+                    crate::mailbox::stamp_of(&d.revoked)
+                ))
+            }
+            Ok(Some(d)) => {
+                return refused(format!(
+                    "write request {target} was already {} at {}, before skein read your \
+                     withdrawal, so there is nothing to take back",
+                    d.state,
+                    crate::mailbox::stamp_of(&d.decided)
+                ))
+            }
+            Ok(None) => {}
+        }
+        return match crate::outbox::ended(box_name, target) {
+            Some(e) if e.by == env.id => Ok(Take::EndsWhatItNames),
+            Some(e) if e.state == "superseded" => refused(format!(
+                "write request {target} was already replaced by {}; withdraw that one instead",
+                e.by
+            )),
+            Some(e) => refused(format!(
+                "write request {target} was already withdrawn by {} at {}",
+                e.by,
+                crate::mailbox::stamp_of(&e.at)
+            )),
+            None => Ok(Take::EndsWhatItNames),
+        };
+    }
+    request_of(box_name, env)?;
+    let Some(old) = &env.supersedes else {
+        return Ok(Take::New);
+    };
+    if crate::outbox::kind_of(box_name, old).as_deref() != Some(KIND) {
+        return Err(Refusal {
+            queue: KIND.into(),
+            why: format!("it supersedes {old}, which is not a write request skein has from you"),
+        });
+    }
+    let waits = decision(box_name, old).is_none()
+        && crate::outbox::ended(box_name, old).is_none_or(|e| e.by == env.id);
+    Ok(if waits {
+        Take::EndsWhatItNames
+    } else {
+        Take::New
+    })
+}
+
+/// When a write envelope's request has its final answer: when the owner denied it, when its grant
+/// was taken back, or when the box withdrew or replaced it. `None` while it waits, and while its
+/// grant stands.
+pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> {
+    (env.kind == KIND).then_some(())?;
+    match decision(box_name, &env.id) {
+        Some(d) if d.state == "denied" => Some(d.decided),
+        Some(d) if !d.revoked.is_empty() => Some(d.revoked),
+        Some(_) => None,
+        None => crate::outbox::ended(box_name, &env.id).map(|e| e.at),
+    }
+}
+
+/// Copy what is new in every outbox, write requests and their withdrawals alone, first carrying
+/// what a box started before slice 8 filed the old way. Every other envelope is left for the pass
+/// that judges every kind (`inbox::copy_box`); this one is for the readers that want a request
+/// filed since skein's last pass now: the cockpit's list and the owner's press.
+pub fn copy_every_box() {
+    let mut boxes = crate::outbox::outbox_boxes();
+    boxes.extend(crate::outbox::box_dirs(std::path::Path::new(
+        &requests_dir(),
+    )));
+    boxes.sort();
+    boxes.dedup();
+    for name in boxes {
+        if let Err(e) = copy_box(&name) {
+            eprintln!("skein: {name}'s write requests were not read: {e}");
+        }
+    }
+}
+
+fn copy_box(name: &crate::util::Name) -> Result<usize, String> {
+    carry_old_requests(name);
+    let n = name.as_str();
+    crate::outbox::copy_box(name, |env| match reads(n, env) {
+        true => judge(n, env),
+        false => Ok(crate::outbox::Take::NotMine),
+    })
+    .map(|p| p.copied)
+}
+
+/// **The one-time move of a box's write requests from its old drop-box into its outbox**
+/// (SKEIN-1517, slice 8).
+///
+/// A box started before its outbox took writes has the launcher it started with, which files in
+/// `requests/<box>/` and collapses a repeated ask against its own files there. So each
+/// `<id>.json` found there is written into the box's outbox, as the envelope the launcher now
+/// writes and under the same id, once skein holds no copy by that id; and the old file is
+/// **left** until the owner answered the request or the box ended it. While it waits, it is what
+/// the old launcher's "already asked" reads, so a push retried in a loop is one card; once it is
+/// answered it goes, so the old launcher can ask again, as SKEIN-1495 asks. Read through `boxfile`,
+/// so a link, a FIFO or an oversized file is never read.
+pub fn carry_old_requests(box_name: &crate::util::Name) {
+    let old = std::path::PathBuf::from(box_requests_dir(box_name.as_str()));
+    let (read, _) = crate::boxfile::drop_box_dir(&old, crate::boxfile::DROP_BOX_CAP);
+    let name = box_name.as_str();
+    for (file, text) in read {
+        let stem = file.strip_suffix(".json").unwrap_or(&file).to_string();
+        let Some((id, bytes)) = envelope_of_old(&stem, &text) else {
+            continue;
+        };
+        let held = crate::outbox::copies_dir(name)
+            .join(format!("{id}.json"))
+            .exists()
+            || crate::outbox::copies_dir(name)
+                .join(format!("{id}.refused"))
+                .exists();
+        if !held {
+            if let Err(e) = crate::outbox::file_for(box_name, &id, &bytes) {
+                eprintln!("skein: write request {id} of {box_name} stays in its old queue: {e}");
+            }
+            continue;
+        }
+        let answered = !matches!(decision_or_why(name, &id), Ok(None))
+            || crate::outbox::ended(name, &id).is_some()
+            || crate::outbox::copies_dir(name)
+                .join(format!("{id}.refused"))
+                .exists();
+        if answered {
+            let _ = std::fs::remove_file(old.join(&file));
+        }
+    }
+}
+
+/// The envelope a request in the old drop-box's shape is, with the id it goes by: its own `id`
+/// field, which the owner's answer is kept under, or else the file's name. A field the old file
+/// left out is the empty value the old reader took it as.
+fn envelope_of_old(stem: &str, text: &str) -> Option<(String, Vec<u8>)> {
+    let old: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text).ok()?;
+    let id = old
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| id_is_nameable(id))
+        .unwrap_or(stem)
+        .to_string();
+    if !id_is_nameable(&id) {
+        return None;
+    }
+    let field = |k: &str| {
+        old.get(k)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let envelope = serde_json::json!({
+        "schema": crate::outbox::SCHEMA,
+        "id": id,
+        "kind": KIND,
+        "at": field("asked"),
+        "body": { "repo": field("repo"), "reason": field("reason") },
+    });
+    Some((id, serde_json::to_vec(&envelope).ok()?))
+}
+
+// ───────────────────────────── the queue ─────────────────────────────
+
+/// The requests the boxes have filed, each from skein's own copy of its envelope and stamped with
+/// the box whose outbox it came from, oldest first. Never the box's file, so a box that rewrites
+/// its request after skein read it changes nothing, and a field it adds, `state` among them, is
+/// read by nobody.
+///
+/// **This is the only thing that decides who a request is from, and on this queue that decides
+/// which box a token lands in.** The outbox a copy came from is the one directory the launcher
+/// binds writable into that box alone (§2.3 of `docs/designs/one-outbox.md`).
+fn queued() -> Vec<Request> {
+    let mut out: Vec<Request> = crate::outbox::copied_boxes()
+        .iter()
+        .flat_map(|name| copied_requests(name.as_str()))
         .collect();
     out.sort_by(|a, b| a.asked.cmp(&b.asked).then(a.id.cmp(&b.id)));
     out
 }
 
-/// The requests the boxes have filed, **each stamped with the box whose directory it is in**.
-///
-/// This is the only thing that decides who a request is from, and on this queue that decides which
-/// box a token lands in. The sibling is [`crate::substrate`]'s, deliberately the same — two queues,
-/// one shape — and both read through `boxfile::drop_box`, so a link, a FIFO or an oversized file a
-/// box puts in its drop-box is never read (SKEIN-1406).
-///
-/// The field is overwritten rather than compared, and a request found directly under the queue root
-/// (from before the split) is stamped with the **empty** name: [`Request::problem`] already refuses
-/// a box name that is not a name, so such a request is shown to its owner and cannot be acted on,
-/// which is the honest answer when nothing can say any more which box wrote it.
-fn queued() -> Vec<Request> {
-    requests_from(crate::boxfile::drop_box_objects(
-        std::path::Path::new(&requests_dir()),
-        true,
-    ))
-}
-
-/// Every access request the fleet knows about, oldest first.
+/// Every access request the fleet knows about, oldest first. The outboxes are copied first, so a
+/// request filed since skein's last pass is listed now.
 pub fn list(sandbox: &str) -> Result<Vec<Request>, String> {
     crate::place::standing_in(sandbox)?;
+    copy_every_box();
     let now = chrono::Utc::now();
     let on_record = grants_on_record();
     Ok(decided_over(queued())
@@ -211,7 +468,8 @@ fn with_blocker(
     r
 }
 
-/// The host's answer wins over the box's copy of it, request by request (SKEIN-940).
+/// The host's answer wins over the box's copy of it, request by request (SKEIN-940), and a
+/// request the box withdrew or replaced while it waited reads `withdrawn` or `superseded`.
 ///
 /// Separate and pure because it is the rule, not a detail of reading — the same rule as
 /// [`crate::substrate`]'s function of the same name. What the host decided replaces the three fields
@@ -230,7 +488,16 @@ fn decided_over(asked: Vec<Request>) -> Vec<Request> {
                 asked.revoked = host.revoked;
                 asked
             }
-            None => undecided(asked),
+            None => {
+                let ended = crate::outbox::ended(&asked.box_name, &asked.id);
+                let mut r = undecided(asked);
+                // A request the box withdrew or replaced while it waited reads so, with when.
+                if let Some(e) = ended {
+                    r.state = e.state;
+                    r.decided = e.at;
+                }
+                r
+            }
         })
         .collect()
 }
@@ -289,27 +556,49 @@ pub fn record_revoked(box_name: &str, id: &str, at: Option<&str>) -> Result<Stri
     Ok(done.revoked)
 }
 
-/// The answer this box's inbox should hold for each write request skein has decided, from the
-/// records [`decide`] keeps, each with when it was decided or revoked (SKEIN-1517): `granted`,
-/// `denied`, or `revoked` once [`record_revoked`] has stamped it. `crate::inbox` keeps the inbox
-/// equal to these.
+/// The answer this box's inbox should hold for each write request, each with when (SKEIN-1517):
+/// from the records [`decide`] keeps, `granted`, `denied`, or `revoked` once [`record_revoked`]
+/// has stamped it; and for a request skein copied that has no record, `withdrawn` or `superseded`
+/// once the box ended it, and `received` until then. `crate::inbox` keeps the inbox equal to these.
 pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::Answers, String)> {
-    crate::mailbox::records::<Request>("gitgate", box_name)
-        .into_iter()
-        .filter(|r| id_is_nameable(&r.id))
-        .filter_map(|r| {
-            let (state, when) = match r.state.as_str() {
-                "granted" if !r.revoked.is_empty() => ("revoked", &r.revoked),
-                "granted" => ("granted", &r.decided),
-                "denied" => ("denied", &r.decided),
-                _ => return None,
-            };
-            Some((
-                crate::mailbox::answers_to("write", &r.id, state),
-                crate::mailbox::stamp_of(when),
-            ))
-        })
-        .collect()
+    let mut out: Vec<(crate::mailbox::Answers, String)> =
+        crate::mailbox::records::<Request>("gitgate", box_name)
+            .into_iter()
+            .filter(|r| id_is_nameable(&r.id))
+            .filter_map(|r| {
+                let (state, when) = match r.state.as_str() {
+                    "granted" if !r.revoked.is_empty() => ("revoked", &r.revoked),
+                    "granted" => ("granted", &r.decided),
+                    "denied" => ("denied", &r.decided),
+                    _ => return None,
+                };
+                Some((
+                    crate::mailbox::answers_to(KIND, &r.id, state),
+                    crate::mailbox::stamp_of(when),
+                ))
+            })
+            .collect();
+    let name = box_name.as_str();
+    for c in crate::outbox::copied(name) {
+        let id = c.envelope.id.clone();
+        if request_of(name, &c.envelope).is_err() || out.iter().any(|(a, _)| a.request == id) {
+            continue;
+        }
+        out.push(match crate::outbox::ended(name, &id) {
+            Some(e) => (
+                crate::mailbox::Answers {
+                    by: Some(e.by),
+                    ..crate::mailbox::answers_to(KIND, &id, &e.state)
+                },
+                crate::mailbox::stamp_of(&e.at),
+            ),
+            None => (
+                crate::mailbox::answers_to(KIND, &id, "received"),
+                crate::mailbox::stamp_of(&c.copied),
+            ),
+        });
+    }
+    out
 }
 
 fn write_decision(path: &std::path::Path, req: &Request) -> Result<(), String> {
@@ -319,55 +608,19 @@ fn write_decision(path: &std::path::Path, req: &Request) -> Result<(), String> {
     crate::util::write_atomic(path, dir, &body)
 }
 
-/// The script that records a decision against a request.
-///
-/// Split out from [`decide`] so its shape can be asserted without a sandbox: this writes into a file
-/// the box it belongs to can also write, so it must never shell a value in unquoted.
-///
-/// `box_name` is a path component now that the queue is per box, so it is quoted like the id and,
-/// like the id, refused before it arrives — [`Request::problem`] already required it to be a name.
-///
-/// **It reads the request from its stdin, never from `$f`** (SKEIN-1406). `jq "$f"` follows a link
-/// the box put there, and what it read would be written back into the box's own drop-box. The
-/// caller reads the file with `boxfile::read_in` and feeds it in; the script only names `$f` to
-/// replace it, and `mv` replaces a link rather than writing through it.
-fn decision_script(box_name: &str, id: &str, state: &str) -> String {
-    format!(
-        "f={}/{}/{}.json; [ -f \"$f\" ] || {{ echo 'no such request' >&2; exit 1; }}; \
-         t=$(mktemp \"$(dirname \"$f\")/.tmp.XXXXXX\") || exit 1; \
-         jq --arg s {} --arg d \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" \
-            '.state=$s | .decided=$d' >\"$t\" \
-           && mv -f \"$t\" \"$f\" || {{ rm -f \"$t\"; exit 1; }}",
-        sh_quote(&requests_dir()),
-        sh_quote(box_name),
-        // Validated by the caller *and* quoted here, and the `.trim_matches('\'')` that used to sit
-        // on this line took the quotes straight back off — so the comment claiming it was "quoted
-        // anyway" described the opposite of what the code did, and the doc above promising never to
-        // shell a value in unquoted was describing the one line that did. An id is a value a box
-        // wrote, so `$(…)` in it ran the moment a person pressed approve or deny.
-        //
-        // Why the quoting is sound as written: `f=` takes one word, and shell concatenates
-        // adjacent quoted and unquoted pieces into it. `'<dir>'/'<id>'.json` is therefore a single
-        // word whose only unquoted parts are this module's own literals — a slash and `.json` —
-        // while every byte either value contributed is inside single quotes, where nothing at all
-        // is expanded. `sh_quote` is what makes that true of an id containing a quote of its own.
-        sh_quote(id),
-        sh_quote(state),
-    )
-}
-
-/// Approve or deny a request. Approving records the grant host-side; the token that makes it usable
-/// is minted by the refresher, so the cockpit answers immediately rather than waiting on GitHub.
 /// Approve or deny **the request the approver was looking at**.
 ///
-/// `rendered` rather than an id, and the difference is the whole of this fix. The queue lives in
-/// the sandbox and every box can write it, so re-reading by id at click time grants whatever the
-/// file says *then* — and the grant is built from the request's **box** as well as its repo, so the
-/// swap is not merely "a different repository". It is *put a live installation token in a box of my
-/// choosing*: the box field decides which box `refresh_tokens` writes the minted token into.
+/// Approving records the grant host-side; the token that makes it usable is minted by the
+/// refresher, so the cockpit answers immediately rather than waiting on GitHub.
 ///
-/// So box, repo and expiry all travel from the render. Nothing about the grant comes from a read
-/// that happened after the person decided.
+/// `rendered` rather than an id, and it is checked against **skein's copy** of that request, never
+/// the box's file (SKEIN-1517, slice 8): the copy cannot change, and the grant is built from it, so
+/// what is granted is what was drawn. That matters more here than anywhere: the grant names a box
+/// as well as a repository, and `refresh_tokens` writes the minted installation token into the box
+/// the grant names. The outboxes are copied first, so a withdrawal or a replacement the box filed
+/// is read, and the check and the record are written under the lock a withdrawal is copied under
+/// (`outbox::with_requests_lock`): of a press and a withdrawal, the first written wins and the
+/// other is refused (§4 of `docs/designs/one-outbox.md`).
 ///
 /// **A request is answered once** (SKEIN-1034), as [`crate::substrate`]'s are. A second answer used
 /// to go straight through: a denial after a grant rewrote the row as denied while the grant it
@@ -375,23 +628,52 @@ fn decision_script(box_name: &str, id: &str, state: &str) -> String {
 /// quietly re-recorded it with a fresh expiry. Changing one's mind about an approval is
 /// [`revoke`], which acts on the grant itself; a second answer here is refused, and so is one where
 /// skein cannot read whether there was a first.
-pub fn decide(
-    sandbox: &str,
+pub fn decide(rendered: &Request, approve: bool, hours: Option<i64>) -> Result<Request, String> {
+    if let Some(why) = rendered.problem() {
+        return Err(format!("refusing to act on this request: {why}"));
+    }
+    let name = crate::util::Name::checked(&rendered.box_name)?;
+    copy_every_box();
+    crate::outbox::with_requests_lock(&name, || decide_locked(&name, rendered, approve, hours))
+}
+
+/// [`decide`], under the box's copy lock: the copy that stands for `rendered`, then the answer.
+fn decide_locked(
+    name: &crate::util::Name,
     rendered: &Request,
     approve: bool,
     hours: Option<i64>,
 ) -> Result<Request, String> {
-    if let Some(why) = rendered.problem() {
-        return Err(format!("refusing to act on this request: {why}"));
+    let current = copied_requests(name.as_str())
+        .into_iter()
+        .find(|r| r.id == rendered.id)
+        .ok_or_else(|| format!("{name} has no write request {}", rendered.id))?;
+    if let Some(e) = crate::outbox::ended(name.as_str(), &current.id) {
+        return Err(match e.state.as_str() {
+            "withdrawn" => format!(
+                "{name} withdrew this request at {}. Nothing was granted.",
+                crate::mailbox::stamp_of(&e.at)
+            ),
+            _ => format!(
+                "{name} replaced this request with {} at {}. Look at it again.",
+                e.by,
+                crate::mailbox::stamp_of(&e.at)
+            ),
+        });
     }
-    let path = decision_path(&rendered.box_name, &rendered.id).ok_or("unusable request id")?;
-    match decision_or_why(&rendered.box_name, &rendered.id) {
+    if current.repo != rendered.repo {
+        return Err(format!(
+            "{name}'s request has changed since this page drew it. Look at it again."
+        ));
+    }
+    let path = decision_path(&current.box_name, &current.id).ok_or("unusable request id")?;
+    match decision_or_why(&current.box_name, &current.id) {
         Ok(None) => {}
         Ok(Some(already)) => {
             return Err(format!(
                 "request {} is already {} — a request is answered once; to take back a grant, \
                  revoke it",
-                rendered.id, already.state
+                current.id, already.state
             ))
         }
         // **A guard is not a store, so it does not get to fall back to a default** — substrate's
@@ -404,7 +686,7 @@ pub fn decide(
                 "refusing to answer {} — skein cannot read the answer it may already have given \
                  ({why}). A request is answered once, and that file is the only record of whether \
                  this one was. The file is left alone; fix or move it, then answer again.",
-                rendered.id
+                current.id
             ))
         }
     }
@@ -415,7 +697,7 @@ pub fn decide(
     // sent, and the refusal says what to store. A configured App counts as "may work" without
     // asking GitHub; whether it is installed there is the refresher's to find out and record.
     if approve {
-        if let Some(why) = grant_refusal(&rendered.box_name, &rendered.repo) {
+        if let Some(why) = grant_refusal(&current.box_name, &current.repo) {
             return Err(why);
         }
     }
@@ -423,15 +705,15 @@ pub fn decide(
     // The grant first, because it is what skein acts on: an answer recorded as granted with no
     // grant behind it would be a row telling its owner something that is not true.
     if approve {
-        record(rendered, hours)?;
+        record(&current, hours)?;
     }
-    let mut done = rendered.clone();
+    let mut done = current.clone();
     done.state = state.into();
     done.decided = chrono::Utc::now().to_rfc3339();
     // The answer, where [`list`] reads it and no box can write it (SKEIN-940). A denial had no
     // record anywhere else. The record and its answer under the box's inbox lock
     // (`mailbox::with_inbox_lock`).
-    crate::mailbox::with_inbox_lock(&rendered.box_name, || {
+    crate::mailbox::with_inbox_lock(&current.box_name, || {
         write_decision(&path, &done).map_err(|e| {
             format!(
             "{} but skein could not record the answer ({e}), so the request will still be shown as \
@@ -443,29 +725,24 @@ pub fn decide(
             }
         )
         })?;
-        // The answer the box can believe (SKEIN-1142): one message in its own read-only inbox, after
-        // the record above and never instead of it. Best-effort, because the decision is made and
-        // recorded either way; a lost answer leaves the request reading as waiting in the box, which
-        // is the direction that is not a lie.
+        // The answer the box can believe (SKEIN-1142): one answer in its own read-only inbox,
+        // after the record above and never instead of it. Best-effort, because the decision is
+        // made and recorded either way; a lost one is put back from the record by `crate::inbox`.
         if let Err(e) = crate::mailbox::send_answer(
-            &rendered.box_name,
-            "write",
-            &rendered.id,
-            if approve { "granted" } else { "denied" },
+            &current.box_name,
+            KIND,
+            &current.id,
+            state,
             None,
             &done.decided,
         ) {
             eprintln!(
                 "skein: the answer to write request {} did not reach {}'s inbox: {e}",
-                rendered.id, rendered.box_name
+                current.id, current.box_name
             );
         }
         Ok(())
     })?;
-    // Courtesy only, and it must stay that way: the box reads its own file to learn what happened,
-    // and skein never reads that answer back — [`list`] takes the state from the record above.
-    // Best-effort, because a box that deletes its request has changed nothing that matters.
-    courtesy(sandbox, &rendered.box_name, &rendered.id, state);
     Ok(done)
 }
 
@@ -478,7 +755,7 @@ pub fn decide(
 /// to name. Otherwise it is [`decide`], every refusal of which stands, and then the pair; a pair
 /// that could not be recorded after the box's grant was is said in the error, since the grant
 /// stands and only the next box's ask will not be answered for it.
-pub fn decide_for_pair(sandbox: &str, rendered: &Request) -> Result<Request, String> {
+pub fn decide_for_pair(rendered: &Request) -> Result<Request, String> {
     let from = box_repo_slug(&rendered.box_name);
     if from.is_empty() {
         return Err(format!(
@@ -487,7 +764,7 @@ pub fn decide_for_pair(sandbox: &str, rendered: &Request) -> Result<Request, Str
             rendered.box_name
         ));
     }
-    let done = decide(sandbox, rendered, true, None)?;
+    let done = decide(rendered, true, None)?;
     record_pair(&from, &rendered.repo).map_err(|e| {
         format!(
             "{} may now push to {}, with no expiry, but skein could not record that every box of \
@@ -506,13 +783,14 @@ pub fn decide_for_pair(sandbox: &str, rendered: &Request) -> Result<Request, Str
 /// Reads the queue and the host's answers off the host, as [`list`] does, without the sandbox. A
 /// request [`decide`] refuses — one with nothing to grant it with — stays waiting, with the reason
 /// on its row, and is tried again at the next pass. Nothing is read from the request but the
-/// repository it asks for: the box is the drop-box it was found in, and its repository the
+/// repository it asks for: the box is the outbox it was found in, and its repository the
 /// registry's.
-pub fn answer_by_pairs(sandbox: &str) -> Vec<(String, String)> {
+pub fn answer_by_pairs() -> Vec<(String, String)> {
     let pairs = pair_grants();
     if pairs.is_empty() {
         return Vec::new();
     }
+    copy_every_box();
     decided_over(queued())
         .into_iter()
         .filter(|r| r.is_pending() && r.problem().is_none())
@@ -526,7 +804,7 @@ pub fn answer_by_pairs(sandbox: &str) -> Vec<(String, String)> {
                 state: "pending".into(),
                 ..Default::default()
             };
-            decide(sandbox, &shown, true, None).ok()?;
+            decide(&shown, true, None).ok()?;
             Some((
                 r.box_name.clone(),
                 format!(
@@ -536,27 +814,6 @@ pub fn answer_by_pairs(sandbox: &str) -> Vec<(String, String)> {
             ))
         })
         .collect()
-}
-
-/// Write the answer back into the box's own copy of its request: [`decision_script`], with the
-/// request it rewrites on its stdin. Best-effort, like the write itself.
-///
-/// The request is read here, by `boxfile::read_in`'s rules, and the script never opens it by name:
-/// a box that swapped its request for a link after it was listed would otherwise have the link's
-/// target read and written back into its own drop-box (SKEIN-1406). A file that will not read that
-/// way — a link, a FIFO, over the cap, gone — gets no courtesy copy.
-fn courtesy(sandbox: &str, box_name: &str, id: &str, state: &str) {
-    if let Ok(own) = crate::boxfile::read_in(
-        std::path::Path::new(&box_requests_dir(box_name)),
-        &format!("{id}.json"),
-        crate::boxfile::DROP_BOX_CAP,
-    ) {
-        let _ = crate::place::own_sandbox(sandbox).attempt(
-            &decision_script(box_name, id, state),
-            own.as_bytes(),
-            Duration::from_secs(30),
-        );
-    }
 }
 
 /// Every write request the fleet has been asked for, for the cockpit.
@@ -573,12 +830,12 @@ pub fn fleet_decide(
     approve: bool,
     hours: Option<i64>,
 ) -> Result<Request, String> {
-    decide(&crate::place::fleet_sandbox(), rendered, approve, hours)
+    decide(rendered, approve, hours)
 }
 
 /// [`decide_for_pair`] in the fleet's sandbox.
 pub fn fleet_decide_for_pair(rendered: &Request) -> Result<Request, String> {
-    decide_for_pair(&crate::place::fleet_sandbox(), rendered)
+    decide_for_pair(rendered)
 }
 
 #[cfg(test)]
@@ -616,7 +873,7 @@ mod tests {
                 state: "pending".into(),
                 ..Default::default()
             };
-            decide("no-such-sandbox", &rendered, approve, Some(24)).expect("decided");
+            decide(&filed(&rendered), approve, Some(24)).expect("decided");
             let now = inbox_messages(&home);
             let mine: Vec<_> = now
                 .iter()
@@ -679,7 +936,7 @@ mod tests {
                 state: "pending".into(),
                 ..Default::default()
             };
-            decide("no-such-sandbox", &rendered, approve, Some(24)).expect("decided");
+            decide(&filed(&rendered), approve, Some(24)).expect("decided");
         }
         let revoked = |home: &std::path::Path| -> Vec<(String, String)> {
             inbox_messages(home)
@@ -749,27 +1006,19 @@ mod tests {
         repo_has_an_identity("web", "acme/web");
         repo_has_an_identity("api", "acme/api");
         let ask = |box_name: &str, id: &str, repo: &str| {
-            let dir = std::path::PathBuf::from(box_requests_dir(box_name));
-            std::fs::create_dir_all(&dir).unwrap();
             std::fs::create_dir_all(home.join(format!("boxes/{box_name}/inbox"))).unwrap();
-            let r = Request {
+            filed(&Request {
                 id: id.into(),
                 box_name: box_name.into(),
                 repo: repo.into(),
                 asked: "2026-12-11T10:00:00Z".into(),
                 state: "pending".into(),
                 ..Default::default()
-            };
-            std::fs::write(
-                dir.join(format!("{id}.json")),
-                serde_json::to_string(&r).unwrap(),
-            )
-            .unwrap();
-            r
+            })
         };
 
         let first = ask("web-main", "20261211-100000-1", "acme/docs");
-        let done = decide_for_pair("no-such-sandbox", &first).expect("granted for the pair");
+        let done = decide_for_pair(&first).expect("granted for the pair");
         assert_eq!(done.state, "granted");
         assert_eq!(
             pair_grants()
@@ -787,7 +1036,7 @@ mod tests {
         ask("web-two", "20261211-100100-2", "acme/docs");
         ask("web-two", "20261211-100100-3", "acme/other");
         ask("api-main", "20261211-100100-4", "acme/docs");
-        let granted = answer_by_pairs("no-such-sandbox");
+        let granted = answer_by_pairs();
         assert_eq!(
             granted.iter().map(|(b, _)| b.as_str()).collect::<Vec<_>>(),
             ["web-two"],
@@ -823,15 +1072,12 @@ mod tests {
             told,
             [r#"write request 20261211-100100-2, granted | "write" "20261211-100100-2" "granted""#]
         );
-        assert!(
-            answer_by_pairs("no-such-sandbox").is_empty(),
-            "answered twice"
-        );
+        assert!(answer_by_pairs().is_empty(), "answered twice");
 
         revoke("web-two", "acme/docs").expect("revoked");
         assert!(pair_grants().is_empty(), "the pair outlived a revoke");
         ask("web-two", "20261211-100200-5", "acme/docs");
-        assert!(answer_by_pairs("no-such-sandbox").is_empty());
+        assert!(answer_by_pairs().is_empty());
     }
 
     /// **A box with no GitHub repository of its own is not given a pair**, and nothing is
@@ -854,7 +1100,7 @@ mod tests {
             state: "pending".into(),
             ..Default::default()
         };
-        let why = decide_for_pair("no-such-sandbox", &rendered).expect_err("a pair from nowhere");
+        let why = decide_for_pair(&rendered).expect_err("a pair from nowhere");
         assert!(why.contains("no GitHub repository of its own"), "{why}");
         assert!(pair_grants().is_empty() && grants().is_empty());
         assert!(decision_path("loose-main", "20261211-100000-1").is_some_and(|p| !p.exists()));
@@ -923,20 +1169,14 @@ mod tests {
             state: "pending".into(),
             ..Default::default()
         };
-        // The box's drop-box, holding what it filed.
+        // The box's outbox, holding what it filed.
         let file = |r: &Request| {
-            let dir = std::path::PathBuf::from(box_requests_dir("worker"));
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(
-                dir.join(format!("{}.json", r.id)),
-                serde_json::to_vec(r).unwrap(),
-            )
-            .unwrap();
+            filed(r);
         };
 
         let old = ask("20261115-100000-1");
         file(&old);
-        decide("no-such-sandbox", &old, true, Some(24)).expect("the first grant");
+        decide(&old, true, Some(24)).expect("the first grant");
         // The grant runs out: its expiry moved to an hour ago in the record itself, which is what
         // 24 hours passing leaves behind, and the refresher takes the token away. Not through
         // `record`, so that `record` replacing the ended grant is asserted below, not assumed here.
@@ -950,12 +1190,13 @@ mod tests {
         crate::gitgate::refresh_tokens("worker");
         assert!(!token(), "the fixture's grant did not end");
         assert!(
-            decide("no-such-sandbox", &old, true, Some(24)).is_err(),
+            decide(&old, true, Some(24)).is_err(),
             "the old request is still answered once"
         );
 
         let fresh = ask("20261117-090000-2");
         file(&fresh);
+        copy_every_box();
         let rows = decided_over(queued());
         let state = |id: &str| {
             rows.iter()
@@ -966,7 +1207,7 @@ mod tests {
         assert_eq!(state(&old.id), "granted", "{rows:?}");
         assert_eq!(state(&fresh.id), "pending", "{rows:?}");
 
-        decide("no-such-sandbox", &fresh, true, Some(24))
+        decide(&fresh, true, Some(24))
             .expect("a fresh request after an ended grant must be grantable");
         let pair: Vec<_> = grants()
             .into_iter()
@@ -1008,9 +1249,15 @@ mod tests {
             state: "pending".into(),
             ..Default::default()
         };
-        // No sandbox, so the courtesy write-back into the box's file fails and is ignored — which
-        // is the point: nothing about the grant depends on that file.
-        let done = decide("no-such-sandbox", &rendered, true, Some(24)).expect("granted");
+        // The box rewrites its file after skein copied it, naming another repository: nothing about
+        // the grant depends on that file.
+        filed(&rendered);
+        copy_every_box();
+        filed(&Request {
+            repo: "acme/crown-jewels".into(),
+            ..rendered.clone()
+        });
+        let done = decide(&rendered, true, Some(24)).expect("granted");
         assert_eq!(done.state, "granted");
 
         let recorded = grants();
@@ -1035,277 +1282,67 @@ mod tests {
         std::env::remove_var("SKEIN_HOME");
     }
 
-    #[test]
-    fn one_unparseable_request_does_not_hide_the_others() {
-        let json = r#"[{"id":"a","box":"x","repo":"o/r","asked":"2026-01-01"},
-                       {"box":"x"},
-                       "not an object",
-                       {"id":"b","box":"y","repo":"o/s","asked":"2026-01-02"}]"#;
-        let got = parse_requests(json);
-        assert_eq!(got.len(), 2, "{got:?}");
-        assert_eq!(got[0].id, "a", "oldest first");
-    }
-
-    /// **Who a request is from is the directory it is in, and on this queue that is which box a
-    /// token lands in.**
+    /// **Who a request is from is the outbox it is in, and on this queue that is which box a token
+    /// lands in** (SKEIN-1517, slice 8). And a request a box started before slice 8 filed in its
+    /// old drop-box is carried into its outbox, read from there, and its old file left until it is
+    /// answered, so that box's own launcher goes on collapsing a retried push into one card.
     ///
     /// [`decide`] builds the grant from the request's box as well as its repo, and
-    /// [`refresh_tokens`] writes the minted installation token into the box the grant names. While
-    /// the queue was one shared read-write directory, the `box` field was whatever the requester
-    /// typed into its own file — so an approval a person read as one box's ask put a live GitHub
-    /// write token in another's. This runs [`queued`] over a real tree: the first request lies
-    /// in its file and must come back attributed to the directory it was found in.
+    /// [`refresh_tokens`] writes the minted installation token into the box the grant names. An
+    /// envelope has no `box` field at all; the old request here claims another box in its file,
+    /// and must come back attributed to the drop-box it was found in.
     ///
-    /// The last case is a request from before the split. It comes back with no box, and
-    /// [`Request::problem`] refuses it — shown, so its owner sees an ask exists, and unactionable,
-    /// because nothing can say now which box would receive the token.
+    /// What would make it fail: `queued` reading a box from anything but the outbox its copy came
+    /// from; [`carry_old_requests`] not carrying (the old request is missing) or removing the old
+    /// file while the request waits (the launcher of a box started before would file again on
+    /// every push), or never removing it once answered (that launcher could never ask again).
     #[test]
-    fn the_box_a_request_is_from_is_the_directory_it_is_in() {
-        let _g = crate::testutil::env_lock();
-        let root = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_FLEET_ROOT", &*root);
-        let queue = std::path::Path::new(&requests_dir()).to_path_buf();
-        for (dir, name, body) in [
-            (
-                queue.join("web-main"),
-                "a.json",
-                r#"{"id":"a","box":"api","repo":"o/r","asked":"2026-01-01"}"#,
-            ),
-            (
-                queue.join("api"),
-                "b.json",
-                r#"{"id":"b","box":"api","repo":"o/s","asked":"2026-01-02"}"#,
-            ),
-            (
-                queue.clone(),
-                "c.json",
-                r#"{"id":"c","box":"web-main","repo":"o/t","asked":"2026-01-03"}"#,
-            ),
-        ] {
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(name), body).unwrap();
-        }
-        std::fs::write(queue.join("web-main/arr.json"), "[1,2]").unwrap();
+    fn the_box_a_request_is_from_is_the_outbox_it_is_in_and_an_old_one_is_carried() {
+        let (_lock, home, mut env) = fresh_home();
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        filed(&Request {
+            id: "w-a".into(),
+            box_name: "web-main".into(),
+            repo: "o/r".into(),
+            asked: "2026-01-01T00:00:00Z".into(),
+            ..Default::default()
+        });
+        let old = std::path::PathBuf::from(box_requests_dir("api"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(
+            old.join("20260102-000000-1.json"),
+            r#"{"id":"20260102-000000-1","box":"web-main","repo":"o/s","reason":"x","asked":"2026-01-02T00:00:00Z","state":"granted"}"#,
+        )
+        .unwrap();
 
-        let got = queued();
+        copy_every_box();
+        let got = decided_over(queued());
         let by = |id: &str| {
             got.iter()
                 .find(|r| r.id == id)
                 .unwrap_or_else(|| panic!("no request {id} in {got:?}"))
                 .clone()
         };
-        assert_eq!(got.len(), 3, "one request per readable file: {got:?}");
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(by("w-a").box_name, "web-main");
         assert_eq!(
-            by("a").box_name,
-            "web-main",
-            "the request said `api` and was found in `web-main`; a grant is built from this name"
+            by("20260102-000000-1").box_name,
+            "api",
+            "the old request said `web-main` and was found in `api`'s drop-box"
         );
-        assert_eq!(by("b").box_name, "api");
-        assert_eq!(
-            by("c").box_name,
-            "",
-            "a request from before the split has no directory to be attributed by"
-        );
+        assert_eq!(by("20260102-000000-1").state, "pending", "{got:?}");
         assert!(
-            by("c").problem().is_some(),
-            "an unattributable request must not be grantable"
+            old.join("20260102-000000-1.json").exists(),
+            "a waiting request's old file went, so its box's launcher files again on every push"
         );
-        assert!(by("a").problem().is_none(), "{:?}", by("a").problem());
-        // Put back, because the env lock serialises the tests that take it and does not
-        // restore what one of them changed: a `$SKEIN_FLEET_ROOT` left set makes every
-        // later test that reads the DEFAULT read this one's temp directory instead.
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-    }
 
-    #[test]
-    fn a_decision_never_splices_a_value_into_the_script_unquoted() {
-        // Building the script reads `$SKEIN_FLEET_ROOT` through `requests_dir()`; the fixture
-        // keeps that off the `/boxes` default without changing anything asserted below.
-        let _g = crate::testutil::env_lock();
-        let root = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_FLEET_ROOT", &*root);
-        let s = decision_script("web-main", "20260813-1-1", "granted");
-        assert!(s.contains("--arg s 'granted'"), "{s}");
+        decide(&by("20260102-000000-1"), false, None).expect("denied");
+        copy_every_box();
         assert!(
-            s.contains("mv -f"),
-            "the request is replaced atomically: {s}"
+            !old.join("20260102-000000-1.json").exists(),
+            "an answered request's old file stays, so its box's launcher can never ask again"
         );
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-    }
-
-    /// The field that actually carries a stranger's bytes reaches the shell inside quotes.
-    ///
-    /// Named for the **id**, and that is the whole point of it existing beside the test above.
-    /// That one is called "never splices a value in unquoted" and asserts it of `state` — which
-    /// this module chooses between two of its own string literals and which no box has ever been
-    /// able to influence. So it passed for as long as `id` was spliced in bare — and `id` is the
-    /// one field a box writes that reaches the shell at all, so it is the only one that could ever
-    /// have been the injection. A test aimed at the safe field is not a weaker version of this
-    /// one; it is a test of nothing.
-    #[test]
-    fn a_request_id_reaches_the_decision_script_only_inside_its_own_quotes() {
-        // Same read of `$SKEIN_FLEET_ROOT`, same fixture: what is asserted is what the box's bytes
-        // did to the script around the root, never the root itself.
-        let _g = crate::testutil::env_lock();
-        let root = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_FLEET_ROOT", &*root);
-        let nasty = "20260813-1-1'; touch /tmp/skein-pwned; :'$(id)`id`";
-        // The box name is the second value a box's bytes reach this script through, since the
-        // queue was split per box and the name became a path component. Both are checked, and
-        // one at a time, so a hole in either is attributed rather than masked by the other.
-        for (box_name, id) in [("web-main", nasty), (nasty, "20260813-1-1")] {
-            let s = decision_script(box_name, id, "granted");
-            let quoted = sh_quote(id);
-            assert!(
-                s.contains(&format!("/{quoted}.json")),
-                "the id is the filename and arrives as one single-quoted word: {s}"
-            );
-            assert!(
-                s.contains(&format!("/{}/", sh_quote(box_name))),
-                "the box is the directory and arrives as one single-quoted word: {s}"
-            );
-            // Now take away everything the box's values contributed. What is left is this module's
-            // own script, and none of the box's bytes may survive in it: a bare copy standing
-            // beside the quoted one is the same hole with a witness.
-            let rest = s.replace(&sh_quote(nasty), "");
-            assert!(
-                !rest.contains("touch") && !rest.contains("$(id)") && !rest.contains('`'),
-                "something arrived outside the quotes it was wrapped in: {rest}"
-            );
-        }
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-    }
-
-    /// The same property, settled by a shell instead of by reading one.
-    ///
-    /// `$(…)` is the shape that needs no quote-balancing to work: it expands inside double quotes
-    /// and inside no quotes at all, and only single quotes stop it. So it is exactly what an
-    /// unquoted splice costs, and the marker file is the evidence rather than an argument about
-    /// one. Nothing else in the script runs — the file the id names does not exist, so
-    /// `[ -f "$f" ]` fails and it exits long before `mktemp`.
-    ///
-    /// The scenario is not hypothetical. The queue this writes into lives in the sandbox and every
-    /// box can write it, so `id` is a value a box chose; `decide` runs this the moment a person
-    /// presses approve or deny. The approval gate is the trust boundary, so a payload that runs
-    /// when it is *used* is a box helping itself to the host through the one act meant to stop it.
-    #[test]
-    fn a_request_id_cannot_run_a_command_when_the_decision_script_does() {
-        let _g = crate::testutil::env_lock();
-        let dir = crate::testutil::tempdir();
-        // This script is RUN, and its first act is to stat a path under the fleet root. Unpinned
-        // that is `/boxes/.skein/gitgate/requests/…` on the owner's live fleet — the queue boxes
-        // write — reached here with a payload built to be hostile. The fixture is the same
-        // directory the marker is watched in, so the whole test acts inside one tree that goes
-        // when it ends.
-        std::env::set_var("SKEIN_FLEET_ROOT", &*dir);
-        let marker = dir.join("pwned");
-        let payload = format!("$(touch {})", marker.display());
-        for (box_name, id) in [
-            ("web-main", payload.as_str()),
-            (payload.as_str(), "20260813-1-1"),
-        ] {
-            let script = decision_script(box_name, id, "denied");
-            let out = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(&script)
-                .current_dir(&*dir)
-                .output()
-                .expect("sh");
-            assert!(
-                !marker.exists(),
-                "a value a box wrote ran a command while the script was being read:\n{script}\n{out:?}"
-            );
-        }
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-    }
-
-    /// **The write-back into a box's own request never reads a link the box put there**
-    /// (SKEIN-1406). The decision is recorded on the host first; then the box's copy is rewritten
-    /// as a courtesy, by a script that writes inside the box's drop-box. If that script, or what
-    /// feeds it, read the request by its path, a box that swapped its request for a link after it
-    /// was listed would get the link's target, which skein-server can read and the box cannot,
-    /// written back to it as a regular file.
-    ///
-    /// Two halves, each with its own sabotage, both watched failing:
-    /// * the courtesy as decide runs it, over a link: fails if `O_NOFOLLOW` is dropped from
-    ///   `boxfile::open`, because the target is read, fed in, and written back;
-    /// * the script alone, handed a harmless request on its stdin while a link sits at the path,
-    ///   which is the swap landing after the read: fails if `jq` is given `"$f"` again, because
-    ///   it then reads the link instead of its stdin.
-    #[test]
-    fn the_write_back_into_a_boxs_request_never_reads_a_link_it_planted() {
-        if std::process::Command::new("sh")
-            .args(["-c", "command -v jq >/dev/null"])
-            .status()
-            .map(|s| !s.success())
-            .unwrap_or(true)
-        {
-            crate::testutil::skip("no jq, so the write-back script cannot run at all");
-            return;
-        }
-        let _lock = crate::testutil::env_lock();
-        let home = crate::testutil::tempdir();
-        let fleet = crate::testutil::tempdir();
-        let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
-            .set("SKEIN_FLEET_ROOT", fleet.as_ref() as &std::path::Path);
-        let _real = crate::place::seam::real_crossings();
-        let dir = std::path::PathBuf::from(box_requests_dir("web-main"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let secret = home.join("private.json");
-        std::fs::write(
-            &secret,
-            r#"{"id":"r1","repo":"acme/thing","reason":"skein-test-not-a-secret"}"#,
-        )
-        .unwrap();
-        let file = dir.join("r1.json");
-        let leaked = || {
-            std::fs::read_dir(&dir).unwrap().flatten().any(|e| {
-                std::fs::read_to_string(e.path())
-                    .is_ok_and(|s| s.contains("skein-test-not-a-secret"))
-                    && !std::fs::symlink_metadata(e.path())
-                        .unwrap()
-                        .file_type()
-                        .is_symlink()
-            })
-        };
-
-        std::os::unix::fs::symlink(&secret, &file).unwrap();
-        courtesy(&crate::place::fleet_sandbox(), "web-main", "r1", "granted");
-        assert!(
-            !leaked(),
-            "the courtesy write-back read the link and wrote its target into the box's drop-box"
-        );
-        assert!(
-            std::fs::symlink_metadata(&file)
-                .unwrap()
-                .file_type()
-                .is_symlink(),
-            "a link the write-back refused is left as the box made it"
-        );
-
-        let ran = crate::place::own_sandbox(&crate::place::fleet_sandbox())
-            .attempt(
-                &decision_script("web-main", "r1", "granted"),
-                br#"{"id":"r1"}"#,
-                Duration::from_secs(30),
-            )
-            .expect("the script ran");
-        assert_eq!(ran.code, 0, "{ran:?}");
-        assert!(
-            !leaked(),
-            "the write-back script read the request by its path, not from its stdin"
-        );
-
-        // The control: a regular request is rewritten, so the two absences above are the script
-        // refusing a link and not a script that writes nothing.
-        std::fs::remove_file(&file).unwrap();
-        std::fs::write(&file, r#"{"id":"r1"}"#).unwrap();
-        courtesy(&crate::place::fleet_sandbox(), "web-main", "r1", "granted");
-        let back: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(back["state"], "granted", "{back}");
-        drop(env);
+        assert_eq!(by("w-a").problem(), None);
     }
 
     #[test]
@@ -1327,9 +1364,9 @@ mod tests {
 
     // ─────────────── who answers a request (SKEIN-940) ───────────────
 
-    /// A fresh `$SKEIN_HOME` and `$SKEIN_FLEET_ROOT` together. Both, because [`decide`]'s courtesy
-    /// write names the queue under the fleet root, and an unpinned fleet root is `/boxes`, the
-    /// owner's live queue.
+    /// A fresh `$SKEIN_HOME` and `$SKEIN_FLEET_ROOT` together. Both, because [`decide`] copies the
+    /// outboxes under the fleet root, and an unpinned fleet root is `/boxes`, the owner's live
+    /// fleet.
     fn fresh_fleet() -> (
         crate::testutil::EnvGuard,
         crate::testutil::TempDir,
@@ -1346,9 +1383,10 @@ mod tests {
         (lock, dir, env)
     }
 
-    /// A request as a box files it, with whatever state the box chose to write into it.
+    /// A request as a box files it, with whatever state a reader might paint on it, filed as a
+    /// `write` envelope in the box's outbox (which has no state).
     fn asked_by(box_name: &str, id: &str, repo: &str, state: &str) -> Request {
-        Request {
+        filed(&Request {
             id: id.into(),
             box_name: box_name.into(),
             repo: repo.into(),
@@ -1363,7 +1401,7 @@ mod tests {
             revoked: String::new(),
             access: None,
             refusal: None,
-        }
+        })
     }
 
     /// **A box cannot answer its own request by writing the answer into it** (SKEIN-940).
@@ -1414,13 +1452,10 @@ mod tests {
     #[test]
     fn the_owners_answer_is_recorded_where_the_box_cannot_take_it_back() {
         let (_lock, _dir, _env) = fresh_fleet();
-        // The courtesy write into the box's file is a crossing; it is best-effort and nothing here
-        // is about it.
-        let _crossing = crate::place::seam::doing_nothing();
         let denied = asked_by("web-main", "20260922-120000-3", "acme/thing", "pending");
         let granted = asked_by("web-main", "20260922-120000-4", "acme/other", "pending");
-        decide("example-fleet", &denied, false, None).expect("deny");
-        decide("example-fleet", &granted, true, Some(24)).expect("grant");
+        decide(&denied, false, None).expect("deny");
+        decide(&granted, true, Some(24)).expect("grant");
 
         let rewritten = [&denied, &granted].map(|r| Request {
             state: "pending".into(),
@@ -1464,7 +1499,6 @@ mod tests {
         let _crossing = crate::place::seam::doing_nothing();
         let id = "20260922-120000-5";
         decide(
-            "example-fleet",
             &asked_by("other-main", id, "acme/thing", "pending"),
             true,
             Some(24),
@@ -1493,7 +1527,7 @@ mod tests {
         let (_lock, _dir, _env) = fresh_fleet();
         let _crossing = crate::place::seam::doing_nothing();
         let asked = asked_by("web-main", "20260922-120000-6", "acme/thing", "pending");
-        decide("example-fleet", &asked, true, Some(24)).expect("the first answer");
+        decide(&asked, true, Some(24)).expect("the first answer");
         let path = decision_path(&asked.box_name, &asked.id).expect("a nameable request");
         let (record_before, grants_before) = (std::fs::read(&path).expect("the answer"), grants());
         assert_eq!(
@@ -1502,13 +1536,13 @@ mod tests {
             "the first answer did not grant, so this proves nothing"
         );
 
-        let denied = decide("example-fleet", &asked, false, None);
+        let denied = decide(&asked, false, None);
         assert!(
             denied.as_ref().is_err_and(|e| e.contains("already granted")),
             "a denial after a grant was accepted ({denied:?}) — the row now reads denied while the \
              grant stays live and its token keeps being minted"
         );
-        let again = decide("example-fleet", &asked, true, Some(1));
+        let again = decide(&asked, true, Some(1));
         assert!(
             again.is_err(),
             "a second grant was accepted, re-recording the grant with an expiry nobody chose last"
@@ -1528,7 +1562,7 @@ mod tests {
         let torn = asked_by("web-main", "20260922-120000-7", "acme/thing", "pending");
         let torn_path = decision_path(&torn.box_name, &torn.id).expect("a nameable request");
         std::fs::write(&torn_path, b"").expect("plant an unreadable answer");
-        let answered = decide("example-fleet", &torn, true, None);
+        let answered = decide(&torn, true, None);
         assert!(
             answered
                 .as_ref()
@@ -1546,6 +1580,114 @@ mod tests {
             grants_before,
             "a request whose answer skein could not read was granted anyway"
         );
+    }
+
+    /// A box's `withdraw` envelope, taking back its request `target`, filed in its outbox.
+    fn withdrawal(box_name: &str, id: &str, target: &str) {
+        let dir = std::path::PathBuf::from(crate::outbox::box_outbox_dir(box_name));
+        std::fs::create_dir_all(&dir).unwrap();
+        let envelope = serde_json::json!({
+            "schema": 1, "id": id, "kind": "withdraw", "at": "2026-12-15T10:03:40Z",
+            "withdraws": target,
+        });
+        std::fs::write(dir.join(format!("{id}.json")), envelope.to_string()).unwrap();
+    }
+
+    /// The Inbox's cards for write requests, through the reader the Inbox calls.
+    fn write_cards() -> Vec<String> {
+        let writes = list(&crate::place::fleet_sandbox()).expect("the write requests");
+        crate::queue::decisions(Vec::new(), Vec::new(), writes, &Default::default())
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+    }
+
+    /// **A box withdraws a write it filed by mistake, and the card disappears** (SKEIN-1489,
+    /// SKEIN-1517 slice 8). A push to the wrong remote used to cost the owner a card they could
+    /// only deny. The box files a `withdraw` envelope naming it; the card leaves the Inbox, the
+    /// box's inbox reads `withdrawn`, and a press the owner made from the card they had drawn is
+    /// refused, naming the withdrawal, with nothing granted.
+    ///
+    /// What would make it fail: `judge` ignoring `withdraws` (the card stays, and the grant goes
+    /// through), or `decided_over` not reading the end (the request reads `pending`).
+    #[test]
+    fn a_box_withdraws_a_write_it_filed_by_mistake_and_the_card_disappears() {
+        let (_lock, dir, _env) = fresh_fleet();
+        let name = crate::util::Name::new("web-main").unwrap();
+        std::fs::create_dir_all(dir.join("home/boxes/web-main/inbox")).unwrap();
+        let asked = asked_by("web-main", "w-11111111", "acme/thing", "pending");
+        assert_eq!(write_cards(), [asked.id.clone()], "the premise: a card");
+
+        withdrawal("web-main", "x-11111111", &asked.id);
+        crate::inbox::copy_box(&name).expect("copied");
+        assert!(
+            write_cards().is_empty(),
+            "the box withdrew its write request and its card stayed: {:?}",
+            write_cards()
+        );
+        let shown = list(&crate::place::fleet_sandbox()).unwrap();
+        assert_eq!(shown[0].state, "withdrawn", "{shown:?}");
+        let answers: Vec<String> = recorded_answers(&name)
+            .into_iter()
+            .map(|(a, _)| format!("{} {}", a.request, a.state))
+            .collect();
+        assert_eq!(answers, ["w-11111111 withdrawn"]);
+
+        let pressed = decide(&asked, true, Some(24)).expect_err("a withdrawn request was granted");
+        assert!(
+            pressed.contains("web-main withdrew this request"),
+            "{pressed}"
+        );
+        assert!(grants().is_empty(), "{:?}", grants());
+    }
+
+    /// **A box gives back a write grant by withdrawing the request it was granted on** (§4 of the
+    /// design, the owner's answer 2): the grant ends as the owner's Revoke ends it, and the
+    /// request reads `revoked`. A second withdrawal, and one of a denied request, are refused,
+    /// saying why, and change nothing.
+    ///
+    /// What would make it fail: `judge` refusing every withdrawal of an answered write, as for a
+    /// package (the grant stays), or taking one without revoking (the grant stays, and the request
+    /// still reads `granted`).
+    #[test]
+    fn a_box_gives_back_its_write_grant_by_withdrawing_it() {
+        let (_lock, dir, _env) = fresh_fleet();
+        let name = crate::util::Name::new("web-main").unwrap();
+        std::fs::create_dir_all(dir.join("home/boxes/web-main/inbox")).unwrap();
+        let asked = asked_by("web-main", "w-22222222", "acme/thing", "pending");
+        decide(&asked, true, Some(24)).expect("granted");
+        let denied = asked_by("web-main", "w-33333333", "acme/other", "pending");
+        decide(&denied, false, None).expect("denied");
+        assert_eq!(grants().len(), 1, "the premise: a grant");
+
+        withdrawal("web-main", "x-22222222", &asked.id);
+        withdrawal("web-main", "x-33333333", &denied.id);
+        crate::inbox::copy_box(&name).expect("copied");
+        assert!(grants().is_empty(), "the grant outlived its withdrawal");
+        let state = |id: &str| {
+            recorded_answers(&name)
+                .into_iter()
+                .find(|(a, _)| a.request == id)
+                .map(|(a, _)| a.state)
+        };
+        assert_eq!(state(&asked.id).as_deref(), Some("revoked"));
+        assert_eq!(state(&denied.id).as_deref(), Some("denied"));
+        let refused: Vec<(String, String)> = crate::outbox::refused("web-main")
+            .into_iter()
+            .map(|(id, r, _)| (id, r.why))
+            .collect();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert_eq!(refused[0].0, "x-33333333");
+        assert!(refused[0].1.contains("was already denied"), "{refused:?}");
+
+        withdrawal("web-main", "x-44444444", &asked.id);
+        crate::inbox::copy_box(&name).expect("copied");
+        let why = crate::outbox::refused("web-main")
+            .into_iter()
+            .find(|(id, _, _)| id == "x-44444444")
+            .map(|(_, r, _)| r.why)
+            .expect("a second withdrawal is refused");
+        assert!(why.contains("already taken back"), "{why}");
     }
 
     /// The fleet of 2026-11-13: no GitHub App, and no stored token covering the repository a box
@@ -1575,7 +1717,7 @@ mod tests {
         let _crossing = crate::place::seam::doing_nothing();
         let asked = asked_by("web-main", "20261113-100505-1", "acme/thing", "pending");
 
-        let refused = decide("example-fleet", &asked, true, Some(24));
+        let refused = decide(&asked, true, Some(24));
         assert_eq!(
             refused,
             Err("No write token can be made for acme/thing: Personal has no token ticked for it, and \
@@ -1594,7 +1736,7 @@ mod tests {
         );
 
         let other = asked_by("web-main", "20261113-100505-2", "acme/thing", "pending");
-        let denied = decide("example-fleet", &other, false, None).expect("deny still works");
+        let denied = decide(&other, false, None).expect("deny still works");
         assert_eq!(denied.state, "denied");
 
         // A configured App counts as "may work": its id and a key file, and nothing asked of GitHub.
@@ -1618,7 +1760,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        decide("example-fleet", &asked, true, Some(24)).expect("an App is configured");
+        decide(&asked, true, Some(24)).expect("an App is configured");
         assert_eq!(grants().len(), 1);
     }
 

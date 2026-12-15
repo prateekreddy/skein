@@ -420,7 +420,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
             let pass = tokio::task::spawn_blocking(|| {
-                let granted = skein::gitgate::answer_by_pairs(&skein::place::fleet_sandbox());
+                let granted = skein::gitgate::answer_by_pairs();
                 if !granted.is_empty() {
                     skein::queue::forget_decisions();
                 }

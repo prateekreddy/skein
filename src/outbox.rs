@@ -822,11 +822,9 @@ mod tests {
             "q-0b000005",
             &question_envelope("q-0b000005", "x").replace("\"schema\":1", "\"schema\":2"),
         );
-        // A kind skein does not read from the outbox yet: a git write, until slice 8.
-        file(
-            "w-0b000006",
-            &question_envelope("w-0b000006", "x").replace("\"question\",", "\"write\","),
-        );
+        // There is no "kind skein does not read yet" row any more: since slice 8 every kind in
+        // `KINDS` has its judge, and a kind outside `KINDS` is the `poem` row above, refused
+        // before any judge reads it.
 
         assert!(pass().is_empty());
         assert_eq!(questions(), vec![], "a refused envelope reached the owner");
@@ -854,12 +852,6 @@ mod tests {
                 ),
                 r("q-0b000004", "question", "an empty question"),
                 r("q-0b000005", "envelope", "its schema is not 1"),
-                r(
-                    "w-0b000006",
-                    "envelope",
-                    "skein does not read a write from the outbox yet; ask for it with its own \
-                     tool"
-                ),
             ]
         );
     }

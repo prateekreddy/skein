@@ -526,15 +526,19 @@ depends_on = ["util"]
 # asking box's read-only inbox (SKEIN-1142). The box's own request file cannot carry the answer,
 # because the box can write it; the inbox is the one place in a box that only the host writes.
 #
-# `boxfile` to read the queue (SKEIN-1406): every request is read through a descriptor opened
-# without following a link or waiting on a FIFO, and the courtesy write-back is fed from the same
-# read, so a link a box plants in its drop-box cannot make skein read a file the box cannot.
+# `outbox` for the `write` envelopes a box files (SKEIN-1517 slice 8): this module is their judge
+# and reads skein's copies, and `outbox` knows no kind, so the edge runs one way.
+#
+# `boxfile` to read the old drop-box a box started before slice 8 still files in (SKEIN-1406):
+# every request is read through a descriptor opened without following a link or waiting on a FIFO,
+# so a link a box plants there cannot make skein read a file the box cannot.
 depends_on = [
   "boxfile",
   "config",
   "fleet",
   "github",
   "mailbox",
+  "outbox",
   "place",
   "repos",
   "secret",

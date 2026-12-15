@@ -177,7 +177,21 @@ pub const STATES: &[(&str, &[&str])] = &[
             "refused",
         ],
     ),
-    ("write", &["granted", "denied", "revoked"]),
+    // A write request, filed in the box's outbox (`crate::gitgate`, SKEIN-1517 slice 8): `granted`
+    // and later `revoked`, or `denied`; `withdrawn` or `superseded` when the box ended it while it
+    // waited. A granted one the box withdraws is `revoked`: it gave the grant back.
+    (
+        "write",
+        &[
+            "received",
+            "granted",
+            "denied",
+            "revoked",
+            "withdrawn",
+            "superseded",
+            "refused",
+        ],
+    ),
     // A box's ask for a bigger disk allowance, filed in its outbox (`crate::diskask`, SKEIN-1517
     // slice 6): `superseded` when a new ask replaced it while it waited, one at a time.
     (
@@ -516,6 +530,36 @@ pub fn answer_body(a: &Answers) -> String {
                 a.why.as_deref().unwrap_or("no reason given")
             ),
         };
+    }
+    if a.queue == "write" {
+        match a.state.as_str() {
+            "received" => {
+                return format!(
+                "write request {id}, received: it waits for the owner in the Inbox; nothing can \
+                     be pushed to that repository until it is granted"
+            )
+            }
+            "withdrawn" => {
+                return format!(
+                    "write request {id}, withdrawn: you took it back before the owner answered, so \
+                     the owner is not asked"
+                )
+            }
+            "superseded" => {
+                return format!(
+                    "write request {id}, superseded by {}: the owner is asked that one instead",
+                    a.by.as_deref().unwrap_or("a newer request")
+                )
+            }
+            "refused" => {
+                return format!(
+                    "write request {id}, refused: {}",
+                    a.why.as_deref().unwrap_or("no reason given")
+                )
+            }
+            // `granted`, `denied` and `revoked` in the words every request is answered in.
+            _ => {}
+        }
     }
     if a.queue == "package" {
         match a.state.as_str() {

@@ -6,7 +6,9 @@ pub(super) fn now() -> chrono::DateTime<chrono::Utc> {
         .with_timezone(&chrono::Utc)
 }
 
-/// A fresh `$SKEIN_HOME`, plus the guards that put it back.
+/// A fresh `$SKEIN_HOME`, and a fleet root inside it, plus the guards that put both back. The
+/// fleet root because [`super::decide`] reads the boxes' outboxes under it, and an unpinned one is
+/// `/boxes`, a live fleet.
 ///
 /// The pins come **last** so they drop **first**: bindings from one `let` are dropped in
 /// reverse, so `$SKEIN_HOME` stops naming the temp directory before the temp directory is
@@ -20,6 +22,7 @@ pub(super) fn fresh_home() -> (
     let home = crate::testutil::tempdir();
     let mut env = crate::testutil::env_pins();
     env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+    env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
     (lock, home, env)
 }
 
@@ -61,4 +64,17 @@ pub(super) fn repo_has_an_identity(repo_id: &str, slug: &str) {
 /// [`repo_has_an_identity`] for the box these tests ask as: `web-main`, of `acme/web`.
 pub(super) fn web_main_has_an_identity() {
     repo_has_an_identity("web", "acme/web");
+}
+
+/// File `r` as its box files a write request: one `write` envelope in that box's outbox, under the
+/// fleet root the test pinned, which skein copies when it next reads the outbox. Returns `r`.
+pub(super) fn filed(r: &super::Request) -> super::Request {
+    let dir = std::path::PathBuf::from(crate::outbox::box_outbox_dir(&r.box_name));
+    std::fs::create_dir_all(&dir).unwrap();
+    let envelope = serde_json::json!({
+        "schema": 1, "id": r.id, "kind": "write", "at": r.asked,
+        "body": { "repo": r.repo, "reason": r.reason },
+    });
+    std::fs::write(dir.join(format!("{}.json", r.id)), envelope.to_string()).unwrap();
+    r.clone()
 }
