@@ -516,9 +516,7 @@ can just run `skein` / `skein-server` with no prefix:
 | `SKEIN_ADDR` | server bind address | `127.0.0.1:7878` |
 | `SKEIN_ALLOWED_ORIGINS` | extra WS origins to allow (comma-sep hosts). Always allowed: loopback, any `*.ts.net` host, and any Tailscale IP — CGNAT `100.64.0.0/10` and `fd7a:115c:a1e0::/48` (`origin_ok`, `src/bin/skein-server/door.rs`) | — |
 | `SKEIN_SELF` | this box's vmid (kept `live` when its `lastSeen` is quiet) | `$SANDBOX_VM_ID`, which inside a box is the box's name (SKEIN-329) |
-| `SKEIN_REPO` | working directory for the tools skein runs (`git`, host-side diffs) **and to launch/attach from** — so relative `*_CMD` paths resolve here | cwd |
-| `SKEIN_LAUNCH_CMD` | launch-a-box template — `{branch}`/`{name}` substituted; relative to `$SKEIN_REPO`. **Optional**: unset, skein builds the launch itself (below), so the repo needs no launch script | _(native builder)_ |
-| `SKEIN_AGENT` | sbx runtime override; must match a registered Skein runtime adapter | repo/default runtime |
+| `SKEIN_LAUNCH_CMD` | launch-a-box template — `{branch}`/`{name}` substituted; a relative path resolves against the server's working directory. **Optional**: unset, skein builds the launch itself (below), so the repo needs no launch script | _(native builder)_ |
 | `SKEIN_ATTACH_CMD` | agent-terminal attach — `{name}`/`{dir}` substituted | the box's `skein-agent` tmux session (`agent_session_name`, `src/runtime.rs`) |
 | `SKEIN_SHELL_CMD` | shell-terminal command (the **Shell** tab) — `{name}`/`{dir}` substituted | the box's `skein-shell` tmux session (`shell_argv`, `src/sandbox.rs`) |
 | `SKEIN_LS_CMD` | fleet-liveness probe (run via `sh -c`); must emit the `sbx ls --json` shape. A running box shows `live` regardless of `lastSeen`; on any failure skein falls back to `lastSeen` | none: inside the fleet `sbx ls` cannot be asked, and boxes are read from their placement records (`src/sbx.rs`) |

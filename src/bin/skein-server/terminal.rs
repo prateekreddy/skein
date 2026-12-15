@@ -195,14 +195,9 @@ async fn terminal_session(
         }
     };
     browser_terminal_env(&mut cmd);
-    // Run launch/attach from the repo ($SKEIN_REPO, else cwd) so a *relative* command resolves —
-    // e.g. SKEIN_LAUNCH_CMD='dev-sandbox/setup-sandbox.sh {branch}' works without an absolute path.
-    let run_dir = std::env::var("SKEIN_REPO")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::current_dir().ok());
-    if let Some(dir) = run_dir {
+    // Run launch/attach from the server's own working directory, so a *relative* `$SKEIN_LAUNCH_CMD`
+    // resolves against where the server was started rather than wherever the PTY would default to.
+    if let Ok(dir) = std::env::current_dir() {
         cmd.cwd(dir);
     }
 

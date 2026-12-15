@@ -1340,7 +1340,7 @@ pub(crate) fn host_of(url: &str) -> Option<&str> {
     None
 }
 
-/// Run a program in the repo dir ($SKEIN_REPO, else cwd); returns (stdout, stderr, exit-code).
+/// Run a program in this process's working directory; returns (stdout, stderr, exit-code).
 pub(crate) fn run_capture(prog: &str, args: &[&str]) -> Result<(String, String, i32), String> {
     let timeout = env::var("SKEIN_ACTION_TIMEOUT_SECS")
         .ok()
@@ -1371,11 +1371,6 @@ pub(crate) fn run_attached_env(
     let mut c = Command::new(prog);
     c.args(args);
     c.envs(extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    if let Ok(repo) = env::var("SKEIN_REPO") {
-        if !repo.is_empty() {
-            c.current_dir(repo);
-        }
-    }
     let status = c
         .status()
         .map_err(|e| format!("{prog} failed to start: {e}"))?;
@@ -1401,11 +1396,6 @@ pub(crate) fn run_capture_for_env(
     let mut c = Command::new(prog);
     c.args(args);
     c.envs(extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    if let Ok(repo) = env::var("SKEIN_REPO") {
-        if !repo.is_empty() {
-            c.current_dir(repo);
-        }
-    }
     // The classified runner, so "not installed" never reads as "timed out". Every tool skein drives
     // is one someone has to have — `gh`, `git`, `sbx`, `curl` — and a missing one reported as
     // "failed to start or exceeded the timeout" sends people looking at a network or a daemon for a
