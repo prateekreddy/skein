@@ -378,7 +378,7 @@ fn slow_fleet_snapshot_does_not_starve_concurrent_requests() {
 /// (`load_views`) runs on the blocking pool, so while one is stuck, a cheap request on the same
 /// server is still answered at once.
 ///
-/// The guard [`slow_fleet_snapshot_does_not_starve_concurrent_requests`] keeps went with
+/// The guard `slow_fleet_snapshot_does_not_starve_concurrent_requests` keeps goes with
 /// `$SKEIN_LS_CMD` (SKEIN-1513), the seam that made its snapshot slow. This one stalls a read the
 /// snapshot makes on every call and that does not go through `sbx`: the heavy-work queue,
 /// `$SKEIN_HOME/jobs/queue.json`, read with a plain `read_to_string` (`jobs::read_queue`). Made a
