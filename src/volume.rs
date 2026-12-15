@@ -29,7 +29,6 @@ mod bundle;
 mod carry;
 pub mod jobfiles;
 mod plan;
-pub mod private;
 mod receive;
 mod repo;
 mod rollback;

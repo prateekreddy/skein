@@ -201,22 +201,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         eprintln!("skein-server: {e}");
         std::process::exit(1);
     }
-    // **Every credential into `private/`** (SKEIN-1152), before anything reads or writes one: the
-    // writers refuse any other place, and nothing reads the old one. A no-op after the first start.
-    match skein::volume::private::move_into_private() {
-        Ok(said) => {
-            for line in said {
-                eprintln!("skein: {line}");
-            }
-        }
-        Err(e) => {
-            eprintln!(
-                "skein-server: could not move skein's credentials into private/ ({e}); nothing \
-                 reads them where they are, so fix that and start again"
-            );
-            std::process::exit(1);
-        }
-    }
     // Install skein's turn-state probe into the shared store (idempotent), so every box reports
     // working/waiting/needs-input + task without the repo shipping hooks. Best-effort.
     if let Err(e) = skein::probes::ensure_probe_all() {
@@ -226,36 +210,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // sandbox will run — the file is read by sbx at the next start, not by this process.
     if let Err(e) = skein::fleet::ensure_fleet_kit() {
         eprintln!("{}", fleet_kit_not_written(&e));
-    }
-    // **Every inbox's answers to fields** (SKEIN-1517): a box's tools read an answer's fields and
-    // never its sentence, so an answer written before the fields existed is given them here, once.
-    // A no-op once every answer has them.
-    match tokio::task::spawn_blocking(skein::mailbox::type_old_answers).await {
-        Ok((_, 0)) => {}
-        Ok((_, unread)) => eprintln!(
-            "skein: {unread} answer(s) in the boxes' inboxes are in no shape skein wrote, so their \
-             boxes will read those requests as still waiting"
-        ),
-        Err(e) => eprintln!("skein: the move of the boxes' answers to fields stopped: {e}"),
-    }
-    // **The move to HTTPS** (SKEIN-1671): skein speaks only HTTPS to git hosts, so a repo registered
-    // by a GitHub SSH address is rewritten to its https one, in `repos.json` and on its mirror,
-    // before anything fetches. A no-op once nothing is left to move. A repo on another host's SSH
-    // address cannot be carried over, and is put to the owner by the `repairs` check.
-    let moved = tokio::task::spawn_blocking(skein::repos::migrate_ssh_sources)
-        .await
-        .unwrap_or_else(|e| Err(format!("the move stopped: {e}")));
-    skein::health::record_ssh_move(&moved);
-    match &moved {
-        Ok(done) if !done.moved.is_empty() => eprintln!(
-            "skein: repos registered by an SSH address now use HTTPS: {}",
-            done.moved.join(", ")
-        ),
-        Ok(_) => {}
-        Err(e) => eprintln!(
-            "skein: repos registered by an SSH address were not moved to HTTPS ({e}); the move is \
-             tried again at the next start"
-        ),
     }
     // **Departed boxes' git tokens, swept** (SKEIN-1879): a destroy removes a box's tokens, but
     // boxes destroyed before it did left theirs behind. Which boxes are departed is the same answer

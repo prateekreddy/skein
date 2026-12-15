@@ -1708,11 +1708,6 @@ mod tests {
             days,
         };
         let refused = || Life::Unanswered("GitHub said 401 Bad credentials".into());
-        let ssh = crate::repos::SshLeft {
-            id: "web".into(),
-            source: "git@git.example.org:acme/web.git".into(),
-            url: "git@git.example.org:acme/web.git".into(),
-        };
         let volume = VolumeDisk {
             path: "/home/agent/.skein".into(),
             total: 100_000,
@@ -1798,34 +1793,11 @@ mod tests {
             ),
             (
                 "repairs",
-                repairs_from(
-                    Some(&Err("no".into())),
-                    None,
-                    None,
-                    &serde_json::Value::Null,
-                ),
+                repairs_from(Some(&Err("no".into())), None, &serde_json::Value::Null),
             ),
             (
                 "repairs",
-                repairs_from(
-                    None,
-                    None,
-                    Some(&Err("no".into())),
-                    &serde_json::Value::Null,
-                ),
-            ),
-            (
-                "repairs",
-                repairs_from(None, None, Some(&Ok(vec![ssh])), &serde_json::Value::Null),
-            ),
-            (
-                "repairs",
-                repairs_from(
-                    None,
-                    None,
-                    None,
-                    &serde_json::json!({"failed": "sudo refused"}),
-                ),
+                repairs_from(None, None, &serde_json::json!({"failed": "sudo refused"})),
             ),
         ];
         // A box's row puts its fault on one of the two checks: `probes` for one whose signals do

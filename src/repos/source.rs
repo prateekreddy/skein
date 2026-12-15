@@ -100,8 +100,8 @@ pub(crate) fn is_git_url(source: &str) -> bool {
 }
 
 /// Is this an SSH git remote (`git@host:…` / `ssh://…`)? skein speaks only HTTPS to git hosts, so
-/// this is asked to refuse one ([`registrable_source`]), to move one ([`migrate_ssh_sources`]) and
-/// to say what is true of one a repo still has ([`remote_warning`]); nothing fetches or pushes
+/// this is asked to refuse one ([`registrable_source`]) and to say what is true of one a repo
+/// still has ([`remote_warning`]); nothing fetches or pushes
 /// over it.
 pub(crate) fn is_ssh_url(s: &str) -> bool {
     s.starts_with("git@") || s.starts_with("ssh://")
@@ -168,17 +168,11 @@ pub(crate) fn remote_origin_url(work: &str) -> Option<String> {
 ///
 /// [`remote_origin_url`] asks `git remote get-url`, which answers with every `insteadOf` rewrite of
 /// the config it reads already applied, so a mirror whose `origin` is an SSH address reads as
-/// HTTPS on a machine whose gitconfig rewrites it. The move to HTTPS has to see what is stored.
+/// HTTPS on a machine whose gitconfig rewrites it. Whether a mirror already points where it
+/// should has to be asked of what is stored.
 pub(crate) fn origin_as_configured(dir: &Path) -> Option<String> {
-    origin_as_configured_with(dir, &[])
-}
-
-/// [`origin_as_configured`], with `git_env` added to the environment of the `git` it asks.
-/// Production passes nothing; see [`migrate_ssh_sources_with`].
-fn origin_as_configured_with(dir: &Path, git_env: &[(&str, &Path)]) -> Option<String> {
     let mut command = Command::new("git");
     command
-        .envs(git_env.iter().copied())
         .arg("-C")
         .arg(dir)
         .args(["config", "--local", "--get", "remote.origin.url"]);
@@ -247,114 +241,6 @@ pub(crate) fn ssh_to_https(url: &str) -> Option<String> {
         return Some(format!("https://{rest}"));
     }
     None
-}
-
-/// What [`migrate_ssh_sources`] did: the repos it moved to HTTPS, and the ones it could not.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct SshMove {
-    /// `id → https address`, one per repo moved.
-    pub moved: Vec<String>,
-    /// Repos with an SSH address that is not GitHub's, which nothing can carry over.
-    pub left: Vec<SshLeft>,
-}
-
-/// A repo [`migrate_ssh_sources`] could not move, and what it was registered as when it tried.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SshLeft {
-    pub id: String,
-    /// `source` as `repos.json` held it. The health line clears once it changes, which is what
-    /// adding the repo again by its https address does.
-    pub source: String,
-    /// The SSH address itself: `source`, or the mirror's `origin` for an entry registered by path.
-    pub url: String,
-}
-
-/// **The move to HTTPS of every repo registered by an SSH address** (SKEIN-1671), run once at each
-/// server start, beside the move to identities.
-///
-/// skein speaks only HTTPS to git hosts (`docs/decisions/https-only.md`), and a repo registered
-/// before that has `git@github.com:o/n` or `ssh://git@github.com/o/n` in `repos.json` and on its
-/// mirror's `origin`. Both are rewritten to `https://github.com/o/n.git`, so the mirror is fetched
-/// with the repo's token. A no-op once nothing is left to move, which is what makes running it at
-/// every start the same as running it once.
-///
-/// An SSH address on another host cannot be carried over: skein has no credential for it over
-/// HTTPS and cannot tell whether that host serves the same repository there. The record is left as
-/// it is, nothing fetches it any more (fleet-side git refuses the ssh transport), and it is
-/// returned in [`SshMove::left`] for the `repairs` check to put in front of the owner.
-///
-/// Box checkouts are not touched: their origin stays whatever it was cloned with, and every box's
-/// gitconfig already rewrites a GitHub SSH address to HTTPS (`src/box-session.sh`, `insteadOf`).
-pub fn migrate_ssh_sources() -> Result<SshMove, String> {
-    migrate_ssh_sources_with(&[])
-}
-
-/// [`migrate_ssh_sources`], with `git_env` added to the environment of every `git` it runs on a
-/// mirror. Production passes nothing. A test passes the git config it owns there, on the `git` it
-/// means, rather than setting it for the whole process, where every other test's `git` would read
-/// it too (SKEIN-1865).
-fn migrate_ssh_sources_with(git_env: &[(&str, &Path)]) -> Result<SshMove, String> {
-    let mut done = update_repos(|repos| {
-        let mut done = SshMove::default();
-        for r in repos
-            .iter_mut()
-            .filter(|r| !r.machine_only && is_ssh_url(r.source.trim()))
-        {
-            let url = r.source.trim().to_string();
-            match github_https_of_ssh(&url) {
-                Some(https) => {
-                    done.moved.push(format!("{} → {https}", r.id));
-                    r.source = https;
-                }
-                None => done.left.push(SshLeft {
-                    id: r.id.clone(),
-                    source: r.source.clone(),
-                    url,
-                }),
-            }
-        }
-        Ok(done)
-    })?;
-    // Then each mirror's `origin`, which is what a fetch actually reads: the `source` just rewritten,
-    // and an entry registered by path whose mirror was pointed at an SSH remote.
-    for r in load_repos().iter().filter(|r| !r.machine_only) {
-        let mirror = mirror_path(&r.id);
-        if !mirror_is_made(&mirror) {
-            continue;
-        }
-        let Some(origin) = origin_as_configured_with(&mirror, git_env).filter(|u| is_ssh_url(u))
-        else {
-            continue;
-        };
-        match github_https_of_ssh(&origin) {
-            Some(https) => {
-                let mut set = Command::new("git");
-                set.envs(git_env.iter().copied())
-                    .arg("-C")
-                    .arg(&mirror)
-                    .args(["remote", "set-url", "origin", &https]);
-                let out = bounded_output(&mut set, "git remote set-url", Duration::from_secs(10))?;
-                if !out.status.success() {
-                    return Err(format!(
-                        "pointing {}'s mirror at {https}: {}",
-                        r.id,
-                        String::from_utf8_lossy(&out.stderr).trim()
-                    ));
-                }
-                let line = format!("{} → {https}", r.id);
-                if !done.moved.contains(&line) {
-                    done.moved.push(line);
-                }
-            }
-            None if !done.left.iter().any(|l| l.id == r.id) => done.left.push(SshLeft {
-                id: r.id.clone(),
-                source: r.source.clone(),
-                url: origin,
-            }),
-            None => {}
-        }
-    }
-    Ok(done)
 }
 
 /// Derive a repo id from a source: the last path/URL component, minus a trailing `.git`.
@@ -586,108 +472,6 @@ mod tests {
         assert_eq!(
             remote_warning(&repo("web", "https://github.com/acme/web.git")),
             None
-        );
-    }
-
-    /// **A `repos.json` holding SSH addresses is moved to HTTPS once, at start** (SKEIN-1671).
-    ///
-    /// Real git, a real `repos.json` and real mirrors: a GitHub repo registered by its SSH address
-    /// with a mirror whose `origin` is that address, a repo registered by path whose mirror points at
-    /// GitHub over SSH, and a repo on another host. The first two are moved in the record and on the
-    /// mirror; the third is left, and said; a second run finds nothing to do.
-    ///
-    /// What would make this fail: the record not rewritten, the mirror's `origin` not rewritten
-    /// (a fetch would still read the SSH address), a path entry's mirror missed, the other host
-    /// rewritten to a guess, a second run moving something again, or the stored `origin` read with
-    /// `insteadOf` applied (`remote get-url` in [`origin_as_configured_with`]): that reads the path
-    /// entry's mirror as HTTPS already, and "old" goes missing from what was moved.
-    #[test]
-    fn a_repos_json_holding_ssh_addresses_is_moved_to_https_once() {
-        let _g = crate::testutil::env_lock();
-        let home = crate::testutil::tempdir();
-        let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", &home);
-        // A machine whose own config rewrites GitHub's SSH addresses to HTTPS, as a box's does:
-        // `get-url` would answer HTTPS there whatever is stored. Handed to the `git` the migration
-        // runs, never set for the process, where every other test's `git` would read it too
-        // (SKEIN-1865).
-        let gitconfig = home.join("gitconfig");
-        fs::write(
-            &gitconfig,
-            "[url \"https://github.com/\"]\n\tinsteadOf = git@github.com:\n\t\
-             insteadOf = ssh://git@github.com/\n",
-        )
-        .unwrap();
-        let git_env: &[(&str, &Path)] = &[
-            ("GIT_CONFIG_GLOBAL", &gitconfig),
-            ("GIT_CONFIG_SYSTEM", Path::new("/dev/null")),
-        ];
-        let mirror_with_origin = |id: &str, origin: &str| {
-            let mirror = mirror_path(id);
-            fs::create_dir_all(&mirror).unwrap();
-            crate::repos::testkit::git(&mirror, &["init", "--bare", "-q"]);
-            crate::repos::testkit::git(&mirror, &["remote", "add", "origin", origin]);
-        };
-        let store = home.join("s").to_string_lossy().into_owned();
-        let path = home.join("old-checkout").to_string_lossy().into_owned();
-        fs::write(
-            home.join("repos.json"),
-            serde_json::to_string(&serde_json::json!([
-                { "id": "thing", "source": "git@github.com:acme/thing.git", "store": store },
-                { "id": "old", "source": path, "store": store },
-                { "id": "tools", "source": "ssh://git@gitlab.example.com/acme/tools", "store": store },
-                { "id": "web", "source": "https://github.com/acme/web.git", "store": store },
-            ]))
-            .unwrap(),
-        )
-        .unwrap();
-        mirror_with_origin("thing", "git@github.com:acme/thing.git");
-        mirror_with_origin("old", "ssh://git@github.com/acme/old");
-
-        let done = migrate_ssh_sources_with(git_env).unwrap();
-        assert_eq!(
-            done.moved,
-            vec![
-                "thing → https://github.com/acme/thing.git".to_string(),
-                "old → https://github.com/acme/old.git".to_string(),
-            ]
-        );
-        assert_eq!(
-            done.left,
-            vec![SshLeft {
-                id: "tools".into(),
-                source: "ssh://git@gitlab.example.com/acme/tools".into(),
-                url: "ssh://git@gitlab.example.com/acme/tools".into(),
-            }]
-        );
-        let sources: Vec<(String, String)> =
-            load_repos().into_iter().map(|r| (r.id, r.source)).collect();
-        assert!(sources.contains(&("thing".into(), "https://github.com/acme/thing.git".into())));
-        assert!(
-            sources.contains(&("old".into(), path.clone())),
-            "a path entry's record is its own"
-        );
-        assert!(sources.contains(&(
-            "tools".into(),
-            "ssh://git@gitlab.example.com/acme/tools".into()
-        )));
-        for (id, https) in [
-            ("thing", "https://github.com/acme/thing.git"),
-            ("old", "https://github.com/acme/old.git"),
-        ] {
-            assert_eq!(
-                origin_as_configured(&mirror_path(id)).as_deref(),
-                Some(https),
-                "{id}'s mirror still fetches from its SSH address"
-            );
-        }
-
-        let again = migrate_ssh_sources_with(git_env).unwrap();
-        assert!(again.moved.is_empty(), "moved twice: {again:?}");
-        assert_eq!(
-            again.left.len(),
-            1,
-            "the other host is said at every start until re-added"
         );
     }
 

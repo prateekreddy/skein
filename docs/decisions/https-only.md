@@ -27,16 +27,12 @@ compatibility is kept beyond moving the boxes and repos that exist today.
   pinning in the sandbox and in every box, and advice to run `ssh-add` that a box could never act on
   (SKEIN-1708).
 
-**What the move does** (`repos::migrate_ssh_sources`, at every server start beside the move to
-identities; a no-op once nothing is left):
-
-- a GitHub SSH address, in `repos.json` or on a mirror's stored `origin`, is rewritten to
-  `https://github.com/<owner>/<name>.git`. Nothing is asked of the owner;
-- an SSH address on another host cannot be carried over, because skein cannot know the https
-  address that host serves it at. The record is left, nothing fetches it (fleet-side git refuses
-  the ssh transport), and the `repairs` health check names it in the Inbox with the way out: add it
-  again by its https address, which keeps its store and boxes and re-points its mirror;
-- box checkouts are not re-pointed. Their `origin` stays as it was cloned, and the box gitconfig's
+**What the move did.** At every server start, a GitHub SSH address in `repos.json` or on a
+mirror's stored `origin` was rewritten to `https://github.com/<owner>/<name>.git`, and one on
+another host was left and named by the `repairs` health check, with adding it again by its https
+address as the way out. The move went once no repo on the fleet had an SSH address in its record
+or on its mirror (SKEIN-1513); `remote_warning` still says what is true of one, should a record
+ever hold one. Box checkouts were never re-pointed: their `origin` stays as it was cloned, and the box gitconfig's
   `insteadOf` pair, which fleet-side git now sets as well, carries a GitHub SSH origin over HTTPS.
 
 **Rules out.**

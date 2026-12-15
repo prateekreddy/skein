@@ -185,9 +185,6 @@ WARDEN_HOME = (
 
 # `(path, literal)` -> why a credential file is named outside `private/`.
 PLACEMENT = {
-    ("src/volume/private.rs", "github-app.pem"): "the App key's OLD location at the top of "
-    "`$SKEIN_HOME`, named so the start-up move (SKEIN-1152) can clear a setting that still points "
-    "there; the key itself is moved by name from `MOVED`",
     ("src/warden_client.rs", "secret"): WARDEN_HOME + " — skein only READS it, from the warden's "
     "home on the volume",
     ("warden/src/secret.rs", "secret"): WARDEN_HOME + " — the warden's pairing secret, in the "
