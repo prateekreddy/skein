@@ -282,28 +282,36 @@ line = "eprintln!(\"skein-server: {e}\");"
 window = "if let Err(e) = skein::volume::ensure_volume() {\u000beprintln!(\"skein-server: {e}\");\u000bstd::process::exit(1);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:368"]
+["src/bin/skein-server/main.rs:350"]
 line = "match tokio::task::spawn_blocking(skein::fleet::heal_logins).await {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:373"]
+["src/bin/skein-server/main.rs:355"]
 line = "\"skein: a working login reached {} place(s) that had none\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:459"]
+["src/bin/skein-server/main.rs:441"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:849"]
+["src/bin/skein-server/main.rs:831"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:959"]
+["src/bin/skein-server/main.rs:941"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:965"]
+["src/bin/skein-server/main.rs:947"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1187"]
+line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1195"]
+line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/main.rs:1203"]
@@ -311,18 +319,10 @@ historical = "the survey records this message as it read it in 2026-12. SKEIN-15
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/main.rs:1205"]
-line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:1213"]
-line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:1223"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1233"]
+["src/bin/skein-server/main.rs:1215"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -699,16 +699,16 @@ cited_by = ["docs/recovery-survey.md"]
 line = "//! One projection, rendered by both surfaces: the CLI table and the cockpit board are the same"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:43"]
+["src/board.rs:42"]
 line = "// module note. `fleet` is never empty: `load_config` repairs a blank name, which is what makes"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:65"]
+["src/board.rs:58"]
 line = "names.extend(placed.boxes.into_iter().map(|(name, _)| name.to_string()));"
 distant = "`sbx` is the program the row names, not a symbol of this file; the line is where the board takes its names from the placements instead (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:89"]
+["src/board.rs:82"]
 line = "names.extend(unreadable.keys().cloned());"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -716,59 +716,59 @@ cited_by = ["docs/recovery-survey.md"]
 line = "foreign: record.is_none() && unreadable.is_none(),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:388"]
+["src/board.rs:360"]
 line = "views.sort_by(|a, b| {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:406"]
+["src/board.rs:378"]
 line = "fn outcome_line(state: &str, reason: Option<&str>) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:464"]
+["src/board.rs:436"]
 line = "pub state: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:491"]
+["src/board.rs:463"]
 line = "pub headline: Option<String>,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:499"]
+["src/board.rs:471"]
 line = "/// when nothing blocks, or when the engine is not the source — each wants a different move from"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:502"]
+["src/board.rs:474"]
 line = "pub blocked_kind: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:507"]
+["src/board.rs:479"]
 line = "/// installed probe contract. See [`crate::signals::hook_health`] for what each one asks of a"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:514"]
+["src/board.rs:486"]
 line = "pub hook_health: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:517"]
+["src/board.rs:489"]
 line = "pub status_from: String,"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/board.rs:528"]
+line = "pub cover: String,"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/board.rs:546"]
+line = "/// Three ways to be uncapped and they are not one problem. *no-limit-computed* is skein's own"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/board.rs:549"]
 line = "pub foreign: bool,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:567"]
-line = "pub cover: String,"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/board.rs:585"]
-line = "/// Three ways to be uncapped and they are not one problem. *no-limit-computed* is skein's own"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/board.rs:590"]
+["src/board.rs:551"]
 line = "pub ceiling: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:599"]
+["src/board.rs:560"]
 line = "pub scoped: Option<bool>,"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1414,7 +1414,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:3106"]
+["src/fleet/start.rs:3103"]
 line = "/// Both inversions have happened. `PROVISION_BUDGET` was 300s against a script allowing 600, and"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -1465,23 +1465,23 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn credential_for_repo(slug: &str, need: Need) -> (GhToken, Option<Secret>) {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/identities.rs:190"]
+["src/gitgate/identities.rs:189"]
 line = "\"there is no identity {id:?} any more: Settings → GitHub identities lists the ones skein \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/identities.rs:543"]
+["src/gitgate/identities.rs:428"]
 line = "pub fn box_reads(box_name: &str) -> BoxReads {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/identities.rs:676"]
+["src/gitgate/identities.rs:561"]
 line = "pub fn choose_identity(slug: &str) -> IdentityChoice {"
 cited_by = ["docs/decisions/one-identity.md", "docs/designs/move-a-repo.md"]
 
-["src/gitgate/identities.rs:841"]
+["src/gitgate/identities.rs:726"]
 line = "pub fn identity_questions() -> Vec<String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/identities.rs:918"]
+["src/gitgate/identities.rs:803"]
 line = "\"{identity:?} is not one of your GitHub identities, so {repo_id} keeps the one it had. \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1859,7 +1859,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn bring_back(id: &str, typed: Option<&str>) -> Result<Repo, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/repos/record.rs:116"]
+["src/repos/record.rs:115"]
 line = "pub archived: bool,"
 cited_by = ["docs/designs/move-a-repo.md"]
 
