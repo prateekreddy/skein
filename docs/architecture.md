@@ -1229,7 +1229,8 @@ which needs a requirement rather than an inference:
   not a rendering detail.
 
 Relative to host-side skein, co-residence gives a box: the ability to signal or kill skein (shared
-PID namespace, same uid); network reach to skein's own API; reach to the warden over the gateway,
+PID namespace, same uid; measured, and the per-box user namespace does not stop it: SKEIN-964,
+the threat model's row on signals); network reach to skein's own API; reach to the warden over the gateway,
 indistinguishable from skein by address or uid; and credentials inside the blast radius.
 
 ### 9.5 Requirements
