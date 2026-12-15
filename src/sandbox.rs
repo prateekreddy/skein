@@ -2160,11 +2160,11 @@ mod tests {
         assert!(
             crate::fleet::boxes_with_start_records().is_empty(),
             "the row is still on the board: {:?}",
-            fs::read_dir(dir.join("starts"))
+            fs::read_dir(crate::state::starts::dir(&dir))
                 .map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>())
         );
         assert!(
-            !dir.join("starts/thing-x.step").exists(),
+            !crate::state::starts::step(&dir, "thing-x").exists(),
             "the failed step was kept"
         );
         assert_eq!(

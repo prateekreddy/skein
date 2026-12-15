@@ -460,6 +460,12 @@ export async function startServer({ door, env = {}, token = "", cwd = REPO, trie
   // `program` is an argv to run in the server's place — `restart.mjs` runs the doorway, which then
   // runs the server — and it gets every pin above, because what it starts inherits them.
   const [bin, ...args] = program || [serverBinary()];
+  // A box start runs `skein box-start` from the fleet's installed skein, and this fixture fleet has
+  // none installed: the `skein` built beside the server is the one under test
+  // (`fleet::boxstart::box_start_bin`). A suite or runner that names one keeps it.
+  if (!spawnEnv.SKEIN_BOX_START_BIN) {
+    spawnEnv.SKEIN_BOX_START_BIN = path.join(path.dirname(program ? serverBinary() : bin), "skein");
+  }
   const srv = spawn(bin, args, {
     cwd,
     stdio: door.stdio,

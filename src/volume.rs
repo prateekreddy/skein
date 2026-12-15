@@ -969,12 +969,16 @@ mod tests {
     /// A populated volume: enough shapes that a copy which skipped one would be caught.
     fn populate(home: &Path) {
         fs::create_dir_all(home.join("boxes/web-main")).unwrap();
-        fs::create_dir_all(home.join("declared/web-main")).unwrap();
+        fs::create_dir_all(crate::state::declared::of_box(home, "web-main")).unwrap();
         fs::create_dir_all(home.join("repos/web/mirror")).unwrap();
         fs::write(home.join("config.json"), "{}").unwrap();
         fs::write(home.join("repos.json"), "[]").unwrap();
         fs::write(home.join("boxes/web-main/conversation.jsonl"), "{}").unwrap();
-        fs::write(home.join("declared/web-main/privileged"), "1").unwrap();
+        fs::write(
+            crate::state::declared::of_box(home, "web-main").join("privileged"),
+            "1",
+        )
+        .unwrap();
         // A symlink, because the volume is full of them — a store reached through one, a kit file
         // linked rather than copied — and a copy that turned links into duplicates would look
         // perfectly correct until something followed one out of the volume.

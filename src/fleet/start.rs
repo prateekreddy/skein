@@ -220,8 +220,8 @@ pub fn refuse_if_uncovered(name: &Name) -> Result<(), String> {
 ///
 /// The codebase already had the rule and applied it one layer down: the agent client asked for
 /// `timeout + 5s` because "a socket deadline that fired first would turn its answer into silence".
-/// This is the same rule, at the layer above, and `the_provisioning_budget_outlasts_the_script`
-/// keeps the two in step by reading the script rather than trusting this comment.
+/// This is the same rule, at the layer above, and `tools/provision-budget-check.py` keeps the two in
+/// step by reading the script rather than trusting this comment.
 pub(crate) const PROVISION_BUDGET: Duration = Duration::from_secs(900);
 
 /// How much longer the agent launch waits than provisioning is allowed to take.
@@ -648,18 +648,15 @@ impl Starting {
         let Some(dir) = path.parent() else {
             return false;
         };
-        let mut body = serde_json::json!({
-            "pid": std::process::id(),
-            "at": self.at,
-        });
-        if let Some(step) = self.step.get() {
-            body["step"] = step.key().into();
+        let body = crate::state::starts::Starting {
+            pid: Some(std::process::id().into()),
+            at: Some(self.at.clone()),
+            step: self.step.get().map(|step| step.key().to_string()),
+            now: self.now.borrow().clone(),
         }
-        if let Some(now) = self.now.borrow().as_deref() {
-            body["now"] = now.into();
-        }
+        .render();
         std::fs::create_dir_all(dir).is_ok()
-            && crate::util::write_atomic(path, dir, body.to_string().as_bytes()).is_ok()
+            && crate::util::write_atomic(path, dir, body.as_bytes()).is_ok()
     }
 
     /// The start has reached `step`: on the record for the board, and said on the start's own
@@ -705,7 +702,7 @@ impl Drop for Starting {
 const STARTING_AT_MOST: i64 = 60 * 60;
 
 fn starting_path(name: &str) -> Option<std::path::PathBuf> {
-    valid_name(name).then(|| skein_home().join("starts").join(format!("{name}.starting")))
+    valid_name(name).then(|| crate::state::starts::starting(&skein_home(), name))
 }
 
 /// Whether a start of this box is running now: its record is there, the process that wrote it is
@@ -714,19 +711,18 @@ pub fn start_in_progress(name: &str) -> bool {
     let Some(text) = starting_path(name).and_then(|p| std::fs::read_to_string(p).ok()) else {
         return false;
     };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Some(record) = crate::state::starts::Starting::parse(&text) else {
         return false;
     };
-    let young = v
-        .get("at")
-        .and_then(|a| a.as_str())
+    let young = record
+        .at
+        .as_deref()
         .and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok())
         .is_some_and(|t| {
             (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_seconds() < STARTING_AT_MOST
         });
-    let alive = v
-        .get("pid")
-        .and_then(|p| p.as_u64())
+    let alive = record
+        .pid
         .is_some_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
     young && alive
 }
@@ -774,16 +770,20 @@ fn answered_since(name: &str, path: &std::path::Path) -> bool {
 /// placed: the names the board adds to the placements, so a box being created, and a create that
 /// failed, each have a row.
 pub fn boxes_with_start_records() -> Vec<String> {
-    let Ok(dir) = std::fs::read_dir(skein_home().join("starts")) else {
+    let Ok(dir) = std::fs::read_dir(crate::state::starts::dir(&skein_home())) else {
         return Vec::new();
     };
     let mut names: Vec<String> = dir
         .flatten()
         .filter_map(|entry| {
             let file = entry.file_name().into_string().ok()?;
-            let name = file
-                .strip_suffix(".err")
-                .or_else(|| file.strip_suffix(".starting"))?;
+            let name = match crate::state::starts::of_file(&file)? {
+                (
+                    name,
+                    crate::state::starts::Kind::Failure | crate::state::starts::Kind::Starting,
+                ) => name,
+                (_, crate::state::starts::Kind::Step) => return None,
+            };
             valid_name(name).then(|| name.to_string())
         })
         .collect();
@@ -795,8 +795,8 @@ pub fn boxes_with_start_records() -> Vec<String> {
 /// The step a start record says it is on, whether or not its process still lives.
 fn recorded_step(name: &str) -> Option<StartStep> {
     let text = std::fs::read_to_string(starting_path(name)?).ok()?;
-    let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-    StartStep::parse(v.get("step")?.as_str()?)
+    let record = crate::state::starts::Starting::parse(&text)?;
+    StartStep::parse(record.step.as_deref()?)
 }
 
 /// Where a start running now is. `None` when no start is running, and while one is still in the
@@ -814,8 +814,7 @@ pub fn start_step_now(name: &str) -> Option<StartView> {
 /// What a start record says its step is doing this moment ([`StartView::now`]).
 fn recorded_now(name: &str) -> Option<String> {
     let text = std::fs::read_to_string(starting_path(name)?).ok()?;
-    let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-    Some(v.get("now")?.as_str()?.to_string())
+    crate::state::starts::Starting::parse(&text)?.now
 }
 
 /// Where this box's last start stopped, and what to do, beside [`start_failure_now`]'s reason and
@@ -847,7 +846,7 @@ pub fn last_failed_step(name: &str) -> Option<StartStep> {
 /// Where the step a failed start stopped at is kept, beside its reason. Its own file rather than a
 /// change to `<box>.err`, which older skeins wrote as plain text and a terminal still prints whole.
 fn failed_step_path(name: &str) -> Option<std::path::PathBuf> {
-    valid_name(name).then(|| skein_home().join("starts").join(format!("{name}.step")))
+    valid_name(name).then(|| crate::state::starts::step(&skein_home(), name))
 }
 
 fn remember_failed_step(name: &str, step: StartStep) {
@@ -942,7 +941,7 @@ const DESTROY_FORGETS_STARTS_SINCE: &str = "2026-12-14T17:59:44Z";
 ///
 /// One line per name, for the server's log.
 pub fn sweep_stale_start_records() -> Vec<String> {
-    let dir = skein_home().join("starts");
+    let dir = crate::state::starts::dir(&skein_home());
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };
@@ -951,9 +950,7 @@ pub fn sweep_stale_start_records() -> Vec<String> {
         let Ok(file) = entry.file_name().into_string() else {
             continue;
         };
-        let stem = [".err", ".step", ".starting"]
-            .iter()
-            .find_map(|suffix| file.strip_suffix(suffix));
+        let stem = crate::state::starts::of_file(&file).map(|(name, _)| name);
         if let Some(stem) = stem {
             files
                 .entry(stem.to_string())
@@ -1037,7 +1034,7 @@ pub fn sweep_stale_start_records() -> Vec<String> {
 /// Under `$SKEIN_HOME` rather than in the fleet, because a start that failed may never have reached
 /// the sandbox — the commonest failure of all is not being able to see it.
 fn start_failure_path(name: &str) -> Option<std::path::PathBuf> {
-    valid_name(name).then(|| skein_home().join("starts").join(format!("{name}.err")))
+    valid_name(name).then(|| crate::state::starts::failure(&skein_home(), name))
 }
 
 /// Keep why a start failed, for the terminal that will ask later. Public because the CLI fails
@@ -2952,192 +2949,6 @@ mod tests {
         );
     }
 
-    /// Every `timeout <n>` and `-lt <n>` in the provisioning script, summed.
-    ///
-    /// Bounds are written two ways and both have to be readable here. `timeout 120 sudo apt-get …`
-    /// states its number; `timeout "$sync_budget" bash …` names one, because the same number is
-    /// handed to the script it bounds and a second literal would be a second place to update. So the
-    /// plain `name=<n>` assignments are resolved first, and a bound this cannot read is an ERROR
-    /// rather than a zero — a silently unread bound is a bound that is not checked, which is the
-    /// whole failure this test exists to end.
-    ///
-    /// **The shared package install is read the way it runs** (src/package-install.sh, carried here
-    /// between marker lines). `_skein_bounded <n> …` is `timeout <n> …` where the image has it, so it
-    /// is counted as one. Its own body is `timeout "$@"`, whose bound is whatever each call passes,
-    /// so that body is not read again. And a function this script defines and never calls bounds
-    /// nothing it does: the kit carries `skein_npm_install` for the byte-for-byte copy and runs no
-    /// npm, and counting that would fail a budget on work that never happens. Any other body is
-    /// read line by line like the rest.
-    fn bounds_in(script: &str) -> Result<u64, String> {
-        let mut known: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
-        for line in script.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('#') {
-                continue;
-            }
-            if let Some((name, value)) = trimmed.split_once('=') {
-                let named =
-                    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                if named {
-                    if let Ok(n) = value.trim().parse::<u64>() {
-                        known.insert(name, n);
-                    }
-                }
-            }
-        }
-        let mut allows = 0u64;
-        let mut skipping = false;
-        for line in script.lines() {
-            if line.trim().starts_with('#') {
-                continue;
-            }
-            if skipping {
-                skipping = line != "}";
-                continue;
-            }
-            if let Some(function) = line.strip_suffix("() {") {
-                let named = !function.is_empty()
-                    && function
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_');
-                let called = || {
-                    script.lines().any(|other| {
-                        !other.trim().starts_with('#')
-                            && other != line
-                            && other.split_whitespace().any(|word| word == function)
-                    })
-                };
-                if named && (function == "_skein_bounded" || !called()) {
-                    skipping = true;
-                    continue;
-                }
-            }
-            let mut words = line.split_whitespace().peekable();
-            let mut before: Option<&str> = None;
-            while let Some(word) = words.next() {
-                let previous = before;
-                before = Some(word);
-                if word != "timeout" && word != "_skein_bounded" {
-                    continue;
-                }
-                // `command -v timeout` asks whether the tool exists and bounds nothing. That is the
-                // ONLY exemption, and it is spelled as narrowly as it is on purpose: the first
-                // version of this test allowed any word that did not look like command position,
-                // and quietly dropped `SKEIN_SYNC_BUDGET=$((sync_budget - 30)) timeout …` because
-                // the arithmetic tokenised badly. A guard against unread bounds that skips the ones
-                // it cannot parse is the bug wearing the fix's clothes. Everything else reaches the
-                // error below.
-                if previous == Some("-v") {
-                    continue;
-                }
-                // `timeout -k <n> <bound>`: the kill-after is time the script may ALSO spend —
-                // SIGTERM at `<bound>`, SIGKILL `<n>` later — so it is added rather than skipped.
-                // Skipping it would be the same bug the exemption above is written against: a
-                // guard against unread bounds that quietly drops the ones it cannot parse.
-                if words.peek().copied() == Some("-k") {
-                    words.next();
-                    let Some(after) = words.next() else { continue };
-                    match after.trim_matches('"').parse::<u64>() {
-                        Ok(n) => allows += n,
-                        Err(_) => {
-                            return Err(format!(
-                                "`timeout -k {after}` — this test cannot read that kill-after, so \
-                                 the total below is short by however long it is.\n  {}",
-                                line.trim()
-                            ))
-                        }
-                    }
-                }
-                let Some(raw) = words.peek().copied() else {
-                    continue;
-                };
-                let bare = raw
-                    .trim_matches('"')
-                    .trim_start_matches('$')
-                    .trim_matches(|c| c == '{' || c == '}');
-                if let Ok(n) = bare.parse::<u64>() {
-                    allows += n;
-                } else if let Some(n) = known.get(bare) {
-                    allows += n;
-                } else {
-                    return Err(format!(
-                        "`timeout {raw}` — this test cannot read that bound, so it is not counted \
-                         and the total below is short by however long it is. Write the number, or \
-                         set it as `name=<seconds>` in this script.\n  {}",
-                        line.trim()
-                    ));
-                }
-            }
-            // `while apt_busy && [ "$waited" -lt 240 ]` — the wait before it tries at all.
-            if line.contains("waited") {
-                if let Some((_, rest)) = line.split_once("-lt ") {
-                    if let Some(n) = rest
-                        .split_whitespace()
-                        .next()
-                        .and_then(|n| n.parse::<u64>().ok())
-                    {
-                        allows += n;
-                    }
-                }
-            }
-        }
-        Ok(allows)
-    }
-
-    /// The provisioning deadline outlasts everything the provisioning script allows itself.
-    ///
-    /// **Read out of the script, not restated here.** A deadline shorter than the callee's own
-    /// budget turns its answer into silence, and that is not hypothetical: the caller allowed 300s
-    /// while `skein-startup.sh` allows itself 600 — 240 waiting for the agent image's background
-    /// `apt` rather than racing it, then 120 to install, 120 to update, 120 to install again. A box
-    /// that started while apt was busy waited four minutes BY DESIGN, was killed at five, and the
-    /// start failed. It reads as a hung restart on a fleet where everything is working.
-    ///
-    /// Summing every bound is deliberately conservative — some are alternatives on one path — and
-    /// conservative is the right direction: being generous costs a start that takes longer to fail,
-    /// being tight costs this bug.
-    #[test]
-    fn the_provisioning_budget_outlasts_the_script() {
-        let allows = bounds_in(KIT_STARTUP_SH).unwrap_or_else(|why| panic!("{why}"));
-        assert!(
-            allows > 0,
-            "no bounded waits found in the provisioning script, so this test checks nothing — the \
-             shapes it reads (`timeout <n>` and `-lt <n>`) must have changed"
-        );
-        assert!(
-            PROVISION_BUDGET.as_secs() > allows,
-            "provisioning is given {}s and the script allows itself {allows}s. The shorter deadline \
-             wins, so the script is killed part-way through work it was told it had time for, and \
-             the start fails on a fleet where nothing is wrong.",
-            PROVISION_BUDGET.as_secs()
-        );
-    }
-
-    /// The three deadlines a box start depends on are in the one order that works.
-    ///
-    /// A start runs three clocks, and any pair inverted kills a start that was going to succeed:
-    ///
-    ///   the script's own bounds  <  the provisioning deadline  <  the agent launch's setup wait
-    ///
-    /// Both inversions have happened. `PROVISION_BUDGET` was 300s against a script allowing 600, and
-    /// `INITIAL_SETUP_WAIT` was 600s against a budget of 900 — and the second is worse than it looks,
-    /// because that wait OPENS FIRST: `start_box_inner` starts the session, reads the anchor, records
-    /// the placement, and provisions last, so the setup wait is already running down before
-    /// provisioning begins. Equal is not good enough; each has to outlast the one inside it.
-    #[test]
-    fn each_deadline_a_start_depends_on_outlasts_the_one_inside_it() {
-        let script = bounds_in(KIT_STARTUP_SH).unwrap_or_else(|why| panic!("{why}"));
-        let provisioning = PROVISION_BUDGET.as_secs();
-        let setup_wait = setup_wait_secs();
-        assert!(
-            script < provisioning && provisioning < setup_wait,
-            "the script allows itself {script}s, provisioning is given {provisioning}s, and the \
-             agent launch waits {setup_wait}s for the marker provisioning writes. They have to \
-             increase in that order — the innermost clock is the one doing the work, and whichever \
-             of the outer two fires first turns its answer into a failure on a healthy fleet."
-        );
-    }
-
     /// The launcher's start-id block, lifted rather than restated — a copy here could mint ids the
     /// real launcher does not.
     fn launcher_writes_start_id(tmp: &std::path::Path) -> String {
@@ -3211,7 +3022,7 @@ mod tests {
     ///
     /// A box's /tmp is `$root/tmp` on disk and a restart keeps it, so both markers of the previous
     /// start are still there when the next start's setup wait opens — and that wait opens BEFORE
-    /// provisioning runs (see `each_deadline_a_start_depends_on_outlasts_the_one_inside_it`).
+    /// provisioning runs (`tools/provision-budget-check.py` holds the order).
     /// Observed live as the bare-name failure this drives: a box whose provisioning timed out came
     /// up "working", its wait satisfied by the ready marker of the start before.
     ///
@@ -3987,7 +3798,7 @@ mod tests {
             serde_json::json!({ "fleet_sandbox": "skein-fleet" }).to_string(),
         )
         .unwrap();
-        let starts = home.join("starts");
+        let starts = crate::state::starts::dir(&home);
         std::fs::create_dir_all(&starts).unwrap();
         let age = |file: &str, at: std::time::SystemTime| {
             std::fs::File::options()

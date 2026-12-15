@@ -12,33 +12,13 @@ use super::*;
 // servers — so what is asserted is the narrow claim as well as the broad one: `$tree` is trusted,
 // and no other `projects` key appears or changes, and nothing else in the file is lost.
 
-/// Run the launcher's trust block against one fixture home and tree, as a box start runs it.
-///
-/// `login_life` is defined alongside, although the block does not call it today: if somebody puts
-/// the block behind the login guard, the harness runs that guard as the launcher would rather than
-/// failing on a missing function, and the no-login cases below say what went wrong.
+/// Run `skein box-start`'s trust step against one fixture home and tree, as a box start runs it.
+/// It is not behind the login: the no-login cases below say so if it ever is.
 fn run_trust_block(home: &Path, tree: &Path) -> std::process::Output {
-    let block = launcher_block(
-        "if command -v python3 >/dev/null 2>&1 && [ -d \"$tree\" ]",
-        "fi",
-    );
-    assert!(
-        block.contains("hasTrustDialogAccepted"),
-        "the lifted block no longer writes the key Claude Code's trust dialog is gated on, so this \
-         harness is running something that cannot answer the question it was written for"
-    );
-    let life = launcher_block("login_life() {", "}");
-    Command::new("bash")
-        .arg("-c")
-        .arg(format!(
-            // `home_at` is the name the launcher writes through once it holds the directory open
-            // (SKEIN-1287); here the plain path stands in for the held one.
-            "set -uo pipefail\nhome='{}'\nhome_at=\"$home\"\ntree='{}'\n{life}\n{block}",
-            home.display(),
-            tree.display()
-        ))
-        .output()
-        .expect("bash runs the launcher's trust block")
+    let home_at = super::onboarding::held(home);
+    super::onboarding::said_by(|tell| {
+        skein::fleet::boxstart::say_trust("skein-test", &home_at, &tree.to_string_lossy(), tell)
+    })
 }
 
 /// What `~/.claude.json` says about trust for `path`, for a home that has one.
@@ -73,9 +53,6 @@ type BeforeOf = fn(&str, &str) -> Option<String>;
 ///     no-credential cases fail `a box with no login must still have its tree trusted`.
 #[test]
 fn the_tree_skein_cloned_is_trusted_and_no_other_path_is() {
-    if !have("python3") {
-        return skip("the launcher writes this key with python3, and there is none here");
-    }
     const LOGIN: &str = r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r"}}"#;
     let dir = scratch_named("trust");
     // The fixture's box root, tree and home, laid out as the launcher lays out a real one.
@@ -302,9 +279,6 @@ fn the_tree_skein_cloned_is_trusted_and_no_other_path_is() {
 /// said); the exit 3 given whatever happened (the box whose `/` was never trusted is told it was).
 #[test]
 fn a_trusted_root_is_turned_off_at_the_start_and_said_once() {
-    if !have("python3") {
-        return skip("the launcher writes this key with python3, and there is none here");
-    }
     let dir = scratch_named("untrust-root");
     for (n, tree_trusted) in [false, true].into_iter().enumerate() {
         let at = dir.join(format!("box-{n}"));

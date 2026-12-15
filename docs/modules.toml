@@ -598,7 +598,9 @@ depends_on = ["util"]
 # credential out of a log on its way to the transport, and there is no transport and no token.
 # `scope` for one word, its verb (SKEIN-1898): `Place::enter` runs `skein scope-signals` after the
 # hop, and the verb is spelled once, where the helper reads it. `scope` depends on nothing.
-depends_on = ["config", "scope", "util"]
+# `state` for the placement record: its path and its format, `PlaceRecord` and `Purpose`, are
+# `state::places`'s, and this module writes, reads and sweeps them (SKEIN-1974).
+depends_on = ["config", "scope", "state", "util"]
 
 [current.ports]
 # Where a box's port claims are kept (SKEIN-1880). `util` alone, for the fleet root, so the queue's
@@ -697,6 +699,8 @@ depends_on = ["boxfile", "reports", "repos", "state", "util"]
 # `Secret` from the moment it is one: it reaches git only through `Command::env`, the sanctioned
 # channel `tools/secret-check.py` reads for. Carried as a `&str` it would be a credential with a
 # `Debug`. `secret` is a leaf that reaches nothing, so no cycle forms.
+# `state` for where a removed repo's boxes keep their declared state and placement records
+# (`state::declared`, `state::places`, SKEIN-1974).
 depends_on = [
   "boxfile",
   "config",
@@ -707,6 +711,7 @@ depends_on = [
   "runtime",
   "sbx",
   "secret",
+  "state",
   "tracking",
   "util",
 ]
@@ -865,7 +870,9 @@ depends_on = ["boxfile", "fleet", "place", "repos", "util"]
 # `place` for `place_records`, the one reader of every box's placement record: the migrate plan
 # sizes each placed box's carry from it, and it moved from `fleet` to `place` so every reader of
 # the directory says what it could not read (SKEIN-360).
-depends_on = ["apiauth", "config", "fence", "fleet", "gitgate", "kit", "operation", "place", "repos", "secret", "tracking", "util", "warden_client"]
+# `state` for where a box's placement record and declared state are, which a move counts, carries
+# and leaves behind (`state::places`, `state::declared`, SKEIN-1974).
+depends_on = ["apiauth", "config", "fence", "fleet", "gitgate", "kit", "operation", "place", "repos", "secret", "state", "tracking", "util", "warden_client"]
 
 [current.operation]
 # The primitive is a shape — desired, a tri-state check, a printable recipe, a class — and every

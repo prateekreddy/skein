@@ -115,5 +115,4 @@ use environment::with_launch_env;
 use fixture::*;
 use lifecycle::*;
 use onboarding::*;
-use sudo::*;
 use trust::*;
