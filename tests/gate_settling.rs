@@ -19,7 +19,7 @@
 mod common;
 
 use common::{env_lock, env_pins, EnvPins, Scratch};
-use skein::fleet::{disturbing, fleet_disk_usage, Remembered};
+use skein::fleet::{disturbing, ensure_box_session, fleet_disk_usage, fleet_liveness, Remembered};
 use std::path::PathBuf;
 
 const BOX: &str = "gate-box";
@@ -107,5 +107,103 @@ fn a_panic_inside_an_act_still_settles_what_it_disturbed() {
     assert!(
         !after.contains_key(BOX),
         "a panic left the disk gate remembering a box that is gone: {after:?}"
+    );
+}
+
+/// A relaunch that fails **after its launch** still settles liveness (SKEIN-1893).
+///
+/// `ensure_box_session` brings back a box whose tmux server is gone. Its settle used to be a bare
+/// invalidate after the placement record was written, so the `?`s between the launch and the record
+/// — the anchor unread, the stamp refused, the record unwritten — all left before it, with a new
+/// server running that the sweep had last seen dead. The next board read then served "stopped",
+/// and the next attach went through the relaunch again.
+///
+/// The launch here is the seam's: it brings up a listener on the box's socket, which is what the
+/// sweep asks for a box with no stamped anchor, and then prints no `SKEIN_ANCHOR`, so the step after
+/// it fails. **What makes this fail**: the settle after the record instead of around the stretch
+/// from the launch on — the read below is then the warm "dead" answer from before.
+#[test]
+fn a_relaunch_that_fails_after_its_launch_still_settles_liveness() {
+    const RELAUNCHED: &str = "relaunch-box";
+    let _env = env_lock();
+    let root = Scratch::temp("skein-gate-relaunch");
+    let fleet = root.join("boxes");
+    let mut pins = env_pins();
+    pins.set("SKEIN_HOME", root.join("skein"))
+        .set("SKEIN_FLEET_ROOT", &fleet)
+        // Docker and the cgroup tree are not what this asserts, and the launch names both.
+        .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
+        .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+    std::fs::create_dir_all(root.join("skein")).unwrap();
+    std::fs::write(
+        root.join("skein").join("config.json"),
+        r#"{ "fleet_sandbox": "skein-fleet" }"#,
+    )
+    .unwrap();
+    let dir = fleet.join(RELAUNCHED);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("session.sock");
+    // No stamp, so the sweep decides this box by its socket, which nothing is listening on yet.
+    skein::place::record_place(
+        RELAUNCHED,
+        &skein::place::PlaceRecord {
+            sandbox: "skein-fleet".into(),
+            home: dir.join("home").to_string_lossy().into_owned(),
+            tree: dir.join("tree").to_string_lossy().into_owned(),
+            sock: sock.to_string_lossy().into_owned(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // It belongs to no repository, and an uncovered box is refused a relaunch unless allowed.
+    let name = skein::util::Name::new(RELAUNCHED).unwrap();
+    skein::fleet::allow_uncovered(&name, true).unwrap();
+
+    let listening = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let held = listening.clone();
+    let launched_at = sock.clone();
+    let _stood_in = skein::place::seam::install(Box::new(move |argv: &[String]| {
+        let all = argv.join(" ");
+        let answer = if all.contains("tree=0; sess=0") {
+            // A tree and no session: the relaunch is owed.
+            "echo 10"
+        } else if all.contains("SKEIN_FLEET_LIMITS") {
+            // The launch: a server comes up, and the launcher's report never names its anchor.
+            *held.lock().unwrap() =
+                Some(std::os::unix::net::UnixListener::bind(&launched_at).expect("a listener"));
+            "echo launched"
+        } else {
+            ":"
+        };
+        Some(vec![
+            "sh".to_string(),
+            "-c".into(),
+            format!("cat >/dev/null; {answer}"),
+        ])
+    }));
+
+    // Nothing remembered from the previous test, then warm and right: the box is down.
+    disturbing(&[Remembered::BoxLiveness], || {});
+    assert_eq!(
+        fleet_liveness().get(RELAUNCHED),
+        Some(&false),
+        "the gate must start warm and right: nothing is listening on the box's socket"
+    );
+
+    let failed = ensure_box_session(&name);
+    assert!(
+        failed.is_err(),
+        "the step after the launch was meant to fail: {failed:?}"
+    );
+    assert!(
+        listening.lock().unwrap().is_some(),
+        "the launch never ran, so nothing below is about a step after it: {failed:?}"
+    );
+
+    // One read, and no forget in between.
+    assert_eq!(
+        fleet_liveness().get(RELAUNCHED),
+        Some(&true),
+        "a relaunch that failed after its launch left the gate saying the box is down"
     );
 }
