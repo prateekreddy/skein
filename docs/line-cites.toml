@@ -265,7 +265,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"app_problem\": skein::gitgate::app_credentials().err().unwrap_or_default(),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/health.rs:45"]
+["src/bin/skein-server/health.rs:42"]
 line = "let why = format!("
 cited_by = ["docs/recovery-survey.md"]
 

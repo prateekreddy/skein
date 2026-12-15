@@ -67,10 +67,9 @@ pub fn switch_set() -> bool {
 
 /// Is this process running under the fleet's doorway — the cockpit, or something it started?
 ///
-/// **Not `SKEIN_IN_FLEET`, which is the obvious answer and a dead one.** `deployment::in_fleet()`
-/// was removed at SKEIN-576 — skein stands inside the sandbox it manages now, so there is no second
-/// deployment to tell apart — and the variable went with it at SKEIN-643. Nothing in this tree sets
-/// it any longer: `grep -rn SKEIN_IN_FLEET . --exclude-dir=.git` is 11 lines and every one of them
+/// **Not `SKEIN_IN_FLEET`, which is the obvious answer and a dead one.** skein stands inside the
+/// sandbox it manages, so there is no second deployment to tell apart, and nothing in this tree sets
+/// that variable (SKEIN-643): `grep -rn SKEIN_IN_FLEET . --exclude-dir=.git` is 11 lines and every one of them
 /// is a comment, with `fleet::start_server` passing the doorway `SKEIN_HOME` and nothing else. A
 /// fleet created before that commit still carries it, which is exactly the trap: gating on it would
 /// look right on such a machine and refuse nothing at all on a fleet created today.
