@@ -949,7 +949,7 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        env.set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&home));
         let inputs = crate::place::WallsBorn {
             fleet_root: "/boxes".into(),
             root: "/boxes/web-main".into(),
