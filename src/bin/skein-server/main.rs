@@ -303,6 +303,24 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         }
         Err(e) => eprintln!("skein: the sweep of stale start records stopped: {e}"),
     }
+    // **Package decisions from before they were filed per box, moved under their box**, and old
+    // token-usage counts nobody can place, dropped (SKEIN-1513). Both a no-op once none is left.
+    match tokio::task::spawn_blocking(|| {
+        let mut said = skein::substrate::file_old_decisions();
+        said.extend(skein::probes::drop_old_usage_offsets());
+        said
+    })
+    .await
+    {
+        Ok(said) => {
+            for line in said {
+                eprintln!("skein: {line}");
+            }
+        }
+        Err(e) => {
+            eprintln!("skein: the move of old package decisions and usage counts stopped: {e}")
+        }
+    }
     // Bring an existing fleet sandbox into line with this binary: it keeps the launcher and the
     // ceilings it was last given, and an upgrade that changes what skein passes the launcher stops
     // every box in that fleet starting until the copy out there is replaced. A restart is the only

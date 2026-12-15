@@ -55,20 +55,10 @@ mkdir -p "$off_dir" 2>/dev/null || exit 0
 key="$(printf '%s' "$transcript" | cksum 2>/dev/null | cut -d' ' -f1)"
 [ -n "$key" ] || exit 0
 off_file="$off_dir/$vmid.$key"
-legacy_off="$off_dir/$vmid"
 
 total_lines=$(wc -l < "$transcript" 2>/dev/null || echo 0)
 case "$total_lines" in '' | *[!0-9]*) total_lines=0 ;; esac
-if [ -f "$off_file" ]; then
-  prev=$(cat "$off_file" 2>/dev/null || echo 0)
-elif [ -f "$legacy_off" ]; then
-  # A box upgraded mid-session: the old per-box count most likely belongs to this transcript, so
-  # take it once rather than re-logging the whole session, and retire it.
-  prev=$(cat "$legacy_off" 2>/dev/null || echo 0)
-  rm -f "$legacy_off" 2>/dev/null || true
-else
-  prev=0
-fi
+prev=$(cat "$off_file" 2>/dev/null || echo 0)
 case "$prev" in '' | *[!0-9]*) prev=0 ;; esac
 if [ "$total_lines" -lt "$prev" ]; then
   # The transcript got shorter, so it was rewritten in place: start counting from where it is now
