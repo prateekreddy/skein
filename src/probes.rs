@@ -276,6 +276,33 @@ fn plugin_probe_scripts() -> [(&'static str, &'static str); 12] {
 /// The file under the plugin's `probe/` that holds [`probe_revision`].
 pub(crate) const PROBE_REVISION: &str = "probe-revision";
 
+/// The file under the plugin's `probe/` that holds [`runtime_manifest`].
+pub(crate) const RUNTIMES_TSV: &str = "runtimes.tsv";
+
+/// One row per [`RUNTIME_ADAPTERS`] entry, tab-separated: id, label, executable, instruction file
+/// and instruction override. The kit reads it to find the selected runtime's instruction file and
+/// which runtimes the box can run; `sandbox-bootstrap.sh` reads it to refresh every runtime's
+/// guidance.
+///
+/// Installed in the plugin as [`RUNTIMES_TSV`], read-only to every box. It was the store's
+/// `skein/runtimes.tsv`, which every box of the repo could rewrite to decide what a sibling's
+/// start did with its runtime (SKEIN-1962).
+pub(crate) fn runtime_manifest() -> String {
+    RUNTIME_ADAPTERS
+        .iter()
+        .map(|runtime| {
+            format!(
+                "{}\t{}\t{}\t{}\t{}\n",
+                runtime.info.id,
+                runtime.info.label,
+                runtime.info.executable,
+                runtime.instruction_file,
+                runtime.instruction_override
+            )
+        })
+        .collect()
+}
+
 /// Content-derived revision for lifecycle *wiring* loaded when an agent starts. Probe scripts live
 /// on the shared mount and update in place, so hashing their bodies made harmless docs/implementation
 /// edits demand agent restarts. Only generated hook configuration belongs here — the store's
@@ -409,26 +436,10 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
     // The hook revision is the plugin's now ([`PROBE_REVISION`], SKEIN-1954), and nothing reads a
     // store's old copy, which every box of the repo could rewrite; it goes.
     let _ = fs::remove_file(skein_dir.join("probe-revision"));
-    let runtime_manifest = RUNTIME_ADAPTERS
-        .iter()
-        .map(|runtime| {
-            format!(
-                "{}\t{}\t{}\t{}\t{}",
-                runtime.info.id,
-                runtime.info.label,
-                runtime.info.executable,
-                runtime.instruction_file,
-                runtime.instruction_override
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    write_atomic(
-        &skein_dir.join("runtimes.tsv"),
-        &skein_dir,
-        runtime_manifest.as_bytes(),
-    )?;
+    // The runtime manifest is the plugin's now ([`RUNTIMES_TSV`], SKEIN-1962), and nothing reads a
+    // store's old copy, where any box of the repo could choose which runtime's guidance a sibling's
+    // start wrote and which runtimes its boot report claimed; it goes.
+    let _ = fs::remove_file(skein_dir.join(RUNTIMES_TSV));
 
     Ok(())
 }
@@ -701,6 +712,11 @@ pub fn plugin_install_under(fleet_root: &str) -> Vec<(String, String)> {
         out.push((
             format!("{dir}/{PLUGIN_PROBE_DIR}/{PROBE_REVISION}"),
             format!("{}\n", probe_revision()),
+        ));
+        // And the runtime manifest the kit and `sandbox-bootstrap.sh` read (SKEIN-1962).
+        out.push((
+            format!("{dir}/{PLUGIN_PROBE_DIR}/{RUNTIMES_TSV}"),
+            runtime_manifest(),
         ));
     }
     // What a box runs as it starts (SKEIN-1149): the turn-state variant only,

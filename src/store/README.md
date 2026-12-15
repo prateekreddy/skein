@@ -117,6 +117,9 @@ Managed by skein (don't edit):
     skein/handoff-snapshots/ no longer written or read: what wrote it is deleted (SKEIN-1289),
                    and a takeover's snapshot goes into the replacement box's host-only state
                    directory instead (SKEIN-1258). One left on disk is old data, safe to inspect.
+    skein/runtimes.tsv  no longer written or read (SKEIN-1962): the runtime manifest is skein's
+                   read-only plugin's, beside the helpers that read it. skein deletes a store's
+                   old copy when it provisions the store.
     skein/boot/, skein/launch/, skein/probe-revision   no longer written or read (SKEIN-1954).
                    The kit's boot report is in the box's own reports, which no other box can
                    write; the hook revision is skein's read-only plugin's; the launch spec is in

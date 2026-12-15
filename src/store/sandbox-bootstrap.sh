@@ -43,8 +43,10 @@ bash "$shared_home" "$store" || exit 1
 
 # Materialise each runtime's native durable-instruction file. This hook self-heals older boxes; the
 # kit performs the same step before a newly-created agent starts. No prompt-hook context is emitted.
+# The manifest is the one beside this script, in skein's read-only plugin, not the store's, which
+# every box of the repo could rewrite (SKEIN-1962).
 agent_guide="$here/agent-guide.sh"
-runtime_manifest="$store/skein/runtimes.tsv"
+runtime_manifest="$here/runtimes.tsv"
 if [ -r "$agent_guide" ] && [ -r "$runtime_manifest" ]; then
   while IFS="$(printf '\t')" read -r runtime_id runtime_label runtime_exe instruction_file instruction_override; do
     [ -n "$instruction_file" ] || continue

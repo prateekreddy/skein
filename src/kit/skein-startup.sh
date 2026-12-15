@@ -581,12 +581,16 @@ skein_step "writing the agent's guide"
 agent_guide_state="failed"
 instruction_file=""
 instruction_override=""
-if [ -r "$store/skein/runtimes.tsv" ]; then
+# The runtime manifest is skein's, beside these helpers and read-only to every box (SKEIN-1962): the
+# store's `skein/runtimes.tsv` was every box of the repo's to rewrite, and so to choose which
+# runtime's guidance a sibling's start wrote and which runtimes its boot report claimed.
+runtimes="$skein_probe/runtimes.tsv"
+if [ -r "$runtimes" ]; then
   # A spec can name a runtime this build no longer has (a box created as Codex, SKEIN-1511). The host
   # starts such a box on the fleet's default, so its guidance is the first row's rather than none.
-  if [ -n "$selected_agent" ] && ! cut -f1 "$store/skein/runtimes.tsv" | grep -Fxq -- "$selected_agent"; then
-    echo "[skein-kit] this box was created for $selected_agent, which skein no longer runs; using $(head -n 1 "$store/skein/runtimes.tsv" | cut -f1)" >&2
-    selected_agent="$(head -n 1 "$store/skein/runtimes.tsv" | cut -f1)"
+  if [ -n "$selected_agent" ] && ! cut -f1 "$runtimes" | grep -Fxq -- "$selected_agent"; then
+    echo "[skein-kit] this box was created for $selected_agent, which skein no longer runs; using $(head -n 1 "$runtimes" | cut -f1)" >&2
+    selected_agent="$(head -n 1 "$runtimes" | cut -f1)"
   fi
   while IFS="$(printf '\t')" read -r runtime_id runtime_label runtime_exe runtime_instruction runtime_override; do
     if [ "$runtime_id" = "$selected_agent" ]; then
@@ -594,7 +598,7 @@ if [ -r "$store/skein/runtimes.tsv" ]; then
       instruction_override="$runtime_override"
       break
     fi
-  done < "$store/skein/runtimes.tsv"
+  done < "$runtimes"
 fi
 if [ -n "$instruction_file" ] && [ -r "$skein_probe/agent-guide.sh" ] \
   && bash "$skein_probe/agent-guide.sh" "$store" "$instruction_file" "$instruction_override"; then
@@ -679,7 +683,7 @@ if [ -n "$boot_reports" ]; then
   jqp="false"; command -v jq >/dev/null 2>&1 && jqp="true"
   tmuxp="false"; command -v tmux >/dev/null 2>&1 && tmuxp="true"
   cap=""
-  if [ -r "$store/skein/runtimes.tsv" ]; then
+  if [ -r "$runtimes" ]; then
     while IFS="$(printf '\t')" read -r runtime_id runtime_label runtime_exe runtime_instruction runtime_override; do
       [ -n "$runtime_id" ] && [ -n "$runtime_exe" ] || continue
       if [ "$runtime_id" = "$selected_agent" ] \
@@ -688,7 +692,7 @@ if [ -n "$boot_reports" ]; then
         [ -n "$cap" ] && cap="$cap,"
         cap="$cap$runtime_id"
       fi
-    done < "$store/skein/runtimes.tsv"
+    done < "$runtimes"
   fi
   # The hook wiring this start loads, as skein installed it beside these helpers, read-only to every
   # box (`probes::plugin_install`): the store's copy was every box of the repo's to rewrite.
