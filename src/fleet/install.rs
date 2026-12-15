@@ -1158,7 +1158,11 @@ mod tests {
         // the volume discovery has always used `awk` — but that ran after the build, so a run that
         // stopped at `build` never reached it. The gate runs before the toolchain, which is what
         // makes them part of what the image must already have.
-        for name in ["bash", "mkdir", "cp", "mv", "chmod", "sleep", "awk", "sed"] {
+        // `rm`, `ln` and `readlink` joined it with releases (SKEIN-1557): coreutils, the package
+        // `cp` and `mv` come from, so no image that has those lacks them.
+        for name in [
+            "bash", "mkdir", "cp", "mv", "chmod", "sleep", "awk", "sed", "rm", "ln", "readlink",
+        ] {
             std::os::unix::fs::symlink(real(name), sys.join(name)).unwrap();
         }
         let path = format!("{}:{}", bin.display(), sys.display());
@@ -1608,6 +1612,8 @@ mod tests {
         // message. All base-image programs, none of them stubbable without testing the stub.
         for name in [
             "bash", "mkdir", "cp", "mv", "chmod", "sleep", "awk", "sort", "grep", "sed", "cat",
+            // With releases (SKEIN-1557); coreutils, beside `cp` and `mv`.
+            "rm", "ln", "readlink",
         ] {
             std::os::unix::fs::symlink(real(name), sys.join(name)).unwrap();
         }
