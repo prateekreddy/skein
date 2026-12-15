@@ -42,8 +42,11 @@
 # A disk ask is never held, reminded or started on a file that predates a removal (2026-11-13). skein
 # measures the box's disk every five minutes and lists its items as often, so in the minute after
 # the agent clears something the file still asks for it, by path. When anything skein listed in this
-# box is no longer there, the hooks say nothing about disk and record nothing, and skein's next file,
-# a minute away at most, measures afresh and names only what is left.
+# box is no longer there, the hooks say nothing about disk and record nothing, and skein's next look
+# measures afresh and names only what is left. It measures afresh at its next look too when the box
+# asks (`measure-disk` in its package drop-box, which `skein_clean` and `skein_resources` with
+# `measure: "disk"` write, SKEIN-1870); a removal skein never listed is still counted until then.
+# The file's `disk.measured_at` says when the figure was taken.
 #
 # It never stops, kills or slows anything, and a hold never repeats: a deny that repeated would trap
 # an agent that cannot comply, and the kernel's limits hold whether or not the agent acts.
