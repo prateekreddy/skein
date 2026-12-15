@@ -297,7 +297,7 @@ fn setup_wait_script(markers: &str, wait_secs: u64) -> String {
 ///   * `SKEIN_STORE`     — the repo's store, a directory inside the mounted workspace rather than
 ///     a mount of its own;
 ///   * `WORKSPACE_DIR`   — the box's checkout, which is not this process's cwd;
-///   * `SKEIN_BRANCH` and `SKEIN_AGENT` — the branch and the runtime of the box's launch spec
+///   * `SKEIN_BRANCH` and `SKEIN_BOX_AGENT` — the branch and the runtime of the box's launch spec
 ///     (`repos::launch_spec`), which skein keeps where no box can write it (SKEIN-1954). The kit
 ///     read them from the store's `skein/launch/<box>.json`, which every box of the repo can.
 ///
@@ -306,7 +306,7 @@ fn setup_wait_script(markers: &str, wait_secs: u64) -> String {
 pub fn provision_script(name: &Name, store: &str) -> String {
     format!(
         "SKEIN_PROVISION=1 SKEIN_BOX={name_q} SKEIN_STORE={store_q} WORKSPACE_DIR={tree_q} \
-         SKEIN_BRANCH={branch_q} SKEIN_AGENT={agent_q} bash {script_q}",
+         SKEIN_BRANCH={branch_q} SKEIN_BOX_AGENT={agent_q} bash {script_q}",
         name_q = sh_quote(name),
         branch_q = sh_quote(&crate::repos::launch_spec_branch(name).unwrap_or_default()),
         agent_q = sh_quote(&crate::repos::launch_spec_agent(name).unwrap_or_default()),

@@ -109,7 +109,7 @@ fi
 # was every box of the repo's to write, so a sibling could choose the branch this box checks out
 # and the agent it starts (SKEIN-1954). skein keeps the spec in its own home now.
 branch="$(printenv SKEIN_BRANCH 2>/dev/null || true)"
-selected_agent="$(printenv SKEIN_AGENT 2>/dev/null || true)"
+selected_agent="$(printenv SKEIN_BOX_AGENT 2>/dev/null || true)"
 [ -n "$branch" ] || echo "[skein-kit] no branch from provisioning — staying on the clone's default branch" >&2
 
 # Check out the branch skein recorded for this box (creating it if it's new) — but ONLY on

@@ -112,7 +112,7 @@ done
 tree="$1"; store="$2"; root="$3"; shift 3
 export HOME="$tree/.home-b"; m="$tree/.tmp-b"; mkdir -p "$HOME" "$m"
 SKEIN_STARTUP_MARKERS="$m" SKEIN_PROVISION=1 SKEIN_BOX=web-main SKEIN_STORE="$store" \
-  WORKSPACE_DIR="$tree" SKEIN_AGENT=claude bash "$root/.skein/skein-startup.sh" </dev/null >"$m/kit.out" 2>&1
+  WORKSPACE_DIR="$tree" SKEIN_BOX_AGENT=claude bash "$root/.skein/skein-startup.sh" </dev/null >"$m/kit.out" 2>&1
 echo "kit $?"
 cd "$tree" || exit 1
 # Pointed at a tmux socket of this fixture's own, where there is none, so nothing it starts can
@@ -416,7 +416,7 @@ done
 tree="$1"; store="$2"; root="$3"
 export HOME="$tree/../home-b"; m="$tree/../tmp-b"; mkdir -p "$HOME" "$m"
 SKEIN_STARTUP_MARKERS="$m" SKEIN_PROVISION=1 SKEIN_BOX=web-two SKEIN_STORE="$store" \
-  WORKSPACE_DIR="$tree" SKEIN_AGENT=claude bash "$root/.skein/skein-startup.sh" </dev/null >"$m/kit.out" 2>&1
+  WORKSPACE_DIR="$tree" SKEIN_BOX_AGENT=claude bash "$root/.skein/skein-startup.sh" </dev/null >"$m/kit.out" 2>&1
 echo "kit $?"
 cd "$tree" || exit 1
 for file in .claude/settings.json .claude/settings.local.json; do
@@ -667,7 +667,7 @@ tree="$1"; home="$2"; root="$3"; store="$4"
 unset SKEIN_STORE
 export HOME="$home"; m="$home/.tmp"; mkdir -p "$HOME" "$m"
 SKEIN_STARTUP_MARKERS="$m" SKEIN_PROVISION=1 SKEIN_BOX=web-main WORKSPACE_DIR="$tree" \
-  SKEIN_AGENT=claude bash "$root/.skein/skein-startup.sh" </dev/null >"$m/kit.out" 2>&1
+  SKEIN_BOX_AGENT=claude bash "$root/.skein/skein-startup.sh" </dev/null >"$m/kit.out" 2>&1
 echo "kit $?"
 cat "$m/kit.out"
 awk '{print $5}' /proc/self/mountinfo | grep -qxF "$store" && echo "store is a mount"

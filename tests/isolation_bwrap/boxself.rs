@@ -119,7 +119,7 @@ tree="$1"; probe="$2"; home="$3"; guide="$4"; import="$5"; refresh="$6"; kit="$7
 export HOME="$home" SKEIN_BOX=web-main SANDBOX_VM_ID=skein-fleet CLAUDE_PROJECT_DIR="$tree"
 # The sandbox's own, which skein does not let into a box (`place::INHERITED_ENV`); left set,
 # the tracker's scripts would take it for the project.
-unset SKEIN_STORE SKEIN_TMUX_SOCK SKEIN_STATE WORKSPACE_DIR SKEIN_BRANCH SKEIN_AGENT
+unset SKEIN_STORE SKEIN_TMUX_SOCK SKEIN_STATE WORKSPACE_DIR SKEIN_BRANCH SKEIN_BOX_AGENT
 mkdir -p "$HOME/.tmp"
 printf '%s\n%s\n' '{"type":"user","message":{"role":"user","content":"hi"}}' \
   '{"type":"assistant","message":{"usage":{"input_tokens":9,"output_tokens":3},"content":[{"type":"text","text":"done"}]}}' \
@@ -128,7 +128,7 @@ printf 'something of mine\n' > "$HOME/imported-thing.md"
 cd "$tree" || exit 1
 if [ "$kit" = kit ]; then
   SKEIN_STARTUP_MARKERS="$HOME/.tmp" SKEIN_PROVISION=1 WORKSPACE_DIR="$tree" SKEIN_STORE="$store" \
-    SKEIN_AGENT=claude bash "$(dirname "$(dirname "$probe")")/skein-startup.sh" </dev/null >"$HOME/kit.out" 2>&1
+    SKEIN_BOX_AGENT=claude bash "$(dirname "$(dirname "$probe")")/skein-startup.sh" </dev/null >"$HOME/kit.out" 2>&1
   echo "kit $?"
   # The kit records the store it was given, as the launcher does; taken away, so the scripts below
   # have only the link, the fallback this run is for.

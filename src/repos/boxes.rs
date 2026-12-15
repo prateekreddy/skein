@@ -473,7 +473,7 @@ mod tests {
         );
         assert!(
             provision.contains(&format!("SKEIN_BRANCH={}", sh_quote("feat/real")))
-                && provision.contains(&format!("SKEIN_AGENT={}", sh_quote("claude"))),
+                && provision.contains(&format!("SKEIN_BOX_AGENT={}", sh_quote("claude"))),
             "provisioning does not hand the kit skein's own spec: {provision}"
         );
 

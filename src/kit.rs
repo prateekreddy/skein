@@ -1288,7 +1288,7 @@ mod tests {
                 .env("SKEIN_STORE", &self.store)
                 .env("WORKSPACE_DIR", &self.tree)
                 .env("SKEIN_BRANCH", "")
-                .env("SKEIN_AGENT", &self.agent)
+                .env("SKEIN_BOX_AGENT", &self.agent)
                 .env("SKEIN_STARTUP_MARKERS", self.dir.join("markers"))
                 .stdin(std::process::Stdio::null())
                 .output()
