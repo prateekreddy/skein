@@ -473,7 +473,9 @@ await check("everything the page asks for is its own server's, and the server ha
   const missing = asked.filter(a => a.status === 404).map(a => new URL(a.url).pathname);
   if (missing.length) throw new Error(`the server has no ${[...new Set(missing)].join(", ")}`);
   const routes = new Set(asked.map(a => new URL(a.url).pathname.replace(/^\/api\/boxes\/[^/]+\//, "/api/boxes/*/")));
-  for (const want of ["/vendor/cockpit.js", "/api/boxes", "/api/queue", "/api/events", "/api/boxes/*/terminal"]) {
+  // The Inbox comes on the stream's `queue` event (SKEIN-1523), and `/api/queue` is asked only
+  // after an answer or when the page fell behind, so it is not a route every page load asks.
+  for (const want of ["/vendor/cockpit.js", "/api/boxes", "/api/events", "/api/boxes/*/terminal"]) {
     if (!routes.has(want)) throw new Error(`the page never asked ${want}, so this check saw too little: ${[...routes].join(" ")}`);
   }
 });
