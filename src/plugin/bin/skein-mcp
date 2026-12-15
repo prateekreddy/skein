@@ -15,7 +15,9 @@
 #                     limits are the ceiling, and this is only how the agent sees what it is holding.
 #                     With `restart`, it also writes the box's one ask about itself: restart me onto
 #                     the rolled-out versions once this turn ends (SKEIN-1372), into its own
-#                     package drop-box.
+#                     package drop-box. With `measure: "disk"`, the file there that has skein
+#                     measure the box's disk at its next look (SKEIN-1870); `skein_clean` writes it
+#                     too, after a removal.
 #   skein_top         the old name of `skein_resources` with `by` (SKEIN-1611): the same listing on
 #                     its own, and a line pointing at the new name. It answers for one release.
 #   skein_repo        this box's repo's boxes, each with its worktrees and their branches, lane
@@ -205,7 +207,42 @@ def resources(args):
     return out
 
 
+def ask_measure():
+    """Ask skein to measure this box's disk again on its next look rather than within five
+    minutes (SKEIN-1870): one file, `measure-disk`, in the box's own package drop-box
+    (`fleet::measure_request_path`). Its presence is all it says; skein removes
+    it once a walk that began after it is in the signal file. True when it was written."""
+    d = own_queue("substrate")
+    if d is None or not os.access(d, os.W_OK):
+        return False
+    tmp = os.path.join(d, ".tmp.measure-disk.%d" % os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
+        os.replace(tmp, os.path.join(d, "measure-disk"))
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
+    return True
+
+
 def own_resources(args):
+    measure = args.get("measure")
+    if measure is not None:
+        if measure != "disk":
+            return {"error": "measure-must-be-disk"}
+        if args.get("restart") is not None:
+            return {"error": "measure-or-restart-not-both"}
+        if not ask_measure():
+            return {"error": "not-recorded"}
+        return reply(
+            dict(read_signals(), measure="asked"),
+            "skein: this box's disk is measured again at skein's next look; disk.measured_at says "
+            "when the figure was taken.",
+        )
     restart = args.get("restart")
     if restart is None:
         return read_signals()
@@ -1431,7 +1468,9 @@ def clean(args):
     if done["failed"]:
         said += " Could not remove: %s." % "; ".join("%s (%s)" % (f["path"], f["why"]) for f in done["failed"])
     if any(r["where"] == "box" for r in chosen):
-        said += " This box's disk figure catches up within five minutes."
+        if done["removed"] or done["failed"]:
+            ask_measure()
+        said += " This box's disk is measured again at skein's next look."
     return reply(done, said)
 
 
@@ -2311,13 +2350,16 @@ TOOLS = [
         "on a line of its own the repo's shared download cache, which is not counted against "
         "this box. n is how many to list. Pass restart when-idle to be restarted onto new "
         "versions as soon as this turn ends (the conversation is reopened), or cancel to take "
-        "that back.",
+        "that back. Pass measure disk after removing files yourself to have skein measure this "
+        "box's disk again at its next look rather than within five minutes; "
+        "disk.measured_at says when the figure was taken.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "by": {"type": "string", "enum": list(TOP_BY)},
                 "n": {"type": "integer", "minimum": 1, "maximum": TOP_MAX},
                 "restart": {"type": "string", "enum": ["when-idle", "cancel"]},
+                "measure": {"type": "string", "enum": ["disk"]},
             },
             "additionalProperties": False,
         },

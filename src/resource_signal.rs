@@ -218,6 +218,10 @@ pub struct Reading {
     pub at: DateTime<Utc>,
     /// MiB this box holds on the fleet's disk. `None` when the disk walk has no figure for it.
     pub disk_mb: Option<u64>,
+    /// When the walk that measured `disk_mb` began, which is not `at`: the figure is remembered for
+    /// up to five minutes between walks (`fleet::fleet_disk_measured`, SKEIN-1870). `None` when
+    /// there is no walk to speak of.
+    pub disk_at: Option<DateTime<Utc>>,
     /// This box's allowance, in MiB, when it has one.
     pub disk_limit_mb: Option<u64>,
     pub fleet: FleetDisk,
@@ -604,6 +608,12 @@ pub struct DiskLevel {
     pub fleet: String,
     /// MiB the boxes' filesystem is over its line. Zero when it is not.
     pub fleet_over_by_mb: u64,
+    /// RFC3339, when the walk that measured `mb` began (SKEIN-1870). Not [`Signals::at`]: skein
+    /// walks the fleet's disk every five minutes, and sooner only when a box removed something it
+    /// listed or asked to be measured again (`fleet::measure_request_path`), so `mb` can be older than
+    /// the file. Anything removed before this moment is not in `mb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1195,6 +1205,7 @@ pub fn next(prev: Option<&Signals>, r: &Reading) -> Signals {
             limit_mb: r.disk_limit_mb,
             fleet: fleet.to_string(),
             fleet_over_by_mb,
+            measured_at: r.disk_at.map(stamp),
         },
         cpu: CpuLevel {
             cores,
@@ -2305,13 +2316,21 @@ pub fn write_every_box() -> Result<usize, String> {
                 .then(|| (name, entry.path(), read(&entry.path())))
         })
         .collect();
-    if measure_afresh(boxes.iter().map(|(_, _, prev)| prev.as_ref())) {
-        crate::fleet::disturbing(&[crate::fleet::Remembered::BoxDisk], || ());
-    }
+    // A box that removed something, or asked, is measured on this tick and not up to five minutes
+    // later (SKEIN-1870). First, so the fleet's share below is worked out from the same walk.
+    let asked: Vec<(Name, std::time::SystemTime)> = boxes
+        .iter()
+        .filter_map(|(name, _, _)| measure_requested(name).map(|when| (name.clone(), when)))
+        .collect();
+    let afresh =
+        measure_afresh(boxes.iter().map(|(_, _, prev)| prev.as_ref())) || !asked.is_empty();
+    let (disk_at, usage) = match crate::fleet::fleet_disk_measured(afresh.then(Utc::now)) {
+        Some((at, usage)) => (Some(at), usage),
+        None => (None, Default::default()),
+    };
     // One reading of the fleet's disk for every box, so no two boxes are told about two fleets.
     let measured = crate::fleet::fleet_resources().is_some();
     let demand = crate::health::disk_demand();
-    let usage = crate::fleet::fleet_disk_usage();
     let liveness = crate::fleet::fleet_liveness();
     let mut repo_caches = BTreeMap::new();
     let mut repo_tools = BTreeMap::new();
@@ -2329,6 +2348,7 @@ pub fn write_every_box() -> Result<usize, String> {
         let reading = Reading {
             at,
             disk_mb: usage.get(name.as_str()).copied(),
+            disk_at,
             disk_limit_mb: crate::fleet::box_disk_limit(&name),
             fleet: match measured {
                 true => fleet_share(&name, demand.clone()),
@@ -2399,10 +2419,29 @@ pub fn write_every_box() -> Result<usize, String> {
     ) {
         failed.push(format!("repo views: {e}"));
     }
+    // An ask is answered once a walk that began after it is in the box's file. One written while
+    // the walk ran stays for the next tick.
+    for (name, when) in asked {
+        if disk_at.is_some_and(|at| DateTime::<Utc>::from(when) <= at) {
+            let _ = std::fs::remove_file(crate::fleet::measure_request_path(&name));
+        }
+    }
     match failed.is_empty() {
         true => Ok(written),
         false => Err(failed.join("; ")),
     }
+}
+
+/// When box `name` asked to be measured again: the file's modification time. Only a plain file
+/// counts; a link the box planted there is not an ask.
+fn measure_requested(name: &str) -> Option<std::time::SystemTime> {
+    if !crate::util::valid_name(name) {
+        return None;
+    }
+    std::fs::symlink_metadata(crate::fleet::measure_request_path(name))
+        .ok()
+        .filter(|m| m.is_file())
+        .and_then(|m| m.modified().ok())
 }
 
 /// Each box's own spend from one reading of the fleet, [`usage_path`] in every box's state
@@ -2494,11 +2533,30 @@ mod tests {
         Reading {
             at: at(minute),
             disk_mb: Some(1024),
+            disk_at: None,
             disk_limit_mb: None,
             fleet: FleetDisk::NotAsked { over_by: 0 },
             cgroup: cg,
             clean: None,
         }
+    }
+
+    /// **The disk figure carries the moment it was measured, and the file the moment it was
+    /// written** (SKEIN-1870): a figure the gate remembered for four minutes says so, rather than
+    /// passing for one taken this tick. No walk, no stamp.
+    ///
+    /// What would make it fail: `measured_at` stamped from `r.at`. `tests/plugin_tools.rs` holds
+    /// the same through the live gate.
+    #[test]
+    fn the_disk_figure_is_stamped_with_its_walk_not_the_tick() {
+        let r = Reading {
+            disk_at: Some(at(1)),
+            ..reading(5, None)
+        };
+        let s = next(None, &r);
+        assert_eq!(s.at, "2026-09-24T10:05:00Z");
+        assert_eq!(s.disk.measured_at.as_deref(), Some("2026-09-24T10:01:00Z"));
+        assert_eq!(next(None, &reading(5, None)).disk.measured_at, None);
     }
 
     /// Run a sequence of readings through [`next`], each seeing the file the one before wrote.
@@ -2731,6 +2789,7 @@ mod tests {
         let with = |minute: i64, fleet: FleetDisk, mb: u64, limit: Option<u64>| Reading {
             fleet,
             disk_mb: Some(mb),
+            disk_at: None,
             disk_limit_mb: limit,
             ..reading(minute, Some(calm()))
         };
@@ -2944,6 +3003,7 @@ mod tests {
         let disk = |fleet: FleetDisk, mb: u64, limit: Option<u64>| Reading {
             fleet,
             disk_mb: Some(mb),
+            disk_at: None,
             disk_limit_mb: limit,
             ..reading(0, Some(calm()))
         };
@@ -3195,6 +3255,7 @@ mod tests {
     fn over_allowance(minute: i64, excess: u64) -> Reading {
         Reading {
             disk_mb: Some(10240 + excess),
+            disk_at: None,
             disk_limit_mb: Some(10240),
             ..reading(minute, Some(calm()))
         }
@@ -3228,6 +3289,7 @@ mod tests {
                 ..share(0, false)
             }),
             disk_mb: Some(9626),
+            disk_at: None,
             disk_limit_mb: limit,
             ..reading(0, Some(calm()))
         };
@@ -3484,6 +3546,7 @@ mod tests {
         let ask_of = |list: &CleanList| {
             let r = Reading {
                 disk_mb: Some(14029),
+                disk_at: None,
                 disk_limit_mb: Some(10240),
                 clean: Some(list.clone()),
                 ..reading(0, Some(calm()))
@@ -3619,6 +3682,7 @@ mod tests {
 
         let r = Reading {
             disk_mb: Some(12288 + 8292),
+            disk_at: None,
             disk_limit_mb: Some(12288),
             clean: Some(list),
             ..reading(0, Some(calm()))
@@ -3752,6 +3816,7 @@ mod tests {
         let over = |excess: u64, items: Vec<CleanItem>| {
             let r = Reading {
                 disk_mb: Some(12288 + excess),
+                disk_at: None,
                 disk_limit_mb: Some(12288),
                 clean: Some(listing(items)),
                 ..reading(0, Some(calm()))
@@ -3830,6 +3895,7 @@ mod tests {
         };
         let r = Reading {
             disk_mb: Some(20480),
+            disk_at: None,
             disk_limit_mb: Some(12288),
             clean: Some(listing(vec![running_target(8192)])),
             ..reading(0, Some(calm()))
@@ -4000,6 +4066,7 @@ mod tests {
         let fleet = |every_box: bool| Reading {
             fleet: FleetDisk::Asked(share(2, every_box)),
             disk_mb: Some(9626),
+            disk_at: None,
             disk_limit_mb: Some(10240),
             clean: Some(listing(items.clone())),
             ..reading(0, Some(calm()))
@@ -4193,6 +4260,7 @@ mod tests {
                 &Reading {
                     at: Utc::now() + chrono::Duration::seconds(secs),
                     disk_mb: Some(9626),
+                    disk_at: None,
                     disk_limit_mb: None,
                     fleet,
                     cgroup: Some(cg),
@@ -4465,6 +4533,7 @@ mod tests {
                 &Reading {
                     at: Utc::now() + chrono::Duration::seconds(secs),
                     disk_mb: Some(10240 + excess),
+                    disk_at: None,
                     disk_limit_mb: Some(10240),
                     fleet: FleetDisk::NotAsked { over_by: 0 },
                     cgroup: Some(calm()),
@@ -4762,6 +4831,7 @@ mod tests {
             let r = Reading {
                 at: Utc::now(),
                 disk_mb: Some(9626),
+                disk_at: None,
                 disk_limit_mb: None,
                 fleet: FleetDisk::NotAsked { over_by: 0 },
                 cgroup: Some(calm()),
@@ -5022,6 +5092,7 @@ mod tests {
         let r = Reading {
             fleet: FleetDisk::Asked(share(2, false)),
             disk_mb: Some(9626),
+            disk_at: None,
             clean: Some(clean),
             ..reading(0, Some(calm()))
         };
@@ -5488,6 +5559,7 @@ mod tests {
     fn near(minute: i64, pct: u64, items: Option<Vec<CleanItem>>) -> Reading {
         Reading {
             disk_mb: Some(10240 * pct / 100),
+            disk_at: None,
             disk_limit_mb: Some(10240),
             clean: items.map(listing),
             ..reading(minute, Some(calm()))
@@ -5733,6 +5805,7 @@ mod tests {
                 &Reading {
                     at: Utc::now() + chrono::Duration::seconds(secs),
                     disk_mb: Some(12288 + excess),
+                    disk_at: None,
                     disk_limit_mb: Some(12288),
                     fleet: FleetDisk::NotAsked { over_by: 0 },
                     cgroup: Some(calm()),
@@ -5810,6 +5883,7 @@ mod tests {
     fn under_share(minute: i64, items: Vec<CleanItem>) -> Reading {
         Reading {
             disk_mb: Some(5120),
+            disk_at: None,
             disk_limit_mb: Some(10240),
             clean: Some(listing(items)),
             ..reading(minute, Some(calm()))
@@ -5963,6 +6037,7 @@ mod tests {
             None,
             &Reading {
                 disk_mb: Some(5120),
+                disk_at: None,
                 disk_limit_mb: Some(10240),
                 clean: Some(list),
                 ..reading(0, Some(calm()))
