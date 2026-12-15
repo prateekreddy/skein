@@ -519,6 +519,9 @@ fn a_question_filed_in_the_outbox_reaches_the_owner_once_and_is_answered_as_copi
         let mut all: Vec<(String, serde_json::Value)> = std::fs::read_dir(&inbox)
             .unwrap()
             .flatten()
+            // A dot name is a message still being written (`.skein-mail.<pid>.…`), renamed into
+            // place once whole: it is not in the inbox yet, and a read taken mid-write saw one.
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .map(|e| {
                 let m: serde_json::Value =
                     serde_json::from_slice(&std::fs::read(e.path()).unwrap()).unwrap();
