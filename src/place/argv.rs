@@ -322,7 +322,6 @@ impl Place {
         ));
         format!(
             "skein_cg={cg}\n\
-             [ -d \"$skein_cg/box\" ] && skein_cg=\"$skein_cg/box\"\n\
              if [ -f \"$skein_cg/cgroup.procs\" ]; then\n\
              \x20 {{ echo $$ > \"$skein_cg/cgroup.procs\"; }} 2>/dev/null \\\n\
              \x20   || sudo -n sh -c 'echo \"$1\" > \"$2\"' _ $$ \"$skein_cg/cgroup.procs\" \

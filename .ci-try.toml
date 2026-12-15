@@ -1,0 +1,5 @@
+binary  = "fleet_launch"
+filter  = "crosscg::a_crossing_writes_itself_into_its_boxs_cgroup_before_it_runs"
+exact   = true
+repeats = 3
+expect  = "fail"
