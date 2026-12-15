@@ -626,7 +626,8 @@ mod tests {
     /// itself** (SKEIN-1365, SKEIN-1458, SKEIN-1615, SKEIN-1647). `hooks/guide.ts` puts the shipped
     /// `guide/box-guide.md` in the prompt whole, so this reads that copy: it is the only `guide/`
     /// file the plugin ships, it opens with its heading, and it names the wrapper for heavy work,
-    /// the question tool, the shared folder, both rule tools and a repo-wide rule's scope. Until
+    /// the question tool, the shared folder, both rule tools and a repo-wide rule's scope, the port
+    /// claim and committing by explicit path, two lessons boxes kept relearning (SKEIN-1876). Until
     /// SKEIN-1458 named the first two, no box used either: the question tool is deferred, so an
     /// agent saw only its name.
     ///
@@ -664,6 +665,8 @@ mod tests {
             "skein_request_write",
             "skein_request_disk",
             "skein_repo",
+            "skein-port",
+            "git commit -- <paths>",
         ] {
             assert!(
                 guide.contains(name),
@@ -681,6 +684,22 @@ mod tests {
                 .lines()
                 .any(|l| l.starts_with("memory:")),
             "the kit spec carries a `memory:` block, a second copy of the guide"
+        );
+    }
+
+    /// **The box guide stays under 600 words** (SKEIN-1876). Every box carries it whole in its
+    /// system prompt, so each line it grows by is read by every box on every session; it says only
+    /// what a box cannot find out from a tool's own text, a command's `--help` or the message a
+    /// wall answers with. Words are counted as `wc -w` counts them, by whitespace.
+    ///
+    /// What would make it fail: the guide grown to 600 words or more.
+    #[test]
+    fn the_box_guide_stays_under_600_words() {
+        let guide = include_str!("plugin/guide/box-guide.md");
+        let words = guide.split_whitespace().count();
+        assert!(
+            words < 600,
+            "the box guide is {words} words; it must stay under 600, so cut before adding"
         );
     }
 
