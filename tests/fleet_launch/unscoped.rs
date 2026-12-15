@@ -67,6 +67,10 @@ fn start_and_read(
     config.holds_repos = workshop;
     save_config(&config).expect("turn the fleet on");
 
+    // The liveness gate warmed before the start, as `start.rs` warms it: the gate serves its last
+    // answer while it refreshes, so the row read below says the box is running only if the start
+    // settled it. Cold, the first read would sweep and hide a start that did not.
+    let _ = fleet_liveness();
     let (name, started) = if workshop {
         let name = skein::util::Name::new("signals-shop").unwrap();
         let remote = write_remote(&root);
