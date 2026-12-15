@@ -55,6 +55,12 @@ pub fn grants_path(home: &Path) -> PathBuf {
     home.join("git-grants.json")
 }
 
+/// The standing grants for a pair of repositories, beside [`grants_path`] and for its reasons:
+/// `git-pair-grants.json`.
+pub fn pair_grants_path(home: &Path) -> PathBuf {
+    home.join("git-pair-grants.json")
+}
+
 /// Every grant in the file at `path`: empty when there is no file, an error when it cannot be read.
 pub fn read_grants(path: &Path) -> Result<Vec<Grant>, String> {
     crate::util::read_json_or_why::<Vec<Grant>>(path).map(Option::unwrap_or_default)

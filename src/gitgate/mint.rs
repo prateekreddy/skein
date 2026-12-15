@@ -802,7 +802,7 @@ fn unprocessable(why: &str) -> bool {
 /// token with. Host-only, beside the App's key, and describing the App rather than holding any of
 /// its secrets.
 fn app_reads_path() -> std::path::PathBuf {
-    crate::config::skein_home().join("github-app-reads.json")
+    crate::state::home::github_app_reads(&crate::config::skein_home())
 }
 
 /// Record what the App could not read on `slug` at its last token, or clear it when nothing.
@@ -1429,7 +1429,7 @@ mod tests {
             .unwrap();
         assert!(made.status.success(), "{made:?}");
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             serde_json::json!({ "github_app_id": "123", "github_app_key": key }).to_string(),
         )
         .unwrap();
@@ -1533,7 +1533,7 @@ mod tests {
             });
         }
         std::fs::write(
-            crate::config::skein_home().join("identities.json"),
+            crate::state::home::identities(&crate::config::skein_home()),
             serde_json::to_string(&file).unwrap(),
         )
         .unwrap();
@@ -2156,7 +2156,7 @@ mod tests {
         file.identities[0].credentials.push(read_token());
         let write_file = |file: &Identities| {
             std::fs::write(
-                crate::config::skein_home().join("identities.json"),
+                crate::state::home::identities(&crate::config::skein_home()),
                 serde_json::to_string(file).unwrap(),
             )
             .unwrap()

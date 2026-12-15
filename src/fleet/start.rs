@@ -2259,7 +2259,7 @@ mod tests {
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             serde_json::json!({ "fleet_sandbox": "skein-fleet" }).to_string(),
         )
         .unwrap();
@@ -3992,7 +3992,7 @@ mod tests {
         pins.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", home.join("fleet"));
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             serde_json::json!({ "fleet_sandbox": "skein-fleet" }).to_string(),
         )
         .unwrap();

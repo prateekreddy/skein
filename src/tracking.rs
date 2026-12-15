@@ -46,7 +46,7 @@ pub struct SyncConnection {
 }
 
 pub(crate) fn connections_json() -> PathBuf {
-    skein_home().join("connections.json")
+    crate::state::home::connections(&crate::config::skein_home())
 }
 
 /// A connection's personal token, in its own 0600 file rather than `connections.json`.
@@ -476,7 +476,7 @@ pub fn forget_connection_token(id: &str) -> Result<Option<String>, String> {
 /// not under `boxes/<name>/`, so a box destroyed meanwhile does not take its pending revocation
 /// with it.
 fn pending_revocations_path() -> PathBuf {
-    skein_home().join("tracking-revocations")
+    crate::state::home::tracking_revocations(&crate::config::skein_home())
 }
 
 /// Every revocation still waiting, as `(box, connection)`, in the order they were queued.
@@ -1573,7 +1573,7 @@ mod tests {
         env.set("SKEIN_HOME", &dir);
         assert!(load_connections().is_empty());
         assert!(
-            !dir.join("connections.json").exists(),
+            !crate::state::home::connections(&dir).exists(),
             "reading no connections invents no file"
         );
     }
@@ -1688,7 +1688,7 @@ mod tests {
         );
 
         // Not in connections.json — the object the settings screen GETs.
-        let listed = fs::read_to_string(dir.join("connections.json")).unwrap();
+        let listed = fs::read_to_string(crate::state::home::connections(&dir)).unwrap();
         assert!(
             !listed.contains("skein-test-plane-secret"),
             "the token must never be written where the settings form can read it: {listed}"

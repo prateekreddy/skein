@@ -350,7 +350,7 @@ mod tests {
         let store = home.join("st").join(".claude");
         fs::create_dir_all(&store).unwrap();
         fs::write(
-            home.join("repos.json"),
+            crate::state::home::repos(&home),
             serde_json::json!([{
                 "id": "thing",
                 "source": "https://example.com/thing.git",

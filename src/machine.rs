@@ -64,7 +64,7 @@ mod tests {
         assert_eq!(fresh.machine, crate::fence::machine_name());
         assert_eq!(fresh.arch, std::env::consts::ARCH);
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             r#"{"holds_repos":false,"takes_jobs":true}"#,
         )
         .unwrap();

@@ -778,7 +778,7 @@ mod tests {
         // set of a line this test then read.
         std::env::set_var("SKEIN_FLEET_ROOT", home.join("fleet"));
         std::fs::write(
-            home.join("repos.json"),
+            crate::state::home::repos(&home),
             format!(
                 r#"[{{"id":"adopted","source":"{p}","source_tree":"{p}","store":"{p}/.claude"}}]"#,
                 p = elsewhere.display()
@@ -1290,7 +1290,7 @@ mod tests {
         // refuses an unpinned test (SKEIN-690).
         std::env::set_var("SKEIN_FLEET_ROOT", home.join("fleet"));
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             serde_json::json!({ "fleet_sandbox": "skein-fleet" }).to_string(),
         )
         .unwrap();
@@ -1414,7 +1414,7 @@ mod tests {
         let root = tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", root.as_ref() as &std::path::Path);
         std::fs::write(
-            (home.as_ref() as &std::path::Path).join("config.json"),
+            crate::state::home::config((home.as_ref() as &std::path::Path)),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();
@@ -1530,7 +1530,7 @@ mod tests {
         let root = tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", root.as_ref() as &std::path::Path);
         std::fs::write(
-            (home.as_ref() as &std::path::Path).join("config.json"),
+            crate::state::home::config((home.as_ref() as &std::path::Path)),
             r#"{"fleet_sandbox":"skein-fleet"}"#,
         )
         .unwrap();

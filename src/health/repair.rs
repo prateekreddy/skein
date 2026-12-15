@@ -446,7 +446,7 @@ mod tests {
         let ssh = "ssh://git@gitlab.example.com/acme/tools";
         let write = |source: &str| {
             std::fs::write(
-                home.join("repos.json"),
+                crate::state::home::repos(&home),
                 serde_json::to_string(&json!([{ "id": "tools", "source": source, "store": "s" }]))
                     .unwrap(),
             )

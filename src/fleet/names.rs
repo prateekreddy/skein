@@ -481,14 +481,18 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
         crate::repos::save_repos(&[repo("web", &home)]).unwrap();
-        std::fs::write(home.join("config.json"), r#"{"holds_repos":false}"#).unwrap();
+        std::fs::write(
+            crate::state::home::config(&home),
+            r#"{"holds_repos":false}"#,
+        )
+        .unwrap();
         let said = crate::config::holds_refusal().expect("the switch is off");
         match admit_new_box("web-swift-otter", Some("web")) {
             Err(Refused::Bad(why)) => assert_eq!(why, said),
             other => panic!("a box was admitted with Holds off: {other:?}"),
         }
         assert_eq!(recorded_repo("web-swift-otter"), None);
-        std::fs::write(home.join("config.json"), r#"{"holds_repos":true}"#).unwrap();
+        std::fs::write(crate::state::home::config(&home), r#"{"holds_repos":true}"#).unwrap();
         admit_new_box("web-swift-otter", Some("web")).expect("admitted with Holds on");
     }
 

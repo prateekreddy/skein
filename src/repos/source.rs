@@ -631,7 +631,7 @@ mod tests {
         let store = home.join("s").to_string_lossy().into_owned();
         let path = home.join("old-checkout").to_string_lossy().into_owned();
         fs::write(
-            home.join("repos.json"),
+            crate::state::home::repos(&home),
             serde_json::to_string(&serde_json::json!([
                 { "id": "thing", "source": "git@github.com:acme/thing.git", "store": store },
                 { "id": "old", "source": path, "store": store },

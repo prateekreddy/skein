@@ -102,7 +102,7 @@ impl Identities {
 }
 
 pub(super) fn identities_path() -> std::path::PathBuf {
-    crate::config::skein_home().join("identities.json")
+    crate::state::home::identities(&crate::config::skein_home())
 }
 
 /// Is this credential a token skein hands to boxes for the repositories ticked on it: not the App,
@@ -1207,7 +1207,7 @@ mod tests {
         };
         crate::repos::save_repos(&[repo("two", "me/two"), repo("svc", "corp/svc")]).unwrap();
         // Remove the identities file the read token's note made, so this is a fleet before one.
-        let _ = std::fs::remove_file(home.join("identities.json"));
+        let _ = std::fs::remove_file(crate::state::home::identities(&home));
 
         let secret = home.join("private/github-read-token");
         let before = digest(&secret);
@@ -1269,7 +1269,7 @@ mod tests {
 
         assert!(digest(&secret) == before, "a secret moved or was rewritten");
 
-        let written = digest(&home.join("identities.json"));
+        let written = digest(&crate::state::home::identities(&home));
         assert!(
             !String::from_utf8_lossy(&written).contains("skein-test"),
             "identities.json holds a token"
@@ -1285,7 +1285,7 @@ mod tests {
         .unwrap();
         assert!(again.is_none() && !asked_again, "the second run");
         assert_eq!(
-            digest(&home.join("identities.json")),
+            digest(&crate::state::home::identities(&home)),
             written,
             "the second run changed the file"
         );
@@ -1307,7 +1307,7 @@ mod tests {
             crate::testutil::fleet_root_beside(&home),
         );
         std::fs::write(
-            home.join("identities.json"),
+            crate::state::home::identities(&home),
             r#"{"identities":[{"id":"me","name":"me"},{"id":"work","name":"work"}]}"#,
         )
         .unwrap();

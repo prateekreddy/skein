@@ -687,7 +687,7 @@ mod tests {
         // ones that exist (SKEIN-1134). Measured against a configured one that IS saved, so the
         // refusal cannot be passing because nothing is ever saved.
         std::fs::write(
-            home.join("connections.json"),
+            skein::state::home::connections(&home),
             br#"[{"id":"plane","label":"plane","gateway_url":"https://plane.example"}]"#,
         )
         .unwrap();

@@ -434,7 +434,7 @@ mod tests {
         pins.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         pins.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         std::fs::write(
-            home.join("config.json"),
+            crate::state::home::config(&home),
             serde_json::json!({ "fleet_sandbox": "skein-fleet" }).to_string(),
         )
         .unwrap();

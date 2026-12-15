@@ -847,10 +847,7 @@ pub fn with_inbox_lock<T>(
 /// `a_box_on_a_mounted_volume_cannot_read_the_fleets_credentials` lists this path among the ones
 /// a box must not see.
 pub fn inbox_lock_path(name: &Name) -> PathBuf {
-    crate::config::skein_home()
-        .join("locks")
-        .join("inbox")
-        .join(format!("{}.lock", name.as_str()))
+    crate::state::home::inbox_lock(&crate::config::skein_home(), name.as_str())
 }
 
 /// Whether an answer already in an inbox, `had`, says what `a` says, so it is kept rather than

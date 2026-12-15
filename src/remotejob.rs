@@ -1719,7 +1719,7 @@ mod tests {
     fn an_offer_whose_files_will_not_fit_on_the_disk_there_is_refused() {
         let (_g, mut env, home) = pinned();
         env.set(crate::util::TEST_DISK, "100 99 1");
-        std::fs::write(home.join("config.json"), r#"{"takes_jobs":true}"#).unwrap();
+        std::fs::write(crate::state::home::config(&home), r#"{"takes_jobs":true}"#).unwrap();
         let peer = crate::machine::pair::Peer {
             fleet_id: "f1ee7abc-1".into(),
             name: "m3-max".into(),
@@ -1790,7 +1790,7 @@ mod tests {
             said.ends_with("does not take jobs from other machines now"),
             "{said}"
         );
-        std::fs::write(home.join("config.json"), r#"{"takes_jobs":true}"#).unwrap();
+        std::fs::write(crate::state::home::config(&home), r#"{"takes_jobs":true}"#).unwrap();
         let answer = offer(&home, &peer, &ask).unwrap();
         assert_eq!(answer.arch, std::env::consts::ARCH);
         assert_eq!(answer.lacking, ["Cargo.toml"]);

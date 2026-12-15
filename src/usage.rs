@@ -1233,12 +1233,12 @@ const REPORT_VERSION: u32 = 8;
 
 /// The per-transcript digests. Large, and read only by [`refresh`].
 fn digest_path() -> PathBuf {
-    crate::config::skein_home().join("usage-digests.json")
+    crate::state::home::usage_digests(&crate::config::skein_home())
 }
 
 /// The tally itself. Small, and the only thing [`cached`] opens.
 fn report_path() -> PathBuf {
-    crate::config::skein_home().join("usage.json")
+    crate::state::home::usage(&crate::config::skein_home())
 }
 
 fn load_digests() -> Option<Cache> {

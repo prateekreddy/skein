@@ -2139,7 +2139,7 @@ mod tests {
         assert!(credential_for("a/two").is_some());
 
         // A hand edit is held to the same rule: three ticks, a token for each, nothing else.
-        let identities = home.join("identities.json");
+        let identities = crate::state::home::identities(&home);
         std::fs::write(
             &identities,
             r#"{"identities":[{"id":"me","name":"me","credentials":[
@@ -2470,7 +2470,7 @@ mod tests {
         set_write_credential("alpha", "one", &["a/one".into()]).unwrap();
         set_write_credential("beta", "two", &["b/two".into()]).unwrap();
         set_credential_token("alpha", "skein-test-alpha").unwrap();
-        let path = home.join("identities.json");
+        let path = crate::state::home::identities(&home);
 
         for corrupt in [&b""[..], &b"[{\"id\":\"alpha\""[..]] {
             std::fs::write(&path, corrupt).unwrap();
@@ -3203,7 +3203,7 @@ mod tests {
     fn a_new_token_is_filed_under_the_identity_the_owner_names() {
         let (_lock, home, _env) = fresh_home();
         std::fs::write(
-            home.join("identities.json"),
+            crate::state::home::identities(&home),
             r#"{"identities":[{"id":"me","name":"me"},{"id":"lab","name":"Lab"}]}"#,
         )
         .unwrap();

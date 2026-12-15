@@ -2842,7 +2842,7 @@ mod tests {
 
         let offered = |days: u32| {
             std::fs::write(
-                skein_home().join("config.json"),
+                crate::state::home::config(&crate::config::skein_home()),
                 format!(r#"{{"stale_build_days":{days}}}"#),
             )
             .unwrap();
@@ -2869,7 +2869,7 @@ mod tests {
              fleet, the same files, and the only thing that changed was the setting"
         );
         // And the default is the owner's number rather than whatever the last case wrote.
-        std::fs::remove_file(skein_home().join("config.json")).unwrap();
+        std::fs::remove_file(crate::state::home::config(&crate::config::skein_home())).unwrap();
         assert_eq!(
             crate::config::load_config().stale_build_days,
             5,

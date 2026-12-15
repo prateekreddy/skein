@@ -132,7 +132,7 @@ fn unreadable_refusal(why: String) -> String {
 
 /// Where the repo-list lock lives. Beside the file it guards.
 fn repos_lock() -> std::path::PathBuf {
-    skein_home().join(".repos.lock")
+    crate::state::home::repos_lock(&crate::config::skein_home())
 }
 
 /// Write the repo list with the lock **already held**. Never call this without it.

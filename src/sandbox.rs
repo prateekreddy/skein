@@ -868,7 +868,7 @@ pub const FIRST_TASK_MAX_CHARS: usize = 2000;
 /// Where a first task waits for the box's agent to start: under skein's own home, which no box
 /// reads, so one box cannot put words in another's first prompt.
 fn first_task_path(name: &str) -> PathBuf {
-    crate::config::skein_home().join("first-tasks").join(name)
+    crate::state::home::first_task(&crate::config::skein_home(), name)
 }
 
 /// Why `task` cannot be a first task, or `Ok` when it can: at most [`FIRST_TASK_MAX_CHARS`] once
@@ -2016,7 +2016,7 @@ mod tests {
             ..Default::default()
         }])
         .unwrap();
-        std::fs::write(dir.join("config.json"), r#"{"holds_repos":false}"#).unwrap();
+        std::fs::write(crate::state::home::config(&dir), r#"{"holds_repos":false}"#).unwrap();
         let said = crate::config::holds_refusal().expect("the switch is off");
         assert_eq!(start_target("thing-new", None).err(), Some(said.clone()));
         std::fs::create_dir_all(fleet.join("thing-old/tree")).unwrap();
