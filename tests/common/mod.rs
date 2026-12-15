@@ -301,9 +301,22 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // (`versions.rs`, SKEIN-1431) skips without it.
     // `cgroups` because a crossing's process is shown to be in its box's real cgroup, held by the
     // in-use scan and ended by the box's `cgroup.kill` (`crosscg.rs`, SKEIN-1902).
+    // `landlock-scope` because the signal wall on a real box is measured only where the kernel can
+    // scope signals (`sigscope.rs`, SKEIN-1898).
     (
         "fleet_launch",
-        &[BWRAP, TMUX, GIT, GH, PYTHON3, JQ, FLOCK, SCRIPT, CGROUPS],
+        &[
+            BWRAP,
+            TMUX,
+            GIT,
+            GH,
+            PYTHON3,
+            JQ,
+            FLOCK,
+            SCRIPT,
+            CGROUPS,
+            LANDLOCK_SCOPE,
+        ],
     ),
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),
     // `curl` because the git shim's reachability probe IS a curl call: the two tests that drive the
@@ -322,9 +335,12 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     //
     // `npm-prefix` because the cover over the agent's npm prefix is only provable where a write
     // lands there without it (SKEIN-968, SKEIN-898).
+    //
+    // `landlock-scope` because the signal wall's shape is measured only where the kernel can scope
+    // signals (`pids.rs`, SKEIN-1898).
     (
         "isolation_bwrap",
-        &[BWRAP, GIT, JQ, PYTHON3, TMUX, NPM_PREFIX],
+        &[BWRAP, GIT, JQ, PYTHON3, TMUX, NPM_PREFIX, LANDLOCK_SCOPE],
     ),
     // `mode-bits` in both: an unreadable file or directory is the fixture of three tests.
     ("migrate_backup", &[BWRAP, GIT, MODE_BITS]),
@@ -1321,6 +1337,36 @@ pub fn transcripts_named() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// **Can this kernel scope signals with Landlock** — ABI 6 or newer, the question
+/// `skein::scope::support` asks before the launcher and every crossing put a box behind the signal
+/// wall (SKEIN-1898)? Without it a box starts unscoped, and the tests that measure the wall skip.
+///
+/// Asked with the same system call, `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`
+/// (444 on every architecture skein runs on), and NOT by calling `skein::scope::support` itself, for
+/// two reasons in this file: it is compiled into `skein-warden`'s tests too, which do not link
+/// `skein`, and `tools/noskip-check.py` asks the machine what a probe asks by reading the command out
+/// of its body, so a probe has to be a command. The two cannot drift apart unnoticed: each guard
+/// that asks this also asks `skein::scope::support` and asserts that they agree.
+pub fn landlock_scopes() -> bool {
+    Command::new("python3")
+        .args([
+            "-c",
+            "import ctypes, sys; libc = ctypes.CDLL(None, use_errno=True); \
+             libc.syscall.restype = ctypes.c_long; \
+             abi = libc.syscall(ctypes.c_long(444), ctypes.c_void_p(None), ctypes.c_long(0), \
+             ctypes.c_long(1)); sys.exit(0 if abi >= 6 else 1)",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// A capability: [`landlock_scopes`].
+pub const LANDLOCK_SCOPE: Tool = Tool {
+    name: "landlock-scope",
+    probe: Some(landlock_scopes),
+};
 /// A capability: [`mode_bits_bind`].
 pub const MODE_BITS: Tool = Tool {
     name: "mode-bits",

@@ -91,7 +91,14 @@ fn a_scoped_box_keeps_its_signals_in_and_its_tmux_working() {
              wall on a real box was NOT measured",
         );
     }
-    if let Err(why) = skein::scope::support() {
+    let support = skein::scope::support();
+    assert_eq!(
+        landlock_scopes(),
+        support.is_ok(),
+        "the suite's landlock-scope probe and skein::scope::support disagree about this kernel \
+         ({support:?}), so the no-skip gate is asking a different question from the launcher"
+    );
+    if let Err(why) = support {
         return skip(&format!(
             "{why}, so a box here starts unscoped and the signal wall on a real box was NOT \
              measured"
@@ -152,6 +159,13 @@ fn a_scoped_box_keeps_its_signals_in_and_its_tmux_working() {
         )
         .expect("start the box");
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
+    // And says so on the channel skein keeps (SKEIN-1901): the launcher's line, from the helper's
+    // answer to `--check`, since only the helper knows what the kernel offers.
+    assert_eq!(
+        skein::fleet::signals_from_launch(&launched).as_deref(),
+        Some("scoped"),
+        "the start of a box behind the signal wall did not say so on its stdout: {launched}"
+    );
     let box_tmp = Path::new(&box_root(&name)).join("tmp");
 
     // ---- the session ----

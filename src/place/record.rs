@@ -86,6 +86,13 @@ pub struct PlaceRecord {
     /// launcher writes into the box's own settings then and only then.
     #[serde(default)]
     pub telemetry: Option<bool>,
+    /// Whether this box's session was put behind the signal wall at start (SKEIN-1901, the wall is
+    /// SKEIN-1898): `scoped`, `unscoped <why>`, or `workshop` — `fleet::signals_from_launch` of
+    /// what the launcher and its helper said. An unscoped box can signal skein and every other
+    /// box, and the launcher's sentence about it went to a stderr nobody reads (SKEIN-846), so this
+    /// is the one place it is kept. `None` is a launcher too old to say, read as neither answer.
+    #[serde(default)]
+    pub signals: Option<String>,
     /// The depot entries the launcher bound into this box at start: each agent CLI's version and
     /// its Rust toolchains, as `SKEIN_VERSIONS` reported them (`fleet::versions`, SKEIN-1372).
     /// Each entry is immutable, so this is what the box runs until it restarts. A component absent

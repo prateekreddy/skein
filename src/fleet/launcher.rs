@@ -307,6 +307,34 @@ pub fn telemetry_from_launch(out: &str) -> Option<bool> {
     first_said(out, "SKEIN_TELEMETRY").map(|said| said == "1")
 }
 
+/// Whether this box's session is behind the signal wall (SKEIN-1901): `scoped`, `unscoped <why>`
+/// or `workshop`, as [`crate::scope::FACT`] says it, or `None` when nothing said.
+pub fn signals_from_launch(out: &str) -> Option<String> {
+    first_said(out, crate::scope::FACT)
+}
+
+/// Why a box's signals are not walled in, when they are not and nobody chose that: the reason
+/// after `unscoped`, or `None` for `scoped`, `workshop`, and a launcher that did not say.
+pub fn signals_unscoped(signals: &str) -> Option<&str> {
+    signals
+        .strip_prefix("unscoped")
+        .map(str::trim)
+        .map(|why| match why.is_empty() {
+            true => "reason not recorded",
+            false => why,
+        })
+}
+
+/// [`signals_unscoped`]'s reason, as a person reads it. `no-skein` is the launcher's own word for a
+/// fleet with no skein where every box looks for it; anything else is the helper's sentence about
+/// this kernel.
+pub fn unscoped_reason(why: &str) -> String {
+    match why {
+        "no-skein" => "there was no skein in the fleet's .skein folder when it started".to_string(),
+        kernel => kernel.to_string(),
+    }
+}
+
 /// Everything the launcher asked skein to tell the person who started this box.
 ///
 /// **This is the delivery half of SKEIN-846.** `box-session.sh` announced the workshop box, and
@@ -1090,6 +1118,18 @@ mod tests {
         assert_eq!(scope_from_launch(silent), None);
         assert_eq!(exposure_from_launch(silent), None);
         assert_eq!(telemetry_from_launch(silent), None);
+        // SKEIN-1901: the box's later line cannot take an unscoped start back.
+        let unscoped = "SKEIN_SIGNALS unscoped no-skein\nSKEIN_ANCHOR 42\nSKEIN_SIGNALS scoped\n";
+        assert_eq!(
+            signals_from_launch(unscoped).as_deref(),
+            Some("unscoped no-skein")
+        );
+        assert_eq!(signals_from_launch(silent), None);
+        assert_eq!(signals_unscoped("unscoped no-skein"), Some("no-skein"));
+        assert_eq!(signals_unscoped("unscoped"), Some("reason not recorded"));
+        assert_eq!(signals_unscoped("scoped"), None);
+        assert_eq!(signals_unscoped("workshop"), None);
+        assert_eq!(signals_unscoped(""), None);
     }
 
     /// The host's reading of it, and the direction that must never be guessed.
