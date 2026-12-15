@@ -18,13 +18,12 @@ use super::*;
 /// listener, and the first request after it failed with `Connection refused (os error 111)` — the
 /// failure the item was filed from.
 ///
-/// It survives at a call site that wants the opposite of a server: an address where *nothing*
-/// answers, so that "no warden is running" is a state the test reaches rather than one it inherits
-/// from whatever the machine happens to be running. Nothing there is racing to bind it, and a
-/// sibling that took the number would still leave that test asserting what our server printed about
-/// the address it tried.
+/// It no longer serves the call site that wants the opposite of a server — an address where
+/// *nothing* answers — which [`refusing`] does now (SKEIN-795). That site used to say a sibling
+/// taking the number was harmless; under load one did, the warden check connected to it and timed
+/// out reading instead of being refused, and the line the test looks for was never printed.
 ///
-/// And at one more, which is not a server of this file's own spawning:
+/// It survives at one call site, which is not a server of this file's own spawning:
 /// `no_process_the_server_starts_holds_the_cockpits_listening_socket` hands its numbers to the real
 /// doorway, which binds for itself and retries `EADDRINUSE` for ten seconds before refusing by name.
 pub(super) fn free_port() -> u16 {
@@ -33,6 +32,55 @@ pub(super) fn free_port() -> u16 {
         .local_addr()
         .unwrap()
         .port()
+}
+
+/// A loopback port where a connection is **refused**, for as long as this is held (SKEIN-795).
+///
+/// A socket bound and never listened on: the kernel answers a connection to it with a reset, which
+/// is "nothing is running there", and it keeps the number from everyone else while it is held. It
+/// does not set `SO_REUSEADDR`, so no later `bind` can share the port (Linux lets two sockets share
+/// one only when both asked to), and `connect`'s own choice of an ephemeral port skips a port that
+/// was bound explicitly. [`free_port`] gave the number back instead, and a sibling took it.
+pub(super) struct Refusing {
+    fd: RawFd,
+    pub(super) port: u16,
+}
+
+impl Drop for Refusing {
+    fn drop(&mut self) {
+        // SAFETY: `fd` is the socket `refusing` opened, owned by this value alone.
+        unsafe { close(self.fd) };
+    }
+}
+
+/// See [`Refusing`].
+pub(super) fn refusing() -> Refusing {
+    // SAFETY: plain socket calls on a descriptor this function opens and either returns inside
+    // `Refusing` or closes before it panics; the address structures are fully initialised before
+    // they are read.
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        assert!(fd >= 0, "a socket: {}", std::io::Error::last_os_error());
+        let failed = |what: &str| -> ! {
+            let e = std::io::Error::last_os_error();
+            close(fd);
+            panic!("{what}: {e}")
+        };
+        let mut addr: libc::sockaddr_in = std::mem::zeroed();
+        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
+        let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        if libc::bind(fd, &addr as *const _ as *const libc::sockaddr, len) != 0 {
+            failed("binding 127.0.0.1:0");
+        }
+        if libc::getsockname(fd, &mut addr as *mut _ as *mut libc::sockaddr, &mut len) != 0 {
+            failed("reading the bound port");
+        }
+        Refusing {
+            fd,
+            port: u16::from_be(addr.sin_port),
+        }
+    }
 }
 
 // `dup`, `dup2` and `close`, declared rather than added to the manifest: they are three lines of the
@@ -220,7 +268,7 @@ fn handed_with(cmd: &mut Command, pin: TheDoorwaysPin) -> (Child, String) {
 /// and fails the moment the child exits, so nothing reaches this number unless the server is
 /// genuinely stuck. The loops it replaces gave a bind 15 to 20 seconds, which on the failing path
 /// they spent waiting for something that had already happened in another process.
-const BOOT: Duration = Duration::from_secs(20);
+pub(super) const BOOT: Duration = Duration::from_secs(20);
 
 /// Block until the server answers on `addr` — or say what it did instead.
 ///
@@ -288,16 +336,70 @@ fn first_byte(addr: &str, patience: Duration) -> std::io::Result<()> {
     }
 }
 
-/// [`handed`], then [`until_it_answers`]: the two lines every spawn below used to write for itself.
+/// [`handed`], then [`until_it_answers`], then [`its_start_repaired_the_fleet`]: a server that is
+/// ready, rather than one that has answered.
 pub(super) fn serving(cmd: &mut Command) -> (Child, String) {
     serving_with(cmd, TheDoorwaysPin::Set)
 }
 
 /// [`serving`], for a test that needs to say which of the two starts it is making.
 pub(super) fn serving_with(cmd: &mut Command, pin: TheDoorwaysPin) -> (Child, String) {
+    let home = cmd
+        .get_envs()
+        .find(|(key, _)| *key == OsStr::new("SKEIN_HOME"))
+        .and_then(|(_, value)| value)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            panic!(
+                "the server {:?} was spawned with no $SKEIN_HOME, so there is no start record to \
+                 read and no way to know it is ready",
+                cmd.get_program()
+            )
+        });
     let (mut child, addr) = handed_with(cmd, pin);
     until_it_answers(&mut child, &addr);
+    its_start_repaired_the_fleet(&child, &addr, &home);
     (child, addr)
+}
+
+/// **An answer is not readiness** (SKEIN-795): read what this start's fleet repair came to.
+///
+/// `main` runs `fleet::heal_fleet` before it serves, and a repair that fails does not stop the
+/// start — the product's choice, argued at `skein::health::record_start`. So a server that has
+/// answered may be one whose launcher was never written, and the test it belongs to then failed
+/// somewhere downstream ("the server answered and wrote no launcher"), naming the symptom and not
+/// the cause, with the cause on a stderr the test had sent to `/dev/null`. The record is written
+/// before the first connection is accepted, so after [`until_it_answers`] it is there to be read,
+/// and its `pid` says it is this child's rather than an earlier start's in the same home.
+pub(super) fn its_start_repaired_the_fleet(child: &Child, addr: &str, home: &Path) {
+    let at = home.join(skein::health::START_RECORD);
+    let text = std::fs::read_to_string(&at).unwrap_or_else(|e| {
+        panic!(
+            "the server answered on {addr} and wrote no start record at {} ({e}), so whether its \
+             fleet repair worked is unknown",
+            at.display()
+        )
+    });
+    let record: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| {
+        panic!(
+            "the start record at {} is not JSON ({e}): {text}",
+            at.display()
+        )
+    });
+    assert_eq!(
+        record["pid"].as_u64(),
+        Some(u64::from(child.id())),
+        "the start record at {} is not from the server this test spawned on {addr}: {text}",
+        at.display()
+    );
+    assert!(
+        record["fleet_repair"]["ok"] == serde_json::json!(true),
+        "the server on {addr} answered, but its fleet repair failed, so it is not the server this \
+         test meant to start: {}",
+        record["fleet_repair"]["error"]
+            .as_str()
+            .unwrap_or(text.as_str())
+    );
 }
 
 /// The token every fixture writes into its `$SKEIN_HOME`, and that every request below carries.

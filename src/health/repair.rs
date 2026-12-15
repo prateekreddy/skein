@@ -29,6 +29,45 @@ pub fn record_fleet_heal(outcome: &Result<(), String>) {
     }
 }
 
+/// The file a server start writes under `$SKEIN_HOME` once it holds its socket and is about to
+/// serve: which process, on which address, and what this start's fleet repair came to.
+pub const START_RECORD: &str = "server-started.json";
+
+/// Write [`START_RECORD`] for this start, from the fleet repair [`record_fleet_heal`] recorded.
+///
+/// **A server that answers is not a server whose repair worked** (SKEIN-795). `heal_fleet` runs
+/// before the port is served and a failure does not stop the start — rightly: the `repairs` check
+/// below is how the person hears of it, and that needs a cockpit; the doorway's release fallback
+/// would read a server that never answered as a broken build and roll a good upgrade back over an
+/// `sbx` hiccup; and the doorway restarts an exited server every two seconds, for ever. So the
+/// failure was said on stderr and in the health report, and anything that only waited for an
+/// answer — every test that spawns a server — could not tell a repaired start from one that was
+/// not. This is the one place both are said together, written before the first connection is
+/// accepted, so whoever saw an answer can read it.
+///
+/// Nothing is written by a start that ran no repair, which is the fenced cockpit: it writes
+/// nothing to a volume another fleet owns.
+pub fn record_start(addr: &str) -> Result<(), String> {
+    let Some(heal) = FLEET_HEAL.lock().ok().and_then(|held| held.clone()) else {
+        return Ok(());
+    };
+    let record = serde_json::json!({
+        "pid": std::process::id(),
+        "addr": addr,
+        "build": BUILD_REVISION,
+        "fleet_repair": match heal {
+            Ok(()) => serde_json::json!({ "ok": true }),
+            Err(e) => serde_json::json!({ "ok": false, "error": e }),
+        },
+    });
+    let home = crate::config::skein_home();
+    write_atomic(
+        &home.join(START_RECORD),
+        &home,
+        format!("{record}\n").as_bytes(),
+    )
+}
+
 /// What the last move to HTTPS this process ran came to: the repos it could not move, or why it
 /// stopped.
 static SSH_MOVE: Mutex<Option<Result<Vec<crate::repos::SshLeft>, String>>> = Mutex::new(None);

@@ -110,6 +110,29 @@ fn usage_server(home: &Scratch) -> (Child, String) {
     )
 }
 
+/// Block until the server's start-up reading of the fleet is stored (SKEIN-795).
+///
+/// `warm_usage` (in `src/bin/skein-server/health.rs`) ticks once as the server starts and re-reads
+/// whatever is older than a minute. It queues behind a request's read on the same lock, so under
+/// load it can run *after* a test has [`backdate`]d the cache: it then finds a reading half an hour
+/// old, re-reads every transcript and overwrites the cache, and the test's next plain load looks
+/// like the route re-read the fleet. Seen once in 125 loaded runs as "a plain page load re-read the
+/// fleet" with `age_secs: 0`. The server answering says nothing about that tick, so a test that
+/// moves the cache's clock waits for it first: before any request of its own, `usage.json` can only
+/// have been written by that tick, and it is renamed into place whole.
+fn the_start_up_reading_is_stored(home: &Path) {
+    let path = home.join("usage.json");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the server has not stored its start-up usage reading at {} after 20s",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Move the stored reading's timestamp back by `secs`, leaving the tally itself untouched.
 ///
 /// **Both fields, and that is the whole reason this is a function.** `usage.json` carries the
@@ -177,6 +200,7 @@ fn the_usage_route_serves_the_cached_reading_and_reports_its_real_age() {
     let home = usage_home("usage-cached");
     let (child, addr) = usage_server(&home);
     let _kid = Kid(child);
+    the_start_up_reading_is_stored(&home);
 
     // One forced read, which is the only thing in this test that opens a transcript.
     let first = usage_json(&addr, "/api/usage?refresh=1");
@@ -249,6 +273,7 @@ fn a_usage_reading_is_re_read_when_the_hour_is_up_and_when_the_caller_asks() {
     let home = usage_home("usage-reread");
     let (child, addr) = usage_server(&home);
     let _kid = Kid(child);
+    the_start_up_reading_is_stored(&home);
 
     let first = usage_json(&addr, "/api/usage?refresh=1");
     assert_eq!(first["totals"]["tokens"], USAGE_TOKENS_1);
