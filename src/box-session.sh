@@ -392,24 +392,23 @@ jq_will_run() {
 }
 
 # **The agent session this box's engine names now**, or nothing (SKEIN-1951): the `session` of the
-# box's engine signal, `<store>/status/<box>.mod.json`, which the plugin's attention module writes
-# and moves to the new session at a `/clear` or a resume (`keep`). What an envelope's `session`
-# is stamped from, by both shims below and by skein-mcp (`--live-session`), because it is what the
-# host judges an answer late against (`transcript::session_ended`): stamped from anything else, the
-# two can disagree. `CLAUDE_CODE_SESSION_ID` was that source, and it is fixed when a process
-# starts, so skein-mcp, started once with the CLI, went on naming the session a `/clear` had ended.
-# The store and the box are box-self.sh's answer, as they are for the module that writes the file;
-# nothing is printed where either is unknown, or the file is not the mod's for this box, and then
-# the envelope names no session, and no answer to it is late for its session's sake.
+# box's engine signal, `mod.json` in its own reports (SKEIN-1896), which the plugin's attention
+# module writes and moves to the new session at a `/clear` or a resume (`keep`). What an envelope's
+# `session` is stamped from, by both shims below and by skein-mcp (`--live-session`), because it is
+# what the host judges an answer late against (`transcript::session_ended`): stamped from anything
+# else, the two can disagree. `CLAUDE_CODE_SESSION_ID` was that source, and it is fixed when a
+# process starts, so skein-mcp, started once with the CLI, went on naming the session a `/clear` had
+# ended. The reports and the box are box-self.sh's answer, as they are for the module that writes
+# the file; nothing is printed where either is unknown, or the file is not the mod's for this box,
+# and then the envelope names no session, and no answer to it is late for its session's sake.
 live_session() (
   self="${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/box-self.sh"
   [ -r "$self" ] && . "$self" 2>/dev/null || exit 0
-  root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-  store="$(skein_box_store "$root")" && name="$(skein_box_name)" || exit 0
+  reports="$(skein_box_reports)" && name="$(skein_box_name)" || exit 0
   jq -r --arg box "$name" \
     'select(.from == "mod" and .box == $box) | .session // empty
       | select(type == "string" and test("^[A-Za-z0-9_-]{1,128}$"))' \
-    "$store/status/$name.mod.json" 2>/dev/null || true
+    "$reports/mod.json" 2>/dev/null || true
 )
 
 if [ "${1-}" = "--live-session" ]; then

@@ -140,8 +140,8 @@ fn a_permission_prompt_is_answered_by_its_ref() {
         .to_string(),
     )
     .unwrap();
-    // The box's repo, whose store is where the engine's signals are read from: only a permission
-    // prompt needs one.
+    // The box's repo and its store. The engine's signal, which only a permission prompt needs, is in
+    // the box's own reports (SKEIN-1896).
     let store = home.join("store");
     std::fs::create_dir_all(store.join("status")).unwrap();
     std::fs::write(
@@ -153,7 +153,7 @@ fn a_permission_prompt_is_answered_by_its_ref() {
     .unwrap();
     let beat = || {
         std::fs::write(
-            store.join("status/web-main.mod.json"),
+            engine_report(&home, "web-main"),
             serde_json::json!({"box": "web-main", "from": "mod", "shape": "attention-1",
                 "state": "permission", "at": chrono::Utc::now().to_rfc3339(),
                 "seen": chrono::Utc::now().to_rfc3339(), "session": "s1"})
@@ -411,7 +411,7 @@ fn an_answer_quotes_what_it_answers_and_is_late_once_the_session_that_asked_has_
     .unwrap();
     let beat = || {
         std::fs::write(
-            store.join("status/web-main.mod.json"),
+            engine_report(&home, "web-main"),
             serde_json::json!({"box": "web-main", "from": "mod", "shape": "attention-1",
                 "state": "waiting", "at": chrono::Utc::now().to_rfc3339(),
                 "seen": chrono::Utc::now().to_rfc3339(), "session": "s-after"})
@@ -487,11 +487,11 @@ fn an_answer_quotes_what_it_answers_and_is_late_once_the_session_that_asked_has_
 /// and skein-mcp, started once with the CLI, is not started again, so its `CLAUDE_CODE_SESSION_ID`
 /// still names the session the `/clear` ended. The box's engine signal follows the swap (the
 /// plugin's attention module, tested in `src/plugin/tests/attention.test.ts`), and that is what this
-/// test does between the two asks: it rewrites the box's `<store>/status/web-main.mod.json` to the
-/// new session while one skein-mcp process, with the old id in its environment, files a question
-/// before and a question and a package request after. The package request goes through the
-/// launcher's `--request-package`, the path the sudo shim takes. The store is found the way the box
-/// finds it, by box-self.sh from the checkout's `<git dir>/skein-store`.
+/// test does between the two asks: it rewrites the box's engine signal, `mod.json` in its own
+/// reports (SKEIN-1896), to the new session while one skein-mcp process, with the old id in its
+/// environment, files a question before and a question and a package request after. The package
+/// request goes through the launcher's `--request-package`, the path the sudo shim takes. The
+/// reports are found the way the box finds them, by box-self.sh from the box's name.
 ///
 /// **What would make it fail**: either envelope writer stamping `CLAUDE_CODE_SESSION_ID`, as both
 /// did before SKEIN-1951 (the asks after the `/clear` are marked late); `live_session` reading
@@ -540,7 +540,7 @@ fn an_ask_after_a_clear_names_the_new_session_and_only_the_one_before_is_answere
     let beat = |session: &str| {
         let now = chrono::Utc::now().to_rfc3339();
         std::fs::write(
-            store.join("status/web-main.mod.json"),
+            engine_report(&home, "web-main"),
             serde_json::json!({"box": "web-main", "from": "mod", "shape": "attention-1",
                 "state": "waiting", "at": now, "seen": now, "session": session})
             .to_string(),
@@ -619,7 +619,7 @@ fn an_ask_after_a_clear_names_the_new_session_and_only_the_one_before_is_answere
     };
     let (second, package) = (id_of("question"), id_of("package"));
 
-    let (_kid, addr) = serve(&home, Some(&store.join("sandboxes.json")));
+    let (_kid, addr) = serve(&home);
     let answers: [(&str, &str, &[u8]); 3] = [
         (
             "question",

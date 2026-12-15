@@ -631,6 +631,16 @@ pub(super) fn fleet_root_in(home: impl AsRef<Path>) -> PathBuf {
     home.as_ref().join("fleet")
 }
 
+/// Where `name`'s engine signal is, under the fleet root `home`'s server is given: `mod.json` in the
+/// box's own reports (SKEIN-1896), with the directory made, as the launcher makes it. The host reads
+/// the engine there and nowhere else; a store's `status/<box>.mod.json` is carried there once, when
+/// a server starts, so a test that rewrites the signal while one runs writes it here.
+pub(super) fn engine_report(home: impl AsRef<Path>, name: &str) -> PathBuf {
+    let dir = fleet_root_in(home).join(".skein/reports").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("mod.json")
+}
+
 /// How many times a request is tried, and the pause before try n+1 (`BACKOFF * n`).
 ///
 /// SKEIN-173: under a loaded machine one run died inside `http_post` — `read_to_end` hit a dropped
