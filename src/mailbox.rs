@@ -2415,6 +2415,8 @@ mod tests {
     /// constant that exists only where `Sandbox: Serialize` is chosen over the trait's `false`
     /// whenever it does.
     #[test]
+    // The assertion is on a constant, and that is the point: the compiler answers the question.
+    #[allow(clippy::assertions_on_constants)]
     fn the_box_registry_is_only_ever_read_so_an_unreadable_one_loses_nothing() {
         struct Probe<T>(std::marker::PhantomData<T>);
         trait NotSerialize {
