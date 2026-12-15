@@ -31,7 +31,57 @@ pub fn recorded(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
     all.extend(crate::substrate::recorded_answers(box_name));
     all.extend(crate::gitgate::recorded_answers(box_name));
     all.extend(crate::diskask::recorded_answers(box_name));
+    all.extend(refused_envelopes(box_name));
     all
+}
+
+/// `refused`, with the reason, for each envelope skein refused from this box's outbox
+/// (SKEIN-1517).
+fn refused_envelopes(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
+    crate::outbox::refused(box_name.as_str())
+        .into_iter()
+        .map(|(id, r, at)| {
+            (
+                crate::mailbox::Answers {
+                    why: Some(crate::mailbox::one_line_cut(&r.why)),
+                    ..crate::mailbox::answers_to(&r.queue, &id, "refused")
+                },
+                crate::mailbox::stamp_of(&at),
+            )
+        })
+        .collect()
+}
+
+/// One pass over the outboxes (SKEIN-1517): copy every box's new envelopes, and tell each box that
+/// had any at once rather than at this module's own next pass. Returns what could not be done.
+pub fn read_outboxes() -> Vec<String> {
+    let mut failed = Vec::new();
+    for (name, copied) in crate::asks::copy_every_box() {
+        match copied {
+            Ok(0) => {}
+            Ok(_) => failed.extend(keep(&name).1),
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
+    }
+    failed
+}
+
+/// The outbox loop skein-server runs, on `outbox::COPY_EVERY`. Never returns.
+pub async fn watch_outboxes() {
+    let mut tick = tokio::time::interval(crate::outbox::COPY_EVERY);
+    loop {
+        tick.tick().await;
+        match tokio::task::spawn_blocking(read_outboxes).await {
+            Ok(failed) if !failed.is_empty() => {
+                eprintln!(
+                    "skein: the boxes' outboxes were not all read: {}",
+                    failed.join("; ")
+                )
+            }
+            Err(e) => eprintln!("skein: the boxes' outboxes were not read: {e}"),
+            Ok(_) => {}
+        }
+    }
 }
 
 /// One pass over one box: write each recorded answer its inbox lacks. Returns how many were

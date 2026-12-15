@@ -467,6 +467,9 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // Each granted package that nothing has installed, installed: one granted just before this
     // server last stopped is otherwise never installed (SKEIN-1894).
     tokio::spawn(skein::substrate::watch_grants());
+    // Each box's outbox, copied as it is filed, and each new request answered `received` or
+    // `refused` (SKEIN-1517).
+    tokio::spawn(skein::inbox::watch_outboxes());
     // Each running box's tools prune their own caches once a day: pnpm's store, uv's (SKEIN-1432).
     tokio::spawn(skein::fleet::watch_tool_caches());
     // What each box's own git and gh say about its clean items (a branch, merged or not, work not

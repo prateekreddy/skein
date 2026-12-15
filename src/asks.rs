@@ -2,11 +2,12 @@
 //! and §4, SKEIN-1061).
 //!
 //! An agent asks with the `skein_ask_person` tool (`src/plugin/bin/skein-mcp`), which writes one
-//! file into the box's own drop-box, `<fleet root>/.skein/asks/requests/<box>/<id>.json`. The
-//! launcher makes that directory outside the box's mount namespace and binds it, alone, read-write
-//! into that box — the `for asking in substrate gitgate asks jobs ports claims` loop in `src/box-session.sh` — so, as
-//! for the package and git-write queues beside it, **the directory is the identity** and every
-//! field in the file is the box's own word.
+//! `question` envelope into the box's own outbox, `<fleet root>/.skein/outbox/<box>/<id>.json`
+//! (SKEIN-1517). The launcher makes that directory outside the box's mount namespace and binds it,
+//! alone, read-write into that box, so **the directory is the identity** and every field in the
+//! envelope is the box's own word. skein copies the envelope once (`crate::outbox`), and this
+//! module reads only that copy. A box started before the outbox existed still writes the old
+//! drop-box, `asks/requests/<box>/`, and `crate::outbox` moves what it finds there into the outbox.
 //!
 //! The owner answers from the cockpit's questions panel. The answer is kept on the **host**, at
 //! [`decision_path`], where no box can write, and delivered into the box's read-only inbox as one
@@ -16,7 +17,8 @@
 //!
 //! **Capped, because the queue is a way to reach a person.** The tool refuses a box's sixth waiting
 //! question; a box that writes files itself instead of using the tool gets no further, because
-//! [`list`] shows at most [`CAP`] waiting questions per box, oldest first. A question — its text
+//! skein refuses a sixth when it copies it, and [`list`] shows at most [`CAP`] waiting questions
+//! per box, oldest first. A question — its text
 //! and its options together — is at most [`MAX_BYTES`], and one over that is not shown at all: the
 //! tool never writes one, so only a box going round it can.
 
@@ -214,7 +216,213 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
             };
             Some((fields, crate::mailbox::stamp_of(&r.decided)))
         })
+        .chain(received_answers(box_name))
         .collect()
+}
+
+/// `received` for each question skein copied from this box's outbox that the owner has not yet
+/// answered or dismissed (SKEIN-1517): the box can tell "skein has it" from "skein never saw it".
+fn received_answers(
+    box_name: &crate::util::Name,
+) -> impl Iterator<Item = (crate::mailbox::Answers, String)> {
+    let name = box_name.as_str().to_string();
+    crate::outbox::copied(&name)
+        .into_iter()
+        .filter_map(move |c| {
+            let ask = question_of(&name, &c.envelope).ok()?;
+            if decided(&name, &ask.id) {
+                return None;
+            }
+            Some((
+                crate::mailbox::Answers {
+                    question: Some(crate::mailbox::one_line_cut(&ask.question)),
+                    ..crate::mailbox::answers_to("question", &ask.id, "received")
+                },
+                crate::mailbox::stamp_of(&c.copied),
+            ))
+        })
+}
+
+// ───────────────────────────── the outbox ─────────────────────────────
+
+/// The question a box's outbox envelope asks, or why skein will not show it (SKEIN-1517). Only
+/// questions come through the outbox so far: an envelope of any other kind is refused here, and
+/// each kind's slice takes it over.
+pub fn question_of(
+    box_name: &str,
+    env: &crate::outbox::Envelope,
+) -> Result<Ask, crate::outbox::Refusal> {
+    use crate::outbox::Refusal;
+    if env.kind != "question" {
+        return Err(Refusal::envelope(format!(
+            "skein does not read a {} from the outbox yet; ask for it with its own tool",
+            env.kind
+        )));
+    }
+    let refused = |why: String| Refusal {
+        queue: "question".into(),
+        why,
+    };
+    #[derive(Deserialize)]
+    struct Body {
+        question: String,
+        #[serde(default)]
+        options: Vec<String>,
+        #[serde(default)]
+        recommended: String,
+        #[serde(default)]
+        item: String,
+    }
+    let body: Body = serde_json::from_value(env.body.clone())
+        .map_err(|e| refused(format!("its body is not a question ({e})")))?;
+    let ask = Ask {
+        id: env.id.clone(),
+        box_name: box_name.to_string(),
+        question: body.question,
+        options: body.options,
+        recommended: body.recommended,
+        item: body.item,
+        asked: env.at.clone(),
+        ..Default::default()
+    };
+    if let Some(why) = ask.problem() {
+        return Err(refused(why));
+    }
+    if !ask.recommended.is_empty() && !ask.options.contains(&ask.recommended) {
+        return Err(refused(
+            "its recommended answer is not one of its options".into(),
+        ));
+    }
+    if !ask.item.is_empty() && tracker_item(&ask.item).is_none() {
+        return Err(refused(
+            "its item is not a tracker item's id, such as SKEIN-12".into(),
+        ));
+    }
+    Ok(ask)
+}
+
+/// Whether the owner has answered or dismissed question `id` of this box.
+fn decided(box_name: &str, id: &str) -> bool {
+    decision_path(box_name, id).is_some_and(|p| p.exists())
+}
+
+/// The questions skein holds a copy of for one box, whatever the owner did with them.
+fn copied_questions(box_name: &str) -> Vec<Ask> {
+    crate::outbox::copied(box_name)
+        .iter()
+        .filter_map(|c| question_of(box_name, &c.envelope).ok())
+        .collect()
+}
+
+/// One question as skein copied it, when skein received it.
+pub fn question(box_name: &str, id: &str) -> Option<Ask> {
+    if !crate::util::valid_name(box_name) || !id_is_nameable(id) {
+        return None;
+    }
+    copied_questions(box_name).into_iter().find(|a| a.id == id)
+}
+
+/// **Copy what is new in one box's outbox**, first moving any question it filed the old way, and
+/// judging each envelope as a question: refused with its reason when it is not one, or when the box
+/// already has [`CAP`] waiting. Returns how many envelopes were new.
+pub fn copy_box(box_name: &crate::util::Name) -> Result<usize, String> {
+    carry_old_questions(box_name);
+    let name = box_name.as_str();
+    let mut waiting = None;
+    crate::outbox::copy_box(box_name, |env| {
+        let ask = question_of(name, env)?;
+        if decided(name, &ask.id) {
+            return Ok(());
+        }
+        // Counted once, inside the copy lock, and then kept as this pass takes more.
+        let n = waiting.get_or_insert_with(|| {
+            copied_questions(name)
+                .iter()
+                .filter(|a| !decided(name, &a.id))
+                .count()
+        });
+        if *n >= CAP {
+            return Err(crate::outbox::Refusal {
+                queue: "question".into(),
+                why: format!(
+                    "you already have {CAP} questions waiting; ask again once one is answered or \
+                     dismissed"
+                ),
+            });
+        }
+        *n += 1;
+        Ok(())
+    })
+}
+
+/// [`copy_box`] for every box with an outbox, or a question still in its old drop-box. Each with how
+/// many envelopes were new, or why it could not be read.
+pub fn copy_every_box() -> Vec<(crate::util::Name, Result<usize, String>)> {
+    let mut boxes = crate::outbox::outbox_boxes();
+    boxes.extend(crate::outbox::box_dirs(std::path::Path::new(
+        &requests_dir(),
+    )));
+    boxes.sort();
+    boxes.dedup();
+    boxes
+        .into_iter()
+        .map(|name| {
+            let copied = copy_box(&name);
+            (name, copied)
+        })
+        .collect()
+}
+
+/// **The one-time move of a box's questions from its old drop-box into its outbox** (SKEIN-1517).
+///
+/// A box that was running when the outbox arrived has the mounts it started with, so it can still
+/// write only `asks/requests/<box>/`, and its tool writes there when its outbox is not writable.
+/// Each question found there is written into the box's outbox as the envelope the tool would now
+/// write, and the old file is removed, so the copy reads it like any other. Answered ones move too:
+/// the owner's answer is kept on the host by id and still answers it. The `permission/` and `rule/`
+/// directories beside them are not this slice's and stay.
+fn carry_old_questions(box_name: &crate::util::Name) {
+    let old = std::path::PathBuf::from(box_requests_dir(box_name.as_str()));
+    let (read, _) = crate::boxfile::drop_box_dir(&old, crate::boxfile::DROP_BOX_CAP);
+    for (file, text) in read {
+        let stem = file.strip_suffix(".json").unwrap_or(&file).to_string();
+        if let Some((id, bytes)) = envelope_of_old(&stem, &text) {
+            if let Err(e) = crate::outbox::file_for(box_name, &id, &bytes) {
+                eprintln!("skein: question {id} of {box_name} stays in its old queue: {e}");
+                continue;
+            }
+        }
+        let _ = std::fs::remove_file(old.join(&file));
+    }
+}
+
+/// The envelope a question in the old drop-box's shape is, with the id it goes by: its own `id`
+/// field, which is the id the old reader and the owner's answer used, or the file's name.
+fn envelope_of_old(stem: &str, text: &str) -> Option<(String, Vec<u8>)> {
+    let old: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text).ok()?;
+    let id = old
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| id_is_nameable(id))
+        .unwrap_or(stem)
+        .to_string();
+    if !id_is_nameable(&id) {
+        return None;
+    }
+    let mut body = serde_json::Map::new();
+    for k in ["question", "options", "recommended", "item"] {
+        if let Some(v) = old.get(k) {
+            body.insert(k.into(), v.clone());
+        }
+    }
+    let envelope = serde_json::json!({
+        "schema": crate::outbox::SCHEMA,
+        "id": id,
+        "kind": "question",
+        "at": old.get("asked").and_then(serde_json::Value::as_str).unwrap_or(""),
+        "body": body,
+    });
+    Some((id, serde_json::to_vec(&envelope).ok()?))
 }
 
 // ───────────────────────────── the queue ─────────────────────────────
@@ -235,21 +443,28 @@ fn asks_from(values: Vec<serde_json::Value>) -> Vec<Ask> {
     out
 }
 
-/// The asks the boxes have filed, each stamped with the box whose directory it is in, read by
-/// `boxfile::drop_box`'s rules: a link, a FIFO or an oversized file in a drop-box is never read
-/// (SKEIN-1406). Only `requests/<box>/*.json`: this queue was per box from its first day, so there
-/// is no flat layout to read.
-fn queued() -> Vec<Ask> {
-    asks_from(crate::boxfile::drop_box_objects(
-        std::path::Path::new(&requests_dir()),
-        false,
-    ))
+/// The questions the boxes have filed, each from skein's own copy of its envelope and stamped with
+/// the box whose outbox it came from (`crate::outbox`, SKEIN-1517). Never the box's file: the copy
+/// is what the cockpit draws, so a box that rewrites its file after skein read it changes nothing.
+pub(crate) fn queued() -> Vec<Ask> {
+    let mut out: Vec<Ask> = crate::outbox::copied_boxes()
+        .iter()
+        .flat_map(|name| copied_questions(name.as_str()))
+        .collect();
+    out.sort_by(|a, b| a.asked.cmp(&b.asked).then(a.id.cmp(&b.id)));
+    out
 }
 
 /// Every question the cockpit shows, oldest first: the host's answers over the boxes' asks, and at
-/// most [`CAP`] waiting per box.
+/// most [`CAP`] waiting per box. The outboxes are copied first, so a question filed since skein's
+/// last pass is shown now rather than at the next one.
 pub fn list(sandbox: &str) -> Result<Vec<Ask>, String> {
     crate::place::standing_in(sandbox)?;
+    for (name, copied) in copy_every_box() {
+        if let Err(e) = copied {
+            eprintln!("skein: {name}'s outbox was not read: {e}");
+        }
+    }
     Ok(shown(queued()))
 }
 
@@ -367,6 +582,12 @@ pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
             ))
         }
     }
+    // The question as skein copied it, which is where when it was asked is read from.
+    if let Some(name) = crate::util::Name::new(&rendered.box_name) {
+        if let Err(e) = copy_box(&name) {
+            eprintln!("skein: {name}'s outbox was not read: {e}");
+        }
+    }
     let mut done = rendered.clone();
     done.state = if label.is_some() {
         "answered"
@@ -406,16 +627,10 @@ pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
     Ok(done)
 }
 
-/// When the box says it asked question `id`: its own file's `asked`, read by `boxfile::read_in`'s
-/// rules. The box's word, and only ever the box's own lateness turns on it.
+/// When the box says it asked question `id`: the `at` of the envelope skein copied. The box's word,
+/// and only ever the box's own lateness turns on it.
 fn asked_in_file(box_name: &str, id: &str) -> Option<String> {
-    let text = crate::boxfile::read_in(
-        std::path::Path::new(&box_requests_dir(box_name)),
-        &format!("{id}.json"),
-        crate::boxfile::DROP_BOX_CAP,
-    )
-    .ok()?;
-    serde_json::from_str::<Ask>(&text).ok().map(|a| a.asked)
+    question(box_name, id).map(|a| a.asked)
 }
 
 /// Every question in the fleet, for the cockpit. An unreachable sandbox reads as none, as the

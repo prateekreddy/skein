@@ -221,6 +221,27 @@ pub fn drop_box_objects(root: &Path, flat: bool) -> Vec<serde_json::Value> {
     out
 }
 
+/// [`drop_box`] over one box's directory rather than a queue of them: every `*.json` file directly
+/// in `dir`, as `(name, text)`, by the same rules. Also the `*.json` names that were listed and
+/// could not be read by those rules (a link, a FIFO, over `cap`, not UTF-8, or gone), so a caller
+/// that answers the box can tell it why (`crate::outbox`, SKEIN-1517).
+pub fn drop_box_dir(dir: &Path, cap: u64) -> (Vec<(String, String)>, Vec<String>) {
+    let Ok(held) = Dir::open(dir) else {
+        return (Vec::new(), Vec::new());
+    };
+    let (mut read, mut unread) = (Vec::new(), Vec::new());
+    for name in names(&held) {
+        if !name.ends_with(".json") || name == ".json" {
+            continue;
+        }
+        match read_named(&held, &name, cap) {
+            Some(text) => read.push((name, text)),
+            None => unread.push(name),
+        }
+    }
+    (read, unread)
+}
+
 /// The bytes of the file `name` in the drop-box directory `dir`, for a caller that needs one file
 /// rather than the queue: the directory is opened as a [`Dir`] and the file read through it, by
 /// [`read_text`].

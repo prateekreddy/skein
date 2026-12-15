@@ -37,7 +37,8 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));
   fs.writeFileSync(path.join(home, "repos.json"), "[]");
   fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
-  // The box's questions, where `asks::requests_dir` reads them: one directory per box.
+  // The box's questions in its old drop-box, as a box started before its outbox existed files them;
+  // skein moves them into the box's outbox and copies them from there (SKEIN-1517).
   const asked = path.join(fleet, ".skein", "asks", "requests", BOX);
   fs.mkdirSync(asked, { recursive: true });
   const put = (id, body) => fs.writeFileSync(path.join(asked, `${id}.json`), JSON.stringify({ id, box: BOX, ...body }));
@@ -187,13 +188,20 @@ try {
   check("once all four are answered the Inbox has nothing waiting",
     await until(async () => (await page.locator(".icalm").count()) === 1, 3000), true);
 
-  await until(async () => inbox().length === 4);
-  check("each answer reached the box's inbox once, quoting its question", inbox().sort(), [
+  // The box's inbox holds one answer per question, kept equal to the host's records (SKEIN-1517):
+  // the four answered here, and the two the host recorded days ago, which the fixture never
+  // delivered and skein's pass puts there. While a question waits it holds `received`, so this waits
+  // for the inbox to settle rather than for a count.
+  const answered = [
     'answer: question q-00000001 "Should I <b>drop</b> the old fixtures table?", answered "<i>Drop</i> it"',
     'answer: question q-00000002 "Which port should the dev server use?", answered "7979"',
     'answer: question q-00000003 "Is this still wanted?" was dismissed without an answer',
     'answer: question q-00000004 "Merge the two config files?", answered "Merge them, but keep a backup"',
-  ]);
+    'answer: question q-00000005 "Turn the debug logging off?", answered "Yes, off for good"',
+    'answer: question q-00000006 "Rename the cache directory?", answered "No, keep the old name"',
+  ];
+  await until(async () => JSON.stringify(inbox().sort()) === JSON.stringify(answered));
+  check("each answer reached the box's inbox once, quoting its question", inbox().sort(), answered);
   // **What would make this fail:** the decisions sorted oldest first, or by when they were asked
   // rather than when they were decided; or yesterday's answer listed as today's.
   const today = page.locator("#inboxtoday .irow .ib-what");

@@ -162,7 +162,13 @@ pub const STATES: &[(&str, &[&str])] = &[
     ),
     ("write", &["granted", "denied", "revoked"]),
     ("disk", &["approved", "denied"]),
-    ("question", &["answered", "dismissed"]),
+    (
+        "question",
+        &["received", "answered", "dismissed", "refused"],
+    ),
+    // An envelope in a box's outbox that skein refused before it could tell what it asked
+    // (`crate::outbox`, SKEIN-1517): it could not be read, or names no kind skein reads there yet.
+    ("envelope", &["refused"]),
 ];
 
 fn state_is_known(queue: &str, state: &str) -> bool {
@@ -399,6 +405,11 @@ pub fn answer_body(a: &Answers) -> String {
         let quoted = serde_json::to_string(a.question.as_deref().unwrap_or(""))
             .unwrap_or_else(|_| "\"\"".into());
         return match (a.state.as_str(), a.said.as_deref()) {
+            ("received", _) => format!("question {id} {quoted}, received: it waits for the owner"),
+            ("refused", _) => format!(
+                "question {id}, refused: {}",
+                a.why.as_deref().unwrap_or("no reason given")
+            ),
             ("answered", Some(l)) if a.late => {
                 format!("question {id} {quoted}, answered late, after you had moved on: \"{l}\"")
             }
