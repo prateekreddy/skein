@@ -14,8 +14,10 @@ export const OWN_RULES = `${HOME}/.local/state/skein/rules.jsonl`
 export const STATE = '/var/skein/boxes/web-main'
 export const OWNER_RULES = `${STATE}/rules.jsonl`
 export const WATCH = `${HOME}/.claude/sync/${SESSION}.watch`
-/** A box skein launched, and the drop-box its rule asks are filed in (SKEIN-1664). */
+/** A box skein launched, and the outbox its rule asks are filed in (SKEIN-1664, SKEIN-1517). */
 export const IN_BOX = { SKEIN_BOX: 'web-main', SKEIN_STATE: STATE, SKEIN_FLEET_ROOT: '/fleet' }
+export const OUTBOX = '/fleet/.skein/outbox/web-main'
+/** The old drop-box a box started before it had an outbox files its rule asks in. */
 export const RULE_ASKS = '/fleet/.skein/asks/requests/web-main/rule'
 
 /**
@@ -63,6 +65,8 @@ export type World = {
   registered: string[]
   /** Every prompt the plugin submitted. */
   prompts: string[]
+  /** Whether the box has an outbox it can write ([`OUTBOX`]); false for one started before it had one. */
+  outbox: boolean
 }
 
 export function world(on: On, env: Record<string, string> = {}): World {
@@ -77,6 +81,7 @@ export function world(on: On, env: Record<string, string> = {}): World {
     ran: [],
     registered: [],
     prompts: [],
+    outbox: true,
   }
   const find = (path: string): string | undefined => {
     if (w.files.has(path)) return w.files.get(path)
@@ -124,6 +129,21 @@ export function world(on: On, env: Record<string, string> = {}): World {
       if (String(e.argv[2]).startsWith('rm ')) for (const k of [...w.files.keys()]) if (k.startsWith(`${dir}/`)) w.files.delete(k)
 
       return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    // outbox.ts: whether the outbox can be written, and an envelope renamed into place.
+    if (e.argv[3] === 'skein-outbox') {
+      const [from, to] = [e.argv[4] ?? '', e.argv[5] ?? '']
+      let ok = w.outbox && from === OUTBOX
+      if (String(e.argv[2]).startsWith('mv ')) {
+        const text = w.files.get(from)
+        ok = text !== undefined
+        if (text !== undefined) {
+          w.files.delete(from)
+          w.files.set(to, text)
+        }
+      }
+
+      return { value: { exitCode: ok ? 0 : 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
     const asked = e.argv.at(-1) === 'requests'
 
