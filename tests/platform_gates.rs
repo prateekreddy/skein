@@ -1254,12 +1254,17 @@ fn lib_tests() -> Vec<LibTest> {
 /// Both spellings the tree uses are accepted, `crate::testutil::skip(` and a bare `skip(` under a
 /// glob import, by asking only that the character before it is not a `.` and not part of a longer
 /// identifier.
+///
+/// `pinned_refusal(` counts as a call: its only way of returning `false` is through `skip`, so a
+/// `return` on its answer is a skip the switch can refuse (`src/testutil/refusal.rs`, SKEIN-946).
 fn calls_skip(body: &[String]) -> bool {
     body.iter().any(|line| {
-        line.match_indices("skip(").any(|(at, _)| {
-            at == 0
-                || !matches!(line.as_bytes()[at - 1], b'.' | b'_')
-                    && !line.as_bytes()[at - 1].is_ascii_alphanumeric()
+        ["skip(", "pinned_refusal("].iter().any(|call| {
+            line.match_indices(call).any(|(at, _)| {
+                at == 0
+                    || !matches!(line.as_bytes()[at - 1], b'.' | b'_')
+                        && !line.as_bytes()[at - 1].is_ascii_alphanumeric()
+            })
         })
     })
 }
