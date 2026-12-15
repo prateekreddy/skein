@@ -1,8 +1,8 @@
 //! Reading what a box wrote, without letting the box choose what is read.
 //!
 //! skein-server runs as the same user as every box and reads files boxes write: the shared store's
-//! `status/`, `sessions/`, `tasks/`, `diffs/` and `journals/`, and each box's `claude-projects/`,
-//! which the box has bound read-write. A plain `open` there follows whatever the box put at the
+//! `diffs/` and `journals/`, each box's own reports (`crate::reports`) and each box's
+//! `claude-projects/`, which the box has bound read-write. A plain `open` there follows whatever the box put at the
 //! path. A link to a credential file hands its contents to whoever can read the result, a FIFO
 //! parks the reading thread until somebody writes to it, and a link to `/dev/zero` reads until
 //! the process runs out of memory.
@@ -24,7 +24,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
-/// The cap for a hook's JSON signal (`status/`, `sessions/`, `tasks/`, `boot/`). They are a few
+/// The cap for a hook's JSON signal (a box's reports, `boot/`). They are a few
 /// hundred bytes; a megabyte is room for any real one and nothing a poll should ever hold.
 pub const SIGNAL_CAP: u64 = 1 << 20;
 

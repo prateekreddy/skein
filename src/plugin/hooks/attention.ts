@@ -4,7 +4,8 @@
 // and a screen observer that once read a spinner frozen on one frame as a box at work (SKEIN-321).
 // From inside the engine the same moments are events: a tool call asked of a person, a question
 // opened, a turn ended and why, a rate-limit window crossing a mark. This feature writes each one
-// to one file, `<store>/status/<box>.mod.json`, beside the files the command hooks write.
+// to one file, `mod.json` in the box's own reports (`<fleet root>/.skein/reports/<box>/`, which
+// only this box can write, SKEIN-1896), beside the files the command hooks write.
 //
 // The file is recorded state with one writer, never authoritative (docs/architecture.md §2.1): the
 // cockpit prefers it while it is fresh and falls back to its own reading otherwise. Fresh is the
@@ -64,14 +65,17 @@ const attention = atom({ plugin: 'skein', key: 'attention' } as const, null, {
   shape: 'attention-3',
 })
 
-// Prints the store and the box's name, one per line, through box-self.sh's two functions, or
-// prints nothing and fails where either is unknown. `$1` the helper, `$2` the session's directory.
+// Prints the box's name and its own reports directory, one per line, through box-self.sh's
+// functions, or prints nothing and fails where either is unknown, or where the session's checkout
+// has no store: a test suite run inside a box is not the box. `$1` the helper, `$2` the session's
+// directory.
 const WHERE = [
   '. "$1" 2>/dev/null || exit 1',
   'root="$(git -C "$2" rev-parse --show-toplevel 2>/dev/null || printf %s "$2")"',
-  'store="$(skein_box_store "$root")" || exit 1',
+  'skein_box_store "$root" >/dev/null || exit 1',
   'name="$(skein_box_name)" || exit 1',
-  'printf "%s\\n%s\\n" "$store" "$name"',
+  'reports="$(skein_box_reports)" || exit 1',
+  'printf "%s\\n%s\\n" "$name" "$reports"',
 ].join('\n')
 
 // The heartbeat of this environment. A hot reload drops the old environment's timers with it, and
@@ -119,14 +123,14 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
   // Not a box skein can file a signal for, or the helper failed this once: what the session held
   // from before a reload is still written at each change, so it still has to beat.
   if (where.length !== 2) return keep($, 'session.start')
-  const [store, box] = where as [string, string]
+  const [box, reports] = where as [string, string]
 
   const version = await pluginVersion(() =>
     $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`),
   )
   const now = await stamp($)
   const started: SkeinAttention = {
-    file: `${store}/status/${box}.mod.json`,
+    file: `${reports}/mod.json`,
     box,
     version,
     session: await $.session.id(),

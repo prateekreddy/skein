@@ -9,9 +9,9 @@ import type { AgentInfo, On } from 'claude-code'
 import type { MockClock } from 'claude-code/testing'
 
 const MANIFEST = JSON.stringify({ name: 'skein', version: '9.8.7' })
-const STORE = '/store/data'
 const BOX = 'web-main'
-const FILE = `${STORE}/status/${BOX}.mod.json`
+const REPORTS = `/boxes/.skein/reports/${BOX}`
+const FILE = `${REPORTS}/mod.json`
 
 type Written = { path: string; signal: Record<string, unknown> }
 
@@ -31,7 +31,7 @@ type Box = {
 // what was written. `null` for `where` is a session that is not in a box skein knows.
 function engine(
   on: On,
-  where: string | null = `${STORE}\n${BOX}\n`,
+  where: string | null = `${BOX}\n${REPORTS}\n`,
   clockOf: (on: On) => MockClock = on => mock.clock(on, { now: NOON }),
 ): Box {
   const writes: Written[] = []
@@ -727,7 +727,7 @@ test('a later start that cannot find the box keeps the heartbeat of what the ses
     return { value: undefined }
   })
   on('process.run', () => ({
-    value: { exitCode: found ? 0 : 1, stdout: found ? `${STORE}\n${BOX}\n` : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+    value: { exitCode: found ? 0 : 1, stdout: found ? `${BOX}\n${REPORTS}\n` : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
   }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   mock.env(on, { SKEIN_BOX: BOX })

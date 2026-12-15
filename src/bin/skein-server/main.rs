@@ -268,6 +268,14 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     if let Err(e) = tokio::task::spawn_blocking(skein::inbox::carry_old_revocations).await {
         eprintln!("skein: the boxes' old revocations were not carried to their records: {e}");
     }
+    // **Each box's reports out of the repo's store** (SKEIN-1896): turn state, the engine's word,
+    // the agent's launch, its last words and its task, each into the box's own directory, which
+    // only that box can write. A no-op once no store holds one.
+    match tokio::task::spawn_blocking(skein::probes::carry_old_reports).await {
+        Ok(0) => {}
+        Ok(n) => eprintln!("skein: {n} box report(s) moved out of the repos' stores"),
+        Err(e) => eprintln!("skein: the move of the boxes' reports stopped: {e}"),
+    }
     // **The move to HTTPS** (SKEIN-1671): skein speaks only HTTPS to git hosts, so a repo registered
     // by a GitHub SSH address is rewritten to its https one, in `repos.json` and on its mirror,
     // before anything fetches. A no-op once nothing is left to move. A repo on another host's SSH

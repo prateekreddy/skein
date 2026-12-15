@@ -856,10 +856,12 @@ mod tests {
         )
         .unwrap();
         // The box's own turn state, as its hooks write it. It used to be a `status` in the
-        // registry row, which nothing writes and the board no longer reads.
-        fs::create_dir_all(home.join("status")).unwrap();
+        // registry row, which nothing writes and the board no longer reads. In the box's own
+        // reports, under the fleet root pinned below (SKEIN-1896).
+        let reports = home.join("boxes/.skein/reports/demo-task");
+        fs::create_dir_all(&reports).unwrap();
         fs::write(
-            home.join("status/demo-task.json"),
+            reports.join("turn.json"),
             format!(
                 r#"{{"status":"waiting","ts":"{}","box":"demo-task"}}"#,
                 secs_ago(20)
