@@ -47,6 +47,7 @@ mod git;
 mod health;
 mod memories;
 mod pairing;
+mod reconcilers;
 mod remotejob;
 mod reply;
 mod repomove;
@@ -67,6 +68,7 @@ use git::*;
 use health::*;
 use memories::*;
 use pairing::*;
+use reconcilers::*;
 use reply::*;
 use repomove::*;
 use repos::*;
@@ -349,34 +351,9 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .spawn(skein::dockerd::watch_forever)
         .map(|_| ())
         .unwrap_or_else(|e| eprintln!("{}", watchdog_not_started(&e)));
-    // **One login anywhere, everywhere.**
-    //
-    // Claude invalidates sessions often, and every invalidation used to cost one interactive login
-    // PER BOX — reported as six or seven a day on a fleet of a dozen. The launcher's rule only lets
-    // a box's login heal the fleet's when the fleet "holds no login at all", and an invalidated
-    // credential still counted as holding one, so nothing could ever heal anything.
-    //
-    // It also only ran at box session start, which is why this is a tick rather than a hook: a login
-    // typed inside a running box has to reach the others without restarting them.
-    //
-    // A minute, for the same reason as the transport repair above: it is a repair, not a probe. The
-    // common case is a single script in the sandbox that reads a dozen small files and writes none.
-    tokio::spawn(async {
-        let mut tick = tokio::time::interval(Duration::from_secs(60));
-        loop {
-            tick.tick().await;
-            match tokio::task::spawn_blocking(skein::fleet::heal_logins).await {
-                // Silent when there was nothing to do, which is nearly always. A line only when a
-                // credential actually moved, because that is a thing somebody may want to know
-                // happened without having asked for it.
-                Ok(Ok(healed)) if !healed.is_empty() => eprintln!(
-                    "skein: a working login reached {} place(s) that had none",
-                    healed.len()
-                ),
-                _ => {}
-            }
-        }
-    });
+    // The loops on `skein::reconcile`'s registry, each listed by `/api/reconcilers` with its last
+    // run and result (SKEIN-1516): the logins, the browser requests and the pair grants.
+    start_reconcilers();
     // **A token a tracking change could not revoke, tried again** (SKEIN-1333, the owner's
     // decision of 2026-10-26: save and warn). The person was told when they made the change; this
     // is the "skein will try again" half. Five minutes: nothing is waiting on it, and a tracker
@@ -406,49 +383,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
                 for what in gone {
                     eprintln!("skein: {what}");
                 }
-            }
-        }
-    });
-    // **A box's browser request, answered without the owner** (SKEIN-1341, the owner's decision of
-    // 2026-10-29). A request names a browser and a Playwright version; skein fetches it into the
-    // fleet's read-only store from Playwright's own download, or refuses it with the reason. Its
-    // own loop, so it is answered with nobody at the cockpit. A pass waits for the fill it starts,
-    // minutes for a browser, and the next pass starts thirty seconds after it ends.
-    tokio::spawn(async {
-        loop {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            let pass = tokio::task::spawn_blocking(|| {
-                skein::fleet::browsers::serve(&skein::place::fleet_sandbox())
-            })
-            .await;
-            for what in pass.unwrap_or_default() {
-                eprintln!("skein: {what}");
-            }
-        }
-    });
-    // **A write request a standing pair grant covers, answered without the owner** (SKEIN-1634):
-    // the owner said "always for this pair of repos" once, and a box of that repository asking for
-    // the same one is granted it on this loop, told so, and given its token at once rather than at
-    // the next twenty-minute refresh. Thirty seconds, as the browser requests above: a box that
-    // asked is waiting on it, and a pass with no pairs on record reads one small file.
-    tokio::spawn(async {
-        loop {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            let pass = tokio::task::spawn_blocking(|| {
-                let granted = skein::gitgate::answer_by_pairs();
-                if !granted.is_empty() {
-                    skein::queue::forget_decisions();
-                }
-                for (box_name, _) in &granted {
-                    for problem in skein::gitgate::refresh_tokens(box_name) {
-                        eprintln!("skein: git token for {box_name}: {problem}");
-                    }
-                }
-                granted
-            })
-            .await;
-            for (_, what) in pass.unwrap_or_default() {
-                eprintln!("skein: {what}");
             }
         }
     });
@@ -688,6 +622,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/substrate", get(api_substrate))
         .route("/api/fleet/browsers", get(api_browsers))
         .route("/api/fleet/versions", get(api_versions))
+        // Every unattended loop on the reconciler registry, with its last run and result.
+        .route("/api/reconcilers", get(api_reconcilers))
         .route("/api/fleet/versions/rollout", post(api_versions_rollout))
         .route("/api/fleet/versions/clean", post(api_versions_clean))
         // A box's questions for its owner (SKEIN-1061); each is answered by its ref, as every row
