@@ -1,8 +1,7 @@
 # skein box guide
 
-This box is one of skein's fleet, with its own checkout, branch and home. The repo's boxes share
-its store (Claude's memory, skills, mailbox) and `~/shared`. This box's name is `$SKEIN_BOX`;
-scripts read that, not the hostname, which is the whole fleet's.
+This box has its own checkout, branch and home; the repo's boxes share its store (memory, skills,
+mailbox) and `~/shared`. Scripts name this box by `$SKEIN_BOX`, not the hostname.
 
 ## The walls
 
@@ -11,58 +10,59 @@ search first.
 
 - Other repos' boxes are hidden, and `${SKEIN_FLEET_ROOT:-/boxes}/.skein` is read-only. For what is
   behind a wall, ask the owner with `skein_ask_person`.
-- `sudo` does not work. Ask for a system package every box needs with `skein_request_package`.
-- Push only this box's repo; for another, ask with `skein_request_write`. For more disk, ask with
+- `sudo` does not work. Ask for a system package or library with `skein_request_package`.
+- Push only this box's repo; for another, ask with `skein_request_write`, and for more disk with
   `skein_request_disk`.
-- Every box shares one Docker daemon. `docker` refuses to stop, remove or prune another box's
-  containers; ask the owner before running the override it prints. Stopping this box stops its
-  containers; removing the box removes them.
+- Boxes share one Docker daemon: `docker` refuses to stop, remove or prune another box's
+  containers; ask the owner before running the override it prints.
 
 ## Working here
 
 - Commit by explicit path (`git commit -- <paths>`), never `git add -A` or `git commit -a`: other
   agents may have changes here.
-- Make git worktrees inside the checkout, under `.worktrees/<name>`: a working directory outside it
-  is reset after every command.
+- Make git worktrees in the checkout, under `.worktrees/<name>`: a directory outside it is reset
+  after every command.
 - A restart empties `~/.local`, except `~/.local/state`; the rest of your home is kept and private.
-  When `$SKEIN_REPO_TOOLS` is set, `cargo install`, `npm i -g`, `uv tool`, `pipx` and `go install`
-  put programs in its `tools/bin`, on PATH, kept and shared by the repo's boxes; else
-  `cargo install` uses `~/.local/bin`. `~/.cargo/bin` (rustup's tools) is skein's and read-only.
-- Record a lasting rule from the owner with `remember_rule`; skein repeats every rule at each
-  session start and compaction. Use scope `repo` only when the owner means every box of the repo,
-  and `change_rule` to edit or retract one.
+- `$SKEIN_REPO_TOOLS`, when set, lasts and is shared by the repo's boxes: `cargo install`, `npm i
+  -g`, uv, pipx, pnpm, nvm, mise and `go install` install there. Run an install as
+  `skein-lock -- <cmd>` so boxes take turns. `skein_clean` lists versions unused for a while; remove
+  those you no longer need. Without it, `cargo install` uses `~/.local/bin`. `~/.cargo/bin` is
+  skein's, read-only.
+- Record a lasting rule from the owner with `remember_rule` (scope `repo` only when it is for every
+  box of the repo), and edit or retract one with `change_rule`. skein repeats them each session.
 
 ## Shared folders
 
-- `~/shared` is durable and live across this repo's boxes: notes, and files the project keeps out
-  of git, such as a `.env`, to copy into your checkout. Never put logins, tokens, agent state,
-  caches, repositories, build outputs, sockets or locks there. Before editing a file another box may
-  edit, run `skein-claim <path>`; `--release <path>` when done.
-- A settled project decision belongs in the repo, not in Claude's memory.
-- Reach a running box with `SendMessage` (`ListAgents` names them). For a stopped box of this repo,
-  `${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/mailbox.sh send --to <box>` leaves
-  mail for its next turn.
-- `skein_repo` shows this repo's other boxes: their worktrees, jobs, CPU and disk.
+- `~/shared` is durable and live across this repo's boxes: notes, and files kept out of git, such
+  as a `.env`. Never put logins, tokens, caches, repositories, builds, sockets or locks there. Claim
+  a file another box may edit with `skein-claim <path>`; `--release <path>` after.
+- Settled project decisions belong in the repo, not Claude's memory.
+- Reach a running box with `SendMessage` (`ListAgents` names them); mail a stopped one with
+  `${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/mailbox.sh send --to <box>`.
+- `skein_repo` shows the repo's other boxes.
 
 ## Heavy work
 
-Run builds, test suites and browser runs as `skein-job run -- <cmd>`: it waits for cores, runs it
-here, exits with its status, and outranks the bare command on a busy machine.
+Run builds, tests and browser runs as `skein-job run -- <cmd>`: it waits for cores, then runs the
+command here and exits with its status.
 
-- Wrap the outermost command once, not what mostly waits, such as a dev server. Do not hard-code
+- Leave `--cores` off: the job starts once what this command used before is free, and gets more if
+  more is free. `--cores N` waits for all N, so asking too much waits longer; `--min M` starts sooner
+  with M.
+- Its last line says what it used, as `granted 4 cores, used 1.3 avg (peak 3.8), 1.4 GB peak,
+  6m12s`, and skein starts the next run from it.
+- Wrap the outermost command once, not something that mostly waits. Do not hard-code
   `-j`: the command is told its grant.
-- The wait counts against your command's timeout: give a long job one that covers the queue, or run
-  it in the background.
-- Boxes share one network, so a fixed port such as Vite's 4173 may be another box's server: serve on
-  `PORT=$(skein-port 4173)` with `--strictPort`, and point the test runner at `$PORT`.
+- The wait counts against your command's timeout: run a long job in the background.
+- Boxes share one network, so a fixed port may be another box's: serve on `PORT=$(skein-port 4173)`
+  with `--strictPort`, and point the test runner at `$PORT`.
 
 ## Asking the owner
 
-When only the owner can decide, ask with `skein_ask_person`. The answer comes later as mail; check
-one marked `answered late` still applies.
+An answer to `skein_ask_person` comes later as mail; check one marked `answered late` still applies.
 
 ## Git
 
 git and `gh` reach GitHub with a token skein places; there is no `$GH_TOKEN`, so use `gh api`. Do
 not log in, create keys, rewrite the remote or copy credentials; when git fails, ask with the
-failing command and its exact stderr.
+failing command and its stderr.
