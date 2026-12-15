@@ -1148,10 +1148,12 @@ mod tests {
         let dir = tempdir();
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
         // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
-        std::env::set_var("SKEIN_HOME", &dir);
-        let mut pins = env_pins();
-        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         let reg = dir.join("sandboxes.json");
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"))
+            .set("SKEIN_REGISTRY", &reg)
+            .unset("SKEIN_SHARED");
         fs::write(
             &reg,
             r#"{"thing-x":{"branch":"x","dir":"/d","lastSeen":"","status":""}}"#,
@@ -1163,17 +1165,12 @@ mod tests {
             r#"{"ts":"2026-06-28T00:00:00Z","kind":"stop","lastMessage":"hi"}"#,
         )
         .unwrap();
-        env::set_var("SKEIN_REGISTRY", &reg);
-        env::remove_var("SKEIN_SHARED");
 
         let s = session_signal("thing-x").expect("signal present");
         assert_eq!(s.kind, "stop");
         assert_eq!(s.last_message, "hi");
         assert!(session_signal("thing-missing").is_none());
         assert!(session_signal("../escape").is_none());
-
-        env::remove_var("SKEIN_REGISTRY");
-        std::env::remove_var("SKEIN_HOME");
     }
 
     #[test]
