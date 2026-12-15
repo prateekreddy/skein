@@ -439,6 +439,9 @@ depends_on = [
   "jobs",
   "kit",
   "place",
+  # `ports` for one path, as for `jobs`: the box's port-claim drop-box, removed with the box
+  # (`disk::box_side_state`), and `.skein/ports` known as skein's own (SKEIN-1880).
+  "ports",
   # `probes` for one call: `install_launcher` writes skein's box plugin, and the plugin's turn-state
   # hooks are the probe's own wiring (SKEIN-1062). `probes::plugin_install` gives the bytes of both
   # plugin variants; `runtime` keeps only the directories, which the argv names. Asking `runtime`
@@ -590,6 +593,12 @@ depends_on = ["boxfile", "fleet", "registry", "util"]
 # `secret` left with the fleet agent's token (SKEIN-521): the `Secret` wrapper was here to keep that
 # credential out of a log on its way to the transport, and there is no transport and no token.
 depends_on = ["config", "util"]
+
+[current.ports]
+# Where a box's port claims are kept (SKEIN-1880). `util` alone, for the fleet root, so the queue's
+# one spelling is outside the knot `asks` and `jobs` joined by the same `fleet ->` edge: nothing here
+# reads a claim, so there is nothing else to depend on.
+depends_on = ["util"]
 
 [current.probes]
 depends_on = ["kit", "registry", "repos", "runtime", "tracking", "util"]

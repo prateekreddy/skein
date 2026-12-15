@@ -52,6 +52,7 @@ pub mod memories;
 pub mod operation;
 pub mod permask;
 pub mod place;
+pub mod ports;
 pub mod probes;
 pub mod queue;
 pub mod registry;

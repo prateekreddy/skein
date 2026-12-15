@@ -423,6 +423,81 @@ done"#,
     );
 }
 
+/// **A box claims ports in its own queue and in no other box's** (SKEIN-1880), through the shipped
+/// `skein-port`, run inside the namespace once as itself and once claiming to be `other-main`.
+///
+/// The holder of a port is the directory its claim is in, so the claim is worth something only if
+/// a box cannot write into a neighbour's directory. `$SKEIN_BOX` is the box's own variable; the
+/// mount is what stops it.
+///
+/// **What would make it fail**: `ports` dropped from the launcher's `for asking in …` loop (the box
+/// cannot claim at all: *"the box cannot write its own port queue"*), or the bind widened to
+/// `.skein/$asking/requests` (*"the port queue root is writable"*, and the neighbour's claim lands).
+#[test]
+fn a_box_claims_ports_in_its_own_queue_and_no_other_boxs() {
+    if !bwrap_works() {
+        return skip(
+            "bwrap cannot create \
+             a user namespace here, so the per-box port queue was NOT exercised",
+        );
+    }
+    let fleet = Fleet::make("ports");
+    let report = fleet.seen_by_box(Born::Covered);
+    let root = fleet.fleet_root.join(".skein/ports/requests");
+    assert_eq!(
+        verdict(&report, &root.join("web-main")),
+        "write",
+        "the box cannot write its own port queue:\n{report}"
+    );
+    assert_eq!(
+        verdict(&report, &root.join("other-main")),
+        "see",
+        "a box can write another box's port queue:\n{report}"
+    );
+    assert_eq!(
+        verdict(&report, &root),
+        "see",
+        "the port queue root is writable, so a box can make a drop-box in another's name:\n{report}"
+    );
+
+    let helper = fleet.dir.path().join("skein-port");
+    fs::write(&helper, include_str!("../../src/plugin/bin/skein-port")).unwrap();
+    // Two ports nothing listens on, one per box, so neither answer depends on the other.
+    let free = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+            .to_string()
+    };
+    let (mine, theirs) = (free(), free());
+    let said = String::from_utf8_lossy(&fleet.in_box(
+        Born::Covered,
+        r#"SKEIN_BOX=web-main python3 "$2" "$3" 2>&1
+SKEIN_BOX=other-main python3 "$2" "$4" 2>&1"#,
+        &[
+            String::new(),
+            helper.to_string_lossy().into_owned(),
+            mine.clone(),
+            theirs.clone(),
+        ],
+    ))
+    .to_string();
+    assert!(
+        root.join("web-main").join(&mine).is_file(),
+        "the box's claim did not land in its own port queue:\n{said}"
+    );
+    assert!(
+        !root.join("other-main").join(&theirs).exists(),
+        "a box claimed a port in another box's name:\n{said}"
+    );
+    assert!(
+        said.contains("no claim is kept"),
+        "a box refused a claim in another's name was not told it holds nothing:\n{said}"
+    );
+}
+
 /// **The workshop box gets its drop-boxes too, and can file into them** (SKEIN-1463).
 ///
 /// The launcher used to make `requests/<box>/` inside the cover, which the workshop box skips, so
@@ -432,7 +507,7 @@ done"#,
 /// from inside the namespace, writes a file into each and runs the shipped `skein-job`, then reads
 /// what landed back from outside.
 ///
-/// What it proves: the launcher makes the four drop-boxes for a privileged box, and with the
+/// What it proves: the launcher makes the five drop-boxes for a privileged box, and with the
 /// privileged box's mounts as that block builds them each is writable from inside. What it does not:
 /// the binds the launcher adds after the block (the depot, the toolchain and the browsers, each
 /// read-only and none under `requests/`), and the real sandbox's own mounts under the fleet root.
@@ -449,7 +524,7 @@ fn the_workshop_box_gets_its_drop_boxes_and_can_file_into_them() {
         );
     }
     let fleet = Fleet::make("workshop-drops");
-    let queues = ["substrate", "gitgate", "asks", "jobs"];
+    let queues = ["substrate", "gitgate", "asks", "jobs", "ports"];
     let drop = |queue: &str| {
         fleet
             .fleet_root

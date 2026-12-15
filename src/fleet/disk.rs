@@ -296,6 +296,8 @@ fn installed_substrate_dirs() -> std::collections::BTreeSet<String> {
         crate::asks::asks_dir(),
         // A box's heavy jobs (SKEIN-1388), the fourth request queue.
         crate::jobs::jobs_dir(),
+        // A box's port claims (SKEIN-1880), the fifth.
+        crate::ports::ports_dir(),
         // skein's box plugin, installed beside the launcher (SKEIN-1056), and its turn-state
         // variant (SKEIN-1062).
         crate::runtime::plugin_dir(),
@@ -455,12 +457,13 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 ///   box's name read `privileged` and came up as the workshop box — every isolation bind skipped
 ///   and the fleet agent's token readable — because a file four directories away still said `1`.
 ///   It goes first so a drop-box that will not delete cannot leave it behind.
-/// * the substrate, gitgate, asks and jobs **drop-boxes**, `requests/<box>/`, made by the launcher
-///   outside the box's mount namespace at every start (`src/box-session.sh`, the `for asking in
-///   substrate gitgate asks jobs` loop) and bound read-write into that box alone. Addressed
-///   through [`crate::substrate::box_requests_dir`], [`crate::gitgate::box_requests_dir`],
-///   [`crate::asks::box_requests_dir`] and [`crate::jobs::box_requests_dir`] rather than spelled
-///   again here, so there is one path per queue and not two.
+/// * the substrate, gitgate, asks, jobs and ports **drop-boxes**, `requests/<box>/`, made by the
+///   launcher outside the box's mount namespace at every start (`src/box-session.sh`, the `for
+///   asking in substrate gitgate asks jobs ports` loop) and bound read-write into that box alone.
+///   Addressed through [`crate::substrate::box_requests_dir`], [`crate::gitgate::box_requests_dir`],
+///   [`crate::asks::box_requests_dir`], [`crate::jobs::box_requests_dir`] and
+///   [`crate::ports::box_requests_dir`] rather than spelled again here, so there is one path per
+///   queue and not two.
 ///
 /// * the box's **`git-tokens/`** inside [`box_state`] (SKEIN-1242): the credentials the host
 ///   minted for it, one per repository. Nothing reads them once the box is gone, and on the owner's
@@ -477,6 +480,7 @@ fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
         std::path::PathBuf::from(crate::gitgate::box_requests_dir(name)),
         std::path::PathBuf::from(crate::asks::box_requests_dir(name)),
         std::path::PathBuf::from(crate::jobs::box_requests_dir(name)),
+        std::path::PathBuf::from(crate::ports::box_requests_dir(name)),
     ]
 }
 
@@ -1548,6 +1552,8 @@ mod tests {
         "jobs",
         "plugin",
         "plugin-turn-state",
+        // A box's port claims (SKEIN-1880).
+        "ports",
         // The link naming the build before it, and each build's own directory (SKEIN-1557).
         "previous",
         "private",
@@ -1895,6 +1901,67 @@ mod tests {
         assert!(
             state.join("projects").join("talk.jsonl").exists(),
             "the departed box's conversation went with its tokens"
+        );
+    }
+
+    /// **A destroyed box's port claims go with it, and a live box's stay** (SKEIN-1880).
+    ///
+    /// A claim outliving its box costs another box the next port up for an hour, and a box
+    /// re-created under the name would read the old claims as its own.
+    ///
+    /// **What would make this fail**: [`crate::ports::box_requests_dir`] missing from
+    /// [`box_side_state`] — *"a destroyed box's port claims outlived it"*.
+    #[test]
+    fn a_destroyed_boxs_port_claims_go_with_it_and_a_live_boxs_stay() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-other"], &[]);
+        let gone_claims = std::path::PathBuf::from(crate::ports::box_requests_dir("web-main"));
+        let live_claims = std::path::PathBuf::from(crate::ports::box_requests_dir("web-other"));
+        for claims in [&gone_claims, &live_claims] {
+            std::fs::create_dir_all(claims).unwrap();
+            std::fs::write(claims.join("4173"), "{}").unwrap();
+        }
+        assert!(
+            gone_claims.join("4173").exists() && gone_claims.starts_with(root.join(".skein/ports")),
+            "the fixture claim was never planted in the ports queue: {}",
+            gone_claims.display()
+        );
+
+        let gone = forget_departed_box("web-main").expect("a box that is gone is answerable");
+        assert!(
+            !gone_claims.exists(),
+            "a destroyed box's port claims outlived it: {gone:?}"
+        );
+        assert!(
+            live_claims.join("4173").exists(),
+            "destroying one box took another box's port claims"
+        );
+    }
+
+    /// **The port queue, with claims in it, is never offered as a stray** (SKEIN-1880).
+    ///
+    /// **What would make this fail**: [`crate::ports::ports_dir`] missing from
+    /// `installed_substrate_dirs` — *"the stray sweep offered the port queue for deletion"*.
+    #[test]
+    fn the_port_queue_is_not_offered_as_a_stray() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-main"], &["target-gone"]);
+        let claims = std::path::PathBuf::from(crate::ports::box_requests_dir("web-main"));
+        std::fs::create_dir_all(&claims).unwrap();
+        std::fs::write(claims.join("4173"), "{}").unwrap();
+
+        let strays = substrate_strays().expect("a fleet with a box is answerable");
+        assert!(
+            strays.iter().any(|s| s.name == "target-gone"),
+            "the sweep did not run at all: {strays:?}"
+        );
+        assert!(
+            !strays.iter().any(|s| s.name == "ports"),
+            "the stray sweep offered the port queue for deletion: {strays:?}"
         );
     }
 
