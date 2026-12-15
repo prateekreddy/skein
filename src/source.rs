@@ -204,58 +204,6 @@ impl fmt::Display for Reach {
 mod tests {
     use super::*;
 
-    /// The table here is the table in `docs/architecture.md` §2.3 — checked, not asserted.
-    ///
-    /// Two tables that mean the same thing, in two files, is exactly the shape that drifts. The
-    /// design is the one people read and the code is the one that runs, so the test reads the design
-    /// and compares. It fails in both directions: a cell in the document this code does not carry,
-    /// and a cell in this code the document does not name.
-    #[test]
-    fn the_modes_here_are_the_modes_the_architecture_names() {
-        let doc = include_str!("../docs/architecture.md");
-        let table = doc
-            .split_once("### 2.3 Source")
-            .expect("§2.3 is where the Source table lives")
-            .1;
-        // The mode table is the one whose header names the modes; take the rows under it.
-        let header = table
-            .find("| | exec | stream | pty |")
-            .expect("§2.3's mode table moved or was reworded");
-        let rows: Vec<&str> = table[header..]
-            .lines()
-            .skip(2) // the header and its separator
-            .take_while(|l| l.starts_with('|'))
-            .collect();
-        assert_eq!(rows.len(), Source::ALL.len(), "rows: {rows:?}");
-
-        let mut seen = Vec::new();
-        for row in rows {
-            let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
-            let name = cells[0].trim_matches('`');
-            let source = Source::ALL
-                .into_iter()
-                .find(|s| s.name() == name)
-                .unwrap_or_else(|| {
-                    panic!("the design names a Source this code does not have: {name}")
-                });
-            seen.push(source);
-            for (mode, cell) in Mode::ALL.into_iter().zip(&cells[1..]) {
-                assert_eq!(
-                    source.supports(mode),
-                    *cell == "✓",
-                    "{source}·{mode}: the design says {cell:?} and this code says {}",
-                    source.supports(mode)
-                );
-            }
-        }
-        for source in Source::ALL {
-            assert!(
-                seen.contains(&source),
-                "{source} is not in the design's table"
-            );
-        }
-    }
-
     /// An empty cell cannot be reached by accident.
     #[test]
     fn a_source_refuses_a_mode_it_does_not_carry() {

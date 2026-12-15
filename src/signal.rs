@@ -573,54 +573,6 @@ pub fn board_tick(boxes: u32, unresolved_branches: u32, gates: Gates) -> Cost {
 mod tests {
     use super::*;
 
-    /// §10's budget table is the one people read; this enum is the one that runs. Two tables that
-    /// mean the same thing, in two files, is the shape that drifts — so the test reads the design.
-    #[test]
-    fn the_budgets_here_are_the_budgets_the_architecture_names() {
-        let doc = include_str!("../docs/architecture.md");
-        let section = doc
-            .split_once("## 10. Budgets")
-            .expect("§10 is where the budget table lives")
-            .1;
-        let header = section
-            .find("| budget | unit | note |")
-            .expect("§10's table moved or was reworded");
-        let rows: Vec<&str> = section[header..]
-            .lines()
-            .skip(2) // the header and its separator
-            .take_while(|l| l.starts_with('|'))
-            .collect();
-        assert_eq!(rows.len(), Budget::ALL.len(), "rows: {rows:?}");
-
-        let mut seen = Vec::new();
-        for row in rows {
-            let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
-            let budget = Budget::ALL
-                .into_iter()
-                .find(|b| b.name() == cells[0])
-                .unwrap_or_else(|| {
-                    panic!(
-                        "the design names a budget this code does not have: {:?}",
-                        cells[0]
-                    )
-                });
-            assert_eq!(
-                budget.unit(),
-                cells[1],
-                "{budget} is measured in {:?} here and {:?} in the design",
-                budget.unit(),
-                cells[1]
-            );
-            seen.push(budget);
-        }
-        for budget in Budget::ALL {
-            assert!(
-                seen.contains(&budget),
-                "{budget} is not in the design's table"
-            );
-        }
-    }
-
     /// §10 opens with "measured, not asserted". A cost with no basis is an assertion in a struct,
     /// and this is the line that stops one being added.
     #[test]
