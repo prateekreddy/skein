@@ -14,7 +14,10 @@
 //!   * **The store**, [`store_dir`]: `<fleet root>/.skein/browsers/<entry>`, one directory per
 //!     browser revision exactly as Playwright lays it out (`chromium-1234`, `ffmpeg-1011`). The
 //!     launcher binds it read-only into every box, the workshop box included, beside the fleet's
-//!     Rust toolchain (`box-session.sh`, "the fleet's Playwright browsers").
+//!     Rust toolchain (`box-session.sh`, "the fleet's Playwright browsers"). It is a kind of the
+//!     fleet depot ([`KIND`], `fleet::depot`, SKEIN-1383) that keeps its own path, so the fill, the
+//!     check, the publish and the staging are the depot's, and this module holds what is
+//!     Playwright's: which browsers and versions, the fetch, the request pass and the links.
 //!   * **The links**, built inside each box, as the box, by one script
 //!     (`src/kit/skein-link-browsers.sh`): one symlink per store entry in the box's own
 //!     `~/.cache/ms-playwright`, which the launcher names as `PLAYWRIGHT_BROWSERS_PATH` with
@@ -26,9 +29,9 @@
 //!     `<browser>@<version>`, refused unless both are strictly the shape of a real one
 //!     ([`want_is_nameable`]). [`serve`] approves it without the owner and fills it.
 //!   * **The fill**, [`fill`]: Playwright's own installer, `npx playwright@<version> install
-//!     <browser>`, run by skein in the fleet sandbox inside a throwaway namespace
-//!     ([`namespace_script`]) that sees `/usr` and `/etc` read-only and nothing of the fleet, then
-//!     checked, made read-only and renamed into the store once that namespace is gone.
+//!     <browser>`, run by skein in the fleet sandbox inside the depot's throwaway namespace
+//!     (`depot::namespace_script`) that sees `/usr` and `/etc` read-only and nothing of the fleet,
+//!     then checked, made read-only and renamed into the store once that namespace is gone.
 //!   * **The view**, [`store_view`]: what the store holds and which boxes link each entry. The
 //!     cockpit's clean of what no box links went with the old page (SKEIN-1735).
 //!
@@ -48,9 +51,12 @@
 //! stands for, can reach the staging directory during a fill and the store's files through the
 //! Docker socket; the read-only bind is for every box that does not use either.
 
+use super::depot::{self, Kind, Links};
 use super::*;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+// What the tests below read a published file's mode with.
+#[cfg(test)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 /// The browsers a box may ask for: what `playwright install` accepts that is a download into the
 /// browsers directory. `chrome` and `msedge` are left out because Playwright installs those into the
@@ -187,15 +193,46 @@ const FARM: &str = ".cache/ms-playwright";
 /// A box can make that directory as large as it likes, and this is read on every view.
 const FARM_BOUND: usize = 4096;
 
-/// Where the fleet's browsers are, inside the sandbox and, read-only, inside every box.
-pub fn store_dir() -> String {
-    format!("{}/.skein/browsers", fleet_root())
+/// The browsers as a kind of the fleet depot (SKEIN-1383), with the default limits: what the
+/// depot needs to fill, check, publish and list them. The limits a fill and the room check use are
+/// the settings as they are now ([`kind`]).
+///
+/// **No link at all** ([`Links::Refused`]): a link in the store would lead every box that runs the
+/// browser somewhere the fill chose. Measured on 2026-10-29 for chromium, its headless shell and
+/// ffmpeg at Playwright 1.62.0: no link, no special file, no hard link, no setuid bit in 1 GB of
+/// browser, so a refusal is a fill that did something a browser download does not. Playwright's
+/// own `.links` directory is its bookkeeping for the staging directory, and is neither published
+/// nor judged.
+pub const KIND: Kind = Kind {
+    name: "browsers",
+    at: Some("browsers"),
+    noun: "a browser directory",
+    bookkeeping: &[".links"],
+    entry_is_nameable,
+    links: Links::Refused,
+    fill_cap: DEFAULT_FILL_CAP,
+    budget: DEFAULT_BUDGET,
+    deadline: FILL_DEADLINE,
+};
+
+/// [`KIND`] with the limits as they are configured now ([`limits`]).
+pub fn kind() -> Kind {
+    kind_under(limits())
 }
 
-/// Where a fill stages, **inside the store**, so the store's read-only bind covers it in every box
-/// and the publish is a rename within one filesystem. Hidden, so the kit never links it.
-fn staging_root() -> PathBuf {
-    Path::new(&store_dir()).join(".staging")
+fn kind_under(limits: Limits) -> Kind {
+    Kind {
+        fill_cap: limits.fill_cap,
+        budget: limits.budget,
+        ..KIND
+    }
+}
+
+/// Where the fleet's browsers are, inside the sandbox and, read-only, inside every box. A fill
+/// stages under it (`.staging`, hidden, so the kit never links it), so the store's read-only bind
+/// covers staging in every box and the publish is a rename within one filesystem.
+pub fn store_dir() -> String {
+    depot::kind_dir(&KIND).display().to_string()
 }
 
 /// skein's record of which entries each fill brought in, so a request for a version the fleet
@@ -264,276 +301,39 @@ pub fn fetch_argv(browser: &str, version: &str) -> Vec<String> {
     ]
 }
 
-/// The script that runs `fetch` in a namespace of its own, which sees nothing of the fleet and
-/// writes nothing but `stage`.
-///
-/// **What is in it**: `/usr`, `/etc` and the merged-usr links read-only, a fresh `/proc`, `/dev` and
-/// `/tmp`, the network (it has to reach npm and Playwright's CDN), and `stage` read-write at
-/// `/stage`, a path that names nothing of the fleet: bound where it really is, under the fleet root,
-/// the namespace would hold an empty skeleton of the fleet root's own path. **What is
-/// not**: the fleet root, so no box's directory, no `.skein` and no `.skein/private`; `/run`, so no
-/// `docker.sock` and no agent sockets; the sandbox's home, so no login, token or npm config. The
-/// environment is cleared and given only the proxy and certificate names the sandbox's network
-/// needs, which name a proxy and a CA file and are no credential. `--unshare-pid` and
-/// `--die-with-parent`, unlike a box, so nothing it starts outlives it: the check that follows must
-/// not race a writer.
-///
-/// `resolv.conf` is bound where it really is when it is a link out of `/etc`, or names stop
-/// resolving. A CA file outside `/usr` and `/etc` is bound the same way, read-only.
-pub fn namespace_script(stage: &str, fetch: &[String]) -> String {
-    let fetch = fetch
-        .iter()
-        .map(|w| sh_quote(w))
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!(
-        r#"stage={stage}
-set --
-for n in HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy NODE_USE_ENV_PROXY NODE_EXTRA_CA_CERTS SSL_CERT_FILE; do
-  v="$(printenv "$n")" && set -- "$@" --setenv "$n" "$v"
-done
-for f in "$(printenv NODE_EXTRA_CA_CERTS)" "$(printenv SSL_CERT_FILE)"; do
-  case "$f" in /usr/*|/etc/*|"") ;; *) [ -f "$f" ] && set -- "$@" --ro-bind "$f" "$f" ;; esac
-done
-r="$(readlink -f /etc/resolv.conf)"
-case "$r" in /etc/*|"") ;; *) set -- "$@" --ro-bind-try "$r" "$r" ;; esac
-mkdir -p "$stage/home" "$stage/out" || exit 1
-timeout -k 10 {deadline} bwrap --unshare-all --share-net --unshare-pid --die-with-parent \
-  --new-session --clearenv \
-  --ro-bind /usr /usr --ro-bind-try /bin /bin --ro-bind-try /lib /lib \
-  --ro-bind-try /lib64 /lib64 --ro-bind-try /sbin /sbin --ro-bind /etc /etc \
-  --proc /proc --dev /dev --tmpfs /tmp \
-  --bind "$stage" /stage --chdir /stage/home \
-  --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv HOME /stage/home \
-  --setenv npm_config_cache /stage/npm --setenv npm_config_update_notifier false \
-  --setenv PLAYWRIGHT_BROWSERS_PATH /stage/out --setenv PLAYWRIGHT_SKIP_BROWSER_GC 1 \
-  "$@" -- {fetch} 2>&1"#,
-        stage = sh_quote(stage),
-        deadline = FILL_DEADLINE.as_secs(),
-    )
-}
-
 /// What a fill staged, once it has passed [`verify`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Staged {
-    /// The browser directories, by name, sorted.
-    pub entries: Vec<String>,
-    /// Allocated bytes, as every other disk figure in skein is counted.
-    pub bytes: u64,
-}
+pub use depot::Staged;
 
-/// Check what a fill staged in `out`, **without following anything**, and refuse it whole on the
-/// first thing that is not a plain browser directory, or when it is larger than `fill_cap`.
-///
-/// Refused: a symlink anywhere (a link in the store would lead every box that runs the browser
-/// somewhere the fill chose); anything that is not a regular file or a directory (a device, a pipe,
-/// a socket); a file with another hard link (a name for an inode outside the tree); a setuid or
-/// setgid bit; anything on another filesystem; a top-level name that is not `<name>-<revision>`
-/// (it becomes a path in the store and in every box). Playwright's own `.links` directory is its
-/// bookkeeping for the staging directory and is not published, so it is not judged either.
-///
-/// Measured on 2026-10-29 for chromium, its headless shell and ffmpeg at Playwright 1.62.0: no
-/// link, no special file, no hard link, no setuid bit in 1 GB of browser, so a refusal here is a
-/// fill that did something a browser download does not.
+/// Move what [`verify`] passed into `store`, read-only and by one rename per entry, never replacing
+/// one: the depot's publish.
+pub use depot::publish;
+
+#[cfg(test)]
+use depot::make_writable;
+
+/// Check what a fill staged in `out` as the depot checks a browser fill ([`KIND`]), with
+/// `fill_cap` as the most it may add.
 pub fn verify(out: &Path, fill_cap: u64) -> Result<Staged, String> {
-    let top = std::fs::symlink_metadata(out).map_err(|e| format!("nothing was staged ({e})"))?;
-    if !top.is_dir() {
-        return Err("what was staged is not a directory".into());
-    }
-    let dev = top.dev();
-    let mut entries = Vec::new();
-    let mut bytes = 0u64;
-    let names = std::fs::read_dir(out).map_err(|e| format!("cannot read what was staged: {e}"))?;
-    for item in names {
-        let item = item.map_err(|e| format!("cannot read what was staged: {e}"))?;
-        let name = item.file_name().to_string_lossy().into_owned();
-        if name == ".links" {
-            continue;
-        }
-        if !entry_is_nameable(&name) {
-            return Err(format!(
-                "the fetch staged {name:?}, which is not a browser directory"
-            ));
-        }
-        let mut stack = vec![out.join(&name)];
-        while let Some(path) = stack.pop() {
-            let meta = std::fs::symlink_metadata(&path)
-                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            let shown = path
-                .strip_prefix(out)
-                .unwrap_or(&path)
-                .display()
-                .to_string();
-            let kind = meta.file_type();
-            if meta.dev() != dev {
-                return Err(format!("{shown} is on another filesystem"));
-            }
-            if kind.is_symlink() {
-                return Err(format!("{shown} is a link"));
-            }
-            if meta.mode() & 0o6000 != 0 {
-                return Err(format!("{shown} is setuid or setgid"));
-            }
-            bytes += meta.blocks() * 512;
-            if kind.is_dir() {
-                for child in
-                    std::fs::read_dir(&path).map_err(|e| format!("cannot read {shown}: {e}"))?
-                {
-                    let child = child.map_err(|e| format!("cannot read {shown}: {e}"))?;
-                    stack.push(child.path());
-                }
-            } else if kind.is_file() {
-                if meta.nlink() != 1 {
-                    return Err(format!("{shown} is a hard link"));
-                }
-            } else {
-                return Err(format!(
-                    "{shown} is not a file or a directory (a device, pipe or socket)"
-                ));
-            }
-        }
-        entries.push(name);
-    }
-    if entries.is_empty() {
-        return Err("the fetch staged no browser".into());
-    }
-    if bytes > fill_cap {
-        return Err(format!(
-            "the fetch staged {} MB, more than the {} MB one fill may add",
-            bytes >> 20,
-            fill_cap >> 20
-        ));
-    }
-    entries.sort();
-    Ok(Staged { entries, bytes })
+    depot::verify(out, &Kind { fill_cap, ..KIND })
 }
 
-/// Take write permission off every file under `dir`, following nothing, and group and other write
-/// off every directory. Execute bits stay: a browser is a program.
-///
-/// **Directories keep their owner's write bit, deliberately.** What makes the store read-only in a
-/// box is the read-only bind, not a mode: every box runs as the uid that owns these files, so a
-/// mode is one `chmod` away for anything that can reach them writable. A directory without its
-/// write bit would cost something real, though: a plain `rm -rf` of the fleet root, which the
-/// sandbox's own teardown and a test fixture's cleanup both are, fails on it.
-fn make_read_only(dir: &Path) -> Result<(), String> {
-    let set = |path: &Path, mode: u32| -> Result<(), String> {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-            .map_err(|e| format!("cannot make {} read-only: {e}", path.display()))
-    };
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(path) = stack.pop() {
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        if meta.is_dir() {
-            for child in std::fs::read_dir(&path).map_err(|e| e.to_string())? {
-                stack.push(child.map_err(|e| e.to_string())?.path());
-            }
-            set(&path, (meta.mode() & 0o7777 & !0o022) | 0o700)?;
-        } else if meta.is_file() {
-            set(&path, meta.mode() & 0o7777 & !0o222)?;
-        }
-    }
-    Ok(())
+/// What the fill's namespace is told beyond the depot's own: npm's cache and Playwright's
+/// browsers directory inside staging, and no update notice or garbage collection.
+fn fill_env() -> Vec<(String, String)> {
+    [
+        ("npm_config_cache", "/stage/npm"),
+        ("npm_config_update_notifier", "false"),
+        ("PLAYWRIGHT_BROWSERS_PATH", "/stage/out"),
+        ("PLAYWRIGHT_SKIP_BROWSER_GC", "1"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
 }
-
-/// Give write permission back to the owner under `dir`, following nothing, so it can be removed.
-fn make_writable(dir: &Path) {
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(path) = stack.pop() {
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.is_dir() {
-            let _ = std::fs::set_permissions(
-                &path,
-                std::fs::Permissions::from_mode((meta.mode() & 0o7777) | 0o700),
-            );
-            for child in std::fs::read_dir(&path).into_iter().flatten().flatten() {
-                stack.push(child.path());
-            }
-        }
-    }
-}
-
-/// Remove `dir` and everything under it, following no link.
-fn remove_tree(dir: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(dir) {
-        Err(_) => Ok(()),
-        Ok(meta) if !meta.is_dir() => std::fs::remove_file(dir).map_err(|e| e.to_string()),
-        Ok(_) => {
-            make_writable(dir);
-            std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
-        }
-    }
-}
-
-/// `rename(2)` that refuses to replace anything at `to`: a published entry never changes.
-fn rename_no_replace(from: &Path, to: &Path) -> Result<(), String> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
-    let (f, t) = (c(from)?, c(to)?);
-    // SAFETY: both are valid NUL-terminated paths for the duration of the call.
-    let rc = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            f.as_ptr(),
-            libc::AT_FDCWD,
-            t.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error().to_string())
-    }
-}
-
-/// Move what [`verify`] passed into `store`, one entry at a time: read-only first, then one atomic
-/// rename, so a box sees an entry whole or not at all. An entry the store already has is left as it
-/// is and the staged copy dropped. Returns the entries that are new.
-pub fn publish(out: &Path, store: &Path, staged: &Staged) -> Result<Vec<String>, String> {
-    let mut new = Vec::new();
-    for name in &staged.entries {
-        let to = store.join(name);
-        if std::fs::symlink_metadata(&to).is_ok() {
-            continue;
-        }
-        let from = out.join(name);
-        make_read_only(&from)?;
-        match rename_no_replace(&from, &to) {
-            Ok(()) => {}
-            Err(_) if std::fs::symlink_metadata(&to).is_ok() => continue,
-            Err(e) => return Err(format!("cannot publish {name}: {e}")),
-        }
-        new.push(name.clone());
-    }
-    Ok(new)
-}
-
-/// One fill at a time in this process: a second would only fetch the same thing twice.
-static FILLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The store's size, by the same walk as every other disk figure.
 fn store_bytes() -> u64 {
-    published()
-        .iter()
-        .map(|n| super::disk::tree_bytes(&Path::new(&store_dir()).join(n), None))
-        .sum()
-}
-
-/// The entries in the store, by name, sorted. Anything not shaped like one is not an entry.
-fn published() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(store_dir())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|e| e.file_name().to_str().map(str::to_string))
-        .filter(|n| entry_is_nameable(n))
-        .collect();
-    names.sort();
-    names
+    depot::kind_bytes(&KIND)
 }
 
 /// Why a fill cannot start now, or `None` when the store has room for one, by the limits as they
@@ -543,16 +343,8 @@ fn no_room(used: u64) -> Option<String> {
 }
 
 fn no_room_under(used: u64, limits: Limits) -> Option<String> {
-    (used.saturating_add(limits.fill_cap) > limits.budget).then(|| {
-        format!(
-            "The fleet's browser store is full: {} MB of {} MB, with room needed for a {} MB \
-             fetch. New browser requests wait. Clean versions no box uses to make room, or raise \
-             the budget in Settings.",
-            used >> 20,
-            limits.budget >> 20,
-            limits.fill_cap >> 20
-        )
-    })
+    depot::no_room(&kind_under(limits), used)
+        .map(|full| format!("{full} Or raise the browser store budget in Settings."))
 }
 
 fn fills() -> std::collections::BTreeMap<String, Vec<String>> {
@@ -573,80 +365,29 @@ pub fn fill(sandbox: &str, want: &str) -> Result<String, String> {
 
 /// [`fill`] with the fetch passed in, so a test can stage a fixture tree through the real namespace.
 ///
-/// A fill that published something new is followed by [`link_running_boxes`], once the fill lock
-/// is let go, so a box that is running now can use the browser without a restart (SKEIN-1355).
+/// A want the store already holds every entry of is answered from skein's record without fetching.
+/// Otherwise the depot fills it ([`depot::fill_with`]) under the limits as they are now, read once
+/// so the room check and the size check agree even if the owner saves new limits while it runs.
+/// A fill that published something new is followed by [`link_running_boxes`], once the depot has
+/// let go of its fill lock, so a box that is running now can use the browser without a restart
+/// (SKEIN-1355).
 pub fn fill_with(sandbox: &str, want: &str, fetch: &[String]) -> Result<String, String> {
-    let (said, new) = fill_locked(sandbox, want, fetch)?;
-    if new.is_empty() {
-        return Ok(said);
-    }
-    let pass = link_running_boxes();
-    for line in &pass.log {
-        eprintln!("skein: {line}");
-    }
-    Ok(format!("{said}\n{}", pass.summary()))
-}
-
-fn fill_locked(
-    sandbox: &str,
-    want: &str,
-    fetch: &[String],
-) -> Result<(String, Vec<String>), String> {
-    let _one = FILLING.lock().unwrap_or_else(|p| p.into_inner());
-    let store = PathBuf::from(store_dir());
     if let Some(had) = fills().get(want) {
-        if !had.is_empty() && had.iter().all(|n| store.join(n).is_dir()) {
-            return Ok((
-                format!("already in the fleet's store: {}", had.join(", ")),
-                Vec::new(),
-            ));
+        if !had.is_empty() && had.iter().all(|n| depot::is_published(&KIND, n)) {
+            return Ok(format!("already in the fleet's store: {}", had.join(", ")));
         }
     }
-    // Read once, here, so the room check and the size check of this fill agree with each other
-    // even if the owner saves new limits while it runs.
     let limits = limits();
     if let Some(full) = no_room_under(store_bytes(), limits) {
         return Err(full);
     }
-    let stage = staging_root().join(format!(
-        "{}-{}",
-        chrono::Utc::now().format("%Y%m%d%H%M%S"),
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&stage).map_err(|e| format!("cannot stage a fill: {e}"))?;
-    let _ = std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o700));
-    let outcome = fill_staged(sandbox, want, fetch, &stage, &store, limits.fill_cap);
-    let _ = remove_tree(&stage);
-    outcome
-}
-
-fn fill_staged(
-    sandbox: &str,
-    want: &str,
-    fetch: &[String],
-    stage: &Path,
-    store: &Path,
-    fill_cap: u64,
-) -> Result<(String, Vec<String>), String> {
-    let ran = crate::place::own_sandbox(sandbox).attempt(
-        &namespace_script(&stage.display().to_string(), fetch),
-        &[],
-        FILL_DEADLINE + Duration::from_secs(60),
-    )?;
-    // Playwright draws a progress bar a line at a time; the lines worth keeping are the others.
-    let said: String = String::from_utf8_lossy(&ran.out)
-        .lines()
-        .filter(|l| !l.contains('|') && !l.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    if ran.code != 0 {
-        return Err(format!("{said}\n{}", ran.err).trim().to_string());
-    }
-    // The namespace has exited and its PID namespace with it, so nothing is writing any more.
-    let out = stage.join("out");
-    let staged = verify(&out, fill_cap).map_err(|why| format!("refused: {why}"))?;
-    std::fs::create_dir_all(store).map_err(|e| e.to_string())?;
-    let new = publish(&out, store, &staged)?;
+    let fill = depot::Fill {
+        fetch: fetch.to_vec(),
+        env: fill_env(),
+        read_only: Vec::new(),
+        out: "out".into(),
+    };
+    let (staged, new) = depot::fill_with(sandbox, &kind_under(limits), &fill)?;
     crate::util::update_json(
         &fills_path(),
         |m: &mut std::collections::BTreeMap<String, Vec<String>>| {
@@ -655,17 +396,22 @@ fn fill_staged(
         },
     )?;
     let said = format!(
-        "{said}\nin the fleet's store: {}{}",
+        "in the fleet's store: {}{}",
         staged.entries.join(", "),
         if new.is_empty() {
             String::new()
         } else {
             format!(" ({} new)", new.len())
         }
-    )
-    .trim()
-    .to_string();
-    Ok((said, new))
+    );
+    if new.is_empty() {
+        return Ok(said);
+    }
+    let pass = link_running_boxes();
+    for line in &pass.log {
+        eprintln!("skein: {line}");
+    }
+    Ok(format!("{said}\n{}", pass.summary()))
 }
 
 /// What runs inside a box, as the box, to link the store's browsers into its own browsers
@@ -780,18 +526,6 @@ pub fn link_running_boxes() -> LinkPass {
     pass
 }
 
-/// Leftovers of a fill this process did not finish: a crash or a stop between staging and the
-/// removal. Only while holding the fill lock, so never under a fill in progress.
-fn sweep_staging() {
-    for e in std::fs::read_dir(staging_root())
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let _ = remove_tree(&e.path());
-    }
-}
-
 /// **The request pass**: every pending browser request, answered without the owner (SKEIN-1341).
 ///
 /// At most one request per box per pass, oldest first, which is what makes "one outstanding
@@ -801,11 +535,10 @@ fn sweep_staging() {
 /// Returns a line for each thing it did, for the server's log.
 pub fn serve(sandbox: &str) -> Vec<String> {
     let mut said = Vec::new();
-    {
-        let Ok(_one) = FILLING.try_lock() else {
-            return said;
-        };
-        sweep_staging();
+    // Leftovers of a fill this process did not finish. A fill or a clean of any kind holding the
+    // depot's lock means this pass waits for the next.
+    if !depot::sweep_staging(&KIND) {
+        return said;
     }
     let Ok(asked) = crate::substrate::list(sandbox) else {
         return said;
@@ -941,7 +674,7 @@ pub fn store_view(sandbox: &str) -> StoreView {
     let store = store_dir();
     let (links, unknown) = box_links(&store);
     let wants = fills();
-    let entries: Vec<Shelf> = published()
+    let entries: Vec<Shelf> = depot::published(&KIND)
         .into_iter()
         .map(|name| Shelf {
             bytes: super::disk::tree_bytes(&Path::new(&store).join(&name), None),
