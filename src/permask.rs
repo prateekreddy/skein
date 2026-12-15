@@ -401,13 +401,17 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
 /// Copy what is new in every outbox, permission prompts and their withdrawals alone, first carrying
 /// what a box started before slice 5 filed the old way. Every other envelope is left for the pass
 /// that judges every kind (`inbox::copy_box`); this one is for the Inbox, which a person at a
-/// waiting dialog wants current.
-pub fn copy_every_box() {
-    for name in crate::asks::asking_boxes() {
-        if let Err(e) = copy_box(&name) {
-            eprintln!("skein: {name}'s permission prompts were not read: {e}");
-        }
-    }
+/// waiting dialog wants current. Each box whose outbox could not be copied, with why: what it filed
+/// since the last pass is not in skein's copies, so it is not offered (SKEIN-1941).
+pub fn copy_every_box() -> Vec<(String, String)> {
+    crate::asks::asking_boxes()
+        .into_iter()
+        .filter_map(|name| {
+            copy_box(&name)
+                .err()
+                .map(|e| (name.as_str().to_string(), e))
+        })
+        .collect()
 }
 
 fn copy_box(name: &crate::util::Name) -> Result<usize, String> {
@@ -543,9 +547,13 @@ fn beating(box_name: &str) -> Option<String> {
 
 /// Every permission prompt in the fleet the Inbox can answer now. The outboxes are copied first,
 /// so a prompt filed since skein's last pass is offered now.
-pub fn fleet_prompts() -> Vec<Prompt> {
-    copy_every_box();
-    offered(filed(), beating)
+///
+/// Beside them, each box whose outbox could not be read, with why (SKEIN-1941): a prompt it filed
+/// is missing from the list, and the Inbox says so (`queue::request_rows`) rather than read the
+/// missing prompt as nothing waiting.
+pub fn fleet_prompts() -> (Vec<Prompt>, Vec<(String, String)>) {
+    let unread = copy_every_box();
+    (offered(filed(), beating), unread)
 }
 
 /// Answer **the ask the owner was looking at**, once.

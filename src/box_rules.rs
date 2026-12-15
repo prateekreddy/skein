@@ -514,7 +514,18 @@ pub(crate) fn view(
 }
 
 fn read_owner(name: &Name) -> Vec<Record> {
-    parse_log(&std::fs::read_to_string(owner_record(name)).unwrap_or_default())
+    try_read_owner(name).unwrap_or_default()
+}
+
+/// The owner's record of one box, or why it could not be read. No record is an empty one: the
+/// owner has set nothing for this box yet.
+fn try_read_owner(name: &Name) -> Result<Vec<Record>, String> {
+    let path = owner_record(name);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(parse_log(&text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 /// The box's own record, read inside it, or why it could not be.
@@ -821,8 +832,10 @@ pub fn recorded_answers(box_name: &Name) -> Vec<(crate::mailbox::Answers, String
 
 /// Copy what is new in every outbox, rule asks alone, first moving what a box started before
 /// slice 5 filed the old way; every other envelope is left for the pass that judges every kind
-/// (`inbox::copy_box`). For the Inbox, so an ask filed since skein's last pass is shown now.
-fn copy_every_box() {
+/// (`inbox::copy_box`). For the Inbox, so an ask filed since skein's last pass is shown now. Each
+/// box whose outbox could not be copied, with why.
+fn copy_every_box() -> Vec<(String, String)> {
+    let mut unread = Vec::new();
     for name in crate::asks::asking_boxes() {
         carry_old_asks(&name);
         let n = name.as_str();
@@ -831,9 +844,10 @@ fn copy_every_box() {
             false => Ok(crate::outbox::Take::NotMine),
         });
         if let Err(e) = copied {
-            eprintln!("skein: {name}'s rule asks were not read: {e}");
+            unread.push((n.to_string(), e));
         }
     }
+    unread
 }
 
 /// **The one-time move of a running box's rule asks from its old drop-box into its outbox**
@@ -891,17 +905,28 @@ fn filed_asks() -> BTreeMap<String, Vec<Filed>> {
 ///
 /// Each box with an ask is caught up with its repo's rules first ([`catch_up`]), so an ask about a
 /// repo-wide rule shows that rule's text before it. A box skein keeps no state for is skipped.
-pub fn fleet_rule_asks() -> Vec<RuleAsk> {
-    copy_every_box();
-    filed_asks()
-        .into_iter()
-        .filter_map(|(name, filed)| Some((Name::new(&name)?, filed)))
-        .filter(|(name, _)| known_box(name).is_ok())
-        .flat_map(|(name, filed)| {
-            let _ = catch_up(&name);
-            rule_asks(&name, filed, &read_owner(&name))
-        })
-        .collect()
+///
+/// Beside them, each box whose asks could not be read, with why (SKEIN-1941): its outbox could not
+/// be copied, so an ask it filed since is missing, or the owner's record of it could not be read,
+/// so which of its asks were answered is not known and none of them is listed. The Inbox says so
+/// (`queue::request_rows`) rather than read a missing ask as nothing waiting.
+pub fn fleet_rule_asks() -> (Vec<RuleAsk>, Vec<(String, String)>) {
+    let mut unread = copy_every_box();
+    let mut asks = Vec::new();
+    for (name, filed) in filed_asks() {
+        let Some(name) = Name::new(&name) else {
+            continue;
+        };
+        if known_box(&name).is_err() {
+            continue;
+        }
+        let _ = catch_up(&name);
+        match try_read_owner(&name) {
+            Ok(owner) => asks.extend(rule_asks(&name, filed, &owner)),
+            Err(e) => unread.push((name.as_str().to_string(), e)),
+        }
+    }
+    (asks, unread)
 }
 
 /// One box's asks as filed, for an answer while its own record cannot be read.
@@ -1574,7 +1599,8 @@ mod tests {
         )
         .unwrap();
 
-        let got = fleet_rule_asks();
+        let (got, unread) = fleet_rule_asks();
+        assert!(unread.is_empty(), "{unread:?}");
         let listed: Vec<(&str, &str)> = got
             .iter()
             .map(|a| (a.box_name.as_str(), a.proposal.id.as_str()))
@@ -1591,7 +1617,7 @@ mod tests {
         let after = change_box_rules(&crate::util::Name::new("web-two").unwrap(), &accept).unwrap();
         assert!(!after.box_read);
         assert!(after.rules.is_empty(), "{:?}", after.rules);
-        let answered = fleet_rule_asks();
+        let (answered, _) = fleet_rule_asks();
         assert_eq!(answered[0].proposal.state, "accepted");
         assert!(!answered[0].decided.is_empty());
         let web_two = crate::util::Name::new("web-two").unwrap();
