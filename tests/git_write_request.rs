@@ -52,17 +52,25 @@ struct Box_ {
 }
 
 impl Box_ {
+    /// A box's world, in which the boxes that file here, `web-main`, `notes-main`, `web-two` and
+    /// `api-main`, each have their outbox and their state directory, as the launcher makes them.
+    /// `api` has neither: it is the neighbour a box tries to file as.
     fn new(what: &str) -> Box_ {
         let root = Scratch::boxes(&format!("skein-gitgate-it-{what}"));
         let tokens = root.join("tokens");
         let fleet = root.join("fleet");
         fs::create_dir_all(&tokens).unwrap();
         fs::create_dir_all(&fleet).unwrap();
-        Box_ {
+        let b = Box_ {
             root,
             tokens,
             fleet,
+        };
+        for name in ["web-main", "notes-main", "web-two", "api-main"] {
+            fs::create_dir_all(b.outbox().join(name)).unwrap();
+            fs::create_dir_all(b.state(name).join("inbox")).unwrap();
         }
+        b
     }
 
     /// Place the write token the host would have minted for `slug`.
@@ -196,6 +204,7 @@ impl Box_ {
             .arg(arg_box)
             .args(argv)
             .env("SKEIN_FLEET_ROOT", &self.fleet)
+            .env("SKEIN_STATE", self.state(arg_box))
             .env("PATH", self.path());
         match env_box {
             Some(b) => cmd.env("SKEIN_BOX", b),
@@ -207,9 +216,43 @@ impl Box_ {
         (out.status.code().unwrap_or(-1), text)
     }
 
-    /// The queue root: read-only inside a box, with one directory under it bound read-write.
+    /// The old queue root, where a box started before its writes moved into its outbox still files
+    /// them (SKEIN-1517, slice 8).
     fn queue(&self) -> PathBuf {
         self.fleet.join(".skein/gitgate/requests")
+    }
+
+    /// Every box's outbox, under one parent the launcher covers in each box.
+    fn outbox(&self) -> PathBuf {
+        self.fleet.join(".skein/outbox")
+    }
+
+    /// A box's state directory, whose `inbox` skein writes its answers into, as `SKEIN_STATE` names
+    /// it in that box. A name that is not a plain name gets one of its own that no box has.
+    fn state(&self, box_name: &str) -> PathBuf {
+        let plain = !box_name.is_empty()
+            && box_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-');
+        self.fleet
+            .join("home/boxes")
+            .join(if plain { box_name } else { "not-a-box" })
+    }
+
+    /// skein's answer to `box_name`'s write request `id`, as `mailbox::write_answer` names it in the
+    /// box's read-only inbox, replacing any other answer to that request.
+    fn answer(&self, box_name: &str, id: &str, state: &str) {
+        let inbox = self.state(box_name).join("inbox");
+        fs::create_dir_all(&inbox).unwrap();
+        for e in fs::read_dir(&inbox).unwrap().flatten() {
+            if e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("answer.write.{id}."))
+            {
+                fs::remove_file(e.path()).unwrap();
+            }
+        }
+        fs::write(inbox.join(format!("answer.write.{id}.{state}.json")), "{}").unwrap();
     }
 
     fn json_in(dir: &PathBuf) -> Vec<serde_json::Value> {
@@ -224,16 +267,16 @@ impl Box_ {
             .collect()
     }
 
-    /// What one box filed, read from **that box's own directory** — which is the only thing that
+    /// What one box filed, read from **that box's own outbox** — which is the only thing that
     /// says it is that box's, and on this queue decides which box a write token would land in.
     fn filed_under(&self, box_name: &str) -> Vec<serde_json::Value> {
-        Box_::json_in(&self.queue().join(box_name))
+        Box_::json_in(&self.outbox().join(box_name))
     }
 
-    /// Every request in every box's drop-box. Deliberately **not** the queue root: a file written
+    /// Every request in every box's outbox. Deliberately **not** the outbox root: a file written
     /// loose there belongs to no box, and a grant needs a box to be granted to.
     fn queued(&self) -> Vec<serde_json::Value> {
-        let Ok(dirs) = fs::read_dir(self.queue()) else {
+        let Ok(dirs) = fs::read_dir(self.outbox()) else {
             return vec![];
         };
         dirs.flatten()
@@ -242,9 +285,17 @@ impl Box_ {
             .collect()
     }
 
-    /// Anything sitting loose in the queue root, which nothing may write any more.
+    /// Anything sitting loose in the outbox root, or anywhere in the old drop-boxes, which no box
+    /// with an outbox may write.
     fn loose(&self) -> Vec<serde_json::Value> {
-        Box_::json_in(&self.queue())
+        let mut out = Box_::json_in(&self.outbox());
+        out.extend(Box_::json_in(&self.queue()));
+        if let Ok(dirs) = fs::read_dir(self.queue()) {
+            for d in dirs.flatten() {
+                out.extend(Box_::json_in(&d.path()));
+            }
+        }
+        out
     }
 }
 
@@ -428,15 +479,22 @@ fn asking_to_write_another_repo_files_one_request_however_often_it_is_asked() {
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("pending approval"), "{out}");
 
-    let queued = b.queued();
+    let queued = b.filed_under("web-main");
     assert_eq!(queued.len(), 1, "{queued:?}");
-    assert_eq!(queued[0]["box"], "web-main");
-    assert_eq!(queued[0]["repo"], "acme/thing");
-    assert_eq!(queued[0]["state"], "pending");
+    assert_eq!(queued[0]["schema"], 1);
+    assert_eq!(queued[0]["kind"], "write");
+    assert_eq!(queued[0]["body"]["repo"], "acme/thing");
     assert_eq!(
-        queued[0]["reason"], "fix the shared type",
+        queued[0]["body"]["reason"], "fix the shared type",
         "the reason is what the approver reads: {queued:?}"
     );
+    // Nothing the box could claim of itself: no state, no box, no decision.
+    for field in ["state", "box", "decided"] {
+        assert!(
+            queued[0].get(field).is_none() && queued[0]["body"].get(field).is_none(),
+            "{field}: {queued:?}"
+        );
+    }
 
     // A stuck agent retrying a push must not grow the queue by one decision per attempt.
     let (code, out) = b.ask("web-main", &["acme/thing", "again"]);
@@ -445,22 +503,30 @@ fn asking_to_write_another_repo_files_one_request_however_often_it_is_asked() {
     assert_eq!(b.queued().len(), 1, "a second ask filed a second request");
 }
 
-/// Write `web-main`'s request for `acme/thing` as the host's courtesy copy leaves it once granted:
-/// `state` rewritten to `granted`, and nothing ever rewriting it again (SKEIN-1495).
-fn granted_ask(b: &Box_, id: &str) {
-    let dir = b.queue().join("web-main");
+/// File `web-main`'s request `id` for `acme/thing` in its outbox, as a box files one, and give it
+/// skein's answer `state` in the box's inbox. The envelope says `granted` of itself too, as a box
+/// can write; nothing may read that.
+fn answered_ask(b: &Box_, id: &str, state: &str) {
+    let dir = b.outbox().join("web-main");
     fs::create_dir_all(&dir).unwrap();
     let body = serde_json::json!({
-        "id": id, "box": "web-main", "repo": "acme/thing", "reason": "pushing main",
-        "asked": "2026-11-15T10:00:00Z", "state": "granted", "decided": "2026-11-15T10:05:00Z",
+        "schema": 1, "id": id, "kind": "write", "at": "2026-11-15T10:00:00Z", "state": "granted",
+        "body": {"repo": "acme/thing", "reason": "pushing main", "state": "granted"},
     });
     fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
+    b.answer("web-main", id, state);
+}
+
+/// [`answered_ask`], answered `granted`: and nothing answers again when that grant runs out
+/// (SKEIN-1495).
+fn granted_ask(b: &Box_, id: &str) {
+    answered_ask(b, id, "granted");
 }
 
 /// **A box whose grant has ended asks again; a box whose grant is live does not** (SKEIN-1495).
 ///
-/// The box's own copy of a granted request says `granted` for ever, so counting it as "already
-/// asked" left a box with an expired or revoked grant unable to file anything — and the old
+/// skein's answer to a granted request says `granted` until the owner revokes it, so counting it as
+/// "already asked" left a box with an expired or revoked grant unable to file anything — and the old
 /// request cannot be answered twice. The grant is live in the box exactly when the host keeps a
 /// token file for the repository there, or the line saying why a live grant has none.
 ///
@@ -487,10 +553,12 @@ fn a_granted_ask_whose_grant_has_ended_is_asked_again_and_a_live_one_is_not() {
     );
     assert!(out.contains("pending approval"), "{out}");
     let filed = b.filed_under("web-main");
-    let pending: Vec<_> = filed.iter().filter(|r| r["state"] == "pending").collect();
-    assert_eq!(pending.len(), 1, "{filed:?}");
-    assert_eq!(pending[0]["repo"], "acme/thing");
-    assert_ne!(pending[0]["id"], "20261115-100000-1");
+    let fresh: Vec<_> = filed
+        .iter()
+        .filter(|r| r["id"] != "20261115-100000-1")
+        .collect();
+    assert_eq!(fresh.len(), 1, "{filed:?}");
+    assert_eq!(fresh[0]["body"]["repo"], "acme/thing");
 
     // A second box with a live token for it: the granted ask still counts, nothing is filed.
     let live = Box_::new("ask-live");
@@ -525,6 +593,57 @@ fn a_granted_ask_whose_grant_has_ended_is_asked_again_and_a_live_one_is_not() {
     );
 }
 
+/// **A box's own envelope cannot stop a real ask by saying it was granted** (SKEIN-1517, slice 8).
+///
+/// The box writes its outbox, so every byte of an envelope is its own word, a `state` included.
+/// skein's answer is in the box's read-only inbox, and that is the only thing the launcher's
+/// "already asked" reads. Here the envelope says `granted`, at the top and in its body, and skein
+/// answered it `denied`: a push retried after that must file a fresh request, or the owner is never
+/// asked again. And while skein has not answered at all, the ask is open and collapses, whatever
+/// the envelope says. From an unscoped box, where a `granted` ask counts with no token to check,
+/// so a launcher believing the envelope would say "already asked".
+///
+/// What would make it fail: the launcher reading `state` from the request file rather than the
+/// inbox (the sabotage run: `state="$(settled_jq '.state // .body.state // ""' "$f")"` in place of
+/// the inbox read, and the denied ask reads `granted` and files nothing).
+#[test]
+fn an_envelope_saying_granted_does_not_stop_a_real_ask() {
+    if !have("jq") {
+        return skip("jq is not installed");
+    }
+    let b = Box_::new("self-granted");
+    answered_ask(&b, "w-0000aaaa", "denied");
+    let (code, out) = b.ask("web-main", &["acme/thing", "pushing main"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("pending approval") && !out.contains("already asked"),
+        "an envelope that called itself granted stopped a real ask: {out}"
+    );
+    let fresh: Vec<_> = b
+        .filed_under("web-main")
+        .into_iter()
+        .filter(|r| r["id"] != "w-0000aaaa")
+        .collect();
+    assert_eq!(fresh.len(), 1, "{out}");
+    assert_eq!(fresh[0]["body"]["repo"], "acme/thing");
+
+    // The control: unanswered, the same envelope is an open ask, and a retry collapses onto it.
+    let open = Box_::new("self-granted-open");
+    answered_ask(&open, "w-0000bbbb", "granted");
+    fs::remove_file(
+        open.state("web-main")
+            .join("inbox/answer.write.w-0000bbbb.granted.json"),
+    )
+    .unwrap();
+    let (code, out) = open.ask("web-main", &["acme/thing", "pushing main"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("already asked to write acme/thing — request w-0000bbbb is waiting"),
+        "{out}"
+    );
+    assert_eq!(open.filed_under("web-main").len(), 1, "{out}");
+}
+
 /// **One pending ask per box and repo still holds beside an ended grant** (SKEIN-1495): the fresh
 /// request an ended grant lets through is itself the ask a retrying push collapses onto.
 ///
@@ -544,7 +663,7 @@ fn a_fresh_ask_after_an_ended_grant_still_dedupes_while_it_is_pending() {
     let (code, out) = b.ask_scoped("web-main", &["acme/thing", "pushing main"]);
     assert_eq!(code, 0, "{out}");
     assert!(
-        out.contains("already asked") && out.contains("is pending"),
+        out.contains("already asked") && out.contains("is waiting"),
         "{out}"
     );
     assert_eq!(
@@ -612,7 +731,7 @@ fn a_machine_only_box_is_told_it_already_pushes_to_its_own_repo_and_asks_for_oth
     assert!(out.contains("pending approval"), "{out}");
     let filed = b.filed_under("notes-main");
     assert_eq!(filed.len(), 1, "{filed:?}");
-    assert_eq!(filed[0]["repo"], "acme/thing");
+    assert_eq!(filed[0]["body"]["repo"], "acme/thing");
 }
 
 /// Build the `git` shim exactly as a box start builds it, and return its path.
@@ -998,6 +1117,7 @@ fn shim_push(shim: &std::path::Path, b: &Box_, repo: &Repo, scoped: bool) -> std
     cmd.args(["push", "origin", "HEAD"])
         .current_dir(&repo.work)
         .env("SKEIN_FLEET_ROOT", &b.fleet)
+        .env("SKEIN_STATE", b.state("web-main"))
         .env_remove("SKEIN_BOX");
     if scoped {
         cmd.env("SKEIN_GIT_TOKENS", &b.tokens);
@@ -1211,8 +1331,12 @@ fn a_push_to_a_repo_this_box_cannot_write_files_the_ask_and_still_runs() {
         "one push must file exactly one request, and it filed {} — {queued:?}: {said}",
         queued.len()
     );
-    assert_eq!(queued[0]["repo"], "someone-else/private");
-    assert_eq!(queued[0]["box"], "web-main");
+    assert_eq!(queued[0]["body"]["repo"], "someone-else/private");
+    assert_eq!(
+        b.filed_under("web-main").len(),
+        1,
+        "the request is not in web-main's own outbox: {queued:?}"
+    );
     assert!(
         said.contains("pending approval"),
         "the agent was not told where the ask went: {said}"
@@ -1264,6 +1388,9 @@ fn a_push_whose_ask_could_not_be_filed_says_to_ask_the_owner_with_the_tool_that_
     };
     let b = Box_::new("shim-nofile");
     let shim = build_git_shim(&b.fleet, &b.fleet.join("boxroot"), &git);
+    // Neither its outbox nor its old drop-box is a directory it can write.
+    fs::remove_dir(b.outbox().join("web-main")).unwrap();
+    fs::write(b.outbox().join("web-main"), "not a directory").unwrap();
     fs::create_dir_all(b.queue()).unwrap();
     fs::write(b.queue().join("web-main"), "not a directory").unwrap();
 
@@ -1339,7 +1466,7 @@ fn a_shim_wrapping_another_shim_files_one_request_for_one_push() {
         queued.len()
     );
     // The ask belongs to the box the agent is in — the outermost shim — not the one around it.
-    assert_eq!(queued[0]["box"], "web-main", "{queued:?}");
+    assert_eq!(b.filed_under("web-main").len(), 1, "{queued:?}");
     assert_eq!(
         said.matches("nothing here grants you").count(),
         1,
@@ -1460,11 +1587,12 @@ fn a_write_request_is_filed_in_its_own_boxs_drop_box() {
     assert_eq!(code, 0, "{said}");
 
     let mine = b.filed_under("web-main");
-    assert_eq!(mine.len(), 1, "the request is in this box's own directory");
-    assert_eq!(mine[0]["repo"], "someone-else/private");
+    assert_eq!(mine.len(), 1, "the request is in this box's own outbox");
+    assert_eq!(mine[0]["body"]["repo"], "someone-else/private");
     assert!(
         b.loose().is_empty(),
-        "nothing may be written loose in the queue root, where it would belong to no box: {:?}",
+        "nothing may be written loose in the outbox root, where it would belong to no box, or in \
+         the old drop-box: {:?}",
         b.loose()
     );
 }
@@ -1718,21 +1846,30 @@ fn a_box_sees_its_own_directories_and_no_other_boxs() {
         has("--ro-bind", fleet.join(".skein").to_string_lossy().as_ref()),
         "the fleet root holds the launcher and the credential helper: {binds}"
     );
-    // The two drop-boxes: **this box's own directory under each queue, never the queue root.**
+    // The drop-boxes: **this box's own directory under each queue, never the queue root.**
     // Architecture §8.4 orders it — bind the artifact, make the request path per box, then unmask —
     // and unmasking the root alone gave every box a writable path to every other box's pending
-    // requests, and a way to file one in a neighbour's name. On the gitgate queue that is a live
-    // GitHub token landing in a box of the requester's choosing.
+    // requests, and a way to file one in a neighbour's name. `jobs` stands for the queues still
+    // bound. A package request and a git write are envelopes in the box's outbox now (SKEIN-1517,
+    // slices 7 and 8), so neither old queue is bound at all, the box's own directory included: on
+    // the gitgate queue a writable path is a live GitHub token landing in a box of the requester's
+    // choosing.
+    let jobs = fleet.join(".skein/jobs/requests");
+    assert!(
+        has("--bind", jobs.join("web-main").to_string_lossy().as_ref()),
+        "the jobs queue must give this box a drop-box of its own: {binds}"
+    );
+    assert!(
+        !has("--bind", jobs.to_string_lossy().as_ref()),
+        "the whole jobs queue was bound writable, so every box can write every other box's \
+         requests: {binds}"
+    );
     for queue in ["substrate", "gitgate"] {
         let root = fleet.join(format!(".skein/{queue}/requests"));
         assert!(
-            has("--bind", root.join("web-main").to_string_lossy().as_ref()),
-            "the {queue} queue must give this box a drop-box of its own: {binds}"
-        );
-        assert!(
-            !has("--bind", root.to_string_lossy().as_ref()),
-            "the whole {queue} queue was bound writable, so every box can write every other box's \
-             requests: {binds}"
+            !binds.contains(root.to_string_lossy().as_ref()),
+            "the old {queue} queue is bound into a box started now, whose asks go to its outbox: \
+             {binds}"
         );
     }
     // The whole point. Naming a sibling anywhere in the list would mean it survived the tmpfs.
@@ -2028,13 +2165,13 @@ fn a_pair_grant_answers_the_next_box_of_that_repo_as_it_asks() {
         state: "pending".into(),
         ..Default::default()
     };
-    skein::gitgate::decide_for_pair("no-such-sandbox", &rendered).expect("granted for the pair");
+    skein::gitgate::decide_for_pair(&rendered).expect("granted for the pair");
 
     for who in ["web-two", "api-main"] {
         let (code, out) = b.ask(who, &["acme/thing", "the", "same", "type"]);
         assert_eq!(code, 0, "{out}");
     }
-    let granted = skein::gitgate::answer_by_pairs("no-such-sandbox");
+    let granted = skein::gitgate::answer_by_pairs();
     assert_eq!(
         granted.iter().map(|(b, _)| b.as_str()).collect::<Vec<_>>(),
         ["web-two"],

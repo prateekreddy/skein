@@ -390,15 +390,16 @@ fn a_fill_sees_no_box_and_writes_only_its_staging() {
 }
 
 /// **A browser request is answered without the owner: a good one is fetched and installed, a bad
-/// one is denied with the reason, and a box's second request waits for its first** (SKEIN-1341).
+/// one is refused with the reason, and a box's second request waits for its first** (SKEIN-1341).
 ///
-/// The queue is planted directly, as a box can write it. The fetch is the fixture, swapped in for
+/// The outboxes are planted directly, as a box can write its own. The fetch is the fixture, swapped in for
 /// `npx` at the crossing; a fill whose fetch was not swapped runs `false` instead, so nothing here
 /// can reach the network.
 ///
 /// What would make each assertion fail:
 ///   * `installed`: `serve` not approving, or `install` running the apt script for a browser.
-///   * `denied`: `problem` accepting any package for the `playwright` kind.
+///   * `refused`: `problem` accepting any package for the `playwright` kind, or
+///     `substrate::judge` taking a request `problem` refuses.
 ///   * the second request still pending: `serve` taking more than one request per box a pass.
 #[test]
 fn a_browser_request_is_answered_without_the_owner() {
@@ -408,14 +409,16 @@ fn a_browser_request_is_answered_without_the_owner() {
         return skip("no bwrap or no jq here, so the request pass was NOT exercised");
     }
     let (root, _sandbox_home, _pins) = browser_fleet("pwserve");
-    let queue = root.join("boxes/.skein/substrate/requests");
+    // Each box files a `package` envelope in its own outbox (SKEIN-1517, slice 7).
+    let outbox = root.join("boxes/.skein/outbox");
     let plant = |b: &str, id: &str, want: &str| {
-        fs::create_dir_all(queue.join(b)).unwrap();
+        fs::create_dir_all(outbox.join(b)).unwrap();
         let body = serde_json::json!({
-            "id": id, "box": b, "kind": "playwright", "packages": [want],
-            "asked": format!("2026-10-29T10:00:0{}Z", id.len() % 10), "state": "pending",
+            "schema": 1, "id": id, "kind": "package",
+            "at": format!("2026-10-29T10:00:0{}Z", id.len() % 10),
+            "body": {"manager": "playwright", "packages": [want], "why": ""},
         });
-        fs::write(queue.join(b).join(format!("{id}.json")), body.to_string()).unwrap();
+        fs::write(outbox.join(b).join(format!("{id}.json")), body.to_string()).unwrap();
     };
     plant("web-main", "a1", "chromium@1.62.0");
     plant("web-main", "a22", "firefox@1.62.0");
@@ -451,9 +454,15 @@ fn a_browser_request_is_answered_without_the_owner() {
     assert!(PathBuf::from(browsers::store_dir())
         .join("chromium-7")
         .is_dir());
-    let (bad, why) = state("api-main", "b1").expect("the bad request was not decided");
-    assert_eq!(bad, "denied", "{did:?}");
-    assert!(why.contains("not a package name"), "{why}");
+    // Refused with the reason when skein copied it, so it never reached the pass.
+    assert!(state("api-main", "b1").is_none(), "{did:?}");
+    let refused = skein::outbox::refused("api-main");
+    assert!(
+        refused.iter().any(|(id, r, _)| id == "b1"
+            && r.queue == "package"
+            && r.why.contains("not a package name")),
+        "{refused:?}"
+    );
     assert!(
         state("web-main", "a22").is_none(),
         "a box's second browser request was taken in the same pass: {did:?}"

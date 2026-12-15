@@ -131,7 +131,8 @@ pub struct Message {
 
 /// The request an inbox answer names, and what became of it (SKEIN-1517).
 ///
-/// `queue` is `package`, `write`, `disk` or `question`, and `state` is one of [`STATES`] for that
+/// `queue` is `package`, `write`, `disk`, `question`, `restart` or `measure`, and `state` is one of
+/// [`STATES`] for that
 /// queue. `why` is the reason a package was denied or did not install. For a question, `said` is
 /// the owner's answer, `question` is the question as the answer quotes it ([`one_line_cut`]), and
 /// `late` says the box had moved on before the answer came.
@@ -150,7 +151,8 @@ pub struct Answers {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
     /// For `withdrawn` and `superseded`: the id of the box's envelope that ended the request, its
-    /// withdrawal or the request that replaced it (SKEIN-1517).
+    /// withdrawal or the request that replaced it (SKEIN-1517). For a write's `revoked`: the box's
+    /// withdrawal that gave the grant back, and none when the owner revoked it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
 }
@@ -160,11 +162,38 @@ pub const ANSWERS_SCHEMA: u32 = 1;
 
 /// Every state an answer can carry, by queue. A closed set: the box's tools match on these words.
 pub const STATES: &[(&str, &[&str])] = &[
+    // A package request, filed in the box's outbox (`crate::substrate`, SKEIN-1517 slice 7):
+    // `granted` and then `installed` or `not-installed`, or `denied`; `withdrawn` or `superseded`
+    // when the box ended it while it waited.
     (
         "package",
-        &["granted", "denied", "installed", "not-installed"],
+        &[
+            "received",
+            "granted",
+            "denied",
+            "installed",
+            "not-installed",
+            "withdrawn",
+            "superseded",
+            "refused",
+        ],
     ),
-    ("write", &["granted", "denied", "revoked"]),
+    // A write request, filed in the box's outbox (`crate::gitgate`, SKEIN-1517 slice 8): `granted`
+    // and later `revoked`, or `denied`; `withdrawn` or `superseded` when the box ended it while it
+    // waited. A granted one the box withdraws is `revoked`, with `by` naming the withdrawal: it
+    // gave the grant back.
+    (
+        "write",
+        &[
+            "received",
+            "granted",
+            "denied",
+            "revoked",
+            "withdrawn",
+            "superseded",
+            "refused",
+        ],
+    ),
     // A box's ask for a bigger disk allowance, filed in its outbox (`crate::diskask`, SKEIN-1517
     // slice 6): `superseded` when a new ask replaced it while it waited, one at a time.
     (
@@ -199,6 +228,15 @@ pub const STATES: &[(&str, &[&str])] = &[
     // A box's ask to change a standing rule (`crate::box_rules`, SKEIN-1517 slice 5): `approved`
     // when the owner accepted it and `denied` when they declined it.
     ("rule", &["received", "approved", "denied", "refused"]),
+    // A box's ask to be restarted onto a rollout once its turn ends (`fleet::self_asks`,
+    // SKEIN-1517 slice 7): `granted` once skein restarted it, one waiting at a time.
+    (
+        "restart",
+        &["received", "granted", "withdrawn", "superseded", "refused"],
+    ),
+    // A box's ask to have its disk measured at skein's next look (`fleet::self_asks`): `granted`
+    // once a walk that began after it is in the box's signal file. It cannot be taken back.
+    ("measure", &["received", "granted", "refused"]),
     // An envelope in a box's outbox that skein refused before it could tell what it asked
     // (`crate::outbox`, SKEIN-1517): it could not be read, or names no kind skein reads there yet.
     ("envelope", &["refused"]),
@@ -495,6 +533,73 @@ pub fn answer_body(a: &Answers) -> String {
             ),
         };
     }
+    if a.queue == "write" {
+        match a.state.as_str() {
+            "received" => {
+                return format!(
+                "write request {id}, received: it waits for the owner in the Inbox; nothing can \
+                     be pushed to that repository until it is granted"
+            )
+            }
+            "withdrawn" => {
+                return format!(
+                    "write request {id}, withdrawn: you took it back before the owner answered, so \
+                     the owner is not asked"
+                )
+            }
+            "superseded" => {
+                return format!(
+                    "write request {id}, superseded by {}: the owner is asked that one instead",
+                    a.by.as_deref().unwrap_or("a newer request")
+                )
+            }
+            "refused" => {
+                return format!(
+                    "write request {id}, refused: {}",
+                    a.why.as_deref().unwrap_or("no reason given")
+                )
+            }
+            // The box's own withdrawal gave the grant back (`gitgate::revoke_as`).
+            "revoked" if a.by.is_some() => {
+                return format!(
+                    "write request {id}, revoked by {}: your withdrawal gave its grant back",
+                    a.by.as_deref().unwrap_or_default()
+                )
+            }
+            // `granted`, `denied` and the owner's `revoked` in the words every request is answered
+            // in.
+            _ => {}
+        }
+    }
+    if a.queue == "package" {
+        match a.state.as_str() {
+            "received" => {
+                return format!(
+                    "package request {id}, received: it waits for the owner in the Inbox"
+                )
+            }
+            "withdrawn" => {
+                return format!(
+                    "package request {id}, withdrawn: you took it back before the owner answered"
+                )
+            }
+            "superseded" => {
+                return format!(
+                    "package request {id}, superseded by {}: the owner is asked that one instead",
+                    a.by.as_deref().unwrap_or("a newer request")
+                )
+            }
+            "refused" => {
+                return format!(
+                    "package request {id}, refused: {}",
+                    a.why.as_deref().unwrap_or("no reason given")
+                )
+            }
+            // `granted`, `denied`, `installed` and `not installed` in the words every request is
+            // answered in.
+            _ => {}
+        }
+    }
     if a.queue == "disk" {
         match a.state.as_str() {
             "received" => {
@@ -520,6 +625,44 @@ pub fn answer_body(a: &Answers) -> String {
             // `approved` and `denied` in the words every other request is answered in.
             _ => {}
         }
+    }
+    if a.queue == "restart" {
+        return match a.state.as_str() {
+            "received" => format!(
+                "restart request {id}, received: skein restarts this box onto the rolled-out \
+                 versions once its turn ends and nothing runs in it"
+            ),
+            "granted" => format!(
+                "restart request {id}, granted: skein restarted this box onto the rolled-out \
+                 versions while it was idle"
+            ),
+            "withdrawn" => {
+                format!("restart request {id}, withdrawn: you took it back before skein restarted this box")
+            }
+            "superseded" => format!(
+                "restart request {id}, superseded by {}: skein restarts this box for that one instead",
+                a.by.as_deref().unwrap_or("a newer request")
+            ),
+            _ => format!(
+                "restart request {id}, refused: {}",
+                a.why.as_deref().unwrap_or("no reason given")
+            ),
+        };
+    }
+    if a.queue == "measure" {
+        return match a.state.as_str() {
+            "received" => format!(
+                "measure request {id}, received: skein measures this box's disk at its next look"
+            ),
+            "granted" => format!(
+                "measure request {id}, granted: this box's disk was measured again, and \
+                 disk.measured_at in skein_resources says when"
+            ),
+            _ => format!(
+                "measure request {id}, refused: {}",
+                a.why.as_deref().unwrap_or("no reason given")
+            ),
+        };
     }
     let outcome = match (a.state.as_str(), a.why.as_deref()) {
         ("not-installed", Some(w)) => format!("not installed: {w}"),
@@ -1514,10 +1657,15 @@ mod tests {
     /// `docs/designs/one-outbox.md`). `received` says skein has what the box filed, and
     /// `withdrawn` and `superseded` are what the box's own withdrawal or newer ask made.
     ///
+    /// A write's `revoked` is both (SKEIN-1517, slice 8): the owner's Revoke is mail, and a grant
+    /// the box's own withdrawal gave back, whose answer names that withdrawal in `by`, is not.
+    ///
     /// What would make it fail: `owner_for_me` letting a `received`, `withdrawn` or `superseded`
-    /// answer through (`stop-check` blocks on it, the first assertion); or leaving out an answer
-    /// that is mail, the owner's or a refusal, by any of the kinds (the second). Watched: with the
-    /// state clause removed from `owner_for_me`, `stop-check` blocked on all seven.
+    /// answer through, or a `revoked` that names the box's withdrawal (`stop-check` blocks on it,
+    /// the first assertion); or leaving out an answer that is mail, the owner's or a refusal, by
+    /// any of the kinds, the owner's `revoked` among them (the second). Watched: with the state
+    /// clause removed from `owner_for_me`, `stop-check` blocked on all seven; with the `by` clause
+    /// removed, on the box's own give-back.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_answer_that_asks_nothing_of_the_agent_is_no_mail_and_holds_up_no_stop() {
@@ -1540,8 +1688,12 @@ mod tests {
         };
         let inbox = home.join(".box-script").join("state").join("inbox");
         fs::create_dir_all(&inbox).unwrap();
-        let answer = |queue: &str, id: &str, state: &str| {
-            let a = answers_to(queue, id, state);
+        let answers = |queue: &str, id: &str, state: &str, by: Option<&str>| Answers {
+            by: by.map(str::to_string),
+            ..answers_to(queue, id, state)
+        };
+        let answer = |queue: &str, id: &str, state: &str, by: Option<&str>| {
+            let a = answers(queue, id, state, by);
             let m = serde_json::json!({"from": "skein", "to": "boxB", "kind": "answer",
                 "body": answer_body(&a), "ts": "2026-12-15T10:00:00Z", "answers": a});
             fs::write(
@@ -1551,16 +1703,21 @@ mod tests {
             .unwrap();
         };
         let quiet = [
-            ("question", "q-1", "received"),
-            ("question", "q-2", "withdrawn"),
-            ("question", "q-3", "superseded"),
-            ("disk", "d-1", "received"),
-            ("disk", "d-2", "withdrawn"),
-            ("disk", "d-3", "superseded"),
-            ("rule", "p-1", "received"),
+            ("question", "q-1", "received", None),
+            ("question", "q-2", "withdrawn", None),
+            ("question", "q-3", "superseded", None),
+            ("disk", "d-1", "received", None),
+            ("disk", "d-2", "withdrawn", None),
+            ("disk", "d-3", "superseded", None),
+            ("rule", "p-1", "received", None),
+            ("write", "w-1", "received", None),
+            ("write", "w-2", "withdrawn", Some("x-2")),
+            ("write", "w-3", "superseded", Some("w-9")),
+            // A grant the box's own withdrawal gave back (`gitgate::revoke_as`).
+            ("write", "w-4", "revoked", Some("x-4")),
         ];
-        for (q, id, st) in quiet {
-            answer(q, id, st);
+        for (q, id, st, by) in quiet {
+            answer(q, id, st, by);
         }
         let stop = run("stop-check");
         assert_eq!(
@@ -1574,30 +1731,35 @@ mod tests {
             .is_empty());
 
         let told = [
-            ("question", "q-4", "dismissed"),
-            ("question", "q-5", "refused"),
-            ("disk", "d-4", "approved"),
-            ("disk", "d-5", "denied"),
-            ("disk", "d-6", "refused"),
-            ("rule", "p-2", "approved"),
-            ("rule", "p-3", "refused"),
-            ("package", "k-1", "installed"),
-            ("withdraw", "x-1", "refused"),
+            ("question", "q-4", "dismissed", None),
+            ("question", "q-5", "refused", None),
+            ("disk", "d-4", "approved", None),
+            ("disk", "d-5", "denied", None),
+            ("disk", "d-6", "refused", None),
+            ("rule", "p-2", "approved", None),
+            ("rule", "p-3", "refused", None),
+            ("package", "k-1", "installed", None),
+            ("withdraw", "x-1", "refused", None),
+            ("write", "w-5", "granted", None),
+            ("write", "w-6", "denied", None),
+            // The owner's Revoke, which names no withdrawal.
+            ("write", "w-7", "revoked", None),
+            ("write", "w-8", "refused", None),
         ];
-        for (q, id, st) in told {
-            answer(q, id, st);
+        for (q, id, st, by) in told {
+            answer(q, id, st, by);
         }
         let stop = run("stop-check");
         assert_eq!(stop.status.code(), Some(2), "stop-check let an answer by");
         let said = String::from_utf8_lossy(&stop.stderr).to_string();
-        for (q, id, st) in told {
-            let a = answers_to(q, id, st);
+        for (q, id, st, by) in told {
+            let a = answers(q, id, st, by);
             assert!(
                 said.contains(&answer_body(&a)),
                 "{q} {id} {st} was not mail: {said}"
             );
         }
-        for (q, id, _) in quiet {
+        for (q, id, _, _) in quiet {
             assert!(!said.contains(id), "{q} {id} was mail: {said}");
         }
     }

@@ -495,10 +495,10 @@ request_package() {
   # prefer `$SKEIN_BOX` and say it "cannot be argued with"; it is an environment variable of a
   # process the box owns, so `SKEIN_BOX=other-box sudo apt-get install x` filed under `other-box`.
   # What answers "which box is this" is the *directory the file lands in*: the launcher creates
-  # `requests/<box>/` outside the namespace and binds that one read-write, so a name that is not
+  # `outbox/<box>/` outside the namespace and binds that one read-write, so a name that is not
   # this box's names a path this box cannot write, and the ask fails with the "could not be
   # recorded" message rather than arriving under somebody else's name. The host takes the box from
-  # the path and ignores this field (`substrate::list`).
+  # the path, and an envelope has no box field at all (`substrate::request_of`).
   #
   # Argument 1 first, because it is the better *hint* of the two: the sudo shim bakes it in at
   # generation time, outside the namespace, from the launcher's own argv. `$SKEIN_BOX` is the
@@ -558,101 +558,105 @@ request_package() {
     echo "skein: '$box' is not a box name, so there is no queue to file this in." >&2
     return 4
   fi
-  # **This box's own drop-box, not the shared one.** The queue root is read-only inside a box and
-  # exactly one directory under it is bound read-write — the one the launcher made for THIS box —
-  # so where the file lands is the box's identity, and a request filed under another box's name is
-  # a write that fails rather than an impersonation that succeeds.
-  local queue dir want
+  # **This box's own outbox** (SKEIN-1517, slice 7 of docs/designs/one-outbox.md). The launcher
+  # covers every box's outbox with a read-only tmpfs and binds this box's alone back writable, so
+  # where the file lands is the box's identity, and a request filed under another box's name is a
+  # write that fails rather than an impersonation that succeeds. An outbox that is there and cannot
+  # be written is refused, never passed over for the old drop-box.
+  #
+  # A box started before it had an outbox has no such directory, and files in its old package
+  # drop-box, `requests/<box>/`, which skein moves into its outbox (`substrate::carry_old_requests`).
+  local outbox queue dir want old=""
+  outbox="${SKEIN_FLEET_ROOT:-/boxes}/.skein/outbox/$box"
   queue="$(substrate_dir)/requests"
-  dir="$queue/$box"
+  if [ -d "$outbox" ]; then
+    dir="$outbox"
+  else
+    dir="$queue/$box"
+    old=1
+  fi
   # Writability is asked as well as creation, and that is not belt-and-braces: `mkdir -p` succeeds
   # on a directory that already exists whatever the mount says, so a box naming a NEIGHBOUR's
-  # drop-box — which exists and is read-only here — got past this and failed two lines later with
-  # `mktemp: Permission denied`. Refusing here is what turns that into the sentence the shim's
-  # "could NOT file" advice is written against.
-  if ! mkdir -p "$dir" 2>/dev/null || [ ! -w "$dir" ]; then
+  # directory got past it and failed two lines later with `mktemp: Permission denied`. Refusing
+  # here is what turns that into the sentence the shim's "could NOT file" advice is written against.
+  if { [ -n "$old" ] && ! mkdir -p "$dir" 2>/dev/null; } || [ ! -w "$dir" ]; then
     echo "skein: the request could not be recorded — $dir is not writable from inside a box." >&2
     return 4
   fi
-  # The identity of a request is what it would install, so the same ask from two boxes — or twice
-  # from one — is one decision to make rather than a queue that grows every time a stuck agent
-  # retries. Sorted, so argument order is not part of that identity.
+  # The identity of a request is what it would install, so the same ask twice from this box is one
+  # decision to make rather than a queue that grows every time a stuck agent retries. Sorted, so
+  # argument order is not part of that identity. The same ask from another box is the host's to
+  # merge (`substrate::merged_cards`): a box no longer reads any other box's requests.
   want="$kind $(printf '%s\n' "${packages[@]}" | LC_ALL=C sort -u | tr '\n' ' ')"
 
-  # Every box's drop-box is READ, and only this box's is written. The queue root is bound read-only
-  # rather than hidden, so collapsing a repeat across boxes still works — which it must, because
-  # "the whole fleet needs `libnss3`" is one decision however many agents trip over it. The flat
-  # glob is for a request filed before the queue was split per box; the host shows one of those and
-  # refuses to act on it, because nothing can say now which box wrote it.
-  #
-  # **A neighbour's file gets to say `pending` and nothing else** (SKEIN-931). Every field in it is
-  # that box's own words — it owns the directory and picks the ids — so `"state": "approved"` there
-  # is a box's assertion about itself, not an answer. Only the host answers a request, and it
-  # answers it on the HOST, at `$SKEIN_HOME/substrate/<box>/<id>.json`, which is not reachable from
-  # in here; so there is nothing inside a box that can tell a real approval from a made-up one.
-  #
-  # Believed, one forged file was a silent veto over the whole fleet: every other box asking for
-  # that package was told it "is approved", filed nothing, and the person who could have said yes
-  # was never asked. A neighbour's *pending* cannot do that, and that is the whole difference — it
-  # is a row on the owner's screen with two buttons on it, and whichever gets pressed the state
-  # stops being `pending`, so the next ask files.
-  #
-  # `approved` is still believed in **this box's own** directory, where it is normally the host's
-  # write-back and is what stops an agent retrying in a loop filing the same answered ask a hundred
-  # times. Forged there it suppresses only this box's own ask, which is not a hole to attack anyone
-  # through. `${f%/*}` is the directory the file was globbed out of; the flat glob leaves `$queue`,
-  # which is never `$dir`, so a loose pre-split file is pending-only too.
-  local f state existing
-  for f in "$queue"/*/*.json "$queue"/*.json; do
+  # **Only this box's own requests, and only skein's answers to them.** A request is still open
+  # while skein has not answered it, or has answered `received` or `granted`; once it is
+  # installed, not installed, denied, withdrawn, superseded or refused, the same ask files again.
+  # The answer is the file skein writes in this box's read-only inbox, named
+  # `answer.package.<id>.<state>.json` (`mailbox::write_answer`), never a field of the request: a
+  # box writes its own request, and the inbox it cannot. With no inbox to read, nothing is
+  # collapsed, so a box is never told "already asked" about an ask skein may have answered.
+  local f id state existing open
+  for f in "$dir"/*.json; do
     settled_file "$f" || continue
-    state="$(settled_jq '.state // ""' "$f")" || continue
-    case "$state" in
-      pending) ;;
-      approved) [ "${f%/*}" = "$dir" ] || continue ;;
-      *) continue ;;
-    esac
-    existing="$(settled_jq '(.kind // "") + " " + ((.packages // []) | sort | unique | join(" ")) + " "' "$f")" || continue
-    if [ "$existing" = "$want" ]; then
-      printf 'skein: already asked for (%s) — request %s is %s.\n' \
-        "${packages[*]}" "$(jq -r '.id // "?"' "$f")" "$state"
-      tell_request_id "$(jq -r '.id // ""' "$f")"
-      return 0
-    fi
+    existing="$(settled_jq 'if .schema then (if .kind == "package" then (.body.manager // "") + " " + ((.body.packages // []) | sort | unique | join(" ")) + " " else "" end) else (.kind // "") + " " + ((.packages // []) | sort | unique | join(" ")) + " " end' "$f")" || continue
+    [ "$existing" = "$want" ] || continue
+    id="${f##*/}"
+    id="${id%.json}"
+    open="$(package_answer "$id")" || continue
+    printf 'skein: already asked for (%s) — request %s is %s.\n' \
+      "${packages[*]}" "$id" "$open"
+    tell_request_id "$id"
+    return 0
   done
 
   # One browser request at a time per box (SKEIN-1341): skein fetches them without the owner, so
   # this is what keeps one box from queueing the whole of Playwright's history. The host takes one
-  # per box per pass as well, for a box that writes its queue without coming through here.
+  # per box per pass as well, for a box that writes its outbox without coming through here.
   if [ "$kind" = playwright ]; then
     for f in "$dir"/*.json; do
       settled_file "$f" || continue
-      [ "$(settled_jq '.kind // ""' "$f")" = playwright ] || continue
-      case "$(settled_jq '.state // ""' "$f")" in
-        pending | approved)
-          printf 'skein: this box already has a browser request waiting (%s). Ask again once it is answered.\n' \
-            "$(jq -r '.id // "?"' "$f")" >&2
-          return 3 ;;
-      esac
+      [ "$(settled_jq 'if .schema then (if .kind == "package" then .body.manager // "" else "" end) else .kind // "" end' "$f")" = playwright ] || continue
+      id="${f##*/}"
+      id="${id%.json}"
+      package_answer "$id" >/dev/null || continue
+      printf 'skein: this box already has a browser request waiting (%s). Ask again once it is answered.\n' \
+        "$id" >&2
+      return 3
     done
   fi
 
-  local id tmp
-  id="$(date -u +%Y%m%d-%H%M%S)-$$"
+  local tmp
+  if [ -n "$old" ]; then
+    id="$(date -u +%Y%m%d-%H%M%S)-$$"
+  else
+    id="p-$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+    [ "${#id}" = 10 ] || id="p-$(date -u +%H%M%S)$$"
+  fi
   tmp="$(mktemp "$dir/.tmp.XXXXXX")" || return 4
   # `--args` puts the packages in as a JSON array of strings rather than a string that has to be
   # split again later. Nothing downstream re-parses this, which is the point.
-  local said
-  if ! said="$(jq -n --arg id "$id" --arg box "$box" --arg kind "$kind" --arg why "$why" \
-       --arg asked "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-       '{id:$id, box:$box, kind:$kind, packages:$ARGS.positional, why:$why,
-         asked:$asked, state:"pending", decided:"", remember:true, log:""}' \
-       --args "${packages[@]}" 2>&1 >"$tmp")"; then
+  local said asked rc=0
+  asked="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [ -n "$old" ]; then
+    said="$(jq -n --arg id "$id" --arg box "$box" --arg kind "$kind" --arg why "$why" \
+       --arg asked "$asked" \
+       '{id:$id, box:$box, kind:$kind, packages:$ARGS.positional, why:$why, asked:$asked}' \
+       --args "${packages[@]}" 2>&1 >"$tmp")" || rc=$?
+  else
+    # The envelope of §2.2: the box's clock in `at`, trusted for nothing.
+    said="$(jq -n --arg id "$id" --arg manager "$kind" --arg why "$why" --arg at "$asked" \
+       '{schema:1, id:$id, kind:"package", at:$at,
+         body:{manager:$manager, packages:$ARGS.positional, why:$why}}' \
+       --args "${packages[@]}" 2>&1 >"$tmp")" || rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
     rm -f "$tmp"
     echo "skein: the request could not be recorded — jq could not write it: ${said:-it said nothing}" >&2
     return 4
   fi
-  # Named only once it is complete: the host polls this directory, and a half-written request is a
-  # parse error on its side rather than a request that arrives a moment later.
+  # Named only once it is complete: skein reads this directory, and a half-written request would be
+  # refused rather than arrive a moment later. A name starting with a dot is one skein never reads.
   if ! said="$(mv -f "$tmp" "$dir/$id.json" 2>&1)"; then
     rm -f "$tmp"
     echo "skein: the request could not be recorded — it could not be put in place: ${said:-mv said nothing}" >&2
@@ -672,6 +676,24 @@ request_package() {
   tell_request_id "$id"
   return 0
 }
+
+# What skein last answered this box's request `<id>` in queue `<queue>` (`package` or `write`),
+# printed, when that leaves it open: no answer yet (`waiting`), `received` or `granted`. Fails when
+# skein has closed it, and when there is no inbox to read, so the caller files afresh rather than
+# collapse onto an ask nobody can see. The state is the answer's file name in the box's read-only
+# inbox (`mailbox::write_answer`), one file per request; nothing the box wrote is read.
+request_answer() {
+  local inbox="${SKEIN_STATE:-}/inbox" a state=waiting
+  [ -n "${SKEIN_STATE:-}" ] && [ -d "$inbox" ] && [ -r "$inbox" ] || return 1
+  for a in "$inbox/answer.$1.$2".*.json; do
+    [ -e "$a" ] || continue
+    state="${a##*/answer."$1"."$2".}"
+    state="${state%.json}"
+  done
+  case "$state" in waiting | received | granted) printf '%s' "$state" ;; *) return 1 ;; esac
+}
+
+package_answer() { request_answer package "$1"; }
 
 if [ "${1-}" = "--request-package" ]; then
   shift
@@ -751,53 +773,66 @@ request_write() {
     echo "skein: '$box' is not a box name, so there is no queue to file this in." >&2
     return 4
   fi
-  # This box's own drop-box — see `request_package` for why the directory is the identity.
-  local dir
-  dir="$(gitgate_dir)/requests/$box"
+  # **This box's own outbox** (SKEIN-1517, slice 8 of docs/designs/one-outbox.md) — see
+  # `request_package` for why the directory is the identity. A box started before it had an outbox
+  # has no such directory, and files in its old drop-box, `requests/<box>/`, which skein carries
+  # into its outbox (`gitgate::carry_old_requests`). An outbox that is there and cannot be written
+  # is refused, never passed over for the old drop-box.
+  local outbox dir old=""
+  outbox="${SKEIN_FLEET_ROOT:-/boxes}/.skein/outbox/$box"
+  if [ -d "$outbox" ]; then
+    dir="$outbox"
+  else
+    dir="$(gitgate_dir)/requests/$box"
+    old=1
+  fi
   # Writability is asked as well as creation, and that is not belt-and-braces: `mkdir -p` succeeds
   # on a directory that already exists whatever the mount says, so a box naming a NEIGHBOUR's
-  # drop-box — which exists and is read-only here — got past this and failed two lines later with
-  # `mktemp: Permission denied`. Refusing here is what turns that into the sentence the shim's
-  # "could NOT file" advice is written against.
-  if ! mkdir -p "$dir" 2>/dev/null || [ ! -w "$dir" ]; then
+  # directory got past it and failed two lines later with `mktemp: Permission denied`. Refusing
+  # here is what turns that into the sentence the shim's "could NOT file" advice is written against.
+  if { [ -n "$old" ] && ! mkdir -p "$dir" 2>/dev/null; } || [ ! -w "$dir" ]; then
     echo "skein: the request could not be recorded — $dir is not writable from inside a box." >&2
     return 4
   fi
 
-  # One pending ask per box and repo. A stuck agent retrying a push must not grow the queue by one
+  # One open ask per box and repo. A stuck agent retrying a push must not grow the queue by one
   # decision per attempt — it is the same decision every time.
   #
-  # Only this box's own directory is scanned, and only the repo is compared: the box half of "per
-  # box and repo" is now the directory the scan is over, so re-reading it out of a file — which is
-  # the field nobody may trust — would be asking a worse source the question the path just answered.
+  # **Only this box's own requests, and only skein's answers to them.** A request is open while
+  # skein has not answered it, or has answered `received` or `granted`; once it is denied, revoked,
+  # withdrawn, superseded or refused, the same ask files again. The answer is the file skein writes
+  # in this box's read-only inbox, named `answer.write.<id>.<state>.json` (`mailbox::write_answer`),
+  # never a field of the request: a box writes its own request, and the inbox it cannot. With no
+  # inbox to read, nothing is collapsed, so a box is never told "already asked" about an ask skein
+  # may have answered.
   #
-  # **A `granted` ask counts only while its grant is live here** (SKEIN-1495). The box's file says
-  # `granted` for ever once the host has answered it — nothing rewrites it on expiry or revoke — so
-  # counting it unconditionally meant a box whose 24-hour grant had lapsed could never ask again,
-  # and the old request cannot be answered twice (`gitgate::decide`). What the box can check is
-  # what the host keeps true on every refresh, in the box's own read-only state: a token file for
-  # the repository (`gitgate::token_file`), or the line saying why a still-live grant has none
+  # **A `granted` ask counts only while its grant is live here** (SKEIN-1495). The inbox says
+  # `granted` until the owner revokes it, and nothing answers again when a 24-hour grant lapses, so
+  # counting it unconditionally meant a box whose grant had run out could never ask again, and the
+  # old request cannot be answered twice (`gitgate::decide`). What the box can check is what the
+  # host keeps true on every refresh, in the box's own read-only state: a token file for the
+  # repository (`gitgate::token_file`), or the line saying why a still-live grant has none
   # (`gitgate::token_reason_file`), which the refresher removes once the grant ends. Either means
   # the grant is still wanted, and asking again is the same decision. Neither means it ended, and
   # this files a fresh request. Only presence is asked; no token is read. With no token directory
   # at all (`SKEIN_GIT_TOKENS` unset, an unscoped box) there is nothing to check against, and a
   # granted ask still counts, as it always did.
-  local f state existing tokens="${SKEIN_GIT_TOKENS-}" ended=''
+  local f id state existing tokens="${SKEIN_GIT_TOKENS-}" ended=''
   local token_name="${repo%%/*}%2F${repo#*/}"
   for f in "$dir"/*.json; do
     settled_file "$f" || continue
-    state="$(settled_jq '.state // ""' "$f")" || continue
-    case "$state" in pending | granted) ;; *) continue ;; esac
-    existing="$(settled_jq '.repo // ""' "$f")" || continue
+    existing="$(settled_jq 'if .schema then (if .kind == "write" then .body.repo // "" else "" end) else .repo // "" end' "$f")" || continue
     [ "$existing" = "$repo" ] || continue
+    id="${f##*/}"
+    id="${id%.json}"
+    state="$(request_answer write "$id")" || continue
     if [ "$state" = granted ] && [ -n "$tokens" ] &&
       ! settled_exists "$tokens/$token_name" && ! settled_exists "$tokens/why/$token_name"; then
-      ended="$(jq -r '.id // "?"' "$f")"
+      ended="$id"
       continue
     fi
-    printf 'skein: already asked to write %s — request %s is %s.\n' \
-      "$repo" "$(jq -r '.id // "?"' "$f")" "$state"
-    tell_request_id "$(jq -r '.id // ""' "$f")"
+    printf 'skein: already asked to write %s — request %s is %s.\n' "$repo" "$id" "$state"
+    tell_request_id "$id"
     return 0
   done
   if [ -n "$ended" ]; then
@@ -805,20 +840,33 @@ request_write() {
       "$ended" "$repo"
   fi
 
-  local id tmp
-  id="$(date -u +%Y%m%d-%H%M%S)-$$"
+  local tmp
+  if [ -n "$old" ]; then
+    id="$(date -u +%Y%m%d-%H%M%S)-$$"
+  else
+    id="w-$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+    [ "${#id}" = 10 ] || id="w-$(date -u +%H%M%S)$$"
+  fi
   tmp="$(mktemp "$dir/.tmp.XXXXXX")" || return 4
-  local said
-  if ! said="$(jq -n --arg id "$id" --arg box "$box" --arg repo "$repo" --arg reason "$reason" \
-       --arg asked "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-       '{id:$id, box:$box, repo:$repo, reason:$reason,
-         asked:$asked, state:"pending", decided:""}' 2>&1 >"$tmp")"; then
+  local said asked rc=0
+  asked="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [ -n "$old" ]; then
+    said="$(jq -n --arg id "$id" --arg box "$box" --arg repo "$repo" --arg reason "$reason" \
+       --arg asked "$asked" \
+       '{id:$id, box:$box, repo:$repo, reason:$reason, asked:$asked}' 2>&1 >"$tmp")" || rc=$?
+  else
+    # The envelope of §2.2: the box's clock in `at`, trusted for nothing.
+    said="$(jq -n --arg id "$id" --arg repo "$repo" --arg reason "$reason" --arg at "$asked" \
+       '{schema:1, id:$id, kind:"write", at:$at, body:{repo:$repo, reason:$reason}}' \
+       2>&1 >"$tmp")" || rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
     rm -f "$tmp"
     echo "skein: the request could not be recorded — jq could not write it: ${said:-it said nothing}" >&2
     return 4
   fi
-  # Named only once complete: the host polls this directory, and a half-written file is a parse
-  # error on its side rather than a request that turns up a moment later.
+  # Named only once complete: skein reads this directory, and a half-written request would be
+  # refused rather than arrive a moment later. A name starting with a dot is one skein never reads.
   if ! said="$(mv -f "$tmp" "$dir/$id.json" 2>&1)"; then
     rm -f "$tmp"
     echo "skein: the request could not be recorded — it could not be put in place: ${said:-mv said nothing}" >&2
@@ -2374,11 +2422,12 @@ printf "SKEIN_LIMITS %s\n" "$limits_state"
 
 # --- Every box's drop-boxes, the workshop box's too (SKEIN-1463) -------------------------------
 #
-# A box files what it asks for into `<fleet root>/.skein/<queue>/requests/<box>/`: a package, a
-# write, a job slot, a port it serves on (`skein-port`, SKEIN-1880), a shared file it is editing
-# (`skein-claim`, SKEIN-1873). Its questions, permission prompts and rule asks go into its outbox
-# below instead (SKEIN-1517), so `asks` is not made or bound for a box started now; a box started
-# before keeps the binds it started with, and skein carries what it files there into its outbox. The
+# A box files what it asks for into `<fleet root>/.skein/<queue>/requests/<box>/`: a job slot, a
+# port it serves on (`skein-port`, SKEIN-1880), a shared file it is editing (`skein-claim`,
+# SKEIN-1873). Its questions, permission prompts, rule asks, packages, disk asks, restart and
+# measure asks and git writes go into its outbox below instead (SKEIN-1517), so `asks`, `substrate`
+# and `gitgate` are not made or bound for a box started now; a box started before keeps the binds
+# it started with, and skein carries what it files there into its outbox. The
 # directory is made HERE, at fleet scope
 # and before `exec bwrap`, for every box. It used to be made inside the cover below, which the
 # workshop box skips, so the workshop box never had one: its `skein-job` always ran unqueued, and
@@ -2389,7 +2438,7 @@ printf "SKEIN_LIMITS %s\n" "$limits_state"
 # A covered box sees `.skein` read-only, so the cover below binds each of these back read-write,
 # and that bind, the half that decides who a request is from, is the cover's and unchanged.
 drop_boxes=()
-for asking in substrate gitgate jobs ports claims; do
+for asking in jobs ports claims; do
   drop="${SKEIN_FLEET_ROOT:-/boxes}/.skein/$asking/requests/$box"
   mkdir -p "$drop" 2>/dev/null || true
   [ -d "$drop" ] && drop_boxes+=("$drop")
@@ -2399,7 +2448,7 @@ unset asking drop
 # --- This box's outbox (SKEIN-1517, docs/designs/one-outbox.md §2.3) ---------------------------
 #
 # `<fleet root>/.skein/outbox/<box>/` is where the box files what it asks of skein, one envelope per
-# request: questions, permission prompts and rule asks so far, the other kinds as each moves over. Made here, for every box, for the
+# request: every kind skein reads from a box, git writes too (SKEIN-1517, slice 8). Made here, for every box, for the
 # drop-boxes' reasons: bwrap needs a source that exists, and the workshop box, which skips the
 # cover, still needs somewhere to ask. The cover below hides every other box's outbox and binds
 # this one back writable.
@@ -2530,7 +2579,7 @@ SKEIN_ANCESTOR_MOUNTS
   [ -d "$private" ] && binds+=(--tmpfs "$private")
   unset private
 
-  # --- the five drop-boxes a box may WRITE into, inside the read-only `.skein` -------------------
+  # --- the three drop-boxes a box may WRITE into, inside the read-only `.skein` ------------------
   #
   # Read-only `.skein` is right for everything in it except the one thing a box is supposed to put
   # there: a request for its owner to approve. `--request-package` (which the sudo shim calls on
@@ -2553,18 +2602,23 @@ SKEIN_ANCESTOR_MOUNTS
   # that got skipped. With one directory every box could delete, rewrite or flip the state of every
   # other box's pending request, and could file one in another box's name; the only thing standing
   # against the last of those was `$SKEIN_BOX`, which is an environment variable of a process the
-  # box owns. On the gitgate queue that is not an attribution nicety: the grant is built from the
-  # request's box, and the refresher writes the minted GitHub token into the box the grant names.
+  # box owns. On the old gitgate queue that was not an attribution nicety: the grant is built from
+  # the request's box, and the refresher writes the minted GitHub token into the box the grant
+  # names. A git write is an envelope in the box's outbox now, which holds it the same way.
   #
   # Per box, the identity of a request is the directory it is in — a fact about the mount namespace
   # rather than a value the box supplied — and no box has a writable path to any other's. Boxes can
   # still READ each other's asks through the read-only queue root, which is deliberate: they share a
-  # uid, `substrate.rs` says at length that this gate is a chokepoint and not a wall, and collapsing
-  # a repeated ask across boxes needs the read.
+  # uid, `substrate.rs` says at length that this gate is a chokepoint and not a wall, and the boxes
+  # read each other's ports and claims. A package request and a git write are no longer filed here
+  # at all: each is an envelope in the outbox, and the same package asked by two boxes is merged on
+  # the host.
   #
-  # The other three are bound the same way for the same reason: the directory is who asked. `jobs`
-  # is `skein-job`'s queue for a slot. `asks` was a fourth until its questions, permission prompts
-  # and rule asks all moved into the outbox below (SKEIN-1517, slice 5). `ports`
+  # Each is bound the same way for the same reason: the directory is who asked. `jobs` is
+  # `skein-job`'s queue for a slot. `asks`, `substrate` and `gitgate` were three more until what a
+  # box filed in them moved into the outbox below (SKEIN-1517, slices 5, 7 and 8): questions,
+  # permission prompts and rule asks, then packages, disk asks and the restart and measure asks,
+  # then git writes. `ports`
   # (`skein-port`, SKEIN-1880) and `claims` (`skein-claim`, SKEIN-1873) are not asks at all: skein
   # never reads them, and the boxes read each other's, which is why each box's must be its own to
   # write and every other box's readable.
@@ -4020,6 +4074,7 @@ WHY
 # to look for it in a cockpit that has nothing to show them.
 if [ "$filed" = 0 ]; then
   echo "Approve the request above in the cockpit and the access appears within a minute." >&2
+  echo "If this push was a mistake, take the request back with skein_withdraw and its id, and the owner is not asked." >&2
 else
   echo "skein could not file the request from here, so there is nothing in the cockpit to approve, and skein_request_write files through the same path. This is a wall, not a fault: ask the owner for write access to $owner/$name with skein_ask_person." >&2
 fi

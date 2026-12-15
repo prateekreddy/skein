@@ -9,7 +9,8 @@
 //! `skein_ask_person`'s cap with nobody left to answer (SKEIN-1895).
 //!
 //! The records are skein's own and are kept on the host: questions in `asks/<box>/`, packages in
-//! `substrate/<box>/`, writes in `gitgate/<box>/`, the disk ask in the box's declared state. Each
+//! `substrate/<box>/`, writes in `gitgate/<box>/`, the disk ask and what skein did with a restart
+//! or measure ask in the box's declared state. Each
 //! kind turns its own records into answers (`recorded_answers` in `asks`, `substrate`, `gitgate`
 //! and `diskask`), and this pass writes whatever an inbox lacks. It is an Operation in
 //! architecture.md's sense: desired state from the records, the check is reading the inbox, and
@@ -33,6 +34,7 @@ pub fn recorded(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
     all.extend(crate::substrate::recorded_answers(box_name));
     all.extend(crate::gitgate::recorded_answers(box_name));
     all.extend(crate::diskask::recorded_answers(box_name));
+    all.extend(crate::fleet::self_asks::recorded_answers(box_name));
     all.extend(refused_envelopes(box_name));
     all
 }
@@ -56,17 +58,21 @@ fn refused_envelopes(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> 
 
 /// **Copy what is new in one box's outbox, judging every kind skein reads there** (SKEIN-1517):
 /// a question and its withdrawal by `asks`, a permission prompt and its withdrawal by `permask`, a
-/// rule ask by `box_rules`, a disk ask and its withdrawal by `diskask`, and anything else refused,
-/// since no kind reads it. What a box started
-/// before the outbox filed in its old drop-box is carried first, by each kind. A withdrawal is
-/// judged by the kind of the request it names; one that names nothing skein holds goes to `asks`,
-/// which refuses it. Then each rewrite is told once, and each settled envelope's file goes seven
+/// rule ask by `box_rules`, a disk ask and its withdrawal by `diskask`, a package request and its
+/// withdrawal by `substrate`, a write request and its withdrawal by `gitgate`, a restart or measure
+/// ask and a restart's withdrawal by `fleet::self_asks`, and anything else refused, since no kind
+/// reads it. What a box started before the outbox filed in its old drop-box is carried first, by
+/// each kind. A withdrawal is judged by the kind of the request it names; one that names nothing
+/// skein holds goes to `asks`, which refuses it. Then each rewrite is told once, and each settled envelope's file goes seven
 /// days after its final answer. Returns how many envelopes were new.
 pub fn copy_box(box_name: &Name) -> Result<usize, String> {
     crate::asks::carry_old_questions(box_name);
     crate::permask::carry_old_prompts(box_name);
     crate::box_rules::carry_old_asks(box_name);
     crate::diskask::carry_old_ask(box_name);
+    crate::substrate::carry_old_requests(box_name);
+    crate::gitgate::carry_old_requests(box_name);
+    crate::fleet::self_asks::carry_old_asks(box_name);
     let name = box_name.as_str();
     let mut questions = crate::asks::Judge::default();
     let pass = crate::outbox::copy_box(box_name, |env| {
@@ -76,13 +82,17 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
             crate::box_rules::judge(name, env)
         } else if crate::diskask::reads(name, env) {
             crate::diskask::judge(name, env)
-        } else if env.kind == "question" || env.kind == "withdraw" {
-            questions.judge(name, env)
+        } else if crate::substrate::reads(name, env) {
+            crate::substrate::judge(name, env)
+        } else if crate::gitgate::reads(name, env) {
+            crate::gitgate::judge(name, env)
+        } else if crate::fleet::self_asks::reads(name, env) {
+            crate::fleet::self_asks::judge(name, env)
         } else {
-            Err(crate::outbox::Refusal::envelope(format!(
-                "skein does not read a {} from the outbox yet; ask for it with its own tool",
-                env.kind
-            )))
+            // A question, or a withdrawal no other kind reads. Any other kind is refused there too
+            // (`asks::question_of`): none reaches it since slice 8, but a kind added to
+            // `outbox::KINDS` before its judge would, and is refused with a reason, not taken.
+            questions.judge(name, env)
         }
     })?;
     for id in pass.rewritten {
@@ -92,6 +102,13 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
         crate::permask::KIND => crate::permask::settled(name, env),
         crate::box_rules::KIND => crate::box_rules::settled(name, env),
         crate::diskask::KIND => crate::diskask::settled(name, env),
+        crate::substrate::KIND => crate::substrate::settled(name, env),
+        crate::gitgate::KIND => crate::gitgate::settled(name, env),
+        k if k == crate::fleet::self_asks::RESTART.name
+            || k == crate::fleet::self_asks::MEASURE.name =>
+        {
+            crate::fleet::self_asks::settled(name, env)
+        }
         _ => crate::asks::settled(name, env),
     };
     if let Err(e) = crate::outbox::delete_settled(box_name, chrono::Utc::now(), settled) {
@@ -254,7 +271,7 @@ pub fn carry_old_revocations() -> usize {
                     .into_iter()
                     .any(|(a, _)| a.request == id && a.state == "revoked");
                 let at = (!ts.is_empty()).then_some(ts.as_str());
-                crate::gitgate::record_revoked(name.as_str(), &id, at).map(|_| !had)
+                crate::gitgate::record_revoked(name.as_str(), &id, at, None).map(|_| !had)
             });
             match carried {
                 Ok(true) => stamped += 1,

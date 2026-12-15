@@ -48,7 +48,7 @@ function makeFixture() {
   }));
   fs.mkdirSync(path.join(home, "private", "github-pats"), { recursive: true });
   fs.writeFileSync(path.join(home, "private", "github-pats", "acme-thing"), "skein-test-pat", { mode: 0o600 });
-  // The box's ask, where `gitgate::requests_dir` reads it: one directory per box.
+  // The box's ask, in its old drop-box (`gitgate::requests_dir`), which skein carries into its outbox.
   const asked = path.join(fleet, ".skein", "gitgate", "requests", BOX);
   fs.mkdirSync(asked, { recursive: true });
   fs.writeFileSync(path.join(asked, `${ID}.json`), JSON.stringify({

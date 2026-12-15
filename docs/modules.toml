@@ -461,6 +461,10 @@ depends_on = [
   # (`disk::box_side_state`), and `.skein/jobs` known as skein's own (SKEIN-1388).
   "jobs",
   "kit",
+  # `mailbox` for a box's restart and measure asks (`self_asks`, SKEIN-1517 slice 7): what skein
+  # did with one is told in the box's read-only inbox, the one writer of which is `mailbox`, under
+  # its inbox lock. Both modules are already in the knot, so the edge does not grow it.
+  "mailbox",
   # `operation` for the box lifecycle: starting a box is an Operation (§3), and `start_box`, the
   # relaunch in `ensure_box_session` and its orphan stop settle what `BoxLifecycle` declares through
   # `performing`, rather than a list written at each call (SKEIN-1893). One direction only:
@@ -528,15 +532,19 @@ depends_on = ["util"]
 # asking box's read-only inbox (SKEIN-1142). The box's own request file cannot carry the answer,
 # because the box can write it; the inbox is the one place in a box that only the host writes.
 #
-# `boxfile` to read the queue (SKEIN-1406): every request is read through a descriptor opened
-# without following a link or waiting on a FIFO, and the courtesy write-back is fed from the same
-# read, so a link a box plants in its drop-box cannot make skein read a file the box cannot.
+# `outbox` for the `write` envelopes a box files (SKEIN-1517 slice 8): this module is their judge
+# and reads skein's copies, and `outbox` knows no kind, so the edge runs one way.
+#
+# `boxfile` to read the old drop-box a box started before slice 8 still files in (SKEIN-1406):
+# every request is read through a descriptor opened without following a link or waiting on a FIFO,
+# so a link a box plants there cannot make skein read a file the box cannot.
 depends_on = [
   "boxfile",
   "config",
   "fleet",
   "github",
   "mailbox",
+  "outbox",
   "place",
   "repos",
   "secret",
@@ -629,8 +637,9 @@ depends_on = ["config", "fence", "place", "secret", "util", "warden_client"]
 depends_on = ["boxfile", "config", "fleet", "registry", "util"]
 
 [current.inbox]
-# Each box's inbox kept equal to skein's records (SKEIN-1517). `asks`, `substrate`, `gitgate` and
-# `diskask` for each kind's `recorded_answers`, read off its own records; `mailbox` for
+# Each box's inbox kept equal to skein's records (SKEIN-1517). `asks`, `substrate`, `gitgate`,
+# `diskask` and `fleet` (its `self_asks`, the restart and measure asks) for each kind's
+# `recorded_answers`, read off its own records; `mailbox` for
 # `write_answer`, the one writer of an inbox answer; `fleet` for the boxes' state root; `util` for
 # a box's name. A leaf: only the server's spawn depends on it. `outbox` for the refusals it keeps
 # beside its copies, which this pass tells the box like any answer, and for how often the outbox
@@ -645,7 +654,8 @@ depends_on = ["asks", "box_rules", "diskask", "fleet", "gitgate", "mailbox", "ou
 # reason when they cannot be read. It knows envelopes and no kind, and depends on nothing in the
 # knot: `boxfile` to read what a box wrote, `config` for skein's home, where the copies are, and
 # `util` for the fleet root, a box's name and the lock. Each kind judges its own envelopes
-# (`asks`, `permask`, `box_rules`, `diskask`; `inbox::copy_box` dispatches to them all), so a kind
+# (`asks`, `permask`, `box_rules`, `diskask`, `substrate`, `fleet::self_asks`; `inbox::copy_box`
+# dispatches to them all), so a kind
 # depends on this module and never the other way.
 depends_on = ["boxfile", "config", "util"]
 
@@ -822,9 +832,12 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "trans
 
 [current.substrate]
 # `mailbox` for one call: `send_answer`, the owner's answer to a package request put in the asking
-# box's read-only inbox (SKEIN-1142), for the reason `gitgate` gives for the same edge. `boxfile`
-# to read the queue and feed both write-backs, for `gitgate`'s reason too (SKEIN-1406).
-depends_on = ["boxfile", "config", "fleet", "mailbox", "place", "util"]
+# box's read-only inbox (SKEIN-1142), for the reason `gitgate` gives for the same edge. `outbox`
+# for the `package` envelopes a box files (SKEIN-1517 slice 7): this module is their judge and
+# reads skein's copies, and `outbox` knows no kind, so the edge runs one way. `boxfile` to read
+# the old drop-box a box started before slice 7 still files in, for `gitgate`'s reason
+# (SKEIN-1406).
+depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "util"]
 
 [current.testutil]
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a

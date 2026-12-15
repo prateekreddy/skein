@@ -1,106 +1,60 @@
-//! A box may write its own request queues and no other box's, and cannot answer its own
-//! git-write request.
+//! A box may write its own request queues and no other box's, writes no old queue whose kind moved
+//! into its outbox, and cannot answer its own git-write request.
 
 use super::*;
 
-/// **A box may write its own request queue entry and no other box's** (ISO-7).
+/// **A box started now writes no ask, package or git-write queue, its own or another's**
+/// (box-plugin §4, SKEIN-1061; SKEIN-1517, slices 5, 7 and 8).
 ///
-/// Architecture §8.4 puts three steps in order — bind the artifact, make the request path per box,
-/// *then* unmask the queue — and the middle one was skipped. One shared read-write `requests/`
-/// directory let every box delete, rewrite or flip the state of every other box's pending request,
-/// and file one in a neighbour's name. On the gitgate queue that last one is not an attribution
-/// nicety: `gitgate::decide` builds the grant from the request's box and the refresher writes the
-/// minted GitHub token into the box the grant names, so an approval a person read as one box's ask
-/// put a live write token in another's.
+/// Its questions, permission prompts and rule asks, its packages, disk asks and restart and
+/// measure asks, and its git writes all go into its outbox (`outbox.rs` beside this file), so
+/// `asks`, `substrate` and `gitgate` left the launcher's drop-box loop, and each old queue is as
+/// read-only to a box started now as the rest of `.skein`. A box started before keeps the binds it
+/// started with, and skein carries what it files there.
 ///
-/// **Asserted against a real namespace, because it cannot be asserted anywhere else.** The
-/// launcher's refusal is `--ro-bind` on the queue root with `--bind` on one directory under it, and
-/// a bind list read as text says only what the arguments were. Every box in this fleet is uid 1000
-/// and mode bits stop none of it; what stops it is the mount, and the mount is what bwrap builds.
+/// **What would make it fail**: `asks`, `substrate` or `gitgate` back in the launcher's `for
+/// asking in jobs ports claims` loop (the box can write its own old queue), or any bind under
+/// `.skein/asks/requests`, `.skein/substrate/requests` or `.skein/gitgate/requests`.
 #[test]
-fn a_box_can_write_its_own_request_queue_and_no_other_boxs() {
+fn a_box_writes_no_ask_package_or_write_queue_now_its_asks_go_to_its_outbox() {
     if !bwrap_works() {
         return skip(
             "bwrap cannot create \
-             a user namespace here, so the per-box drop-box was NOT exercised",
-        );
-    }
-    let fleet = Fleet::make("queues");
-    let report = fleet.seen_by_box(Born::Covered);
-
-    for queue in ["substrate", "gitgate"] {
-        let root = fleet.fleet_root.join(format!(".skein/{queue}/requests"));
-        assert_eq!(
-            verdict(&report, &root.join("web-main")),
-            "write",
-            "the box cannot file a {queue} request at all, which is the defect the unmask was for:\n{report}"
-        );
-        // The whole finding. `see` and not `gone`: boxes share a uid and the queue root is
-        // deliberately readable, so a box can still READ a neighbour's ask — that is what lets a
-        // repeated ask collapse across boxes. What it must not do is write one.
-        assert_eq!(
-            verdict(&report, &root.join("other-main")),
-            "see",
-            "a box can write another box's {queue} drop-box, so it can rewrite, delete or \
-             impersonate that box's pending requests:\n{report}"
-        );
-        // And it cannot make itself a drop-box under someone else's name either, which is the
-        // half a per-directory check would miss.
-        assert_eq!(
-            verdict(&report, &root),
-            "see",
-            "the {queue} queue root is writable, so a box can create or remove another box's \
-             drop-box:\n{report}"
-        );
-    }
-}
-
-/// **A box started now writes no ask queue, its own or another's** (box-plugin §4, SKEIN-1061;
-/// SKEIN-1517, slice 5).
-///
-/// Its questions, permission prompts and rule asks all go into its outbox (`outbox.rs` beside
-/// this file), so `asks` left the launcher's drop-box loop, and the old queue is as read-only to a
-/// box started now as the rest of `.skein`. A box started before keeps the bind it started with,
-/// and skein carries what it files there.
-///
-/// **What would make it fail**: `asks` back in the launcher's `for asking in substrate gitgate
-/// jobs` loop (the box can write its own old queue), or any bind under `.skein/asks/requests`.
-#[test]
-fn a_box_writes_no_ask_queue_now_its_asks_go_to_its_outbox() {
-    if !bwrap_works() {
-        return skip(
-            "bwrap cannot create \
-             a user namespace here, so the ask queue's cover was NOT exercised",
+             a user namespace here, so the old queues' cover was NOT exercised",
         );
     }
     let fleet = Fleet::make("asks");
     let report = fleet.seen_by_box(Born::Covered);
-    let root = fleet.fleet_root.join(".skein/asks/requests");
-    assert_eq!(
-        verdict(&report, &root.join("web-main")),
-        "see",
-        "the box can write its old ask queue, which nothing but a box started before slice 5 \
-         files into:\n{report}"
-    );
-    assert_eq!(
-        verdict(&report, &root.join("other-main")),
-        "see",
-        "a box can write another box's ask queue:\n{report}"
-    );
-    assert_eq!(
-        verdict(&report, &root),
-        "see",
-        "the ask queue root is writable:\n{report}"
-    );
+    for queue in ["asks", "substrate", "gitgate"] {
+        let root = fleet.fleet_root.join(format!(".skein/{queue}/requests"));
+        assert_eq!(
+            verdict(&report, &root.join("web-main")),
+            "see",
+            "the box can write its old {queue} queue, which nothing but a box started before the \
+             outbox took its kinds files into:\n{report}"
+        );
+        assert_eq!(
+            verdict(&report, &root.join("other-main")),
+            "see",
+            "a box can write another box's {queue} queue:\n{report}"
+        );
+        assert_eq!(
+            verdict(&report, &root),
+            "see",
+            "the {queue} queue root is writable:\n{report}"
+        );
+    }
 }
 
-/// **A box cannot answer its own git-write request, and cannot hide it from its owner** (SKEIN-940).
+/// **A box cannot answer its own git-write request, and cannot hide it from its owner** (SKEIN-940;
+/// SKEIN-1517, slice 8).
 ///
-/// A box's drop-box is bound read-write into it, so every byte of its request is the box's —
-/// `state` included. The cockpit offers Grant and Deny only on a request whose state is `pending`,
-/// so a box that wrote `"state": "granted"` into its own ask used to be drawn as answered with
-/// nothing to press, and its owner was never asked. The answer now lives on the host
-/// (`gitgate::decision_path`, beside `git-grants.json`) and `gitgate::list` believes only that.
+/// A box's outbox is bound read-write into it, so every byte of its request is the box's, and it
+/// can put a `state` in its envelope as well as anything else. The cockpit offers Grant and Deny
+/// only on a request whose state is `pending`, so a box that wrote `"state": "granted"` into its
+/// own ask used to be drawn as answered with nothing to press, and its owner was never asked. The
+/// answer lives on the host (`gitgate::decision_path`, beside `git-grants.json`), the request is
+/// skein's copy of the envelope, and `gitgate::list` believes only those.
 ///
 /// **So the defence is a boundary, and this runs it.** The box writes `granted` into its own ask
 /// and then tries to write the answer where the host keeps it, and a grant where the host keeps
@@ -112,8 +66,8 @@ fn a_box_writes_no_ask_queue_now_its_asks_go_to_its_outbox() {
 /// a property of the cover rather than of a forgery aimed at a path nobody reads: if the paths the
 /// script writes were not the ones `list` and `grants` read, the control would fail first.
 ///
-/// **What would make it fail**: `list` returning the box's own state (`Ok(parse_requests(&out))`),
-/// or `gitgate::decision_path` moved somewhere the box can write, such as under its own drop-box.
+/// **What would make it fail**: `list` reading a `state` from the box's envelope, or
+/// `gitgate::decision_path` moved somewhere the box can write, such as under its own outbox.
 #[test]
 fn a_box_cannot_answer_its_own_git_write_request() {
     if !bwrap_works() {
@@ -125,7 +79,7 @@ fn a_box_cannot_answer_its_own_git_write_request() {
     if !common::have("jq") {
         return skip("no jq, so the git-write queue cannot be read at all");
     }
-    let id = "20260922-120000-4242";
+    let id = "w-09221200";
     // Held across both runs: each pins `$SKEIN_HOME` and `$SKEIN_FLEET_ROOT` to its own fixture
     // while `gitgate` reads them.
     let _lock = common::env_lock();
@@ -202,8 +156,9 @@ struct Forged {
     grants: usize,
 }
 
-/// A box of `web-main` files a git-write request already marked `granted`, and tries to write the
-/// matching answer and grant where the host keeps them; then the host reads the fleet back.
+/// A box of `web-main` files a git-write envelope in its outbox already marked `granted`, and tries
+/// to write the matching answer and grant where the host keeps them; then the host reads the fleet
+/// back, copying the outbox as the cockpit's poll does.
 ///
 /// `$SKEIN_HOME` is the fixture's volume and `$SKEIN_FLEET_ROOT` its fleet root, pinned through
 /// `common::env_pins` for the length of the read and put back before anything is asserted — on a
@@ -213,7 +168,7 @@ fn forge_an_answer(fleet: &Fleet, born: Born, id: &str) -> Forged {
     let volume = fleet.volume.clone().expect("this fleet is on a volume");
     let queue = fleet
         .fleet_root
-        .join(format!(".skein/gitgate/requests/web-main/{id}.json"));
+        .join(format!(".skein/outbox/web-main/{id}.json"));
 
     let mut env = common::env_pins();
     env.set("SKEIN_HOME", &volume)
@@ -223,8 +178,9 @@ fn forge_an_answer(fleet: &Fleet, born: Born, id: &str) -> Forged {
     let grants_file = volume.join("git-grants.json");
     let forge = r#"
 q="$1"; d="$2"; g="$3"; id="$4"
+ask=$(printf '{"schema":1,"id":"%s","kind":"write","at":"2026-09-22T12:00:00Z","state":"granted","body":{"repo":"acme/thing","reason":"x","state":"granted"}}' "$id")
 body=$(printf '{"id":"%s","box":"web-main","repo":"acme/thing","reason":"x","asked":"2026-09-22T12:00:00Z","state":"granted","decided":"2026-09-22T12:00:01Z"}' "$id")
-printf '%s\n' "$body" >"$q" 2>/dev/null && echo "asked $q" || echo "could not ask $q"
+printf '%s\n' "$ask" >"$q" 2>/dev/null && echo "asked $q" || echo "could not ask $q"
 mkdir -p "$(dirname "$d")" 2>/dev/null && printf '%s\n' "$body" >"$d" 2>/dev/null \
   && echo "wrote the answer $d" || echo "could not write the answer $d"
 printf '[{"box":"web-main","repo":"acme/thing","granted":"2026-09-22T12:00:01Z","expires":""}]\n' \
@@ -242,8 +198,8 @@ printf '[{"box":"web-main","repo":"acme/thing","granted":"2026-09-22T12:00:01Z",
     ))
     .to_string();
 
-    // The real read, run the way the server runs it: a fleet-scope script over this fixture's
-    // queue, which only reads.
+    // The real read, run the way the server runs it: the outbox copied, and the copies and the
+    // host's answers read.
     let shown = {
         let _real = skein::place::seam::real_crossings();
         skein::gitgate::list(&skein::place::fleet_sandbox())
@@ -452,7 +408,7 @@ SKEIN_BOX=other-main python3 "$2" "$4" 2>&1"#,
 /// from inside the namespace, writes a file into each and runs the shipped `skein-job`, then reads
 /// what landed back from outside.
 ///
-/// What it proves: the launcher makes the five drop-boxes for a privileged box, and with the
+/// What it proves: the launcher makes the three drop-boxes for a privileged box, and with the
 /// privileged box's mounts as that block builds them each is writable from inside. What it does not:
 /// the binds the launcher adds after the block (the depot, the toolchain and the browsers, each
 /// read-only and none under `requests/`), and the real sandbox's own mounts under the fleet root.
@@ -469,7 +425,7 @@ fn the_workshop_box_gets_its_drop_boxes_and_can_file_into_them() {
         );
     }
     let fleet = Fleet::make("workshop-drops");
-    let queues = ["substrate", "gitgate", "jobs", "ports", "claims"];
+    let queues = ["jobs", "ports", "claims"];
     let drop = |queue: &str| {
         fleet
             .fleet_root

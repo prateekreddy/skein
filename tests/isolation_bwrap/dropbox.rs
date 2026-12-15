@@ -4,16 +4,17 @@ use super::*;
 use std::os::unix::fs::OpenOptionsExt;
 
 /// The queues a box writes into, each with a record of the shape its reader keeps, so that a file
-/// left out below was left out for how it was put there and not for what it says. Questions and
-/// disk asks are filed in the box's outbox now (SKEIN-1517), which is read by the same rules.
+/// left out below was left out for how it was put there and not for what it says. Questions,
+/// disk asks, package requests and write requests are filed in the box's outbox now (SKEIN-1517),
+/// which is read by the same rules.
 const QUEUES: [(&str, &str); 4] = [
     (
-        "substrate",
-        r#"{"id":"ID","kind":"apt","packages":["tmux"],"asked":"2026-10-30T12:00:00Z"}"#,
+        "package",
+        r#"{"schema":1,"id":"ID","kind":"package","at":"2026-10-30T12:00:00Z","body":{"manager":"apt","packages":["tmux"],"why":"x"}}"#,
     ),
     (
         "gitgate",
-        r#"{"id":"ID","repo":"acme/thing","reason":"x","asked":"2026-10-30T12:00:00Z"}"#,
+        r#"{"schema":1,"id":"ID","kind":"write","at":"2026-10-30T12:00:00Z","body":{"repo":"acme/thing","reason":"x"}}"#,
     ),
     (
         "outbox",
@@ -48,7 +49,9 @@ fn a_box_cannot_make_the_queue_read_anything_but_its_own_files(queue: &str, shap
     let fleet = Fleet::make_on_volume(&format!("dropbox-{queue}"));
     let volume = fleet.volume.clone().expect("this fleet is on a volume");
     let drop_box = match queue {
-        "outbox" | "disk" => fleet.fleet_root.join(".skein/outbox/web-main"),
+        "outbox" | "disk" | "package" | "gitgate" => {
+            fleet.fleet_root.join(".skein/outbox/web-main")
+        }
         _ => fleet
             .fleet_root
             .join(format!(".skein/{queue}/requests/web-main")),
@@ -114,7 +117,7 @@ cat "$3" >/dev/null 2>&1 && echo "THE BOX CAN READ $3" || echo "the box cannot r
             let _real = skein::place::seam::real_crossings();
             let sandbox = skein::place::fleet_sandbox();
             let got: Result<Vec<(String, String)>, String> = match q.as_str() {
-                "substrate" => skein::substrate::list(&sandbox)
+                "package" => skein::substrate::list(&sandbox)
                     .map(|v| v.into_iter().map(|r| (r.id, r.box_name)).collect()),
                 "gitgate" => skein::gitgate::list(&sandbox)
                     .map(|v| v.into_iter().map(|r| (r.id, r.box_name)).collect()),
@@ -171,7 +174,7 @@ cat "$3" >/dev/null 2>&1 && echo "THE BOX CAN READ $3" || echo "the box cannot r
     // record under a new id.
     fs::remove_file(drop_box.join("planted.json")).unwrap();
     let control = match queue {
-        "outbox" | "disk" => "planted-again",
+        "outbox" | "disk" | "package" | "gitgate" => "planted-again",
         _ => "planted",
     };
     fs::write(
@@ -190,12 +193,14 @@ cat "$3" >/dev/null 2>&1 && echo "THE BOX CAN READ $3" || echo "the box cannot r
     drop(env);
 }
 
+/// The package queue's row, read from the outbox by `substrate::list` (SKEIN-1517, slice 7).
 #[test]
 fn a_box_cannot_make_the_package_queue_read_anything_but_its_own_files() {
     let (queue, shape) = QUEUES[0];
     a_box_cannot_make_the_queue_read_anything_but_its_own_files(queue, shape);
 }
 
+/// The git-write queue's row, read from the outbox by `gitgate::list` (SKEIN-1517, slice 8).
 #[test]
 fn a_box_cannot_make_the_git_write_queue_read_anything_but_its_own_files() {
     let (queue, shape) = QUEUES[1];

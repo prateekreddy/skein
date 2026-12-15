@@ -50,7 +50,8 @@ fn yes() -> bool {
     true
 }
 
-/// Approve or deny one request.
+/// Approve or deny one card: the request it was drawn from, and every other box's request for the
+/// same packages that still waits (`substrate::merged_cards`).
 ///
 /// The decision is recorded synchronously and the install is *not* awaited: apt on a cold index is
 /// minutes, and a cockpit button that hangs for minutes is one its owner clicks again. The request's
@@ -76,19 +77,27 @@ pub(super) async fn api_substrate_decide(
         .await
     };
     match decided {
-        Ok(Ok(req)) => {
+        Ok(Ok(reqs)) => {
             skein::queue::forget_decisions();
             if r.approve {
-                // Detached deliberately: nothing here reads the result, because the request file is
+                // Detached deliberately: nothing here reads the result, because the record is
                 // where the result goes and that is what the cockpit is already watching.
                 // By box as well as id: an id is chosen by the box that filed it, so another box can
-                // file the same one, and only the pair names this decision (ISO-7).
-                let asker = req.box_name.clone();
+                // file the same one, and only the pair names this decision (ISO-7). One after the
+                // other, for every box the card named: two package installs at once would wait on
+                // each other's lock, and the second is quick once the first has run.
+                let asked: Vec<(String, String)> = reqs
+                    .iter()
+                    .map(|q| (q.box_name.clone(), q.id.clone()))
+                    .collect();
                 tokio::task::spawn_blocking(move || {
-                    let _ = skein::substrate::fleet_install(&asker, &id);
+                    for (asker, id) in asked {
+                        let _ = skein::substrate::fleet_install(&asker, &id);
+                    }
                 });
             }
-            Json(req).into_response()
+            let _ = id;
+            Json(reqs.into_iter().next()).into_response()
         }
         Ok(Err(e)) => {
             // Refused is usually answered already, so the cached queue is stale (SKEIN-1769).

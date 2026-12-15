@@ -2085,13 +2085,8 @@ mod tests {
                 "{target}: {why}"
             );
         }
-        let said = decide(
-            "example-fleet",
-            &asked("w/two", "20261210-100505-1"),
-            true,
-            None,
-        )
-        .expect_err("a grant to another identity's repository was recorded");
+        let said = decide(&filed(&asked("w/two", "20261210-100505-1")), true, None)
+            .expect_err("a grant to another identity's repository was recorded");
         assert!(
             said.contains("p-mine")
                 && said.contains("w/two")

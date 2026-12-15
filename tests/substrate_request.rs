@@ -23,10 +23,17 @@ struct Fleet {
 }
 
 impl Fleet {
+    /// A fleet whose boxes `web-main`, `api` and `api-main` each have their outbox and their state
+    /// directory, as the launcher makes them.
     fn new(what: &str) -> Fleet {
-        Fleet {
+        let f = Fleet {
             root: Scratch::boxes(&format!("skein-substrate-it-{what}")),
+        };
+        for b in ["web-main", "api", "api-main"] {
+            fs::create_dir_all(f.outbox().join(b)).unwrap();
+            fs::create_dir_all(f.state(b).join("inbox")).unwrap();
         }
+        f
     }
 
     /// Run `box-session.sh --request-package` the way the sudo shim runs it: the box's own name
@@ -42,7 +49,8 @@ impl Fleet {
     }
 
     /// The same, with `SKEIN_BOX` set to a name of the caller's choosing — which is what a box can
-    /// do to itself, and therefore the interesting case.
+    /// do to itself, and therefore the interesting case. `SKEIN_STATE` is the state directory of
+    /// the box named in argument 1, as it is in that box.
     fn ask_as(&self, arg_box: &str, env_box: Option<&str>, argv: &[&str]) -> (i32, String) {
         let launcher = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh");
         let mut cmd = Command::new("bash");
@@ -50,7 +58,8 @@ impl Fleet {
             .arg("--request-package")
             .arg(arg_box)
             .args(argv)
-            .env("SKEIN_FLEET_ROOT", &self.root);
+            .env("SKEIN_FLEET_ROOT", &self.root)
+            .env("SKEIN_STATE", self.state(arg_box));
         match env_box {
             Some(b) => cmd.env("SKEIN_BOX", b),
             None => cmd.env_remove("SKEIN_BOX"),
@@ -61,9 +70,26 @@ impl Fleet {
         (out.status.code().unwrap_or(-1), text)
     }
 
-    /// The queue root: read-only inside a box, with one directory under it bound read-write.
+    /// Every box's outbox, under one parent the launcher covers in each box.
+    fn outbox(&self) -> PathBuf {
+        self.root.join(".skein/outbox")
+    }
+
+    /// The old package drop-boxes, where a box started before it had an outbox still files.
     fn queue(&self) -> PathBuf {
         self.root.join(".skein/substrate/requests")
+    }
+
+    /// A box's state directory, whose `inbox` skein writes its answers into. A name that is not a
+    /// plain name gets one of its own that no box has.
+    fn state(&self, box_name: &str) -> PathBuf {
+        let plain = !box_name.is_empty()
+            && box_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-');
+        self.root
+            .join("states")
+            .join(if plain { box_name } else { "not-a-box" })
     }
 
     fn json_in(dir: &PathBuf) -> Vec<serde_json::Value> {
@@ -80,34 +106,46 @@ impl Fleet {
         out
     }
 
-    /// What one box filed, read from **that box's own directory** — which is the only thing that
-    /// says it is that box's.
+    /// What one box filed, read from **that box's own outbox** — which is the only thing that says
+    /// it is that box's.
     fn filed_under(&self, box_name: &str) -> Vec<serde_json::Value> {
-        Fleet::json_in(&self.queue().join(box_name))
+        Fleet::json_in(&self.outbox().join(box_name))
     }
 
-    /// Write a request straight into a box's drop-box, saying whatever we like about it.
-    ///
-    /// This is not a shortcut around [`Fleet::ask`] — it is the thing being tested. A box owns its
-    /// own directory and chooses its own ids and contents, so *every* field here is a value a real
-    /// box can write, `state` included. Filing through `ask` could only ever produce `pending`,
-    /// which is exactly the claim that is safe to believe.
-    fn plant(&self, box_name: &str, id: &str, state: &str, kind: &str, packages: &[&str]) {
-        let dir = self.queue().join(box_name);
-        fs::create_dir_all(&dir).expect("a box's own drop-box");
+    /// File an envelope straight into a box's outbox, as a box can without the launcher.
+    fn plant(&self, box_name: &str, id: &str, manager: &str, packages: &[&str]) {
+        let dir = self.outbox().join(box_name);
+        fs::create_dir_all(&dir).expect("a box's own outbox");
         let body = serde_json::json!({
-            "id": id, "box": box_name, "kind": kind, "packages": packages,
-            "asked": "2026-09-16T09:00:00Z", "state": state, "decided": "",
-            "remember": true, "log": "",
+            "schema": 1, "id": id, "kind": "package", "at": "2026-09-16T09:00:00Z",
+            "body": {"manager": manager, "packages": packages, "why": ""},
         });
         fs::write(dir.join(format!("{id}.json")), body.to_string()).expect("planted");
     }
 
-    /// Every request in every box's drop-box. Deliberately **not** the queue root: a file written
-    /// directly there belongs to no box, so counting one would be counting a request nobody can be
-    /// asked about.
+    /// skein's answer to a box's package request, as `mailbox::write_answer` names it in the box's
+    /// read-only inbox, replacing any other answer to that request.
+    fn answer(&self, box_name: &str, id: &str, state: &str) {
+        let inbox = self.state(box_name).join("inbox");
+        for e in fs::read_dir(&inbox).unwrap().flatten() {
+            if e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("answer.package.{id}."))
+            {
+                fs::remove_file(e.path()).unwrap();
+            }
+        }
+        fs::write(
+            inbox.join(format!("answer.package.{id}.{state}.json")),
+            "{}",
+        )
+        .unwrap();
+    }
+
+    /// Every request in every box's outbox. Deliberately **not** the outbox root: a file written
+    /// directly there belongs to no box.
     fn queued(&self) -> Vec<serde_json::Value> {
-        let Ok(dirs) = fs::read_dir(self.queue()) else {
+        let Ok(dirs) = fs::read_dir(self.outbox()) else {
             return vec![];
         };
         let mut out: Vec<serde_json::Value> = dirs
@@ -119,9 +157,17 @@ impl Fleet {
         out
     }
 
-    /// Anything sitting loose in the queue root, which nothing may write any more.
+    /// Anything sitting loose in the outbox root, or anywhere in the old drop-boxes, which no box
+    /// with an outbox may write.
     fn loose(&self) -> Vec<serde_json::Value> {
-        Fleet::json_in(&self.queue())
+        let mut out = Fleet::json_in(&self.outbox());
+        out.extend(Fleet::json_in(&self.queue()));
+        if let Ok(dirs) = fs::read_dir(self.queue()) {
+            for d in dirs.flatten() {
+                out.extend(Fleet::json_in(&d.path()));
+            }
+        }
+        out
     }
 }
 
@@ -137,31 +183,38 @@ fn the_install_an_agent_typed_becomes_a_request() {
     );
     assert_eq!(code, 0, "filing should succeed: {said}");
 
-    let q = f.queued();
+    let q = f.filed_under("web-main");
     assert_eq!(q.len(), 1, "one request, got {q:?}");
-    assert_eq!(q[0]["box"], "web-main");
-    assert_eq!(q[0]["kind"], "apt");
-    assert_eq!(q[0]["state"], "pending");
+    assert_eq!(q[0]["schema"], 1);
+    assert_eq!(q[0]["kind"], "package");
+    assert_eq!(q[0]["body"]["manager"], "apt");
     // `-y` is apt's, not a package. A request that carried it would put a flag on a root command
     // line as though someone had asked for it.
     assert_eq!(
-        q[0]["packages"],
+        q[0]["body"]["packages"],
         serde_json::json!(["libnss3", "libatk1.0-0"]),
         "options must not be filed as packages"
     );
-    assert_eq!(q[0]["remember"], true, "recording is the default");
+    // Nothing the box could claim of itself: no state, no box, no decision.
+    for field in ["state", "box", "decided", "remember"] {
+        assert!(
+            q[0].get(field).is_none() && q[0]["body"].get(field).is_none(),
+            "{field}: {q:?}"
+        );
+    }
     assert!(
         said.contains("pending approval") && said.contains("nothing is installed"),
         "the agent must be told nothing happened yet: {said}"
     );
 }
 
-/// **A request is filed in its own box's directory, and that is what says whose it is.**
+/// **A request is filed in its own box's outbox, and that is what says whose it is.**
 ///
 /// Architecture §8.4 puts three steps in order — bind the artifact, make the request path per box,
 /// *then* unmask the queue — and the middle one was skipped. One shared read-write directory meant
 /// every box could delete, rewrite or flip the state of every other box's pending request, and
-/// could file one in a neighbour's name.
+/// could file one in a neighbour's name. Nothing is written into the old drop-box of a box that
+/// has an outbox (SKEIN-1517, slice 7).
 #[test]
 fn a_request_is_filed_in_its_own_boxs_drop_box() {
     if !have("jq") {
@@ -173,10 +226,11 @@ fn a_request_is_filed_in_its_own_boxs_drop_box() {
 
     let mine = f.filed_under("web-main");
     assert_eq!(mine.len(), 1, "the request is in this box's own directory");
-    assert_eq!(mine[0]["packages"], serde_json::json!(["ripgrep"]));
+    assert_eq!(mine[0]["body"]["packages"], serde_json::json!(["ripgrep"]));
     assert!(
         f.loose().is_empty(),
-        "nothing may be written loose in the queue root, where it would belong to no box: {:?}",
+        "nothing may be written loose in the outbox root, where it would belong to no box, or in \
+         the old drop-box: {:?}",
         f.loose()
     );
     assert!(
@@ -187,11 +241,12 @@ fn a_request_is_filed_in_its_own_boxs_drop_box() {
 
 /// **A box cannot file a request in another box's name**, and the reason is the mount, not a check.
 ///
-/// The launcher binds `requests/<box>/` — and only that — read-write into each box, so a name that
+/// The launcher binds `outbox/<box>/` — and only that — read-write into each box, so a name that
 /// is not this box's names a directory this box cannot write. Here the mount is stood in for by
-/// mode bits: `web-main`'s drop-box is writable, `api`'s is not, and the queue root is left
-/// **writable** deliberately — with it read-only, the old shared-directory code would fail for the
-/// wrong reason and this test would pass without proving anything.
+/// mode bits: `web-main`'s outbox is writable, `api`'s is not, and the outbox root and the old
+/// drop-box root are left **writable** deliberately — with them read-only, a launcher that fell
+/// back to the old drop-box would fail for the wrong reason and this test would pass without
+/// proving anything.
 ///
 /// A box that tries anyway is told it could not file, which is the honest failure: the impersonation
 /// does not half-succeed, and no request appears in the cockpit under the name it wanted.
@@ -203,20 +258,20 @@ fn a_box_cannot_file_a_request_in_another_boxs_name() {
     }
     use std::os::unix::fs::PermissionsExt;
     let f = Fleet::new("impersonate");
-    fs::create_dir_all(f.queue().join("web-main")).unwrap();
-    fs::create_dir_all(f.queue().join("api")).unwrap();
-    fs::set_permissions(f.queue().join("api"), fs::Permissions::from_mode(0o555)).unwrap();
+    fs::create_dir_all(f.queue()).unwrap();
+    fs::set_permissions(f.outbox().join("api"), fs::Permissions::from_mode(0o555)).unwrap();
 
     // Both spellings of the lie: the argument the caller typed, and the environment variable the
     // box owns. Neither is trusted, so neither works.
     let attempts = [
         f.ask("api", &["apt-get", "install", "ripgrep"]),
         f.ask_as("", Some("api"), &["apt-get", "install", "fd-find"]),
-        // A name no box has, so there is no directory at all — under bwrap the queue root is
-        // read-only and one cannot be made.
+        // A name no box has, so there is no outbox at all — under bwrap the old drop-box root is
+        // read-only and one cannot be made there either.
         f.ask("no-such-box", &["apt-get", "install", "jq"]),
     ];
-    let _ = fs::set_permissions(f.queue().join("api"), fs::Permissions::from_mode(0o755));
+    let _ = fs::remove_dir_all(f.queue().join("no-such-box"));
+    let _ = fs::set_permissions(f.outbox().join("api"), fs::Permissions::from_mode(0o755));
 
     assert!(
         f.filed_under("api").is_empty(),
@@ -224,8 +279,8 @@ fn a_box_cannot_file_a_request_in_another_boxs_name() {
         f.filed_under("api")
     );
     assert!(
-        f.loose().is_empty(),
-        "a request was written loose in the queue root: {:?}",
+        fs::read_dir(f.queue()).unwrap().next().is_none(),
+        "a refused ask fell back to the old drop-box: {:?}",
         f.loose()
     );
     for (n, (code, said)) in attempts.iter().enumerate() {
@@ -285,109 +340,149 @@ fn a_box_name_that_is_not_a_name_never_becomes_a_directory() {
     assert!(f.queued().is_empty(), "{:?}", f.queued());
     assert!(f.loose().is_empty(), "{:?}", f.loose());
     assert!(
-        !f.root.join(".skein/substrate/.skein").exists(),
-        "a box name climbed out of the queue"
+        !f.root.join(".skein/.skein").exists() && !f.root.join(".skein/substrate/.skein").exists(),
+        "a box name climbed out of the outbox"
     );
 }
 
+/// **Asking twice for the same thing from one box is one request; the same ask from another box
+/// is that box's own.** An agent that retries in a loop must not turn one decision into a hundred,
+/// and the arguments the other way round are the same ask. Another box's ask is no longer read at
+/// all (SKEIN-1517, slice 7): the host draws the two as one card (`substrate::merged_cards`).
+///
+/// What would make it fail: the launcher's own-outbox scan dropped (web-main files twice), or a
+/// scan reaching another box's outbox (api is told web-main already asked).
 #[test]
-fn asking_twice_for_the_same_thing_is_one_decision() {
+fn asking_twice_for_the_same_thing_is_one_request() {
     if !have("jq") {
         return skip("jq is not installed");
     }
     let f = Fleet::new("dedup");
     f.ask("web-main", &["apt-get", "install", "ripgrep", "fd-find"]);
-    // The same ask from another box, with the arguments the other way round. An agent that retries
-    // in a loop must not turn one decision into a hundred.
-    let (code, said) = f.ask("api", &["apt", "install", "fd-find", "ripgrep"]);
+    let (code, said) = f.ask("web-main", &["apt", "install", "fd-find", "ripgrep"]);
     assert_eq!(code, 0);
-    assert_eq!(f.queued().len(), 1, "the second ask joined the first");
-    assert!(said.contains("already asked for"), "{said}");
-}
-
-/// **A neighbour's file may say it is pending. It may not say it is approved** (SKEIN-931).
-///
-/// Reading every box's queue is deliberate — "the whole fleet needs `libnss3`" is one decision
-/// however many agents trip over it, and the test above is that property. What made it a hole is
-/// *which* claims it believed. A box owns its drop-box and picks its own ids and contents, so
-/// `"state": "approved"` in `api`'s file is `api`'s assertion about itself and nothing else; only
-/// the host answers a request, and it answers it on the host, at `$SKEIN_HOME/substrate/<box>/`.
-///
-/// Believed, it was a silent veto that never expired: `api` writes one file and every other box in
-/// the fleet is told its ask "is approved" and files nothing, so the ask never reaches the person
-/// who could answer it. A *pending* neighbour cannot do that — it is a row on the owner's screen
-/// with two buttons on it, and whichever one is pressed the state stops being `pending` and the
-/// next ask files.
-///
-/// **What would make this fail**: `case "$state" in pending | approved)` back in the scan, which is
-/// what it used to be — `web-main` files nothing and is told `api` already asked.
-#[test]
-fn a_neighbours_claim_of_approval_does_not_swallow_this_boxs_ask() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
-    let f = Fleet::new("selfapproved");
-    f.plant("api", "20260916-090000-1", "approved", "apt", &["libnss3"]);
-
-    let (code, said) = f.ask("web-main", &["apt-get", "install", "libnss3"]);
-    assert_eq!(code, 0, "{said}");
     assert_eq!(
         f.filed_under("web-main").len(),
         1,
-        "api approved its own request and web-main's ask was never filed, so nobody who could \
-         answer it will ever see it: {said}"
+        "the second ask joined the first"
     );
     assert!(
-        !said.contains("already asked for"),
-        "web-main was told its ask had joined a decision that nobody has made: {said}"
-    );
-    // A denial is a box's claim too, and the same one: `denied` never collapsed an ask and must
-    // not start to. Checked here rather than in a test of its own because it is the same line.
-    f.plant("api", "20260916-090000-2", "denied", "apt", &["ripgrep"]);
-    let (code, said) = f.ask("web-main", &["apt-get", "install", "ripgrep"]);
-    assert_eq!(code, 0, "{said}");
-    assert_eq!(
-        f.filed_under("web-main").len(),
-        2,
-        "api denied a request on the fleet owner's behalf: {said}"
-    );
-}
-
-/// The other half of the same line: a box's own drop-box is still allowed to collapse a repeat.
-///
-/// `approved` in a box's OWN file is normally the host's courtesy write-back (`decision_script`),
-/// and collapsing against it is what stops an agent that retries in a loop filing the same
-/// answered ask a hundred times. A box that forges it there forges it against itself alone, which
-/// is not a hole anyone can be attacked through — so the narrowing stops at the box's own
-/// directory rather than dropping `approved` altogether.
-///
-/// **What would make this fail**: dropping `approved` from the scan entirely, instead of trusting
-/// it only from `$dir`. This ask files a second copy of a request that was already answered.
-#[test]
-fn a_box_still_joins_the_answer_its_own_queue_already_holds() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
-    let f = Fleet::new("ownapproved");
-    f.plant(
-        "web-main",
-        "20260916-090000-3",
-        "approved",
-        "apt",
-        &["libnss3"],
-    );
-
-    let (code, said) = f.ask("web-main", &["apt-get", "install", "libnss3"]);
-    assert_eq!(code, 0, "{said}");
-    assert_eq!(
-        f.filed_under("web-main").len(),
-        1,
-        "a repeat of an ask this box's queue already holds the answer to was filed again: {said}"
-    );
-    assert!(
-        said.contains("already asked for") && said.contains("approved"),
+        said.contains("already asked for") && said.contains("is waiting"),
         "{said}"
     );
+
+    let (code, said) = f.ask("api", &["apt", "install", "fd-find", "ripgrep"]);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(f.filed_under("api").len(), 1, "{said}");
+    assert!(!said.contains("already asked for"), "{said}");
+}
+
+/// **A box's open ask stays one request until skein closes it, and skein's word is the inbox's**
+/// (SKEIN-1517, slice 7).
+///
+/// skein used to write `state` back into the box's own request as a courtesy, and the launcher
+/// collapsed a repeat against that field, so a box that lost the write-back was told "already
+/// asked … pending" for ever. The answer is now only the file skein writes in the box's read-only
+/// inbox, `answer.package.<id>.<state>.json`: no answer, `received` or `granted` keep the ask
+/// open, and `installed`, `not-installed`, `denied`, `withdrawn`, `superseded` or `refused` close
+/// it, so the same ask files again.
+///
+/// What would make it fail: `package_answer` treating every answer as open (`installed` files
+/// nothing), or reading the request file's own state (a box that writes `installed` into its
+/// envelope could not ask again, and one that writes `pending` would never be told).
+#[test]
+fn an_open_ask_is_one_request_until_the_inbox_closes_it() {
+    if !have("jq") {
+        return skip("jq is not installed");
+    }
+    let f = Fleet::new("ownopen");
+    f.plant("web-main", "p-00000001", "apt", &["libnss3"]);
+    for (answer, word) in [
+        (None, "waiting"),
+        (Some("received"), "received"),
+        (Some("granted"), "granted"),
+    ] {
+        if let Some(state) = answer {
+            f.answer("web-main", "p-00000001", state);
+        }
+        let (code, said) = f.ask("web-main", &["apt-get", "install", "libnss3"]);
+        assert_eq!(code, 0, "{said}");
+        assert_eq!(f.filed_under("web-main").len(), 1, "{word}: {said}");
+        assert!(
+            said.contains("request p-00000001 is") && said.contains(word),
+            "{word}: {said}"
+        );
+    }
+    let mut filed = 1;
+    for closed in [
+        "installed",
+        "not-installed",
+        "denied",
+        "withdrawn",
+        "superseded",
+        "refused",
+    ] {
+        for v in f.filed_under("web-main") {
+            let id = v["id"].as_str().unwrap().to_string();
+            f.answer("web-main", &id, closed);
+        }
+        let (code, said) = f.ask("web-main", &["apt-get", "install", "libnss3"]);
+        filed += 1;
+        assert_eq!(code, 0, "{said}");
+        assert_eq!(
+            f.filed_under("web-main").len(),
+            filed,
+            "an ask skein answered {closed} still swallowed the next: {said}"
+        );
+    }
+}
+
+/// **A box never reads another box's requests, so a neighbour's cannot swallow its ask**
+/// (SKEIN-931, and SKEIN-1517 slice 7).
+///
+/// A neighbour's request said `approved` in its own file once, and every other box asking for the
+/// package was told it "is approved" and filed nothing. The read of every box's queue went with
+/// the outbox: what another box asked, and what skein answered it, is not this box's to read.
+///
+/// What would make it fail: the scan reading any directory but this box's own outbox.
+#[test]
+fn a_neighbours_request_does_not_swallow_this_boxs_ask() {
+    if !have("jq") {
+        return skip("jq is not installed");
+    }
+    let f = Fleet::new("neighbour");
+    f.plant("api", "p-0000000a", "apt", &["libnss3"]);
+    f.answer("api", "p-0000000a", "granted");
+
+    let (code, said) = f.ask("web-main", &["apt-get", "install", "libnss3"]);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(f.filed_under("web-main").len(), 1, "{said}");
+    assert!(!said.contains("already asked for"), "{said}");
+}
+
+/// **A box started before it had an outbox files in its old drop-box**, in the shape skein carries
+/// into its outbox (`substrate::carry_old_requests`), and a box with an outbox never does.
+///
+/// What would make it fail: the launcher refusing when there is no outbox (an old box can no
+/// longer ask), or falling back to the old drop-box when the outbox is there but refused.
+#[test]
+fn a_box_with_no_outbox_files_in_its_old_drop_box() {
+    if !have("jq") {
+        return skip("jq is not installed");
+    }
+    let f = Fleet::new("oldbox");
+    fs::remove_dir_all(f.outbox().join("web-main")).unwrap();
+    let (code, said) = f.ask("web-main", &["apt-get", "install", "ripgrep"]);
+    assert_eq!(code, 0, "{said}");
+    let old = Fleet::json_in(&f.queue().join("web-main"));
+    assert_eq!(old.len(), 1, "{said}");
+    assert_eq!(old[0]["kind"], "apt");
+    assert_eq!(old[0]["packages"], serde_json::json!(["ripgrep"]));
+    assert!(old[0].get("state").is_none(), "{old:?}");
+    let (code, said) = f.ask("web-main", &["apt-get", "install", "ripgrep"]);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("already asked for"), "{said}");
+    assert_eq!(Fleet::json_in(&f.queue().join("web-main")).len(), 1);
 }
 
 #[test]
@@ -402,7 +497,7 @@ fn a_different_package_is_a_different_decision() {
     let q = f.queued();
     assert_eq!(q.len(), 3, "each distinct ask is its own decision: {q:?}");
     assert!(
-        q.iter().any(|r| r["kind"] == "npm"),
+        q.iter().any(|r| r["body"]["manager"] == "npm"),
         "npm asks are kept apart from apt: {q:?}"
     );
 }
@@ -463,7 +558,7 @@ fn sudos_own_options_are_not_mistaken_for_the_command() {
     assert_eq!(code, 0, "{said}");
     let q = f.queued();
     assert_eq!(q.len(), 1);
-    assert_eq!(q[0]["packages"], serde_json::json!(["ripgrep"]));
+    assert_eq!(q[0]["body"]["packages"], serde_json::json!(["ripgrep"]));
 }
 
 /// The sudo shim a box gets: the launcher's own block that writes it, lifted out and run as a box
@@ -583,10 +678,11 @@ fn the_shim_a_box_gets_can_actually_reach_the_queue() {
         1,
         "the shim reached the launcher but nothing was filed: {q:?}"
     );
-    assert_eq!(q[0]["packages"], serde_json::json!(["libnss3"]));
+    assert_eq!(q[0]["body"]["packages"], serde_json::json!(["libnss3"]));
     assert_eq!(
-        q[0]["box"], "web-main",
-        "the box's name is baked into its own shim"
+        f.filed_under("web-main").len(),
+        1,
+        "the box's name is baked into its own shim, and names its outbox"
     );
 
     // And the thing it replaced still happens for anything that is not an install.
@@ -604,11 +700,13 @@ fn the_shim_a_box_gets_can_actually_reach_the_queue() {
     );
     assert_eq!(f.queued().len(), 1, "a non-install must not file anything");
 
-    // And an install whose request cannot be filed (SKEIN-1697): the box's drop-box is a file where
-    // its directory belongs, which `mkdir -p` refuses whoever runs it. `skein_request_package` files
-    // through the same `--request-package`, so the shim must send the agent to `skein_ask_person`,
-    // a separate drop-box, and never to "whoever runs this fleet".
-    fs::remove_dir_all(f.queue().join("web-main")).unwrap();
+    // And an install whose request cannot be filed (SKEIN-1697): the box's outbox and its old
+    // drop-box are each a file where a directory belongs, which `mkdir -p` refuses whoever runs it.
+    // `skein_request_package` files through the same `--request-package`, so the shim must send the
+    // agent to `skein_ask_person`, and never to "whoever runs this fleet".
+    fs::remove_dir_all(f.outbox().join("web-main")).unwrap();
+    fs::write(f.outbox().join("web-main"), "not a directory").unwrap();
+    fs::create_dir_all(f.queue()).unwrap();
     fs::write(f.queue().join("web-main"), "not a directory").unwrap();
     let unfiled = Command::new("sh")
         .arg(&shim)
@@ -628,7 +726,7 @@ fn the_shim_a_box_gets_can_actually_reach_the_queue() {
             && !text.contains("Ask for it by running the install"),
         "an install that could not be filed sends the agent to nobody, or round the loop: {text}"
     );
-    assert!(f.queued().is_empty() && f.loose().is_empty(), "{text}");
+    assert!(f.queued().is_empty(), "{text}");
 }
 
 /// **A `jq` that is found and will not run is named as the cause** (SKEIN-1903).
@@ -694,19 +792,25 @@ fn what_a_box_writes_is_what_the_host_reads() {
     }
     let f = Fleet::new("roundtrip");
     f.ask("web-main", &["apt-get", "install", "libnss3"]);
-    let raw = serde_json::to_string(&f.queued()).unwrap();
+    let dir = f.outbox().join("web-main");
+    let file = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .next()
+        .expect("one envelope")
+        .path();
+    let id = file.file_stem().unwrap().to_string_lossy().into_owned();
+    let text = fs::read_to_string(&file).unwrap();
 
-    let parsed = skein::substrate::parse_requests(&raw);
-    assert_eq!(
-        parsed.len(),
-        1,
-        "the host could not read what the box wrote"
-    );
-    let r = &parsed[0];
+    let env = skein::outbox::read_envelope(&id, &text)
+        .unwrap_or_else(|why| panic!("the host could not read what the box wrote ({why}): {text}"));
+    let r = skein::substrate::request_of("web-main", &env)
+        .unwrap_or_else(|why| panic!("the host refused what the box filed ({why:?}): {text}"));
     assert_eq!(
         r.box_name, "web-main",
-        "the `box` field did not survive the crossing"
+        "the box is the outbox it was found in"
     );
+    assert_eq!(r.kind, "apt");
     assert_eq!(r.packages, vec!["libnss3".to_string()]);
     assert!(r.is_pending());
     assert!(r.remember);
@@ -728,7 +832,8 @@ fn what_a_box_writes_is_what_the_host_reads() {
 ///
 /// The existing tests in this file cannot catch it: they point the fleet root at a writable temp
 /// directory with no bwrap namespace, which is exactly the condition under which the bug does not
-/// happen. So this one makes the queue read-only, which is what a box really sees.
+/// happen. So this one makes the box's outbox read-only, which is what a box sees when its bind is
+/// missing, and the launcher must not fall back to the old drop-box past it.
 #[test]
 fn a_queue_a_box_cannot_write_does_not_claim_a_request_was_filed() {
     if !have("jq") {
@@ -736,14 +841,12 @@ fn a_queue_a_box_cannot_write_does_not_claim_a_request_was_filed() {
     }
     use std::os::unix::fs::PermissionsExt;
     let f = Fleet::new("readonly");
-    // The bind a box actually gets: `.skein` exists and cannot be written into.
-    let skein = f.root.join(".skein");
-    fs::create_dir_all(&skein).unwrap();
-    fs::set_permissions(&skein, fs::Permissions::from_mode(0o555)).unwrap();
+    let outbox = f.outbox().join("web-main");
+    fs::set_permissions(&outbox, fs::Permissions::from_mode(0o555)).unwrap();
 
     let (code, said) = f.ask("web-main", &["apt-get", "install", "ripgrep"]);
     // Put it back before any assertion, or a failure leaves an unremovable directory behind.
-    let _ = fs::set_permissions(&skein, fs::Permissions::from_mode(0o755));
+    let _ = fs::set_permissions(&outbox, fs::Permissions::from_mode(0o755));
 
     assert_eq!(code, 4, "filing must report that it could not file: {said}");
     assert!(
@@ -751,8 +854,8 @@ fn a_queue_a_box_cannot_write_does_not_claim_a_request_was_filed() {
         "the failure must say what went wrong: {said}"
     );
     assert!(
-        f.queued().is_empty(),
-        "a request was written into a queue that is supposed to be unwritable"
+        f.queued().is_empty() && f.loose().is_empty(),
+        "a request was written into an outbox that is supposed to be unwritable, or past it"
     );
 
     // And the shim's own text, which is where the defect was visible. It must not send anybody
@@ -888,8 +991,11 @@ fn a_browser_request_names_one_browser_and_version_or_is_refused() {
     assert_eq!(code, 0, "{said}");
     let q = f.filed_under("web-main");
     assert_eq!(q.len(), 1, "{q:?}");
-    assert_eq!(q[0]["kind"], "playwright");
-    assert_eq!(q[0]["packages"], serde_json::json!(["chromium@1.62.0"]));
+    assert_eq!(q[0]["body"]["manager"], "playwright");
+    assert_eq!(
+        q[0]["body"]["packages"],
+        serde_json::json!(["chromium@1.62.0"])
+    );
     assert!(
         said.contains("no approval needed"),
         "the agent is not told skein fetches it: {said}"
@@ -899,22 +1005,16 @@ fn a_browser_request_names_one_browser_and_version_or_is_refused() {
 /// **A box has one browser request waiting at a time; once it is answered, the next files**
 /// (SKEIN-1341).
 ///
-/// What would make it fail: dropping the launcher's one-outstanding loop (the second files), or
-/// reading the state of any box's file rather than this box's own (a neighbour's pending request
-/// would block this box).
+/// What would make it fail: dropping the launcher's one-outstanding loop (the second files),
+/// reading any box's outbox rather than this box's own (a neighbour's request would block this
+/// box), or reading anything but skein's answer in the inbox (the installed one still blocks).
 #[test]
 fn a_box_has_one_browser_request_waiting_at_a_time() {
     if !have("jq") {
         return skip("jq is not installed");
     }
     let f = Fleet::new("browser-one");
-    f.plant(
-        "api-main",
-        "n1",
-        "pending",
-        "playwright",
-        &["webkit@1.62.0"],
-    );
+    f.plant("api-main", "n1", "playwright", &["webkit@1.62.0"]);
     let (code, said) = f.ask("web-main", &["playwright", "install", "chromium@1.62.0"]);
     assert_eq!(code, 0, "a neighbour's request blocked this box: {said}");
     let (code, said) = f.ask("web-main", &["playwright", "install", "firefox@1.62.0"]);
@@ -929,13 +1029,7 @@ fn a_box_has_one_browser_request_waiting_at_a_time() {
         .as_str()
         .unwrap()
         .to_string();
-    f.plant(
-        "web-main",
-        &first,
-        "installed",
-        "playwright",
-        &["chromium@1.62.0"],
-    );
+    f.answer("web-main", &first, "installed");
     let (code, said) = f.ask("web-main", &["playwright", "install", "firefox@1.62.0"]);
     assert_eq!(
         code, 0,

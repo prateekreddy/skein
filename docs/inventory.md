@@ -165,9 +165,10 @@ requester's file. Architecture §8.4 has the derivation and the three steps.
 
 Both halves are readable in the code now, and neither is a line number:
 
-- `grep -n 'requests/\$box\|for asking in substrate gitgate' src/box-session.sh` — the queue is
+- `grep -n 'requests/\$box\|for asking in gitgate' src/box-session.sh` — the queue is
   unmasked **per box**, `requests/<box>/` bound writable into that box alone, so a request lands and
-  no box can rewrite another's.
+  no box can rewrite another's. A package request no longer uses one: it is an envelope in the
+  box's own outbox (SKEIN-1517), bound writable into that box alone the same way.
 - `grep -n 'fn install' src/substrate.rs` and `grep -n 'rendered' src/gitgate/decide.rs` — the decision is
   made on the bytes the cockpit rendered, and `install` reads the host-side artifact through
   `decision_or_why`. Neither consults the queue. `substrate::decided_over` makes the host's decision

@@ -822,10 +822,9 @@ mod tests {
             "q-0b000005",
             &question_envelope("q-0b000005", "x").replace("\"schema\":1", "\"schema\":2"),
         );
-        file(
-            "p-0b000006",
-            &question_envelope("p-0b000006", "x").replace("\"question\",", "\"package\","),
-        );
+        // There is no "kind skein does not read yet" row any more: since slice 8 every kind in
+        // `KINDS` has its judge, and a kind outside `KINDS` is the `poem` row above, refused
+        // before any judge reads it.
 
         assert!(pass().is_empty());
         assert_eq!(questions(), vec![], "a refused envelope reached the owner");
@@ -840,12 +839,6 @@ mod tests {
         assert_eq!(
             told,
             [
-                r(
-                    "p-0b000006",
-                    "envelope",
-                    "skein does not read a package from the outbox yet; ask for it with its own \
-                     tool"
-                ),
                 r("q-0b000001", "envelope", "it is not one JSON object"),
                 r(
                     "q-0b000002",

@@ -159,6 +159,15 @@ pub fn withdraw_pair(from: &str, repo: &str) -> Result<(), String> {
 /// grant for its repository too. Other boxes of that repository keep the access they were given
 /// until it is taken back from each.
 pub fn revoke(box_name: &str, repo: &str) -> Result<(), String> {
+    revoke_as(box_name, repo, None)
+}
+
+/// [`revoke`], saying who ended the grant: `by` is the id of the box's own withdrawal when the box
+/// gave the grant back (`decide::judge`), and `None` when the owner took it. Each answer then reads
+/// `revoked` with `by` set to that withdrawal, as a `withdrawn` answer names it, so the box's hooks
+/// can tell its own give-back, which tells the agent only what it did, from the owner's revoke,
+/// which it cannot know until told (one-outbox §2.7).
+pub(crate) fn revoke_as(box_name: &str, repo: &str, by: Option<&str>) -> Result<(), String> {
     let from = box_repo_slug(box_name);
     if !from.is_empty() && pair_grants().iter().any(|p| pair_covers(p, &from, repo)) {
         crate::util::update_json(&pairs_path(), |all: &mut Vec<PairGrant>| {
@@ -175,13 +184,20 @@ pub fn revoke(box_name: &str, repo: &str) -> Result<(), String> {
         for id in super::decide::granted_request_ids(box_name, repo) {
             // The record and its answer under the box's inbox lock (`mailbox::with_inbox_lock`).
             let _ = crate::mailbox::with_inbox_lock(box_name, || {
-                let when = super::decide::record_revoked(box_name, &id, None).unwrap_or_else(|e| {
-                    eprintln!("skein: write request {id} was not recorded as revoked: {e}");
-                    String::new()
-                });
-                if let Err(e) =
-                    crate::mailbox::send_answer(box_name, "write", &id, "revoked", None, &when)
-                {
+                let when =
+                    super::decide::record_revoked(box_name, &id, None, by).unwrap_or_else(|e| {
+                        eprintln!("skein: write request {id} was not recorded as revoked: {e}");
+                        String::new()
+                    });
+                let answer = crate::mailbox::Answers {
+                    by: by.map(str::to_string),
+                    ..crate::mailbox::answers_to("write", &id, "revoked")
+                };
+                if let Err(e) = crate::mailbox::write_answer(
+                    box_name,
+                    &answer,
+                    &crate::mailbox::stamp_of(&when),
+                ) {
                     eprintln!(
                     "skein: the answer to write request {id} did not reach {box_name}'s inbox: {e}"
                 );
@@ -230,6 +246,7 @@ mod tests {
             access: None,
             refusal: None,
             revoked: String::new(),
+            revoked_by: String::new(),
         };
         record(&asked("web-main", "acme/web"), Some(4)).unwrap();
         record(&asked("api-main", "acme/api"), None).unwrap();

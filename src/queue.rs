@@ -617,7 +617,16 @@ pub(crate) fn decisions(
                 source: Source::Package,
                 need: Need::You,
                 repo: repo(&r.box_name),
-                headline: format!("{}: {}", r.kind, r.packages.join(" ")),
+                // One card for every box that asked the same (`substrate::merged_cards`).
+                headline: match r.also.is_empty() {
+                    true => format!("{}: {}", r.kind, r.packages.join(" ")),
+                    false => format!(
+                        "{}: {} (also asked by {})",
+                        r.kind,
+                        r.packages.join(" "),
+                        r.also.join(", ")
+                    ),
+                },
                 state: "pending".into(),
                 waiting_secs: seconds_since(&r.asked),
                 url: "/#subq".into(),

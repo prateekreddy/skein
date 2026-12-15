@@ -1747,17 +1747,18 @@ pub fn let_go_of_stranded() -> Option<String> {
 /// rollout on its own. Long enough that a person reading the box's last answer is not cut off.
 pub const IDLE_GRACE: Duration = Duration::from_secs(10 * 60);
 
-/// Where a box asks to be restarted onto a rollout once its turn ends: one file in its own package
-/// drop-box, the one path under `.skein` the box can write (`substrate::box_requests_dir`). Not a
-/// `.json`, so the package queue never reads it. Requested state: its presence is all it says.
+/// Where a box started before slice 7 of `docs/designs/one-outbox.md` asks to be restarted onto a
+/// rollout once its turn ends: one file in its own package drop-box, whose presence is all it says.
+/// A box asks with a `restart` envelope in its outbox now, and `self_asks::carry_old_asks` files
+/// this file's ask there.
 pub fn restart_request_path(name: &str) -> PathBuf {
     Path::new(&crate::substrate::box_requests_dir(name)).join("restart-when-idle")
 }
 
-/// Has box `name` asked? Only a plain file counts; a link the box planted there is not an ask.
+/// Has box `name` asked? By skein's copies of the `restart` envelopes in its outbox that wait
+/// (`self_asks::restart_asked`), never by a file the box can still change.
 pub fn restart_requested(name: &str) -> bool {
-    valid_name(name)
-        && std::fs::symlink_metadata(restart_request_path(name)).is_ok_and(|m| m.is_file())
+    Name::new(name).is_some_and(|n| super::self_asks::restart_asked(&n))
 }
 
 /// A box as the restart pass needs it: its name, its turn state by its engine
@@ -1888,7 +1889,9 @@ pub fn restart_onto_rollouts(
         let watchers = fleet.watchers(&b.name);
         match fleet.restart(&b.name) {
             Ok(()) => {
-                let _ = std::fs::remove_file(restart_request_path(&b.name));
+                if let Some(n) = Name::new(&b.name) {
+                    super::self_asks::restarted(&n);
+                }
                 said.push(format!(
                     "restarted {} onto the rolled-out versions, {}",
                     b.name,
@@ -3293,18 +3296,45 @@ mod tests {
             exact,
         })
         .collect();
+        // Each asks as `skein_resources` with `restart: when-idle` does, a `restart` envelope in
+        // its outbox, and skein's outbox pass takes it.
         for b in boxes.iter().filter(|b| b.name != "idle-not-asked") {
-            let ask = restart_request_path(&b.name);
-            std::fs::create_dir_all(ask.parent().unwrap()).unwrap();
-            std::fs::write(ask, "").unwrap();
+            let name = Name::new(&b.name).unwrap();
+            let id = format!("r-{}", b.name);
+            let envelope = serde_json::json!({"schema": 1, "id": id, "kind": "restart",
+                "at": "2026-12-15T10:00:00Z", "body": {"when": "idle"}});
+            crate::outbox::file_for(&name, &id, envelope.to_string().as_bytes()).unwrap();
+            crate::outbox::copy_box(&name, |env| super::super::self_asks::judge(&b.name, env))
+                .unwrap();
+            assert!(restart_requested(&b.name), "{} did not ask", b.name);
         }
-        let asked = restart_request_path("idle-asked");
+        let asked = Name::new("idle-asked").unwrap();
         let memory = IdleMemory::default();
         let fleet = Fake::default();
         let t0 = std::time::Instant::now();
         let said = restart_onto_rollouts(&boxes, t0, &memory, &fleet);
         assert_eq!(*fleet.restarted.borrow(), ["idle-asked", "watchers"]);
-        assert!(!asked.exists(), "the ask was not consumed by the restart");
+        assert!(
+            !restart_requested("idle-asked") && restart_requested("restart-fails"),
+            "the ask was not consumed by the restart, or was consumed by one that failed"
+        );
+        let told = std::fs::read_dir(crate::mailbox::owner_inbox(&asked))
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(e.path()).ok()?)
+                    .ok()
+            })
+            .map(|m| crate::mailbox::told(&m))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            told,
+            [
+                "restart request r-idle-asked, granted: skein restarted this box onto the \
+              rolled-out versions while it was idle"
+            ],
+            "the box was not told its ask was carried out"
+        );
         let note = "this box was restarted onto a new version while it was idle, and what it ran \
                     in the background stopped with it. Before the restart its session reported \
                     these running (its own words, quoted). Start again the ones you still \

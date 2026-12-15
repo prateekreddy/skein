@@ -20,19 +20,25 @@
 //! `cat` the token and run `sudo apt-get` itself. `box-session.sh` now binds an empty file over that
 //! token inside every box, so the ask is the only way in and the record is complete.
 //!
-//! **Who a request is from is the directory it is in.** This paragraph used to end "a request
-//! proves *that* it was filed, never *by whom*", and that was true of a queue that was one shared
-//! read-write directory: any box could file under another box's name, and the only thing against it
-//! was `$SKEIN_BOX` — an environment variable of a process the box owns. The queue is now
-//! `requests/<box>/`, created by the launcher outside the namespace and bound read-write into that
-//! box alone (`box-session.sh`, the drop-box block), which is the order architecture §8.4 asks for:
-//! bind the artifact, make the request path per box, then unmask. So [`list`] takes the box from
-//! the path and overwrites the field, and no value a box wrote decides who it is.
+//! **Who a request is from is the outbox it is in** (SKEIN-1517, slice 7 of
+//! `docs/designs/one-outbox.md`). The sudo shim and `skein_request_package` file one `package`
+//! envelope, `{manager, packages, why}` in its body, in the box's own outbox (`crate::outbox`). The
+//! launcher hides every other box's outbox and binds this one alone writable, so the directory is
+//! the identity, and no box reads another's requests. skein reads each envelope once, by
+//! `boxfile`'s rules, and copies it; the copy is what the Inbox draws and what the owner's press acts
+//! on ([`decide`]), so a box that rewrites its file after skein read it changes nothing.
 //!
-//! What that does *not* buy, and is worth naming rather than implying otherwise: boxes share a uid
-//! and the queue root is readable, so a box can still read every other box's asks. This gate is a
-//! chokepoint and an audit trail, as the paragraph above says; the per-box path makes the trail
-//! attributable, not the fleet compartmented.
+//! **The same ask from several boxes is one card** ([`merged_cards`]), naming every box that asked,
+//! and one press answers each of them. That merge used to be the shim's, reading every other box's
+//! drop-box, which is the read the outbox takes away. A box takes a waiting request back with a
+//! `withdraw` envelope, or replaces it with one that names it in `supersedes`; one the owner already
+//! answered cannot be taken back, and the withdrawal is refused saying so ([`judge`]).
+//!
+//! **What a box is told is in its read-only inbox and nowhere else** ([`recorded_answers`]:
+//! `received`, then `granted` or `denied`, then `installed` or `not-installed`, or `withdrawn`,
+//! `superseded` or `refused`). skein no longer writes a courtesy `state` back into the box's own
+//! file. A box started before slice 7 may still file in its old package drop-box when it has no
+//! outbox; [`carry_old_requests`] moves each such request into its outbox once.
 //!
 //! **Where the queue lives, and why not the shared store.** The `.claude` store is per-repo; one
 //! sandbox holds boxes from several repos. Scoping a fleet-wide decision to whichever repo asked
@@ -86,6 +92,10 @@ pub struct Request {
     /// *why*, so it is carried back to the box rather than left in a log inside the sandbox.
     #[serde(default)]
     pub log: String,
+    /// On a card the Inbox draws ([`merged_cards`]): every other box that asked for the same
+    /// packages while this request waits, which one press answers too. Never part of a record.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -132,13 +142,12 @@ fn package_is_nameable(kind: &str, p: &str) -> bool {
 
 /// Every request id skein is willing to act on.
 ///
-/// An id is three things and used to be checked as one of them. It is a **filename in the queue** —
-/// `<queue>/<box>/<id>.json`, inside the sandbox. It is a **filename on the host**, which
-/// [`decision_path`] files under `$SKEIN_HOME`. And it is a **shell word**, because
-/// [`decision_script`] and [`log_script`] name the queue file in scripts the host runs. The box name
-/// beside it is now two of those three — a directory in the queue and a word in the same scripts —
-/// and is checked at [`Request::problem`] by [`crate::util::valid_name`], which is what
-/// [`crate::gitgate`] already asked of it.
+/// An id is two things and used to be checked as neither. It is a **filename in the outbox** —
+/// `<box>/<id>.json`, inside the sandbox — and a **filename on the host**, which [`decision_path`]
+/// files under `$SKEIN_HOME`. It used to be a shell word too, in the courtesy scripts that wrote a
+/// decision back into the box's file, which slice 7 of `docs/designs/one-outbox.md` removed. The
+/// box name beside it is a directory in both places, and is checked at [`Request::problem`] by
+/// [`crate::util::valid_name`], which is what [`crate::gitgate`] already asked of it.
 ///
 /// The old check — not empty, no slash, no `..` — is a path check, and it left `;`, `$`, a
 /// backtick, a pipe, an ampersand, a space and a newline all legal in the one field on a request
@@ -146,12 +155,12 @@ fn package_is_nameable(kind: &str, p: &str) -> bool {
 ///
 /// A whitelist of shapes, like [`package_is_nameable`] above it and for the same stated reason: a
 /// blacklist is a list of the attacks somebody thought of. Every id this fleet files is
-/// `date -u +%Y%m%d-%H%M%S-$$` (`box-session.sh`, `ask`), which this admits with room to spare.
+/// `p-<8 hex>`, or `date -u +%Y%m%d-%H%M%S-$$` from before the outbox (`box-session.sh`,
+/// `request_package`), which this admits with room to spare.
 ///
 /// **Its own copy rather than [`crate::gitgate`]'s**, deliberately. The two queues are separate
 /// gates with separate id spaces, and a shared check would mean one of them could not tighten
-/// without the other. It is also not what makes the scripts safe — they quote — which is why
-/// having two is cheap: neither is load-bearing alone.
+/// without the other.
 fn id_is_nameable(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -188,13 +197,9 @@ impl Request {
         if !id_is_nameable(&self.id) {
             return Some(format!("unusable request id {:?}", self.id));
         }
-        // The box is a **path component** now that the queue is per box: [`decision_script`] and
-        // [`log_script`] name `<queue>/<box>/<id>.json`, so it is checked exactly as the id is, and
-        // for the second reason too — a request whose box the host cannot name is one it cannot say
-        // who filed. That is what an empty name means here: [`queued`] stamps the empty string
-        // on a file found directly under the queue root, from before it was split per box. Such a
-        // request is shown and refused, rather than dropped, because a person seeing an ask they
-        // cannot act on is recoverable and an ask nobody sees is not.
+        // The box is a **path component**: [`decision_path`] files `<box>/<id>.json`, so it is
+        // checked exactly as the id is, and for the second reason too — a request whose box the
+        // host cannot name is one it cannot say who filed.
         if !crate::util::valid_name(&self.box_name) {
             return Some(format!(
                 "unusable box name {:?} — skein cannot tell which box filed this",
@@ -248,63 +253,278 @@ fn manifest_path() -> std::path::PathBuf {
     crate::config::skein_home().join("substrate.json")
 }
 
-/// Parse a JSON array of requests, the shape `boxfile::drop_box_objects` reads the queue into.
-///
-/// Malformed entries are dropped rather than failing the read: one unparseable file — a box writing
-/// a request while this runs, a half-finished hand edit — must not blank the cockpit's whole list.
-pub fn parse_requests(json: &str) -> Vec<Request> {
-    requests_from(serde_json::from_str::<Vec<serde_json::Value>>(json).unwrap_or_default())
+// ───────────────────────────── the outbox ─────────────────────────────
+
+/// The kind of the envelope a package request is filed as (`crate::outbox`).
+pub const KIND: &str = "package";
+
+/// What a `package` envelope's body holds: the manager (`apt`, `npm` or `playwright`), the
+/// packages, and the box's reason in one line.
+#[derive(Deserialize)]
+struct Body {
+    #[serde(default)]
+    manager: String,
+    #[serde(default)]
+    packages: Vec<String>,
+    #[serde(default)]
+    why: String,
 }
 
-/// [`parse_requests`], over values already parsed.
-fn requests_from(values: Vec<serde_json::Value>) -> Vec<Request> {
-    let mut out: Vec<Request> = values
+/// The request a box's `package` envelope makes, or why skein will not take it: every check
+/// [`Request::problem`] makes, at the copy, so a request skein could never install is refused to
+/// the box with the reason rather than drawn as a card nobody can approve.
+pub fn request_of(
+    box_name: &str,
+    env: &crate::outbox::Envelope,
+) -> Result<Request, crate::outbox::Refusal> {
+    let refused = |why: String| crate::outbox::Refusal {
+        queue: KIND.into(),
+        why,
+    };
+    if env.kind != KIND {
+        return Err(refused(format!("a {} is not a package request", env.kind)));
+    }
+    let body: Body = serde_json::from_value(env.body.clone())
+        .map_err(|e| refused(format!("its body is not a package request ({e})")))?;
+    if body.why.contains('\n') || body.why.contains('\r') {
+        return Err(refused("its why is more than one line".into()));
+    }
+    let r = Request {
+        id: env.id.clone(),
+        box_name: box_name.to_string(),
+        kind: body.manager,
+        packages: body.packages,
+        why: body.why,
+        asked: env.at.clone(),
+        state: "pending".into(),
+        remember: true,
+        ..Default::default()
+    };
+    match r.problem() {
+        Some(why) => Err(refused(why)),
+        None => Ok(r),
+    }
+}
+
+/// Every package request skein copied from this box and took, as its copy says it.
+fn copied_requests(box_name: &str) -> Vec<Request> {
+    crate::outbox::copied(box_name)
         .into_iter()
-        .filter_map(|v| serde_json::from_value::<Request>(v).ok())
-        .filter(|r: &Request| !r.id.is_empty())
+        .filter_map(|c| request_of(box_name, &c.envelope).ok())
+        .collect()
+}
+
+/// Whether this module judges `env`: a package request, or a withdrawal of one skein holds.
+pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
+    match env.kind.as_str() {
+        KIND => true,
+        "withdraw" => env
+            .withdraws
+            .as_deref()
+            .and_then(|t| crate::outbox::kind_of(box_name, t))
+            .is_some_and(|k| k == KIND),
+        _ => false,
+    }
+}
+
+/// A decision's state as the box is told it: `granted`, `installed`, `not installed`, `denied`.
+fn told_as(state: &str) -> &str {
+    match state {
+        "approved" => "granted",
+        "failed" => "not installed",
+        s => s,
+    }
+}
+
+/// **The judge of a package envelope, or of a withdrawal of one** (SKEIN-1517, slice 7), under
+/// the box's copy lock.
+///
+/// A request is taken when it reads as one ([`request_of`]). One that names a request in
+/// `supersedes` ends it while it still waits; once that one is answered, the new one is a request
+/// of its own, asked afresh. A `supersedes` that names no package request skein holds from this
+/// box is refused. A withdrawal is taken while the request still waits, and refused, saying what
+/// became of it, once the owner answered it: a granted package is installed for every box, and a
+/// box cannot take that back.
+pub fn judge(
+    box_name: &str,
+    env: &crate::outbox::Envelope,
+) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
+    use crate::outbox::{Refusal, Take};
+    if env.kind == "withdraw" {
+        let target = env.withdraws.as_deref().unwrap_or_default();
+        let refused = |why: String| {
+            Err(Refusal {
+                queue: "withdraw".into(),
+                why,
+            })
+        };
+        if let Some(d) = decision(box_name, target) {
+            return refused(format!(
+                "package request {target} was already {} at {}, before skein read your \
+                 withdrawal; a package request the owner answered cannot be taken back",
+                told_as(&d.state),
+                crate::mailbox::stamp_of(&d.decided)
+            ));
+        }
+        return match crate::outbox::ended(box_name, target) {
+            Some(e) if e.by == env.id => Ok(Take::EndsWhatItNames),
+            Some(e) if e.state == "superseded" => refused(format!(
+                "package request {target} was already replaced by {}; withdraw that one instead",
+                e.by
+            )),
+            Some(e) => refused(format!(
+                "package request {target} was already withdrawn by {} at {}",
+                e.by,
+                crate::mailbox::stamp_of(&e.at)
+            )),
+            None => Ok(Take::EndsWhatItNames),
+        };
+    }
+    request_of(box_name, env)?;
+    let Some(old) = &env.supersedes else {
+        return Ok(Take::New);
+    };
+    if crate::outbox::kind_of(box_name, old).as_deref() != Some(KIND) {
+        return Err(Refusal {
+            queue: KIND.into(),
+            why: format!("it supersedes {old}, which is not a package request skein has from you"),
+        });
+    }
+    let waits = decision(box_name, old).is_none()
+        && crate::outbox::ended(box_name, old).is_none_or(|e| e.by == env.id);
+    Ok(if waits {
+        Take::EndsWhatItNames
+    } else {
+        Take::New
+    })
+}
+
+/// When a package envelope's request has its final answer: when the owner denied it or its install
+/// ended, either way, or when the box withdrew or replaced it. `None` while it waits, and while it
+/// is granted and not yet installed.
+pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> {
+    (env.kind == KIND).then_some(())?;
+    match decision(box_name, &env.id) {
+        Some(d) if matches!(d.state.as_str(), "denied" | "installed" | "failed") => Some(d.decided),
+        Some(_) => None,
+        None => crate::outbox::ended(box_name, &env.id).map(|e| e.at),
+    }
+}
+
+/// Copy what is new in every outbox, package requests and their withdrawals alone, first carrying
+/// what a box started before slice 7 filed the old way. Every other envelope is left for the pass
+/// that judges every kind (`inbox::copy_box`); this one is for the readers that want a request
+/// filed since skein's last pass now: the Inbox, the owner's press, and the browser pass.
+pub fn copy_every_box() {
+    let mut boxes = crate::outbox::outbox_boxes();
+    boxes.extend(crate::outbox::box_dirs(std::path::Path::new(
+        &requests_dir(),
+    )));
+    boxes.sort();
+    boxes.dedup();
+    for name in boxes {
+        if let Err(e) = copy_box(&name) {
+            eprintln!("skein: {name}'s package requests were not read: {e}");
+        }
+    }
+}
+
+fn copy_box(name: &crate::util::Name) -> Result<usize, String> {
+    carry_old_requests(name);
+    let n = name.as_str();
+    crate::outbox::copy_box(name, |env| match reads(n, env) {
+        true => judge(n, env),
+        false => Ok(crate::outbox::Take::NotMine),
+    })
+    .map(|p| p.copied)
+}
+
+/// **The one-time move of a box's package requests from its old drop-box into its outbox**
+/// (SKEIN-1517, slice 7).
+///
+/// A box started before its outbox existed has the mounts it started with, so the launcher files
+/// its request in `requests/<box>/` instead. Each `<id>.json` found there is written into the
+/// box's outbox as the envelope the launcher now writes, under the same id, and the old file is
+/// removed, so the copy reads it like any other. Answered ones move too: the owner's answer is kept
+/// on the host by box and id and still answers it. Read through `boxfile`, so a link, a FIFO or an
+/// oversized file is never read; the other files there, the disk ask among them, are not requests
+/// and are left alone.
+pub fn carry_old_requests(box_name: &crate::util::Name) {
+    let old = std::path::PathBuf::from(box_requests_dir(box_name.as_str()));
+    let (read, _) = crate::boxfile::drop_box_dir(&old, crate::boxfile::DROP_BOX_CAP);
+    for (file, text) in read {
+        let stem = file.strip_suffix(".json").unwrap_or(&file).to_string();
+        if let Some((id, bytes)) = envelope_of_old(&stem, &text) {
+            if let Err(e) = crate::outbox::file_for(box_name, &id, &bytes) {
+                eprintln!("skein: package request {id} of {box_name} stays in its old queue: {e}");
+                continue;
+            }
+        }
+        let _ = std::fs::remove_file(old.join(&file));
+    }
+}
+
+/// The envelope a request in the old drop-box's shape is, with the id it goes by: its own `id`
+/// field, which the owner's answer is kept under, or else the file's name.
+fn envelope_of_old(stem: &str, text: &str) -> Option<(String, Vec<u8>)> {
+    let old: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text).ok()?;
+    let id = old
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| id_is_nameable(id))
+        .unwrap_or(stem)
+        .to_string();
+    if !id_is_nameable(&id) {
+        return None;
+    }
+    // A field the old file left out is what the old reader took it as: an empty one.
+    let field = |k: &str, empty: serde_json::Value| {
+        old.get(k)
+            .filter(|v| !v.is_null())
+            .cloned()
+            .unwrap_or(empty)
+    };
+    let envelope = serde_json::json!({
+        "schema": crate::outbox::SCHEMA,
+        "id": id,
+        "kind": KIND,
+        "at": old.get("asked").and_then(serde_json::Value::as_str).unwrap_or(""),
+        "body": {
+            "manager": field("kind", "".into()),
+            "packages": field("packages", serde_json::json!([])),
+            "why": field("why", "".into()),
+        },
+    });
+    Some((id, serde_json::to_vec(&envelope).ok()?))
+}
+
+// ───────────────────────────── the queue ─────────────────────────────
+
+/// The requests the boxes have filed, each from skein's own copy of its envelope and stamped with
+/// the box whose outbox it came from. Never the box's file.
+fn queued() -> Vec<Request> {
+    let mut out: Vec<Request> = crate::outbox::copied_boxes()
+        .iter()
+        .flat_map(|name| copied_requests(name.as_str()))
         .collect();
     // Newest last, so the cockpit shows a stable order and the oldest ask is at the top.
     out.sort_by(|a, b| a.asked.cmp(&b.asked).then(a.id.cmp(&b.id)));
     out
 }
 
-/// The requests the boxes have filed, **each stamped with the box whose directory it is in**.
-///
-/// Split out from [`list`] because it is the only thing that decides who a request is from, and a
-/// shape nobody can assert is one nobody checks. `tests` reads it over a real directory tree. It
-/// reads through `boxfile::drop_box`, so a link, a FIFO or an oversized file a box puts in its
-/// drop-box is never read (SKEIN-1406).
-///
-/// `.box = <the directory>` overwrites whatever the file said, rather than comparing the two and
-/// refusing a disagreement. Refusing would lose the ask — a person never sees a request that was
-/// dropped — and buys nothing: there is no case where the field is right and the path is wrong.
-///
-/// A file directly under the queue root, from before it was split per box, is stamped with the
-/// **empty** name. It is shown, because an ask that vanishes looks to the box that filed it exactly
-/// like one nobody got to, and it cannot be acted on, because [`Request::problem`] refuses a box
-/// name that is not a name and nothing can say now which box wrote it.
-fn queued() -> Vec<Request> {
-    requests_from(crate::boxfile::drop_box_objects(
-        std::path::Path::new(&requests_dir()),
-        true,
-    ))
-}
-
-/// Every request the fleet knows about, oldest first.
+/// Every request the fleet knows about, oldest first, one per box's request. The outboxes are
+/// copied first, so a request filed since skein's last pass is listed now.
 pub fn list(sandbox: &str) -> Result<Vec<Request>, String> {
     crate::place::standing_in(sandbox)?;
-    // The queue says what was ASKED; the host says what was DECIDED, and where they disagree the
-    // host wins outright. A box can rewrite its own file after approval — changing the packages,
-    // or setting the state back to `pending` to be asked about again — and neither reaches here.
+    copy_every_box();
     Ok(decided_over(queued()))
 }
 
-/// The host's decision wins over the box's copy of it, request by request.
+/// The host's decision wins over the box's copy of it, request by request, and a request the box
+/// withdrew or replaced while it waited reads `withdrawn` or `superseded`.
 ///
-/// Separate and pure because it is the rule, not a detail of reading: the queue says what was
-/// ASKED and the host says what was DECIDED, and a box that rewrites its own file after approval —
-/// changing the packages, or setting the state back to `pending` to be asked again — must not
-/// reach anything downstream of this.
+/// Separate and pure because it is the rule, not a detail of reading: the copy says what was
+/// ASKED and the host says what was DECIDED.
 fn decided_over(asked: Vec<Request>) -> Vec<Request> {
     asked
         .into_iter()
@@ -316,9 +536,48 @@ fn decided_over(asked: Vec<Request>) -> Vec<Request> {
                 host.why = asked.why;
                 host
             }
-            None => undecided(asked),
+            None => {
+                let ended = crate::outbox::ended(&asked.box_name, &asked.id);
+                let mut r = undecided(asked);
+                if let Some(e) = ended {
+                    r.state = e.state;
+                    r.decided = e.at;
+                }
+                r
+            }
         })
         .collect()
+}
+
+/// Two requests ask the same thing when they name one manager and one set of packages, in any
+/// order and however often.
+fn same_ask(a: &Request, b: &Request) -> bool {
+    fn set(r: &Request) -> std::collections::BTreeSet<&str> {
+        r.packages.iter().map(String::as_str).collect()
+    }
+    a.kind == b.kind && set(a) == set(b)
+}
+
+/// **The cards the Inbox draws: one per ask, naming every box that asked** (SKEIN-1517, slice 7).
+///
+/// Waiting requests for the same packages from several boxes are one decision for the whole fleet,
+/// since an install is for every box. The oldest is the card, and the other boxes are in
+/// [`Request::also`]; a press on the card answers each of them ([`decide`]). A request that is not
+/// waiting is its own row, as it was.
+pub fn merged_cards(all: Vec<Request>) -> Vec<Request> {
+    let mut out: Vec<Request> = Vec::new();
+    for r in all {
+        if r.is_pending() {
+            if let Some(card) = out.iter_mut().find(|c| c.is_pending() && same_ask(c, &r)) {
+                if r.box_name != card.box_name && !card.also.contains(&r.box_name) {
+                    card.also.push(r.box_name);
+                }
+                continue;
+            }
+        }
+        out.push(r);
+    }
+    out
 }
 
 /// A request the host has not answered, as it is allowed to describe itself (SKEIN-931).
@@ -341,44 +600,6 @@ fn undecided(mut asked: Request) -> Request {
     asked.decided = String::new();
     asked.log = String::new();
     asked
-}
-
-/// The script that records a decision against a request.
-///
-/// Split out from [`decide`] so the shape can be asserted without a sandbox: this writes into a
-/// file a box can also write, so it must never do so by shelling a value in unquoted.
-///
-/// `box_name` is a path component now that the queue is per box, so it is quoted for the same
-/// reason the id is — and refused before it gets here, by [`Request::problem`], for the same reason
-/// too. It comes from the artifact, which took it from the directory the request was read out of.
-///
-/// **It reads the request from its stdin, never from `$f`**, and so does [`log_script`]
-/// (SKEIN-1406). `jq "$f"` follows a link the box put there, and what it read would be written
-/// back into the box's own drop-box. [`courtesy`] reads the file by `boxfile`'s rules and feeds it
-/// in; the script names `$f` only to replace it, and `mv` replaces a link rather than writing
-/// through it.
-fn decision_script(box_name: &str, id: &str, state: &str, remember: bool) -> String {
-    format!(
-        "f={}/{}/{}.json; [ -f \"$f\" ] || {{ echo 'no such request' >&2; exit 1; }}; \
-         t=$(mktemp \"$(dirname \"$f\")/.tmp.XXXXXX\") || exit 1; \
-         jq --arg s {} --argjson r {} --arg d \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" \
-            '.state=$s | .remember=$r | .decided=$d' >\"$t\" \
-           && mv -f \"$t\" \"$f\" || {{ rm -f \"$t\"; exit 1; }}",
-        sh_quote(&requests_dir()),
-        sh_quote(box_name),
-        // Validated by the caller *and* quoted here — and the `.trim_matches('\'')` that used to
-        // sit on this line took the quotes back off, so the sentence above about never shelling a
-        // value in unquoted described the one line that did. The id is written by a box.
-        //
-        // Why the quoting is sound as written: `f=` takes a single word, and the shell joins
-        // adjacent quoted and unquoted pieces into one. `'<dir>'/'<id>'.json` is that word, and its
-        // only unquoted parts are this module's own literals — a slash and `.json`. Every byte
-        // either value contributed sits inside single quotes, where nothing is expanded at all;
-        // `sh_quote` is what keeps that true of an id containing a quote of its own.
-        sh_quote(id),
-        sh_quote(state),
-        if remember { "true" } else { "false" },
-    )
 }
 
 /// Where the fleet's decisions live: on the **host**, one file per request, under the box that
@@ -464,44 +685,86 @@ pub fn decision(box_name: &str, id: &str) -> Option<Request> {
         .map(|(_, found)| found)
 }
 
-/// Approve or deny **the request the caller was looking at**. Approving does not install —
-/// [`install`] does, so the cockpit can answer immediately and the wait for apt belongs to it.
+/// Approve or deny **the request the caller was looking at**, and every other box's request for
+/// the same packages that still waits: the card names them all ([`merged_cards`]). Approving does
+/// not install — [`install`] does, so the cockpit can answer immediately and the wait for apt
+/// belongs to it. Returns each request decided, the card's first.
 ///
-/// `rendered` is not a convenience and not an optimisation: it is the request as it was shown to
-/// the person who clicked, and it is what gets approved. The rule "the approving side writes the
-/// artifact" is necessary and was never sufficient, because the artifact used to be written from a
-/// **re-read by id** — which moved the window from approve-to-install (machine scale) out to
-/// render-to-click (human scale, seconds to minutes). Larger, not smaller. So the approving side
-/// keeps the bytes it rendered and acts on those, and does not re-open the file at all.
+/// `rendered` is the request as it was shown to the person who clicked, and it is checked against
+/// skein's copy of that request, never the box's file: the copy cannot change, and what is approved
+/// must be what was seen. The outboxes are copied first, so a withdrawal or a replacement a box
+/// filed is read, and the check and the record are written under the lock a withdrawal is copied
+/// under (`outbox::with_requests_lock`), so of the two the first wins and the other is refused (§4
+/// of `docs/designs/one-outbox.md`).
 ///
-/// A decision is made **once**. A second call for the same id is refused rather than overwriting,
-/// so a box cannot get a fresh decision by resurrecting a request under an id already answered.
-/// **Including when skein cannot read the decision it may already have made** (SKEIN-418) — see the
-/// refusal below for why that direction is the safe one.
-pub fn decide(
-    sandbox: &str,
+/// A decision is made **once**. A second call for the same id is refused rather than overwriting.
+/// **Including when skein cannot read the decision it may already have made** (SKEIN-418) — see
+/// the refusal in `decide_once` for why that direction is the safe one.
+pub fn decide(rendered: &Request, approve: bool, remember: bool) -> Result<Vec<Request>, String> {
+    if let Some(why) = rendered.problem() {
+        return Err(format!("refusing to act on this request: {why}"));
+    }
+    let name = crate::util::Name::checked(&rendered.box_name)?;
+    copy_every_box();
+    let card = crate::outbox::with_requests_lock(&name, || {
+        decide_locked(&name, rendered, approve, remember)
+    })?;
+    let mut done = vec![card.clone()];
+    let others: Vec<Request> = decided_over(queued())
+        .into_iter()
+        .filter(|r| r.is_pending() && same_ask(r, &card))
+        .filter(|r| !(r.box_name == card.box_name && r.id == card.id))
+        .collect();
+    for other in others {
+        let Some(oname) = crate::util::Name::new(&other.box_name) else {
+            continue;
+        };
+        match crate::outbox::with_requests_lock(&oname, || {
+            decide_locked(&oname, &other, approve, remember)
+        }) {
+            Ok(r) => done.push(r),
+            Err(e) => eprintln!(
+                "skein: {oname}'s package request {} was not answered with {}'s: {e}",
+                other.id, card.box_name
+            ),
+        }
+    }
+    Ok(done)
+}
+
+/// [`decide`] for one request, under its box's copy lock.
+fn decide_locked(
+    name: &crate::util::Name,
     rendered: &Request,
     approve: bool,
     remember: bool,
 ) -> Result<Request, String> {
-    if let Some(why) = rendered.problem() {
-        return Err(format!("refusing to act on this request: {why}"));
+    let current = copied_requests(name.as_str())
+        .into_iter()
+        .find(|r| r.id == rendered.id)
+        .ok_or_else(|| format!("{name} has no package request {}", rendered.id))?;
+    if let Some(e) = crate::outbox::ended(name.as_str(), &current.id) {
+        return Err(match e.state.as_str() {
+            "withdrawn" => format!(
+                "{name} withdrew this request at {}. Nothing was installed.",
+                crate::mailbox::stamp_of(&e.at)
+            ),
+            _ => format!(
+                "{name} replaced this request with {} at {}. Look at it again.",
+                e.by,
+                crate::mailbox::stamp_of(&e.at)
+            ),
+        });
     }
-    decide_once(sandbox, rendered, approve, remember, None)
-}
-
-/// Deny a request **because of what it asks for**, and say why, to the box and on the record.
-///
-/// For skein's own decisions, where nobody pressed a button: a browser request that is not a
-/// browser and a Playwright version is answered `denied: <why>` (SKEIN-1341). The request is
-/// refused precisely because [`Request::problem`] objects to it, so that check is not made here;
-/// the box and the id still have to be names, because they are paths.
-pub fn refuse(sandbox: &str, rendered: &Request, why: &str) -> Result<Request, String> {
-    decide_once(sandbox, rendered, false, false, Some(why))
+    if current.kind != rendered.kind || current.packages != rendered.packages {
+        return Err(format!(
+            "{name}'s request has changed since this page drew it. Look at it again."
+        ));
+    }
+    decide_once(&current, approve, remember, None)
 }
 
 fn decide_once(
-    sandbox: &str,
     rendered: &Request,
     approve: bool,
     remember: bool,
@@ -544,18 +807,20 @@ fn decide_once(
     decided.remember = approve && remember;
     decided.decided = chrono::Utc::now().to_rfc3339();
     decided.log = why.unwrap_or_default().to_string();
+    decided.also = Vec::new();
     // The record and its answer under the box's inbox lock, so a pass over the inbox never writes
     // an answer read from the record before this one (`mailbox::with_inbox_lock`).
     crate::mailbox::with_inbox_lock(&rendered.box_name, || {
         write_decision(&path, &decided)?;
 
         // The answer the box can believe (SKEIN-1142), worded as the owner approved it: an approval
-        // here is "granted" to the box, the word its write requests get too. One message in its own
-        // read-only inbox, best-effort for `gitgate::decide`'s reason. The install that follows an
-        // approval sends its own answer, `installed` or `not installed: <why>` ([`install_outcome`]).
+        // here is "granted" to the box, the word its write requests get too. One answer in its own
+        // read-only inbox, best-effort: a lost one is put back from the record by `crate::inbox`.
+        // The install that follows an approval sends its own answer, `installed` or
+        // `not installed: <why>` ([`install_outcome`]).
         if let Err(e) = crate::mailbox::send_answer(
             &rendered.box_name,
-            "package",
+            KIND,
             &rendered.id,
             if approve { "granted" } else { "denied" },
             if approve { None } else { why },
@@ -568,21 +833,6 @@ fn decide_once(
         }
         Ok(())
     })?;
-
-    // Courtesy only, and it must stay that way: the box reads its own file to learn what happened,
-    // and skein never reads that answer back. Best-effort because a box that has deleted or locked
-    // its request has told skein nothing skein needs — the decision above is the record.
-    courtesy(
-        sandbox,
-        &rendered.box_name,
-        &rendered.id,
-        &decision_script(
-            &rendered.box_name,
-            &rendered.id,
-            &decided.state,
-            decided.remember,
-        ),
-    );
     Ok(decided)
 }
 
@@ -617,42 +867,6 @@ pub fn install_script(kind: &str, packages: &[String]) -> String {
     format!(
         "{PACKAGE_INSTALL_SH}\nlog=$(mktemp); {install} \"$log\" {names}; rc=$?; \
          tail -n 25 \"$log\"; rm -f \"$log\"; exit $rc"
-    )
-}
-
-/// Run one of the scripts that write back into a box's own request, [`decision_script`] or
-/// [`log_script`], with the request it rewrites on its stdin. Best-effort, like the write itself.
-///
-/// The request is read here, by `boxfile::read_in`'s rules, so that a link, a FIFO or an oversized
-/// file the box swapped in after it was listed is never read by anything (SKEIN-1406); such a file
-/// gets no courtesy copy.
-fn courtesy(sandbox: &str, box_name: &str, id: &str, script: &str) {
-    if let Ok(own) = crate::boxfile::read_in(
-        std::path::Path::new(&box_requests_dir(box_name)),
-        &format!("{id}.json"),
-        crate::boxfile::DROP_BOX_CAP,
-    ) {
-        let _ = own_sandbox(sandbox).attempt(script, own.as_bytes(), Duration::from_secs(30));
-    }
-}
-
-/// The script that carries an install's outcome back to the box's own copy of its request.
-///
-/// Split out for the same reason as [`decision_script`], and it was the one that was not: this is
-/// the second script in this module that writes into a file any box can write, so it had the same
-/// unquoted `id` and no test could see it because it had no name. A seam is what makes a shape
-/// assertable, and a shape nobody can assert is one nobody checks.
-fn log_script(box_name: &str, id: &str, state: &str, tail: &str) -> String {
-    format!(
-        "f={}/{}/{}.json; [ -f \"$f\" ] || exit 0; t=$(mktemp \"$(dirname \"$f\")/.tmp.XXXXXX\") || exit 1; \
-         jq --arg s {} --arg l {} '.state=$s | .log=$l' >\"$t\" && mv -f \"$t\" \"$f\" || {{ rm -f \"$t\"; exit 1; }}",
-        sh_quote(&requests_dir()),
-        sh_quote(box_name),
-        // Quoted, and it stays quoted — see [`decision_script`] for why `'<dir>'/'<id>'.json` is
-        // one shell word with nothing expandable in it.
-        sh_quote(id),
-        sh_quote(state),
-        sh_quote(tail),
     )
 }
 
@@ -703,35 +917,58 @@ pub(crate) fn install_outcome_recorded(
     Ok(())
 }
 
-/// The answer this box's inbox should hold for each package request skein has decided, from the
-/// records [`decide`] and [`install`] keep, each with when it was decided (SKEIN-1517): `granted`
-/// for an approval not yet installed, `denied` with its reason, `installed`, or `not-installed`
-/// with the reason [`install_outcome`] gives. `crate::inbox` keeps the inbox equal to these.
+/// The answer this box's inbox should hold for each package request, each with when (SKEIN-1517):
+/// from the records [`decide`] and [`install`] keep, `granted` for an approval not yet installed,
+/// `denied` with its reason, `installed`, or `not-installed` with the reason [`install_outcome`]
+/// gives; and for a request skein copied that has no record, `withdrawn` or `superseded` once the
+/// box ended it, and `received` until then. `crate::inbox` keeps the inbox equal to these.
 pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::Answers, String)> {
-    crate::mailbox::records::<Request>("substrate", box_name)
-        .into_iter()
-        .filter(|r| id_is_nameable(&r.id))
-        .filter_map(|r| {
-            let (state, why) = match r.state.as_str() {
-                "approved" => ("granted", None),
-                "denied" => ("denied", Some(r.log.clone()).filter(|w| !w.is_empty())),
-                "installed" | "failed" => install_outcome(&r.state, &r.log),
-                _ => return None,
-            };
-            // A reason is one line in an answer, as `send_answer` requires.
-            let why = why.and_then(|w| {
-                w.lines()
-                    .map(str::trim)
-                    .rfind(|l| !l.is_empty())
-                    .map(str::to_string)
-            });
-            let fields = crate::mailbox::Answers {
-                why,
-                ..crate::mailbox::answers_to("package", &r.id, state)
-            };
-            Some((fields, crate::mailbox::stamp_of(&r.decided)))
-        })
-        .collect()
+    let mut out: Vec<(crate::mailbox::Answers, String)> =
+        crate::mailbox::records::<Request>("substrate", box_name)
+            .into_iter()
+            .filter(|r| id_is_nameable(&r.id))
+            .filter_map(|r| {
+                let (state, why) = match r.state.as_str() {
+                    "approved" => ("granted", None),
+                    "denied" => ("denied", Some(r.log.clone()).filter(|w| !w.is_empty())),
+                    "installed" | "failed" => install_outcome(&r.state, &r.log),
+                    _ => return None,
+                };
+                // A reason is one line in an answer, as `send_answer` requires.
+                let why = why.and_then(|w| {
+                    w.lines()
+                        .map(str::trim)
+                        .rfind(|l| !l.is_empty())
+                        .map(str::to_string)
+                });
+                let fields = crate::mailbox::Answers {
+                    why,
+                    ..crate::mailbox::answers_to(KIND, &r.id, state)
+                };
+                Some((fields, crate::mailbox::stamp_of(&r.decided)))
+            })
+            .collect();
+    let name = box_name.as_str();
+    for c in crate::outbox::copied(name) {
+        let id = c.envelope.id.clone();
+        if request_of(name, &c.envelope).is_err() || out.iter().any(|(a, _)| a.request == id) {
+            continue;
+        }
+        out.push(match crate::outbox::ended(name, &id) {
+            Some(e) => (
+                crate::mailbox::Answers {
+                    by: Some(e.by),
+                    ..crate::mailbox::answers_to(KIND, &id, &e.state)
+                },
+                crate::mailbox::stamp_of(&e.at),
+            ),
+            None => (
+                crate::mailbox::answers_to(KIND, &id, "received"),
+                crate::mailbox::stamp_of(&c.copied),
+            ),
+        });
+    }
+    out
 }
 
 /// Install an approved request, then record the outcome on it.
@@ -980,16 +1217,9 @@ fn install_leased(sandbox: &str, box_name: &str, id: &str) -> Result<Request, No
     let mut done = req.clone();
     done.state = state.into();
     done.log = tail.clone();
-    // Under the box's inbox lock, for `decide`'s reason: this is the write a pass raced.
+    // Under the box's inbox lock, for `decide`'s reason: this is the write a pass raced. The
+    // box reads why its install failed in its inbox answer, `not installed: <why>`.
     crate::mailbox::with_inbox_lock(&req.box_name, || install_outcome_recorded(&path, &done))?;
-    // Then the box's own copy, so an agent can read why its install failed. Courtesy, best-effort,
-    // and never read back.
-    courtesy(
-        sandbox,
-        &req.box_name,
-        id,
-        &log_script(&req.box_name, id, state, &tail),
-    );
 
     // Recorded only once it actually installed. Recording on approval would put a package that
     // apt could not find into every future launch, where it fails again and takes the rest of the
@@ -1009,18 +1239,22 @@ fn install_leased(sandbox: &str, box_name: &str, id: &str) -> Result<Request, No
     }
 }
 
-/// Everything the fleet has been asked for, for the cockpit.
+/// Everything the fleet has been asked for, for the cockpit: one card per ask ([`merged_cards`]).
 pub fn fleet_requests() -> Vec<Request> {
     // An unreachable sandbox reads as an empty queue rather than an error: this is polled beside
     // the board, and a fleet that is down should not paint the panel red about packages.
-    list(&crate::place::fleet_sandbox()).unwrap_or_default()
+    merged_cards(list(&crate::place::fleet_sandbox()).unwrap_or_default())
 }
 
-/// Approve a request and install it, or deny it. Returns once the *decision* is recorded; the
-/// install that follows an approval is left to the caller to run, because apt takes minutes and
-/// nothing about the answer should wait for it.
-pub fn fleet_decide(rendered: &Request, approve: bool, remember: bool) -> Result<Request, String> {
-    decide(&crate::place::fleet_sandbox(), rendered, approve, remember)
+/// Approve a card's requests, or deny them ([`decide`]). Returns once the *decisions* are
+/// recorded, the card's first; the installs that follow an approval are left to the caller to
+/// run, because apt takes minutes and nothing about the answer should wait for it.
+pub fn fleet_decide(
+    rendered: &Request,
+    approve: bool,
+    remember: bool,
+) -> Result<Vec<Request>, String> {
+    decide(rendered, approve, remember)
 }
 
 /// Run the install for an already-approved request.
@@ -1179,7 +1413,7 @@ mod tests {
                 id: id.into(),
                 ..req("apt", &["libnss3"])
             };
-            decide("no-such-sandbox", &rendered, true, false).expect("decided");
+            decided(&rendered, true, false).expect("decided");
             assert_eq!(
                 answers_for(&home, id),
                 vec![(
@@ -1296,7 +1530,7 @@ mod tests {
             id: id.into(),
             ..req("apt", &["libnss3"])
         };
-        decide("no-such-sandbox", &rendered, true, false).expect("decided");
+        decided(&rendered, true, false).expect("decided");
         assert_eq!(installs_run(&installs), 0, "deciding installs nothing");
 
         let said = install_granted("skein-fleet");
@@ -1312,6 +1546,193 @@ mod tests {
 
         install_granted("skein-fleet");
         assert_eq!(installs_run(&installs), 1, "a second pass installs nothing");
+    }
+
+    /// File `body` as `id` in `box_name`'s outbox, the way the launcher and `skein_withdraw` write
+    /// an envelope.
+    fn envelope(box_name: &str, id: &str, kind: &str, extra: serde_json::Value) {
+        let name = crate::util::Name::new(box_name).unwrap();
+        let mut e = serde_json::json!({"schema": 1, "id": id, "kind": kind,
+                                       "at": "2026-12-15T10:00:00Z"});
+        for (k, v) in extra.as_object().unwrap() {
+            e[k] = v.clone();
+        }
+        crate::outbox::file_for(&name, id, e.to_string().as_bytes()).unwrap();
+    }
+
+    fn libnss3() -> serde_json::Value {
+        serde_json::json!({"body": {"manager": "apt", "packages": ["libnss3"], "why": "chromium"}})
+    }
+
+    /// **Two boxes asking for one package make one card, and one press gives each box its own
+    /// `installed`** (SKEIN-1517, slice 7).
+    ///
+    /// Each box files a `package` envelope in its own outbox; the outbox pass that judges every
+    /// kind copies both and tells each `received`. The Inbox draws one card naming both boxes, the
+    /// owner approves it once, and the install pass installs each box's grant, so each box's inbox
+    /// reads `installed` for its own request and nothing for the other's.
+    ///
+    /// What would make it fail: `merged_cards` not merging (two cards, two rows); `decide`
+    /// answering the card's request alone (`api` stays `received`, and nothing installs it);
+    /// `inbox::copy_box` not dispatching a package envelope to `judge` (both are refused, and no
+    /// card is drawn).
+    #[test]
+    fn two_boxes_asking_for_one_package_make_one_card_and_two_installed_answers() {
+        let (_g, home, _env, _crossing, installs) = counting_installs("0");
+        for (b, id) in [("web-main", "p-0000aaa1"), ("api", "p-0000aaa2")] {
+            std::fs::create_dir_all(home.join(format!("boxes/{b}/inbox"))).unwrap();
+            envelope(b, id, KIND, libnss3());
+        }
+        assert_eq!(crate::inbox::read_outboxes(), Vec::<String>::new());
+        assert_eq!(
+            answers_for(&home, "p-0000aaa"),
+            vec![
+                (
+                    "api".to_string(),
+                    "package request p-0000aaa2, received: it waits for the owner in the Inbox"
+                        .to_string()
+                ),
+                (
+                    "web-main".to_string(),
+                    "package request p-0000aaa1, received: it waits for the owner in the Inbox"
+                        .to_string()
+                ),
+            ]
+        );
+
+        let cards: Vec<Request> = merged_cards(list("skein-fleet").unwrap())
+            .into_iter()
+            .filter(|c| c.is_pending())
+            .collect();
+        assert_eq!(cards.len(), 1, "one card for one ask: {cards:?}");
+        assert_eq!(
+            (cards[0].box_name.as_str(), cards[0].also.clone()),
+            ("web-main", vec!["api".to_string()]),
+            "the card names every box that asked: {cards:?}"
+        );
+        let rows =
+            crate::queue::decisions(Vec::new(), cards.clone(), Vec::new(), &Default::default());
+        assert_eq!(rows.len(), 1, "one row in the Inbox");
+        assert_eq!(rows[0].headline, "apt: libnss3 (also asked by api)");
+
+        let done = decide(&cards[0], true, false).expect("approved");
+        assert_eq!(
+            done.iter()
+                .map(|r| (r.box_name.as_str(), r.state.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("web-main", "approved"), ("api", "approved")]
+        );
+        install_granted("skein-fleet");
+        assert_eq!(installs_run(&installs), 2, "each box's grant is installed");
+        assert_eq!(
+            answers_for(&home, "p-0000aaa"),
+            vec![
+                (
+                    "api".to_string(),
+                    "package request p-0000aaa2, installed".to_string()
+                ),
+                (
+                    "web-main".to_string(),
+                    "package request p-0000aaa1, installed".to_string()
+                ),
+            ]
+        );
+    }
+
+    /// **A box takes back a waiting package request, replaces one, and cannot take back one the
+    /// owner granted** (SKEIN-1517, §4 of the design).
+    ///
+    /// A withdrawn request leaves the Inbox, reads `withdrawn` naming the withdrawal, and a press on
+    /// it is refused saying the box withdrew it. A request that supersedes a waiting one takes its
+    /// place, and the old one reads `superseded`. A withdrawal of a granted request is refused, with
+    /// the grant named, and the grant stands.
+    ///
+    /// What would make it fail: `judge` ignoring `withdraws` (the card stays and the press goes
+    /// through); `judge` taking a named supersede as `Take::New` (two cards wait); `judge` taking a
+    /// withdrawal of a granted request (the box is told `withdrawn` over a package it has).
+    #[test]
+    fn a_box_withdraws_or_replaces_a_waiting_package_request_and_not_a_granted_one() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let web = crate::util::Name::new("web-main").unwrap();
+        let state = |id: &str| {
+            decided_over(queued())
+                .into_iter()
+                .find(|r| r.id == id)
+                .map(|r| r.state)
+        };
+
+        envelope("web-main", "p-1", KIND, libnss3());
+        copy_box(&web).unwrap();
+        let shown = decided_over(queued()).remove(0);
+        envelope(
+            "web-main",
+            "x-1",
+            "withdraw",
+            serde_json::json!({"withdraws": "p-1"}),
+        );
+        copy_box(&web).unwrap();
+        assert_eq!(state("p-1").as_deref(), Some("withdrawn"));
+        let refused = decide(&shown, true, true).expect_err("a withdrawn request was approved");
+        assert!(
+            refused.contains("web-main withdrew this request"),
+            "{refused}"
+        );
+        assert!(decision("web-main", "p-1").is_none());
+
+        envelope("web-main", "p-2", KIND, libnss3());
+        copy_box(&web).unwrap();
+        let mut again = libnss3();
+        again["supersedes"] = "p-2".into();
+        envelope("web-main", "p-3", KIND, again);
+        copy_box(&web).unwrap();
+        assert_eq!(state("p-2").as_deref(), Some("superseded"));
+        assert_eq!(state("p-3").as_deref(), Some("pending"));
+        assert_eq!(
+            merged_cards(decided_over(queued()))
+                .iter()
+                .filter(|r| r.is_pending())
+                .count(),
+            1
+        );
+
+        let card = decided_over(queued())
+            .into_iter()
+            .find(|r| r.id == "p-3")
+            .unwrap();
+        decide(&card, true, true).expect("granted");
+        envelope(
+            "web-main",
+            "x-3",
+            "withdraw",
+            serde_json::json!({"withdraws": "p-3"}),
+        );
+        copy_box(&web).unwrap();
+        assert_eq!(state("p-3").as_deref(), Some("approved"));
+        let why = crate::outbox::refused("web-main")
+            .into_iter()
+            .find(|(id, _, _)| id == "x-3")
+            .map(|(_, r, _)| r)
+            .expect("the late withdrawal was refused");
+        assert_eq!(why.queue, "withdraw");
+        assert!(why.why.contains("already granted"), "{}", why.why);
+        let answers: Vec<(String, String)> = recorded_answers(&web)
+            .into_iter()
+            .map(|(a, _)| (a.request, a.state))
+            .collect();
+        for want in [
+            ("p-1", "withdrawn"),
+            ("p-2", "superseded"),
+            ("p-3", "granted"),
+        ] {
+            assert!(
+                answers.contains(&(want.0.to_string(), want.1.to_string())),
+                "{want:?} in {answers:?}"
+            );
+        }
     }
 
     /// **A pass whose install cannot be run leaves the grant standing, and the next pass that can
@@ -1332,7 +1753,7 @@ mod tests {
             id: id.into(),
             ..req("apt", &["libnss3"])
         };
-        decide("no-such-sandbox", &rendered, true, false).expect("decided");
+        decided(&rendered, true, false).expect("decided");
         let granted = vec![(
             "web-main".to_string(),
             format!("package request {id}, granted"),
@@ -1383,7 +1804,7 @@ mod tests {
             id: id.into(),
             ..req("apt", &["libnss3"])
         };
-        decide("no-such-sandbox", &rendered, true, false).expect("decided");
+        decided(&rendered, true, false).expect("decided");
 
         let start = std::sync::Arc::new(std::sync::Barrier::new(2));
         let press = {
@@ -1439,7 +1860,7 @@ mod tests {
             id: id.into(),
             ..req("apt", &["libnss3"])
         };
-        decide("no-such-sandbox", &rendered, true, false).expect("decided");
+        decided(&rendered, true, false).expect("decided");
 
         {
             // No `>&2` anywhere: everything a real `install_script` failure prints lands on
@@ -1532,7 +1953,7 @@ mod tests {
                 id: id.into(),
                 ..req("apt", &["libnss3"])
             };
-            decide("no-such-sandbox", &rendered, approve, false).expect("decided");
+            decided(&rendered, approve, false).expect("decided");
             let now = inbox_messages(&home);
             let mine: Vec<_> = now
                 .iter()
@@ -1556,6 +1977,26 @@ mod tests {
             "{:?}",
             inbox_messages(&home)
         );
+    }
+
+    /// File `r` as its box's `package` envelope in its outbox, the way the launcher writes it, and
+    /// run the copy pass that reads it.
+    fn filed(r: &Request) {
+        let name = crate::util::Name::new(&r.box_name).unwrap();
+        let envelope = serde_json::json!({"schema": 1, "id": r.id, "kind": KIND, "at": r.asked,
+            "body": {"manager": r.kind, "packages": r.packages, "why": r.why}});
+        crate::outbox::file_for(&name, &r.id, envelope.to_string().as_bytes()).unwrap();
+        copy_box(&name).unwrap();
+    }
+
+    /// The owner's press on `r`: filed first unless skein holds it or it could not be filed at
+    /// all, then [`decide`], and the decision on `r` itself.
+    fn decided(r: &Request, approve: bool, remember: bool) -> Result<Request, String> {
+        let held = crate::outbox::copies_dir(&r.box_name).join(format!("{}.json", r.id));
+        if r.problem().is_none() && !held.exists() {
+            filed(r);
+        }
+        decide(r, approve, remember).map(|v| v.into_iter().next().unwrap())
     }
 
     fn req(kind: &str, packages: &[&str]) -> Request {
@@ -1590,7 +2031,7 @@ mod tests {
             id: id.into(),
             ..req("apt", &["libnss3"])
         };
-        decide("no-such-sandbox", &rendered, true, false).expect("decided");
+        decided(&rendered, true, false).expect("decided");
         let web = |body: String| vec![("web-main".to_string(), body)];
         assert_eq!(
             answers_for(&home, id),
@@ -1662,32 +2103,29 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &home);
-        // `decide` builds the box-side script out of `requests_dir()`, which reads
-        // `$SKEIN_FLEET_ROOT` — and unset, that is `/boxes`, the live fleet on any machine running
-        // skein. Nothing here asserts the root, so the fixture only has to be somewhere that is
-        // not somebody's infrastructure.
+        // The outbox is under `$SKEIN_FLEET_ROOT` — and unset, that is `/boxes`, the live fleet on
+        // any machine running skein.
         std::env::set_var("SKEIN_FLEET_ROOT", home.join("fleet"));
 
         let rendered = req("apt", &["libnss3"]);
-        // No sandbox here, so the courtesy write-back into the box's file fails and is ignored —
-        // which is itself the point: the decision does not depend on the box's file at all.
-        let decided = decide("no-such-sandbox", &rendered, true, true).expect("decided");
-        assert_eq!(decided.state, "approved");
-        assert_eq!(decided.packages, vec!["libnss3".to_string()]);
-
-        // The box now rewrites its own request to name something else. Everything downstream still
-        // sees what was approved.
-        let swapped = Request {
-            packages: vec!["evil".into()],
-            state: "pending".into(),
-            ..rendered.clone()
-        };
-        let shown = decided_over(vec![swapped]);
+        filed(&rendered);
+        // The box now rewrites its own envelope to name something else, after skein read it and
+        // before the owner pressed. The press acts on skein's copy, and so does everything after.
+        let outbox = std::path::PathBuf::from(crate::outbox::box_outbox_dir("web-main"));
+        let swapped = std::fs::read_to_string(outbox.join(format!("{}.json", rendered.id)))
+            .unwrap()
+            .replace("libnss3", "evil");
+        std::fs::write(outbox.join(format!("{}.json", rendered.id)), swapped).unwrap();
+        copy_every_box();
+        let done = decided(&rendered, true, true).expect("decided");
+        assert_eq!(done.state, "approved");
+        assert_eq!(done.packages, vec!["libnss3".to_string()]);
+        let shown = decided_over(queued());
         assert_eq!(shown[0].packages, vec!["libnss3".to_string()]);
         assert_eq!(shown[0].state, "approved", "and it cannot ask again");
 
         // A decision is made once, so a resurrected request under a used id gets no second answer.
-        let again = decide("no-such-sandbox", &rendered, true, true);
+        let again = decided(&rendered, true, true);
         assert!(
             again.unwrap_err().contains("already"),
             "a second decision on one id must be refused"
@@ -1714,7 +2152,7 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
 
         let rendered = req("apt", &["libnss3"]);
-        decide("no-such-sandbox", &rendered, false, false).expect("decided");
+        decided(&rendered, false, false).expect("decided");
         let asked = Request {
             why: "chromium needs it to start".into(),
             ..rendered.clone()
@@ -1747,7 +2185,7 @@ mod tests {
             packages: vec!["evil".into()],
             ..mine.clone()
         };
-        decide("no-such-sandbox", &mine, true, true).expect("web-main's request is decided");
+        decided(&mine, true, true).expect("web-main's request is decided");
 
         let shown = decided_over(vec![mine.clone(), theirs.clone()]);
         assert_eq!(
@@ -1756,7 +2194,7 @@ mod tests {
             "web-main's decision was painted over api's request because the two share an id: {:?}",
             shown[1]
         );
-        let answered = decide("no-such-sandbox", &theirs, true, true);
+        let answered = decided(&theirs, true, true);
         assert_eq!(
             answered.map(|d| (d.box_name, d.state)),
             Ok(("api".to_string(), "approved".to_string())),
@@ -1823,8 +2261,7 @@ mod tests {
 
         // And a decision the host really made still wins over the box's copy — this must not
         // become "the queue's state is ignored", only "the queue may not decide".
-        decide("no-such-sandbox", &req("apt", &["libnss3"]), false, false)
-            .expect("the host denies it");
+        decided(&req("apt", &["libnss3"]), false, false).expect("the host denies it");
         assert_eq!(
             decided_over(vec![claimed])[0].state,
             "denied",
@@ -1860,7 +2297,7 @@ mod tests {
         std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         std::fs::write(&legacy, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
 
-        let again = decide("no-such-sandbox", &mine, true, true);
+        let again = decided(&mine, true, true);
         assert!(
             again.as_ref().is_err_and(|e| e.contains("already denied")),
             "a denial recorded before the per-box layout was approved over: {again:?}"
@@ -1870,7 +2307,7 @@ mod tests {
             box_name: "api".into(),
             ..mine.clone()
         };
-        let answered = decide("no-such-sandbox", &theirs, true, true);
+        let answered = decided(&theirs, true, true);
         assert_eq!(
             answered.map(|d| d.state),
             Ok("approved".to_string()),
@@ -1909,7 +2346,7 @@ mod tests {
         std::env::set_var("SKEIN_FLEET_ROOT", home.join("fleet"));
 
         let rendered = req("apt", &["libnss3"]);
-        let denied = decide("no-such-sandbox", &rendered, false, false).expect("decided");
+        let denied = decided(&rendered, false, false).expect("decided");
         assert_eq!(denied.state, "denied");
         let path = decision_path(&rendered.box_name, &rendered.id).expect("the id names a file");
 
@@ -1919,7 +2356,7 @@ mod tests {
         ] {
             std::fs::write(&path, corrupt).unwrap();
 
-            let why = decide("no-such-sandbox", &rendered, true, true).expect_err(
+            let why = decided(&rendered, true, true).expect_err(
                 "a request whose decision skein could not read was approved a second time — a \
                  denial became an approval, and a root install can now run from it",
             );
@@ -1945,7 +2382,7 @@ mod tests {
         // It recovers by itself once the file parses, and the answer that comes back is the one
         // that was given: still denied, and still refusing a second decision.
         std::fs::write(&path, serde_json::to_vec_pretty(&denied).unwrap()).unwrap();
-        let why = decide("no-such-sandbox", &rendered, true, true).unwrap_err();
+        let why = decided(&rendered, true, true).unwrap_err();
         assert!(why.contains("already denied"), "{why}");
 
         std::env::remove_var("SKEIN_FLEET_ROOT");
@@ -2017,198 +2454,75 @@ mod tests {
         assert!(r.problem().is_some());
     }
 
-    #[test]
-    fn one_unparseable_request_does_not_hide_the_others() {
-        let json = r#"[{"id":"a","kind":"apt","packages":["tmux"],"asked":"2026-01-01"},
-                       {"kind":"apt"},
-                       "not an object",
-                       {"id":"b","kind":"npm","packages":["x"],"asked":"2026-01-02"}]"#;
-        let got = parse_requests(json);
-        assert_eq!(got.len(), 2, "the two good entries survive: {got:?}");
-        assert_eq!(got[0].id, "a", "oldest first");
-        assert_eq!(got[1].id, "b");
-    }
-
-    #[test]
-    fn an_empty_queue_reads_as_nothing_pending_rather_than_a_failure() {
-        assert!(parse_requests("[]").is_empty());
-        assert!(parse_requests("").is_empty());
-    }
-
-    /// **Who a request is from is the directory it is in, and the field is not asked.**
+    /// **Who a request is from is the outbox it is in, and nothing in the envelope is asked.**
     ///
-    /// The queue was one shared read-write directory, so `box` was whatever the requester typed
-    /// into its own file and `$SKEIN_BOX` was the only thing standing against a box filing under a
-    /// neighbour's name — an environment variable of a process the box owns. It is per box now, and
-    /// this runs [`queued`] over a real directory tree to settle that the reader takes the
-    /// name from the path: the first request *lies* in its file, and must come back attributed to
-    /// the directory it was found in.
+    /// Each box's outbox is the one directory the launcher binds writable into that box, so the
+    /// reader takes the name from the directory. An envelope cannot even say a box: its body has
+    /// no such field, and a `box` written into it is ignored. A request left in the old drop-box
+    /// root, from before it was split per box, is never read: nothing can say which box wrote it.
     ///
-    /// The last case is a file directly under the queue root — one filed before the split. It comes
-    /// back with no box at all and [`Request::problem`] refuses it, which is the honest answer:
-    /// nothing can say now which box wrote it, and dropping it silently would leave the box that
-    /// filed it waiting on an approval nobody was ever shown.
+    /// What would make it fail: [`queued`] reading a box out of the envelope (the first request
+    /// would come back as `api`'s), or [`carry_old_requests`] reaching past the box's own
+    /// directory into the queue root.
     #[test]
-    fn the_box_a_request_is_from_is_the_directory_it_is_in() {
+    fn the_box_a_request_is_from_is_the_outbox_it_is_in() {
         let _g = crate::testutil::env_lock();
-        let root = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_FLEET_ROOT", &*root);
-        let queue = std::path::Path::new(&requests_dir()).to_path_buf();
-        for (dir, name, body) in [
-            (
-                queue.join("web-main"),
-                "a.json",
-                r#"{"id":"a","box":"api","kind":"apt","packages":["tmux"],"asked":"2026-01-01"}"#,
-            ),
-            (
-                queue.join("api"),
-                "b.json",
-                r#"{"id":"b","box":"api","kind":"apt","packages":["jq"],"asked":"2026-01-02"}"#,
-            ),
-            (
-                queue.clone(),
-                "c.json",
-                r#"{"id":"c","box":"web-main","kind":"apt","packages":["rg"],"asked":"2026-01-03"}"#,
-            ),
-        ] {
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(name), body).unwrap();
-        }
-        // A box can write anything into its own file, an array included, and one of those must not
-        // take the panel away from every other box.
-        std::fs::write(queue.join("web-main/arr.json"), "[1,2]").unwrap();
-
-        let got = queued();
-        let by = |id: &str| {
-            got.iter()
-                .find(|r| r.id == id)
-                .unwrap_or_else(|| panic!("no request {id} in {got:?}"))
-                .clone()
-        };
-        assert_eq!(got.len(), 3, "one request per readable file: {got:?}");
-        assert_eq!(
-            by("a").box_name,
-            "web-main",
-            "the request said `api` and was found in `web-main`; the path is what says who filed it"
-        );
-        assert_eq!(by("b").box_name, "api");
-        assert_eq!(
-            by("c").box_name,
-            "",
-            "a request from before the split has no directory to be attributed by"
-        );
-        assert!(
-            by("c").problem().is_some(),
-            "an unattributable request must not be actionable"
-        );
-        assert!(by("a").problem().is_none(), "{:?}", by("a").problem());
-        // Put back, because the env lock serialises the tests that take it and does not
-        // restore what one of them changed: a `$SKEIN_FLEET_ROOT` left set makes every
-        // later test that reads the DEFAULT read this one's temp directory instead.
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-    }
-
-    /// **The write-back into a box's own request never reads a link the box put there**
-    /// (SKEIN-1406). The decision is recorded on the host first; then the box's copy is rewritten
-    /// as a courtesy, by a script that writes inside the box's drop-box. If that script, or what
-    /// feeds it, read the request by its path, a box that swapped its request for a link after it
-    /// was listed would get the link's target, which skein-server can read and the box cannot,
-    /// written back to it as a regular file.
-    ///
-    /// Two halves, each with its own sabotage, both watched failing:
-    /// * the courtesy as decide runs it, over a link: fails if `O_NOFOLLOW` is dropped from
-    ///   `boxfile::open`, because the target is read, fed in, and written back;
-    /// * the script alone, handed a harmless request on its stdin while a link sits at the path,
-    ///   which is the swap landing after the read: fails if `jq` is given `"$f"` again, because
-    ///   it then reads the link instead of its stdin.
-    #[test]
-    fn the_write_back_into_a_boxs_request_never_reads_a_link_it_planted() {
-        if std::process::Command::new("sh")
-            .args(["-c", "command -v jq >/dev/null"])
-            .status()
-            .map(|s| !s.success())
-            .unwrap_or(true)
-        {
-            crate::testutil::skip("no jq, so the write-back script cannot run at all");
-            return;
-        }
-        let _lock = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
-        let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
-            .set("SKEIN_FLEET_ROOT", fleet.as_ref() as &std::path::Path);
-        let _real = crate::place::seam::real_crossings();
-        let dir = std::path::PathBuf::from(box_requests_dir("web-main"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let secret = home.join("private.json");
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        for (b, id, body) in [
+            (
+                "web-main",
+                "a",
+                r#"{"box":"api","manager":"apt","packages":["tmux"]}"#,
+            ),
+            ("api", "b", r#"{"manager":"apt","packages":["jq"]}"#),
+        ] {
+            let name = crate::util::Name::new(b).unwrap();
+            let text = format!(
+                r#"{{"schema":1,"id":"{id}","kind":"package","at":"2026-01-0{}T00:00:00Z","box":"api","body":{body}}}"#,
+                id.len()
+            );
+            crate::outbox::file_for(&name, id, text.as_bytes()).unwrap();
+        }
+        let queue = std::path::PathBuf::from(requests_dir());
+        std::fs::create_dir_all(queue.join("web-main")).unwrap();
         std::fs::write(
-            &secret,
-            r#"{"id":"r1","kind":"apt","packages":["tmux"],"why":"skein-test-not-a-secret"}"#,
+            queue.join("c.json"),
+            r#"{"id":"c","box":"web-main","kind":"apt","packages":["rg"],"asked":"2026-01-03"}"#,
         )
         .unwrap();
-        let file = dir.join("r1.json");
-        let leaked = || {
-            std::fs::read_dir(&dir).unwrap().flatten().any(|e| {
-                std::fs::read_to_string(e.path())
-                    .is_ok_and(|s| s.contains("skein-test-not-a-secret"))
-                    && !std::fs::symlink_metadata(e.path())
-                        .unwrap()
-                        .file_type()
-                        .is_symlink()
-            })
-        };
+        // A box started before it had an outbox files in its old drop-box, and the request is
+        // carried into its outbox, and out of the drop-box, once.
+        std::fs::write(
+            queue.join("web-main/d.json"),
+            r#"{"id":"d","box":"api","kind":"npm","packages":["left-pad"],"asked":"2026-01-04"}"#,
+        )
+        .unwrap();
+        copy_every_box();
 
-        std::os::unix::fs::symlink(&secret, &file).unwrap();
-        courtesy(
-            &crate::place::fleet_sandbox(),
-            "web-main",
-            "r1",
-            &decision_script("web-main", "r1", "approved", true),
-        );
+        let got = queued();
+        let by = |id: &str| got.iter().find(|r| r.id == id).map(|r| r.box_name.clone());
+        assert_eq!(got.len(), 3, "one request per box's envelope: {got:?}");
+        assert_eq!(by("d").as_deref(), Some("web-main"), "{got:?}");
         assert!(
-            !leaked(),
-            "the courtesy write-back read the link and wrote its target into the box's drop-box"
+            !queue.join("web-main/d.json").exists(),
+            "the old file stays"
         );
+        let d = got.iter().find(|r| r.id == "d").unwrap();
+        // The sudo shim never wrote a `why`, and such a request is carried, not refused.
+        assert_eq!((d.kind.as_str(), d.why.as_str()), ("npm", ""), "{d:?}");
+        assert_eq!(
+            by("a").as_deref(),
+            Some("web-main"),
+            "the envelope said `api` and was found in `web-main`'s outbox"
+        );
+        assert_eq!(by("b").as_deref(), Some("api"));
         assert!(
-            std::fs::symlink_metadata(&file)
-                .unwrap()
-                .file_type()
-                .is_symlink(),
-            "a link the write-back refused is left as the box made it"
+            queue.join("c.json").exists() && by("c").is_none(),
+            "a request in the queue root names no box and is neither read nor moved"
         );
-
-        // Both scripts that write back, each over its own fresh link.
-        for script in [
-            decision_script("web-main", "r1", "approved", true),
-            log_script("web-main", "r1", "installed", "apt said something"),
-        ] {
-            let _ = std::fs::remove_file(&file);
-            std::os::unix::fs::symlink(&secret, &file).unwrap();
-            let ran = crate::place::own_sandbox(&crate::place::fleet_sandbox())
-                .attempt(&script, br#"{"id":"r1"}"#, Duration::from_secs(30))
-                .expect("the script ran");
-            assert_eq!(ran.code, 0, "{ran:?}");
-            assert!(
-                !leaked(),
-                "the write-back script read the request by its path, not from its stdin:\n{script}"
-            );
-        }
-
-        // The control: a regular request is rewritten, so the two absences above are the script
-        // refusing a link and not a script that writes nothing.
-        std::fs::remove_file(&file).unwrap();
-        std::fs::write(&file, r#"{"id":"r1"}"#).unwrap();
-        courtesy(
-            &crate::place::fleet_sandbox(),
-            "web-main",
-            "r1",
-            &decision_script("web-main", "r1", "approved", true),
-        );
-        let back: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(back["state"], "approved", "{back}");
-        drop(env);
     }
 
     #[test]
@@ -2274,97 +2588,6 @@ mod tests {
         );
     }
 
-    /// The field a **box** wrote reaches the shell inside quotes.
-    ///
-    /// Named for the id, and that is why it exists beside the test below rather than inside it.
-    /// That one is called "never splices a value in unquoted" and asserts it of `state` — a value
-    /// this module picks from its own literals, which no box has ever been able to influence. It
-    /// therefore passed for as long as `id` was spliced in bare — and `id` is the one field a box
-    /// writes that reaches a shell at all. A test aimed at the safe field is not a weaker version
-    /// of this one.
-    #[test]
-    fn a_request_id_reaches_the_decision_script_only_inside_its_own_quotes() {
-        // Both scripts address the queue through `requests_dir()`, so building one reads
-        // `$SKEIN_FLEET_ROOT`. The value is not what is being asserted — what the box's bytes did
-        // to the script around it is — so any directory that is not the live `/boxes` will do, and
-        // the env lock is what keeps this pin from landing in a neighbour's test.
-        let _g = crate::testutil::env_lock();
-        let root = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_FLEET_ROOT", &*root);
-        let nasty = "20260812-1-1'; touch /tmp/skein-pwned; :'$(id)`id`";
-        // The box name is the second value a box's bytes reach these scripts through, since the
-        // queue was split per box and the name became a path component. One at a time, so a hole
-        // in either is attributed rather than covered for by the other.
-        for (box_name, id) in [("web-main", nasty), (nasty, "20260812-1-1")] {
-            for s in [
-                decision_script(box_name, id, "approved", true),
-                log_script(box_name, id, "installed", "apt said something"),
-            ] {
-                let quoted = sh_quote(id);
-                assert!(
-                    s.contains(&format!("/{quoted}.json")),
-                    "the id is the filename and arrives as one single-quoted word: {s}"
-                );
-                assert!(
-                    s.contains(&format!("/{}/", sh_quote(box_name))),
-                    "the box is the directory and arrives as one single-quoted word: {s}"
-                );
-                // Everything the box's values contributed, taken away. What is left is this
-                // module's own script, and none of the box's bytes may survive in it — a bare copy
-                // beside the quoted one is the same hole with a witness.
-                let rest = s.replace(&sh_quote(nasty), "");
-                assert!(
-                    !rest.contains("touch") && !rest.contains("$(id)") && !rest.contains('`'),
-                    "something arrived outside the quotes it was wrapped in: {rest}"
-                );
-            }
-        }
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-    }
-
-    /// The same property, settled by a shell instead of by reading one.
-    ///
-    /// `$(…)` needs no quote-balancing to work — it expands inside double quotes and inside none,
-    /// and only single quotes stop it — so it is exactly what an unquoted splice costs, and a
-    /// marker file is evidence rather than an argument. Nothing else in either script runs: the
-    /// file the id names does not exist, so both give up on the line after the assignment.
-    #[test]
-    fn a_request_id_cannot_run_a_command_when_a_decision_or_a_log_is_written() {
-        let _g = crate::testutil::env_lock();
-        let dir = crate::testutil::tempdir();
-        // These scripts are RUN, and the first thing each does is stat a path under the fleet root.
-        // Unpinned that is `/boxes/.skein/substrate/requests/…` on the owner's live fleet — the
-        // one queue in the fleet that boxes can write, reached here with a payload designed to be
-        // hostile. The fixture is the same directory the marker files are watched in, so the whole
-        // test acts inside one tree that is deleted when it ends.
-        std::env::set_var("SKEIN_FLEET_ROOT", &*dir);
-        for which in ["decision", "log"] {
-            for field in ["id", "box"] {
-                let marker = dir.join(format!("pwned-{which}-{field}"));
-                let payload = format!("$(touch {})", marker.display());
-                let (box_name, id) = match field {
-                    "id" => ("web-main", payload.as_str()),
-                    _ => (payload.as_str(), "20260812-1-1"),
-                };
-                let script = match which {
-                    "decision" => decision_script(box_name, id, "denied", false),
-                    _ => log_script(box_name, id, "failed", "apt said something"),
-                };
-                let out = std::process::Command::new("sh")
-                    .arg("-c")
-                    .arg(&script)
-                    .current_dir(&*dir)
-                    .output()
-                    .expect("sh");
-                assert!(
-                    !marker.exists(),
-                    "the {field} ran a command while the {which} script was being read:\n{script}\n{out:?}"
-                );
-            }
-        }
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-    }
-
     /// An id is a filename and a shell word, so it is checked as both.
     ///
     /// It used to be checked as neither, quite: "not empty, no slash, no `..`" is a path check, and
@@ -2404,7 +2627,7 @@ mod tests {
             // before it reads anything and before it reaches the sandbox, which is why naming one
             // that does not exist proves the point rather than needing one that does.
             assert!(
-                decide("no-such-sandbox", &r, false, false)
+                decided(&r, false, false)
                     .unwrap_err()
                     .contains("refusing to act"),
                 "{bad:?} must be refused by the call that runs the script, not merely describable"
@@ -2412,32 +2635,33 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_decision_never_splices_a_value_into_the_script_unquoted() {
-        // `decision_script` reads the fleet root to address the queue; the fixture keeps that read
-        // off `/boxes` without changing anything asserted below.
-        let _g = crate::testutil::env_lock();
-        let root = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_FLEET_ROOT", &*root);
-        let s = decision_script("web-main", "20260812-1-1", "approved", true);
-        assert!(s.contains("--arg s 'approved'"), "{s}");
-        assert!(s.contains(".remember=$r"), "{s}");
-        assert!(
-            s.contains("mv -f"),
-            "the request is replaced atomically: {s}"
-        );
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-    }
-
+    /// **Declining to remember is carried into the decision**, and a denial never remembers.
+    ///
+    /// What would make it fail: `decide_once` writing `remember` from the request rather than the
+    /// owner's press (an envelope never carries one, so the request always says true).
     #[test]
     fn declining_to_remember_is_carried_into_the_decision() {
-        // Same read of `$SKEIN_FLEET_ROOT`, same fixture, for the same reason.
         let _g = crate::testutil::env_lock();
-        let root = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_FLEET_ROOT", &*root);
-        assert!(decision_script("b", "a", "approved", false).contains("--argjson r false"));
-        assert!(decision_script("b", "a", "approved", true).contains("--argjson r true"));
-        std::env::remove_var("SKEIN_FLEET_ROOT");
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        for (id, remember, approve) in [
+            ("p-1", false, true),
+            ("p-2", true, true),
+            ("p-3", true, false),
+        ] {
+            let r = Request {
+                id: id.into(),
+                ..req("apt", &["tmux"])
+            };
+            decided(&r, approve, remember).expect("decided");
+            assert_eq!(
+                decision("web-main", id).unwrap().remember,
+                approve && remember,
+                "{id}"
+            );
+        }
     }
 
     /// **One approval is not how a fleet forgets the packages it already approved** (SKEIN-359).

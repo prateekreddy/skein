@@ -51,6 +51,11 @@ pub struct Request {
     /// **As [`list`] returns it, this is the host's**, like `state`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub revoked: String,
+    /// The id of the box's own withdrawal that gave the grant back (SKEIN-1517, slice 8), or empty
+    /// when the owner revoked it. The box's inbox answer carries it as `by`, which is how the box
+    /// tells what it did from what the owner did. **The host's**, like `revoked`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub revoked_by: String,
     /// Why a pending request cannot be granted yet: one sentence for the cockpit, empty when there
     /// is nothing to say. **Set by [`list`] from the host's own state and never read from the
     /// box's file**, which may say anything here.
@@ -94,23 +99,19 @@ pub use crate::state::access::Grant;
 
 /// Every request id skein is willing to act on.
 ///
-/// An id is two things at once and used to be checked as only the first. It is a **filename** —
-/// `<queue>/<id>.json` — so `..` and a slash have to go. It is also a **shell word**, because
-/// [`decision_script`] names that file in a script the host runs, and the old check ("not empty, no
-/// slash, no `..`") left `;`, `$`, a backtick, a pipe, an ampersand, a space and a newline all
-/// legal. The strict [`crate::util::valid_name`] was being applied a few lines below to `box_name`,
-/// which never reaches a shell at all: the validation was real, and it was pointed at the wrong
-/// column.
+/// An id is a **filename**, `<box>/<id>.json` on the host, where the owner's answer is kept
+/// ([`super::decision_path`]), so `..` and a slash have to go. It was also a **shell word** while
+/// the answer was written back into the box's own request by a script the host ran, which is why
+/// the check is this strict: the old one ("not empty, no slash, no `..`") left `;`, `$`, a
+/// backtick, a pipe, an ampersand, a space and a newline all legal. That write-back went with
+/// slice 8 of `docs/designs/one-outbox.md` (SKEIN-1517), and the shape stays: it is the shape
+/// every queue's ids have (`outbox::id_is_nameable`).
 ///
 /// A whitelist of shapes rather than a blacklist of tricks, the same way [`slug_is_nameable`] and
 /// [`crate::substrate`]'s package check are, and for the same reason: a blacklist is a list of the
-/// attacks somebody thought of. Every id this fleet actually files is `date -u +%Y%m%d-%H%M%S-$$`
-/// (`box-session.sh`, `request_write`), which this admits with room to spare.
-///
-/// This is **not** what makes [`decision_script`] safe — that script quotes the id, and must,
-/// because the queue is a directory any box can write and a check here would then be the only
-/// thing standing between a box and a shell. Two independent reasons the same value cannot inject
-/// is the intent; either alone would be one mistake away from not being a reason at all.
+/// attacks somebody thought of. Every id this fleet files is `w-` and eight hex digits
+/// (`box-session.sh`, `request_write`), or `date -u +%Y%m%d-%H%M%S-$$` from a launcher started
+/// before slice 8, both of which this admits with room to spare.
 pub(super) fn id_is_nameable(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -399,12 +400,12 @@ mod tests {
         assert!(bad.problem().is_some());
     }
 
-    /// An id is a filename and a shell word, so it is checked like both.
+    /// An id is a filename and was a shell word, so it is checked like both.
     ///
     /// The check used to be "not empty, no slash, no `..`" — a path check on a value that also
-    /// reaches a shell, which leaves `;`, `$`, a backtick, a pipe, a space and a newline all
+    /// reached a shell, which left `;`, `$`, a backtick, a pipe, a space and a newline all
     /// legal. The strict [`crate::util::valid_name`] was being applied to `box_name` instead,
-    /// which is not the field that gets shelled: the validation was real and pointed at the wrong
+    /// which was not the field that got shelled: the validation was real and pointed at the wrong
     /// column.
     #[test]
     fn an_id_that_is_not_a_plain_name_is_refused() {
@@ -436,16 +437,15 @@ mod tests {
             req.id = bad.into();
             assert!(
                 req.problem().is_some(),
-                "{bad:?} is not a request id, and this is the check between it and a shell"
+                "{bad:?} is not a request id, and this is the check between it and a path"
             );
             // And the refusal is on the acting path, not only in the struct: `decide` returns here
-            // without reaching the sandbox at all, which is why naming a sandbox that does not
-            // exist proves the point rather than needing one that does.
+            // before it reads anything.
             assert!(
-                decide("no-such-sandbox", &req, false, None)
+                decide(&req, false, None)
                     .unwrap_err()
                     .contains("refusing to act"),
-                "{bad:?} must be refused by the call that runs the script, not merely describable"
+                "{bad:?} must be refused by the call that decides, not merely describable"
             );
         }
     }

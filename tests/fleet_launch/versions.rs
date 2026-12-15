@@ -621,8 +621,8 @@ fn skein_prefixes(prefix: &Path) -> Vec<String> {
 /// working box is not** (the owner's decisions 1 and 2).
 ///
 /// Two boxes start on `claude@1.0.0`. `1.0.1` is published, tested and rolled out. Both are then
-/// stale, and both still run 1.0.0. Both ask to be restarted, through the drop-box file the box's
-/// tool writes, and the restart pass runs with the board reading one `waiting` and the other
+/// stale, and both still run 1.0.0. Both ask to be restarted, through the `restart` envelope the
+/// box's tool files in its outbox, and the restart pass runs with the board reading one `waiting` and the other
 /// `working`. The
 /// restart it is handed is the launcher's relaunch, so what the moved box runs afterwards is read
 /// from inside it.
@@ -707,11 +707,22 @@ fn an_idle_box_moves_onto_a_rollout_and_a_working_box_does_not() {
     // working one asked and then took up another task, which is the case the idle check is for.
     // Without its ask the ten-minute grace would hold it back on its own, and the idle check would
     // go untested.
-    let ask = versions::restart_request_path("rollidle-main");
-    let busy_ask = versions::restart_request_path("rollbusy-main");
-    for a in [&ask, &busy_ask] {
-        fs::create_dir_all(a.parent().unwrap()).unwrap();
-        fs::write(a, "").unwrap();
+    // The ask is a `restart` envelope in each box's outbox, which skein's outbox pass copies
+    // (SKEIN-1517, slice 7).
+    for name in ["rollidle-main", "rollbusy-main"] {
+        let outbox = PathBuf::from(skein::outbox::box_outbox_dir(name));
+        fs::create_dir_all(&outbox).unwrap();
+        fs::write(
+            outbox.join("r-asked.json"),
+            r#"{"schema": 1, "id": "r-asked", "kind": "restart", "at": "2026-12-15T10:00:00Z",
+                "body": {"when": "idle"}}"#,
+        )
+        .unwrap();
+        skein::inbox::copy_box(&skein::util::Name::new(name).unwrap()).expect("copied");
+        assert!(
+            versions::restart_requested(name),
+            "{name}'s ask was not taken"
+        );
     }
     // The engine's own facts for both: at rest. What holds the working box back is its state.
     let at_rest = Some(skein::fleet::idle::ExactTurn {
@@ -799,11 +810,11 @@ fn an_idle_box_moves_onto_a_rollout_and_a_working_box_does_not() {
         stale("rollidle-main")
     );
     assert!(
-        !ask.exists(),
+        !versions::restart_requested("rollidle-main"),
         "the box's ask outlived the restart it asked for"
     );
     assert!(
-        busy_ask.exists(),
+        versions::restart_requested("rollbusy-main"),
         "the working box's ask was spent without a restart"
     );
     assert!(

@@ -20,7 +20,8 @@
 //   waiting on it as on a question), and the outcome of a package or write request, which an agent
 //   may wait on just the same (SKEIN-1918): `installed`, `not-installed` or `denied` for a package,
 //   `granted` or `denied` for a write; a refusal of what the agent filed in its outbox, a question,
-//   a disk ask, an envelope skein could not read or a withdrawal that came too late (state
+//   a disk ask, a write request, an envelope skein could not read or a withdrawal that came too
+//   late (state
 //   `refused`, with skein's reason, SKEIN-1907), since the agent may be waiting on a request that
 //   will never be answered; the note
 //   that a request's file was written again and the rewrite changes nothing (`asks::rewrite_note`,
@@ -337,8 +338,8 @@ function toldWrite(id: string, state: string | undefined): string | null {
   return null
 }
 
-/** What the agent is told of skein's refusal of a question, a disk ask, an envelope or a withdrawal
- * it filed: what it was, skein's reason, and, for a request, that the owner never saw it. */
+/** What the agent is told of skein's refusal of a question, a disk ask, a write request, an
+ * envelope or a withdrawal it filed: what it was, skein's reason, and, for a request, that the owner never saw it. */
 function toldRefusal(a: Partial<Answers>): string | null {
   const id = a.request ?? ''
   const what =
@@ -348,11 +349,13 @@ function toldRefusal(a: Partial<Answers>): string | null {
         : `your question ${id}`
       : a.queue === 'disk'
         ? `your disk ask ${id}`
-        : a.queue === 'envelope'
-          ? `your request ${id}`
-          : a.queue === 'withdraw'
-            ? `your withdrawal ${id}`
-            : null
+        : a.queue === 'write'
+          ? `your write request ${id}`
+          : a.queue === 'envelope'
+            ? `your request ${id}`
+            : a.queue === 'withdraw'
+              ? `your withdrawal ${id}`
+              : null
   if (what === null) return null
   const why = typeof a.why === 'string' && a.why.trim() !== '' ? `: ${a.why.trim().replace(/\.$/, '')}.` : '.'
   const unseen = a.queue === 'withdraw' ? '' : ' The owner never saw it.'
