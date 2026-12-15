@@ -1,8 +1,9 @@
 # One outbox, one inbox
 
 SKEIN-1517, a Phase 2 foundation. Written against master `9d8b6f1b` on 2026-12-15. The owner
-answered its five questions the same day (§5), so they read as decided. Slices 1 and 2 are being
-built on `rebuild/outbox`; nothing else is.
+answered its five questions the same day (§5), so they read as decided. Slices 1 and 2 are built,
+and slices 3 and 4 for questions alone, which is all that moved to the outbox (§3 says what each
+built). Slices 5 to 8 are not started.
 
 The item asks for four things. Each box gets an outbox that only it writes. Each box gets a
 read-only inbox whose answers are typed and name the request they answer. Each box gets a signal
@@ -148,7 +149,24 @@ and a told one is never told again. The request's answer is untouched.
 **A file whose name cannot be an id is never read**, because an answer is named by its request's
 id and there would be nothing to name it by. skein skips it, and the box sees it instead:
 `skein_requests` lists every file in its outbox that is not `<id>.json` as `unreadable`, in the
-`envelope` queue, with why (SKEIN-1907). It is never listed as a waiting question.
+`envelope` queue, with why (SKEIN-1907). It is never listed as a waiting question, and
+`skein_withdraw` refuses an id taken from its text, naming the file, rather than file a withdrawal
+skein would refuse (SKEIN-1908).
+
+**skein deletes such a file seven days after the box last wrote it** (SKEIN-1908), as it deletes a
+settled envelope (§5), and the listing says when, in `deleted_at`. The other way was to leave it
+until the box removes it, which the box can do, since it writes its own outbox. Deleting it is
+chosen because nothing waits on it: no answer will come, so it is final the moment it is written,
+and a file left to an agent that has forgotten it would be listed to that box for as long as
+the box lives. Its modification time is the only time there is, because skein holds
+no record of a file it never read; a box that writes it again starts the seven days again, which is
+its own affair. A name starting with a dot, where the tools write an envelope before naming it, and
+a directory are left alone (`outbox::delete_settled`).
+
+**An envelope skein refused before it read its kind**, such as one that is not JSON, is answered
+`refused` in the `envelope` queue (§2.4). `skein_requests` lists it from that answer, with why, for
+a day after the refusal, as it lists a withdrawn question (§4), and never as a request of the kind
+its text claims, so it holds no question's slot (SKEIN-1908).
 
 skein lists the whole outbox on every pass, the same two-second tick the job queue already runs.
 Ingesting is therefore reading a level, and a missed filesystem event costs nothing.
@@ -418,7 +436,7 @@ real ask.
   unseen.
 
 **What the box sees.** `skein_requests` lists withdrawn and superseded requests for a day, then
-drops them. A request that was withdrawn too late says what it was decided as.
+drops them. It does the same for an envelope skein refused unread (§2.2). A request that was withdrawn too late says what it was decided as.
 
 ## 5. The owner's answers
 
