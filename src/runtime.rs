@@ -33,6 +33,25 @@ pub struct RuntimeInfo {
     pub supports_resume: bool,
 }
 
+/// The text of [`RESUME_FAILED_NOTE`], as a macro so `concat!` can spell it into the adapter's
+/// `interactive_resume`, where it is single-quoted: it must hold no `'`.
+macro_rules! resume_failed_note {
+    () => {
+        "skein started this conversation new because claude --continue exited with an error: \
+         either this box had no earlier conversation to continue, or the earlier one could not be \
+         opened or ended in an error. None of an earlier conversation is in this context, and any \
+         job it scheduled with CronCreate or ScheduleWakeup did not come back. If there was one, \
+         its transcript is the most recent .jsonl file under ~/.claude/projects/ for this \
+         directory, other than the one for this conversation: read it before redoing work it may \
+         have finished, and schedule again any job that still matters."
+    };
+}
+
+/// What a claude session started by the `|| claude` fallback of `interactive_resume` is told at
+/// start, in its system prompt (SKEIN-1882): that it is not the conversation it replaced, and that
+/// whatever that one scheduled is gone.
+pub(crate) const RESUME_FAILED_NOTE: &str = resume_failed_note!();
+
 /// Everything Skein needs to start or resume a native agent process. Lifecycle hook translation is
 /// kept beside this registry below, while launch, attach, validation, health, and UI all
 /// consume these definitions. Provider quirks belong here, not at their call sites.
@@ -51,39 +70,56 @@ pub(crate) struct RuntimeAdapter {
     pub(crate) interactive_first_task: &'static str,
 }
 
-pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[
-    RuntimeAdapter {
-        info: RuntimeInfo {
-            id: "claude",
-            label: "Claude",
-            executable: "claude",
-            supports_resume: true,
-        },
-        instruction_file: ".claude/CLAUDE.md",
-        instruction_override: "",
-        // Named after the box, because the name is the address. With the session registry shared
-        // (see the peer network block in box-session.sh) every box's agent is reachable via `SendMessage`,
-        // and an unnamed session shows up in another box's `ListAgents` as a pid — which is not
-        // something anyone can address, and not something the fleet has any other name for.
-        //
-        // `--plugin-dir {plugin}` on every `claude` here, both halves of each `||`: skein's own
-        // plugin, loaded from the read-only build for this session only (box-plugin §2.1, SKEIN-1056).
-        // Passed by the launcher's argv rather than installed into settings, so a box cannot unload
-        // it and no box can remove it from another. `{plugin}` is resolved by [`for_box_with`].
-        interactive_start: "claude --name '{box}' --plugin-dir {plugin}",
-        // `|| claude` is not belt-and-braces: a box can legitimately have nothing to continue — a
-        // box whose transcript was cleared, a session killed before its first turn. There `claude --continue` exits with
-        // "No conversation found", the tmux session dies with it, and every reconnect replayed that
-        // same failure. Fall back to a fresh conversation.
-        interactive_resume: "claude --name '{box}' --plugin-dir {plugin} --continue || claude --name '{box}' --plugin-dir {plugin}",
-        // Claude Code's one positional argument is the prompt its interactive session opens on.
-        // After `--`, so a task that begins with `-` is the prompt and not an option: measured on
-        // 2.1.332, `claude --bogus` is refused as an unknown option and `claude -- --bogus` is not.
-        // No `--continue`: a box given a first task is new, so there is nothing to continue, and a
-        // `|| claude` fallback would have to carry the task twice.
-        interactive_first_task: "claude --name '{box}' --plugin-dir {plugin} -- {prompt}",
+pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[RuntimeAdapter {
+    info: RuntimeInfo {
+        id: "claude",
+        label: "Claude",
+        executable: "claude",
+        supports_resume: true,
     },
-];
+    instruction_file: ".claude/CLAUDE.md",
+    instruction_override: "",
+    // Named after the box, because the name is the address. With the session registry shared
+    // (see the peer network block in box-session.sh) every box's agent is reachable via `SendMessage`,
+    // and an unnamed session shows up in another box's `ListAgents` as a pid — which is not
+    // something anyone can address, and not something the fleet has any other name for.
+    //
+    // `--plugin-dir {plugin}` on every `claude` here, both halves of each `||`: skein's own
+    // plugin, loaded from the read-only build for this session only (box-plugin §2.1, SKEIN-1056).
+    // Passed by the launcher's argv rather than installed into settings, so a box cannot unload
+    // it and no box can remove it from another. `{plugin}` is resolved by [`for_box_with`].
+    interactive_start: "claude --name '{box}' --plugin-dir {plugin}",
+    // `|| claude` is not belt-and-braces: a box can legitimately have nothing to continue — a
+    // box whose transcript was cleared, a session killed before its first turn. There `claude --continue` exits with
+    // "No conversation found", the tmux session dies with it, and every reconnect replayed that
+    // same failure. Fall back to a fresh conversation.
+    //
+    // **But never quietly** (SKEIN-1882). The fallback also runs when the conversation it
+    // should have continued could not be opened, or ended in an error, and then the earlier
+    // conversation and every job it scheduled are gone: measured on 2.1.332, a resumed session
+    // gets its `CronCreate` jobs back from the transcript, and every job is session-only, even
+    // one asked for with `durable: true` ("not written to disk, dies when Claude exits"). So the
+    // fallback says so twice: a line in the pane for the person, with `--continue`'s status,
+    // and [`RESUME_FAILED_NOTE`] in the new session's system prompt for the agent. The note
+    // goes by `--append-system-prompt` rather than a file the plugin reads, because this shell
+    // is the one place that knows the resume failed, the flag reaches a session given either
+    // variant of the plugin, and there is no file left behind for a later session to misread.
+    // It sends no turn: the session waits at its prompt as before.
+    interactive_resume: concat!(
+        "claude --name '{box}' --plugin-dir {plugin} --continue || { ",
+        "echo \"skein: claude --continue exited $?, so this is a new conversation. ",
+        "Anything an earlier one scheduled did not come back.\"; ",
+        "claude --name '{box}' --plugin-dir {plugin} --append-system-prompt '",
+        resume_failed_note!(),
+        "'; }"
+    ),
+    // Claude Code's one positional argument is the prompt its interactive session opens on.
+    // After `--`, so a task that begins with `-` is the prompt and not an option: measured on
+    // 2.1.332, `claude --bogus` is refused as an unknown option and `claude -- --bogus` is not.
+    // No `--continue`: a box given a first task is new, so there is nothing to continue, and a
+    // `|| claude` fallback would have to carry the task twice.
+    interactive_first_task: "claude --name '{box}' --plugin-dir {plugin} -- {prompt}",
+}];
 
 /// Make tmux a persistence layer rather than visible UI. These are server-global because the box has
 /// one Skein-owned tmux server; applying after detached session creation works on both first launch
@@ -431,6 +467,95 @@ mod tests {
         }
     }
 
+    /// **A failed `--continue` says so, in the pane and to the session that replaces it**
+    /// (SKEIN-1882). Before, `|| claude` started a fresh conversation without a word, and every
+    /// job the lost one had scheduled was gone with nobody told.
+    ///
+    /// The resolved `interactive_resume`, inside the real guard, run through both shells it
+    /// passes through (the attach shell's single-quoted embedding, then tmux's `sh -c`), with a
+    /// stub `claude` that records each argv, one argument per line, and fails `--continue` or not.
+    /// The fleet root is pinned at a temp dir, so the guard's `box-launch.sh` is not found and
+    /// nothing is written to a real fleet's record.
+    ///
+    /// **What makes it fail:** the fallback a bare `|| claude` again (no line, no note); the line's
+    /// `$?` lost, or expanded by the outer shell (the status printed is not 1); the note quoted so
+    /// that a shell splits or alters it (the argument the stub receives is not
+    /// [`RESUME_FAILED_NOTE`] whole), which a `'` in its text would do; or the fallback run after a
+    /// `--continue` that worked (`;` for `||`), which starts a second claude.
+    #[test]
+    fn a_failed_continue_says_so_in_the_pane_and_to_the_new_session() {
+        use std::os::unix::fs::PermissionsExt;
+        let claude = runtime_adapter("claude").unwrap();
+        let run = |continue_fails: bool| -> (String, Vec<Vec<String>>) {
+            let dir = crate::testutil::tempdir();
+            let dir: &std::path::Path = dir.as_ref();
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let log = dir.join("argv");
+            let fail = if continue_fails { 1 } else { 0 };
+            std::fs::write(
+                bin.join("claude"),
+                format!(
+                    "#!/bin/sh\n{{ for a in \"$@\"; do printf '%s\\n' \"$a\"; done; echo ---; }} >>'{log}'\n\
+                     for a in \"$@\"; do [ \"$a\" = --continue ] && exit {fail}; done\nexit 0\n",
+                    log = log.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let command = guarded_agent_command(
+                "claude",
+                &claude
+                    .interactive_resume
+                    .replace("{box}", "web-main")
+                    .replace("{plugin}", "/p"),
+            );
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("sh -c {}", crate::util::sh_quote(&command)))
+                .env_clear()
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env("HOME", dir)
+                .env("SKEIN_FLEET_ROOT", dir.join("fleet"))
+                .output()
+                .expect("run sh");
+            let argvs = std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .split("---\n")
+                .filter(|a| !a.is_empty())
+                .map(|a| a.lines().map(str::to_string).collect())
+                .collect();
+            (String::from_utf8_lossy(&out.stdout).into_owned(), argvs)
+        };
+
+        let (said, argvs) = run(true);
+        assert!(
+            said.contains("skein: claude --continue exited 1, so this is a new conversation."),
+            "a failed --continue started a new conversation without a line saying so: {said:?}"
+        );
+        assert_eq!(argvs.len(), 2, "{argvs:?}");
+        let fresh = &argvs[1];
+        assert!(!fresh.iter().any(|a| a == "--continue"), "{fresh:?}");
+        let note = fresh
+            .iter()
+            .position(|a| a == "--append-system-prompt")
+            .and_then(|i| fresh.get(i + 1));
+        assert_eq!(
+            note.map(String::as_str),
+            Some(RESUME_FAILED_NOTE),
+            "the new session was not told, whole, that it replaced a lost one: {fresh:?}"
+        );
+
+        let (said, argvs) = run(false);
+        assert_eq!(
+            argvs.len(),
+            1,
+            "a --continue that worked started a second claude: {argvs:?}"
+        );
+        assert!(!said.contains("skein: claude --continue"), "{said:?}");
+    }
+
     /// **Every `claude` the adapter can start carries skein's plugin**, both halves of every `||`,
     /// and the placeholder resolves to the read-only build's copy under the fleet root.
     ///
@@ -445,10 +570,12 @@ mod tests {
             ("interactive_resume", claude.interactive_resume),
             ("interactive_first_task", claude.interactive_first_task),
         ] {
+            // Each half starts one claude, the fallback after the line it prints first.
             let starts: Vec<&str> = command.split("||").map(str::trim).collect();
             for start in starts {
                 assert!(
-                    start.starts_with("claude ") && start.contains(" --plugin-dir {plugin}"),
+                    start.matches("claude --name ").count() == 1
+                        && start.contains("claude --name '{box}' --plugin-dir {plugin}"),
                     "{what} starts a claude without skein's plugin: {start:?}"
                 );
             }
@@ -539,9 +666,10 @@ mod tests {
         env.unset("SKEIN_BOX_PLUGIN");
         assert_eq!(
             for_box_with(claude.interactive_resume, "web-main", &box_plugin()),
-            "claude --name 'web-main' --plugin-dir '/fleet-root-example/.skein/plugin-turn-state' \
-             --continue || claude --name 'web-main' --plugin-dir \
-             '/fleet-root-example/.skein/plugin-turn-state'"
+            claude
+                .interactive_resume
+                .replace("{box}", "web-main")
+                .replace("{plugin}", "'/fleet-root-example/.skein/plugin-turn-state'")
         );
     }
 
