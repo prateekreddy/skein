@@ -1,6 +1,7 @@
 //! **One box's hook signals, filed under another box's name, must not become that box's row.**
 //!
-//! The sibling of `tests/pane_attribution.rs`, for the three signals the *hooks* write. The board
+//! The three signals the *hooks* write, as the screen observation's attribution test was for the
+//! screen until SKEIN-1523 removed both. The board
 //! reads `<store>/status/<box>.json`, `<store>/sessions/<box>.json` and `<store>/tasks/<box>.json`
 //! and renders each as that box's turn state, its headline and what it is doing. The filename was
 //! the only thing asserting whose they were, and every probe that wrote them resolved that name
@@ -51,7 +52,7 @@ fn signal(dir: &Path, kind: &str, filed_as: &str, claims: Option<&str>, body: se
 fn the_board_will_not_show_one_boxs_hook_signals_as_another_boxs_row() {
     let root = Scratch::boxes("skein-sigattrib");
 
-    // The fixture recipe from tests/pane_attribution.rs: the registry names the boxes, the
+    // The fixture recipe: the registry names the boxes, the
     // placements make them the fleet's, and `store_for_box` falls back to the registry's own
     // directory for a box that matches no managed repo — which is where the signals go.
     // Bound after `root`, so every variable stops naming it before the directory goes.
@@ -187,10 +188,10 @@ fn the_board_will_not_show_one_boxs_hook_signals_as_another_boxs_row() {
     // Refusing is right, but every assertion above is satisfied by a row that says nothing at all —
     // which is exactly how a box whose probes were never wired looks. Two states, one appearance,
     // and opposite recipes: `never` is a box to reattach, a misfiled signal is a store to clean.
-    // `hook_health` is what tells them apart, the sibling of `screen_health` on the hook half.
+    // `hook_health` is what tells them apart.
     //
-    // Asked directly rather than off the row, for the reason `tests/pane_attribution.rs` gives for
-    // `screen_health`: it returns "" for a box `box_liveness` cannot confirm is Running, and these
+    // Asked directly rather than off the row, because the row asks it only of a running box: it
+    // returns "" for a box `box_liveness` cannot confirm is Running, and these
     // are placement records with no live namespace. The store it reads is the fixture's own, so
     // this is still the real files on disk being read back — only the liveness is supplied.
     use skein::signals::hook_health;

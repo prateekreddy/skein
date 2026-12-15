@@ -1,7 +1,7 @@
 //! Signal — what an observation costs, and in which budget (architecture §2.2 and §10).
 //!
-//! **This is not `signals.rs`.** That module *computes* observations — it reads a pane, classifies a
-//! screen, fuses a level with an edge. This one is the primitive's **declaration**: §2.2 says every
+//! **This is not `signals.rs`.** That module *computes* observations — it reads what the plugin
+//! wrote and decides a box's turn state from it. This one is the primitive's **declaration**: §2.2 says every
 //! signal declares six things and that "the declaration is part of its definition, not
 //! documentation", and cost is the one of the six that nothing in the code carried at all. The two
 //! will meet when `signals.rs` is rewritten against §14's module; until then a declaration that
@@ -14,7 +14,7 @@
 //!
 //! **What is declared here is what can be counted.** Forks, GitHub API units, model cents — each is
 //! an integer a test can measure. Core-fraction and writes/s are §10's budgets too and they are
-//! deliberately absent: they are the *observer's*, spent inside a box on its own cadence, and
+//! deliberately absent: they are spent inside a box on its own cadence, and
 //! nothing on the board tick spends them. Declaring a number nobody measured is the failure mode
 //! this project has a rule about.
 //!
@@ -74,7 +74,8 @@ pub trait Disturbs: Copy {
 /// §10's budgets, each with its own unit and its own enforcement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Budget {
-    /// The observer's core-fraction. Measured, not asserted: 0.11% of a core (§10).
+    /// Core-fraction spent inside a box. The one measured was the screen observer's, 0.11% of a
+    /// core (§10), and the observer went with SKEIN-1523.
     Cpu,
     /// Milliseconds per board refresh. Gates, single-flight, backoff.
     WallClock,
@@ -268,8 +269,6 @@ pub enum Signal {
     Registry,
     /// Where skein placed a box, and whether it placed it at all.
     BoxPlacement,
-    /// The box's own screen, as its observer last read it.
-    BoxScreen,
     /// The hook edges: turn state, outcome, detail.
     BoxStatusEdge,
     /// The box's own engine, through skein's mod: the moment it needs its person, and a heartbeat
@@ -327,12 +326,11 @@ impl Signal {
     ///
     /// [`Signal::FleetListing`] is deliberately **not** here. It is a real signal with a real cost;
     /// it is simply not one a board tick observes any more.
-    pub const ON_THE_BOARD: [Signal; 11] = [
+    pub const ON_THE_BOARD: [Signal; 10] = [
         Signal::FleetDisk,
         Signal::FleetLiveness,
         Signal::Registry,
         Signal::BoxPlacement,
-        Signal::BoxScreen,
         Signal::BoxStatusEdge,
         Signal::BoxEngine,
         Signal::BoxNarrative,
@@ -348,7 +346,6 @@ impl Signal {
             Signal::FleetLiveness => "fleet-liveness",
             Signal::Registry => "registry",
             Signal::BoxPlacement => "box-placement",
-            Signal::BoxScreen => "box-screen",
             Signal::BoxStatusEdge => "box-status-edge",
             Signal::BoxEngine => "box-engine",
             Signal::BoxNarrative => "box-narrative",
@@ -390,7 +387,6 @@ impl Signal {
             Signal::FleetLiveness => &[File, Socket],
             Signal::Registry
             | Signal::BoxPlacement
-            | Signal::BoxScreen
             | Signal::BoxStatusEdge
             | Signal::BoxEngine
             | Signal::BoxNarrative
@@ -414,7 +410,6 @@ impl Signal {
                 Subject::Fleet
             }
             Signal::BoxPlacement
-            | Signal::BoxScreen
             | Signal::BoxStatusEdge
             | Signal::BoxEngine
             | Signal::BoxNarrative
@@ -435,7 +430,6 @@ impl Signal {
                 Scale::PerPass
             }
             Signal::BoxPlacement
-            | Signal::BoxScreen
             | Signal::BoxStatusEdge
             | Signal::BoxEngine
             | Signal::BoxNarrative
@@ -463,7 +457,6 @@ impl Signal {
             Signal::FleetDisk => Some(Duration::from_secs(30)),
             Signal::Registry
             | Signal::BoxPlacement
-            | Signal::BoxScreen
             | Signal::BoxStatusEdge
             | Signal::BoxEngine
             | Signal::BoxNarrative
@@ -510,7 +503,6 @@ impl Signal {
             Signal::BoxPlacement => {
                 Cost::free("one JSON file per box, src/place/record.rs `placed_boxes`")
             }
-            Signal::BoxScreen => Cost::free("the observer's file, src/signals.rs `read_pane_raw`"),
             Signal::BoxStatusEdge => Cost::free("the hook's file, src/signals.rs `status_edge`"),
             Signal::BoxEngine => Cost::free("the mod's file, src/signals.rs `engine_signal`"),
             Signal::BoxNarrative => {

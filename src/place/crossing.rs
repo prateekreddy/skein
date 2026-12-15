@@ -73,7 +73,7 @@ const LAUNCHER: &str = include_str!("../box-session.sh");
 /// A box's session starts through `src/box-session.sh`, which removes every inherited variable not
 /// on that list (SKEIN-972). A crossing is the other way in: `Place::enter` spawns `nsenter` from
 /// skein-server, which carries the server's whole environment into the box's namespace — so the
-/// provisioning script, the attach shell, the pane observer it starts, a model call and every other
+/// provisioning script, the attach shell, a model call and every other
 /// crossing used to see `SKEIN_HOME`, `SKEIN_LISTEN_INHERITED_ONLY` and everything else the cockpit
 /// was started with. The contract is the same for both ways in, so the list is the same list.
 ///

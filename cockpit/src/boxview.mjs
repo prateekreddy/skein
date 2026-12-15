@@ -91,13 +91,13 @@ export function boxEngineState(box, now) {
 }
 
 // What a box held by a dialog on its own screen is waiting for, by the row's `blocked_kind`
-// (`board::BoxView::blocked_kind`): "needs you" alone does not say that only its terminal can take
-// the answer, which is what the Inbox's "Open its terminal" says of the same row.
+// (`board::BoxView::blocked_kind`, which only the box's engine names, SKEIN-1523): "needs you" alone
+// does not say that only its terminal can take the answer, which is what the Inbox's "Open its
+// terminal" says of the same row. The trust and sign-in prompts come before the engine loads, and
+// are said by the health checks instead (`health::prompts`).
 export const BOX_BLOCKED = {
   permission: "It is asking permission on its screen: answer it in its Agent tab.",
   question: "It is asking a question on its screen: answer it in its Agent tab.",
-  trust: "It is asking whether to trust its folder: answer it in its Agent tab.",
-  auth: "It is at its sign-in screen: sign in from its Agent tab.",
 };
 
 // The header's state: the dot, the word, its colour (`tone`), a line under it when the word alone

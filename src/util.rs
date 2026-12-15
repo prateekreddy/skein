@@ -765,9 +765,8 @@ fn run_bounded(
 ///
 /// **What still escapes, deliberately.** A process that moves ITSELF out of the group after exec —
 /// `setsid`, or a daemon that double-forks — is no longer in the group and does not get the signal.
-/// That is not a hole to plug: skein's own box observer is started exactly that way
-/// (`runtime::pane_observer_start`) *in order to* outlive the command that starts it, and an act is allowed
-/// to leave a daemon behind. Catching those as well needs a cgroup or a pid namespace, which is a
+/// That is not a hole to plug: such a process is started that way *in order to* outlive the
+/// command that starts it, and an act is allowed to leave a daemon behind. Catching those as well needs a cgroup or a pid namespace, which is a
 /// sandbox rather than a timeout.
 pub fn end_group(child: &mut std::process::Child) {
     let group = child.id() as libc::pid_t;

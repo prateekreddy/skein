@@ -38,7 +38,7 @@ impl Place {
     }
 
     /// This box's tmux socket, empty when the sandbox is the box. For the few callers that need the
-    /// bare path rather than the `tmux` spelling — the pane observer runs its own tmux commands.
+    /// bare path rather than the `tmux` spelling — a visiting window is opened with its own argv.
     pub fn tmux_sock(&self) -> &str {
         match &self.at {
             Where::SandboxItself => "",
@@ -287,7 +287,8 @@ impl Place {
     /// box is as a set of processes: its memory ceiling and floor, its CPU weight, the in-use scan
     /// (`fleet::BoxProcesses`, which names a process's box by `/proc/<pid>/cgroup`) and the
     /// `cgroup.kill` a stop writes. So everything skein started in a box from outside — a resume
-    /// agent and its builds, the pane observer, a git hook — ran beside the box rather than in it,
+    /// agent and its builds, the screen observer while there was one, a git hook — ran beside the
+    /// box rather than in it,
     /// unbounded, unseen by the scan, and ended at stop only by the namespace sweep.
     ///
     /// It writes its own pid, `$$`, which every word after it keeps: `env`, `nsenter` and the
@@ -581,8 +582,8 @@ impl Place {
     /// for a program it does not name cannot say so.
     ///
     /// The whole attach runs inside the namespace, not just the tmux call. The shell it carries
-    /// refreshes the runtime's instruction file, runs the runtime's setup and starts the pane
-    /// observer — all of which read and write the box's own HOME and tree. Outside the hop they
+    /// refreshes the runtime's instruction file and runs the runtime's setup — both of which read
+    /// and write the box's own HOME and tree. Outside the hop they
     /// would quietly operate on skein's.
     pub fn interactive_argv(&self, script: &str) -> Vec<String> {
         if let Some(refusal) = self.unreachable_from_fleet() {
