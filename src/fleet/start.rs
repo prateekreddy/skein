@@ -3334,9 +3334,9 @@ mod tests {
 
     /// A box's agent is handed the scratch path as a VALUE, from the one constant that defines it.
     ///
-    /// The launcher joins it to the box's own HOME, which is the only thing that can: `$HOME` there
-    /// is the private home bwrap binds over the sandbox's, and no shell out here can name it. So
-    /// what this pins is that the path is not spelled out a second time in the shell script — the
+    /// Joined to the sandbox's HOME by the box's spec (`BoxSpec::identity_env`): the box's private
+    /// home is bound over the sandbox's at the same path, so that names it. What this pins is that
+    /// the path is not spelled out a second time in the shell script — the
     /// end-to-end proof that the environment really carries it is
     /// `tests/fleet_launch/lifecycle.rs::a_box_lives_and_dies_inside_the_fleet_sandbox`, under real
     /// bwrap.
@@ -3346,7 +3346,8 @@ mod tests {
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
         let mut env = env_pins();
-        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup")
+            .set("HOME", "/home/agent");
         // A fixture fleet root: `util::fleet_root` refuses an unpinned test rather than answering
         // `/boxes`, which on any machine running skein is the live fleet (SKEIN-690). Nothing
         // asserted below carries the root, so a fixture is the whole of what this needs.
@@ -3357,7 +3358,10 @@ mod tests {
             "claude",
         );
         assert!(
-            script.contains(&format!("SKEIN_MODEL_SCRATCH={}", sh_quote(MODEL_SCRATCH))),
+            script.contains(&format!(
+                "CLAUDE_CODE_TMPDIR={}",
+                sh_quote(&format!("/home/agent/{MODEL_SCRATCH}"))
+            )),
             "a box start does not carry the scratch path, so its agent derives one from the \
              sandbox's shared /tmp: {script}"
         );

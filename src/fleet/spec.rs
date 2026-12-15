@@ -58,6 +58,10 @@ pub struct BoxSpec {
     pub guarantees: String,
     /// The cgroup tree every write the launcher makes is under (SKEIN-1842).
     pub cgroup_root: String,
+    /// Where this box's agent keeps its model scratch: the sandbox user's `HOME` joined to
+    /// [`MODEL_SCRATCH`], or empty when there is no `HOME` to join it to. See
+    /// [`BoxSpec::identity_env`].
+    pub model_scratch: String,
 }
 
 /// What a box was born as, which the placement record keeps and "restart to apply" compares
@@ -94,7 +98,49 @@ impl BoxSpec {
             fleet_limits: fleet_limits(),
             guarantees: fleet_guarantees(),
             cgroup_root: crate::util::cgroup_root(),
+            model_scratch: scratch_under(std::env::var("HOME").ok().as_deref()),
         }
+    }
+
+    /// **Who this box is, for everything that runs inside it** (slice 2): the five names the
+    /// launcher used to export just before `exec bwrap`, decided here and handed to it on its own
+    /// command line. Every one was already known to skein — the box's name, its host state
+    /// directory, and the scratch path — so the launcher was only spelling skein's answers back.
+    ///
+    /// * `SKEIN_BOX`: the box's name. The probes record their signals under it; `SANDBOX_VM_ID`
+    ///   names the sandbox, which every box in it shares, so a board reading that found nothing
+    ///   and called every box stale.
+    /// * `SANDBOX_VM_ID`: the same name (SKEIN-329, the owner's option A of 2026-12-14), for hooks
+    ///   skein did not write that still spell the box `vmid="${SANDBOX_VM_ID:-$(hostname)}"` and
+    ///   shard their files by it: with the sandbox's value every box wrote one fused file
+    ///   (docs/delivery.md section 4.1b). The sandbox's own value is not on the inherited list,
+    ///   so nothing in a box sees it. The hostname is left alone.
+    /// * `SKEIN_STATE`: the host state directory, bound read-only into the box, which is what
+    ///   makes a message skein puts in its `inbox` one no box can have written (architecture §9.5
+    ///   R10).
+    /// * `SKEIN_IN_BOX`: that this is a box at all, for `apiauth::off_switch_refused`, which
+    ///   refuses `$SKEIN_NO_API_AUTH` to a `skein-server` started in one (SKEIN-1086).
+    /// * `CLAUDE_CODE_TMPDIR`: the agent's model scratch, so the CLI does not derive one under a
+    ///   `/tmp` it refuses when something else got there first ([`MODEL_SCRATCH`]). The box's
+    ///   private home is bound over the sandbox's at the same path, so the sandbox's `HOME` names
+    ///   it. Absent rather than empty with no `HOME`: `$HOME/` joined to nothing would be a
+    ///   directory skein never meant to name.
+    ///
+    /// The agent, its hooks and every process they fork are children of the tmux server the
+    /// launcher starts, so one assignment on the launcher reaches them all. A crossing sets
+    /// `SKEIN_BOX` and `SANDBOX_VM_ID` from the placement (`Place::wrap`), `SKEIN_IN_BOX` on its
+    /// own `exec`, and takes the other two from the session's exports.
+    pub fn identity_env(&self, name: &str) -> Vec<(&'static str, String)> {
+        let mut env = vec![
+            ("SKEIN_BOX", name.to_string()),
+            ("SANDBOX_VM_ID", name.to_string()),
+            ("SKEIN_STATE", self.state.clone()),
+            ("SKEIN_IN_BOX", "1".to_string()),
+        ];
+        if !self.model_scratch.is_empty() {
+            env.push(("CLAUDE_CODE_TMPDIR", self.model_scratch.clone()));
+        }
+        env
     }
 
     /// Which cover this box gets: decided from the two inputs the launcher's isolation block
@@ -158,17 +204,27 @@ impl BoxSpec {
         format!(
             "SKEIN_FLEET_LIMITS={fleet_q} SKEIN_FLEET_GUARANTEES={guard_q} \
              SKEIN_CGROUP_ROOT={cgroup_q} SKEIN_BOX_REPO={repo_q} \
-             SKEIN_BOX_PRIVILEGED={priv_q} SKEIN_MODEL_SCRATCH={scratch_q} \
+             SKEIN_BOX_PRIVILEGED={priv_q} \
              SKEIN_FLEET_MOUNTS={mounts_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
              SKEIN_BOX_TELEMETRY={telemetry_q} SKEIN_BOX_NOTICE={notice_q} \
              SKEIN_FLEET_NAME={fleetname_q} SKEIN_BOX_VERSIONS={versions_q} {kinds_env}\
-             SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} \
+             SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} {identity}\
              {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
             launcher = sh_quote(&box_session_path()),
             cgroup_q = sh_quote(&self.cgroup_root),
-            // [`MODEL_SCRATCH`] is relative to the box's own HOME, which only the shell inside the
-            // namespace can name, so the launcher joins the two (SKEIN-289).
-            scratch_q = sh_quote(MODEL_SCRATCH),
+            identity = {
+                let mut words = self
+                    .identity_env(name)
+                    .iter()
+                    .map(|(k, v)| format!("{k}={} ", sh_quote(v)))
+                    .collect::<String>();
+                // No scratch decided means none at all, not whatever the caller's environment
+                // holds: the launcher's filter keeps the name for the spec's value.
+                if self.model_scratch.is_empty() {
+                    words.push_str("env -u CLAUDE_CODE_TMPDIR ");
+                }
+                words
+            },
             mounts_q = sh_quote(&self.mounts),
             store_q = sh_quote(&self.store),
             master_q = sh_quote(&self.master),
@@ -197,6 +253,14 @@ impl BoxSpec {
         if let Some(notice) = self.notice(name) {
             tell(&notice);
         }
+    }
+}
+
+/// [`MODEL_SCRATCH`] under `home`, or empty when there is no home to put it under.
+fn scratch_under(home: Option<&str>) -> String {
+    match home {
+        Some(home) if !home.is_empty() => format!("{home}/{MODEL_SCRATCH}"),
+        _ => String::new(),
     }
 }
 
@@ -267,5 +331,59 @@ mod tests {
         );
         let covered = spec(false, "/repos\n").render(&name, "skein-shell", "exec bash -l");
         assert!(covered.contains("SKEIN_BOX_NOTICE='' "), "{covered}");
+    }
+
+    /// **The spec decides who the box is, and the rendered start hands the launcher exactly
+    /// that** (slice 2). The five names are the box's name twice, its host state directory, the
+    /// in-a-box mark, and the scratch path under the sandbox's home; with no home, no scratch at
+    /// all. What would make it fail: `SANDBOX_VM_ID` left as the sandbox's (every box one shard,
+    /// SKEIN-329); an empty `CLAUDE_CODE_TMPDIR` rendered for a home that is not there, which names
+    /// `$HOME/` itself; or `render` dropping the identity, which leaves the box nameless now that
+    /// the launcher no longer exports it.
+    #[test]
+    fn a_spec_decides_the_identity_a_box_is_started_with() {
+        let mut spec = BoxSpec {
+            state: "/boxes/.skein/state/web-main".into(),
+            model_scratch: scratch_under(Some("/home/agent")),
+            ..BoxSpec::default()
+        };
+        assert_eq!(
+            spec.identity_env("web-main"),
+            [
+                ("SKEIN_BOX", "web-main".to_string()),
+                ("SANDBOX_VM_ID", "web-main".to_string()),
+                ("SKEIN_STATE", "/boxes/.skein/state/web-main".to_string()),
+                ("SKEIN_IN_BOX", "1".to_string()),
+                ("CLAUDE_CODE_TMPDIR", format!("/home/agent/{MODEL_SCRATCH}")),
+            ]
+        );
+        assert_eq!(scratch_under(Some("")), "");
+        assert_eq!(scratch_under(None), "");
+        spec.model_scratch = scratch_under(None);
+        assert!(
+            !spec
+                .identity_env("web-main")
+                .iter()
+                .any(|(k, _)| *k == "CLAUDE_CODE_TMPDIR"),
+            "a box with no home to put scratch under is handed a scratch path anyway"
+        );
+
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        spec.model_scratch = scratch_under(Some("/home/agent"));
+        let start = spec.render(
+            &Name::new("web-main").unwrap(),
+            "skein-shell",
+            "exec bash -l",
+        );
+        for (k, v) in spec.identity_env("web-main") {
+            assert!(
+                start.contains(&format!(" {k}={} ", sh_quote(&v))),
+                "the rendered start does not hand the launcher {k}: {start}"
+            );
+        }
     }
 }

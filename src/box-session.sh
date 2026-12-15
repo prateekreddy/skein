@@ -909,9 +909,10 @@ fi
 # doorway sets for the cockpit alone and which `apiauth` gives a meaning (SKEIN-962). A deny-list
 # would name the two that were noticed and pass the next one; this names what a box needs.
 #
-# Unaffected by this, on purpose (the owner's decision on SKEIN-972): what the launcher EXPORTS
-# after this point (SKEIN_BOX, SKEIN_STATE, PATH, SKEIN_GIT_TOKENS, NO_PROXY and the rest),
-# and whatever the box's own login profile sets inside the namespace.
+# Unaffected by this, on purpose (the owner's decision on SKEIN-972): the box's identity, which skein
+# sets on this launcher's command line (`BoxSpec::identity_env`); what the launcher EXPORTS after
+# this point (PATH, SKEIN_GIT_TOKENS, NO_PROXY and the rest); and whatever the box's own login
+# profile sets inside the namespace.
 #
 # Measured, not guessed. The sandbox half is the names in the fleet's own environment on
 # 2026-09-23 — `tmux -S <fleet root>/.skein/private/server.tmux show-environment -g | cut -d= -f1`,
@@ -940,7 +941,7 @@ inherited_env=(
   # environment rather than as positionals so an older launcher ignores them. The launcher unsets
   # the ones a box has no use for as it reads them.
   SKEIN_FLEET_LIMITS SKEIN_FLEET_GUARANTEES SKEIN_BOX_REPO SKEIN_BOX_PRIVILEGED
-  SKEIN_MODEL_SCRATCH SKEIN_FLEET_MOUNTS SKEIN_BOX_STORE SKEIN_FLEET_NAME
+  SKEIN_FLEET_MOUNTS SKEIN_BOX_STORE SKEIN_FLEET_NAME
   # The master copy of a repo that lives only on this machine, for its own boxes (SKEIN-1660).
   SKEIN_BOX_MASTER
   SKEIN_BOX_TELEMETRY SKEIN_BOX_VERSIONS SKEIN_BOX_KINDS
@@ -980,7 +981,8 @@ inherited_env=(
   # GitHub block further down (SKEIN-1643); the gateway stays reachable from every box by owner
   # decision (SKEIN-929, docs/threat-model.md).
   SSH_AUTH_SOCK SSH_AUTH_SOCK_GATEWAY
-  # Which sandbox this is. Not SANDBOX_VM_ID: a box's is its own name, set beside SKEIN_BOX below.
+  # Which sandbox this is. Not SANDBOX_VM_ID: a box's is its own name, which skein sets beside
+  # SKEIN_BOX (`BoxSpec::identity_env`).
   SANDBOX_ID SANDBOX_NAME
   # The sandbox's layout: npm's global prefix (where the agent CLI is installed, second on every
   # box's PATH) and the per-user runtime directory the peer network's sockets live in.
@@ -1008,9 +1010,12 @@ while IFS= read -r -d '' entry; do
   [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || odd_env+=(-u "$name")
 done </proc/$$/environ
 [ "${#odd_env[@]}" -eq 0 ] || exec env "${odd_env[@]}" "$BASH" "$0" "$@"
+# And the box's identity, which skein decided and set on this launcher's command line
+# (`BoxSpec::identity_env`). Not on the list above, because a crossing does not inherit it: it is
+# set past the hop from the placement, or taken from the session (`place::crossing`).
 for name in $(compgen -e); do
   keep=0
-  for want in "${inherited_env[@]}"; do
+  for want in "${inherited_env[@]}" SKEIN_BOX SANDBOX_VM_ID SKEIN_STATE SKEIN_IN_BOX CLAUDE_CODE_TMPDIR; do
     [ "$name" = "$want" ] && { keep=1; break; }
   done
   [ "$keep" = 1 ] || unset -v "$name" 2>/dev/null || true
@@ -4384,73 +4389,10 @@ DOCKERSHIM
 fi
 unset docker_real
 
-# Who this box is, for everything that runs inside it.
-#
-# The probes record their signals under an identity, and every one of them used to read
-# `SANDBOX_VM_ID`. That names the VM. It was also the box name for as long as a box WAS a sandbox,
-# and the moment several boxes share one it stops being an identity at all: every box in this
-# sandbox reports the same string, so they all write one another's status file and the board, which
-# looks for each box by name, finds nothing and calls them all stale. Measured on the first migrated
-# box — it showed `stale` on the board while visibly working.
-#
-# Exported here because this script is the only place that knows the answer: the agent, its hooks
-# and every process they fork are all children of the tmux server started below, so one export
-# reaches all of them. The sandbox cannot tell them apart, and a box cannot be asked to work out its
-# own name from a path without guessing at a layout.
-export SKEIN_BOX="$box"
-
-# And `SANDBOX_VM_ID`, set to the same name (SKEIN-329, the owner's option A of 2026-12-14). Outside
-# a box it is the sandbox's, and it stays that for skein-server and for every shell skein starts at
-# fleet scope. Inside a box it now means this box, because hooks skein did not write still spell
-# the box as `vmid="${SANDBOX_VM_ID:-$(hostname)}"` and shard their files by it: with the sandbox's
-# value every box in it wrote one fused file (measured: a repo's own workflow journal, 157 sessions
-# in one shard, docs/delivery.md section 4.1b). `SKEIN_BOX` is still the contract a hook should read
-# (the box guide says so); this makes the hooks that do not read it file per box anyway. The
-# sandbox's value is not on `inherited_env`, so nothing in a box can see it, and nothing in a box
-# needs it: every reader of it in skein reads `SKEIN_BOX` first. The hostname is left alone; it is
-# the sandbox's in every box, and changing it would change every box's prompt.
-export SANDBOX_VM_ID="$box"
-
-# Where the host writes what only the host may write. The state directory is bound READ-ONLY into
-# this namespace, which is what makes it useful here: a message skein puts in `$SKEIN_STATE/inbox`
-# is one no box can have written, and that is the whole of how "from you" is told apart from "from
-# another box" (architecture §9.5 R10). The shared store's `mailbox/` stays writable and stays where
-# box-to-box messages go.
-export SKEIN_STATE="$state"
-
-# That this is a box at all, for the one reader that needs to know (SKEIN-1086).
-#
-# `apiauth::off_switch_refused` refuses `$SKEIN_NO_API_AUTH` for a `skein-server` started in here:
-# a box shares the fleet's network namespace, so a server it starts with auth off answers every
-# other box exactly as the cockpit would (architecture §9.4). That used to be decided by the
-# doorway's `SKEIN_LISTEN_INHERITED_ONLY` leaking in with the cockpit's environment, which SKEIN-972
-# stopped. This says it on purpose instead. Not `SKEIN_BOX`: that names which box, is set by the
-# crossings as well, and a test or a tool may reasonably set it outside one.
-export SKEIN_IN_BOX=1
-
-# Where this box's agent keeps its model scratch, instead of letting the CLI derive one from /tmp.
-#
-# Claude Code puts its temp directory at `${os.tmpdir()}/claude-<uid>` and REFUSES to start when
-# that path exists and is not owned by the calling uid — a deliberate guard against a directory
-# somebody else planted. Skein already argued this for the model calls it makes itself
-# (`fleet::MODEL_SCRATCH`); a box is the other half, and it is the half a person watches. The box's
-# `/tmp` is private (bound from `$tmp` below), so what this buys is not privacy from the other
-# boxes: it is that a box no longer depends on nothing having got to a shared path first, which is
-# the same reasoning at a different entry point rather than a second mechanism.
-#
-# The VALUE comes from skein — `fleet::MODEL_SCRATCH`, passed as `SKEIN_MODEL_SCRATCH` — so the path
-# is defined once and this script only joins it to a HOME. That join has to happen HERE: `$HOME` is
-# the box's own private home, bound over the sandbox's a few lines down, and no shell outside this
-# namespace can name it. Exported beside `SKEIN_BOX` and for the same reason — the agent, its hooks
-# and everything they fork are children of the tmux server started below.
-#
-# Absent means an older skein started this box, and then nothing is exported and the box behaves
-# exactly as it did before. An empty export would be worse than none: `CLAUDE_CODE_TMPDIR=$HOME/`
-# is a directory skein never meant to name.
-if [ -n "${SKEIN_MODEL_SCRATCH-}" ] && [ -n "${HOME:-}" ]; then
-  export CLAUDE_CODE_TMPDIR="$HOME/$SKEIN_MODEL_SCRATCH"
-fi
-unset SKEIN_MODEL_SCRATCH
+# Who this box is (SKEIN_BOX, SANDBOX_VM_ID, SKEIN_STATE, SKEIN_IN_BOX, CLAUDE_CODE_TMPDIR) is not
+# decided here: skein decides it (`BoxSpec::identity_env`, src/fleet/spec.rs, SKEIN-1518) and sets
+# it on this launcher's own command line, so it is in this environment from the first line and
+# reaches the agent, its hooks and everything they fork through the tmux server below.
 
 # --dev-bind / / keeps the sandbox's own filesystem visible (the repo, the toolchains, the store
 # mount) and then binds the box's private directories over the two paths that must not be shared.
@@ -4626,15 +4568,15 @@ exec bwrap \
     # name the launcher did not set (an unscoped box has no SKEIN_GIT_TOKENS) is in neither.
     export SKEIN_GIT_TOKENS NO_PROXY no_proxy
     # Where the host writes for this box, and where its agent keeps model scratch, named again for
-    # the same reason (SKEIN-1663). The launcher exported both above, outside this block, so a
+    # the same reason (SKEIN-1663). Both reach the launcher from skein, outside this block, so a
     # crossing had neither. Without SKEIN_STATE, skein-job in a crossing could not read the answer
     # skein wrote for it, and the hooks, the mailbox and the status line of an agent run through one
     # (sandbox::resume_box runs it headless that way) found no inbox and no signals. Without
     # CLAUDE_CODE_TMPDIR that agent put its scratch at the /tmp path the CLI derives, which is the
     # path the launcher moved the session off. The values are the session own, read from the
-    # anchor. A box started by a skein that passed no SKEIN_MODEL_SCRATCH has no CLAUDE_CODE_TMPDIR,
-    # and naming an unset variable here puts nothing in the environment, so its crossings have
-    # none either.
+    # anchor. A box whose spec had no home to put scratch under has no CLAUDE_CODE_TMPDIR, and
+    # naming an unset variable here puts nothing in the environment, so its crossings have none
+    # either.
     #
     # Every other name the launcher exports outside this block, and why this line does not name it:
     #   PATH          This block exports it as box_path, and place::session_exports reads that

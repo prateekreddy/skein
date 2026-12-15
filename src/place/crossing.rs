@@ -814,7 +814,6 @@ mod tests {
                 "SKEIN_BOX_VISITING",
                 "SKEIN_FLEET_LIMITS",
                 "SKEIN_FLEET_MOUNTS",
-                "SKEIN_MODEL_SCRATCH",
                 "SKEIN_NPM_PREFIX",
                 "SSH_AUTH_SOCK",
                 "SSH_AUTH_SOCK_GATEWAY",
