@@ -1061,7 +1061,7 @@ fn the_gh_a_box_gets_is_the_launchers_shim_and_hands_it_the_boxs_own_token() {
     )
     .unwrap();
     crate::common::write_executable(
-        &fleet.join(".skein/git-credential-skein"),
+        fleet.join(".skein/git-credential-skein"),
         fs::read_to_string(script("git-credential-skein.sh")).unwrap(),
     );
     let fake = tools.join("gh");
