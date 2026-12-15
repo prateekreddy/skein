@@ -1737,3 +1737,111 @@ fn the_wait_line_offers_a_machine_with_the_cores_and_only_then() {
     let said = line(4);
     assert!(!said.contains("--on"), "a stale offer was offered: {said}");
 }
+
+/// **`skein-job bump ID` moves the box's waiting job ahead of its other one, says its new place,
+/// and that job runs first; `skein-job bump` alone lists the waiting jobs in order.**
+///
+/// One core, held by a `sleep`. `j-b` files, then `j-c`; each command appends its name to one
+/// file. The list says `j-b` 1st and `j-c` 2nd. `skein-job bump j-c` says `j-c is now 1st in the
+/// fleet's heavy-work queue, ahead of this box's other waiting jobs` and exits 0; a bump of an id
+/// the box has not filed exits 1 and says so. The owner stops the holder, and the file reads `c`
+/// then `b`.
+///
+/// What would make it fail: skein not reading the ask (`take_bumps` not called from `tick`, the
+/// sabotage that was run: the bump waits out its 30 s and exits 75, so the bound and the line
+/// both fail); the wrapper saying the place from the view it read before skein moved the job
+/// (it says 2nd); the list in file order rather than by place (after the bump it would still
+/// start with `j-b`, which the second list asserts).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bumped_job_says_its_new_place_and_runs_before_the_boxs_earlier_one() {
+    let fleet = Fleet::new(
+        "skein-job-bump",
+        "web-main",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        1,
+    );
+    let holder = fleet
+        .wrapper()
+        .args(["run", "--id", "j-hold", "--cores", "1", "--", "sleep", "60"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    job_in(&fleet, "granted");
+    let order = fleet.dir.path().join("order");
+    let waiter = |id: &str, word: &str| {
+        let script = format!("echo {word} >> {}", order.display());
+        fleet
+            .wrapper()
+            // A lock of its own, or it waits behind the holder before it reaches the queue.
+            .env(
+                "SKEIN_JOB_LOCK",
+                fleet.dir.path().join(format!("{id}.lock")),
+            )
+            .args(["run", "--id", id, "--cores", "1", "--", "sh", "-c", &script])
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    };
+    let waiting = |id: &str| {
+        eventually(
+            Duration::from_secs(20),
+            &format!("{id} never waited"),
+            || {
+                fleet
+                    .queue()
+                    .jobs
+                    .into_iter()
+                    .find(|j| j.id == id && j.state == "waiting")
+            },
+        )
+    };
+    let b = waiter("j-b", "b");
+    waiting("j-b");
+    let c = waiter("j-c", "c");
+    waiting("j-c");
+    let list = || {
+        // The view is written in the tick after the queue; wait for it to show both.
+        eventually(
+            Duration::from_secs(10),
+            "the list never showed both",
+            || {
+                let out = fleet.wrapper().arg("bump").output().unwrap();
+                let said = String::from_utf8_lossy(&out.stdout).into_owned();
+                (said.lines().count() == 2).then_some(said)
+            },
+        )
+    };
+    let before = list();
+    let lines: Vec<&str> = before.lines().collect();
+    assert!(lines[0].starts_with("j-b  1st  sh -c"), "{before}");
+    assert!(lines[1].starts_with("j-c  2nd  sh -c"), "{before}");
+
+    let started = Instant::now();
+    let out = fleet.wrapper().args(["bump", "j-c"]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains(
+            "j-c is now 1st in the fleet's heavy-work queue, ahead of this box's other waiting jobs"
+        ),
+        "{err}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10), "{err}");
+    let after = list();
+    assert!(after.starts_with("j-c  1st"), "{after}");
+
+    let out = fleet.wrapper().args(["bump", "j-zzz"]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("this box has no job j-zzz"), "{err}");
+
+    skein::jobs::ask_owner_stop(&fleet.places, "web-main", "j-hold").unwrap();
+    let (code, err) = ended(holder, Duration::from_secs(20));
+    assert_eq!(code, Some(137), "{err}");
+    let (code, err) = ended(c, Duration::from_secs(20));
+    assert_eq!(code, Some(0), "{err}");
+    let (code, err) = ended(b, Duration::from_secs(20));
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(fs::read_to_string(&order).unwrap(), "c\nb\n");
+}

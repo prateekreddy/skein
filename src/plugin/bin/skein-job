@@ -3,6 +3,7 @@
 # cores for it (SKEIN-1388, SKEIN-1420).
 #
 #   skein-job run [--class build|test|ci|webkit|train] [--cores N [--min M]] [--on MACHINE] -- <argv>
+#   skein-job bump [ID]
 #
 # It blocks until skein grants it cores, then runs <argv> as its own child, at `nice -n 19`, with
 # the child's output passed through to stdout, and exits with the child's status. `--cores` is how
@@ -80,6 +81,12 @@
 # skein-job run --on mini-01 -- <argv>`, from `$SKEIN_STATE/signals/machines.json`, which skein
 # writes after each look at the paired machines. The agent decides; nothing moves by itself.
 #
+# **`skein-job bump ID` moves one of this box's waiting jobs ahead of its other waiting ones**
+# (SKEIN-1388): it leaves `ID.bump` in the drop-box, which skein reads and removes on its next tick
+# (`take_bumps` in src/jobs.rs), and then says the job's place. The latest bump goes first. It moves
+# no other box's job: this box's jobs share out the places they already held. `skein-job bump`
+# alone lists this box's waiting jobs, id, place and command, one a line on stdout.
+#
 # `--id ID --keep-output` are skein's own, for the job it starts in a visiting box: the job keeps
 # the sending job's id, and its output and status go to `<id>.out` and `<id>.exit` in this box's
 # drop-box, where the machine that sent it reads them. Where they cannot be kept, or skein here
@@ -141,6 +148,7 @@ def say(line):
 def usage():
     print("usage: skein-job run [--class build|test|ci|webkit|train] [--cores N [--min M]] "
           "[--on MACHINE] -- <command> [args...]", file=sys.stderr)
+    print("       skein-job bump [ID]", file=sys.stderr)
     return 2
 
 
@@ -936,7 +944,97 @@ def run_job(argv, job_class, counts, on, job_id, drop, unqueued):
     return status if status >= 0 else 128 - status
 
 
+# ---- bumping one of this box's own jobs
+
+
+def nameable(job_id):
+    """A job id as skein names its files: `id_is_nameable` in src/jobs.rs."""
+    return (0 < len(job_id) <= 64 and job_id[0] != "-" and ".." not in job_id
+            and all(c.isascii() and (c.isalnum() or c in "._-") for c in job_id))
+
+
+def waiting_jobs(view):
+    """This box's waiting jobs as its view shows them, in the order they go."""
+    jobs = [j for j in (view or {}).get("jobs") or [] if isinstance(j, dict)
+            and j.get("state") == "waiting" and isinstance(j.get("id"), str)]
+    return sorted(jobs, key=lambda j: j.get("position") if isinstance(j.get("position"), int)
+                  else 1 << 30)
+
+
+def place_said(job):
+    pos = job.get("position")
+    return ordinal(pos) if isinstance(pos, int) and not isinstance(pos, bool) else "waiting"
+
+
+def bump(args):
+    """`skein-job bump` lists this box's waiting jobs; `skein-job bump ID` asks skein to move that
+    one ahead of this box's other waiting jobs, and says its place once skein has read the ask."""
+    if len(args) > 1:
+        return usage()
+    drop, why = drop_box()
+    if drop is None:
+        say("cannot bump: %s" % why)
+        return 1
+    view = read_view()
+    waiting = waiting_jobs(view)
+    if not args:
+        if not waiting:
+            say("this box has no job waiting in the fleet's heavy-work queue")
+        for j in waiting:
+            command = str(j.get("command") or "")
+            if len(command) > 60:
+                command = command[:59] + "…"
+            print("%s  %s  %s" % (j["id"], place_said(j), command), flush=True)
+        return 0
+    job_id = args[0]
+    if not nameable(job_id):
+        say("a job id takes letters, digits, '.', '_' and '-', not %r" % job_id)
+        return 2
+    if not any(j["id"] == job_id for j in waiting):
+        known = view_job(job_id)
+        if known is not None:
+            say("%s is not waiting (%s), so there is nothing to move"
+                % (job_id, known.get("state") or "unknown"))
+        else:
+            say("this box has no job %s in the fleet's heavy-work queue; `skein-job bump` lists "
+                "the ones it has" % job_id)
+        return 1
+    path = os.path.join(drop, job_id + ".bump")
+    try:
+        write_request(path, None, raw=b"")
+    except OSError as e:
+        say("could not ask skein to move %s (%s)" % (job_id, e.strerror))
+        return 1
+    deadline = time.monotonic() + UNANSWERED_SECONDS
+    while os.path.lexists(path):
+        if time.monotonic() >= deadline:
+            say("skein has not read the ask in %ds, so the fleet queue may not be running; the ask "
+                "stays for skein to read when it is" % UNANSWERED_SECONDS)
+            return NOT_FOLLOWED
+        time.sleep(0.2)
+    # The view is written later in the tick that read the ask; give that tick time to write it.
+    read_at = time.time()
+    view_file = os.path.join(os.environ.get("SKEIN_STATE", ""), "signals", "jobs.json")
+    settle = time.monotonic() + 3 * POLL_SECONDS
+    while time.monotonic() < settle:
+        try:
+            if os.stat(view_file).st_mtime >= read_at:
+                break
+        except OSError:
+            pass
+        time.sleep(0.1)
+    job = view_job(job_id)
+    if job is not None and job.get("state") == "waiting":
+        say("%s is now %s in the fleet's heavy-work queue, ahead of this box's other waiting jobs"
+            % (job_id, place_said(job)))
+    else:
+        say("%s is no longer waiting (%s)" % (job_id, (job or {}).get("state") or "gone"))
+    return 0
+
+
 def main(argv):
+    if len(argv) >= 2 and argv[1] == "bump":
+        return bump(argv[2:])
     if len(argv) < 2 or argv[1] != "run":
         return usage()
     try:
