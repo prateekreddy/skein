@@ -215,8 +215,9 @@ impl Drop for RealCgroups {
 ///
 /// The tree is this machine's own cgroup v2 hierarchy, mounted a second time inside the test's
 /// scratch so that `util::cgroup_root`'s guard, which refuses the real mount point, is satisfied by
-/// a path the test made. It needs `sudo` for that and for the launcher's cgroup writes, and it is
-/// skipped — not run — where a `skein` or `docker` cgroup is already at the top of the hierarchy:
+/// a path the test made. It needs `sudo` for that and for the launcher's cgroup writes
+/// (`common::cgroups_delegable`, which a box lacks and CI's runner has), and it is skipped — not
+/// run — where a `skein` or `docker` cgroup is already at the top of the hierarchy:
 /// that is a machine running a fleet or a daemon, and this test writes neither.
 ///
 /// Beside the crossing's process, a control: the same command entered into the box's namespaces
@@ -232,33 +233,26 @@ impl Drop for RealCgroups {
 fn a_process_a_crossing_starts_is_in_its_boxs_cgroup_held_by_the_scan_and_ended_by_the_kill() {
     let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
-    if !bwrap_works() || !have("tmux") || !have("git") || !have("nsenter") {
+    if !bwrap_works() || !have("tmux") || !have("git") {
         return skip(
-            "this machine cannot make a bwrap namespace, or lacks tmux/git/nsenter, so a \
-             crossing's process in a real cgroup was NOT measured",
+            "this machine cannot make a bwrap namespace, or lacks tmux/git, so a crossing's \
+             process in a real cgroup was NOT measured",
+        );
+    }
+    // Asked of the machine first, as `skein_job.rs` asks it, so that where a cgroup of this run's
+    // own can be made, a failure below is this test failing and not a reason to excuse it.
+    if !common::cgroups_delegable() {
+        return skip(
+            "this run cannot make a cgroup of its own at the top of /sys/fs/cgroup with `sudo -n` \
+             (a box cannot), so a crossing's process in a real cgroup was NOT measured",
         );
     }
     let real = Path::new("/sys/fs/cgroup");
-    if !real.join("cgroup.controllers").exists() {
-        return skip("no cgroup v2 hierarchy here, so a crossing's real cgroup was NOT measured");
-    }
     if real.join("skein").exists() || real.join("docker").exists() {
         return skip(
             "a `skein` or `docker` cgroup is at the top of this machine's hierarchy, so a fleet or \
              a daemon runs here and this test will not write beside it; a crossing's real cgroup \
              was NOT measured",
-        );
-    }
-    let sudo_works = Command::new("sudo")
-        .args(["-n", "true"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !sudo_works {
-        return skip(
-            "sudo needs a password or is refused here, and a real cgroup tree needs root to make, \
-             so a crossing's real cgroup was NOT measured",
         );
     }
     const NAME: &str = "crosscg-real";
