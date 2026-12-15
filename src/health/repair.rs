@@ -508,8 +508,9 @@ mod tests {
     /// The "server" is a shell script named `skein-server` that waits on its stdin, so its process
     /// name is the one a real server has; it ends when its stdin closes or it is killed, and the
     /// guard does both on every way out. What would make this fail: the record not read (the
-    /// check stays `unknown`), its error, time or pid not said, the liveness read from the pid
-    /// alone (the dead server still reads as running), or a missing record not naming its path.
+    /// check stays `unknown`), its error, time or pid not said, the liveness not read (the ended
+    /// server still reads as running), liveness read from the pid alone (this test's own process,
+    /// alive and no server, reads as running), or a missing record not naming its path.
     #[test]
     fn doctor_reports_the_last_starts_repair_and_whose_it_was() {
         struct Server(std::process::Child);
@@ -536,7 +537,7 @@ mod tests {
                 .unwrap(),
         );
         let pid = server.0.id();
-        let record = |repair: serde_json::Value| {
+        let record_by = |pid: u32, repair: serde_json::Value| {
             std::fs::write(
                 home.join(START_RECORD),
                 json!({ "pid": pid, "addr": "127.0.0.1:7878", "build": "b", "fleet_repair": repair })
@@ -544,6 +545,7 @@ mod tests {
             )
             .unwrap();
         };
+        let record = |repair: serde_json::Value| record_by(pid, repair);
         let error = "/x/.skein/box-session.sh should be a file of mode 755 that skein installs in \
                      the directory /x/.skein, but /x/.skein is not a directory (mkdir: Already exists)";
         record(json!({ "ok": false, "error": error }));
@@ -569,6 +571,19 @@ mod tests {
             check.detail
         );
 
+        // A process by the recorded number that is not a server: this test's own.
+        let ours = std::process::id();
+        record_by(ours, json!({ "ok": false, "error": error }));
+        let check = repairs_health();
+        assert!(
+            check.detail.contains(&format!(
+                "by pid {ours}, a server that is no longer running)"
+            )),
+            "{}",
+            check.detail
+        );
+
+        record(json!({ "ok": false, "error": error }));
         drop(server);
         let check = repairs_health();
         assert!(
