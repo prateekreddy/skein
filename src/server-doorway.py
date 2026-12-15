@@ -49,7 +49,9 @@ it exits first, or is still silent after `ANSWER_SECONDS`, the doorway swaps the
 starts `previous` instead, and writes what happened to `release-state` beside them, where the
 install's closing check and the cockpit read it. If `previous` does not answer either, or there is
 none, the links are put back as the install left them and the doorway itself answers every request
-with one page: both errors, and the command that makes it try again. Only a reload ends that.
+with one page: both errors, and the command that makes it try again. Only a reload ends that, and
+when the build it starts then answers, the `stopped` record goes too. What is written is the event
+alone, which build failed and why: which build serves is the `current` link.
 
 A build that has answered once is marked so (`answered` in its directory) and is restarted on a
 crash exactly as before: the fallback is for the build an update just installed, not for a server
@@ -323,6 +325,25 @@ def record(skein_dir: str, fields: dict) -> None:
         sys.stderr.write(f"server-doorway: cannot write {path} ({e})\n")
 
 
+def clear_stopped(skein_dir: str) -> None:
+    """Remove a `stopped` record once a build answers: it said nothing serves, and now one does.
+
+    The retry `stopped` names (a reload, `start-door.sh`) starts the new build again, and when it
+    answers nothing else would remove the record before the next install (SKEIN-1516). A record of
+    any other state is about a build that serves, and stays."""
+    path = os.path.join(skein_dir, "release-state")
+    try:
+        with open(path) as f:
+            stopped = "state=stopped" in f.read().splitlines()
+    except OSError:
+        return
+    if stopped:
+        try:
+            os.unlink(path)
+        except OSError as e:
+            sys.stderr.write(f"server-doorway: cannot remove {path} ({e})\n")
+
+
 def ended(status: int) -> str:
     if os.WIFEXITED(status):
         return f"it exited with status {os.WEXITSTATUS(status)} before answering"
@@ -477,6 +498,7 @@ def start_with_fallback(door: socket.socket, server: str, port: int, state: dict
     why = answers(state, port)
     if why is None:
         mark_answered(skein_dir)
+        clear_stopped(skein_dir)
         return True
     if why == "reload":
         return False
@@ -490,10 +512,10 @@ def start_with_fallback(door: socket.socket, server: str, port: int, state: dict
         why_old = answers(state, port)
         if why_old is None:
             mark_answered(skein_dir)
+            # The event only: which build serves now is the `current` link (SKEIN-1516).
             record(skein_dir, {
                 "state": "rolled-back",
                 "failed": new[0], "failed_build": new[1], "failed_why": why,
-                "serving": old[0], "serving_build": old[1],
             })
             return True
         if why_old == "reload":
@@ -504,7 +526,8 @@ def start_with_fallback(door: socket.socket, server: str, port: int, state: dict
         swap(skein_dir)
     fields = {"state": "stopped", "failed": new[0], "failed_build": new[1], "failed_why": why}
     if len(failures) > 1:
-        fields.update({"previous": old[0], "previous_build": old[1], "previous_why": failures[1][1]})
+        # Which build is the one before is the `previous` link, which the swap above put back.
+        fields["previous_why"] = failures[1][1]
     record(skein_dir, fields)
     serve_stopped(door, stopped_page(skein_dir, failures), state)
     return False

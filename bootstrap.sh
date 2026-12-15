@@ -1432,6 +1432,19 @@ release_said() {
   sed -n "s/^$1=//p" "$skein_dir/release-state" 2>/dev/null
 }
 
+# The release the link `$1` (`current` or `previous`) names: its directory's name, and the build
+# its `build` file says it is, or the name when it has none, as the doorway names one.
+linked_name() {
+  linked_target=$(readlink "$skein_dir/$1" 2>/dev/null) || return 0
+  printf '%s\n' "${linked_target##*/}"
+}
+linked_build() {
+  linked_release=$(linked_name "$1")
+  [ -n "$linked_release" ] || return 0
+  linked_said=$(sed -n '1p' "$skein_dir/releases/$linked_release/build" 2>/dev/null)
+  printf '%s\n' "${linked_said:-$linked_release}"
+}
+
 await_expected() {
   waited=0
   answering=''
@@ -1527,17 +1540,19 @@ awaited=0
 await_expected || awaited=1
 if [ "$awaited" = 1 ] && [ -n "$(release_said state)" ]; then
   say "the new build, $(release_said failed_build), did not start: $(release_said failed_why)."
+  # Which build serves, or which one was tried before, is read off the links, where the doorway's
+  # swap left them: the record holds only what happened (SKEIN-1516).
   if [ "$(release_said state)" = rolled-back ]; then
-    if [ "$(release_said serving)" = before-releases ]; then
+    if [ "$(linked_name current)" = before-releases ]; then
       say "The cockpit went back to the build that was installed before it, which is answering now."
     else
-      say "The cockpit went back to the build before it, $(release_said serving_build), which is answering now."
+      say "The cockpit went back to the build before it, $(linked_build current), which is answering now."
     fi
   else
-    if [ "$(release_said previous)" = before-releases ]; then
+    if [ "$(linked_name previous)" = before-releases ]; then
       say "The build that was installed before it did not start either: $(release_said previous_why)."
-    elif [ -n "$(release_said previous_build)" ]; then
-      say "The build before it, $(release_said previous_build), did not start either: $(release_said previous_why)."
+    elif [ -n "$(release_said previous_why)" ] && [ -n "$(linked_build previous)" ]; then
+      say "The build before it, $(linked_build previous), did not start either: $(release_said previous_why)."
     else
       say "There is no build before it to go back to."
     fi
@@ -1607,8 +1622,8 @@ fi
 # (SKEIN-1886). The build answered a moment ago behind `$doorway.previous`, so that doorway is
 # renamed back into place and reloaded once more; a doorway that exited at start leaves only the
 # supervisor's loop, which runs the file on disk on its next turn whether or not the reload found a
-# process to signal. When it answers, `release-state` says `doorway-restored`, naming the build
-# serving, and the install goes on as one whose build answers: it is serving the new build, and only
+# process to signal. When it answers, `release-state` says `doorway-restored`, and the build serving
+# is the `current` link's, and the install goes on as one whose build answers: it is serving the new build, and only
 # the doorway is the old one. Written after the wait, not before it: the wait gives up early on a
 # state it reads as this release's. When the old doorway does not answer either, the check below
 # reports it like any build that does not answer, with the command for what it finds.
@@ -1632,8 +1647,7 @@ if [ -n "$expected" ] && [ "$answering" = "$expected" ] && [ -f "$doorway.staged
       mv "$doorway.previous" "$doorway"
       "$skein_dir/start-door.sh" --quiet || true
       if await_expected; then
-        printf 'state=doorway-restored\nserving=%s\nserving_build=%s\n' "$release" "$expected" \
-          > "$skein_dir/release-state.new"
+        printf 'state=doorway-restored\n' > "$skein_dir/release-state.new"
         mv "$skein_dir/release-state.new" "$skein_dir/release-state"
         say "the cockpit is serving $expected behind the doorway from before this update, because the"
         say "new doorway did not start. What it printed is in $skein_home/server.log."
