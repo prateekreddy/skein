@@ -97,6 +97,11 @@ async function fixture() {
   fs.mkdirSync(path.join(home, "places"), { recursive: true });
   fs.mkdirSync(path.join(root, "boxhome"), { recursive: true });
   fs.mkdirSync(path.join(root, "fleet", BOX), { recursive: true });
+  // The box's registry entry, in its own reports under the fleet root (SKEIN-1948). Its checkout is
+  // its placement record's (SKEIN-1954).
+  fs.mkdirSync(path.join(root, "fleet", ".skein", "reports", BOX), { recursive: true });
+  fs.writeFileSync(path.join(root, "fleet", ".skein", "reports", BOX, "registry.json"),
+    JSON.stringify({ branch: "main", lastSeen: new Date().toISOString() }));
   fs.writeFileSync(path.join(home, "config.json"), "{}");
 
   // **The one case the box has to fake, and it is faked INSIDE the box.**

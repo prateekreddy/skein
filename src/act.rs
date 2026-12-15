@@ -1,4 +1,4 @@
-//! An Act: a streaming, non-idempotent thing skein is doing, that any surface can watch (§2.5).
+//! An Act: a streaming, non-idempotent thing skein is doing, that any surface can watch (architecture §2.4).
 //!
 //! # What this is for
 //!
@@ -13,7 +13,7 @@
 //! able to read what happened after the stream has closed.
 //!
 //! **The registry was built for box creation; it does not make creation an Act** (SKEIN-1893).
-//! Starting a box is an Operation (§3, `operation::BoxLifecycle`): it adopts what it finds, so
+//! Starting a box is an Operation (docs/decisions/five-nouns-replace-the-primitives.md §3, `operation::BoxLifecycle`): it adopts what it finds, so
 //! starting twice is not doing it twice. What [`begin`] keeps is the transcript of its doer, which
 //! is how a surface watches an Operation being performed. The Acts proper are the [`Act`] enum below.
 //!
@@ -25,7 +25,7 @@
 //! keeps the transcript.
 //!
 //! **Many watchers, one run.** Two tabs watching is two receivers on one broadcast, not two creates.
-//! It is the same rule as §10.1's "one producer, fanned out" and the same lesson: check-then-act once
+//! It is the same rule as docs/decisions/a-signal-says-where-it-came-from.md §10.1's "one producer, fanned out" and the same lesson: check-then-act once
 //! gave every browser tab its own subprocess every tick.
 //!
 //! **Asking twice does not do it twice.** An Act is non-idempotent by definition, so the guard
@@ -63,7 +63,7 @@ const DRAIN: Duration = Duration::from_secs(2);
 /// server that has been up for a month does not accumulate every box it ever made.
 pub const RETENTION: Duration = Duration::from_secs(30 * 60);
 
-/// The Acts (§2.5), named — because leaving them unnamed is how they grow *beside* the primitives.
+/// The Acts (architecture §2.4), named — because leaving them unnamed is how they grow *beside* the primitives.
 ///
 /// Converse is the second-most-frequent job skein has and had no primitive at all. These have no
 /// `desired` and no `check`: they are streaming, non-idempotent, and **doing them twice is doing
@@ -97,7 +97,7 @@ impl Act {
 
     /// **Every Act reports an outcome**, and this returns `true` for all of them by construction.
     ///
-    /// An earlier draft of §2.5 called Acts "unacknowledged", and upload is the counter-example that
+    /// An earlier draft of docs/decisions/five-nouns-replace-the-primitives.md §2.5 called Acts "unacknowledged", and upload is the counter-example that
     /// settles it: an empty piece mid-stream is how chunked encoding spells "that was the last one",
     /// so an unacknowledged upload had a **silent truncation** mode — the file arrived, shorter, and
     /// nothing said so. That is a defect, not a design. Having no `check` is a different thing from
@@ -767,7 +767,7 @@ mod tests {
     fn merge_is_not_an_act() {
         let named: Vec<&str> = Act::ALL.iter().map(|a| a.name()).collect();
         // Starting a box was an Act until SKEIN-1893: it adopts what it finds, so it is an
-        // Operation (§3), and its transcript being kept by `begin` does not change that.
+        // Operation (docs/decisions/five-nouns-replace-the-primitives.md §3), and its transcript being kept by `begin` does not change that.
         for operation in [
             "merge",
             "merge-pr",

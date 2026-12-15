@@ -21,17 +21,25 @@ fn read_signal(path: &Path) -> std::io::Result<String> {
     crate::boxfile::read_text(path, crate::boxfile::SIGNAL_CAP)
 }
 
-pub(crate) fn probe_is_stale(store: &Path, name: &str) -> bool {
-    let current = read_signal(&store.join("skein/probe-revision"))
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let booted = read_signal(&store.join("skein/boot").join(format!("{name}.json")))
+/// **Did this box's session load hook wiring older than this build's?** — the revision this build
+/// installs ([`crate::probes::probe_revision`]) against the one the box's start recorded in its own
+/// boot report ([`crate::reports::BOOT`]).
+///
+/// Neither half is anything a sibling can write (SKEIN-1954). Both were in the repo's store, which
+/// every box of the repo can write: one rewrite of `skein/probe-revision` made every row of the repo
+/// read `stale`, and a box's `skein/boot/<box>.json` could be rewritten by any of its siblings. The
+/// box still writes its own boot report, and can say what it likes about itself there.
+pub(crate) fn probe_is_stale(name: &str) -> bool {
+    let Some(name) = Name::new(name) else {
+        return false;
+    };
+    let current = crate::probes::probe_revision();
+    let booted = read_signal(&crate::reports::report(name.as_str(), crate::reports::BOOT))
         .ok()
         .and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
         .and_then(|value| value.get("probe_revision")?.as_str().map(str::to_string))
         .filter(|value| !value.is_empty());
-    current.is_some() && current != booted
+    booted.is_some_and(|booted| booted != current)
 }
 
 /// **Is this signal the box's own?** — the filename says so, and this is what checks it.
@@ -76,15 +84,14 @@ pub struct SessionSignal {
     pub box_name: String,
 }
 
-/// Read `<store>/sessions/<name>.json` — the last narrative signal the box reported.
+/// Read the box's `session.json` report ([`crate::reports::SESSION`]) — the last narrative signal
+/// the box reported.
 ///
 /// `None` rather than the wrong box's words when the file turns out to be another box's: this is
 /// the headline the row shows, so a misfiled one reads as this box having said something it never
 /// said, and there is nothing in the sentence itself that could give that away.
 pub fn session_signal(name: &str) -> Option<SessionSignal> {
-    let path = store_for_box(&Name::new(name)?)?
-        .join("sessions")
-        .join(format!("{name}.json"));
+    let path = crate::reports::report(Name::new(name)?.as_str(), crate::reports::SESSION);
     let txt = read_signal(&path).ok()?;
     let v: serde_json::Value = serde_json::from_str(&txt).ok()?;
     if !signal_is_ours(&v, name) {
@@ -94,21 +101,20 @@ pub fn session_signal(name: &str) -> Option<SessionSignal> {
 }
 
 /// The box's *current task* — what it's doing right now, for the fleet's peripheral view. Prefers
-/// the live signal (`box-task.sh` writes the in-progress TodoWrite item to `<store>/tasks/<name>.json`)
+/// the live signal (`box-task.sh` writes the in-progress TodoWrite item to its `task.json` report)
 /// and falls back to the `next …` clause of the box's most recent journal line. No model call.
 pub fn current_task(name: &str) -> Option<String> {
     let checked = Name::new(name)?;
-    if let Some(p) = store_for_box(&checked).map(|d| d.join("tasks").join(format!("{name}.json"))) {
-        if let Ok(txt) = read_signal(&p) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
-                // Another box's task is not this box's live signal, so fall through to the journal
-                // rather than show it. The row would otherwise carry a plausible sentence about
-                // work this box is not doing, which is indistinguishable from a correct one.
-                if signal_is_ours(&v, name) {
-                    if let Some(t) = v.get("task").and_then(|t| t.as_str()).map(str::trim) {
-                        if !t.is_empty() {
-                            return first_line(t);
-                        }
+    let p = crate::reports::report(checked.as_str(), crate::reports::TASK);
+    if let Ok(txt) = read_signal(&p) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+            // Another box's task is not this box's live signal, so fall through to the journal
+            // rather than show it. The row would otherwise carry a plausible sentence about
+            // work this box is not doing, which is indistinguishable from a correct one.
+            if signal_is_ours(&v, name) {
+                if let Some(t) = v.get("task").and_then(|t| t.as_str()).map(str::trim) {
+                    if !t.is_empty() {
+                        return first_line(t);
                     }
                 }
             }
@@ -120,7 +126,7 @@ pub fn current_task(name: &str) -> Option<String> {
 /// **A box's turn state, as every surface shows it**: the shell that ran the agent when it says
 /// the process is gone ([`launch_decides`]), then the box's own engine while it has a word
 /// ([`engine_decides`]), and only without one the plugin's hook edge from
-/// `<store>/status/<name>.json`, as written. Every one of them is written about the agent by skein's
+/// its `turn.json` report, as written. Every one of them is written about the agent by skein's
 /// plugin or its launch shell; the box's screen is not read (SKEIN-1523).
 ///
 /// One function, asked only by `board::load_views`, which every surface reads (the board, the
@@ -190,18 +196,19 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
 }
 
 /// **What became of a box's agent process, said by the shell that ran it** —
-/// `<store>/status/<box>.agent.json`, written by `probe/box-launch.sh` from
+/// the box's `agent.json` report ([`crate::reports::LAUNCH`]), written by `probe/box-launch.sh` from
 /// [`crate::runtime::guarded_agent_command`] before the agent's command and when it returns
 /// (SKEIN-1678).
 ///
-/// The signal's six things (docs/architecture.md §2.2):
+/// The signal's six things (docs/decisions/a-signal-says-where-it-came-from.md §2.2):
 ///
 /// * **subject** — the box, by name, and the runtime whose command it was. A file naming another
 ///   box, or no box, is refused, as the engine's is.
 /// * **kind** — level: the last word only. A new start replaces the last exit, and a start
 ///   (`fleet::start`'s `forget_turn_state`) removes the file.
-/// * **source** — `file`, in the repo's store, which every box of the repo can write: requested
-///   state, never authoritative (§2.1). It decides only what the board shows.
+/// * **source** — `file`, in the box's own reports, which only that box can write (SKEIN-1896):
+///   still requested state, never authoritative (architecture §2.1). It decides only what the board
+///   shows.
 /// * **observed_at** — `ts`, when the shell wrote it: after the process returned, for an exit.
 /// * **cost** — one file read per box per board tick, no fork.
 /// * **cadence** — written twice per agent process (a start, then an exit or a closed session),
@@ -262,8 +269,7 @@ impl AgentLaunch {
 /// Read [`AgentLaunch`] for `name`. `None` for no record, one this build cannot read, and one
 /// that is not this box's.
 pub(crate) fn agent_launch(name: &str) -> Option<AgentLaunch> {
-    let store = store_for_box(&Name::new(name)?)?;
-    let path = store.join("status").join(format!("{name}.agent.json"));
+    let path = crate::reports::report(Name::new(name)?.as_str(), crate::reports::LAUNCH);
     let v: serde_json::Value = serde_json::from_str(&read_signal(&path).ok()?).ok()?;
     // Named, and named this box: the script always writes the name box-self.sh gave it.
     if v.get("from")?.as_str()? != "launch" || v.get("box")?.as_str()? != name {
@@ -386,10 +392,10 @@ pub(crate) const ENGINE_SHAPE: &str = "attention-1";
 /// A session that died stops beating, and within this the board is back on its own reading.
 pub(crate) const ENGINE_FRESH_SECS: i64 = 90;
 
-/// **The box's engine's own word on whether it needs you** — `<store>/status/<box>.mod.json`,
+/// **The box's engine's own word on whether it needs you** — its `mod.json` report,
 /// written from inside the agent's Claude Code session by skein's mod (`hooks/attention.ts`).
 ///
-/// The signal's six things (docs/architecture.md §2.2):
+/// The signal's six things (docs/decisions/a-signal-says-where-it-came-from.md §2.2):
 ///
 /// * **subject** — the box, by name; the file says which and a file naming another box, or none,
 ///   is refused. One writer: the box's interactive session alone, so no helper `claude -p` in the
@@ -398,8 +404,9 @@ pub(crate) const ENGINE_FRESH_SECS: i64 = 90;
 ///   opened, a turn's end and its reason, a session's end), and the file is rewritten on a
 ///   heartbeat while the session lives, so an observation missed costs one beat and a session that
 ///   died is seen to have stopped. Without the beat it would be one more edge nothing clears.
-/// * **source** — `file`, in the repo's store, which every box of the repo can write: requested
-///   state, never authoritative (§2.1). It decides only what the board shows.
+/// * **source** — `file`, in the box's own reports, which only that box can write (SKEIN-1896):
+///   still requested state, never authoritative (architecture §2.1). It decides only what the board
+///   shows.
 /// * **observed_at** — `seen`, the last heartbeat; `at` is when the state was entered.
 /// * **cost** — one file read per box per board tick, no fork ([`crate::signal::Signal::BoxEngine`]).
 /// * **cadence** — the mod beats every 30s and the board believes it for [`ENGINE_FRESH_SECS`];
@@ -612,10 +619,10 @@ pub enum EngineRead {
 /// Read [`EngineSignal`] for `name`, freshness applied. A future `seen` is accepted: clock skew
 /// between the box and the host must not blind the signal.
 pub(crate) fn engine_signal(name: &str) -> EngineRead {
-    let Some(store) = Name::new(name).and_then(|name| store_for_box(&name)) else {
+    let Some(checked) = Name::new(name) else {
         return EngineRead::Absent;
     };
-    let path = store.join("status").join(format!("{name}.mod.json"));
+    let path = crate::reports::report(checked.as_str(), crate::reports::ENGINE);
     let Some(sig) = read_signal(&path)
         .ok()
         .and_then(|txt| serde_json::from_str::<EngineSignal>(&txt).ok())
@@ -826,7 +833,7 @@ pub fn mod_load(
     ModLoad::NotLoaded
 }
 
-/// The plugin's hook edge, `<store>/status/<name>.json`, with the time it was written at (epoch
+/// The plugin's hook edge, the box's `turn.json` report, with the time it was written at (epoch
 /// seconds), and a busy claim past its age dropped. `ts` is 0 when the probe wrote none.
 pub(crate) fn status_edge(name: &str) -> Option<(String, i64)> {
     let (status, at) = edge_as_written(name)?;
@@ -848,9 +855,7 @@ pub(crate) fn status_edge(name: &str) -> Option<(String, i64)> {
 /// believes or not, and what [`launch_decides`] reads to tell whether anything was written after
 /// an agent's exit. `ts` is 0 when the probe wrote none.
 fn edge_as_written(name: &str) -> Option<(String, i64)> {
-    let p = store_for_box(&Name::new(name)?)?
-        .join("status")
-        .join(format!("{name}.json"));
+    let p = crate::reports::report(Name::new(name)?.as_str(), crate::reports::TURN);
     let v: serde_json::Value = serde_json::from_str(&read_signal(&p).ok()?).ok()?;
     // Before the status is read at all, because attribution is prior to every other question about
     // it: another box's "working" is not a stale claim about this box, it is not a claim about this
@@ -878,15 +883,16 @@ fn edge_as_written(name: &str) -> Option<(String, i64)> {
 /// `status_edge`, `current_status_detail`, `session_signal` and `current_task` each refuse such a
 /// file (`signal_is_ours`), and each refuses it *silently* — the value they return for "somebody
 /// else's" is the value they return for "nothing there". This is the question those refusals were
-/// answering, asked once more so the row can say which of the two happened. `status/<box>.json`,
-/// `sessions/<box>.json` and `tasks/<box>.json` and no others: the engine's own file names its box
+/// answering, asked once more so the row can say which of the two happened. The `turn.json`,
+/// `session.json` and `task.json` reports and no others: the engine's own file names its box
 /// and is refused as absent ([`engine_signal`]), which `engine_health` says.
 ///
 /// A file that names nobody is not a misfiling — same rule as everywhere else attribution is
 /// checked, and the reason is in [`signal_is_ours`].
-fn hook_signal_misfiled(store: &Path, name: &str) -> bool {
-    ["status", "sessions", "tasks"].iter().any(|kind| {
-        read_signal(&store.join(kind).join(format!("{name}.json")))
+fn hook_signal_misfiled(name: &str) -> bool {
+    use crate::reports::{report, SESSION, TASK, TURN};
+    [TURN, SESSION, TASK].iter().any(|file| {
+        read_signal(&report(name, file))
             .ok()
             .and_then(|txt| serde_json::from_str::<serde_json::Value>(&txt).ok())
             .is_some_and(|v| !signal_is_ours(&v, name))
@@ -914,22 +920,23 @@ pub fn hook_health(name: &str, running: bool) -> &'static str {
     if !running {
         return "";
     }
-    let Some(store) = Name::new(name).and_then(|name| store_for_box(&name)) else {
-        return "never";
-    };
-    if hook_signal_misfiled(&store, name) {
-        return "misfiled";
-    }
-    // Silence alone is normal between lifecycle events; nothing ever having been written is not.
-    if !store
-        .join("hook-log")
-        .join(format!("{name}.jsonl"))
-        .exists()
-        && !store.join("status").join(format!("{name}.json")).exists()
+    if Name::new(name)
+        .and_then(|name| store_for_box(&name))
+        .is_none()
     {
         return "never";
     }
-    if probe_is_stale(&store, name) {
+    if hook_signal_misfiled(name) {
+        return "misfiled";
+    }
+    // Silence alone is normal between lifecycle events; nothing ever having been written is not.
+    // Both in the box's own reports, so no other box can make this one's hooks look wired
+    // (SKEIN-1948): the heartbeat was in the repo's store, which every box of the repo can write.
+    use crate::reports::{report, HOOK_LOG, TURN};
+    if !report(name, HOOK_LOG).exists() && !report(name, TURN).exists() {
+        return "never";
+    }
+    if probe_is_stale(name) {
         return "stale";
     }
     ""
@@ -959,7 +966,7 @@ impl Blocked {
 /// any more (SKEIN-1523).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusFrom {
-    /// The plugin's command hooks alone (`box-status.sh`, `<store>/status/<box>.json`): a session
+    /// The plugin's command hooks alone (`box-status.sh`, the box's `turn.json` report): a session
     /// whose mod is not writing, or a state from a newer mod than this build reads. An edge no hook
     /// clears stays until the next one, which the row's `engine_health` (`absent`) says beside it.
     Edge,
@@ -986,9 +993,7 @@ impl StatusFrom {
 /// `error` ("API error: rate limit") or the SessionEnd `reason` ("session ended: logout").
 /// Empty/absent for the common states. Surfaced as the box's headline so the row says *why*.
 pub fn current_status_detail(name: &str) -> Option<String> {
-    let p = store_for_box(&Name::new(name)?)?
-        .join("status")
-        .join(format!("{name}.json"));
+    let p = crate::reports::report(Name::new(name)?.as_str(), crate::reports::TURN);
     let v: serde_json::Value = serde_json::from_str(&read_signal(&p).ok()?).ok()?;
     // The same file `status_edge` reads, so it must refuse it for the same reason and at the same
     // moment. A detail that survives a status that was rejected is how a row comes to say "API
@@ -1159,22 +1164,93 @@ mod tests {
         assert_eq!(classify_message("   ", false), Pause::None);
     }
 
+    /// **No sibling can make a box read `stale`, nor make a stale box read current** (SKEIN-1954).
+    ///
+    /// `stale` compares the hook revision a box's start recorded with the one skein installed. Both
+    /// halves were files in the repo's store, which every box of the repo can write: the store's
+    /// `skein/probe-revision` and `skein/boot/<box>.json`. Now the box's own boot report holds the
+    /// first and this build answers the second, so what the store says decides nothing.
+    ///
+    /// **What would make it fail**: the installed revision read out of the store's
+    /// `skein/probe-revision` again, or the boot report out of the store's `skein/boot/` (the first
+    /// assertion, where the store says `forged`, and the second, where it agrees with the box).
     #[test]
-    fn session_signal_reads_store_file() {
+    fn no_file_in_the_store_decides_whether_a_box_is_stale() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        // A repo whose store the box's name resolves to, so a reader of the store would find
+        // these files.
+        let store = dir.join("store");
+        fs::create_dir_all(store.join("skein/boot")).unwrap();
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "web".into(),
+            source: "https://example.com/web.git".into(),
+            store: store.to_string_lossy().into_owned(),
+            ..Default::default()
+        }])
+        .unwrap();
+        let sibling_writes = |rev: &str| {
+            fs::write(store.join("skein/probe-revision"), format!("{rev}\n")).unwrap();
+            fs::write(
+                store.join("skein/boot/web-main.json"),
+                serde_json::json!({ "probe_revision": rev }).to_string(),
+            )
+            .unwrap();
+        };
+        let boot = crate::reports::report("web-main", crate::reports::BOOT);
+        fs::create_dir_all(boot.parent().unwrap()).unwrap();
+        let box_booted = |rev: &str| {
+            fs::write(
+                &boot,
+                serde_json::json!({ "probe_revision": rev }).to_string(),
+            )
+            .unwrap();
+        };
+        let current = crate::probes::probe_revision();
+
+        box_booted(&current);
+        sibling_writes("forged");
+        assert!(
+            !probe_is_stale("web-main"),
+            "a sibling's store files made a current box read stale"
+        );
+
+        box_booted("old");
+        sibling_writes("old");
+        assert!(
+            probe_is_stale("web-main"),
+            "a box whose start loaded old hooks read current, because the store agreed with it"
+        );
+
+        // A box that has reported no start is not known to be stale.
+        fs::remove_file(&boot).unwrap();
+        assert!(!probe_is_stale("web-main"));
+        *crate::repos::REPOS_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    #[test]
+    fn session_signal_reads_the_boxs_own_report() {
         let _g = env_lock();
         let dir = tempdir();
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
         // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
-        std::env::set_var("SKEIN_HOME", &dir);
         let reg = dir.join("sandboxes.json");
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         fs::write(
             &reg,
-            r#"{"thing-x":{"branch":"x","dir":"/d","lastSeen":"","status":""}}"#,
+            r#"{"thing-x":{"branch":"x","lastSeen":"","status":""}}"#,
         )
         .unwrap();
-        fs::create_dir_all(dir.join("sessions")).unwrap();
+        fs::create_dir_all(crate::reports::box_reports_dir("thing-x")).unwrap();
         fs::write(
-            dir.join("sessions").join("thing-x.json"),
+            crate::reports::report("thing-x", crate::reports::SESSION),
             r#"{"ts":"2026-06-28T00:00:00Z","kind":"stop","lastMessage":"hi"}"#,
         )
         .unwrap();
@@ -1185,8 +1261,6 @@ mod tests {
         assert_eq!(s.last_message, "hi");
         assert!(session_signal("thing-missing").is_none());
         assert!(session_signal("../escape").is_none());
-
-        std::env::remove_var("SKEIN_HOME");
     }
 
     #[test]
@@ -1196,17 +1270,14 @@ mod tests {
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
         // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
         std::env::set_var("SKEIN_HOME", &dir);
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         let work = dir.join("work");
         fs::create_dir_all(work.join(".skein")).unwrap();
         let reg = dir.join("sandboxes.json");
-        fs::write(
-            &reg,
-            format!(
-                r#"{{"thing-x":{{"branch":"x","dir":"{}","lastSeen":"","status":""}}}}"#,
-                work.display()
-            ),
-        )
-        .unwrap();
+        fs::write(&reg, "{}").unwrap();
+        // Where the box's checkout is, in its placement record (SKEIN-1954).
+        placed_with_tree("thing-x", &work.to_string_lossy());
         register_store(&dir, &["thing"]);
 
         // journal-only fallback: the `next …` clause of the last line, stopping at the blocked-on part.
@@ -1218,9 +1289,10 @@ mod tests {
         assert_eq!(current_task("thing-x").as_deref(), Some("wire the reducer"));
 
         // the live task signal wins over the journal.
-        fs::create_dir_all(dir.join("tasks")).unwrap();
+        let task = crate::reports::report("thing-x", crate::reports::TASK);
+        fs::create_dir_all(task.parent().unwrap()).unwrap();
         fs::write(
-            dir.join("tasks").join("thing-x.json"),
+            &task,
             r#"{"ts":"2026-06-29T00:00:00Z","task":"Running the tests"}"#,
         )
         .unwrap();
@@ -1230,11 +1302,7 @@ mod tests {
         );
 
         // an empty live task falls back to the journal again.
-        fs::write(
-            dir.join("tasks").join("thing-x.json"),
-            r#"{"ts":"2026-06-29T00:00:00Z","task":""}"#,
-        )
-        .unwrap();
+        fs::write(&task, r#"{"ts":"2026-06-29T00:00:00Z","task":""}"#).unwrap();
         assert_eq!(current_task("thing-x").as_deref(), Some("wire the reducer"));
 
         assert!(current_task("../escape").is_none()); // name guard
@@ -1255,11 +1323,11 @@ mod tests {
         register_store(&dir, &["fifo"]);
         fs::write(
             dir.join("sandboxes.json"),
-            r#"{"fifo-box":{"branch":"b","dir":"/nope","lastSeen":"","status":""}}"#,
+            r#"{"fifo-box":{"branch":"b","lastSeen":"","status":""}}"#,
         )
         .unwrap();
-        fs::create_dir_all(dir.join("sessions")).unwrap();
-        let fifo = dir.join("sessions").join("fifo-box.json");
+        let fifo = crate::reports::report("fifo-box", crate::reports::SESSION);
+        fs::create_dir_all(fifo.parent().unwrap()).unwrap();
         crate::boxfile::plant_fifo(&fifo);
         let signal = crate::boxfile::within(&fifo, "the session signal", || {
             session_signal("fifo-box").is_some()

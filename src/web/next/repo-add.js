@@ -211,8 +211,8 @@ async function runAddRepo() {
   const t = arTarget();
   if (!t || AR.busy) return;
   AR.busy = true; AR.failed = "";
-  // The method is written at each call, where the server's route scan can read it
-  // (`the_cockpit_never_asks_a_method_this_server_does_not_register`); this is the rest of a JSON post.
+  // The method is written at each call, where the route check can read it
+  // (`tools/route-check.py`); this is the rest of a JSON post.
   const json = body => ({ headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   try {
     let pick = t;

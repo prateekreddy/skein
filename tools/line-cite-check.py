@@ -652,7 +652,7 @@ def stray_sites(sources):
     it. Of the twelve SKEIN-1105 checked in the same document's OTHER cells, one was right.
 
     IT WAS SCOPED TO THE `where` CELL, and that scope was the gap. The argument for it was that
-    §10's exclusion lists write the form ACROSS A LINE BREAK — one line ends with a full citation
+    `docs/recovery-survey.md` §10's exclusion lists write the form ACROSS A LINE BREAK — one line ends with a full citation
     and the next opens with `:1684`, `:1688` — so a rule resolving one line at a time would charge
     them to the wrong file. That is an argument against RESOLVING the form, and this rule does not
     resolve it: it refuses it, and the repair is to spell the path, which needs no reading order.

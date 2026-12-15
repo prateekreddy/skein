@@ -99,20 +99,19 @@ pub fn load_views() -> Vec<BoxView> {
         .into_iter()
         .map(|name| {
             let r = reg.get(&name);
-            // The registry's known-good directory. The `sbx ls` row used to stand in behind it and
-            // no longer can: a placed box has no sandbox of its own for sbx to have a workspace for.
-            let dir = r
-                .map(|x| x.dir.clone())
-                .filter(|d| !d.is_empty())
+            // The box's checkout as its placement record names it, which skein writes. Not its
+            // registry entry's `dir`, which the box writes (SKEIN-1954, `sbx::lookup_dir`). The
+            // `sbx ls` row used to stand in behind it and no longer can: a placed box has no
+            // sandbox of its own for sbx to have a workspace for.
+            let dir = crate::place::shared_record(&name)
+                .map(|p| p.tree)
                 .unwrap_or_default();
             // The repo this box belongs to (if any), used for grouping + branch fallback.
             let repo = repo_for_box(&name);
             // Runtime resolution mirrors branch resolution: the launch spec records the per-box
             // pick, and the fleet's default is the rest. sbx used to lead this list with the agent
             // that created the box's own sandbox — a box does not have one.
-            let agent = repo
-                .as_ref()
-                .and_then(|rp| launch_spec_agent(rp, &name))
+            let agent = launch_spec_agent(&name)
                 .filter(|a| valid_runtime(a))
                 .unwrap_or_else(crate::runtime::fleet_default_runtime);
             // Branch resolution, most-authoritative first. Lifecycle probes refresh the per-store
@@ -121,7 +120,7 @@ pub fn load_views() -> Vec<BoxView> {
             let branch = r
                 .map(|x| x.branch.clone())
                 .filter(|b| !b.is_empty() && b != "?")
-                .or_else(|| repo.as_ref().and_then(|rp| launch_spec_branch(rp, &name)))
+                .or_else(|| repo.as_ref().and_then(|_| launch_spec_branch(&name)))
                 // Nothing is read out of the name: a box is not named after a branch (rebuild
                 // 0.3), and one made on the base branch has none until its probe records one. Host
                 // git only for a box of no registered repo, as `repos::branch_of` does: the slug
@@ -143,7 +142,6 @@ pub fn load_views() -> Vec<BoxView> {
             } = turn_state(&name, &agent);
             let sb = Sandbox {
                 branch: branch.clone(),
-                dir: dir.clone(),
                 last_seen: r.map(|x| x.last_seen.clone()).unwrap_or_default(),
                 status: status.unwrap_or_default(),
             };
@@ -520,7 +518,7 @@ pub struct BoxView {
     /// half the boxes predate it is the state the mechanism was meant to make impossible to be in
     /// unknowingly. This is the part that makes it *known*, and no more: skein must not restart a
     /// box for it. A restart loses whatever the agent had half-finished, and the board's job is to
-    /// surface what needs a person (architecture §11), not to act on their behalf.
+    /// surface what needs a person (architecture §9), not to act on their behalf.
     ///
     /// Empty means checked and current, not unchecked — a box with no placement record at all
     /// reads `"older"`, since nothing said otherwise and this is not a direction to guess in.
@@ -537,10 +535,10 @@ pub struct BoxView {
     /// What bounds this box's memory — `capped <limits>`, `uncapped <reason>`, or empty for a box
     /// that is not running or whose launcher never said.
     ///
-    /// On the row because it was nowhere else. The launcher records it in `limits.state` under the
-    /// box's own root, which is inside the sandbox, so no surface skein has could read it — and an
-    /// uncapped box looks identical to a capped one right up until a build in it takes the sandbox
-    /// with it. `box-session.sh`'s own comment is the argument: the ceiling "keeps one box's
+    /// On the row because it was nowhere else: an uncapped box looks identical to a capped one
+    /// right up until a build in it takes the sandbox with it. The launcher leaves it in
+    /// `limits.state` in the box's host state directory, and a start copies it into the placement
+    /// record ([`crate::fleet::ceiling_said`]), which the board reads for nothing. `box-session.sh`'s own comment is the argument: the ceiling "keeps one box's
     /// runaway build from killing every other box in the sandbox."
     ///
     /// Three ways to be uncapped and they are not one problem. *no-limit-computed* is skein's own

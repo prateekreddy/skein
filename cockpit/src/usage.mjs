@@ -2,7 +2,7 @@
 //
 // **The whole panel is a pure function of the payload.** `usageHtml` takes the reading, the clock
 // and an escaper, and returns markup; the page's job is to fetch, to call this, and to bind one
-// button. That is §13's law rather than a preference: the rendering is where every judgement in
+// button. That is docs/decisions/five-nouns-replace-the-primitives.md §13's law rather than a preference: the rendering is where every judgement in
 // this panel lives — which caveat shows, whether a reading is called stale, what an empty list
 // says — and none of it can be tested if it is spelled out inside an `innerHTML` in a 11,700-line
 // page.

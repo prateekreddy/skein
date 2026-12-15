@@ -1129,7 +1129,7 @@ fn cmd_doctor() -> Result<(), String> {
     // **The URL carries the token even when `$SKEIN_NO_API_AUTH` is set** (SKEIN-962). Until then
     // this branched on `apiauth::disabled` and printed a bare address under the switch — which is
     // now the one URL that cannot work either way. The fleet's cockpit refuses the switch
-    // (`apiauth::off_switch_refused`, architecture §9.4): a server the doorway started with it set
+    // (`apiauth::off_switch_refused`, architecture §7): a server the doorway started with it set
     // serves nothing but the refusal, and one started without it wants the token. Neither of them
     // opens on an address alone, so the switch no longer changes what to print — it adds a line
     // saying it will not do what its name says.
@@ -1347,9 +1347,9 @@ fn cmd_doctor() -> Result<(), String> {
     // whether a given box is inside it. A box that never joined a cgroup is outside every number
     // printed above, and it is the box whose runaway build ends the sandbox.
     //
-    // Free: the answer is in each box's placement record, which the board already reads. There is
-    // nothing on the host to read instead — `limits.state` lives in the box's own root, inside the
-    // sandbox — which is why nothing reported this until the launcher started saying it out loud.
+    // Free: the answer is in each box's placement record, which the board already reads, copied
+    // there by the start from the `limits.state` the launcher leaves in the box's host state
+    // directory (`fleet::ceiling_said`).
     {
         let uncapped = skein::health::uncapped_boxes();
         if uncapped.is_empty() {

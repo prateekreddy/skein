@@ -30,10 +30,3 @@ export function newBoxRepos(repos, archived, here) {
   return ids;
 }
 
-// What the palette's Inbox command says beside it (SKEIN-1943): the Inbox's own items, counted as
-// the Inbox counts them (`ibItems`, inbox.js), never the queue's rows. A working box and a box that
-// ended its turn are rows of the queue too, and neither is anything the owner has to answer.
-export function paletteInboxMeta(items) {
-  const n = Array.isArray(items) ? items.length : 0;
-  return n ? `${n} need${n === 1 ? "s" : ""} you` : "";
-}

@@ -134,7 +134,7 @@ impl Place {
     /// **One way in.** This used to try the in-sandbox agent first and fall back to spawning the
     /// crossing — a pairing that existed because the crossing was a host-to-guest hop that could
     /// stall, and the agent was the thing built to survive it. The hop is gone and so is the agent
-    /// (architecture §13a, SKEIN-521), which takes the fallback twin with it: there is no
+    /// (docs/decisions/five-nouns-replace-the-primitives.md §13a, SKEIN-521), which takes the fallback twin with it: there is no
     /// transport-failure-versus-command-failure distinction left to draw, because there is no
     /// transport between the caller and the command.
     pub fn bytes(&self, script: &str, timeout: Duration) -> Result<Vec<u8>, String> {

@@ -1,4 +1,4 @@
-//! The cockpit inside the fleet sandbox (delivery §3 4c), on this machine: skein-server started
+//! The cockpit inside the fleet sandbox (docs/delivery.md §3 4c), on this machine: skein-server started
 //! behind a socket that was opened first, reloaded across it, stopped without letting it go, and
 //! installed by the real `bootstrap.sh`.
 //!
@@ -29,12 +29,12 @@
 //!      symptom if it does not is an orphaned `skein-server` still on :7878 that nothing replaces.
 //!   4. **The squat refusal on a real image.** Bind :7878 inside the sandbox from a box, then
 //!      restart `skein-server` with a warden answering: its log must carry the refusal naming
-//!      §9.4, and the warden must be asked nothing — `sbx ports <fleet>` unchanged, because skein
+//!      docs/decisions/the-cockpit-port-is-never-free.md §9.4, and the warden must be asked nothing — `sbx ports <fleet>` unchanged, because skein
 //!      never calls `--unpublish` (the argument is carried once, at `fleet::stop_serving`).
 
 mod common;
 
-use common::{env_lock, env_pins, have, skip, EnvPins, Scratch};
+use common::{env_lock, env_pins, free_port, have, refusing, skip, EnvPins, Scratch};
 use skein::fleet::{
     door_holds_port, ensure_fleet, ensure_fleet_door, fleet_serve_mounts, reload_server,
     server_door_stamp_path, server_path, server_tmux_sock, server_tmux_sock_in, start_server,
@@ -126,14 +126,6 @@ fn scratch() -> Scratch {
     })
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn connects(port: u16) -> bool {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok()
@@ -198,7 +190,7 @@ fn the_server_behind_the_door_inherits_the_doorways_socket() {
     assert!(
         open,
         "the cockpit's door is not open: the server was started without the doorway opening the \
-         socket first, which is the §9.4 race run by the process meant to close it"
+         socket first, which is the docs/decisions/the-cockpit-port-is-never-free.md §9.4 race run by the process meant to close it"
     );
     let mut report = String::new();
     for _ in 0..100 {
@@ -278,7 +270,7 @@ fn the_volume_mount_is_the_volume_root_plus_the_strays_outside_it() {
 // Two things the doorway did not do when it landed, and each is a way the port stands empty with
 // boxes already running. It opened at `skein fleet-serve` — so a box created before that could
 // take the port, become the cockpit, and be handed the fleet token on the browser's first request
-// (architecture §9.4). And it did not survive its own restart: an upgrade was a stop and a start,
+// (architecture §3). And it did not survive its own restart: an upgrade was a stop and a start,
 // which closes the socket and re-binds it, running the race from the process that exists to close
 // it.
 
@@ -432,7 +424,7 @@ fn the_door_opens_before_there_is_a_server_to_put_behind_it() {
     assert!(
         wait_for_door(port),
         "the cockpit's port is free on a fleet that exists — the first box to bind :{port} \
-         becomes the cockpit (architecture §9.4)"
+         becomes the cockpit (architecture §3)"
     );
     assert!(
         !Path::new(&server_path()).exists(),
@@ -537,7 +529,7 @@ fn the_door_is_open_before_the_launcher_that_makes_boxes_possible() {
     assert!(
         door < launcher,
         "the launcher was installed before the cockpit's port was held: a box started in that \
-         window binds :{port} and becomes the cockpit (architecture §9.4)\n{seq}"
+         window binds :{port} and becomes the cockpit (architecture §3)\n{seq}"
     );
     // Nothing reached for `sbx` at all — which subsumes the `create` this used to look for, and
     // catches the rest of the host tool with it. `sbx` is host-only and skein is not on the host.
@@ -605,7 +597,7 @@ fn a_reload_upgrades_the_server_without_ever_closing_the_door() {
         door_pid(),
         Some(pid),
         "the doorway was replaced rather than reloaded — a new process means a new bind, and the \
-         gap between the old close and it is architecture §9.4's window"
+         gap between the old close and it is architecture §3's window"
     );
     assert_eq!(
         door_socket(pid),
@@ -756,7 +748,7 @@ fn a_doorway_that_dies_takes_the_server_with_it_and_is_replaced_at_once() {
     assert!(
         took < Duration::from_millis(1500),
         "the cockpit's port stood empty for {took:?} after the doorway died — every millisecond \
-         of that is a box's chance to bind it (architecture §9.4)"
+         of that is a box's chance to bind it (architecture §3)"
     );
 }
 
@@ -926,7 +918,7 @@ fn a_test_that_panics_still_takes_its_supervisor_down() {
 /// wrong one: skein never withdraws the host mapping (`fleet::stop_serving` carries the argument),
 /// so it outlives whatever holds the port —
 /// let go of it and the next box to bind :port inherits the browser and the fleet token with it
-/// (architecture §9.4). A stop that costs you that is not a stop anybody would run twice.
+/// (architecture §3). A stop that costs you that is not a stop anybody would run twice.
 ///
 /// So this asserts three things in the order they can each be false: the server stopped and stayed
 /// stopped, the doorway is the *same process* it was (not a replacement that re-bound, which would
@@ -977,7 +969,7 @@ fn stopping_the_server_leaves_the_door_open_behind_it() {
         Some(before),
         "the doorway was replaced rather than kept — whatever re-bound the port, there was an \
          interval in which it was free, and skein never unpublishes the mapping that points at \
-         it (`fleet::stop_serving`; architecture §9.4)"
+         it (`fleet::stop_serving`; architecture §3)"
     );
     assert!(
         connects(port),
@@ -1038,7 +1030,7 @@ fn a_squatter_on_the_cockpits_port_is_not_mistaken_for_the_door() {
     assert!(
         !door_holds_port(FLEET, port),
         "a squatter on :{port} was judged to be the doorway, and the warden would be asked to \
-         publish to it (architecture §9.4)"
+         publish to it (architecture §3)"
     );
     // The stamp is what decided it, and the stamp is absent: nothing may report this door as held.
     assert_eq!(
@@ -1124,11 +1116,17 @@ server.serve_forever()
 "#;
 
 /// A fleet for bootstrap.sh to install into, built entirely under one scratch root.
+///
+/// **Its port is held for the fixture's whole life** ([`common::fixture_port`], SKEIN-1959):
+/// `retire` reads "nothing answers on the port" as "this fleet's servers are gone", which is only
+/// so while no other test can be listening there. The kernel's pick, released, was free between
+/// this fixture's servers for any other test's server to take.
 struct Install {
     root: PathBuf,
     fleet_root: PathBuf,
     home: PathBuf,
     port: u16,
+    _held: common::FixturePort,
 }
 
 impl Install {
@@ -1198,11 +1196,13 @@ impl Install {
             "sudo",
             "echo 'the upgrade fixture ran sudo' >&2; exit 1".into(),
         );
+        let held = common::fixture_port();
         Install {
             root: root.to_path_buf(),
             fleet_root,
             home,
-            port: free_port(),
+            port: held.port,
+            _held: held,
         }
     }
 
@@ -1499,9 +1499,14 @@ fn an_update_whose_build_will_not_start_leaves_the_cockpit_on_the_build_before_i
 /// that tries again** (SKEIN-1557). The build before is made unable to start too, as a build would
 /// be that refuses what the new one did to the volume.
 ///
+/// Then the new build is mended and the retry the page names is run: it answers, and the `stopped`
+/// record goes with it (SKEIN-1516), since nothing else would remove it before the next install.
+///
 /// What would make it fail: the doorway going back to restarting a server that never answers, so
-/// the port accepts and says nothing (no page); a page naming only one of the two builds; or the
-/// links left pointing at the old build, so the retry it names would not try the new one first.
+/// the port accepts and says nothing (no page); a page naming only one of the two builds; the
+/// links left pointing at the old build, so the retry it names would not try the new one first;
+/// the record naming the build before, which is the `previous` link's to say; or the `stopped`
+/// record left after the retry answered.
 #[test]
 fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
     let _env = env_lock();
@@ -1562,6 +1567,54 @@ fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
         "the links were left on the old build, so the retry would not try the new one first: \
          current -> {:?}",
         fleet.link("current")
+    );
+    let state = release_state(&fleet);
+    assert!(
+        state.lines().any(|l| l == "state=stopped")
+            && state.lines().any(|l| l.starts_with("previous_why="))
+            && !state
+                .lines()
+                .any(|l| l.starts_with("previous=") || l.starts_with("previous_build=")),
+        "release-state is not the stopped event alone:\n{state}"
+    );
+
+    // The new build mended, renamed into place as an install would, and the retry run.
+    let new = fs::canonicalize(fleet.fleet_root.join(".skein/current")).unwrap();
+    let mended = fs::read_to_string(new.join("skein-server"))
+        .unwrap()
+        .replace("if BUILD.startswith(\"broken\"):", "if False:");
+    assert!(
+        mended.contains("if False:"),
+        "the stand-in has no refusal to mend"
+    );
+    crate::common::write_executable(new.join("skein-server.tmp"), &mended);
+    fs::rename(new.join("skein-server.tmp"), new.join("skein-server")).unwrap();
+    let retried = Command::new(fleet.fleet_root.join(".skein/start-door.sh"))
+        .env_clear()
+        .env("PATH", fleet.path())
+        .env("HOME", fleet.root.join("container-home"))
+        .env("SKEIN_FLEET_ROOT", &fleet.fleet_root)
+        .env("SKEIN_HOME", &fleet.home)
+        .env("SKEIN_SERVER_PORT", fleet.port.to_string())
+        .output()
+        .expect("start-door.sh ran");
+    assert!(
+        fleet.wait_answering("broken2"),
+        "the retry did not bring the mended build up; it answers as {:?}:\n{}",
+        fleet.answering(),
+        String::from_utf8_lossy(&retried.stderr)
+    );
+    let mut state = release_state(&fleet);
+    for _ in 0..50 {
+        if state.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        state = release_state(&fleet);
+    }
+    assert_eq!(
+        state, "",
+        "the build answers, and release-state still says nothing serves"
     );
 }
 
@@ -1636,17 +1689,23 @@ fn rolling_back_and_forward_serves_each_build_in_turn() {
         ),
         "the roll back did not leave the newer build as previous, to roll forward to"
     );
-    let state = release_state(&fleet);
-    for line in [
-        "state=rolled-back-by-person",
-        "serving=aaaa111",
-        "previous=bbbb222",
-    ] {
-        assert!(
-            state.lines().any(|l| l == line),
-            "release-state does not say {line:?}:\n{state}"
-        );
-    }
+    // The record keeps the event; which build serves and which one a roll forward starts are read
+    // from the links, as the pane is given them (SKEIN-1516).
+    assert_eq!(
+        release_state(&fleet),
+        "state=rolled-back-by-person\n",
+        "release-state is not the person's roll back, and only that"
+    );
+    let shown = skein::fleet::release_shown("aaaa111").expect("the roll back is not shown");
+    assert_eq!(
+        (
+            shown.state.as_str(),
+            shown.serving.as_str(),
+            shown.previous.as_str()
+        ),
+        ("rolled-back-by-person", "aaaa111", "bbbb222"),
+        "the pane is not told the build gone back to and the one to roll forward to"
+    );
     // A page read before the roll offers the old `previous`, which is the build now serving.
     assert_eq!(
         skein::fleet::roll_releases("aaaa111"),
@@ -1822,16 +1881,17 @@ fn a_new_doorway_that_does_not_start_is_replaced_by_the_one_before_it() {
         first,
         "the doorway on disk is not the one from before the update"
     );
-    let state = release_state(&fleet);
-    for line in [
-        format!("state={}", skein::fleet::DOORWAY_RESTORED),
-        "serving=bbbb222".to_string(),
-    ] {
-        assert!(
-            state.lines().any(|l| l == line),
-            "release-state does not say {line:?}:\n{state}\n{said}"
-        );
-    }
+    // The event alone: the build serving is the `current` link's (SKEIN-1516).
+    assert_eq!(
+        release_state(&fleet),
+        format!("state={}\n", skein::fleet::DOORWAY_RESTORED),
+        "release-state is not the doorway put back, and only that:\n{said}"
+    );
+    assert!(
+        fleet.link("current").starts_with("releases/bbbb222"),
+        "the build serving is not the current release: current -> {:?}",
+        fleet.link("current")
+    );
     assert!(
         !fleet
             .fleet_root
@@ -2608,6 +2668,10 @@ fn the_updates_clone_of_a_remote_that_wants_a_login_names_the_address_it_was_giv
 /// A remote that is not there at all — nothing listening on the port — fails the fetch in git's
 /// words ("Failed to connect"), and the log must not say GitHub refused a login.
 ///
+/// **The port refuses for the whole test** ([`common::refusing`], SKEIN-1963). It was a number
+/// bound and let go, which another test's server could take before git connected: git then heard
+/// an answer, not a refusal, and "Failed to connect" was never written.
+///
 /// **What would make it fail:** printing the sentence for every failure of remote_git (or matching
 /// on anything git says after "fatal:"); the second assertion then fails.
 #[test]
@@ -2618,9 +2682,10 @@ fn the_updates_fetch_that_fails_for_another_reason_keeps_gits_own_error() {
     }
     let root = scratch();
     let fleet = Install::new(&root);
+    let nothing = refusing();
     let origin = format!(
         "http://127.0.0.1:{}/skein-test-owner/thing.git",
-        free_port()
+        nothing.port
     );
     fleet.with_real_git(&origin);
     let env = stated_size();

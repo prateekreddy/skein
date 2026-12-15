@@ -1,6 +1,6 @@
-//! The audit sink: what the warden was asked, what was approved, by whom (§5, §14).
+//! The audit sink: what the warden was asked, what was approved, by whom (docs/decisions/the-volume-is-the-only-thing-that-persists.md §5, docs/decisions/five-nouns-replace-the-primitives.md §14).
 //!
-//! **One of the two things the warden is for** (§8.3, SKEIN-1515): it audits and it observes. A
+//! **One of the two things the warden is for** (docs/decisions/the-warden-is-a-separate-host-service.md §8.3, SKEIN-1515): it audits and it observes. A
 //! warden that could not account for itself would have lost the reason to run one.
 //!
 //! It takes skein's own approval decisions as well as the warden's, and the reason is one sentence:
@@ -88,7 +88,7 @@ fn move_file(old: &Path, new: &Path) {
     match moved {
         Ok(()) => eprintln!(
             "skein-warden: moved {} to {} — the record lives beside the volume now, not on it \
-             (§5: skein cannot audit itself)",
+             (docs/decisions/the-volume-is-the-only-thing-that-persists.md §5: skein cannot audit itself)",
             old.display(),
             new.display()
         ),

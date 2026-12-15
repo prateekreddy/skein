@@ -412,6 +412,13 @@ export async function startServer({ door, env = {}, token = "", cwd = REPO, trie
   // (SKEIN-1637). Before the spread, because `diskask.mjs` pins figures of its own and has to win.
   // Empty means the real `df`, and the line after the spread is what makes that true.
   childEnv.SKEIN_TEST_DISK = ROOMY_TEST_DISK;
+  // **And no git config of the person running the suite.** With nothing of a box's own, the
+  // committer the server shows is the host's git config (`fleet::box_identity`), so a suite's server
+  // would read and serve that person's name and email. CI's runner has none, which is what this
+  // gives every machine. Before the spread, so a suite that needs a committer can name a config.
+  childEnv.GIT_CONFIG_GLOBAL = "/dev/null";
+  childEnv.GIT_CONFIG_SYSTEM = "/dev/null";
+  childEnv.GIT_CONFIG_NOSYSTEM = "1";
   const spawnEnv = { ...childEnv, ...env };
   // `util::test_disk` panics on a value that is not three numbers, rather than falling back to the
   // real `df`. So the empty value a suite passes to ask for the real disk is removed here instead of

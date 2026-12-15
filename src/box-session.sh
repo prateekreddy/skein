@@ -110,7 +110,7 @@ set -uo pipefail
 # The export above keeps skein's own scripts out of what a box can decide. `overlay_paths` and the
 # `--ro-bind` beside it are the other half: neither entry of `box_path` is writable from inside a
 # box, so the agent one box runs is not a file another box can replace.
-# Boxes remain one trust domain for their STATE — §9.2 says so and it is still true — but the
+# Boxes remain one trust domain for their STATE — docs/decisions/a-box-is-covered-not-enumerated.md §9.2 says so and it is still true — but the
 # domain's membership is no longer writable from inside it (SKEIN-963, SKEIN-968).
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # The third entry is the repo's tools area, bound at `~/.repo-tools` in every box of the repo (SKEIN-1431):
@@ -290,7 +290,7 @@ apply_fleet_ceilings() {
     sudo -n sh -c 'echo "$1" > "$2"' _ "${mib}M" "$dir/memory.min" 2>/dev/null || true
   done
 
-  # What a container is worth against a box when both want the machine (architecture §9.5).
+  # What a container is worth against a box when both want the machine (docs/decisions/a-box-is-covered-not-enumerated.md, R11).
   #
   # **A weight, not a cap.** A `cpu.max` would idle cores while a container waits, which is the waste
   # the paragraph below rejects for boxes and rejects here for the same reason: when nothing else
@@ -390,6 +390,31 @@ jq_will_run() {
     "$(command -v jq)" "$rc" "${said:-it said nothing}" >&2
   return 1
 }
+
+# **The agent session this box's engine names now**, or nothing (SKEIN-1951): the `session` of the
+# box's engine signal, `mod.json` in its own reports (SKEIN-1896), which the plugin's attention
+# module writes and moves to the new session at a `/clear` or a resume (`keep`). What an envelope's
+# `session` is stamped from, by both shims below and by skein-mcp (`--live-session`), because it is
+# what the host judges an answer late against (`transcript::session_ended`): stamped from anything
+# else, the two can disagree. `CLAUDE_CODE_SESSION_ID` was that source, and it is fixed when a
+# process starts, so skein-mcp, started once with the CLI, went on naming the session a `/clear` had
+# ended. The reports and the box are box-self.sh's answer, as they are for the module that writes
+# the file; nothing is printed where either is unknown, or the file is not the mod's for this box,
+# and then the envelope names no session, and no answer to it is late for its session's sake.
+live_session() (
+  self="${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/box-self.sh"
+  [ -r "$self" ] && . "$self" 2>/dev/null || exit 0
+  reports="$(skein_box_reports)" && name="$(skein_box_name)" || exit 0
+  jq -r --arg box "$name" \
+    'select(.from == "mod" and .box == $box) | .session // empty
+      | select(type == "string" and test("^[A-Za-z0-9_-]{1,128}$"))' \
+    "$reports/mod.json" 2>/dev/null || true
+)
+
+if [ "${1-}" = "--live-session" ]; then
+  live_session
+  exit 0
+fi
 
 # Where a box files a request for a system package, and where the host reads it back.
 #
@@ -626,11 +651,11 @@ request_package() {
        '{id:$id, box:$box, kind:$kind, packages:$ARGS.positional, why:$why, asked:$asked}' \
        --args "${packages[@]}" 2>&1 >"$tmp")" || rc=$?
   else
-    # The envelope of §2.2: the box's clock in `at`, trusted for nothing, and the agent session
-    # that asked when this runs under one, so an answer that comes once another session runs here
+    # The envelope of `docs/designs/one-outbox.md` §2.2: the box's clock in `at`, trusted for nothing, and the agent session
+    # its engine names now (`live_session`), so an answer that comes once another session runs here
     # is told as late (SKEIN-1566, `transcript::answered_late`).
     said="$(jq -n --arg id "$id" --arg manager "$kind" --arg why "$why" --arg at "$asked" \
-       --arg session "${CLAUDE_CODE_SESSION_ID-}" \
+       --arg session "$(live_session)" \
        '{schema:1, id:$id, kind:"package", at:$at,
          body:{manager:$manager, packages:$ARGS.positional, why:$why}}
         + (if ($session | test("^[A-Za-z0-9_-]{1,128}$")) then {session:$session} else {} end)' \
@@ -841,9 +866,9 @@ request_write() {
        --arg asked "$asked" \
        '{id:$id, box:$box, repo:$repo, reason:$reason, asked:$asked}' 2>&1 >"$tmp")" || rc=$?
   else
-    # The envelope of §2.2, with the session that asked, as `request_package` writes it.
+    # The envelope of `docs/designs/one-outbox.md` §2.2, with the session that asked, as `request_package` writes it.
     said="$(jq -n --arg id "$id" --arg repo "$repo" --arg reason "$reason" --arg at "$asked" \
-       --arg session "${CLAUDE_CODE_SESSION_ID-}" \
+       --arg session "$(live_session)" \
        '{schema:1, id:$id, kind:"write", at:$at, body:{repo:$repo, reason:$reason}}
         + (if ($session | test("^[A-Za-z0-9_-]{1,128}$")) then {session:$session} else {} end)' \
        2>&1 >"$tmp")" || rc=$?
@@ -2266,13 +2291,12 @@ else
   # box's runaway build from killing every other box in the sandbox.
   echo "skein: no cgroup delegation in this sandbox; $box runs WITHOUT a memory ceiling, so a runaway build in it can take the whole fleet down" >&2
 fi
-# Recorded in the box, and reported to skein. The file is the box's own copy and nothing on the host
-# can read it — `$root` is inside the sandbox — which is why "nothing read it" was true for as long
-# as it existed. The report goes out the way the anchor and the launcher revision do: over the
-# channel skein already opened, into the placement record, where the board reads it for free.
-# Renamed over its target like every write under `$root` (SKEIN-1255).
-open_new "$root" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && land_new =rw || drop_new
-printf "SKEIN_LIMITS %s\n" "$limits_state"
+# Recorded in the box's host state directory, where skein reads it (`fleet::limits::ceiling_said`,
+# SKEIN-1518 slice 5): the one half of the ceiling skein cannot decide in advance, whether the
+# write took. Not under `$root`, which every box writes, so a box cannot make itself read as capped;
+# `$state` is bound into a covered box read-only, and its path is the same on the host. Renamed
+# over its target like every file this launcher writes (SKEIN-1255).
+open_new "$state" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && land_new =rw || drop_new
 
 # No box is handed the sandbox's placeholder Anthropic key (SKEIN-1813).
 #
@@ -2331,6 +2355,16 @@ unset asking drop
 outbox="${SKEIN_FLEET_ROOT:-/boxes}/.skein/outbox/$box"
 mkdir -p "$outbox" 2>/dev/null || true
 
+# --- This box's reports (SKEIN-1896) -------------------------------------------------------------
+#
+# `<fleet root>/.skein/reports/<box>/` is where the box writes what it says about itself: its turn
+# state, its engine's word, what became of its agent's process, its last words and its task
+# (`src/reports.rs`). They were in the repo's store, which every box of the repo can write, so any
+# box could set another's row on the board. Made here, for every box, for the outbox's reasons, and
+# covered and bound back below the same way.
+reports="${SKEIN_FLEET_ROOT:-/boxes}/.skein/reports/$box"
+mkdir -p "$reports" 2>/dev/null || true
+
 # --- One box cannot see another's files ----------------------------------------------------------
 #
 # Measured on this fleet, from inside a box, before any of this existed:
@@ -2372,7 +2406,7 @@ if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then
   # down: bwrap applies its arguments in order, so a tmpfs over `~/.skein` written after the binds
   # of `~/.skein/boxes/<box>` throws them away, and the box comes up with no state at all. That is
   # why the loop skips ancestors — and skipping is not covering. The fleet skein-server runs inside
-  # is mounted at exactly such an ancestor (delivery §3 4c: the volume holding `credentials/`,
+  # is mounted at exactly such an ancestor (docs/delivery.md §3 4c: the volume holding `credentials/`,
   # `private/api-token` and `private/github-pats/`), so from every box on that fleet the fleet's own credentials
   # were one `cat` away. Measured, not reasoned: `tests/isolation_bwrap/` runs bwrap and reads
   # them back.
@@ -2460,7 +2494,7 @@ SKEIN_ANCESTOR_MOUNTS
   # wins.
   #
   # **`requests/<box>/`, not `requests/`, and the difference is who a request is from.** Unmasking
-  # the queue as one shared directory is the second of the three steps architecture §8.4 puts in
+  # the queue as one shared directory is the second of the three steps docs/decisions/the-approving-side-keeps-the-bytes.md §8.4 puts in
   # order — "bind the artifact, make the request path per box, *then* unmask" — and it was the step
   # that got skipped. With one directory every box could delete, rewrite or flip the state of every
   # other box's pending request, and could file one in another box's name; the only thing standing
@@ -2494,7 +2528,7 @@ SKEIN_ANCESTOR_MOUNTS
   done
   unset drop
 
-  # --- the outbox: every box's hidden, this box's own bound back writable (SKEIN-1517) ----------
+  # --- the outbox and the reports: every box's hidden, this box's own bound back writable --------
   #
   # Unlike the drop-boxes above, whose queue roots every box can READ, no box sees another box's
   # outbox at all: a tmpfs covers `.skein/outbox`, this box's own directory is bound back over it,
@@ -2505,20 +2539,25 @@ SKEIN_ANCESTOR_MOUNTS
   # The box's own directory is bound only when it is a directory and not a link. bwrap follows a
   # link in a bind's source, so a link planted at `outbox/<box>` would bind its target, which could
   # be anything under `.skein`, writable into the box.
-  outbox_root="$fleet_root_dir/.skein/outbox"
-  if [ -d "$outbox_root" ]; then
-    binds+=(--tmpfs "$outbox_root")
-    [ -d "$outbox" ] && [ ! -L "$outbox" ] && binds+=(--bind "$outbox" "$outbox")
-    binds+=(--remount-ro "$outbox_root")
-  fi
-  unset outbox_root
+  #
+  # The box's reports are kept apart the same way, and for the same reason the other way round:
+  # what a box writes there is what the board shows of it (SKEIN-1896).
+  for own in "$outbox" "$reports"; do
+    own_root="${own%/*}"
+    if [ -d "$own_root" ]; then
+      binds+=(--tmpfs "$own_root")
+      [ -d "$own" ] && [ ! -L "$own" ] && binds+=(--bind "$own" "$own")
+      binds+=(--remount-ro "$own_root")
+    fi
+  done
+  unset own own_root
 
   binds+=(--bind "$root" "$root")
   # The state parent is a separate mount (the host's `~/.skein/boxes`), so it needs its own cover.
   # Guarded on the two being different directories: if a fleet ever put box state inside the fleet
   # root, a tmpfs over it here would erase the bind just made above.
   #
-  # READ-ONLY, and the box loses nothing by it. Architecture §5 divides a box's durable state by who
+  # READ-ONLY, and the box loses nothing by it. Architecture §2.1 divides a box's durable state by who
   # writes it, and this directory holds two kinds:
   #
   #   * **recorded** — `claude-projects/`, the box's own conversation. Bound read-WRITE a hundred
@@ -2631,7 +2670,7 @@ SKEIN_MOUNTS
   fi
   unset fleet_root_dir state_parent fleet_mount owned skip
 fi
-unset drop_boxes outbox
+unset drop_boxes outbox reports
 # Which store is this box's, recorded where every script skein ships into the box looks first
 # (`skein_box_store` in box-self.sh, SKEIN-1174): the checkout's git directory, beside the kit's
 # own markers there. Every one of them used to work it out from `.claude/skein` instead, and a repo
@@ -2691,8 +2730,8 @@ unset repo_cache_at repo_cache
 # **Where: `<fleet root>/.repo-tools/<repo id>`.** On the fleet's disk, the file system the box
 # roots and their checkouts are on (measured: one device number), so a toolchain unpacks at local
 # disk speed. Under the fleet root and not under `.skein`: `.skein` is skein's own, read-only in
-# every box but for the drop-boxes and the outbox above, and a box-writable directory inside it
-# would be a hole in that rule. A name that begins with a dot, because nothing that lists the fleet
+# every box but for the drop-boxes, the outbox and the reports above, and a box-writable directory
+# inside it would be a hole in that rule. A name that begins with a dot, because nothing that lists the fleet
 # root takes one for a box (`util::valid_name` refuses a box named so). A covered box sees none of
 # it, since the fleet root is under a tmpfs above; this one area is bound back. An uncovered box
 # sees the fleet root whole, every repo's area with it, as it already sees every other box.
@@ -2795,7 +2834,7 @@ unset SKEIN_FLEET_MOUNTS SKEIN_BOX_STORE
 # marker away rather than leaving a file whose only meaning was a mechanism that no longer exists.
 rm -f "$root/no-fleet-token" 2>/dev/null || true
 
-# --- /run: what the cover never reached (architecture §9.5 R11) ---------------------------------
+# --- /run: what the cover never reached (docs/decisions/a-box-is-covered-not-enumerated.md, R11) ---
 #
 # Every cover above is about paths skein chose. `/run` is not one of them, and three things live
 # there that every box shares because every box is the same uid:
@@ -2808,7 +2847,7 @@ rm -f "$root/no-fleet-token" 2>/dev/null || true
 #     retires the premise, not the requirement — the cover stays, and what changes is that the one
 #     channel through it is declared, reasoned about and tested rather than discovered later.
 #   * `/run/secrets` — world-writable and sticky. Same treatment, and no hole.
-#   * `/run/docker.sock` — **deliberately left reachable**, and §9.5 R11 says why: skein points the
+#   * `/run/docker.sock` — **deliberately left reachable**, and R11 of docs/decisions/a-box-is-covered-not-enumerated.md says why: skein points the
 #     sandbox's dockerd at the workload cgroup precisely so containers a box starts are accounted
 #     for. Covering it would remove a capability the design supports. What it grants — a container
 #     in this sandbox, as root, with any bind mount — is written down there rather than here.
@@ -2837,7 +2876,7 @@ if [ -n "${visiting-}" ] && [ -S /run/docker.sock ]; then
   unset docker_fd
 fi
 
-# --- The peer network: discovery and transport, together, for every box (architecture §9.5 R11) ---
+# --- The peer network: discovery and transport, together, for every box (docs/decisions/a-box-is-covered-not-enumerated.md, R11) ---
 #
 # Claude Code's session-to-session messaging is TWO shared paths, and skein controls them
 # separately: `ListAgents` finds a session by reading `~/.claude/sessions/<pid>.json` (DISCOVERY),
@@ -3371,7 +3410,7 @@ unset browsers
 # as the account, exactly as one can re-export the ssh-agent socket path the block binds a file over:
 # a variable anything can set again is not a containment. This narrows the NORMAL path to skein's own
 # credential; escaping it takes intent, and the substrate (a deny-by-default egress policy, SKEIN-926)
-# is what turns intent away. `docs/architecture.md` §9.5/§9.6 carry the mechanism; `docs/threat-model.md`
+# is what turns intent away. `docs/architecture.md` §7 carries the mechanism; `docs/threat-model.md`
 # ("GitHub through the sandbox proxy", and the commands under "Checking this page") and
 # `tests/github_reach_live.rs` carry the reproduction.
 #
@@ -3900,7 +3939,7 @@ GITSHIM
 # **The shim is a convention, not a boundary**, exactly as the git shim above is. A box holds the
 # daemon: it can curl the socket directly and ask for anything, or run `docker.real`, and neither
 # carries what this stamps nor meets what this refuses. That is stated where it is decided
-# (architecture §9.5 R11) rather than pretended away, and skein's stop names every running container
+# (docs/decisions/a-box-is-covered-not-enumerated.md, R11) rather than pretended away, and skein's stop names every running container
 # it cannot attribute rather than reporting success over the ones it missed. What the shim buys is
 # that the ordinary command is neither a leak nor an accident.
 #
@@ -4291,14 +4330,13 @@ tmux_bin="$(command -v tmux || true)"
 # so), starts the box unscoped with a sentence, the way the overlay above falls back: a fleet whose
 # every box refuses to start is the one failure this file must never have.
 #
-# **And says which on STDOUT, as `SKEIN_SIGNALS`** (SKEIN-1901), beside the launcher revision
-# below, because the sentence on stderr is dropped when the start succeeds (SKEIN-846) and a box
-# that can signal skein looked like every other box. `scoped`, or `unscoped` and the kernel's
-# reason, are the helper's answer to `--check`, since only it knows what the kernel offers;
-# `unscoped no-skein` and `workshop` are the two cases decided here. A helper too old to answer
-# leaves it unsaid, which skein reads as neither. skein keeps the line in the box's placement
-# record (`fleet::signals_from_launch`). Printed after this block rather than in it, so a fragment
-# that lifts the block to run a probe the way the session runs is not handed a line of output.
+# **And records which in `signals.state`** (SKEIN-1901), because the sentence on stderr is dropped
+# when the start succeeds (SKEIN-846) and a box that can signal skein looked like every other box.
+# `scoped`, or `unscoped` and the kernel's reason, are the helper's answer to `--check`, since only
+# it knows what the kernel offers; `unscoped no-skein` and `workshop` are the two cases decided
+# here. A helper too old to answer leaves the file empty, which skein reads as neither. skein keeps
+# it in the box's placement record (`fleet::signals_said`). Written after this block rather than
+# in it, so a fragment that lifts the block to run a probe the way the session runs writes nothing.
 scope_cmd=()
 signals=workshop
 if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then
@@ -4320,7 +4358,12 @@ fi
 # the only moment the answer exists. The namespace is about to be made, and afterwards nothing on
 # the host can ask which script made it — so it is said here and recorded in the placement.
 printf "SKEIN_LAUNCHER %s\n" "$launcher_revision"
-[ -z "$signals" ] || printf 'SKEIN_SIGNALS %s\n' "$signals"
+# In the box's host state directory, beside `limits.state` and for its reason (SKEIN-1518, slice
+# 5): every box writes its root, so a file there is one a box could rewrite to read as scoped, and
+# a covered box has `$state` read-only. Removed first, so a write that fails leaves no earlier
+# start's answer to be read as this one's.
+rm -f -- "$state/signals.state"
+open_new "$state" signals.state && printf '%s\n' "$signals" >&"$new_fd" && land_new =rw || drop_new
 unset signals
 
 # SURFACE 1 — the box's own terminal (SKEIN-846).

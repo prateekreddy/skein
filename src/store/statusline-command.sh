@@ -91,9 +91,10 @@ five_reset=$(echo "$input" | jq -r '.rate_limits.five_hour.resets_at       // em
 week_pct=$(  echo "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty')
 week_reset=$(echo "$input" | jq -r '.rate_limits.seven_day.resets_at       // empty')
 
-# Persist the limit gauge so a running agent can poll it (statusline gets this on
-# stdin only; the CLI does not write it to disk). Pure side-effect; display below
-# is unchanged. Safe to delete this block.
+# Keep the limits on disk: Claude Code hands them to a status line on stdin and writes
+# them nowhere else. The cockpit rail's limit gauges are this file, read from every box
+# by the server (skein-server's claude_limits; tests/server/limits.rs runs this script
+# and reads the rail back). The display below does not depend on it.
 if [ -d "${HOME:-/tmp}/.claude" ]; then
   printf '{"written_at":%s,"five_pct":%s,"five_reset":%s,"week_pct":%s,"week_reset":%s,"ctx_pct":%s}\n' \
     "$now" "${five_pct:-null}" "${five_reset:-null}" "${week_pct:-null}" "${week_reset:-null}" \

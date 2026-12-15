@@ -9,7 +9,6 @@
 
 use crate::fleet::fleet_liveness;
 use crate::place::shared_record;
-use crate::registry::registry_entry_for_box;
 
 /// A box's run state, as the fleet's liveness sweep reports it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -101,15 +100,14 @@ fn branch_at(dir: &std::path::Path) -> Option<String> {
     (!branch.is_empty()).then(|| branch.to_string())
 }
 
-/// Look up a box's checkout (the `dir` it registered) by name.
+/// Look up a box's checkout by name: what skein recorded, never what the box says.
+///
+/// A placed box's checkout is its placement record's `tree`, which skein writes when it starts the
+/// box. Its registry entry's `dir` came first until SKEIN-1954, and the box writes that entry: a box
+/// could name any directory skein can read, and the Files tab's host fallback listed it, and
+/// `digest::read_journal` read a journal out of it. A box the fleet never placed has no checkout
+/// skein can name.
 pub fn lookup_dir(name: &str) -> Option<String> {
-    // The registry first; else the box's placement record, which names its checkout.
-    if let Some(dir) = registry_entry_for_box(name)
-        .map(|box_| box_.dir)
-        .filter(|dir| !dir.is_empty())
-    {
-        return Some(dir);
-    }
     shared_record(name)
         .map(|r| r.tree)
         .filter(|t| !t.is_empty())
@@ -305,6 +303,10 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
+        // The registry is each box's reports, under the fleet root (SKEIN-1948).
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         save_config(&Config {
             fleet_sandbox: "skein-fleet".into(),
             ..load_config()

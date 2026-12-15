@@ -222,7 +222,7 @@ pub(super) async fn api_machine_status() -> Json<skein::machine::Status> {
 
 /// How hard the front door is being leaned on — `signal::Signal::MachineDoorstep`.
 ///
-/// `knock` makes a flood **harmless** (§9.4) and that is exactly what makes it **invisible**: the
+/// `knock` makes a flood **harmless** (docs/decisions/the-cockpit-port-is-never-free.md §9.4) and that is exactly what makes it **invisible**: the
 /// cockpit keeps answering, and the only trace is a counter inside this process. A steady eviction
 /// rate means one of two opposite things — something is flooding the port, or the room is too small
 /// for how the cockpit is really used and honest handshakes are being displaced — and neither can be
@@ -314,11 +314,8 @@ pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
 /// in-fleet it is the half that would succeed (SKEIN-467). So this answers with
 /// [`skein::fleet::fleet_lifecycle_refusal`], the same refusal `skein resize` gives.
 ///
-/// It used to go on, past that refusal, to `fleet::resize_fleet`, which copied every box out and
-/// asked the warden for the destroy. The refusal has always answered first since SKEIN-576, so
-/// that body was never reached, and it was deleted (SKEIN-1811). The route stays for the reason
-/// `cockpit_routes` gives: a post can still arrive, and what should meet it is this refusal, not a
-/// 404.
+/// The route stays, declared in `tools/route-check.py` as one no page asks: a post can still
+/// arrive, and what should meet it is this refusal, not a 404.
 ///
 /// **No body is read.** What was asked for changes nothing here, so a page's JSON, a script's or
 /// none at all get the same refusal. They do not get a 415 or a 422 about the shape of a request

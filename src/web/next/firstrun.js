@@ -209,8 +209,8 @@ function drawFirstRun() {
   if (nav) nav.querySelector(".dim").textContent = walk.left ? `${walk.steps.length - walk.left} of ${walk.steps.length}` : "";
 }
 
-// A POST, with the method written at each call so the route check (`cockpit_routes` in
-// src/bin/skein-server/main.rs) reads it there; this reads the answer.
+// A POST, with the method written at each call so the route check (`tools/route-check.py`) reads it
+// there; this reads the answer.
 const frJson = body => ({ headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 async function frAnswer(sent) {
   const r = await sent;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # skein box-task.sh — record the in-progress TodoWrite item as "what this box is doing right now",
 # the peripheral signal skein shows on every row. SHIPPED AND INSTALLED BY SKEIN. Wired from
-# <store>/settings.json as PostToolUse(TodoWrite). Writes <store>/tasks/<vmid>.json = {"task":..}.
+# <store>/settings.json as PostToolUse(TodoWrite). Writes <fleet root>/.skein/reports/<box>/task.json = {"task":..}.
 # Idempotent, fail-soft, prints nothing.
 set -uo pipefail
 
@@ -24,13 +24,12 @@ task="$(printf '%s' "$payload" \
   | jq -r '(.tool_input.todos // [])[] | select(.status=="in_progress") | (.activeForm // .content)' \
     2>/dev/null | head -n1)"
 
-dir="$store/tasks"
-mkdir -p "$dir" 2>/dev/null || exit 0
+dir="$(skein_box_reports)" || exit 0
 tmp="$(mktemp "$dir/.tk.XXXXXX" 2>/dev/null)" || exit 0
 # `box` names whose task this is, inside the file — the same claim-the-reader-can-check as the
 # status and narrative signals (`signal_is_ours`, src/signals.rs). A misfiled task line is the
 # quiet kind of wrong: the row shows a plausible sentence about work this box is not doing.
 jq -n --arg t "$task" --arg b "$vmid" '{task:$t,box:$b}' >"$tmp" 2>/dev/null \
-  && mv "$tmp" "$dir/$vmid.json" 2>/dev/null \
+  && mv "$tmp" "$dir/task.json" 2>/dev/null \
   || rm -f "$tmp" 2>/dev/null
 exit 0

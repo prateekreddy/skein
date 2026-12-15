@@ -1,4 +1,4 @@
-//! skein's in-box tools, the plugin's MCP server (box-plugin §2.3, SKEIN-1059), driven over stdio
+//! skein's in-box tools, the plugin's MCP server (box-plugin.md §2.3, SKEIN-1059), driven over stdio
 //! the way an agent's CLI drives it, against a fake `/proc`, `/sys` and fleet root.
 //!
 //! The server is the shipped bytes — `include_str!` of the file `runtime::PLUGIN_FILES` installs —
@@ -1115,10 +1115,12 @@ fn it_imports_nothing_that_reaches_the_network() {
     for m in &found {
         assert!(allowed.contains(&m.as_str()), "the server imports {m}");
     }
-    // The three subprocesses are `du`, over the box's own checkout, the launcher's own filing
-    // entry points, which write into the box's own drop-boxes, and `git`, for the box's own lanes
-    // (SKEIN-1374), which runs no command that reaches a remote.
-    assert_eq!(SERVER.matches("subprocess.run(").count(), 3);
+    // The four subprocesses are `du`, over the box's own checkout, the launcher's own filing
+    // entry points, which write into the box's own drop-boxes, the launcher's `--live-session`,
+    // which reads the box's engine signal in its own store (SKEIN-1951), and `git`, for the box's
+    // own lanes (SKEIN-1374), which runs no command that reaches a remote.
+    assert_eq!(SERVER.matches("subprocess.run(").count(), 4);
+    assert!(SERVER.contains(r#"subprocess.run(["bash", launcher(), "--live-session"]"#));
     assert!(SERVER.contains(r#"subprocess.run(["git"] + argv"#));
     for remote in [
         "\"fetch\"",

@@ -4,7 +4,7 @@
 use super::*;
 
 /// **A box started now writes no ask, package or git-write queue, its own or another's**
-/// (box-plugin §4, SKEIN-1061; SKEIN-1517, slices 5, 7 and 8).
+/// (box-plugin.md §4, SKEIN-1061; SKEIN-1517, slices 5, 7 and 8).
 ///
 /// Its questions, permission prompts and rule asks, its packages, disk asks and restart and
 /// measure asks, and its git writes all go into its outbox (`outbox.rs` beside this file), so
@@ -364,15 +364,10 @@ fn a_box_claims_ports_in_its_own_queue_and_no_other_boxs() {
     let helper = fleet.dir.path().join("skein-port");
     fs::write(&helper, include_str!("../../src/plugin/bin/skein-port")).unwrap();
     // Two ports nothing listens on, one per box, so neither answer depends on the other.
-    let free = || {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-            .to_string()
-    };
-    let (mine, theirs) = (free(), free());
+    let (mine, theirs) = (
+        common::free_port().to_string(),
+        common::free_port().to_string(),
+    );
     let said = String::from_utf8_lossy(&fleet.in_box(
         Born::Covered,
         r#"SKEIN_BOX=web-main python3 "$2" "$3" 2>&1

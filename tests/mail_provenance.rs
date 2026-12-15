@@ -1,6 +1,6 @@
-//! A message from a box does not look like a message from you (§9.5 R10).
+//! A message from a box does not look like a message from you (docs/decisions/a-box-is-covered-not-enumerated.md, R10).
 //!
-//! §9.2.2 is a shipped feature — one box can drive another's agent — and it is kept, so this is a
+//! docs/decisions/a-box-is-covered-not-enumerated.md §9.2.2 is a shipped feature — one box can drive another's agent — and it is kept, so this is a
 //! mitigation rather than a fix: what an agent gets is the ability to tell *where a message came
 //! from*. That ability cannot rest on a field, because the shared mailbox is a directory every box
 //! can write and a field is something the writer fills in. It rests on which directory the message

@@ -87,7 +87,7 @@ pub fn switch_set() -> bool {
 /// now, by [`inside_a_box`] (SKEIN-1086).
 ///
 /// **Why a box is refused as well as the cockpit.** The switch's justification is "an owner who has
-/// some other boundary", and §9.4's answer to why there is none in-fleet is the shared network
+/// some other boundary", and docs/decisions/the-cockpit-port-is-never-free.md §9.4's answer to why there is none in-fleet is the shared network
 /// namespace — which a box is on. A server a box starts with auth off is reachable from every other
 /// box exactly as the cockpit is. What lies outside both is a machine that is not a skein fleet, and
 /// there the switch works exactly as it is documented to.
@@ -100,7 +100,7 @@ pub fn switch_set() -> bool {
 /// the fleet — and nothing it can delete to make the cockpit accept the switch. A signal derived
 /// from the fleet root or from a marker file would fail on precisely that point, since
 /// `~/.skein/boxes` is bind-mounted into every box. This variable already decides whether skein may
-/// be the cockpit at all (§9.4), so it carries no trust it was not carrying already.
+/// be the cockpit at all (docs/decisions/the-cockpit-port-is-never-free.md §9.4), so it carries no trust it was not carrying already.
 fn under_the_fleets_doorway() -> bool {
     crate::doorway::inherited_only()
 }
@@ -141,7 +141,7 @@ fn refused_here() -> bool {
 ///
 /// **Under the fleet's doorway, or inside a box, the answer is no, whatever the variable says**
 /// (SKEIN-962 for the cockpit, SKEIN-1086 for a box; and
-/// architecture §9.4, which has said "in-fleet there is no such boundary, so the switch is refused"
+/// docs/decisions/the-cockpit-port-is-never-free.md, which has said "in-fleet there is no such boundary, so the switch is refused"
 /// since it was written). The switch is for an owner who has some other boundary; here there is none to
 /// have — every box shares one network namespace with the cockpit's port, and the token is the
 /// whole of what stands between a box and `/api/fleet/git-grants`. So there the variable stops
@@ -169,7 +169,7 @@ pub fn off_switch_refused() -> bool {
 pub fn off_switch_refusal() -> &'static str {
     "skein-server: $SKEIN_NO_API_AUTH is set and this server is running under the fleet's doorway \
      ($SKEIN_LISTEN_INHERITED_ONLY=1) or inside a box ($SKEIN_IN_BOX=1), where the switch is refused \
-     (architecture §9.4).\n\
+     (architecture §7).\n\
      The switch exists for an owner who has some other boundary. Inside the sandbox there is no \
      other boundary to have: every box shares one network namespace with this port, so the fleet's \
      API token is the only thing standing between a box and /api/fleet/git-grants.\n\

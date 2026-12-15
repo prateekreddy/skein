@@ -1,4 +1,4 @@
-//! What skein tells the host log, and what happens when nothing is listening (§9.5 R6).
+//! What skein tells the host log, and what happens when nothing is listening (docs/decisions/the-warden-is-a-separate-host-service.md, R6).
 //!
 //! The warden's own half — appending to a fsynced jsonl, never rewriting a line — is tested in the
 //! warden crate against the real `Log`. What is tested here is the half skein owns and the half that
@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{env_lock, env_pins, Scratch};
+use common::{env_lock, env_pins, refusing, Scratch};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;
@@ -101,12 +101,12 @@ fn an_act_skein_takes_on_its_own_reaches_the_log_it_does_not_own() {
 #[test]
 fn a_sink_that_is_not_there_cannot_stop_what_it_would_have_recorded() {
     let _env = env_lock();
-    // A port nothing is on. This is the ordinary case for anybody running skein without a warden —
+    // A port that refuses. This is the ordinary case for anybody running skein without a warden —
     // and the pathological one is a warden that accepts and never answers, which the read timeout
-    // covers and this cannot portably arrange.
-    let free = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
+    // covers and this cannot portably arrange. Held for the whole test rather than bound and let
+    // go: a sibling's server could take a released number and answer (SKEIN-795, SKEIN-1963).
+    let nothing = refusing();
+    let port = nothing.port;
     let home = home_with_secret("dead");
     // Bound after `home`, so `$SKEIN_WARDEN_HOME` stops naming the directory before
     // the directory goes.

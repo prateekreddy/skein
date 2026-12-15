@@ -414,22 +414,6 @@ pub fn load_dotenv() {
     }
 }
 
-/// Write `bytes` to `path` atomically: a temp file in the same dir, then rename (POSIX-atomic),
-/// so a concurrent reader sees either the old or the new whole file, never a truncated one. `dir`
-/// must be `path`'s parent (same filesystem) for the rename to be atomic.
-///
-/// **Atomic against a reader was not atomic against a crash**, and the gap between those two is
-/// where SKEIN-347's corrupt file came from. `fs::write` + `fs::rename` journals the rename and
-/// leaves the bytes in the page cache; on ext4 a power loss, a host reboot or a hard kill of the
-/// sandbox in that window classically leaves the renamed file present and **zero-length**. Zero
-/// length is not a short read anybody notices — every caller here parses JSON, and an empty file is
-/// unparseable, which is precisely the "unreadable" input that a read-modify-write used to answer
-/// with `T::default()` and then write back over the survivors. `grep -rn 'sync_all' src/` returned
-/// nothing before this line existed. So the bytes reach the disk *before* the rename, not after.
-///
-/// The directory flush is deliberately best-effort. Without it the rename itself can be lost, and
-/// the file that comes back is the whole OLD one — a write that did not happen, never a corrupt
-/// one — so a filesystem that refuses to fsync a directory must not fail every write skein makes.
 /// Eight bytes nobody outside this process can predict: from `/dev/urandom`, or failing that the
 /// clock's nanoseconds and the stack address mixed together — a weaker answer that still is not a
 /// counter starting at 0.
@@ -449,6 +433,19 @@ pub(crate) fn unguessable() -> u64 {
     nanos ^ (&b as *const _ as u64).rotate_left(32)
 }
 
+/// Write `bytes` to `path` atomically: a temp file in the same dir, then rename (POSIX-atomic),
+/// so a concurrent reader sees either the old or the new whole file, never a truncated one. `dir`
+/// must be `path`'s parent (same filesystem) for the rename to be atomic.
+///
+/// **Atomic against a crash too**: the bytes reach the disk before the rename. A rename journalled
+/// while the data is still in the page cache can leave the renamed file present and zero-length
+/// after a power loss or a hard kill on ext4, and every caller here parses JSON, so an empty file
+/// reads as unparseable (SKEIN-347). `tools/body-check.py` holds that order, which running the
+/// function cannot show.
+///
+/// The directory flush after the rename is best-effort. Without it the rename itself can be lost,
+/// and the file that comes back is the whole OLD one — a write that did not happen, never a corrupt
+/// one — so a filesystem that refuses to fsync a directory must not fail every write skein makes.
 pub(crate) fn write_atomic(path: &Path, dir: &Path, bytes: &[u8]) -> Result<(), String> {
     placed(path, dir, bytes, true).map(|_| ())
 }
@@ -2007,7 +2004,7 @@ pub fn df_pm(path: &str) -> String {
 /// At file scope rather than inside `mod tests` because `act`'s tests need the same answer about
 /// the same table, and two implementations of "is this pid alive" would disagree on the day one of
 /// them is corrected — which is the day the correction matters. The warden has its own copy, and
-/// that one is not duplication to be removed: §14 gives the warden an empty depends-on column on
+/// that one is not duplication to be removed: docs/decisions/five-nouns-replace-the-primitives.md §14 gives the warden an empty depends-on column on
 /// purpose, and a shared test helper is still a shared crate.
 #[cfg(test)]
 pub(crate) mod probe {
@@ -2895,37 +2892,11 @@ mod tests {
             .is_file());
     }
 
-    /// **The bytes reach the disk before the rename, and a failed write leaves nothing behind.**
-    ///
-    /// The durability half cannot be asserted by running code: proving a crash between the write
-    /// and the rename leaves a whole file needs a crash. So it is asserted where it can be — on the
-    /// source of [`write_atomic`] itself, which is the same thing `grep -rn 'sync_all' src/` was
-    /// asked and answered *nothing* to when SKEIN-347 was found. That absence is the mechanism: an
-    /// ext4 crash after a rename with the data still in the page cache classically leaves the file
-    /// present and zero-length, and zero-length is unparseable JSON for every caller here.
-    ///
-    /// The rest is behaviour, and it is the reason `fs::write` could not simply be kept: the flush
-    /// adds two more ways to fail after the temp file exists, and a temp nothing will ever rename
-    /// into place is litter that nothing will ever clean up either.
+    /// **A failed atomic write leaves nothing behind.** The flush adds ways to fail after the
+    /// temporary exists, and a temporary nothing will ever rename into place is litter nothing
+    /// will ever clean up either. That the flush comes before the rename is `tools/body-check.py`'s.
     #[test]
-    fn an_atomic_write_is_flushed_before_the_rename_and_leaves_no_temp_behind() {
-        let src = include_str!("util.rs");
-        let at = src
-            .find("fn placed(")
-            .expect("no `placed`, the write `write_atomic` makes, in this file");
-        let body = &src[at..at + src[at..].find("\n}\n").expect("a fn with no end")];
-        let rename = body
-            .find("fs::rename")
-            .expect("write_atomic no longer renames — re-read this test");
-        // Before the rename, and asked that way rather than as "is `sync_all` in here anywhere":
-        // the directory is flushed AFTER the rename, and a search of the whole body is satisfied
-        // by that one — which guarantees nothing at all about the bytes.
-        assert!(
-            body[..rename].contains("sync_all()"),
-            "write_atomic renames bytes it never flushed; a crash after the rename leaves a \
-             zero-length file, which every caller reads as unparseable"
-        );
-
+    fn a_failed_atomic_write_leaves_no_temp_behind() {
         let dir = tempdir();
         let dir = dir.as_ref() as &std::path::Path;
         let path = dir.join("thing.json");

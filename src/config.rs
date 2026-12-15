@@ -130,7 +130,7 @@ pub struct Config {
     #[serde(default)]
     pub github_app_slug: String,
     /// Load skein's own plugin into every agent's session: the resource holds and the `skein_*`
-    /// tools (box-plugin §2.1, SKEIN-1058). **On by default**, and fleet-wide on purpose: there is
+    /// tools (box-plugin.md §2.1, SKEIN-1058). **On by default**, and fleet-wide on purpose: there is
     /// no per-box setting (owner's answer 4).
     ///
     /// Read on the host by [`crate::runtime::box_plugin`], which is what decides whether a start or

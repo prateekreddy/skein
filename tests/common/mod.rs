@@ -1250,10 +1250,9 @@ pub const NO_WARDEN: &str = "127.0.0.1:1";
 /// matches the AST shape of the chained call rather than the intent behind it.
 fn skein_server_binary() -> &'static str {
     let Some(path) = option_env!("CARGO_BIN_EXE_skein-server") else {
-        // Not spelling the variable's name again here: `harness.rs`'s
-        // `every_skein_server_a_test_starts_is_pinned_away_from_a_real_warden` counts exactly one
-        // line under `tests/` that names it, and a second mention in this message would be a
-        // second place — see that test before changing this string.
+        // Not spelling the variable's name again here: `tools/spawn-check.py` allows exactly one
+        // code line under `tests/` that names it, and a second mention in this message would be a
+        // second place.
         panic!(
             "cargo did not set the environment variable this reads — this function is only for \
              a `skein` package test binary, which cargo always sets it for; see this function's \
@@ -1279,6 +1278,14 @@ pub fn skein_server() -> Command {
     // the fleet does not list, and a test fleet lists none (SKEIN-1840). `util::cgroup_root`
     // refuses a test process that has not named one.
     server.env("SKEIN_TEST_CGROUP_ROOT", NO_CGROUP);
+    // And no git config of the person running the suite. With nothing of a box's own, the committer
+    // the server shows and hands a box is the host's git config (`fleet::box_identity`), so without
+    // this a test's server reads and serves that person's name and email. CI's runner has none,
+    // which is what this gives every machine.
+    server
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
     server
 }
 
@@ -1483,3 +1490,150 @@ pub const TRANSCRIPTS: Tool = Tool {
 mod refusal;
 #[allow(unused_imports)]
 pub use refusal::{pinned_refusal, NO_CURL, NO_OPENSSL};
+
+// ---------------------------------------------------------------------------------------------
+// A port only this fixture can be answering on (SKEIN-1959)
+// ---------------------------------------------------------------------------------------------
+
+/// A loopback port for a fixture whose server is stopped and started again on the same number,
+/// which no other test can be listening on while this is held.
+///
+/// **Why not the kernel's pick, released.** That number comes from the ephemeral range, which is
+/// where every other test's `bind(0)` and every outgoing connection's source port also come from.
+/// A fixture that stops its server and starts it again leaves the number free in between, and in
+/// the parallel suite another test's server took it: `cliclient` then found "something still
+/// answers" with its own server stopped (CI run 49614403722, coverage), and once its verb probed
+/// a server that refused its token, so the verb was refused before it reached its own server, and
+/// the line the test reads in its server's log was never written (run 49614010329).
+///
+/// **What makes the number this fixture's.** It is below the kernel's ephemeral range
+/// (`/proc/sys/net/ipv4/ip_local_port_range` on Linux, 49152 elsewhere), so no `bind(0)` or
+/// `connect` is ever handed it, and a lock on a file named for it, held for as long as this is,
+/// keeps every other fixture that picks the same way, in any test process on the machine, off it.
+/// The lock goes with the process however it ends, so a killed run leaves nothing to clear.
+pub struct FixturePort {
+    pub port: u16,
+    _lock: std::fs::File,
+}
+
+/// See [`FixturePort`].
+pub fn fixture_port() -> FixturePort {
+    let ephemeral_from = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse::<u32>().ok())
+        .unwrap_or(49152);
+    // The half below the ephemeral range, and never the privileged ports.
+    let low = (ephemeral_from / 2).max(1024);
+    let span = ephemeral_from.saturating_sub(low).max(1);
+    let shared = Path::new("/tmp/skein-test-ports");
+    let dir = match std::fs::create_dir_all(shared) {
+        Ok(()) => shared.to_path_buf(),
+        Err(_) => std::env::temp_dir().join("skein-test-ports"),
+    };
+    std::fs::create_dir_all(&dir).expect("a directory for the fixture ports' locks");
+    // Where to start looking: different for each call, so two fixtures rarely try the same
+    // number first. The lock, not this, is what keeps them apart.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let start = (nanos ^ std::process::id().wrapping_mul(2_654_435_761)) % span;
+    for step in 0..span {
+        let port = (low + (start + step) % span) as u16;
+        let Ok(lock) = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(format!("{port}.lock")))
+        else {
+            continue;
+        };
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        // Held by nothing of ours; something that is not a test may still be listening there.
+        if std::net::TcpListener::bind(("0.0.0.0", port)).is_err() {
+            continue;
+        }
+        return FixturePort { port, _lock: lock };
+    }
+    panic!(
+        "no port below {ephemeral_from} is free and unlocked in {}",
+        dir.display()
+    );
+}
+
+/// A port number nothing is listening on as this returns: the kernel's own pick, released.
+///
+/// **Not an address that refuses** — [`refusing`] is that — **and not the address of a server a
+/// test spawns** — that server is handed its socket, or a [`fixture_port`] is held for it. The
+/// number is back in the ephemeral range from the instant it is returned, where every other
+/// test's `bind(0)` and every outgoing connection's source port come from, so anything may be on
+/// it a moment later. Spawning a server on it lost that race (SKEIN-526); pointing a client at it
+/// to be refused lost it too, when a sibling's server took the number and the client got an
+/// answer, or a hang, instead (SKEIN-795, SKEIN-1963).
+///
+/// What is left is a number whose taker does not matter: one the real doorway binds for itself and
+/// retries on `EADDRINUSE`, one a stand-in never binds, or one a port helper is asked about when
+/// any answer it gives will do. A helper test that needs the number to stay free until the helper
+/// reads it holds a [`fixture_port`] instead (SKEIN-1966).
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A loopback port where a connection is **refused**, for as long as this is held (SKEIN-795).
+///
+/// A socket bound and never listened on: the kernel answers a connection to it with a reset, which
+/// is "nothing is running there", and it keeps the number from everyone else while it is held. It
+/// does not set `SO_REUSEADDR`, so no later `bind` can share the port (Linux lets two sockets share
+/// one only when both asked to), and `connect`'s own choice of an ephemeral port skips a port that
+/// was bound explicitly. [`free_port`] gives the number back instead, and a sibling took it: the
+/// server suite's warden check connected and timed out reading (SKEIN-795), and `fleet_move`'s
+/// failed fetch could have heard an answer where it was meant to be refused (SKEIN-1963).
+///
+/// **Held for the whole test**, not read once for its number: drop it and it is [`free_port`].
+pub struct Refusing {
+    fd: std::os::fd::RawFd,
+    pub port: u16,
+}
+
+impl Drop for Refusing {
+    fn drop(&mut self) {
+        // SAFETY: `fd` is the socket `refusing` opened, owned by this value alone.
+        unsafe { libc::close(self.fd) };
+    }
+}
+
+/// See [`Refusing`].
+pub fn refusing() -> Refusing {
+    // SAFETY: plain socket calls on a descriptor this function opens and either returns inside
+    // `Refusing` or closes before it panics; the address structures are fully initialised before
+    // they are read.
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        assert!(fd >= 0, "a socket: {}", std::io::Error::last_os_error());
+        let failed = |what: &str| -> ! {
+            let e = std::io::Error::last_os_error();
+            libc::close(fd);
+            panic!("{what}: {e}")
+        };
+        let mut addr: libc::sockaddr_in = std::mem::zeroed();
+        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
+        let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        if libc::bind(fd, &addr as *const _ as *const libc::sockaddr, len) != 0 {
+            failed("binding 127.0.0.1:0");
+        }
+        if libc::getsockname(fd, &mut addr as *mut _ as *mut libc::sockaddr, &mut len) != 0 {
+            failed("reading the bound port");
+        }
+        Refusing {
+            fd,
+            port: u16::from_be(addr.sin_port),
+        }
+    }
+}

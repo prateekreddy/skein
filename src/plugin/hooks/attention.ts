@@ -4,7 +4,8 @@
 // and a screen observer that once read a spinner frozen on one frame as a box at work (SKEIN-321).
 // From inside the engine the same moments are events: a tool call asked of a person, a question
 // opened, a turn ended and why, a rate-limit window crossing a mark. This feature writes each one
-// to one file, `<store>/status/<box>.mod.json`, beside the files the command hooks write.
+// to one file, `mod.json` in the box's own reports (`<fleet root>/.skein/reports/<box>/`, which
+// only this box can write, SKEIN-1896), beside the files the command hooks write.
 //
 // The file is recorded state with one writer, never authoritative (docs/architecture.md §2.1): the
 // cockpit prefers it while it is fresh and falls back to its own reading otherwise. Fresh is the
@@ -22,7 +23,7 @@
 //
 // One writer: the box's interactive session alone. A `claude -p` run inside the box loads the same
 // plugin, and turn state keyed by box but written by every session is the bug that once wrote
-// seventeen spurious `ended`s in 114 seconds (§2.2), so a session that is not interactive writes
+// seventeen spurious `ended`s in 114 seconds (docs/decisions/a-signal-says-where-it-came-from.md §2.2), so a session that is not interactive writes
 // nothing. Where the file goes and under which box's name is decided by `probe/box-self.sh`, the
 // one answer every script skein ships into a box uses (SKEIN-1174), never worked out again here.
 
@@ -64,14 +65,17 @@ const attention = atom({ plugin: 'skein', key: 'attention' } as const, null, {
   shape: 'attention-3',
 })
 
-// Prints the store and the box's name, one per line, through box-self.sh's two functions, or
-// prints nothing and fails where either is unknown. `$1` the helper, `$2` the session's directory.
+// Prints the box's name and its own reports directory, one per line, through box-self.sh's
+// functions, or prints nothing and fails where either is unknown, or where the session's checkout
+// has no store: a test suite run inside a box is not the box. `$1` the helper, `$2` the session's
+// directory.
 const WHERE = [
   '. "$1" 2>/dev/null || exit 1',
   'root="$(git -C "$2" rev-parse --show-toplevel 2>/dev/null || printf %s "$2")"',
-  'store="$(skein_box_store "$root")" || exit 1',
+  'skein_box_store "$root" >/dev/null || exit 1',
   'name="$(skein_box_name)" || exit 1',
-  'printf "%s\\n%s\\n" "$store" "$name"',
+  'reports="$(skein_box_reports)" || exit 1',
+  'printf "%s\\n%s\\n" "$name" "$reports"',
 ].join('\n')
 
 // The heartbeat of this environment. A hot reload drops the old environment's timers with it, and
@@ -119,14 +123,14 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
   // Not a box skein can file a signal for, or the helper failed this once: what the session held
   // from before a reload is still written at each change, so it still has to beat.
   if (where.length !== 2) return keep($, 'session.start')
-  const [store, box] = where as [string, string]
+  const [box, reports] = where as [string, string]
 
   const version = await pluginVersion(() =>
     $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`),
   )
   const now = await stamp($)
   const started: SkeinAttention = {
-    file: `${store}/status/${box}.mod.json`,
+    file: `${reports}/mod.json`,
     box,
     version,
     session: await $.session.id(),
@@ -173,9 +177,23 @@ async function beat($: EngineInterface): Promise<void> {
 // said it ended does not beat: the next turn of it, if its process went on, says `working` first.
 // Nothing is awaited between reading the heartbeat and starting one, so two events at once start
 // one between them.
+//
+// It also moves the file to the session bound now (SKEIN-1951). A /clear or a resume binds another
+// session with no `session.start` (the types' `SessionEndInput`), so a file that kept the id the
+// start read named the session the swap had ended. Every ask the box files is stamped with the
+// session this file names (`live_session` in box-session.sh), and the host marks an answer late
+// when the file names another (`transcript::session_ended`), so the file must follow the swap.
+// It does at the swap's own `session.end` when the engine has bound the new id by then, and at the
+// session's next event otherwise: an ask is filed in a turn, whose start comes first. Not by a
+// `session.load` hook: the Claude Code skein pins (`src/claude-code.version`) has no such event.
 async function keep($: EngineInterface, by: string): Promise<void> {
-  const held = await read($, attention)
-  if (held === null || held.state === 'ended') return
+  const was = await read($, attention)
+  if (was === null || was.state === 'ended') return
+  const bound = await $.session.id().catch(() => was.session)
+  if (bound !== '' && bound !== was.session) {
+    await change($, held => (held.session === bound ? null : { ...held, session: bound }))
+  }
+  const held = (await read($, attention)) ?? was
   const now = await $.clock.now()
   const why = heartbeat === null ? 'unarmed' : now - tickedAt > SILENT_MS ? 'silent' : ''
   if (why === '') return

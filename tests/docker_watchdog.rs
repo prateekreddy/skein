@@ -6,7 +6,7 @@
 //!
 //! **It used to be Python, and this used to run the shipped file.** The watchdog lived in
 //! `src/fleet-agent.py` on the correct grounds that the agent was already the long-lived in-sandbox
-//! process; the agent is deleted (architecture §13a, SKEIN-521) and `skein-server` is that process
+//! process; the agent is deleted (docs/decisions/five-nouns-replace-the-primitives.md §13a, SKEIN-521) and `skein-server` is that process
 //! now, so the watchdog moved rather than going with it. Every scenario below is the one that was
 //! there — a daemon that dies, another supervisor winning the race, a daemon never seen, one that
 //! will not start, the shield, and the snapshot's shape — because what moved is where the code

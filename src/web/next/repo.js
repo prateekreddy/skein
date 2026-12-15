@@ -257,8 +257,8 @@ function repoMovedBackRows(rec) {
 }
 // Check again and Accept answer what is still moved backwards; the record on screen takes it, and
 // a notice cleared says so where it was. `send` makes the request, written whole at each call with
-// its method, so the route check (`cockpit_routes` in src/bin/skein-server/main.rs) can see which
-// route the page calls and how.
+// its method, so the route check (`tools/route-check.py`) can see which route the page calls and
+// how.
 async function repoBackPost(what, send) {
   const id = RP.id;
   if (!id || (repoBack.id === id && repoBack.busy)) return;

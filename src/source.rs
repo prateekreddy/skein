@@ -15,8 +15,8 @@
 //!
 //! **This is *how* a thing was reached, not which copy of it was read.** A second `Source` once
 //! said which copy (the box, the store, the host's checkout); the shared word hid that they were
-//! different axes, and nothing read the second one, so it is gone (SKEIN-1804). §2.2 says a signal
-//! carries "which Source produced it (§2.3)" — that is this type, and `Answer` carries it.
+//! different axes, and nothing read the second one, so it is gone (SKEIN-1804). docs/decisions/a-signal-says-where-it-came-from.md §2.2 says a signal
+//! carries "which Source produced it" (docs/decisions/five-nouns-replace-the-primitives.md §2.3) — that is this type, and `Answer` carries it.
 //!
 //! **Never privileged.** Reaching a subject is precisely the thing that must not require privilege,
 //! which is why this module depends on nothing: a Source that had to ask `config` where something
@@ -101,7 +101,7 @@ impl Source {
         }
     }
 
-    /// What this Source reaches — the second column of §2.3's first table, kept here so the code and
+    /// What this Source reaches — the second column of docs/decisions/five-nouns-replace-the-primitives.md §2.3's first table, kept here so the code and
     /// the design can be compared rather than believed.
     pub fn reaches(self) -> &'static str {
         match self {
@@ -112,7 +112,7 @@ impl Source {
         }
     }
 
-    /// The modes this Source carries. §2.3's second table, and the empty cells are absences here
+    /// The modes this Source carries. docs/decisions/five-nouns-replace-the-primitives.md §2.3's second table, and the empty cells are absences here
     /// rather than falsehoods.
     pub fn modes(self) -> &'static [Mode] {
         match self {
@@ -123,7 +123,7 @@ impl Source {
         }
     }
 
-    /// **What one reach through this Source forks**, which is where §2.3 says cost lives: *"each
+    /// **What one reach through this Source forks**, which is where docs/decisions/five-nouns-replace-the-primitives.md §2.3 says cost lives: *"each
     /// declares its cost and its failure modes"*.
     ///
     /// It used to be a number on the Signal, and that number had to branch on the deployment —

@@ -540,7 +540,7 @@ test("a decision on a package, write or disk request quotes what it asked, and a
 })
 
 // What would make it fail: a write request skein refused left to the next prompt, while the agent
-// that filed it waits to push on an answer the owner will never give (one-outbox §2.7, slice 8);
+// that filed it waits to push on an answer the owner will never give (one-outbox.md §2.7, slice 8);
 // told without skein's reason, or twice; its `received`, `withdrawn` or `superseded`, or a grant
 // the box's own withdrawal gave back (`revoked` naming it in `by`), waking it, though each tells
 // it only what it did. Watched: with the `write` arm removed from `toldRefusal`, nothing woke it.
@@ -567,7 +567,7 @@ test('a refused write request wakes the session once, and what the box did itsel
 })
 
 // What would make it fail: a package request skein refused left to the next prompt, while the
-// agent that filed it waits on an answer the owner will never give (one-outbox §2.7, slice 7);
+// agent that filed it waits on an answer the owner will never give (one-outbox.md §2.7, slice 7);
 // told without skein's reason, or twice; its `received`, `withdrawn` or `superseded` waking it,
 // though each tells it only what it did; or any answer to a restart or measure ask waking it,
 // though the agent waits on neither, and a wake would start a turn in the idle box a restart waits

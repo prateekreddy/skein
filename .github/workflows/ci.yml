@@ -115,9 +115,9 @@ jobs:
       # that lints one of two crates says less than it appears to.
       - run: tools/gates.sh run clippy
       # The module graph. Rust cannot express "this module may not depend on that one", so the rule
-      # architecture.md §14 is built on has no compiler behind it — this is the compiler.
+      # architecture.md §10 is built on has no compiler behind it — this is the compiler.
       - run: tools/gates.sh run module-check
-      # The Source law (§2.3): nothing reaches anything except through a declared Source. Same
+      # The Source law (architecture §2.3): nothing reaches anything except through a declared Source. Same
       # reason and same shape — a law nothing checks is a paragraph.
       - run: tools/gates.sh run source-check
       # Process-wide env vars in tests. `cargo test` runs a file's tests on many threads, so two
@@ -209,6 +209,18 @@ jobs:
       # Every sudo the launcher runs passes -n, so none waits for a password nobody can type; most
       # sit in branches only a real fleet reaches (SKEIN-555).
       - run: tools/gates.sh run sudo-check
+      # The execution seam reads nothing a box can set and a release build has none, and
+      # write_atomic flushes before it renames: what a body may contain, which no test can run
+      # (ISO-1, SKEIN-347).
+      - run: tools/gates.sh run body-check
+      # Every /api/ request the page and the bundle make is a path and method skein-server's router
+      # registers, and every registered handler no page asks for is declared with why. axum will not
+      # list its routes, and the requests are URLs nobody has written yet (SKEIN-246, SKEIN-308).
+      - run: tools/gates.sh run route-check
+      # A test starts skein-server only through tests/common, which pins it away from the real warden,
+      # and the browser harness pins the server it starts too: rules about a test or a harness edit
+      # nobody has written yet (SKEIN-1130).
+      - run: tools/gates.sh run spawn-check
       # The four secrets rules of SKEIN-516: one writer for a 0600 credential, nothing on argv,
       # every header built from a `Secret`, a credential file under `private/`, and every test
       # credential visibly not one. The allow-lists, with their reasons, are in the tool.

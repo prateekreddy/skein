@@ -6,7 +6,7 @@
 //! Fleet create, destroy and the cockpit port's publish are not the warden's: each is one `sbx`
 //! command skein shows the person, and skein sees the result for itself.
 //!
-//! A separate crate, with no dependency on `skein`. §14 gives this module an empty depends-on column
+//! A separate crate, with no dependency on `skein`. docs/decisions/five-nouns-replace-the-primitives.md §14 gives this module an empty depends-on column
 //! and the note "(separate binary)", and the reason is the whole point of the component: the warden
 //! is what a compromised skein has to get past. A shared library is a shared blast radius.
 
@@ -24,7 +24,7 @@ pub mod wire;
 /// `~/.skein`.
 ///
 /// **Derived from the volume root rather than fixed at `~/.skein/warden`, because of the secret
-/// in it.** Architecture §9.5 R5 puts the secret "under the cover of requirement 2", and that
+/// in it.** docs/decisions/the-warden-is-a-separate-host-service.md R5 puts the secret "under the cover of requirement 2", and that
 /// cover is derived over `$SKEIN_HOME` — so a fixed home held R5 only while the volume sat at its
 /// default. Point the volume elsewhere (the documented backup flow does: `SKEIN_HOME=…
 /// skein repoint`) and the cover moved while the secret stayed behind, uncovered. Deriving the
@@ -171,9 +171,9 @@ impl AsRef<std::ffi::OsStr> for Scratch {
 /// else `~/.skein-warden` on the host — beside the volume, never inside it.
 ///
 /// **Why the home splits at all.** [`home()`] follows the volume root so the secret stays under
-/// the cover derived over that root (§9.5 R5). Delivery step 4c mounts that volume INTO the fleet
+/// the cover derived over that root (docs/decisions/the-warden-is-a-separate-host-service.md, R5). Delivery step 4c mounts that volume INTO the fleet
 /// sandbox, where skein runs — so a home that is right for the secret is exactly wrong for the log:
-/// §5 argues skein cannot audit itself, and architecture.md's queue table says it in one line — "a
+/// docs/decisions/the-volume-is-the-only-thing-that-persists.md §5 argues skein cannot audit itself, and architecture.md's queue table says it in one line — "a
 /// record of an approval must not live where the thing being audited can reach it". The two halves
 /// want opposite things from the same directory, so they no longer share one.
 ///
@@ -219,7 +219,7 @@ mod tests {
             super::home(),
             std::path::PathBuf::from("/mnt/backup/.skein-backup/warden"),
             "a repointed volume must carry the warden's home with it, or the secret sits \
-             outside the cover (§9.5 R5)"
+             outside the cover (docs/decisions/the-warden-is-a-separate-host-service.md, R5)"
         );
 
         // Empty is unset — the same reading `skein_home()` gives `$SKEIN_HOME` (src/config.rs).

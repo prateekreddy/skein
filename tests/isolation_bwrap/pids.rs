@@ -233,7 +233,7 @@ fn refused(said: &[String]) -> bool {
         && said[2].starts_with("refused:")
 }
 
-/// **A box cannot signal skein's own processes** (SKEIN-964, SKEIN-1898, architecture §9.4).
+/// **A box cannot signal skein's own processes** (SKEIN-964, SKEIN-1898, docs/decisions/the-cockpit-port-is-never-free.md).
 ///
 /// skein runs in the sandbox outside every box, as the uid the boxes run as. The test stands in
 /// for it: it spawns `TARGET` itself, with no namespace, and a covered box sends it `SIGUSR1`. The

@@ -220,7 +220,7 @@ impl Drop for EnvPins {
 /// warden to ask, rather than opening a connection to `host.docker.internal:7879` — whatever
 /// warden the machine running the tests can reach (SKEIN-762). Most of the tests that reach it
 /// never meant to: they destroy a fixture box, and `sandbox::destroy_box` reports the destroy into
-/// the host audit log (§9.5 R6). Thirty-one lib tests were doing that when the guard went in.
+/// the host audit log (docs/decisions/the-warden-is-a-separate-host-service.md, R6). Thirty-one lib tests were doing that when the guard went in.
 ///
 /// What those tests want is *no warden at all*, and that is what this is. Port 1 on loopback is
 /// refused by the kernel before a packet leaves the machine, so the call fails in microseconds,
@@ -545,7 +545,6 @@ pub(crate) fn secs_ago(s: i64) -> String {
 pub(crate) fn sb(status: &str, last_seen: &str) -> Sandbox {
     Sandbox {
         branch: "b".into(),
-        dir: "/d".into(),
         last_seen: last_seen.into(),
         status: status.into(),
     }
@@ -559,13 +558,19 @@ pub(crate) fn sb(status: &str, last_seen: &str) -> Sandbox {
 /// too — any name at all, including a sandbox skein never made — so it is gone, and a fixture now
 /// has to say the box exists.
 pub(crate) fn placed(name: &str) {
+    placed_with_tree(name, &format!("/boxes/{name}/tree"));
+}
+
+/// [`placed`], with its checkout at `tree`: where skein reads the box's files from on the host
+/// (`sbx::lookup_dir`, SKEIN-1954).
+pub(crate) fn placed_with_tree(name: &str, tree: &str) {
     record_place(
         name,
         &PlaceRecord {
             sandbox: "skein-fleet".into(),
             ns_pid: std::process::id(), // alive, so the record is followed
             home: format!("/boxes/{name}/home"),
-            tree: format!("/boxes/{name}/tree"),
+            tree: tree.to_string(),
             sock: format!("/boxes/{name}/session.sock"),
             // Stamped, because an unstamped record is not a placed box any more — it is a box whose
             // address skein refuses to use. A fixture that left this off would be testing the
@@ -833,39 +838,6 @@ pub(crate) fn non_interactive_sudo_stub(before: &str) -> String {
          without -n: $*)\" >&2; exit 1; }}\n{}",
         sudo_stub(before)
     )
-}
-
-/// The server binary's source, EVERY file of it, for the library tests that read it as text.
-///
-/// It was one file, and they read it with `include_str!`. It is a directory now (SKEIN-1103), and
-/// most of those reads are a `!contains` — a field that must not come back, a second caller that
-/// must not appear — which a read of one of its files would pass over the others. So the directory
-/// is read rather than a list of it, and a read that finds `main.rs` alone refuses rather than let
-/// a `!contains` pass over too little text. `main.rs` first and the rest by name; the binary's own
-/// tests read it the same way, through its own `server_source`.
-pub(crate) fn server_source() -> &'static str {
-    static SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    SOURCE.get_or_init(|| {
-        let dir =
-            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bin/skein-server"));
-        let mut names: Vec<String> = fs::read_dir(dir)
-            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.ends_with(".rs"))
-            .collect();
-        names.sort_by_key(|n| (n != "main.rs", n.clone()));
-        assert!(
-            names.len() > 1 && names[0] == "main.rs",
-            "read {names:?} out of {} — that is not the server's source, and every source \
-             assertion made over it would be about nothing",
-            dir.display()
-        );
-        names
-            .iter()
-            .map(|n| fs::read_to_string(dir.join(n)).unwrap_or_else(|e| panic!("{n}: {e}")))
-            .collect()
-    })
 }
 
 #[cfg(test)]

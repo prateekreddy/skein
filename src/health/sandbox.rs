@@ -677,12 +677,11 @@ mod tests {
     fn a_warden_that_is_not_answering_is_information_that_says_what_one_adds() {
         let _g = crate::testutil::env_lock();
 
-        // A port nothing is listening on. Bound and dropped, so the number is real and free —
-        // picking one out of the air races another test that happens to have bound it.
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead = free.local_addr().unwrap().port();
-        drop(free);
-        std::env::set_var("SKEIN_WARDEN", format!("127.0.0.1:{dead}"));
+        // A port that refuses: port 1, which nothing in a test binds and no `bind(0)` is handed.
+        // A number bound and dropped was back in the ephemeral range at once, where a sibling's
+        // server could take it and answer as a warden would (SKEIN-795, SKEIN-1963).
+        let dead = "127.0.0.1:1";
+        std::env::set_var("SKEIN_WARDEN", dead);
         let missing = warden_health(crate::warden_client::sighting());
         assert!(
             !missing.is_fault(),
@@ -713,7 +712,7 @@ mod tests {
         // Where it looked, because somebody who IS running a warden needs the address to see why
         // this one cannot reach it.
         assert!(
-            missing.detail.contains(&dead.to_string()),
+            missing.detail.contains(&format!("at {dead} ")),
             "the line does not say where it looked: {:?}",
             missing.detail
         );

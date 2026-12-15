@@ -196,7 +196,7 @@ pub(super) fn answer<'a>(report: &'a str, key: &str) -> &'a str {
 }
 
 /// **A box is never discoverable on a socket it cannot reach, and every box is on the network**
-/// (SKEIN-572, SKEIN-1618, architecture §9.5 R11).
+/// (SKEIN-572, SKEIN-1618, docs/decisions/a-box-is-covered-not-enumerated.md, R11).
 ///
 /// The invariant first: whichever side of the privileged switch a box is on, the registry that
 /// advertises it and the socket that serves it are reachable together or not at all. Half-open is
@@ -243,7 +243,7 @@ fn a_box_is_never_discoverable_on_a_socket_it_cannot_reach() {
     }
 }
 
-/// **The cover that remains: one hole, the size of one directory** (architecture §9.5 R11).
+/// **The cover that remains: one hole, the size of one directory** (docs/decisions/a-box-is-covered-not-enumerated.md, R11).
 ///
 /// Opening `cc-socks` is only safe if the next path under `/run/user/<uid>` cannot be opened by
 /// accident, and until now that cover had no test at all — `isolation_block` stops at the mount
@@ -278,13 +278,13 @@ fn nothing_but_the_socket_directory_comes_through_the_run_cover() {
 }
 
 /// **The `/run` cover is an ordinary box's, and the workshop box is given `/run` as it is**
-/// (architecture §9.5 R11).
+/// (R11 in docs/decisions/a-box-is-covered-not-enumerated.md).
 ///
 /// Every box is the same uid, so `/run/user/<uid>` and the world-writable `/run/secrets` are
 /// shared by all of them unless covered. An ordinary box sees neither a neighbour's runtime state
 /// nor a file planted in `/run/secrets`; the workshop box, skein's developer box, keeps both,
 /// because it has to keep reaching the fleet. `/run/docker.sock` is not covered, on purpose: the
-/// launcher's comment and §9.5 R11 say why.
+/// launcher's comment and that record's R11 say why.
 ///
 /// **What would make this fail.** Dropping either `--tmpfs` (the ordinary box sees `neighbour` or
 /// `secrets`), or putting the covers under the wrong side of the privileged check (the ordinary box

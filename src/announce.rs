@@ -30,7 +30,7 @@
 //! The announcement is a note. It carries [`crate::health::HealthCheck::fix`] — which is a command
 //! somebody can copy — and it carries [`crate::health::HealthCheck::destructive`] as a sentence
 //! saying so when the recipe deletes. Nothing here runs a recipe, and nothing here removes a byte.
-//! That is architecture §2.4's rule for a destructive recipe, and it is the owner's stated rule for
+//! That is architecture §2.5's rule for a destructive recipe, and it is the owner's stated rule for
 //! this kind of UX: say what it costs, offer the safe step, keep the dangerous command copyable.
 //!
 //! # What is still the owner's to choose
@@ -430,10 +430,10 @@ pub async fn watch_fleet_disk() {
 /// [`watch_fleet_disk`] with the period, the policy and the two measurements as arguments — the
 /// seam the timer is tested through.
 ///
-/// The period is here and nowhere else: 300s is untestable by waiting, so a test that could not
-/// choose it could only ever assert the loop was *written*, which is what
-/// [`tests::the_server_is_what_runs_the_announcement`] does and says it cannot do more of. Private,
-/// so the choosing stops at this file's edge.
+/// The period is here and nowhere else: 300s is untestable by waiting, so the timer is tested at a
+/// period the test chooses. That the server runs the loop is `tests/server/announce.rs`'s, which
+/// starts the real server on a disk pinned past the line and reads the box's inbox. Private, so the
+/// choosing stops at this file's edge.
 ///
 /// **`spawn_blocking` and not a bare await**: behind [`crate::health::disk_health`] is a `du` of the
 /// whole fleet root — measured at 383,606 files — and running that on a runtime thread would stall
@@ -861,37 +861,6 @@ mod tests {
         );
     }
 
-    /// **Something actually runs it.** (SKEIN-734)
-    ///
-    /// Every other test in this file proves the mechanism: what is announced, to whom, how often,
-    /// and that it stays quiet below the line. All of them passed on the day this module shipped
-    /// with **no caller at all** — the loop was left for a file the lane could not edit, so skein
-    /// carried a complete, tested, unreachable warning system. That is the same failure the module
-    /// exists to fix, one level up: a right answer nobody is told.
-    ///
-    /// So this reads the server's own source, which is where the *start* has to be — the cockpit's
-    /// producer stops when the last tab closes (`crate::stream`), and the day this exists for is
-    /// the day nobody had a tab open.
-    ///
-    /// Sabotage: delete the `tokio::spawn` line from `bin/skein-server/main.rs` and this fails.
-    ///
-    /// **It used to assert `spawn_blocking` here too, and that assertion has moved into the
-    /// test below** (SKEIN-738). The loop's body now lives in this module, where a test can run
-    /// it: whether the announcement is handed to a blocking thread is asserted by watching which
-    /// thread it runs on, which is the property, rather than by finding the word in a file. What is
-    /// left here is the one claim a source read is the right tool for — that something in the
-    /// server starts the loop at all — and it still cannot prove the loop *ticks*, which is what
-    /// the test below is for.
-    #[test]
-    fn the_server_is_what_runs_the_announcement() {
-        let server = crate::testutil::server_source();
-        assert!(
-            server.contains("watch_fleet_disk"),
-            "nothing in skein-server starts the announcement loop, so the fleet fills up in \
-             silence exactly as it did before this module existed"
-        );
-    }
-
     /// **The loop ticks, the crossing is delivered on a tick, and the ticks after it are silent.**
     ///
     /// This is the assertion SKEIN-734 asked for and did not get: every other test in this file
@@ -1076,7 +1045,7 @@ mod tests {
     /// The words carry the diagnosis, the way out, and the promise that skein will not act on it.
     ///
     /// Sabotage: drop `check.fix` from [`compose`]'s format string. The second assertion fails, and
-    /// with it the property that makes this an announcement rather than an alarm — §2.4's rule that
+    /// with it the property that makes this an announcement rather than an alarm — docs/decisions/five-nouns-replace-the-primitives.md §2.4's rule that
     /// a fault is never reported without the recipe that clears it.
     #[test]
     fn what_is_delivered_carries_the_fix_and_says_nothing_will_be_deleted_for_you() {

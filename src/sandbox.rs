@@ -103,7 +103,7 @@ pub(crate) fn repo_launch_command_as(
     let agent = agent_override
         .map(str::to_string)
         .unwrap_or_else(crate::runtime::fleet_default_runtime);
-    if let Err(e) = write_launch_spec_for_agent(name, &branch, repo, &agent) {
+    if let Err(e) = write_launch_spec_for_agent(name, &branch, &agent) {
         eprintln!("skein: write_launch_spec: {e}");
     }
     // One sandbox hosts every box, so there is no `sbx create` for a box at all. Bringing one up is a
@@ -382,7 +382,7 @@ pub(crate) fn destroy_script(name: &Name, rec: &crate::place::PlaceRecord) -> St
 /// crate resolves one. It used to be the single legacy store (gone since SKEIN-1950), and on a fleet
 /// install that names a `sandboxes.json` the boxes never write: the lookup itself failed, and
 /// because the failure was raised before the file cleanup below, every destroy left
-/// `status/<name>.json`, its pane and agents files and the launch spec behind. Both callers only
+/// its turn state, its pane and agents files and the launch spec behind. Both callers only
 /// log what this returns, so nothing ever said so.
 ///
 /// **The cleanup does not sit behind the registry rewrite's `?`.** The two are independent — one
@@ -408,20 +408,21 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 /// narrative signal and its current task.
 ///
 /// The last two are live for the same reason the rest are, and a later box of the same name is
-/// who reads them (SKEIN-761). `hook-log/<name>.jsonl` is read only for whether it exists
+/// who reads them (SKEIN-761). The `hook-log.jsonl` report is read only for whether it exists
 /// (`signals::hook_health`), so a dead box's heartbeat told a new box's row its hooks were wired
-/// before one had fired. `skein/boot/<name>.json`, which the kit writes at each start, is read
-/// as this box's start (`signals::probe_is_stale`, the store health check), and a destroyed box's
-/// said how a box that no longer exists was provisioned.
+/// before one had fired. The `boot.json` report, which the kit writes at each start, is read
+/// as this box's start (`signals::probe_is_stale`, the health page's boot lines), and a destroyed
+/// box's said how a box that no longer exists was provisioned. Its launch spec, which skein keeps
+/// in its own home (`repos::launch_spec_path`, SKEIN-1954), is this box's branch and runtime.
 ///
-/// `sessions/<name>.json`, the last thing the agent said (`box-session.sh`), for the same reason
+/// The `session.json` report, the last thing the agent said (`box-session.sh`), for the same reason
 /// (SKEIN-1856). `signals::session_signal` reads it as the row's headline and `classify_message`
 /// as why the box paused, and its `box` field names only the box *name*, so a later box of the same
 /// name passes `signal_is_ours` and shows the dead box's last words as its own until its agent
 /// first stops or asks. A restart keeps it (`fleet::start`'s `forget_turn_state`): that is the same box, and
 /// the file is overwritten each turn, so it is no record of a run once the box is gone.
 ///
-/// `tasks/<name>.json`, the in-progress TodoWrite item (`box-task.sh`), for that reason again
+/// The `task.json` report, the in-progress TodoWrite item (`box-task.sh`), for that reason again
 /// (SKEIN-1862). `signals::current_task` reads it as what the row says the box is doing, and its
 /// `box` field names only the box name too, so a later box of the name showed the dead box's last
 /// task as its own until its agent next wrote a todo list. It was once kept here as history, but
@@ -431,9 +432,15 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 ///
 /// Best-effort — a missing file is fine, and this is called for a box that may already be gone.
 ///
-/// Deliberately NOT deleted here: journals/<name>.md, diffs/<name>.* and telemetry/<name>.jsonl. A --clone's own working tree (and its .skein/journal.md) dies with the
-/// box, so the store copies are the only durable record of what that box did — they feed the
-/// cross-run workflow/process learn-loop and must outlive the box, not just its live session.
+/// Its `diff.json`, `journal.md` and `registry.json` reports too (SKEIN-1948): each is what the
+/// board shows of this box, its badge, what it says comes next, its branch, and a later box of the
+/// name would show the dead box's.
+///
+/// Deliberately NOT deleted here: the store's journals/<name>.md, diffs/<name>.* and
+/// telemetry/<name>.jsonl, which skein does not read. A --clone's own working tree (and its
+/// .skein/journal.md) dies with the box, so the store copies are the only durable record of what
+/// that box did — they feed the cross-run workflow/process learn-loop and must outlive the box, not
+/// just its live session.
 /// Nor `skein/handoff-snapshots/<name>/`: nothing has written there since SKEIN-1289 (a takeover's
 /// snapshot went to the box's host-only state directory after SKEIN-1258, and none is made since
 /// SKEIN-1511) and nothing reads it, so a
@@ -441,34 +448,41 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 /// inspect or delete (`src/store/README.md`), not this box's state.
 fn forget_box_files(store: &Path, name: &str) {
     for p in [
-        store.join("hook-log").join(format!("{name}.jsonl")),
-        store
-            .join("skein")
-            .join("boot")
-            .join(format!("{name}.json")),
-        store.join("sessions").join(format!("{name}.json")),
-        store.join("status").join(format!("{name}.json")),
         // What the screen observer left before SKEIN-1523 removed it.
         store.join("status").join(format!("{name}.pane.json")),
-        store.join("status").join(format!("{name}.mod.json")),
-        store.join("status").join(format!("{name}.agent.json")),
-        store.join("status").join(format!("{name}.agents")),
-        store.join("status").join(format!("{name}.agents.lock")),
-        store
-            .join("skein")
-            .join("launch")
-            .join(format!("{name}.json")),
-        store.join("tasks").join(format!("{name}.json")),
+        crate::repos::launch_spec_path(name),
     ] {
         let _ = fs::remove_file(&p);
+    }
+    // The box's own reports (SKEIN-1896): its turn state, its engine's word, its agent's launch,
+    // its last words and its task. Their directory goes with the box, in `fleet::disk`'s
+    // `box_side_state`, once the box is gone; the files go here, as they did from the store.
+    use crate::reports::*;
+    for file in [
+        TURN,
+        SUBAGENTS,
+        SUBAGENTS_LOCK,
+        PRECOMPACT,
+        ENGINE,
+        LAUNCH,
+        SESSION,
+        TASK,
+        HOOK_LOG,
+        DIFF,
+        JOURNAL,
+        REGISTRY,
+        REGISTRY_LOCK,
+        BOOT,
+    ] {
+        let _ = fs::remove_file(report(name, file));
     }
 }
 
 /// Remove `name` from `<store>/sandboxes.json` and append the removed entry to `history.jsonl`.
 ///
-/// `sandboxes.json`, because that is the file every
-/// *reader* of a per-store registry opens ([`crate::mailbox::sandboxes_in`], and so `all_sandboxes`
-/// and the board through it). Delisting has to remove the entry from the file the board reads.
+/// `sandboxes.json`, because that is the file every reader of a per-store registry opens:
+/// `mailbox.sh` inside the box's siblings, asking whom it can mail. skein itself reads each box's
+/// own registry entry, in its reports (SKEIN-1948), which `forget_box_files` removes.
 fn delist_from_registry(store: &Path, name: &str) -> Result<(), String> {
     use fs2::FileExt;
     use std::io::Write as _;
@@ -670,7 +684,7 @@ pub fn destroy_box(name: &Name) -> Result<Option<String>, String> {
     let gone = crate::fleet::performing(crate::operation::BoxLifecycle::Destroy, || {
         destroy_box_inner(name)
     });
-    // Into the log skein does not own (§9.5 R6). This is the most consequential thing skein does
+    // Into the log skein does not own (docs/decisions/the-warden-is-a-separate-host-service.md, R6). This is the most consequential thing skein does
     // without asking the warden to do it — a box and every uncommitted thing in it — and the whole
     // point of a host-side log is that a skein which later goes wrong cannot edit the line saying
     // what it did. Reported after, with the outcome, because "it was destroyed" can be checked
@@ -1164,7 +1178,7 @@ pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), 
         None => crate::registry::registry_entry_for_box(name)
             .map(|b| b.branch)
             .filter(|b| !b.is_empty() && b != "?")
-            .or_else(|| crate::repos::launch_spec_branch(&repo, name))
+            .or_else(|| crate::repos::launch_spec_branch(name))
             .unwrap_or_default(),
     };
     Ok((repo, branch))
@@ -1409,10 +1423,7 @@ mod tests {
             "there is no sandbox to create for a box: {cmd}"
         );
         // the launch spec carries the real branch (feat/auth) for the kit to check out — not the slug
-        let spec = store
-            .join("skein")
-            .join("launch")
-            .join("thing-feat-auth.json");
+        let spec = crate::repos::launch_spec_path("thing-feat-auth");
         let txt = fs::read_to_string(&spec).unwrap();
         assert!(txt.contains("\"branch\": \"feat/auth\""), "spec was: {txt}");
         env::remove_var("SKEIN_HOME");
@@ -1536,7 +1547,7 @@ mod tests {
         };
         save_repos(std::slice::from_ref(&repo)).unwrap();
 
-        write_launch_spec_for_agent("web-feat-x", "feat/x", &repo, "claude").unwrap();
+        write_launch_spec_for_agent("web-feat-x", "feat/x", "claude").unwrap();
         let fresh =
             initial_attach_argv_as(&crate::util::Name::new("web-feat-x").unwrap(), "claude")
                 .join(" ");
@@ -1546,9 +1557,8 @@ mod tests {
         );
 
         // A spec the removed takeover wrote, naming the snapshot the box was rebuilt from.
-        let dir = Path::new(&repo.store).join("skein/launch");
         fs::write(
-            dir.join("web-feat-x.json"),
+            crate::repos::launch_spec_path("web-feat-x"),
             r#"{"branch":"feat/x","agent":"claude",
                 "handoff":{"source":"web-feat-x","dir":"handoff/r1"}}"#,
         )
@@ -1783,19 +1793,23 @@ mod tests {
         // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
         // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
         env::set_var("SKEIN_HOME", &dir);
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         let reg = dir.join("sandboxes.json");
         fs::write(
             &reg,
-            r#"{"thing-x":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":"done"},
-               "thing-y":{"branch":"y","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
+            r#"{"thing-x":{"branch":"x","lastSeen":"2026-01-01T00:00:00Z","status":"done"},
+               "thing-y":{"branch":"y","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
         register_store(&dir, &["thing"]);
         // per-box runtime files that delisting must also clean up
-        fs::create_dir_all(dir.join("status")).unwrap();
-        fs::create_dir_all(dir.join("skein/launch")).unwrap();
-        fs::write(dir.join("status/thing-x.json"), "{}").unwrap();
-        fs::write(dir.join("skein/launch/thing-x.json"), "{}").unwrap();
+        let turn = crate::reports::report("thing-x", crate::reports::TURN);
+        fs::create_dir_all(turn.parent().unwrap()).unwrap();
+        let spec = crate::repos::launch_spec_path("thing-x");
+        fs::create_dir_all(spec.parent().unwrap()).unwrap();
+        fs::write(&turn, "{}").unwrap();
+        fs::write(&spec, "{}").unwrap();
 
         delist_box(&crate::util::Name::new("thing-x").unwrap()).unwrap();
         let after: serde_json::Value =
@@ -1803,8 +1817,8 @@ mod tests {
         assert!(after.get("thing-x").is_none());
         assert!(after.get("thing-y").is_some()); // didn't clobber the rest
                                                  // the box's status + launch files are gone, not left stale
-        assert!(!dir.join("status/thing-x.json").exists());
-        assert!(!dir.join("skein/launch/thing-x.json").exists());
+        assert!(!turn.exists());
+        assert!(!spec.exists());
         let hist = fs::read_to_string(dir.join("history.jsonl")).unwrap();
         assert!(hist.contains("thing-x") && hist.contains("archivedAt"));
         assert!(dir.join(".sandboxes.lock").exists()); // shares the hooks' flock file
@@ -1819,7 +1833,7 @@ mod tests {
     /// store from the single legacy store (gone since SKEIN-1950), so on a fleet install, where each
     /// repo has its own store and the legacy `sandboxes.json` is a file nothing writes, it errored
     /// before it did anything. And the per-box file cleanup sat *after* that error's `?`, so it was
-    /// skipped: every destroy left `status/<name>.json`, its pane and agents files and its launch
+    /// skipped: every destroy left the box's turn state, its pane and agents files and its launch
     /// spec behind, for ever, with both callers only logging the error.
     ///
     /// The two arms below fail for those two reasons separately: the first if the store is resolved
@@ -1830,10 +1844,13 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
 
         let store = home.join("repo-store").join(".claude");
+        // The screen observer's old pane file is still in the store's `status/`.
         fs::create_dir_all(store.join("status")).unwrap();
-        fs::create_dir_all(store.join("skein").join("launch")).unwrap();
+        fs::create_dir_all(home.join("launch")).unwrap();
         save_repos(&[Repo {
             id: "demo".into(),
             source: "s".into(),
@@ -1847,34 +1864,32 @@ mod tests {
         let reg = store.join("sandboxes.json");
         fs::write(
             &reg,
-            r#"{"demo-task":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
+            r#"{"demo-task":{"branch":"x","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
-        fs::create_dir_all(store.join("hook-log")).unwrap();
-        fs::create_dir_all(store.join("skein").join("boot")).unwrap();
-        fs::create_dir_all(store.join("sessions")).unwrap();
-        fs::create_dir_all(store.join("tasks")).unwrap();
         let files = |name: &str| {
+            use crate::reports::*;
+            fs::create_dir_all(box_reports_dir(name)).unwrap();
             [
                 // SKEIN-761: the heartbeat and the boot report are live too.
-                store.join("hook-log").join(format!("{name}.jsonl")),
-                store
-                    .join("skein")
-                    .join("boot")
-                    .join(format!("{name}.json")),
+                report(name, HOOK_LOG),
+                // SKEIN-1948: the badge, the journal and the registry entry are this box's too.
+                report(name, DIFF),
+                report(name, JOURNAL),
+                report(name, REGISTRY),
+                // SKEIN-1954: the boot report is in the box's own reports.
+                report(name, BOOT),
                 // SKEIN-1856: a later box of the same name reads it as its own last words.
-                store.join("sessions").join(format!("{name}.json")),
+                report(name, SESSION),
                 // SKEIN-1862: a later box of the same name reads it as what it is doing now.
-                store.join("tasks").join(format!("{name}.json")),
-                store.join("status").join(format!("{name}.json")),
+                report(name, TASK),
+                report(name, TURN),
                 store.join("status").join(format!("{name}.pane.json")),
-                store.join("status").join(format!("{name}.mod.json")),
-                store.join("status").join(format!("{name}.agent.json")),
-                store.join("status").join(format!("{name}.agents")),
-                store
-                    .join("skein")
-                    .join("launch")
-                    .join(format!("{name}.json")),
+                report(name, ENGINE),
+                report(name, LAUNCH),
+                report(name, SUBAGENTS),
+                // SKEIN-1954: the launch spec is in skein's own home.
+                crate::repos::launch_spec_path(name),
             ]
         };
         for f in files("demo-task") {
@@ -1884,7 +1899,7 @@ mod tests {
         // disk: before the destroy it is this box's task, and the store resolves by the repo, not
         // the registry entry the destroy removes, so a later `demo-task` would read the same file.
         fs::write(
-            store.join("tasks").join("demo-task.json"),
+            crate::reports::report("demo-task", crate::reports::TASK),
             r#"{"task":"wiring the reducer","box":"demo-task"}"#,
         )
         .unwrap();
@@ -2234,7 +2249,7 @@ mod tests {
         let marker = dir.join("stopped");
         fs::write(
             &reg,
-            r#"{"thing-x":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
+            r#"{"thing-x":{"branch":"x","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
         register_store(&dir, &["thing"]);
@@ -2468,8 +2483,8 @@ mod tests {
         let marker = dir.join("torn-down");
         fs::write(
             &reg,
-            r#"{"thing-x":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""},
-               "thing-y":{"branch":"y","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
+            r#"{"thing-x":{"branch":"x","lastSeen":"2026-01-01T00:00:00Z","status":""},
+               "thing-y":{"branch":"y","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
         register_store(&dir, &["thing"]);
@@ -2545,8 +2560,8 @@ mod tests {
         let (web, web_api) = (repo("web"), repo("web-api"));
         crate::repos::save_repos(&[web.clone(), web_api]).unwrap();
         crate::fleet::record_repo("web-api-x", "web").unwrap();
-        crate::repos::write_launch_spec_for_agent("web-api-x", "", &web, "claude").unwrap();
-        let spec = Path::new(&web.store).join("skein/launch/web-api-x.json");
+        crate::repos::write_launch_spec_for_agent("web-api-x", "", "claude").unwrap();
+        let spec = crate::repos::launch_spec_path("web-api-x");
         assert!(spec.exists(), "the fixture never wrote the launch spec");
 
         placed("web-api-x");
@@ -2606,7 +2621,7 @@ mod tests {
         register_store(&home, &["web"]);
         fs::write(
             home.join("sandboxes.json"),
-            r#"{"web-main":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
+            r#"{"web-main":{"branch":"x","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
 
@@ -3485,7 +3500,9 @@ mod tests {
         fs::create_dir_all(store.join("skein")).unwrap();
         fs::create_dir_all(project.join(".claude")).unwrap();
         std::os::unix::fs::symlink(store.join("skein"), project.join(".claude/skein")).unwrap();
-        let record = store.join("status/thing-x.agent.json");
+        // The box's own reports, which the launcher makes (SKEIN-1896).
+        let record = fleet.join(".skein/reports/thing-x/agent.json");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
 
         let bin = dir.join("bin");
         let made = dir.join("session-made");
@@ -3656,7 +3673,9 @@ mod tests {
         fs::create_dir_all(store.join("skein")).unwrap();
         fs::create_dir_all(project.join(".claude")).unwrap();
         std::os::unix::fs::symlink(store.join("skein"), project.join(".claude/skein")).unwrap();
-        let record = store.join("status/thing-x.agent.json");
+        // The box's own reports, which the launcher makes (SKEIN-1896).
+        let record = fleet.join(".skein/reports/thing-x/agent.json");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
 
         let bin = dir.join("bin");
         let asked = dir.join("tmux-asked");

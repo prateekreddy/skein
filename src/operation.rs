@@ -1,8 +1,8 @@
-//! An Operation: an idempotent intent, with a check that may say "I do not know" (§2.4).
+//! An Operation: an idempotent intent, with a check that may say "I do not know" (docs/decisions/five-nouns-replace-the-primitives.md §2.4).
 //!
 //! # Why this exists as a type at all
 //!
-//! §2.4 has been the design since the rewrite was written down, and the codebase has been *shaped*
+//! docs/decisions/five-nouns-replace-the-primitives.md §2.4 has been the design since the rewrite was written down, and the codebase has been *shaped*
 //! like it for longer than that — `docs/inventory.md` counts twenty-one `ensure_*` functions and
 //! observes that "skein is already written as idempotent ensures; the Operation primitive names
 //! something the codebase does rather than importing a pattern". What it did not have was the two
@@ -18,7 +18,7 @@
 //!
 //! # What is deliberately not here
 //!
-//! **A doer that says who, not a callback.** §2.4 makes the doer optional, and the second operation
+//! **A doer that says who, not a callback.** docs/decisions/five-nouns-replace-the-primitives.md §2.4 makes the doer optional, and the second operation
 //! expressed this way is what made the field earn its place: publishing the cockpit's port was
 //! *idempotent* and was not driven from here. When the field was written, nothing could drive it.
 //! That operation is gone (SKEIN-1835), and so is the warden's `publish` doer (SKEIN-1515): the
@@ -61,7 +61,7 @@ impl Check {
         }
     }
 
-    /// The word a surface renders. Deliberately the same three §2.4 names.
+    /// The word a surface renders. Deliberately the same three docs/decisions/five-nouns-replace-the-primitives.md §2.4 names.
     pub fn word(&self) -> &'static str {
         match self {
             Check::Satisfied(_) => "satisfied",
@@ -76,7 +76,7 @@ impl Check {
 /// One variant, and the list is closed for the same reason `warden_client::Act` is: a second doer
 /// needs a reason, an approval surface and an audit trail, and making it a type is what forces
 /// somebody to supply all three. `None` on the operation is not "we have not written it yet" — it
-/// is a positive statement that nothing may act, which is the case for every act §9.4 keeps away
+/// is a positive statement that nothing may act, which is the case for every act docs/decisions/the-cockpit-port-is-never-free.md §9.4 keeps away
 /// from automation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Doer {
@@ -97,10 +97,10 @@ pub enum Class {
 /// **A box's lifecycle**: the Operations whose desired state is a box running, stopped or gone, and
 /// what each one's doer makes wrong (SKEIN-1893).
 ///
-/// §3 makes launching a box an Operation whose check is "the box's tmux server is alive" (§6), and
+/// docs/decisions/five-nouns-replace-the-primitives.md §3 makes launching a box an Operation whose check is "the box's tmux server is alive" (docs/decisions/the-volume-is-the-only-thing-that-persists.md §6), and
 /// the code behaves like one: a start adopts the checkout and the live session it finds, so
 /// starting twice is not doing it twice, and `fleet::ensure_box_session` is that check followed by
-/// the doer. Stopping and destroying are the same box's other desired states (§2.6), destroying of
+/// the doer. Stopping and destroying are the same box's other desired states (docs/decisions/five-nouns-replace-the-primitives.md §2.6), destroying of
 /// class `destructive`. None of them is built as an [`Operation`] value, since no reconciler asks
 /// for one; what each one *does* declare is what its doer disturbs, and `fleet::performing` and
 /// `fleet::settle` read that, so dropping a gate from a row is a doer that stops settling it.
@@ -152,12 +152,12 @@ pub struct Operation {
     pub desired: String,
     /// Whether it holds. Tri-state, and the third state may only be reported.
     pub check: Check,
-    /// The exact commands, in order. **Always present, always printable** — that is §2.4's wording
+    /// The exact commands, in order. **Always present, always printable** — that is docs/decisions/five-nouns-replace-the-primitives.md §2.4's wording
     /// and it is what makes an operation with no doer still useful: a person runs the recipe.
     pub recipe: Vec<String>,
     /// Idempotent or destructive.
     pub class: Class,
-    /// Who may perform it, or `None` when nothing may — see [`Doer`]. Optional in §2.4 and optional
+    /// Who may perform it, or `None` when nothing may — see [`Doer`]. Optional in docs/decisions/five-nouns-replace-the-primitives.md §2.4 and optional
     /// here, and the `None` is load-bearing rather than a gap.
     pub doer: Option<Doer>,
     /// What skein wants it for, in terms of what the person is trying to do.
@@ -178,7 +178,7 @@ impl Operation {
     /// `false` for a destructive operation whatever the check says, `false` for a check that came
     /// back `unknown` whatever the class, and `false` when there is no doer — an operation nothing
     /// can perform is not one a caller may be told to go ahead with. All three refusals are here
-    /// rather than at each call site because a caller that has not read §2.4 is exactly the caller
+    /// rather than at each call site because a caller that has not read docs/decisions/five-nouns-replace-the-primitives.md §2.4 is exactly the caller
     /// that would drive on `unknown`, or invent a performer for an operation that deliberately
     /// names none.
     pub fn may_drive(&self) -> bool {
@@ -266,7 +266,7 @@ mod tests {
     ///
     /// The two refusals are independent and both are asserted, because the tempting implementation
     /// is one condition: "drive when the check is not satisfied". That reading drives on `unknown`,
-    /// which is §2.4's named failure — a reconciler answering "I could not tell whether the fleet
+    /// which is docs/decisions/five-nouns-replace-the-primitives.md §2.4's named failure — a reconciler answering "I could not tell whether the fleet
     /// is there" by creating one.
     ///
     /// **What makes this fail**: writing `!matches!(self.check, Check::Satisfied(_))`, which passes

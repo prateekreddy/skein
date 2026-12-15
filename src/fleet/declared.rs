@@ -36,7 +36,7 @@ pub fn set_box_privileged(name: &Name, on: bool) -> Result<(), String> {
 /// holding `credentials/`, `api-token` and `github-pats/` — the same reach the workshop box has,
 /// and until now the only difference between them was that the workshop box was *chosen*. So it is
 /// chosen here too, through the same machinery and for the same reason: **`declared/`, not the
-/// box's own state directory** (§9.5 R8). A box that could write this file could hand itself the
+/// box's own state directory** (docs/decisions/a-box-is-covered-not-enumerated.md, R8). A box that could write this file could hand itself the
 /// fleet, which is exactly the vulnerability [`box_declared`] exists to have closed.
 ///
 /// **Off unless the file says exactly `1`**, like [`box_is_privileged`] and by the same argument:
@@ -76,7 +76,7 @@ pub fn allow_uncovered(name: &Name, on: bool) -> Result<(), String> {
 ///
 /// It is still the wrong home for anything skein *decides*, which is what [`box_declared`] exists
 /// for, and the read-only bind is what makes putting one back here impossible rather than merely
-/// discouraged (SKEIN-7). Reported state here; declared state there (§2.1).
+/// discouraged (SKEIN-7). Reported state here; declared state there (architecture §2.1).
 pub fn box_state(name: &Name) -> String {
     format!("{}/{name}", box_state_root())
 }
@@ -228,12 +228,31 @@ pub(crate) fn box_identity_with(
     // `--system` after `--global` rather than instead of it: an identity in `/etc/gitconfig` is
     // unusual but is still this host saying who it is, and dropping it would take a fleet that
     // commits today and give it `Author identity unknown` at the end of the first turn.
+    //
+    // **Under test the host has no identity** unless the test names a config: a test runs on
+    // somebody's machine, and the identity this would read is that person's name and email. So a
+    // test process (a debug build carrying the test marker, as `util::test_disk` is gated) asks
+    // with `/dev/null` for both configs, unless its environment or `git_env` names
+    // `GIT_CONFIG_GLOBAL` itself. It can only blank a reading, never choose what runs.
+    let not_the_runner: &[(&str, &str)] = if cfg!(debug_assertions)
+        && crate::util::in_test()
+        && std::env::var_os("GIT_CONFIG_GLOBAL").is_none()
+    {
+        &[
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_SYSTEM", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+        ]
+    } else {
+        &[]
+    };
     let from_host = |key: &str| -> String {
         ["--global", "--system"]
             .iter()
             .find_map(|scope| {
                 std::process::Command::new("git")
                     .args(["config", scope, "--get", key])
+                    .envs(not_the_runner.iter().copied())
                     .envs(git_env.iter().copied())
                     .output()
                     .ok()

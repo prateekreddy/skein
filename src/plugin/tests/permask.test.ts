@@ -40,6 +40,8 @@ type Box = {
   /** Whether the ask was settled the moment `meanwhile` had happened, while the hook waited. */
   goneMeanwhile: boolean | null
   ran: string[][]
+  /** The session `$.session.id()` answers: a /clear moves it with no start. */
+  session: { id: string }
 }
 
 /** The ask as the owner is shown it: an envelope's body with its id, or the old file as it is. */
@@ -59,7 +61,7 @@ function engine(
   outbox = true,
 ): Box {
   let then = meanwhile
-  const box: Box = { files: new Map(), filed: [], withdrawn: [], removed: [], ran: [], goneMeanwhile: null }
+  const box: Box = { files: new Map(), filed: [], withdrawn: [], removed: [], ran: [], goneMeanwhile: null, session: { id: 'session-1' } }
   const record = (path: string, text: string) => {
     if (path.startsWith(`${ASKS}/`)) box.filed.push(JSON.parse(text) as Filed)
     if (!path.startsWith(`${OUTBOX}/`) || path.startsWith(`${OUTBOX}/.`)) return
@@ -68,7 +70,7 @@ function engine(
     else box.filed.push(env)
   }
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('session.id', () => ({ value: 'session-1' }))
+  on('session.id', () => ({ value: box.session.id }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
@@ -179,6 +181,19 @@ test('an ask is filed under the call it is about, and the owner\'s allow answers
   expect(box.ran.some(argv => argv[4] === `${ANSWERS}/toolu_1.json`)).toBe(true)
   expect(box.withdrawn).toEqual([])
   expect(box.removed).toEqual([])
+})
+
+// A /clear binds another session with no `session.start`, and the cockpit offers only the asks of
+// the session the engine signal names, which follows the one bound (attention.ts `keep`).
+// What would make it fail: the ask naming the session the start read (SKEIN-1951).
+test('an ask after a /clear names the session bound now, not the one the start read', async ($, on) => {
+  const box = engine(on, filed => answer(filed, 'allow'))
+  await $.session.start(START)
+  box.session.id = 'session-2'
+
+  await ask($)
+
+  expect(box.filed.map(f => (f.body as Filed).session)).toEqual(['session-2'])
 })
 
 test('allow always saves the rules the engine suggested, and deny tells the model who said no', async ($, on) => {

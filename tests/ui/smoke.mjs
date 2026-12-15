@@ -49,7 +49,7 @@ import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 
 const BOX = "smoke-box";
-// A box the registry knows and `sbx ls` does not report, so: not running.
+// A box the registry knows and the fleet never placed, so: not running.
 const STOPPED = "bare-box";
 
 // ---------- fixture: a tiny workspace with the shapes that have actually broken ----------
@@ -62,15 +62,16 @@ async function makeFixture() {
   fs.writeFileSync(path.join(ws, "docs", "guide.md"), "# Guide\n\nBack to [the readme](../README.md).\n");
   fs.writeFileSync(path.join(ws, "docs", "nested", "deep.md"), "# Deep\n");
   fs.symlinkSync(path.join(ws, "docs"), path.join(ws, "linked"));  // a symlink to a directory
-  const bare = path.join(root, "bare-clone");
-  fs.mkdirSync(bare, { recursive: true });
-  // In the repo's store, the only place a registry row is read from (SKEIN-1950). `STOPPED` is in
-  // no repo, and its row is still found there: the board reads every repo's store for it.
+  // The repo's store (SKEIN-1950), which `repos.json` below names. Each box's registry entry is in
+  // its own reports under the fleet root (SKEIN-1948), `STOPPED`'s included: the board lists every
+  // box that has reports, whichever repo it is in. No `dir`: where a box's checkout is comes from its
+  // placement record below (SKEIN-1954).
   fs.mkdirSync(path.join(root, "store"), { recursive: true });
-  fs.writeFileSync(path.join(root, "store", "sandboxes.json"), JSON.stringify({
-    [BOX]: { branch: "main", dir: ws, lastSeen: new Date().toISOString(), status: "" },
-    [STOPPED]: { branch: "master", dir: bare, lastSeen: new Date().toISOString(), status: "" },
-  }));
+  for (const [name, entry] of [[BOX, { branch: "main" }], [STOPPED, { branch: "master" }]]) {
+    const reports = path.join(root, "fleet", ".skein", "reports", name);
+    fs.mkdirSync(reports, { recursive: true });
+    fs.writeFileSync(path.join(reports, "registry.json"), JSON.stringify({ ...entry, lastSeen: new Date().toISOString() }));
+  }
   // the box's own conversation record — what the Transcript tab reads instead of the screen
   // Under the box's host state dir, because that is where a placed box's record lives: box-session.sh
   // binds `~/.claude/projects` in from the host, so skein reads it there rather than shelling into the

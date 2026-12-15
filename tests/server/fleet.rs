@@ -113,8 +113,6 @@ fn a_server_start_removes_the_socket_file_from_before_the_move() {
             .env("SKEIN_FLEET_ROOT", &root)
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );

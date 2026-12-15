@@ -4,7 +4,7 @@
 #   skein-port <port>        prints the port to use: <port> itself, or the next one no box holds
 #
 # **Why it is needed.** Every box runs in the fleet's one network namespace: the launcher's bwrap
-# passes no `--unshare-net` (`exec bwrap` at the foot of `src/box-session.sh`, architecture §9.1).
+# passes no `--unshare-net` (`exec bwrap` at the foot of `src/box-session.sh`, docs/decisions/a-box-is-covered-not-enumerated.md §9.1).
 # So a fixed default such as Vite's 4173 is one port for the whole fleet, and a test runner that
 # reuses a server it finds there (Playwright's `reuseExistingServer`) tests another box's code
 # without a word.
