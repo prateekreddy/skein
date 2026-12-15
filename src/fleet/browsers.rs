@@ -325,8 +325,9 @@ pub struct Staged {
 /// Check what a fill staged in `out`, **without following anything**, and refuse it whole on the
 /// first thing that is not a plain browser directory, or when it is larger than `fill_cap`.
 ///
-/// Refused: a symlink anywhere (a link in the store would lead every box that runs the browser
-/// somewhere the fill chose); anything that is not a regular file or a directory (a device, a pipe,
+/// Refused: a symlink anywhere but a library's soname beside its file (a link in the store would
+/// lead every box that runs the browser somewhere the fill chose; [`link_problem`] says which one
+/// leads nowhere new, and why WebKit needs it); anything that is not a regular file or a directory (a device, a pipe,
 /// a socket); a file with another hard link (a name for an inode outside the tree); a setuid or
 /// setgid bit; anything on another filesystem; a top-level name that is not `<name>-<revision>`
 /// (it becomes a path in the store and in every box). Playwright's own `.links` directory is its
@@ -369,7 +370,12 @@ pub fn verify(out: &Path, fill_cap: u64) -> Result<Staged, String> {
                 return Err(format!("{shown} is on another filesystem"));
             }
             if kind.is_symlink() {
-                return Err(format!("{shown} is a link"));
+                if let Some(why) = link_problem(&path) {
+                    return Err(format!("{shown} is a link{why}"));
+                }
+                // A library's soname, which leads nowhere the tree does not already hold: the
+                // file it names is a sibling and is judged by this walk on its own.
+                continue;
             }
             if meta.mode() & 0o6000 != 0 {
                 return Err(format!("{shown} is setuid or setgid"));
@@ -406,6 +412,35 @@ pub fn verify(out: &Path, fill_cap: u64) -> Result<Staged, String> {
     }
     entries.sort();
     Ok(Staged { entries, bytes })
+}
+
+/// Why the link at `path` may not be published, or `None` for the one link a browser download
+/// carries: a library's soname pointing at the versioned file beside it.
+///
+/// WebKit's download has five, measured on webkit-2370 (Playwright 1.64.1) on 2026-12-15:
+/// `minibrowser-gtk/lib/libwebkitgtk-6.0.so.4 -> libwebkitgtk-6.0.so.4.20.0` and the like, in
+/// `lib` and `sys/lib` of both builds. Refusing every link refused every WebKit fill
+/// ("refused: webkit-2370/minibrowser-gtk/sys/lib/libbacktrace.so.0 is a link", four times from
+/// two boxes), so the store never held WebKit and each box downloaded its own.
+///
+/// So a link is allowed when it cannot lead out of its own directory: its target is one plain name
+/// (no `/`, not `.` or `..`), and what that name is in the same directory is a regular file, not a
+/// directory and not another link. That file is in the tree [`verify`] walks, so it meets every
+/// other check there itself. Anything else stays refused, and the reason says which part failed.
+fn link_problem(path: &Path) -> Option<String> {
+    let target = match std::fs::read_link(path) {
+        Ok(t) => t,
+        Err(e) => return Some(format!(" that cannot be read ({e})")),
+    };
+    let name = target.to_string_lossy();
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return Some(format!(" to {name:?}, outside its own directory"));
+    }
+    let beside = path.parent().map(|dir| dir.join(&target));
+    match beside.as_deref().map(std::fs::symlink_metadata) {
+        Some(Ok(meta)) if meta.file_type().is_file() => None,
+        _ => Some(format!(" to {name:?}, which is not a file beside it")),
+    }
 }
 
 /// Take write permission off every file under `dir`, following nothing, and group and other write
@@ -1237,6 +1272,40 @@ mod tests {
         let why = verify(&link, DEFAULT_FILL_CAP).expect_err("a link was staged");
         assert!(why.contains("is a link"), "{why}");
 
+        // A name beside it that is not a file: a directory, and a link (a chain out).
+        let to_dir = fresh("todir");
+        std::fs::create_dir(to_dir.join("chromium-1234/chrome-linux/d")).unwrap();
+        std::os::unix::fs::symlink("d", to_dir.join("chromium-1234/chrome-linux/l")).unwrap();
+        let why = verify(&to_dir, DEFAULT_FILL_CAP).expect_err("a link to a directory");
+        assert!(why.contains("not a file beside it"), "{why}");
+        let chain = fresh("chain");
+        let at = chain.join("chromium-1234/chrome-linux");
+        // `soname` alone is allowed (it names `chrome`), so the refusal is the chain's.
+        std::os::unix::fs::symlink("chrome", at.join("soname")).unwrap();
+        std::os::unix::fs::symlink("soname", at.join("l")).unwrap();
+        assert!(verify(&chain, DEFAULT_FILL_CAP)
+            .expect_err("a chain of links")
+            .contains("not a file beside it"));
+        let up = fresh("up");
+        std::os::unix::fs::symlink("..", up.join("chromium-1234/chrome-linux/l")).unwrap();
+        assert!(verify(&up, DEFAULT_FILL_CAP)
+            .expect_err("a link to the parent")
+            .contains("outside its own directory"));
+        let climb = fresh("climb");
+        std::os::unix::fs::symlink(
+            "../INSTALLATION_COMPLETE",
+            climb.join("chromium-1234/chrome-linux/l"),
+        )
+        .unwrap();
+        assert!(verify(&climb, DEFAULT_FILL_CAP)
+            .expect_err("a link with a slash")
+            .contains("outside its own directory"));
+        let dangling = fresh("dangling");
+        std::os::unix::fs::symlink("gone", dangling.join("chromium-1234/chrome-linux/l")).unwrap();
+        assert!(verify(&dangling, DEFAULT_FILL_CAP)
+            .expect_err("a dangling link")
+            .contains("not a file beside it"));
+
         let top_link = fresh("toplink");
         std::os::unix::fs::symlink("/usr", top_link.join("webkit-1")).unwrap();
         assert!(verify(&top_link, DEFAULT_FILL_CAP)
@@ -1284,6 +1353,40 @@ mod tests {
         assert!(verify(&setuid, DEFAULT_FILL_CAP)
             .expect_err("setuid")
             .contains("setuid"));
+    }
+
+    /// **WebKit's download is published: a library's soname link to the versioned file beside it
+    /// passes the check, reaches the store as a link, and still names that file there.**
+    ///
+    /// The shape is WebKit's own, `minibrowser-gtk/lib/libwebkitgtk-6.0.so.4 ->
+    /// libwebkitgtk-6.0.so.4.20.0`, which refused every WebKit fill while `verify` took every link
+    /// for an escape. What would make it fail: `verify` refusing every link again (the `expect`
+    /// below); [`link_problem`] reading `metadata`, which follows, so the beside-check sees through a
+    /// chain (the refusal test above); `make_read_only` following the link.
+    #[test]
+    fn a_webkit_download_with_its_soname_links_is_published() {
+        let dir = tempdir();
+        let store = dir.join("store");
+        std::fs::create_dir_all(&store).unwrap();
+        let out = dir.join("out");
+        let lib = out.join("webkit-2336/minibrowser-gtk/lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(out.join("webkit-2336/INSTALLATION_COMPLETE"), "").unwrap();
+        std::fs::write(lib.join("libwebkitgtk-6.0.so.4.20.0"), "ELF").unwrap();
+        std::os::unix::fs::symlink(
+            "libwebkitgtk-6.0.so.4.20.0",
+            lib.join("libwebkitgtk-6.0.so.4"),
+        )
+        .unwrap();
+        let staged = verify(&out, DEFAULT_FILL_CAP).expect("WebKit's soname link is a browser's");
+        assert_eq!(staged.entries, ["webkit-2336"]);
+        publish(&out, &store, &staged).expect("published");
+        let link = store.join("webkit-2336/minibrowser-gtk/lib/libwebkitgtk-6.0.so.4");
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            PathBuf::from("libwebkitgtk-6.0.so.4.20.0")
+        );
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "ELF");
     }
 
     /// **What is published is read-only, whole, and never replaced.**
