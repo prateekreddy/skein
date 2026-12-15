@@ -711,7 +711,7 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
         // make these fail: the spec reading the switch's input rather than deciding.
         let born =
             skein::fleet::BoxSpec::for_box(&skein::util::Name::new(name).unwrap(), &mut |_| {})
-                .born();
+                .born(name);
         assert_eq!(
             (born.scoped, born.exposure.spelled(), born.telemetry),
             (true, "uncovered", false),

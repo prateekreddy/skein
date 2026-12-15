@@ -113,6 +113,11 @@ pub struct PlaceRecord {
     /// record from before this field, read as neither answer, as [`Self::scoped`] is.
     #[serde(default)]
     pub kit: Option<String>,
+    /// The walls this box was started behind (SKEIN-1518, slice 8): what `fleet::walls::cover`
+    /// was given, and the lines it rendered for the launcher. See [`WallsBorn`]. `None` is a record
+    /// from before this field, read as neither answer, as [`Self::scoped`] is.
+    #[serde(default)]
+    pub walls: Option<WallsBorn>,
     /// Why this box exists — see [`Purpose`].
     ///
     /// Recorded here rather than derived, because nothing else on the host can answer it: a box
@@ -132,6 +137,36 @@ pub struct PlaceRecord {
     /// names the variant out loud precisely so a new purpose cannot arrive there by default.
     #[serde(default, deserialize_with = "purpose_or_manual")]
     pub purpose: Purpose,
+}
+
+/// **The walls a box was started behind**, kept so a later skein can say whether it would build
+/// different ones (SKEIN-1518).
+///
+/// The cover moved out of `box-session.sh` into `fleet::walls`, so `fleet::launcher_revision`,
+/// which hashes the launcher's text, no longer moves when a wall does, and "restart to apply"
+/// would have gone quiet about exactly the change it exists for: a box running older isolation
+/// than a restart would give it. So the start keeps both halves: the inputs the cover was decided
+/// from, and what it rendered. A later skein runs its own `cover` over the same inputs and
+/// compares the lines, which is pure computation over this record, with no file read and no
+/// crossing, on the board's tick. A change in the inputs (a repository registered, the workshop
+/// switch) is the other reasons' to say; this one is the code that turns them into walls.
+///
+/// Plain data here rather than `fleet`'s type, because `place` does not depend on `fleet`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WallsBorn {
+    pub fleet_root: String,
+    pub root: String,
+    pub state: String,
+    pub mounts: String,
+    pub store: String,
+    pub master: String,
+    pub privileged: bool,
+    pub visiting: bool,
+    pub home: String,
+    pub runtime_dir: String,
+    pub shell_env_file: String,
+    /// `SKEIN_BOX_WALLS` as the launcher was handed it.
+    pub rendered: String,
 }
 
 /// The shell that reports what `pid` actually is right now: `<boot-id> <starttime>`.

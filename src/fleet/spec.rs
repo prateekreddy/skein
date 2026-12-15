@@ -97,6 +97,8 @@ pub struct BornAs {
     pub telemetry: bool,
     /// The depot entries it was given ([`BoxSpec::versions`]).
     pub versions: std::collections::BTreeMap<String, String>,
+    /// The walls it was given, with what they were decided from ([`BoxSpec::walls`]).
+    pub walls: crate::place::WallsBorn,
 }
 
 impl BoxSpec {
@@ -208,12 +210,26 @@ impl BoxSpec {
 
     /// What this box is born as. Every box is scoped to its own repository on GitHub since the
     /// fleet-wide scope went (SKEIN-1643).
-    pub fn born(&self) -> BornAs {
+    pub fn born(&self, name: &str) -> BornAs {
         BornAs {
             scoped: true,
             exposure: self.exposure(),
             telemetry: self.telemetry,
             versions: self.versions.clone(),
+            walls: crate::place::WallsBorn {
+                fleet_root: self.fleet_root.clone(),
+                root: self.root.clone(),
+                state: self.state.clone(),
+                mounts: self.mounts.clone(),
+                store: self.store.clone(),
+                master: self.master.clone(),
+                privileged: self.privileged,
+                visiting: self.visiting,
+                home: self.home.clone(),
+                runtime_dir: self.runtime_dir.clone(),
+                shell_env_file: self.shell_env_file.clone(),
+                rendered: render_walls(&self.walls(name)),
+            },
         }
     }
 
@@ -343,7 +359,7 @@ mod tests {
         assert_eq!(spec(false, "").exposure(), Exposure::Uncovered);
         assert_eq!(spec(true, "/repos\n").exposure(), Exposure::Workshop);
         assert_eq!(spec(true, "").exposure(), Exposure::Workshop);
-        assert!(spec(false, "/repos\n").born().scoped);
+        assert!(spec(false, "/repos\n").born("web-main").scoped);
     }
 
     /// **A covered box says nothing; the two uncovered boxes say different things, each naming the
@@ -640,7 +656,7 @@ mod tests {
         let spec = BoxSpec::for_box(&name, &mut |_| {});
         let want = std::collections::BTreeMap::from([("claude".to_string(), good.to_string())]);
         assert_eq!(spec.versions, want);
-        assert_eq!(spec.born().versions, want);
+        assert_eq!(spec.born("web-main").versions, want);
         let start = spec.render(&name, "skein-shell", "exec bash -l");
         assert!(
             start.contains(" SKEIN_BOX_VERSIONS='claude=claude@1.0.0' "),

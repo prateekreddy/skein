@@ -37,7 +37,13 @@ pub fn cover_is_current(name: &str, record: &crate::place::PlaceRecord) -> bool 
 pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec<&'static str> {
     let mut stale = Vec::new();
     // [`crate::place::PlaceRecord::launcher`] says why an empty revision is stale, not unknown.
-    if record.launcher.is_empty() || record.launcher != launcher_revision() {
+    if record.launcher.is_empty()
+        || record.launcher != launcher_revision()
+        || record
+            .walls
+            .as_ref()
+            .is_some_and(|born| walls_moved(name, born))
+    {
         stale.push("launcher");
     }
     // **And the decisions the revision cannot see** (SKEIN-1331). `launcher_revision` hashes
@@ -89,6 +95,34 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
         stale.push("kit");
     }
     stale
+}
+
+/// Would a start now build different walls from the same inputs this box was started with
+/// (SKEIN-1518, slice 8)? The walls are the launcher's half that moved into skein, so a change to
+/// them is a change to the cover a release ships, and reads as `launcher`, as a change to the
+/// script did before they moved: the person is told the box was started before the last update,
+/// which is what happened.
+///
+/// [`crate::place::WallsBorn`] says why the inputs are the box's own rather than today's: what is
+/// asked here is whether the code moved, and every input that can change on its own has a reason
+/// of its own above. One `cover` and one render per box, from the record already open, so the
+/// board's tick pays no read and no crossing for it.
+fn walls_moved(name: &str, born: &crate::place::WallsBorn) -> bool {
+    let now = cover(&CoverOf {
+        name,
+        fleet_root: &born.fleet_root,
+        root: &born.root,
+        state: &born.state,
+        mounts: &born.mounts,
+        store: &born.store,
+        master: &born.master,
+        privileged: born.privileged,
+        visiting: born.visiting,
+        home: &born.home,
+        runtime_dir: &born.runtime_dir,
+        shell_env_file: &born.shell_env_file,
+    });
+    render_walls(&now) != born.rendered
 }
 
 /// Which kit a start provisions a box with — the hash, comments cut as in [`launcher_revision`],
@@ -897,6 +931,83 @@ mod tests {
         assert!(
             !current.is_empty(),
             "this build has no launcher revision to compare against"
+        );
+    }
+
+    /// **A box started behind other walls than a start would build now reads as needing a
+    /// restart** (SKEIN-1518, slice 8). The walls left the launcher's text, so its revision no
+    /// longer moves with them; the record keeps the cover's inputs and what it rendered, and the
+    /// check renders today's cover from the same inputs. A box started before a wall was added
+    /// (here, the `/run/secrets` cover) reads `launcher`; one started behind today's reads current;
+    /// a record from before the field is left alone.
+    ///
+    /// What would make this fail: dropping the walls comparison from `why_cover_is_stale` (the
+    /// first row reads empty), or comparing against the record's own text (it always matches).
+    #[test]
+    fn a_box_started_behind_other_walls_reads_as_needing_a_restart() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        let inputs = crate::place::WallsBorn {
+            fleet_root: "/boxes".into(),
+            root: "/boxes/web-main".into(),
+            state: "/host/.skein/boxes/web-main".into(),
+            mounts: "/host/.skein\n/host/code\n".into(),
+            store: "/host/.skein/repos/web/store/data".into(),
+            master: String::new(),
+            privileged: false,
+            visiting: false,
+            home: "/home/agent".into(),
+            runtime_dir: "/run/user/1000".into(),
+            shell_env_file: SHELL_ENV_FILE.into(),
+            rendered: String::new(),
+        };
+        let today = render_walls(&cover(&CoverOf {
+            name: "web-main",
+            fleet_root: &inputs.fleet_root,
+            root: &inputs.root,
+            state: &inputs.state,
+            mounts: &inputs.mounts,
+            store: &inputs.store,
+            master: &inputs.master,
+            privileged: false,
+            visiting: false,
+            home: &inputs.home,
+            runtime_dir: &inputs.runtime_dir,
+            shell_env_file: &inputs.shell_env_file,
+        }));
+        // The release before the `/run/secrets` cover: the same inputs, one wall fewer.
+        let before: String = today
+            .lines()
+            .filter(|l| !l.starts_with("tmpfs\t/run/secrets\t"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_ne!(before, today, "the plant took no wall away");
+        let stale = |rendered: Option<&str>| {
+            why_cover_is_stale(
+                "web-main",
+                &crate::place::PlaceRecord {
+                    launcher: launcher_revision(),
+                    walls: rendered.map(|r| crate::place::WallsBorn {
+                        rendered: r.to_string(),
+                        ..inputs.clone()
+                    }),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(
+            stale(Some(&before)),
+            vec!["launcher"],
+            "a box started behind older walls reads as current, though a restart would cover more"
+        );
+        assert_eq!(stale(Some(&today)), Vec::<&str>::new(), "nothing changed");
+        assert_eq!(
+            stale(None),
+            Vec::<&str>::new(),
+            "a record from before the field took a side"
         );
     }
 
