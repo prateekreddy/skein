@@ -493,6 +493,52 @@ impl Fleet {
         probe: &str,
         args: &[String],
     ) -> Vec<u8> {
+        let box_tmp = self.box_tmp();
+        let started = std::time::SystemTime::now();
+        let runner = self.runner(born, mounts, probe, args);
+        let out = box_runner("bash")
+            .arg("-c")
+            .arg(&runner)
+            .output()
+            .expect("bash");
+        assert!(
+            out.status.success(),
+            "the namespace could not be built: {}\n--- script ---\n{runner}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let left = box_locks_left_in_tmp(started, &box_tmp);
+        assert!(
+            left.is_empty(),
+            "a box script run through this fixture took its lock in the machine's /tmp rather \
+             than the box's own temp directory {}, where every concurrent run of this suite \
+             shares it (SKEIN-1812): {left:?}",
+            box_tmp.display()
+        );
+        out.stdout
+    }
+
+    /// [`Fleet::in_box`], started and left running rather than waited for: the box's probe is a
+    /// process that outlives this call, with its stdout piped back. The caller owns the child and
+    /// whatever the probe starts, and stops both.
+    pub(super) fn spawn_in_box(
+        &self,
+        born: Born,
+        probe: &str,
+        args: &[String],
+    ) -> std::process::Child {
+        let runner = self.runner(born, &[], probe, args);
+        box_runner("bash")
+            .arg("-c")
+            .arg(&runner)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("bash")
+    }
+
+    /// The script [`Fleet::in_box_mounting`] and [`Fleet::spawn_in_box`] run: the launcher's own
+    /// blocks, then `exec bwrap` over the probe.
+    fn runner(&self, born: Born, mounts: &[PathBuf], probe: &str, args: &[String]) -> String {
         let block = isolation_block();
         let store_record = store_record_block();
         let quoted: Vec<String> = args.iter().map(|a| skein::util::sh_quote(a)).collect();
@@ -526,8 +572,7 @@ impl Fleet {
         // it exited silently (the SKEIN-363 shape). [`Fleet::box_tmp`] says why it is checked.
         let box_tmp = self.box_tmp();
         fs::create_dir_all(&box_tmp).unwrap();
-        let started = std::time::SystemTime::now();
-        let runner = format!(
+        format!(
             "set -uo pipefail\n\
              binds=({record})\n\
              box=web-main\n\
@@ -549,26 +594,7 @@ impl Fleet {
             store = skein::util::sh_quote(&self.store_env(born)),
             probe = skein::util::sh_quote(probe),
             args = quoted.join(" "),
-        );
-        let out = box_runner("bash")
-            .arg("-c")
-            .arg(&runner)
-            .output()
-            .expect("bash");
-        assert!(
-            out.status.success(),
-            "the namespace could not be built: {}\n--- script ---\n{runner}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let left = box_locks_left_in_tmp(started, &box_tmp);
-        assert!(
-            left.is_empty(),
-            "a box script run through this fixture took its lock in the machine's /tmp rather \
-             than the box's own temp directory {}, where every concurrent run of this suite \
-             shares it (SKEIN-1812): {left:?}",
-            box_tmp.display()
-        );
-        out.stdout
+        )
     }
 
     /// The directory a box run by [`Fleet::in_box_mounting`] has as `$TMPDIR`: the stand-in for the

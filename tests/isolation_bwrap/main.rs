@@ -46,6 +46,7 @@ mod hookscripts;
 mod mastercopy;
 mod network;
 mod path;
+mod pids;
 mod private;
 mod repocache;
 mod requests;
