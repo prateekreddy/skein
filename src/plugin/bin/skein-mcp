@@ -1673,7 +1673,7 @@ def inbox_answers():
 STATES = {
     "package": ("received", "granted", "denied", "installed", "not-installed", "withdrawn", "superseded", "refused"),
     "write": ("received", "granted", "denied", "revoked", "withdrawn", "superseded", "refused"),
-    "disk": ("received", "approved", "denied", "withdrawn", "superseded", "refused"),
+    "disk": ("received", "approved", "denied", "covered", "withdrawn", "superseded", "refused"),
     "question": ("received", "answered", "dismissed", "refused", "withdrawn", "superseded"),
     "restart": ("received", "granted", "withdrawn", "superseded", "refused"),
     "measure": ("received", "granted", "refused"),
@@ -2018,7 +2018,7 @@ def requests(_args):
                 row["late"] = True
             if kind == "write" and decision == "granted":
                 row.update(write_access_now(r.get("repo")))
-            if kind == "disk" and decision in (None, "approved", "denied") and disk_now.get("id") == rid:
+            if kind == "disk" and decision in (None, "approved", "denied", "covered") and disk_now.get("id") == rid:
                 row["state"] = disk_now["state"]
                 row["says"] = disk_now["says"]
             if why is not None and kind == "question" and decision == "refused":

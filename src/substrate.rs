@@ -1205,24 +1205,13 @@ pub fn install_granted(sandbox: &str) -> Vec<String> {
     said
 }
 
-/// How long [`watch_grants`] waits after one pass ends before it starts the next.
-pub const INSTALL_GRANTED_EVERY: Duration = Duration::from_secs(10);
-
-/// The loop skein-server runs for [`install_granted`]. Never returns.
+/// How long the server's `grants` reconciler waits after one [`install_granted`] pass ends before
+/// it starts the next.
 ///
-/// Its own loop rather than a step of `crate::inbox`'s pass: an install can take apt's fifteen
-/// minutes, and that pass is what puts a lost answer back in every box within ten seconds. The
-/// wait is after a pass ends, so a long install never makes passes pile up behind it.
-pub async fn watch_grants() {
-    loop {
-        tokio::time::sleep(INSTALL_GRANTED_EVERY).await;
-        let pass =
-            tokio::task::spawn_blocking(|| install_granted(&crate::place::fleet_sandbox())).await;
-        for what in pass.unwrap_or_default() {
-            eprintln!("skein: {what}");
-        }
-    }
-}
+/// Its own reconciler rather than a step of `crate::inbox`'s pass: an install can take apt's
+/// fifteen minutes, and that pass is what puts a lost answer back in every box within ten seconds.
+/// The wait is after a pass ends, so a long install never makes passes pile up behind it.
+pub const INSTALL_GRANTED_EVERY: Duration = Duration::from_secs(10);
 
 /// [`install`], with the request's install lease held.
 fn install_leased(sandbox: &str, box_name: &str, id: &str) -> Result<Request, NotRun> {
