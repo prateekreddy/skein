@@ -1216,11 +1216,21 @@ pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), 
 /// as a manual box, a review box would be refused by `start_box` — after it had been stopped. A
 /// box with no record yet (its first start failed before it was placed) is a manual one, which is
 /// what `skein start` would make of it.
-pub fn restart_box(name: &Name, branch: Option<&str>) -> Result<(), String> {
+///
+/// **Its failures are kept for the board and the terminal that asks later, whoever pressed it**
+/// (SKEIN-1932): a refusal before the start, here, and the start's own through
+/// [`crate::fleet::start_box`], which keeps its reason and the step it stopped at and drops both
+/// when it succeeds. Here rather than in each caller because the callers are a terminal, the
+/// cockpit's route and the update pane, and only the terminal's once kept them.
+///
+/// Answers the branch the box was started on, empty for its repo's base branch.
+pub fn restart_box(name: &Name, branch: Option<&str>) -> Result<String, String> {
     let purpose = shared_record(name)
         .map(|record| record.purpose)
         .unwrap_or_default();
-    let (repo, branch) = start_target(name, branch)?;
+    let (repo, branch) = start_target(name, branch).inspect_err(|why| {
+        crate::fleet::remember_start_failure(name, why);
+    })?;
     let stopped = match stop_box(name) {
         Ok(()) => true,
         Err(why) => {
@@ -1233,7 +1243,8 @@ pub fn restart_box(name: &Name, branch: Option<&str>) -> Result<(), String> {
             true => format!("{name} was stopped, and starting it again failed: {why}"),
             false => why,
         }
-    })
+    })?;
+    Ok(branch)
 }
 
 /// **Start a repo moved here, given the machine it left's answer** (`docs/designs/move-a-repo.md`

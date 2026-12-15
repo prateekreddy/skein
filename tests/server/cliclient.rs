@@ -187,3 +187,42 @@ fn each_verb_that_writes_starts_the_server_and_writes_through_it() {
 
     fleet.server_down();
 }
+
+/// **`skein restart` with the server down starts it and restarts through its route, and a restart
+/// that fails leaves its reason where the board and the next terminal read it** (SKEIN-1932).
+///
+/// The box has no repository, so the restart is refused before anything is stopped: that is the
+/// failure the route did not keep before, and the one a box whose first start failed is restarted
+/// into. The server's log says the route was asked by the verb, and `starts/<box>.err` holds the
+/// sentence the terminal printed.
+///
+/// What would make it fail: `skein restart` running `restart_box` in its own process (no line in
+/// the server's log), or `restart_box` no longer keeping a refusal from before its start (no
+/// record).
+#[test]
+fn restart_starts_the_server_restarts_through_it_and_keeps_a_failure() {
+    if !have("tmux") || !have("python3") {
+        return skip("this machine lacks tmux/python3, so it cannot run the doorway or its fleet");
+    }
+    let fleet = Installed::new("clirestart");
+    let (ok, said) = fleet.verb(&["restart", "nothing-here", "--branch", "feat/x"]);
+    assert!(!ok, "a box with no repository was restarted: {said}");
+    assert!(said.contains("skein is starting it"), "{said}");
+    let line = "`skein restart` from the command line: POST /api/boxes/nothing-here/restart";
+    assert!(
+        fleet.log().contains(line),
+        "`skein restart` did not go through the server: its log has no {line:?}:\n{}",
+        fleet.log()
+    );
+    let kept =
+        std::fs::read_to_string(fleet.home.join("starts/nothing-here.err")).unwrap_or_default();
+    assert!(
+        kept.starts_with("no registered repo for box nothing-here"),
+        "the failed restart left no start-failure record: {kept:?}"
+    );
+    assert!(
+        said.contains(kept.lines().next().unwrap_or("?")),
+        "the record is not what the terminal was told: {kept:?}\n{said}"
+    );
+    fleet.server_down();
+}
