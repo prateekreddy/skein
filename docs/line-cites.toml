@@ -233,19 +233,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return refuse_origin(ws, &headers);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/door.rs:140"]
+["src/bin/skein-server/door.rs:151"]
 line = "/// `?t=<token>` is exchanged for an `HttpOnly` cookie and redirected **back to the page that was"
 cited_by = ["docs/threat-model.md"]
 
-["src/bin/skein-server/door.rs:212"]
+["src/bin/skein-server/door.rs:223"]
 line = "pub(super) fn origin_ok(headers: &axum::http::HeaderMap) -> bool {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/door.rs:265"]
+["src/bin/skein-server/door.rs:276"]
 line = "pub(super) fn refuse_origin(ws: WebSocketUpgrade, headers: &axum::http::HeaderMap) -> Response {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/door.rs:285"]
+["src/bin/skein-server/door.rs:296"]
 line = "fn origin_refusal(origin: &str) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 

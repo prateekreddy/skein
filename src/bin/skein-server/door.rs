@@ -83,11 +83,22 @@ pub(super) async fn security_headers(
 ///
 /// This is the answer to a box reaching `host.docker.internal:7878` — see [`skein::apiauth`] for
 /// what that allowed and why a secret rather than a peer-address rule.
+///
+/// The credential also says which surface the call is from (`apiauth::surface`, SKEIN-1565), and
+/// the gate puts that on the request for a route that holds answers to a floor (`reply.rs`). A
+/// chat credential is stopped here on every route outside the few chat may reach, before any
+/// handler runs, so a route added later is closed to chat the day it is added.
 pub(super) async fn gate(
-    request: axum::extract::Request,
+    mut request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if skein::apiauth::authorised(request.headers()) {
+    if let Some(surface) = skein::apiauth::surface(request.headers()) {
+        if surface == skein::apiauth::Surface::Chat
+            && !skein::apiauth::chat_may_reach(request.method(), request.uri().path())
+        {
+            return skein::apiauth::chat_refusal().into_response();
+        }
+        request.extensions_mut().insert(surface);
         // The one place a connection stops being a stranger. Deliberately keyed on the credential
         // and not on being served: `open_to_all` would otherwise promote anything that can spell
         // `GET /`, which is every flooder, and the doorstep would bound nothing.
