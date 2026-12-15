@@ -36,8 +36,10 @@ fn git(dir: &Path, args: &[&str]) {
 /// A main checkout with lane worktrees under `.worktrees/`: `rb-lane`, `rb-other`, and `rb-lanesrc`,
 /// whose name is `rb-lane` with the literal glued on, so the worktree check alone cannot tell a
 /// glued literal from it and only the name's boundary can.
-fn checkout() -> (Scratch, std::path::PathBuf) {
-    let dir = Scratch::temp("skein-owntest");
+///
+/// Each test makes its own: a scratch directory is named by its prefix and the process, so the two
+/// tests here, run at once in one process, would otherwise share one.
+fn checkout(dir: Scratch) -> (Scratch, std::path::PathBuf) {
     let main = dir.join("tree");
     std::fs::create_dir_all(&main).unwrap();
     git(&main, &["init", "-q", "-b", "master"]);
@@ -88,7 +90,7 @@ fn whose(main: &Path, bytes: &[u8]) -> Vec<String> {
 
 #[test]
 fn a_worktree_path_followed_by_a_literal_is_that_worktree_alone() {
-    let (_dir, main) = checkout();
+    let (_dir, main) = checkout(Scratch::temp("skein-owntest-glued"));
     let lane = format!("{}/.worktrees/rb-lane", main.display());
     // rustc's working directory, NUL-terminated as debug info holds it; then the same path with an
     // unrelated literal laid down right after it: `src:` spells a real worktree's name up to a
@@ -103,7 +105,7 @@ fn a_worktree_path_followed_by_a_literal_is_that_worktree_alone() {
 
 #[test]
 fn a_second_real_worktree_is_still_named() {
-    let (_dir, main) = checkout();
+    let (_dir, main) = checkout(Scratch::temp("skein-owntest-second"));
     let lane = format!("{}/.worktrees/rb-lane", main.display());
     let other = format!("{}/.worktrees/rb-other", main.display());
     let bytes = format!("\0{lane}\0{other}/src/lib.rs\0");
