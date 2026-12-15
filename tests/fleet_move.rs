@@ -1381,46 +1381,6 @@ impl Install {
         false
     }
 
-    /// Doorway processes of THIS fleet: `python3 <its doorway> …`, found in `/proc`.
-    fn doorways(&self) -> Vec<u32> {
-        let doorway = self.doorway().to_string_lossy().into_owned();
-        let mut found = vec![];
-        for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
-            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
-                continue;
-            };
-            let Ok(raw) = fs::read(entry.path().join("cmdline")) else {
-                continue;
-            };
-            let argv: Vec<String> = raw
-                .split(|b| *b == 0)
-                .map(|a| String::from_utf8_lossy(a).into_owned())
-                .collect();
-            if argv.first().is_some_and(|a| {
-                Path::new(a)
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with("python"))
-            }) && argv.get(1) == Some(&doorway)
-            {
-                found.push(pid);
-            }
-        }
-        found
-    }
-
-    /// The doorways, once any that are on their way out have gone.
-    fn settled_doorways(&self) -> Vec<u32> {
-        let mut found = self.doorways();
-        for _ in 0..30 {
-            if found.len() <= 1 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            found = self.doorways();
-        }
-        found
-    }
-
     /// Where a link in `.skein` points, as written — `releases/<build>`.
     fn link(&self, name: &str) -> String {
         fs::read_link(self.fleet_root.join(".skein").join(name))
