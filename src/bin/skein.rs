@@ -2047,8 +2047,73 @@ fn cmd_stop(name: &skein::util::Name) -> Result<(), String> {
 /// too for a box that started under an older launcher (SKEIN-1326) — one path, so the button and
 /// this command cannot come to mean different things. This adds only what a terminal has: the
 /// flags, and the attach afterwards.
+///
+/// **Through the cockpit's server when one answers** (SKEIN-1932), its restart route, which takes
+/// the server's one hold on the box's restart: a terminal's restart and a cockpit's press of the
+/// same box cannot both stop it while the other is bringing it up, because the second is refused.
+/// The route keeps a failed start's reason and step, as `restart_box` does here when there is no
+/// server to ask. The attach is this terminal's, so it stays here, after the route has answered.
+/// `--agent` names only what that attach runs, so it is checked before anything is asked.
 fn cmd_restart(name: &skein::util::Name, opts: &[String]) -> Result<(), String> {
-    settle_start(name, start_the_box(name, opts, Bring::Restart))
+    let agent = flag(opts, "--agent").unwrap_or_else(|| skein::repos::agent_for_box(name));
+    if !skein::runtime::valid_runtime(&agent) {
+        return Err(skein::runtime::runtime_refusal(&agent));
+    }
+    let uncovered = opts.iter().any(|o| o == "--uncovered");
+    let branch = flag(opts, "--branch");
+    let started_on = match skein::fleet::server_for("restart")? {
+        Some(server) => {
+            let at = format!("/api/boxes/{}", skein::fleet::path_segment(name));
+            if uncovered {
+                server.call::<serde_json::Value>(
+                    "POST",
+                    &format!("{at}/uncovered"),
+                    serde_json::json!({ "on": true }),
+                )?;
+            }
+            eprintln!(
+                "{DIM}skein:{RESET} restarting {name} through skein's server; the cockpit shows \
+                 each step on its row…"
+            );
+            let body = match &branch {
+                Some(branch) => serde_json::json!({ "branch": branch }),
+                None => serde_json::json!({}),
+            };
+            let answer: serde_json::Value = server.call("POST", &format!("{at}/restart"), body)?;
+            answer["branch"].as_str().unwrap_or_default().to_string()
+        }
+        None => {
+            if uncovered {
+                skein::fleet::allow_uncovered(name, true)?;
+            }
+            eprintln!("{DIM}skein:{RESET} starting {name} in the shared sandbox…");
+            skein::sandbox::restart_box(name, branch.as_deref())?
+        }
+    };
+    say_up(name, &started_on);
+    if opts.iter().any(|o| o == "--attach") {
+        return run_attach(&skein::sandbox::initial_attach_argv_as(name, &agent))
+            .map_err(|why| up_but_not_attached(name, &why));
+    }
+    Ok(())
+}
+
+/// The line a box brought up ends on, naming the branch it is on.
+fn say_up(name: &skein::util::Name, branch: &str) {
+    if branch.is_empty() {
+        eprintln!("{DIM}skein:{RESET} {name} is up on its repo's base branch");
+    } else {
+        eprintln!("{DIM}skein:{RESET} {name} is up on {branch}");
+    }
+}
+
+/// The refusal for an attach that failed after the box came up, which is not a failed start
+/// (SKEIN-1311): the box is up, and this says how to attach again.
+fn up_but_not_attached(name: &skein::util::Name, why: &str) -> String {
+    format!(
+        "{name} is up, but this terminal could not attach to it: {why}. \
+         `skein attach {name}` attaches again."
+    )
 }
 
 /// Bring a box up inside the shared sandbox — the fleet's stand-in for `sbx create`.
@@ -2058,14 +2123,7 @@ fn cmd_restart(name: &skein::util::Name, opts: &[String]) -> Result<(), String> 
 /// does not exist until the session runs, and provisioning has to go through the placement that pid
 /// produces. `skein attach` then behaves exactly as it always has.
 fn cmd_start(name: &skein::util::Name, opts: &[String]) -> Result<(), String> {
-    settle_start(name, start_the_box(name, opts, Bring::Start))
-}
-
-/// Whether [`bring_up`] starts a box or stops it first.
-#[derive(Clone, Copy)]
-enum Bring {
-    Start,
-    Restart,
+    settle_start(name, start_the_box(name, opts))
 }
 
 /// Why `skein start` did not finish: the box never came up, or it came up and only the terminal
@@ -2095,19 +2153,12 @@ fn settle_start(name: &skein::util::Name, out: Result<(), StartFailed>) -> Resul
             skein::fleet::remember_start_failure(name, &why);
             Err(why)
         }
-        Err(StartFailed::Attach(why)) => Err(format!(
-            "{name} is up, but this terminal could not attach to it: {why}. \
-             `skein attach {name}` attaches again."
-        )),
+        Err(StartFailed::Attach(why)) => Err(up_but_not_attached(name, &why)),
     }
 }
 
-fn start_the_box(
-    name: &skein::util::Name,
-    opts: &[String],
-    bring: Bring,
-) -> Result<(), StartFailed> {
-    let agent = bring_up(name, opts, bring).map_err(StartFailed::Start)?;
+fn start_the_box(name: &skein::util::Name, opts: &[String]) -> Result<(), StartFailed> {
+    let agent = bring_up(name, opts).map_err(StartFailed::Start)?;
     // `--attach` exists so the cockpit's create-a-box terminal can hand off into the agent without
     // the caller having to name the box's placement — which does not exist until the box is up.
     // Resolved here, after the box is real.
@@ -2119,7 +2170,7 @@ fn start_the_box(
 }
 
 /// Everything `skein start` does before the attach: the box brought up, and the runtime it runs.
-fn bring_up(name: &skein::util::Name, opts: &[String], bring: Bring) -> Result<String, String> {
+fn bring_up(name: &skein::util::Name, opts: &[String]) -> Result<String, String> {
     let (repo, branch) = skein::sandbox::start_target(name, flag(opts, "--branch").as_deref())?;
     let agent = flag(opts, "--agent").unwrap_or_else(|| skein::repos::agent_for_box(name));
     if !skein::runtime::valid_runtime(&agent) {
@@ -2136,21 +2187,14 @@ fn bring_up(name: &skein::util::Name, opts: &[String], bring: Bring) -> Result<S
     if opts.iter().any(|o| o == "--uncovered") {
         skein::fleet::allow_uncovered(name, true)?;
     }
-    match bring {
-        Bring::Start => skein::fleet::start_box(
-            name,
-            &repo,
-            &branch,
-            "exec bash -l",
-            skein::place::Purpose::Manual,
-        )?,
-        Bring::Restart => skein::sandbox::restart_box(name, Some(&branch))?,
-    }
-    if branch.is_empty() {
-        eprintln!("{DIM}skein:{RESET} {name} is up on its repo's base branch");
-    } else {
-        eprintln!("{DIM}skein:{RESET} {name} is up on {branch}");
-    }
+    skein::fleet::start_box(
+        name,
+        &repo,
+        &branch,
+        "exec bash -l",
+        skein::place::Purpose::Manual,
+    )?;
+    say_up(name, &branch);
     Ok(agent)
 }
 

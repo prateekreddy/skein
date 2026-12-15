@@ -646,19 +646,36 @@ impl Drop for Restarting {
     }
 }
 
+/// What `POST /api/boxes/:name/restart` may carry. The cockpit sends nothing; `skein restart`
+/// sends its `--branch`, where empty is the repo's base branch and absent is the branch the box was
+/// last on ([`skein::sandbox::start_target`]).
+#[derive(Deserialize, Default)]
+pub(super) struct RestartBoxReq {
+    #[serde(default)]
+    branch: Option<String>,
+}
+
 /// Restart the WHOLE box: stop it and start it again through the launcher this skein installs
 /// (SKEIN-1326). The cockpit's one Restart button sends this for a box whose board row reads
 /// `cover: "older"` — started under a launcher that is not the current one — and `restart-agent`
-/// for every other box.
+/// for every other box. `skein restart` sends it too (SKEIN-1932), and attaches afterwards in its
+/// own terminal.
 ///
-/// Waits for the start, which can be minutes, and answers `{ok}` or `{ok:false, error}`: the person
-/// pressed one button and is looking at the row, and a "restarting…" that ends in silence is what a
-/// slow start was once reported as. [`skein::sandbox::restart_box`] is `skein restart`'s own path,
-/// so the two cannot drift.
+/// Waits for the start, which can be minutes, and answers `{ok, branch}` or `{ok:false, error}`:
+/// the person pressed one button and is looking at the row, and a "restarting…" that ends in
+/// silence is what a slow start was once reported as. [`skein::sandbox::restart_box`] is the one
+/// path, and it keeps a failed start's reason and step for the board.
 ///
-/// Refused before anything is stopped for a box skein did not place: there is no launcher record
-/// to bring up to date, and nothing of skein's to start again.
-pub(super) async fn api_restart_box(Path(name): Path<String>) -> Json<serde_json::Value> {
+/// **One restart of a box at a time, from anywhere** ([`Restarting`]): a second press, a terminal's
+/// `skein restart` and the update pane's restart all take the same hold, so none of them stops a
+/// box another is still bringing up.
+///
+/// A box skein never placed is started as `skein start` would start it, a manual box: a first start
+/// that failed before placement is exactly the box a person restarts from a terminal.
+pub(super) async fn api_restart_box(
+    Path(name): Path<String>,
+    body: Option<Json<RestartBoxReq>>,
+) -> Json<serde_json::Value> {
     let Some(name) = skein::util::Name::new(&name) else {
         return Json(restart_answer(Err(skein::util::box_name_refusal(&name))));
     };
@@ -667,12 +684,10 @@ pub(super) async fn api_restart_box(Path(name): Path<String>) -> Json<serde_json
             "{name} is already being restarted — wait for that to finish"
         ))));
     };
+    let branch = body.and_then(|Json(req)| req.branch);
     let result = tokio::task::spawn_blocking(move || {
         let _held = held;
-        if skein::place::shared_record(&name).is_none() {
-            return Err(skein::place::unplaced(&name));
-        }
-        skein::sandbox::restart_box(&name, None)
+        skein::sandbox::restart_box(&name, branch.as_deref())
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
@@ -682,9 +697,9 @@ pub(super) async fn api_restart_box(Path(name): Path<String>) -> Json<serde_json
 /// What the restart route answers. Its own function so both halves can be asserted without a
 /// fleet: a failure carries its reason whole, because the page shows it as the notice, and a cut
 /// reason is how a person gets the complaint without the cure.
-fn restart_answer(result: Result<(), String>) -> serde_json::Value {
+fn restart_answer(result: Result<String, String>) -> serde_json::Value {
     match result {
-        Ok(()) => serde_json::json!({ "ok": true }),
+        Ok(branch) => serde_json::json!({ "ok": true, "branch": branch }),
         Err(error) => serde_json::json!({ "ok": false, "error": error.trim() }),
     }
 }
@@ -805,7 +820,10 @@ mod tests {
     /// the reason `restart_box` gave — its last clause is usually what to do.
     #[test]
     fn the_restart_route_answers_ok_or_the_reason_whole() {
-        assert_eq!(restart_answer(Ok(())), serde_json::json!({ "ok": true }));
+        assert_eq!(
+            restart_answer(Ok("feat/x".into())),
+            serde_json::json!({ "ok": true, "branch": "feat/x" })
+        );
         let why = "thing-x was stopped, and starting it again failed: the launcher did not \
                    report an anchor pid. Run `skein restart thing-x` to try again";
         assert_eq!(
@@ -887,14 +905,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The route over the real path, for the two refusals it makes itself before anything is
-    /// stopped: a box skein never placed, and a second press while the first restart is running.
+    /// The route over the real path: a box skein never placed is taken, not refused (SKEIN-1932),
+    /// so its refusal is the start's own and is kept for the board; and a second press while the
+    /// first restart is running is refused, with nothing kept.
     ///
-    /// What would make this fail: dropping the placement check (the refusal is then `start_target`'s
-    /// "no registered repo", which says nothing about the box not being skein's), or dropping the
-    /// in-flight hold (the second press then runs the restart again).
+    /// What would make this fail: the placement check put back (the refusal is then
+    /// `place::unplaced`, and nothing is kept), `restart_box` no longer keeping a refusal from
+    /// before its start, or dropping the in-flight hold (the second press then runs the restart
+    /// again, and its refusal is kept).
     #[test]
-    fn the_restart_route_refuses_a_box_it_did_not_place_and_a_second_press() {
+    fn the_restart_route_takes_a_box_it_never_placed_and_refuses_a_second_press() {
         let _env = super::super::env_lock();
         let home = super::super::scratch_dir("1326");
         let mut env = super::super::env_pins();
@@ -906,16 +926,21 @@ mod tests {
             tokio::runtime::Builder::new_current_thread()
                 .build()
                 .expect("a tokio runtime for this test's body")
-                .block_on(api_restart_box(Path(name.to_string())))
+                .block_on(api_restart_box(Path(name.to_string()), None))
                 .0
         };
 
         let unplaced = run("thing-nowhere");
         assert_eq!(unplaced["ok"], false, "{unplaced}");
+        let why = unplaced["error"].as_str().unwrap_or_default();
+        assert!(
+            why.starts_with("no registered repo for box thing-nowhere"),
+            "a box skein never placed was not taken to its start: {unplaced}"
+        );
         assert_eq!(
-            unplaced["error"],
-            skein::place::unplaced("thing-nowhere"),
-            "a box skein did not place was not refused as one: {unplaced}"
+            skein::fleet::last_start_failure("thing-nowhere").as_deref(),
+            Some(why),
+            "the restart's refusal was not kept for the board"
         );
 
         {
@@ -925,6 +950,11 @@ mod tests {
                 second,
                 serde_json::json!({ "ok": false,
                     "error": "thing-busy is already being restarted — wait for that to finish" })
+            );
+            assert_eq!(
+                skein::fleet::last_start_failure("thing-busy"),
+                None,
+                "a press refused for the hold kept a start failure, as if it had started"
             );
         }
         assert!(
@@ -1076,7 +1106,7 @@ mod tests {
             (
                 "restart box",
                 Box::new(move || {
-                    Box::pin(async move { api_restart_box(name()).await.into_response() })
+                    Box::pin(async move { api_restart_box(name(), None).await.into_response() })
                 }),
                 page,
             ),
