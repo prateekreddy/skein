@@ -43,7 +43,7 @@ pub struct SbxBox {
 }
 
 /// Micro-cache over `sbx ls`: `load_views` used to re-run it once at the top and then again via
-/// `lookup_dir` for every box the registry didn't know (`read_journal` → `lookup_dir` →
+/// `lookup_dir` for every box with no placement record (`read_journal` → `lookup_dir` →
 /// `fleet_boxes`) — an N-box fleet paid 1+N subprocess spawns per 2s tick, times open browser tabs.
 ///
 /// A [`Gate`] rather than a plain cache, because the tabs were still multiplying: the answer is
