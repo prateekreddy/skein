@@ -32,12 +32,12 @@ pub fn fleet_disk_usage() -> std::collections::HashMap<String, u64> {
 ///
 /// `not_before` is for a caller that knows something was removed: a box's resource tick, when a
 /// box removed something skein listed or asked to be measured again. The gate is forgotten, so the
-/// caller waits for a walk rather than being served the remembered figure. **Twice at most**,
-/// because forgetting is not enough on its own: a walk already running behind another caller when
-/// this one forgets the gate finishes after the forget, re-arms the gate with a figure from before
-/// `not_before`, and is what this caller would be handed. The second walk starts after the first
-/// has finished, so it is new. A walk that fails keeps the remembered figure, stamped with its own
-/// older moment.
+/// caller waits for a walk rather than being served the remembered figure. One forget is enough: a
+/// walk already running behind another caller when this one forgets the gate began under the old
+/// generation, so it does not re-arm the gate when it finishes after the forget (SKEIN-1883, which
+/// replaced the second walk SKEIN-1870 took for exactly that case). The walk this caller is handed
+/// therefore began after the forget, and so after `not_before`, which the caller took before
+/// calling. A walk that fails keeps the remembered figure, stamped with its own older moment.
 pub fn fleet_disk_measured(
     not_before: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Option<DiskMeasured> {
@@ -65,18 +65,10 @@ pub fn fleet_disk_measured(
     } else {
         Duration::from_secs(300)
     };
-    let Some(since) = not_before else {
-        return DISK_GATE.get(fresh, walk_the_fleet);
-    };
-    let mut got = None;
-    for _ in 0..2 {
+    if not_before.is_some() {
         DISK_GATE.invalidate();
-        got = DISK_GATE.get(fresh, walk_the_fleet);
-        if got.as_ref().is_some_and(|(at, _)| *at >= since) {
-            break;
-        }
     }
-    got
+    DISK_GATE.get(fresh, walk_the_fleet)
 }
 
 /// What each box is charged, as [`DISK_GATE`] remembers it: when the walk began, and MiB per box.
