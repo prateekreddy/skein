@@ -742,7 +742,8 @@ check is a claim about some build, and twice they have been pinned on the wrong 
    warden each read their own environment: point one at a volume with `SKEIN_HOME` and not the
    other, and every request is refused for a mismatched secret, which reads as a broken warden
    rather than as a disagreement — skein then shows the tunnel's line instead.
-6. **Turn state is attributed to its box.** A running box's `<store>/status/<box>.mod.json` carries
+6. **Turn state is attributed to its box.** It is in the box's own reports, which no other box can
+   write (`<fleet root>/.skein/reports/<box>/`, SKEIN-1896). A running box's `mod.json` there carries
    `"box":"<that box>"`, and one naming another box or none is read as no signal. Its hook edge,
-   `<store>/status/<box>.json`, carries the same; one without it is accepted on purpose, so a box on
+   `turn.json`, carries the same; one without it is accepted on purpose, so a box on
    an older probe does not go dark, but it is not checked either.

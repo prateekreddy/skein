@@ -69,8 +69,9 @@ prompts and rule asks (`src/queue.rs:314`). Four modules each carry their own co
   Every one of these is a level that skein rewrites on its tick. This is the item's per-box signal
   directory for skein-to-box signals, and it needs no new mechanism.
 * **Box-to-skein signals** (`status/<box>.mod.json`, `sessions/<box>.json`,
-  `tasks/<box>.json`) live in the repo's shared store. Any box of the repo can write any of them,
-  so a box's identity there is a field inside the file, checked by `signals::signal_is_ours`.
+  `tasks/<box>.json`) lived in the repo's shared store. Any box of the repo could write any of them,
+  so a box's identity there was a field inside the file, checked by `signals::signal_is_ours`. They
+  are in `<fleet root>/.skein/reports/<box>/` now, bound as the outbox is (SKEIN-1896, §5 answer 1).
 
 ### 1.3 Where skein reads sentences instead of fields
 
@@ -670,9 +671,11 @@ The owner answered on 2026-12-15 (q-f39608e7): "1b 2sure 3a marked changed 4b 5s
 
 1. **Per-box signal directory.** Both readings. For this item it is the `signals/` that skein
    already writes into each box. Moving what a box writes **for** skein (turn state, pane,
-   session, task; today in the repo's shared store, where any box of the repo can write any other
-   box's files) into a directory only that box writes is a later item, which the coordinator
-   captures.
+   session, task; then in the repo's shared store, where any box of the repo could write any other
+   box's files) into a directory only that box writes was a later item. Built (SKEIN-1896):
+   `<fleet root>/.skein/reports/<box>/` (`src/reports.rs`), made by the launcher and covered the
+   way §2.3 covers the outbox, a tmpfs over `.skein/reports`, the box's own bound back and the
+   cover made read-only. Its real-bwrap test is `a_box_cannot_write_another_boxs_turn_state`.
 2. **A box may give back its own write grant by withdrawing it**, and the owner is shown no card.
 3. **A changed card keeps its place** in the Inbox, marked changed.
 4. **Typed text is dropped.** If the owner was typing an answer when the box withdrew the

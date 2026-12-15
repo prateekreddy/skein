@@ -310,14 +310,15 @@ and `store_settings` is the retire half described in §8 above.
 ## 9. Turn state has one writer
 
 **skein's plugin writes a box's turn state, and the host reads nothing else** (SKEIN-1523).
-`turn_state` (`src/signals.rs`) reads, in order, and the first with a word decides:
+`turn_state` (`src/signals.rs`) reads, in order, and the first with a word decides. Each is in
+the box's own reports, `<fleet root>/.skein/reports/<box>/`, which only that box can write (`src/reports.rs`, SKEIN-1896):
 
-1. the launch record the shell that ran the agent writes, `<store>/status/<box>.agent.json`
+1. the launch record the shell that ran the agent writes, `agent.json`
    (`agent_launch`, `launch_decides`; below);
 2. the engine signal the plugin's mod writes from inside the session,
-   `<store>/status/<box>.mod.json` (`engine_signal`, `engine_decides`), whose `Blocked` kinds are
+   `mod.json` (`engine_signal`, `engine_decides`), whose `Blocked` kinds are
    `permission` and `question`;
-3. the hook edge the plugin's command hooks write, `<store>/status/<box>.json` (`status_edge`), as
+3. the hook edge the plugin's command hooks write, `turn.json` (`status_edge`), as
    written: a busy claim past 45 minutes is dropped, and nothing else corrects it.
 
 `StatusFrom` (`launcher`, `engine`, `edge`) is on the row as `status_from`. The unattended idle test
@@ -387,7 +388,7 @@ real login or key; the probe and its logs are in the shared notes,
 **An agent process that is gone is said by the shell that ran it, and then the engine is not
 asked** (SKEIN-1678). The shell skein gives an agent session
 (`guarded_agent_command`, `src/runtime.rs`) runs `src/probe/box-launch.sh` before the agent's
-command and again when it returns, and that writes `<store>/status/<box>.agent.json`: the box, the
+command and again when it returns, and that writes the box's `agent.json` report: the box, the
 runtime, `started` or `exited`, and the exit status. A session closed under the agent (`tmux
 kill-session`, SKEIN-1693) ends the shell before it can say `exited`, so the `started` names its
 shell and leaves a watcher, outside the session's process group, that says `closed` once that

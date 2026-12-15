@@ -2717,8 +2717,8 @@ unset repo_cache_at repo_cache
 # **Where: `<fleet root>/.repo-tools/<repo id>`.** On the fleet's disk, the file system the box
 # roots and their checkouts are on (measured: one device number), so a toolchain unpacks at local
 # disk speed. Under the fleet root and not under `.skein`: `.skein` is skein's own, read-only in
-# every box but for the drop-boxes and the outbox above, and a box-writable directory inside it
-# would be a hole in that rule. A name that begins with a dot, because nothing that lists the fleet
+# every box but for the drop-boxes, the outbox and the reports above, and a box-writable directory
+# inside it would be a hole in that rule. A name that begins with a dot, because nothing that lists the fleet
 # root takes one for a box (`util::valid_name` refuses a box named so). A covered box sees none of
 # it, since the fleet root is under a tmpfs above; this one area is bound back. An uncovered box
 # sees the fleet root whole, every repo's area with it, as it already sees every other box.
