@@ -600,7 +600,8 @@ fn a_granted_ask_whose_grant_has_ended_is_asked_again_and_a_live_one_is_not() {
 /// "already asked" reads. Here the envelope says `granted`, at the top and in its body, and skein
 /// answered it `denied`: a push retried after that must file a fresh request, or the owner is never
 /// asked again. And while skein has not answered at all, the ask is open and collapses, whatever
-/// the envelope says.
+/// the envelope says. From an unscoped box, where a `granted` ask counts with no token to check,
+/// so a launcher believing the envelope would say "already asked".
 ///
 /// What would make it fail: the launcher reading `state` from the request file rather than the
 /// inbox (the sabotage run: `state="$(settled_jq '.state // .body.state // ""' "$f")"` in place of
@@ -612,7 +613,7 @@ fn an_envelope_saying_granted_does_not_stop_a_real_ask() {
     }
     let b = Box_::new("self-granted");
     answered_ask(&b, "w-0000aaaa", "denied");
-    let (code, out) = b.ask_scoped("web-main", &["acme/thing", "pushing main"]);
+    let (code, out) = b.ask("web-main", &["acme/thing", "pushing main"]);
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains("pending approval") && !out.contains("already asked"),
@@ -634,7 +635,7 @@ fn an_envelope_saying_granted_does_not_stop_a_real_ask() {
             .join("inbox/answer.write.w-0000bbbb.granted.json"),
     )
     .unwrap();
-    let (code, out) = open.ask_scoped("web-main", &["acme/thing", "pushing main"]);
+    let (code, out) = open.ask("web-main", &["acme/thing", "pushing main"]);
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains("already asked to write acme/thing — request w-0000bbbb is waiting"),
