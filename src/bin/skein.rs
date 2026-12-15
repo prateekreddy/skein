@@ -2076,7 +2076,8 @@ fn cmd_restart(name: &skein::util::Name, opts: &[String]) -> Result<(), String> 
                 )?;
             }
             eprintln!(
-                "{DIM}skein:{RESET} restarting {name} through skein's server; the cockpit shows                  each step on its row…"
+                "{DIM}skein:{RESET} restarting {name} through skein's server; the cockpit shows \
+                 each step on its row…"
             );
             let body = match &branch {
                 Some(branch) => serde_json::json!({ "branch": branch }),
