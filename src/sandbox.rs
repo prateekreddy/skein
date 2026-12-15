@@ -1223,8 +1223,9 @@ pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), 
 /// when it succeeds. Here rather than in each caller because the callers are a terminal, the
 /// cockpit's route and the update pane, and only the terminal's once kept them.
 ///
-/// Answers the branch the box was started on, empty for its repo's base branch.
-pub fn restart_box(name: &Name, branch: Option<&str>) -> Result<String, String> {
+/// Answers the branch the box was started on and what the start handed back for the person
+/// ([`Restarted`]).
+pub fn restart_box(name: &Name, branch: Option<&str>) -> Result<Restarted, String> {
     let purpose = shared_record(name)
         .map(|record| record.purpose)
         .unwrap_or_default();
@@ -1238,13 +1239,24 @@ pub fn restart_box(name: &Name, branch: Option<&str>) -> Result<String, String> 
             false
         }
     };
-    crate::fleet::start_box(name, &repo, &branch, "exec bash -l", purpose).map_err(|why| {
-        match stopped {
-            true => format!("{name} was stopped, and starting it again failed: {why}"),
-            false => why,
-        }
-    })?;
-    Ok(branch)
+    let warnings =
+        crate::fleet::start_box(name, &repo, &branch, "exec bash -l", purpose).map_err(|why| {
+            match stopped {
+                true => format!("{name} was stopped, and starting it again failed: {why}"),
+                false => why,
+            }
+        })?;
+    Ok(Restarted { branch, warnings })
+}
+
+/// A restart that brought the box up ([`restart_box`]).
+#[derive(Debug)]
+pub struct Restarted {
+    /// The branch the box was started on, empty for its repo's base branch.
+    pub branch: String,
+    /// What the person who asked must be shown, which the start did not print
+    /// ([`crate::fleet::start_box`]'s answer): an uncapped box's warning.
+    pub warnings: Vec<String>,
 }
 
 /// **Start a repo moved here, given the machine it left's answer** (`docs/designs/move-a-repo.md`
@@ -1255,13 +1267,19 @@ pub fn start_arrived_repo(id: &str, code: &str) -> Result<crate::repos::Arrived,
     crate::repos::finish_arrival(id, code, |name| {
         let name = &Name::checked(name)?;
         let (repo, branch) = start_target(name, None)?;
-        crate::fleet::start_box(
+        let warnings = crate::fleet::start_box(
             name,
             &repo,
             &branch,
             "exec bash -l",
             crate::place::Purpose::Manual,
-        )
+        )?;
+        // Printed, as the start printed it before it handed it back: this answer names boxes,
+        // not what each start said.
+        for warning in warnings {
+            eprintln!("{warning}");
+        }
+        Ok(())
     })
 }
 

@@ -95,7 +95,8 @@ fn start_and_read(
             "feat/shop",
             "exec sleep 300",
             skein::place::Purpose::Manual,
-        );
+        )
+        .map(drop);
         (name, started)
     } else {
         let v = skein::repos::visiting::ensure(
