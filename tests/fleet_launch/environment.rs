@@ -2430,7 +2430,8 @@ fn a_crossing_into_a_box_uses_its_repos_download_cache() {
 }
 
 /// **A crossing into a box the launcher gave no repo cache carries none of the cache names, so the
-/// box keeps its own `~/.cargo` and `~/.npm`** (SKEIN-1354).
+/// box keeps its own `~/.cargo` and `~/.npm`** (SKEIN-1354). `CARGO_INSTALL_ROOT` is the one name
+/// it does hold, at its own `~/.local`, the launcher's root for a box with no area (SKEIN-1897).
 ///
 /// The store has the managed shape and the repo's tools area is there, but as a link, which the
 /// launcher refuses (it binds only a descriptor that leads to the area's own path, SKEIN-1431).
@@ -2465,6 +2466,29 @@ fn a_crossing_into_a_box_with_no_repo_cache_carries_none_of_its_names() {
                 session == crossed && !session.contains("/.repo-tools"),
                 "a box with no area has npm's global prefix in an area, or its crossing disagrees: \
                  session {session:?}, crossing {crossed:?}"
+            );
+            continue;
+        }
+        if name == "CARGO_INSTALL_ROOT" {
+            // The box's own `~/.local`, as in a box of no repo (SKEIN-1897): the toolchain's bin is
+            // bound read-only over `~/.cargo/bin`, so `cargo install` needs a root, and one outside
+            // any area is not a cache name leaking in.
+            let local = format!(
+                "{}/.local",
+                got.seen_at
+                    .strip_suffix("/.repo-tools")
+                    .expect("seen_at is the sandbox home's .repo-tools")
+            );
+            assert_eq!(
+                (
+                    field_of(&got.session, &key).as_str(),
+                    field_of(&got.crossed, &key).as_str()
+                ),
+                (local.as_str(), local.as_str()),
+                "a box with no area does not install cargo tools into its own ~/.local, or its \
+                 crossing disagrees: session {:?}, crossing {:?}",
+                got.session,
+                got.crossed
             );
             continue;
         }
