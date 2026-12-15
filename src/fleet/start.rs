@@ -932,9 +932,8 @@ pub fn last_failed_step(name: &str) -> Option<StartStep> {
         return None;
     }
     if start_failure_path(name).is_some_and(|p| p.exists()) {
-        if last_start_failure(name).is_none() {
-            return None; // answered by a later start or relaunch, so no step either
-        }
+        // Answered by a later start or relaunch, so no step either.
+        last_start_failure(name)?;
         std::fs::read_to_string(failed_step_path(name)?)
             .ok()
             .and_then(|s| StartStep::parse(s.trim()))
