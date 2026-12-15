@@ -1574,36 +1574,51 @@ pub fn waiting(name: &str, fleet: &impl Boxes) -> Waiting {
     }
 }
 
+/// **The running boxes still on another entry than a restart would give them**, by component:
+/// what Settings -> Update lists as waiting to restart ([`ComponentView::waiting_to_restart`]) and
+/// `skein doctor`'s `box agent` line names, read from each box's placement record ([`pending_for`]).
+/// A box's own pinned toolchain counts under [`RUST`]. One computation for both, so the page and the
+/// doctor cannot disagree about which boxes are behind.
+pub fn running_behind(
+    placed: &[(Name, crate::place::PlaceRecord)],
+) -> BTreeMap<String, Vec<String>> {
+    let mut behind: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, record) in placed {
+        if running_record(name).is_none() {
+            continue;
+        }
+        for p in pending_for(record, name) {
+            let c = if p.component == RUST_REPO {
+                RUST
+            } else {
+                &p.component
+            };
+            behind
+                .entry(c.to_string())
+                .or_default()
+                .push(name.to_string());
+        }
+    }
+    behind
+}
+
 /// What the depot holds per component, who uses what, and what can be rolled out or removed.
 /// `fleet` is asked why each running box that is behind has not moved ([`waiting`]).
 pub fn view(fleet: &impl Boxes) -> Vec<ComponentView> {
     let r = rollouts();
     let mut users: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut behind: BTreeMap<String, Vec<String>> = BTreeMap::new();
     // Who uses what is for reading, and a census that failed shows fewer users (SKEIN-360). It
     // cannot cost an entry: `removable` is [`kept`]'s answer, which refuses on the same failure,
     // so with an unreadable record or `places` nothing is offered for removal at all.
     let placed = crate::place::placed_boxes(&crate::place::fleet_sandbox())
         .map(|placed| placed.boxes)
         .unwrap_or_default();
-    for (name, record) in placed {
+    for (name, record) in &placed {
         for entry in record.versions.clone().unwrap_or_default().into_values() {
             users.entry(entry).or_default().push(name.to_string());
         }
-        if running_record(&name).is_some() {
-            for p in pending_for(&record, &name) {
-                let c = if p.component == RUST_REPO {
-                    RUST
-                } else {
-                    &p.component
-                };
-                behind
-                    .entry(c.to_string())
-                    .or_default()
-                    .push(name.to_string());
-            }
-        }
     }
+    let mut behind = running_behind(&placed);
     let kept_cli = kept(&AGENT_CLI).ok();
     let kept_rust = kept(&RUST_TOOLCHAIN).ok();
     let mut out = Vec::new();

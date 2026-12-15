@@ -91,26 +91,6 @@ needs of a box, and `announce` is built on the verdicts `health` computes.
 """
 item = "SKEIN-1516"
 
-[current.agentpath]
-# `health` for the three-valued verdict every `doctor` line is written in — Satisfied, Unsatisfied
-# with a way out, Unknown for a check that could not be made. A fourth vocabulary for one row would
-# be a row a reader has to learn separately, and `HealthCheck::unsatisfied` is the constructor that
-# makes a fault with no remedy impossible to write by accident.
-#
-# `place` for ONE string: `box_path`, the PATH a box actually runs on. That edge is the point of the
-# module rather than a cost of it — a check that derived the box PATH itself would be a second copy
-# of the thing it checks, which is SKEIN-678's shape, and the row would go on reporting healthy
-# after the PATH moved underneath it.
-#
-# `util` for `sh_quote`, because the two scripts are composed from directory names read off a
-# placement record rather than from literals.
-#
-# Nothing else, and deliberately no Source: the probe is an injected closure, so every branch —
-# including the ones that report a fault — is drivable from a test with no sandbox anywhere. An
-# unsatisfied verdict that could only be reached on a broken fleet is an unsatisfied verdict nobody
-# can show failing on purpose.
-depends_on = ["health", "place", "util"]
-
 [current.apiauth]
 # `secret` since the fleet's API token became a `Secret`: minting it, reading it and comparing a
 # presented one against it are all that module's, so this one no longer spells `/dev/urandom`, a
@@ -147,10 +127,6 @@ depends_on = []
 # delivery unattended; the verb stays because it is the only way to drive it on a fleet whose server
 # is not running, which is exactly the fleet somebody is debugging.
 #
-# `agentpath` for `doctor`'s `box agent` line — whether the first file named `claude` on a box's
-# PATH is the agent. The edge is here and not in `health` because it SPAWNS, twice, and the health
-# report is polled every fifteen seconds by every open board.
-#
 # `usage` for `skein usage --rereads`, the offline counterfactual (SKEIN-1072): it replays the
 # transcripts `usage` already reads and calls no model, so it is a verb a person runs by hand, not
 # a route the cockpit polls.
@@ -158,7 +134,7 @@ depends_on = []
 # put a box in its Landlock signal domain, and it is checked before anything else in `main` runs.
 # `ci` for `doctor`'s one line counting the repositories whose CI is not watched (SKEIN-1920): read
 # off `ci.json`, which the server's tick writes, so it asks GitHub nothing.
-depends_on = ["agentpath", "announce", "apiauth", "board", "ci", "config", "fence", "fleet", "gitgate", "health", "place", "registry", "repos", "runtime", "sandbox", "sbx", "scope", "sharedhome", "usage", "util", "volume"]
+depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", "gitgate", "health", "place", "registry", "repos", "runtime", "sandbox", "sbx", "scope", "sharedhome", "usage", "util", "volume"]
 
 [current."bin/skein-server"]
 # `dockerd` because this is the process that runs the Docker watchdog. `dockerd` is pid-1-parented
@@ -764,7 +740,7 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "util"
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
 # different one from `assets`, `knock` or `doorway` above, and it is worth saying which.
 #
-# **This whole unit is test code.** `src/lib.rs:78` is `mod testutil;` under the `#[cfg(test)]` on
+# **This whole unit is test code.** `src/lib.rs:77` is `mod testutil;` under the `#[cfg(test)]` on
 # the line above it, so
 # not one byte of `src/testutil.rs` is in a release build. The other empty rows say "this module
 # reaches nothing"; this one says "this module is not in the architecture", which is the same rule
@@ -782,7 +758,7 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "util"
 # `#[cfg(test)] mod tests` block.
 #
 # Empty rather than deleted, so the argument stays where the module is and the failure stays loud:
-# take the `#[cfg(test)]` off `src/lib.rs:78`'s declaration and `place` and `registry` come back,
+# take the `#[cfg(test)]` off `src/lib.rs:77`'s declaration and `place` and `registry` come back,
 # with nothing here allowing them.
 depends_on = []
 
