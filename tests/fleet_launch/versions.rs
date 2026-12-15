@@ -477,12 +477,9 @@ fn a_fleet_with_nothing_rolled_out_gets_its_first_claude_by_the_rollout() {
         "the first box does not run the Claude Code its start rolled out: {report:?}"
     );
     assert_eq!(
-        versions::versions_from_launch(&launched),
-        Some(std::collections::BTreeMap::from([(
-            "claude".to_string(),
-            entry.clone()
-        )])),
-        "the launcher did not report the CLI it bound: {launched}"
+        given("firstcli-main"),
+        std::collections::BTreeMap::from([("claude".to_string(), entry.clone())]),
+        "the first box's spec does not name the CLI its start rolled out: {launched}"
     );
 
     steps.borrow_mut().clear();
