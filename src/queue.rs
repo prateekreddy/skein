@@ -423,8 +423,9 @@ pub(crate) type DecisionLists = (
     Read<DiskAsk>,
     PerBox<crate::permask::Prompt>,
     PerBox<crate::box_rules::RuleAsk>,
-    // Each box's requests skein copied and cannot read (`outbox::fleet_unreadable`, SKEIN-1947).
-    Vec<(String, String)>,
+    // Each box's requests skein copied and cannot read, or why no box's copies could be listed
+    // (`outbox::fleet_unreadable`, SKEIN-1947, SKEIN-1949).
+    Read<(String, String)>,
 );
 
 /// A queue read box by box: what was read, and each box that could not be, with why (SKEIN-1941).
@@ -456,6 +457,9 @@ pub(crate) fn request_rows(lists: DecisionLists, repo_of: &HashMap<String, Strin
     let rule_asks = per_box("requests to change rules", rule_asks, &mut unread);
     // A request whose copy cannot be read is missing from whichever of the queues above is its
     // kind's, so it is named by its box and file, not by a queue (SKEIN-1947).
+    // When no box's copies can be listed, every box's requests are missing, and the row names
+    // the directory (SKEIN-1949).
+    let copies = readable("every box's requests", copies, &mut unread);
     per_box::<()>("requests", (Vec::new(), copies), &mut unread);
     let mut rows = decisions(asks, packages, writes, repo_of);
     rows.extend(disk_decisions(disks, repo_of));
@@ -1421,7 +1425,7 @@ mod tests {
                 Ok(vec![]),
                 (vec![], vec![]),
                 (vec![], vec![]),
-                vec![],
+                Ok(vec![]),
             ),
             &none,
         );
@@ -1455,7 +1459,7 @@ mod tests {
                 down(),
                 (vec![], vec![]),
                 (vec![], vec![]),
-                vec![],
+                Ok(vec![]),
             ),
             &none,
         );
@@ -1474,7 +1478,7 @@ mod tests {
                 Ok(vec![]),
                 (vec![], vec![]),
                 (vec![], vec![]),
-                vec![],
+                Ok(vec![]),
             ),
             &none,
         );
@@ -1536,7 +1540,7 @@ mod tests {
                 Ok(vec![]),
                 prompts,
                 rule_asks,
-                vec![],
+                Ok(vec![]),
             ),
             &HashMap::new(),
         );
@@ -1646,6 +1650,73 @@ mod tests {
         );
         assert!(!row.headline.contains("web-one"), "{:?}", row.headline);
         assert!(!row.if_declined.is_empty());
+        assert_ne!(standing(&rows), Standing::Calm);
+    }
+
+    /// **When the directory of every box's copies cannot be read, a row names it, never nothing
+    /// waiting** (SKEIN-1949).
+    ///
+    /// `$SKEIN_HOME/outbox` is made unreadable for real, with a box's request copied under it.
+    /// Every kind lists its boxes from that directory, so each box's requests are missing from the
+    /// Inbox at once; read as no boxes, as it was, nothing said so.
+    ///
+    /// What would make it fail: `outbox::fleet_unreadable` listing the directory as `box_dirs`
+    /// does (no row, and the board calm), or the row not naming the directory or the error.
+    #[test]
+    fn copies_that_cannot_be_listed_are_a_row_naming_the_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        env.set("SKEIN_FLEET_ROOT", &*fleet);
+        let dir = crate::outbox::copies_dir("web-one");
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = serde_json::json!({
+            "schema": 1, "id": "p-1", "kind": "rule", "at": "2026-12-10T12:00:00Z",
+            "body": {"change": "add", "text": "lint first", "scope": "box",
+                     "reason": "it keeps failing CI"},
+        });
+        std::fs::write(dir.join("p-1.json"), body.to_string()).unwrap();
+        let root = home.join("outbox");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let listed = std::fs::read_dir(&root).map(|_| ());
+        let unread = crate::outbox::fleet_unreadable();
+        // Readable again before any assertion, so the temporary directory can be removed.
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            listed.is_err(),
+            "{} is still readable: is this test running as root?",
+            root.display()
+        );
+
+        let rows = request_rows(
+            (
+                Ok(vec![]),
+                Ok(vec![]),
+                Ok(vec![]),
+                Ok(vec![]),
+                (vec![], vec![]),
+                (vec![], vec![]),
+                unread,
+            ),
+            &HashMap::new(),
+        );
+
+        assert_eq!(
+            rows.len(),
+            1,
+            "an unreadable directory is one row: {rows:?}"
+        );
+        let row = &rows[0];
+        assert_eq!((row.source, row.need), (Source::Unread, Need::You));
+        let head = format!("Could not read every box's requests: {}: ", root.display());
+        assert!(
+            row.headline.starts_with(&head) && row.headline.contains("Permission denied"),
+            "{:?}",
+            row.headline
+        );
         assert_ne!(standing(&rows), Standing::Calm);
     }
 

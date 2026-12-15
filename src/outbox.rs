@@ -310,23 +310,36 @@ pub fn copied(box_name: &str) -> Vec<Copied> {
 /// the box's copies cannot be listed at all. Every kind reads its requests through [`copied`], so
 /// a request missing there is neither offered to the person nor answered to the box; the queue
 /// draws each as an `unread` row naming the box and the file (`queue::request_rows`).
+///
+/// A copy skein cannot read beside a refusal it can is here too: nothing is offered from it, but
+/// a rewrite of the box's file cannot be compared with it, so the box is not told the rewrite
+/// changes nothing until it reads again ([`copy_box`], SKEIN-1949).
 pub fn unreadable(box_name: &str) -> Vec<String> {
     match held_or_why(box_name) {
         Err(why) => vec![why],
-        Ok(held) => held.iter().filter_map(|h| taken(h)?.err()).collect(),
+        Ok(held) => held
+            .iter()
+            .filter_map(|h| match (taken(h), &h.text) {
+                (Some(Err(why)), _) => Some(why),
+                (_, Some(Err(why))) => Some(why.clone()),
+                _ => None,
+            })
+            .collect(),
     }
 }
 
-/// [`unreadable`] for every box skein holds copies for: each box with why, one entry per file.
-pub fn fleet_unreadable() -> Vec<(String, String)> {
-    copied_boxes()
+/// [`unreadable`] for every box skein holds copies for: each box with why, one entry per file. Or,
+/// when the directory that holds every box's copies cannot be listed, why, naming it (SKEIN-1949):
+/// read as no boxes, every box's requests would leave the Inbox with nothing said.
+pub fn fleet_unreadable() -> Result<Vec<(String, String)>, String> {
+    Ok(box_dirs_or_why(&copies_root())?
         .into_iter()
         .flat_map(|name| {
             unreadable(name.as_str())
                 .into_iter()
                 .map(move |why| (name.as_str().to_string(), why))
         })
-        .collect()
+        .collect())
 }
 
 /// The kind of the request `id` skein copied from this box and took, or `None` when it holds none
@@ -364,8 +377,15 @@ pub fn outbox_boxes() -> Vec<Name> {
 /// The directories directly in `root` that are boxes' names, by their own entries (a link is not
 /// followed).
 pub fn box_dirs(root: &Path) -> Vec<Name> {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return Vec::new();
+    box_dirs_or_why(root).unwrap_or_default()
+}
+
+/// [`box_dirs`], or why `root` could not be listed, naming it. No `root` is no boxes.
+fn box_dirs_or_why(root: &Path) -> Result<Vec<Name>, String> {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", root.display())),
     };
     let mut out: Vec<Name> = entries
         .flatten()
@@ -374,7 +394,7 @@ pub fn box_dirs(root: &Path) -> Vec<Name> {
         .collect();
     out.sort();
     out.dedup();
-    out
+    Ok(out)
 }
 
 /// What a kind's judge makes of an envelope it takes ([`copy_box`]).
@@ -489,12 +509,12 @@ pub fn copy_box(
             if !id_is_nameable(&id) || !have(&id) || dir.join(format!("{id}.rewritten")).exists() {
                 continue;
             }
-            if std::fs::read_to_string(dir.join(format!("{id}.json")))
-                .ok()
-                .as_ref()
-                != Some(text)
-            {
-                pass.rewritten.push(id);
+            // A copy skein cannot read is not compared: the box is told nothing until it reads,
+            // and [`unreadable`] says why (SKEIN-1949). Only a refusal with no copy is no copy.
+            match std::fs::read_to_string(dir.join(format!("{id}.json"))) {
+                Ok(copy) if copy == *text => {}
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {}
+                _ => pass.rewritten.push(id),
             }
         }
         let mut fresh: Vec<(String, Option<String>)> = read
@@ -1184,6 +1204,67 @@ mod tests {
             question("web-main", "q-11000001").unwrap().question,
             "keep it?"
         );
+    }
+
+    /// **A rewrite skein cannot compare with its copy is not told it changes nothing, and the copy
+    /// it cannot read is said** (SKEIN-1949).
+    ///
+    /// The copies of `q-11000002`, taken, and `q-11000003`, refused, are made unreadable for real,
+    /// then the box rewrites both files. Read as different, as they were, the box was told each
+    /// rewrite changed nothing and the id marked told, though skein could not compare them. Once
+    /// the copies read again, the box is told.
+    ///
+    /// What would make it fail: an unreadable copy read as a rewrite (a note, and the marker), or
+    /// [`unreadable`] not naming each copy, the refused one's included.
+    #[test]
+    fn a_rewrite_whose_copy_cannot_be_read_is_not_told_and_the_copy_is_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture();
+        file("q-11000002", &question_envelope("q-11000002", "keep it?"));
+        file("q-11000003", &question_envelope("q-11000003", "  "));
+        assert!(pass().is_empty());
+        let copy = copies_dir("web-main").join("q-11000002.json");
+        let refused = copies_dir("web-main").join("q-11000003.json");
+        assert!(copies_dir("web-main").join("q-11000003.refused").exists());
+        for path in [&copy, &refused] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert!(
+                std::fs::read(path).is_err(),
+                "{} is still readable: is this test running as root?",
+                path.display()
+            );
+        }
+        file("q-11000002", &question_envelope("q-11000002", "DROP it?"));
+        file("q-11000003", &question_envelope("q-11000003", "DROP it?"));
+        pass();
+        let notes = |f: &Fixture| {
+            messages(f)
+                .into_iter()
+                .filter(|(_, m)| m["kind"] == crate::asks::REWRITTEN_KIND)
+                .count()
+        };
+
+        assert_eq!(notes(&f), 0, "{:?}", messages(&f));
+        for id in ["q-11000002", "q-11000003"] {
+            let marker = copies_dir("web-main").join(format!("{id}.rewritten"));
+            assert!(!marker.exists(), "{}", marker.display());
+        }
+        let why = unreadable("web-main");
+        assert_eq!(why.len(), 2, "{why:?}");
+        for (why, path) in why.iter().zip([&copy, &refused]) {
+            assert!(
+                why.starts_with(&format!("{}: ", path.display()))
+                    && why.contains("Permission denied"),
+                "{why:?}"
+            );
+        }
+
+        for path in [&copy, &refused] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        pass();
+        assert_eq!(notes(&f), 2, "{:?}", messages(&f));
+        assert!(unreadable("web-main").is_empty());
     }
 
     /// Move the time a record of skein's says something happened `days` into the past: the `field`
