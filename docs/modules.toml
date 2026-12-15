@@ -536,7 +536,7 @@ depends_on = ["probes"]
 #
 # `warden_client` for a machine reached through SSH (SKEIN-1752, `machine::tunnel`): the tunnel is
 # a privileged host act, so it is `warden_client::Act::Tunnel` put through `perform`, the warden's
-# doer or the person's prompt (docs/decisions/warden-or-prompt.md); and the tunnel listens on the
+# doer or the person's prompt (docs/decisions/warden-audits-and-observes.md); and the tunnel listens on the
 # warden's host, so where skein dials it is `Warden::host`.
 depends_on = ["config", "fence", "place", "secret", "util", "warden_client"]
 

@@ -162,7 +162,7 @@ one by itself.
 ```
 host
   ├── sbx          the sandbox backend
-  └── warden       optional; fleet create, destroy, port publish, tunnels (§6)
+  └── warden       optional; audits, observes, keeps a tunnel open (§6)
         ▼
   fleet sandbox
     ├── volume     $SKEIN_HOME, mounted at create
@@ -174,8 +174,8 @@ host
 The doorway is `src/server-doorway.py`. It opens the cockpit's port when the fleet is created, before
 any box exists, and hands the same socket to every server it starts, so the port is never free for a
 box to take ([`the-cockpit-port-is-never-free.md`](decisions/the-cockpit-port-is-never-free.md)).
-Without a warden, skein shows the person the `sbx` command to run instead
-([`warden-or-prompt.md`](decisions/warden-or-prompt.md)).
+Every host act, the warden or not, is an `sbx` command skein shows the person
+([`warden-audits-and-observes.md`](decisions/warden-audits-and-observes.md)).
 
 ---
 
@@ -214,34 +214,35 @@ for working files kept out of git
 Two domains.
 
 - **The host**: creating and destroying the fleet, publishing the cockpit's port, and tunnels to
-  another machine. `sbx` is host-only, so in-fleet skein asks the warden or prompts the person
-  (`warden_client`). Nothing in skein falls back to running `sbx` itself.
+  another machine. `sbx` is host-only, so in-fleet skein shows the person the command, and asks the
+  warden only to keep a tunnel (`warden_client`). Nothing in skein falls back to running `sbx`
+  itself.
 - **Root in the sandbox**, which skein uses with `sudo` in normal operation: each box's cgroup and
   its ceilings, approved apt and npm packages, the fleet root's ownership, and the Docker daemon's
   configuration. A box cannot escalate: inside its user namespace `sudo` has nothing to escalate to.
 
 ---
 
-## 6. The warden — changing
+## 6. The warden
 
-**SKEIN-1515 is cutting the warden down to audit and observe.** What follows is the code today.
+The warden is a separate binary on the host (`warden/`) that shares no code with skein. It **audits
+and observes** ([`warden-audits-and-observes.md`](decisions/warden-audits-and-observes.md),
+SKEIN-1515): `POST /v1/audit` records what skein reports (`warden/src/audit.rs`), and `/v1/fleet`
+lists the host's sandboxes (`warden/src/sightings.rs`). Besides that it does one thing: it keeps an
+SSH tunnel to another of the person's machines open, and ends it when that machine is forgotten
+(`/v1/tunnel`, `/v1/untunnel`, `warden/src/tunnel.rs`). It creates, destroys, resizes and publishes
+nothing; each of those is one `sbx` command skein shows the person, and skein sees it done by
+looking rather than by a reply.
 
-The warden is a separate binary on the host (`warden/`) that shares no code with skein;
-`tools/module-check.py` checks that. Its doers are `create`, `destroy`, `publish`, `unpublish`,
-`tunnel` and `untunnel`, one Cargo feature each and all in the default build (`warden/Cargo.toml`).
-Two reporters are always built: the audit sink (`warden/src/audit.rs`) and fleet observation
-(`warden/src/sightings.rs`).
-
-- A doer runs only when the person at the warden's terminal types the operation id
+- The tunnel runs only when the person at the warden's terminal approves it
   (`warden/src/approval.rs`, on `/dev/tty`).
-- An operation id is derived from the work (`warden_client::operation_id`), and a repeated id is
-  answered from the warden's outcome record, checked first against the host (`warden/src/outcome.rs`).
-- One request is outstanding at a time, and arrivals are rate-limited (`warden/src/flooding.rs`).
-- It listens on loopback and on the host's own address on each Docker bridge, never `0.0.0.0`
-  (`bind` in `warden/src/serve.rs`), and checks a shared secret before routing anything
-  (`warden/src/secret.rs`).
+- It listens only on its own interface (`warden/src/serve.rs`), and checks a shared secret before
+  routing anything (`warden/src/secret.rs`).
+- Which route a tunnel takes, the warden or a command for the person, is detected, not chosen
+  (`warden_client::perform`).
 
-The reasons are [`the-warden-is-a-separate-host-service.md`](decisions/the-warden-is-a-separate-host-service.md).
+Why the warden is a separate host service at all is
+[`the-warden-is-a-separate-host-service.md`](decisions/the-warden-is-a-separate-host-service.md).
 
 ---
 

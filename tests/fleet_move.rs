@@ -1036,11 +1036,10 @@ fn stopping_the_server_leaves_the_door_open_behind_it() {
 /// cannot be a TCP connect*, because a squatter accepts exactly as the doorway does, and it is the
 /// doorway's own stamp that tells them apart (`door_holds_port`).
 ///
-/// The stakes moved rather than shrank. The warden's `publish` doer is what maps the port now,
-/// asked once per server start, and `door_holds_port` is the guard that ask passes first
-/// (`fleet::ask_warden_to_publish_cockpit_port_at_start`) — so a guard fooled by a connect no
-/// longer publishes to a squatter itself, it *asks somebody else to*. It is asked here directly:
-/// the advice that used to wrap it had no caller once the fleet-create route went (SKEIN-1835).
+/// The stakes moved rather than shrank. Nothing in skein publishes the port any more: the create
+/// line does (SKEIN-1515). `door_holds_port` is still what tells the doorway from a squatter
+/// wherever skein needs to know whose port it is, and it is asked here directly: the advice that
+/// used to wrap it had no caller once the fleet-create route went (SKEIN-1835).
 ///
 /// **What makes this fail**: judging the door by a connect — `door_holds_port` answering
 /// `connects(port)` — which the squatter satisfies exactly as the doorway would.

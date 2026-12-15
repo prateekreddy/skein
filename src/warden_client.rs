@@ -1,39 +1,21 @@
-//! Asking the host warden to do the two things skein must not do itself (§14's `warden-client`).
+//! The host warden, as skein reaches it (§14's `warden-client`), and the host acts skein shows the
+//! person instead of doing.
 //!
-//! **Why this exists before it has to.** Create and destroy both terminate skein — create because it
-//! does not exist yet, destroy because it will not afterwards — so fleet lifecycle cannot live inside
-//! the fleet, permanently (§8). Routing them through the warden *while skein is still on the host* is
-//! delivery step 3, and the whole argument for doing it in that order: **both callers are exercised
-//! before anything moves.** The wire, the operation ids and the timeout semantics are all shaken out
-//! against a real warden while there is still an alternative.
+//! **The warden audits and observes** (SKEIN-1515, checkpoint 6.10, with `sbx` as the one
+//! backend). skein reports what it did into a log it cannot rewrite ([`reported`]), and asks what
+//! sandboxes the host has ([`sighting`]). Fleet create and destroy are not the warden's: each is one
+//! `sbx` command, rendered by [`Act`], that skein shows the person, and skein sees the result for
+//! itself (it is running in the new sandbox, and measures its size).
 //!
-//! # Four rules that are easy to lose
+//! **The one act it still does is a tunnel**, pending the owner's answer on SKEIN-1515: a warden that
+//! keeps an SSH tunnel open reopens it when it drops, and a person's own `ssh` does not. [`perform`]
+//! asks the warden for a tunnel and, when it will not or is not there, hands back the same line for
+//! the person (`docs/decisions/warden-audits-and-observes.md`). Which happens is detected, never
+//! configured, and in both cases the page sees the tunnel by looking through it
+//! (`machine::tunnel::up`), never by the warden's word.
 //!
-//! **A timeout is not a failure.** §8.2's outcome store is what makes a repeat safe, so a client that
-//! could not read the reply retries with the *same* operation id and is told what happened. `unknown`
-//! stays `unknown` — it is never rendered as "it did not happen", because for a destroy those two
-//! license opposite actions.
-//!
-//! **The advertised capability set decides what skein OFFERS; it never decides what skein BELIEVES.**
-//! A malicious endpoint advertises whatever makes skein show a button. So [`Warden::capabilities`]
-//! may be used to hide an action from a person, and may never stand in for a check or be recorded as
-//! evidence that something happened.
-//!
-//! **A warden that has the capability performs it; otherwise the person is prompted.** One rule per
-//! operation, and [`perform`] is where it lives — not two global modes, because the middle case
-//! already exists: a reduced warden (`warden/src/capability.rs`) means the doer it was built with is
-//! approved at the host and the one it lacks is typed by hand. Nothing about it is configured;
-//! selection is detection.
-//!
-//! **The operation id is minted here, once, and reused on every retry.** A fresh id per attempt turns
-//! the store into a counter of attempts and each one into a separate execution — the exact failure it
-//! exists to prevent. It is derived from what is being done rather than from a clock, so a retry
-//! after a restart still names the same operation.
-//!
-//! # What it is not
-//!
-//! Not a lease. The warden's own doorway (§8.5) stops two proposals reaching one person, which is
-//! a different question from this one: this only carries a request and reports what came back.
+//! **The operation id is derived, not minted**, so asking twice for the same tunnel names one
+//! operation, and the id a person types at the warden's terminal is short and stable.
 
 use crate::util::{sh_quote, Gate};
 use serde::Deserialize;
@@ -49,13 +31,13 @@ pub const DEFAULT_PORT: u16 = 7879;
 /// by a constant each and by the roundtrip test that would fail if they stopped.
 pub const SECRET_HEADER: &str = "x-skein-warden";
 
-/// How long to wait for a reply. Longer than a create takes, because the person at the host has to
-/// read the prompt and type an id before the work even starts.
+/// How long to wait for a reply. Long, because the person at the host has to read the prompt and
+/// type an id before the tunnel is even started.
 const REPLY: Duration = Duration::from_secs(1800);
 
 /// The same, for an audit entry — which nobody types anything for.
 ///
-/// **Its own number, and the difference is the point.** An entry reported on the doer's timeout
+/// **Its own number, and the difference is the point.** An entry reported on the tunnel's timeout
 /// would let an unresponsive warden hold a box destroy open for half an hour, and the log exists to
 /// record what skein did, not to become a way of stopping it.
 const AUDIT_REPLY: Duration = Duration::from_secs(5);
@@ -230,88 +212,6 @@ fn refusal(code: u16, said: &str) -> String {
     format!("the warden refused to say what it can see ({code}): {why}")
 }
 
-/// What came back, in the terms a caller has to act on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Answered {
-    /// It happened, and this is what the warden's command said.
-    Ran(Reply),
-    /// It happened before, under this same operation id, and the host is still as it left it —
-    /// which is what the warden checks before answering from its record (SKEIN-1493).
-    Replayed(Reply),
-    /// What was asked for already held, so the warden asked nobody and ran nothing: a publish that
-    /// found its mapping in `sbx ports` (SKEIN-1130).
-    Already(Reply),
-    /// It ran and failed, or a person refused it.
-    Failed(Reply),
-    /// Accepted and never settled — the warden died between running and recording.
-    ///
-    /// **Not a failure.** For a destroy, "we do not know" and "it did not happen" license opposite
-    /// actions, and a caller that collapses them destroys a fleet twice.
-    Undecided(Reply),
-    /// Older than the warden's retention window, and not recoverable. Not re-run, because the
-    /// host is as the act would have left it; were it not, the warden would have asked afresh.
-    Unknown(Reply),
-}
-
-/// What the warden said, and what it could not write down while it was saying it.
-///
-/// **Beside every state, not a state of its own** (SKEIN-554). A warden whose audit log cannot be
-/// written still runs an approved command — the owner decided that on 2026-09-15, over refusing —
-/// and says so in its reply as `unrecorded`, one entry per line it could not write, each naming the
-/// log's path and the error. That can be true of a run, a refusal, an undecided operation or a
-/// replay alike, so it rides with all of them; a sixth variant would have had to pick which answer
-/// the warning replaces, and every choice hides one.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Reply {
-    detail: String,
-    unrecorded: Vec<String>,
-}
-
-impl From<&str> for Reply {
-    fn from(detail: &str) -> Reply {
-        Reply {
-            detail: detail.to_string(),
-            unrecorded: Vec::new(),
-        }
-    }
-}
-
-impl Answered {
-    /// Did the thing definitely happen?
-    ///
-    /// Deliberately three-valued at the call site rather than two: `None` is `Undecided` or
-    /// `Unknown`, and a caller that treats those as `false` is the bug this whole path is about.
-    pub fn happened(&self) -> Option<bool> {
-        match self {
-            Answered::Ran(_) | Answered::Replayed(_) | Answered::Already(_) => Some(true),
-            Answered::Failed(_) => Some(false),
-            Answered::Undecided(_) | Answered::Unknown(_) => None,
-        }
-    }
-
-    /// What a person is told.
-    pub fn detail(&self) -> &str {
-        &self.reply().detail
-    }
-
-    /// The audit lines the warden could not write for this operation, each naming the log's path
-    /// and why. Empty when every line was written. See [`Reply`].
-    pub fn unrecorded(&self) -> &[String] {
-        &self.reply().unrecorded
-    }
-
-    fn reply(&self) -> &Reply {
-        match self {
-            Answered::Ran(r)
-            | Answered::Replayed(r)
-            | Answered::Already(r)
-            | Answered::Failed(r)
-            | Answered::Undecided(r)
-            | Answered::Unknown(r) => r,
-        }
-    }
-}
-
 /// The warden, as skein addresses it.
 pub struct Warden {
     host: String,
@@ -391,27 +291,6 @@ fn secret_under(host_home: Option<std::ffi::OsString>) -> String {
 pub struct Sighting {
     #[serde(default)]
     pub sandboxes: Vec<String>,
-    /// What the far end says it can do. **Never evidence** — see the module note.
-    #[serde(default)]
-    pub capabilities: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct Said {
-    #[serde(default)]
-    state: String,
-    #[serde(default)]
-    said: String,
-    #[serde(default)]
-    error: String,
-    #[serde(default)]
-    started_at: String,
-    /// What a person can do about an operation that never settled, in the warden's words.
-    #[serde(default)]
-    recovery: String,
-    /// Audit lines the warden could not write for this operation — see [`Reply`].
-    #[serde(default)]
-    unrecorded: Vec<String>,
 }
 
 /// The address the warden is at when nobody has said.
@@ -463,10 +342,10 @@ impl Warden {
         &self.host
     }
 
-    /// What the warden can see, and what it says it can do.
+    /// What the warden can see.
     ///
     /// **The status code is read.** Every field of [`Sighting`] has a serde default, so a refusal —
-    /// `{"error": "…"}` — parses perfectly into a listing of no sandboxes and no capabilities. A
+    /// `{"error": "…"}` — parses perfectly into a listing of no sandboxes. A
     /// caller would then be told the host is running nothing, which is the same shape as a working
     /// answer and the opposite of the truth. Found by pointing this at a warden that did not
     /// recognise the caller.
@@ -480,7 +359,7 @@ impl Warden {
 
     /// The same question, on a probe's budget rather than a doer's.
     ///
-    /// [`REPLY`] is half an hour, because a create waits on a person. Nothing waits on a person
+    /// [`REPLY`] is half an hour, because a tunnel waits on a person. Nothing waits on a person
     /// here: this is asked to fill in a line on the health panel, every fifteen seconds, and a
     /// warden that needs longer than a couple of seconds to say what it can see is one the panel
     /// should describe as not answering.
@@ -492,81 +371,21 @@ impl Warden {
         serde_json::from_str(&said).map_err(|e| format!("the warden's listing was unreadable: {e}"))
     }
 
-    /// Ask for the fleet sandbox to be created.
-    ///
-    /// `argv` is what `sbx` would have been given. It travels as data the warden re-parses and
-    /// re-renders (§8.4) — skein does not get to say what the person at the host is shown.
-    pub fn create(
-        &self,
-        sandbox: &str,
-        argv: &[String],
-        env: &[(String, String)],
-    ) -> Result<Answered, String> {
-        self.doer("create", sandbox, argv, env)
-    }
-
-    /// Ask for it to be destroyed.
-    pub fn destroy(&self, sandbox: &str) -> Result<Answered, String> {
-        self.doer("destroy", sandbox, &[], &[])
-    }
-
-    /// Forward a host port into the sandbox.
-    ///
-    /// Publishing opens a host port into the network namespace every box shares, which is why it
-    /// stays a prompted act: the warden performs it only after the person types the operation id at
-    /// its terminal. It looks first: a mapping already in `sbx ports` is answered `already`, with
-    /// nobody asked. The argv is sent in full and the warden checks it rather than trusting it
-    /// (`warden/src/doer.rs::argv_publish`).
-    pub fn publish(
-        &self,
-        sandbox: &str,
-        host_port: u16,
-        sandbox_port: u16,
-    ) -> Result<Answered, String> {
-        let argv = vec![
-            "ports".to_string(),
-            sandbox.to_string(),
-            "--publish".to_string(),
-            format!("{host_port}:{sandbox_port}/tcp"),
-        ];
-        self.doer("publish", sandbox, &argv, &[])
-    }
-
-    /// Withdraw a host port mapping.
-    ///
-    /// The argv is sent in full and the warden checks it rather than trusting it — in particular it
-    /// refuses `--publish` by name, so opening a port stays the `publish` doer's act and a warden
-    /// built without that doer cannot be talked into it (`warden/src/doer.rs::argv_unpublish`).
-    pub fn unpublish(
-        &self,
-        sandbox: &str,
-        host_port: u16,
-        sandbox_port: u16,
-    ) -> Result<Answered, String> {
-        let argv = vec![
-            "ports".to_string(),
-            sandbox.to_string(),
-            "--unpublish".to_string(),
-            format!("{host_port}:{sandbox_port}/tcp"),
-        ];
-        self.doer("unpublish", sandbox, &argv, &[])
-    }
-
     /// Keep an SSH tunnel open to another machine (SKEIN-1752). `argv` is the `ssh` line without
     /// the program, exactly as [`Act::Tunnel`] renders it for a person; the warden checks its
     /// shape and adds `-o BatchMode=yes` (`warden/src/doer.rs::argv_tunnel`).
-    pub fn tunnel(&self, sandbox: &str, argv: &[String]) -> Result<Answered, String> {
-        self.doer("tunnel", sandbox, argv, &[])
+    pub fn tunnel(&self, sandbox: &str, argv: &[String]) -> Result<String, String> {
+        self.doer("tunnel", sandbox, argv)
     }
 
     /// End the SSH tunnel `argv` describes (SKEIN-1794): the same line [`Warden::tunnel`] sent, so
     /// the warden ends the one `ssh` running it and nothing else (`warden/src/doer.rs::untunnel`).
-    pub fn untunnel(&self, sandbox: &str, argv: &[String]) -> Result<Answered, String> {
-        self.doer("untunnel", sandbox, argv, &[])
+    pub fn untunnel(&self, sandbox: &str, argv: &[String]) -> Result<String, String> {
+        self.doer("untunnel", sandbox, argv)
     }
 
     /// Tell the warden something worth recording. Best-effort by design: an audit sink that could
-    /// fail a lifecycle operation would be a reason to stop auditing.
+    /// fail what it records would be a reason to stop auditing.
     pub fn record(&self, operation: &str, what: &str, detail: &str) -> Result<(), String> {
         let body = serde_json::json!({
             "operation": operation,
@@ -587,26 +406,30 @@ impl Warden {
         }
     }
 
-    fn doer(
-        &self,
-        verb: &str,
-        sandbox: &str,
-        argv: &[String],
-        env: &[(String, String)],
-    ) -> Result<Answered, String> {
-        // The environment is part of the operation's identity, not decoration: a create at
-        // `DOCKER_SANDBOXES_ROOT_SIZE=200g` is a different operation from the same argv at the
-        // default, and giving them one id would let the second be answered with the first's outcome.
-        let operation = operation_id_with_env(verb, sandbox, argv, env);
+    /// Ask a tunnel doer. `Ok` with what the warden did when it says it did it, and `Err` with why
+    /// not otherwise: a person refused, the warden would not, or nothing answered. The caller does
+    /// not tell those apart, because in each the line goes to the person.
+    fn doer(&self, verb: &str, sandbox: &str, argv: &[String]) -> Result<String, String> {
+        let operation = operation_id(verb, sandbox, argv);
         let body = serde_json::json!({
             "operation": operation,
             "sandbox": sandbox,
             "args": argv,
-            "env": env,
         })
         .to_string();
         let (code, said) = self.send("POST", &format!("/v1/{verb}"), &body)?;
-        read_answer(code, &said, &operation)
+        let v: serde_json::Value = serde_json::from_str(&said).unwrap_or_default();
+        let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
+        match (code, v["ok"].as_bool()) {
+            (200, Some(true)) => Ok(text("said")),
+            _ => Err(match text("error") {
+                e if !e.trim().is_empty() => e,
+                _ => format!(
+                    "the warden answered {code}: {}",
+                    said.chars().take(200).collect::<String>()
+                ),
+            }),
+        }
     }
 
     /// One request, one reply, connection closed — the only shape the warden speaks (§8.6).
@@ -618,9 +441,9 @@ impl Warden {
     /// answering on" as nobody being on the other end, so every way of learning that ends here.
     fn not_answering(&self, why: impl std::fmt::Display) -> String {
         format!(
-            "the host warden is not answering on {}:{} ({why}). Fleet create and destroy go \
-             through it — start it with `skein-warden`, somewhere a person can approve what it \
-             asks (architecture §8).",
+            "the host warden is not answering on {}:{} ({why}). It keeps the SSH tunnels to your \
+             other machines and records what skein reports — start it with `skein-warden`, \
+             somewhere a person can approve what it asks (architecture §8).",
             self.host, self.port
         )
     }
@@ -748,92 +571,22 @@ pub fn reported(operation: &str, what: &str, detail: &str) {
     }
 }
 
-/// Turn a reply into the five states, keeping every one distinct.
-fn read_answer(code: u16, said: &str, operation: &str) -> Result<Answered, String> {
-    let parsed: Said = serde_json::from_str(said).unwrap_or(Said {
-        state: String::new(),
-        said: String::new(),
-        error: said.to_string(),
-        started_at: String::new(),
-        recovery: String::new(),
-        unrecorded: Vec::new(),
-    });
-    let detail = match parsed.error.trim().is_empty() {
-        true => parsed.said.clone(),
-        false => parsed.error.clone(),
-    };
-    // Whatever the state, what the warden could not write down comes with it (SKEIN-554).
-    let reply = |detail: String| Reply {
-        detail,
-        unrecorded: parsed.unrecorded.clone(),
-    };
-    match (code, parsed.state.as_str()) {
-        (200, "replayed") => Ok(Answered::Replayed(reply(detail))),
-        (200, "already") => Ok(Answered::Already(reply(detail))),
-        (200, _) => Ok(Answered::Ran(reply(detail))),
-        (_, "undecided") => Ok(Answered::Undecided(reply(format!(
-            "{operation} was accepted at {} and never settled — it may have happened. {}",
-            parsed.started_at,
-            match parsed.recovery.trim() {
-                "" => "Check the host with `sbx ls` before doing anything that assumes it did not.",
-                recovery => recovery,
-            }
-        )))),
-        (410, _) | (_, "unknown") => Ok(Answered::Unknown(reply(format!(
-            "{operation} is older than the warden's retention window, so what happened to it is \
-             not recoverable. It was not run on this request. {detail}"
-        )))),
-        // A 404 on a doer is §8.3: it is not in that warden's binary. Reported as a failure with the
-        // reason, never as "it did not work" — the two send a person to different places.
-        (404, _) => Ok(Answered::Failed(reply(format!(
-            "this warden was built without that operation. {detail}"
-        )))),
-        (429, _) => Ok(Answered::Failed(reply(detail))),
-        (_, _) => Ok(Answered::Failed(reply(detail))),
-    }
-}
-
 /// The operation id for a piece of work — the same every time it is asked for.
 ///
-/// **Derived, not minted.** A fresh id per attempt makes every retry a new operation to the warden,
-/// which turns at-most-once into once-per-attempt and is the exact failure the store exists to
-/// prevent. Deriving it from the verb, the sandbox and the arguments means a retry after a skein
-/// restart still names the same operation — and a create with *different* arguments is correctly a
-/// different one.
-///
-/// **So the id says what is asked, and not which time it is being asked** (SKEIN-1493). A destroy
-/// carries no arguments, so `destroy skein-fleet` is this one string for ever: the second resize
-/// of a fleet asks under the id of the first, and so does a recreate with the same arguments. The
-/// id cannot tell that from a retry and is not what does. The warden answers a finished id from
-/// its record only while the host is still as that run left it (`warden/src/doer.rs`, `undone`) —
-/// the sandbox a destroy removed still gone, the one a create made still there — and otherwise
-/// puts the request to a person as new. A retry after a restart is therefore still answered, and
-/// a later request for the same work is still asked for; neither depends on skein remembering
-/// which of the two it is making, which it could not do across the destroy that ends it.
+/// **Derived, not minted**, from the verb, the sandbox and the arguments, so asking twice for the
+/// same tunnel names one operation, and the id a person types back at the warden's terminal is the
+/// same on every attempt. It is short enough to type, and uses only what the warden's id guard
+/// accepts.
 pub fn operation_id(verb: &str, sandbox: &str, argv: &[String]) -> String {
-    operation_id_with_env(verb, sandbox, argv, &[])
-}
-
-/// The same, including the environment the command will carry — see [`Warden::create`].
-pub fn operation_id_with_env(
-    verb: &str,
-    sandbox: &str,
-    argv: &[String],
-    env: &[(String, String)],
-) -> String {
-    let described: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in std::iter::once(verb)
         .chain(std::iter::once(sandbox))
         .chain(argv.iter().map(String::as_str))
-        .chain(described.iter().map(String::as_str))
         .flat_map(|part| part.bytes().chain(std::iter::once(0x1f)))
     {
         hash ^= byte as u64;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    // Only characters the warden's id guard accepts, and short enough to be typed back at its
-    // approval prompt — which is what confirming one costs.
     format!("{verb}-{}-{hash:016x}", slug(sandbox))
 }
 
@@ -846,7 +599,7 @@ fn slug(raw: &str) -> String {
         .collect()
 }
 
-/// The line a person runs when the warden could not be reached, so a blocked fleet is not a dead end.
+/// An `sbx` line as a person types it, every argument quoted.
 pub fn by_hand(argv: &[String]) -> String {
     format!(
         "sbx {}",
@@ -857,42 +610,23 @@ pub fn by_hand(argv: &[String]) -> String {
     )
 }
 
-/// A privileged act: one of the things skein must not — and in the fleet cannot — do itself.
+/// A host act: one of the things skein must not — and in the fleet cannot — do itself.
 ///
-/// **Enumerated, not open.** These are what `docs/sources.toml`'s `[sbx]` row reaches for and what
-/// `warden/src/` has doers for: `sbx create` (`warden/src/doer.rs`, `argv_create`), `sbx rm -f`
-/// (`argv_destroy` — and a resize rides on it, because `warden/src/capability.rs` says removing
-/// `Destroy` removes resize with it), and `sbx ports … --publish` and `--unpublish`
-/// (`argv_publish`, `argv_unpublish`). Publishing opens a host port into the network namespace
-/// every box shares, which is why it stays a prompted act: the warden performs it only after the
-/// person types the operation id, so the person stays in the decision (SKEIN-1130). Another act
-/// would need a doer, a prompt and a reason, which is the point of making the list a type.
+/// **Enumerated, not open.** Each is a line a person runs on the host, built once here so that what
+/// they are shown and what anything else would run cannot come apart: `sbx create` and `sbx rm -f`
+/// for the fleet (a resize is the two together, since `sbx` fixes a sandbox's size at create), and
+/// the `ssh` that carries a tunnel to another machine and the `pkill` that ends it. Only the tunnel
+/// pair is ever asked of the warden ([`perform`]); the fleet's two are always the person's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
-    /// Make the fleet sandbox. `argv` and `env` are exactly what `sbx` would be given — the same
-    /// pair [`Warden::create`] sends, so the line a person is offered and the line the warden would
-    /// have run are one string built once.
+    /// Make the fleet sandbox. `argv` and `env` are exactly what `sbx` is given.
     Create {
         sandbox: String,
         argv: Vec<String>,
         env: Vec<(String, String)>,
     },
-    /// Destroy it. Also half of a resize, which is why a warden without `destroy` cannot resize.
+    /// Destroy it. Also the first half of a resize.
     Destroy { sandbox: String },
-    /// Forward a sandbox port to the host. `HOST:SANDBOX/tcp` is sbx's spelling and not a guess.
-    Publish {
-        sandbox: String,
-        host_port: u16,
-        sandbox_port: u16,
-    },
-    /// Withdraw one. The mirror of [`Act::Publish`], and a separate doer from it
-    /// (`capability::Capability::Unpublish`), because closing an opening and opening one are not
-    /// the same act (§9.4) and a warden may be built with either alone.
-    Unpublish {
-        sandbox: String,
-        host_port: u16,
-        sandbox_port: u16,
-    },
     /// Keep an SSH tunnel open from this Mac's loopback to another machine's machine port
     /// (SKEIN-1752, `machine::tunnel`). `argv` is the `ssh` line without the program; `peer` is
     /// what the person calls the other machine, `local_port` where the tunnel listens here.
@@ -903,7 +637,7 @@ pub enum Act {
         local_port: u16,
     },
     /// End that tunnel, once `peer` is forgotten (SKEIN-1794). The mirror of [`Act::Tunnel`] and a
-    /// separate doer from it (`capability::Capability::Untunnel`), with the same line. Prompted, it
+    /// separate doer from it, with the same line. Prompted, it
     /// is a `pkill` of an `ssh` forwarding `local_port` to `machine_port`, because the person's
     /// own `ssh`, run from the tunnel's prompt, is not the warden's to end.
     Untunnel {
@@ -920,8 +654,7 @@ impl Act {
     ///
     /// Every argument quoted, for [`by_hand`]'s reason — a line a person pastes has to be right for
     /// the argument that needs quoting, and quoting uniformly is how that stays true when somebody
-    /// adds one. The environment is quoted too, which is where this differs from the warden's own
-    /// approval text (`warden/src/doer.rs`, `described_env`): that text is read, this line is run.
+    /// adds one. The environment is quoted too: this line is run, not only read.
     pub fn command(&self) -> String {
         match self {
             Act::Create { sandbox, argv, env } => {
@@ -942,26 +675,6 @@ impl Act {
                 format!("{described}{}", by_hand(argv))
             }
             Act::Destroy { sandbox } => by_hand(&["rm".to_string(), "-f".into(), sandbox.clone()]),
-            Act::Publish {
-                sandbox,
-                host_port,
-                sandbox_port,
-            } => by_hand(&[
-                "ports".to_string(),
-                sandbox.clone(),
-                "--publish".into(),
-                format!("{host_port}:{sandbox_port}/tcp"),
-            ]),
-            Act::Unpublish {
-                sandbox,
-                host_port,
-                sandbox_port,
-            } => by_hand(&[
-                "ports".to_string(),
-                sandbox.clone(),
-                "--unpublish".into(),
-                format!("{host_port}:{sandbox_port}/tcp"),
-            ]),
             Act::Tunnel { argv, .. } => format!(
                 "ssh {}",
                 argv.iter()
@@ -1002,32 +715,10 @@ impl Act {
             Act::Destroy { sandbox } => format!(
                 "sbx fixes a sandbox's memory, CPUs and disk at create, so a new size for \
                  {sandbox} is a destroy and a recreate, and both are run on the host: `skein \
-                 resize` and the cockpit's Rebuild refuse from inside the fleet and hand you this \
-                 line instead. Every box's checkout lives inside {sandbox} and nowhere else, and \
+                 resize` and the cockpit's Fleet page give you this line, because skein runs \
+                 inside {sandbox} and cannot remove it. Every box's checkout lives inside {sandbox} and nowhere else, and \
                  nothing has copied it out — so run `skein save` first if any box's uncommitted or \
                  unpushed work matters, because this takes it with the sandbox."
-            ),
-            Act::Publish {
-                host_port,
-                sandbox_port,
-                ..
-            } => format!(
-                "nothing on the host can reach a port inside the sandbox until it is forwarded, so \
-                 the cockpit at :{sandbox_port} is unreachable from a browser until :{host_port} \
-                 maps to it. A wrong number is recoverable — `sbx ports <sandbox> --unpublish` \
-                 takes a mapping back — but it is a mapping into a sandbox on your machine, and \
-                 skein asks rather than choosing a host port for you."
-            ),
-            Act::Unpublish {
-                sandbox,
-                host_port,
-                sandbox_port,
-            } => format!(
-                "the host's :{host_port} still forwards into {sandbox}:{sandbox_port} and nothing \
-                 useful is behind it — a probe that judged a live port dead, or an agent that never \
-                 came up. Withdrawing it frees the number and closes a way in that skein is no \
-                 longer using. This is the one port act that only ever CLOSES something, where a \
-                 publish opens one."
             ),
             Act::Tunnel {
                 peer, local_port, ..
@@ -1043,8 +734,8 @@ impl Act {
             } => format!(
                 "{peer} is forgotten here, and the ssh that carried :{local_port} on this Mac to \
                  {peer} is still running: skein in its sandbox cannot end a process on this Mac. \
-                 This line ends it, whether you ran it in a terminal or a warden kept it. If you \
-                 ran it in a terminal that is still open, Ctrl-C there does the same."
+                 This line ends it. If you ran it in a terminal that is still open, Ctrl-C there \
+                 does the same."
             ),
         }
     }
@@ -1068,26 +759,6 @@ impl Act {
                  its checkout still in it, so nothing is lost by saying no — only the resize or \
                  rebuild that asked for it does not happen."
             ),
-            Act::Publish {
-                host_port,
-                sandbox_port,
-                ..
-            } => format!(
-                "no mapping is made, so :{sandbox_port} stays reachable only from inside the \
-                 sandbox and the cockpit cannot be opened on the host at :{host_port}. Nothing is \
-                 spent, and nothing is closed off: a mapping can be made later, and taken back \
-                 with `sbx ports <sandbox> --unpublish`."
-            ),
-            Act::Unpublish {
-                sandbox,
-                host_port,
-                sandbox_port,
-            } => format!(
-                "the mapping stays, so :{host_port} on the host goes on forwarding into \
-                 {sandbox}:{sandbox_port}. Nothing breaks — skein does not use it and will not \
-                 reuse the number — but the way in stays open until somebody runs the line above. \
-                 Declining costs a port and an opening, never a working fleet."
-            ),
             Act::Tunnel { peer, .. } => format!(
                 "this machine cannot reach {peer}, so it neither pairs with it nor hears from it, \
                  and nothing is sent there. Nothing else changes, and nothing is lost: run the \
@@ -1104,28 +775,13 @@ impl Act {
         }
     }
 
-    /// Ask the warden's doer for this act.
-    ///
-    /// Every act has one now. `Publish` was the one that did not, and it has one since SKEIN-1130:
-    /// publishing opens a host port into the network namespace every box shares, which is why it
-    /// stays a prompted act — the warden performs it only after the person types the operation id
-    /// at its terminal, so the person stays in the decision.
-    fn asked_of(&self, warden: &Warden) -> Result<Answered, String> {
+    /// Ask the warden for this act, when it is one the warden does: `None` for the fleet's two,
+    /// which are always the person's.
+    fn asked_of(&self, warden: &Warden) -> Option<Result<String, String>> {
         match self {
-            Act::Create { sandbox, argv, env } => warden.create(sandbox, argv, env),
-            Act::Destroy { sandbox } => warden.destroy(sandbox),
-            Act::Publish {
-                sandbox,
-                host_port,
-                sandbox_port,
-            } => warden.publish(sandbox, *host_port, *sandbox_port),
-            Act::Unpublish {
-                sandbox,
-                host_port,
-                sandbox_port,
-            } => warden.unpublish(sandbox, *host_port, *sandbox_port),
-            Act::Tunnel { sandbox, argv, .. } => warden.tunnel(sandbox, argv),
-            Act::Untunnel { sandbox, argv, .. } => warden.untunnel(sandbox, argv),
+            Act::Create { .. } | Act::Destroy { .. } => None,
+            Act::Tunnel { sandbox, argv, .. } => Some(warden.tunnel(sandbox, argv)),
+            Act::Untunnel { sandbox, argv, .. } => Some(warden.untunnel(sandbox, argv)),
         }
     }
 
@@ -1136,7 +792,6 @@ impl Act {
             why: self.why(),
             if_declined: self.if_declined(),
             warden_said,
-            unrecorded: Vec::new(),
         }
     }
 }
@@ -1157,76 +812,29 @@ pub struct Prompt {
     pub why: String,
     /// What happens if they say no. Declining is a supported outcome, not an error state.
     pub if_declined: String,
-    /// What the warden said when it was asked first, where there was a warden to ask.
-    ///
-    /// `None` means nothing was asked. [`perform_through`] always asks, so it carries what came
-    /// back — a transport error names the address itself; `None` is a prompt built directly with
-    /// [`Act::prompt`].
+    /// What the warden said when it was asked first, where there was a warden to ask. `None` for
+    /// an act the warden does not do, or a prompt built directly with [`Act::prompt`].
     pub warden_said: Option<String>,
-    /// Audit lines the warden could not write while it was asked (SKEIN-554). A refusal goes
-    /// unrecorded as easily as a run does, so it is carried here too. Not rendered: how a person is
-    /// told is the owner's to decide, so [`Prompt::render`] is unchanged.
-    pub unrecorded: Vec<String>,
 }
 
-impl Prompt {
-    /// The prompt as a person reads it — one block, on stderr or in a pane.
-    pub fn render(&self) -> String {
-        let mut said = format!(
-            "skein needs a privileged command run at the host, and it cannot run this one \
-             itself:\n\n    {}\n\nWhy: {}\n\nIf you don't: {}",
-            self.command, self.why, self.if_declined
-        );
-        if let Some(warden) = &self.warden_said {
-            said.push_str(&format!("\n\nThe warden was asked first: {warden}"));
-        }
-        said
-    }
-}
-
-/// What became of a privileged act: a warden did it, or a person is being asked.
+/// What became of a host act: the warden did it, or the person is shown the line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Performed {
-    /// A warden with the capability performed it, with approval and audit — as today.
-    Warden(Answered),
-    /// Nobody did it, and this is what a person is shown. **Not an error**: the caller carries on
+    /// The warden did it, after a person approved it at the host; this is what it said.
+    Warden(String),
+    /// Nobody did it, and this is what the person is shown. **Not an error**: the caller carries on
     /// from here, and a declined prompt is an outcome rather than a failure.
     Prompt(Prompt),
-    /// It may have happened and nothing can say. Never a prompt — see [`perform_through`].
-    Uncertain(Answered),
 }
 
-/// **The rule**: for each privileged act, a warden that has that capability performs it; otherwise
-/// the person is prompted.
+/// **The rule**: a warden that does this act and says it did does it; otherwise the person is
+/// shown the line.
 ///
-/// One rule per operation, and deliberately not two global modes. The middle case already exists:
-/// `warden/src/capability.rs` ships reduced builds with `Create` or `Destroy` compiled out, so a
-/// create-only warden simply means destroy prompts and create does not. Two modes cannot express
-/// that, and they would also put the prompt path behind an opt-in — which is how a fallback rots,
-/// because the people who need it on the day are the ones who never turned it on.
-///
-/// **Selection is detection, not configuration.** There is no setting and no first-run question: a
-/// warden that is running and does it, does it. Today a warden that is not there is a dead end
-/// (`send_within`'s "start it with `skein-warden`"), and *that message is what became this prompt*.
-///
-/// # Driven by what happened, never by what was advertised
-///
-/// The capability list on `/v1/fleet` is a courtesy to the UI — `warden/src/capability.rs` says so
-/// itself, because a malicious endpoint advertises whatever makes skein show a button. So nothing
-/// here reads it. A warden that advertises `destroy` and then refuses falls through to a prompt,
-/// exactly like one that never claimed it, and so does an unpaired warden — which refuses
-/// *everything* with a 503 (`warden/src/serve.rs`, `secret.missing()`), including the two endpoints
-/// that only report. That second case is the one that made this test-worthy: a mispaired
-/// `$SKEIN_HOME` otherwise reads as a fleet that can do nothing, the symptom `docs/delivery.md`
-/// §7 already warns about, rather than as a fleet whose commands you now type yourself.
-///
-/// # The one thing that is not prompted, and why
-///
-/// `Undecided` and `Unknown` are not "it did not happen" (§8.2), and offering a person the command
-/// after either would be offering them a *second* execution: a create that may already have made
-/// the sandbox, or a destroy of a fleet that may already be gone. The three-valued
-/// [`Answered::happened`] is what this keys on, so the carve-out cannot drift from the states it is
-/// about.
+/// Only a tunnel and its ending are asked of the warden. Every way of the warden not doing it lands
+/// on the prompt alike: no warden, a refusal for a secret it cannot match, a person at its terminal
+/// who said no, an `ssh` that could not hold the port. **Selection is detection, not
+/// configuration**, and the caller checks the result by looking (`machine::tunnel::up`), never by
+/// trusting this answer alone.
 pub fn perform(act: &Act) -> Performed {
     perform_through(&Warden::configured(), act)
 }
@@ -1234,40 +842,9 @@ pub fn perform(act: &Act) -> Performed {
 /// The rule, against a named warden. [`perform`] is this against the configured one.
 pub fn perform_through(warden: &Warden, act: &Act) -> Performed {
     match act.asked_of(warden) {
-        // A transport failure is the "no warden at all" case, and the client's own error already
-        // names the address it tried — so it is carried into the prompt rather than re-derived.
-        Err(why) => Performed::Prompt(act.prompt(Some(why))),
-        Ok(answered) => match answered.happened() {
-            Some(true) => Performed::Warden(answered),
-            None => Performed::Uncertain(answered),
-            // It did not happen, and every way of not happening lands here: a doer this warden was
-            // built without (404), a refusal for an unreadable or mismatched secret (503, 401), a
-            // doorway that is full (429), a person who said no, and a command that ran and failed.
-            // They are not told apart because at this point they do not differ: the act has not
-            // happened, no warden is going to do it, and the next move is the person's.
-            Some(false) => {
-                let mut prompt = act.prompt(Some(answered.detail().to_string()));
-                prompt.unrecorded = answered.unrecorded().to_vec();
-                Performed::Prompt(prompt)
-            }
-        },
-    }
-}
-
-impl Performed {
-    /// The audit lines the warden could not write for this act, whatever became of it.
-    ///
-    /// **The one question a surface asks to find out whether a privileged act went unrecorded**
-    /// (SKEIN-554). The owner's decision is that an approved command still runs when the warden's
-    /// log cannot be written, and that the person is told. This carries the fact to where skein
-    /// receives the outcome and says nothing itself: neither caller of [`perform`] in
-    /// `src/fleet/` reads it yet (`grep -rn 'Performed::Warden' src/fleet/`), and the wording
-    /// and where it appears are the owner's to choose.
-    pub fn unrecorded(&self) -> &[String] {
-        match self {
-            Performed::Warden(answered) | Performed::Uncertain(answered) => answered.unrecorded(),
-            Performed::Prompt(prompt) => &prompt.unrecorded,
-        }
+        None => Performed::Prompt(act.prompt(None)),
+        Some(Ok(said)) => Performed::Warden(said),
+        Some(Err(why)) => Performed::Prompt(act.prompt(Some(why))),
     }
 }
 
@@ -1275,15 +852,8 @@ impl Performed {
 mod tests {
     use super::*;
 
-    /// The same work asks under the same id, and different work does not.
-    ///
-    /// This is what makes a retry safe: the warden's store keys on the id, so an id that changed per
-    /// attempt would make every retry a new operation and every operation a second execution.
-    ///
-    /// It is not what makes a *second request* for the same work run — the id of a destroy is the
-    /// same for ever, as the first assertion says of a create. That is the warden's look at the
-    /// host (SKEIN-1493), and it is tested where it lives: `tests/warden_failures.rs`,
-    /// `a_fleet_destroyed_recreated_and_destroyed_again_is_asked_for_and_run_every_time`.
+    /// The same work asks under the same id, and different work does not: the id is what a person
+    /// types back at the warden's terminal, so it must not change between attempts.
     #[test]
     fn the_same_work_keeps_the_same_operation_id_across_attempts() {
         let argv = vec!["create".to_string(), "--name".into(), "skein-fleet".into()];
@@ -1301,17 +871,6 @@ mod tests {
         assert_ne!(first, operation_id("create", "skein-fleet", &bigger));
         assert_ne!(first, operation_id("destroy", "skein-fleet", &argv));
         assert_ne!(first, operation_id("create", "other-fleet", &argv));
-        // And the environment counts: a create at 200 GB is not the one at sbx's default, so
-        // answering the second with the first's outcome would hand back a fleet of the wrong size.
-        assert_ne!(
-            first,
-            operation_id_with_env(
-                "create",
-                "skein-fleet",
-                &argv,
-                &[("DOCKER_SANDBOXES_ROOT_SIZE".into(), "200g".into())]
-            )
-        );
 
         // And it survives the warden's id guard: letters, digits, `-` and `_`, at most 128.
         assert!(first.len() <= 128);
@@ -1337,84 +896,6 @@ mod tests {
     #[test]
     fn the_default_port_is_the_one_the_warden_says_skein_looks_at() {
         assert_eq!(DEFAULT_PORT, 7879);
-    }
-
-    /// Five states in, five states out, and the two that are not answers stay unanswered.
-    #[test]
-    fn a_timeout_is_not_a_failure_and_unknown_is_not_a_no() {
-        let ran = read_answer(200, r#"{"state":"ran","ok":true,"said":"made"}"#, "op-1").unwrap();
-        assert_eq!(ran, Answered::Ran("made".into()));
-        assert_eq!(ran.happened(), Some(true));
-
-        let again = read_answer(
-            200,
-            r#"{"state":"replayed","ok":true,"said":"made"}"#,
-            "op-1",
-        )
-        .unwrap();
-        assert_eq!(again.happened(), Some(true));
-        assert!(matches!(again, Answered::Replayed(_)));
-
-        let refused = read_answer(
-            409,
-            r#"{"state":"ran","ok":false,"error":"refused at the host"}"#,
-            "op-1",
-        )
-        .unwrap();
-        assert_eq!(refused.happened(), Some(false));
-
-        // The two that must never read as "it did not happen".
-        let undecided = read_answer(
-            409,
-            r#"{"state":"undecided","started_at":"2026-08-21T10:00:00Z"}"#,
-            "op-1",
-        )
-        .unwrap();
-        assert_eq!(
-            undecided.happened(),
-            None,
-            "undecided must not read as a no"
-        );
-        assert!(
-            undecided.detail().contains("may have happened"),
-            "{}",
-            undecided.detail()
-        );
-
-        let unknown = read_answer(
-            410,
-            r#"{"state":"unknown","error":"past the window"}"#,
-            "op-1",
-        )
-        .unwrap();
-        assert_eq!(unknown.happened(), None, "unknown must not read as a no");
-        assert!(unknown.detail().contains("not run on this request"));
-        assert!(
-            !unknown.detail().contains("will not be run again"),
-            "a record the host contradicts is retired and asked as new, so `never` is untrue"
-        );
-
-        // The warden's way out reaches the person, in place of the generic line.
-        let stuck = read_answer(
-            409,
-            r#"{"state":"undecided","started_at":"t","recovery":"run `rm x` on the host"}"#,
-            "op-1",
-        )
-        .unwrap();
-        assert!(stuck.detail().contains("run `rm x` on the host"));
-
-        // A doer that is not in that warden's binary is a failure with a reason, not a mystery.
-        let absent = read_answer(404, r#"{"error":"built without `destroy`"}"#, "op-1").unwrap();
-        assert!(
-            absent.detail().contains("built without"),
-            "{}",
-            absent.detail()
-        );
-        assert_eq!(absent.happened(), Some(false));
-
-        // And a reply that is not JSON at all still lands somewhere honest.
-        let junk = read_answer(500, "gateway error", "op-1").unwrap();
-        assert_eq!(junk, Answered::Failed("gateway error".into()));
     }
 
     /// The default address names the machine the warden is on, which is not the one skein is on.
@@ -1583,14 +1064,11 @@ mod tests {
         assert_eq!(line, "sbx 'create' '--name' 'skein fleet'");
     }
 
-    /// A far end that behaves the way a *correct* warden never would.
+    /// A far end whose answers a test chooses, keyed on the path.
     ///
-    /// `tests/warden_roundtrip.rs` spins a real warden and is the right tool for the wire. It is the
-    /// wrong tool for these cases: the two states the rule has to survive — advertising a doer and
-    /// then refusing it, and refusing everything because it cannot read its own secret — are not
-    /// arrangements of a working warden, so they cannot be reached by configuring one. Answers are
-    /// keyed on the path, because "advertises on `/v1/fleet` and refuses on `/v1/destroy`" is the
-    /// whole of the first case.
+    /// `tests/warden_roundtrip.rs` spins a real warden and is the right tool for the wire. This is
+    /// for the states a working warden cannot be configured into: refusing everything because it
+    /// cannot read its own secret, or answering yes to a request it should never have been sent.
     fn fake_warden(reply: impl Fn(&str) -> (u16, String) + Send + Sync + 'static) -> u16 {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1640,126 +1118,78 @@ mod tests {
         }
     }
 
-    fn publishing() -> Act {
-        Act::Publish {
+    fn tunneling() -> Act {
+        Act::Tunnel {
             sandbox: "skein-fleet".into(),
-            host_port: 7878,
-            sandbox_port: 7878,
+            argv: vec![
+                "-N".into(),
+                "-L".into(),
+                "127.0.0.1:41900:127.0.0.1:7879".into(),
+                "--".into(),
+                "agent@studio".into(),
+            ],
+            peer: "studio".into(),
+            local_port: 41900,
         }
     }
 
-    fn withdrawing() -> Act {
-        Act::Unpublish {
-            sandbox: "skein-fleet".into(),
-            host_port: 7878,
-            sandbox_port: 7878,
-        }
-    }
-
-    /// **A publish and a withdrawal both go to the warden, each to its own doer** (SKEIN-1130).
+    /// **The fleet's create and destroy are never asked of the warden; they are the person's line**
+    /// (SKEIN-1515). The far end here would answer yes to anything, and records every path it is
+    /// sent, so a create or destroy that reached it shows. A tunnel still is asked, and a yes is
+    /// taken as the warden's.
     ///
-    /// Publishing opens a host port into the network namespace every box shares, which is why it
-    /// stays a prompted act — and the warden performs it now, after the person types the operation
-    /// id at its terminal. So a publish is ASKED, not printed, and it is asked of `/v1/publish` with
-    /// the argv the warden will check and show: two acts that differ by one flag must not reach
-    /// the same endpoint, or a warden built without one doer could be talked into it through the
-    /// other.
-    ///
-    /// **What makes this fail**: `Act::asked_of` sending a publish anywhere but `/v1/publish`, or
-    /// with a mapping other than `HOST:SANDBOX/tcp`; or `perform_through` turning a warden's `ran`
-    /// into a prompt.
+    /// What makes this fail: `Act::asked_of` sending either fleet act anywhere (a path recorded, or
+    /// a `Performed::Warden`), the prompt for them claiming a warden was asked, or the tunnel no
+    /// longer asked of `/v1/tunnel`.
     #[test]
-    fn a_port_is_opened_and_withdrawn_by_asking_the_warden_each_at_its_own_endpoint() {
+    fn the_fleets_create_and_destroy_are_shown_to_the_person_and_never_sent_to_the_warden() {
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let port = {
             let asked = std::sync::Arc::clone(&asked);
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
-            std::thread::spawn(move || {
-                for mut stream in listener.incoming().flatten() {
-                    let mut raw = [0u8; 4096];
-                    let read = stream.read(&mut raw).unwrap_or(0);
-                    asked
-                        .lock()
-                        .unwrap()
-                        .push(String::from_utf8_lossy(&raw[..read]).to_string());
-                    let body = r#"{"state":"ran","ok":true,"said":"done"}"#;
-                    let _ = stream.write_all(
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                        .as_bytes(),
-                    );
-                }
-            });
-            port
+            fake_warden(move |path| {
+                asked.lock().unwrap().push(path.to_string());
+                (200, r#"{"ok":true,"said":"done"}"#.to_string())
+            })
         };
         let warden = Warden::at("127.0.0.1", port);
-
-        for act in [publishing(), withdrawing()] {
+        for (act, line) in [
+            (creating(), "sbx 'create'"),
+            (destroying(), "sbx 'rm' '-f' 'skein-fleet'"),
+        ] {
             match perform_through(&warden, &act) {
-                Performed::Warden(answered) => assert_eq!(answered.happened(), Some(true)),
-                other => panic!(
-                    "a warden that says yes did not perform {act:?}, so skein is still asking a \
-                     person to type it: {other:?}"
-                ),
+                Performed::Prompt(prompt) => {
+                    assert!(prompt.command.contains(line), "{prompt:?}");
+                    assert_eq!(prompt.warden_said, None, "{act:?} says a warden was asked");
+                }
+                other => panic!("{act:?} was done by the warden: {other:?}"),
             }
         }
-        let asked = asked.lock().unwrap().clone();
-        assert_eq!(asked.len(), 2, "{asked:?}");
-        for (request, path, flag) in [
-            (&asked[0], "POST /v1/publish ", "--publish"),
-            (&asked[1], "POST /v1/unpublish ", "--unpublish"),
-        ] {
-            assert!(
-                request.starts_with(path),
-                "asked of the wrong doer: {request}"
-            );
-            assert!(
-                request.contains(&format!(
-                    r#""args":["ports","skein-fleet","{flag}","7878:7878/tcp"]"#
-                )),
-                "the argv is not the one the warden checks and shows: {request}"
-            );
-        }
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "a fleet act reached the warden: {:?}",
+            asked.lock().unwrap()
+        );
+        assert_eq!(
+            perform_through(&warden, &tunneling()),
+            Performed::Warden("done".into())
+        );
+        assert_eq!(*asked.lock().unwrap(), ["/v1/tunnel"]);
     }
 
-    /// Constraint 1: the advertised list is not evidence, so advertising and then refusing prompts.
-    ///
-    /// This is the shape of a malicious endpoint and of an honest broken one alike — `/v1/fleet`
-    /// says `destroy`, `/v1/destroy` will not do it — and the two are indistinguishable from here,
-    /// which is exactly why `warden/src/capability.rs` calls its own list "a courtesy to the
-    /// client's UI, not evidence about anything". A rule that believed the list would dead-end here
-    /// with a fleet that cannot be resized and no line to run.
+    /// A warden that will not keep the tunnel hands the person the line, with its own words beside
+    /// it: a person refused at its terminal, or the `ssh` could not hold the port. What makes this
+    /// fail: a refusal read as done, or the warden's sentence dropped from the prompt.
     #[test]
-    fn a_warden_that_advertises_destroy_and_then_refuses_prompts_instead_of_dead_ending() {
-        let port = fake_warden(|path| match path {
-            "/v1/fleet" => (
-                200,
-                r#"{"sandboxes":["skein-fleet"],"capabilities":["create","destroy"]}"#.to_string(),
-            ),
-            _ => (
+    fn a_warden_that_will_not_keep_the_tunnel_hands_the_person_the_line() {
+        let port = fake_warden(|_| {
+            (
                 409,
-                r#"{"error":"nobody approved it at the host"}"#.to_string(),
-            ),
+                r#"{"ok":false,"error":"nobody approved it at the host"}"#.to_string(),
+            )
         });
-        let warden = Warden::at("127.0.0.1", port);
-
-        // It really does advertise it — otherwise this test would pass against a warden that never
-        // claimed the doer, which is a different and much easier case.
-        assert!(
-            warden
-                .look()
-                .unwrap()
-                .capabilities
-                .contains(&"destroy".to_string()),
-            "the fake did not advertise the doer this case is about"
-        );
-
-        match perform_through(&warden, &destroying()) {
+        match perform_through(&Warden::at("127.0.0.1", port), &tunneling()) {
             Performed::Prompt(prompt) => {
-                assert_eq!(prompt.command, "sbx 'rm' '-f' 'skein-fleet'");
+                assert!(prompt.command.starts_with("ssh '-N'"), "{prompt:?}");
                 assert!(
                     prompt
                         .warden_said
@@ -1770,20 +1200,17 @@ mod tests {
                     prompt.warden_said
                 );
             }
-            other => {
-                panic!("a warden that refused what it advertised was not prompted for: {other:?}")
-            }
+            other => panic!("a refused tunnel was read as kept: {other:?}"),
         }
     }
 
-    /// Constraint 2: an unpaired warden prompts, rather than reading as a fleet that can do nothing.
+    /// An unpaired warden prompts, rather than reading as a fleet that can do nothing.
     ///
     /// A warden that cannot read its own secret fails closed and refuses **everything** with a 503
-    /// (`warden/src/serve.rs`, `secret.missing()`), including the two endpoints that only report —
+    /// (`warden/src/serve.rs`, `secret.missing()`), including the endpoints that only report —
     /// and skein presents the secret on every request, so a mispaired `$SKEIN_HOME` produces exactly
     /// this. `docs/delivery.md` §7 warns that it "reads as a broken warden rather than as a
-    /// disagreement"; under the rule it reads as a fleet whose privileged commands you now type
-    /// yourself, which is a thing a person can act on.
+    /// disagreement"; here it reads as lines you type yourself, which a person can act on.
     #[test]
     fn an_unpaired_warden_prompts_for_every_act_rather_than_reading_as_a_fleet_that_can_do_nothing()
     {
@@ -1803,48 +1230,14 @@ mod tests {
             "the fake is not refusing the reporting endpoint, so it is not the unpaired case"
         );
 
-        for act in [creating(), destroying(), publishing()] {
+        for act in [creating(), destroying(), tunneling()] {
             match perform_through(&warden, &act) {
                 Performed::Prompt(prompt) => assert!(
-                    prompt.command.contains("sbx "),
+                    !prompt.command.trim().is_empty(),
                     "{act:?} was prompted without a command to run: {prompt:?}"
                 ),
                 other => panic!("{act:?} dead-ended against an unpaired warden: {other:?}"),
             }
-        }
-    }
-
-    /// A reduced build prompts for the doer it lacks, and does not for the one it has.
-    ///
-    /// The middle case is why this is one rule per operation and not two global modes: a
-    /// create-only warden (`warden --no-default-features --features create`) is a fleet where
-    /// create is approved at the host and destroy is typed by hand, and no single switch can say
-    /// that.
-    #[test]
-    fn a_reduced_warden_prompts_only_for_the_doer_it_was_built_without() {
-        let port = fake_warden(|path| match path {
-            "/v1/create" => (
-                200,
-                r#"{"state":"ran","ok":true,"said":"made"}"#.to_string(),
-            ),
-            _ => (
-                404,
-                r#"{"error":"this warden was built without `destroy`. Nothing can turn it on"}"#
-                    .to_string(),
-            ),
-        });
-        let warden = Warden::at("127.0.0.1", port);
-
-        assert!(
-            matches!(
-                perform_through(&warden, &creating()),
-                Performed::Warden(Answered::Ran(_))
-            ),
-            "the doer this warden has was not left to it"
-        );
-        match perform_through(&warden, &destroying()) {
-            Performed::Prompt(prompt) => assert_eq!(prompt.command, "sbx 'rm' '-f' 'skein-fleet'"),
-            other => panic!("a doer compiled out of the warden dead-ended: {other:?}"),
         }
     }
 
@@ -1875,9 +1268,8 @@ mod tests {
 
     /// One act of every kind there is, and a new kind cannot compile until it is listed here.
     ///
-    /// The prompt test below used to walk a list written by hand, `[creating(), destroying(),
-    /// publishing()]`, and three acts arrived after it (`Unpublish`, `Tunnel`, `Untunnel`) without
-    /// any of them joining it (SKEIN-452). A list that a new variant does not have to join is the
+    /// The prompt test below used to walk a list written by hand, and three acts arrived after it
+    /// without any of them joining it (SKEIN-452). A list that a new variant does not have to join is the
     /// shape `tests/fix_lines.rs` exists to refuse. So `slot` matches with no wildcard, which stops
     /// the build when a variant is added, and its numbering is checked against what the list holds,
     /// which fails the test when a variant is numbered but never built.
@@ -1885,8 +1277,6 @@ mod tests {
         let every = vec![
             creating(),
             destroying(),
-            publishing(),
-            withdrawing(),
             Act::Tunnel {
                 sandbox: "skein-fleet".into(),
                 argv: vec![
@@ -1911,14 +1301,12 @@ mod tests {
                 machine_port: 7879,
             },
         ];
-        const KINDS: usize = 6;
+        const KINDS: usize = 4;
         let slot = |act: &Act| match act {
             Act::Create { .. } => 0,
             Act::Destroy { .. } => 1,
-            Act::Publish { .. } => 2,
-            Act::Unpublish { .. } => 3,
-            Act::Tunnel { .. } => 4,
-            Act::Untunnel { .. } => 5,
+            Act::Tunnel { .. } => 2,
+            Act::Untunnel { .. } => 3,
         };
         let mut built = [false; KINDS];
         for act in &every {
@@ -1940,8 +1328,7 @@ mod tests {
     /// because the way this rots is one act growing a prompt that only says what to type.
     ///
     /// **What would make this fail:** any act's `why` or `if_declined` arm cut to a few words or
-    /// to the command itself, the rendering dropping a part or the "If you don't:" label, or a new
-    /// kind of act that is never built in [`one_act_of_every_kind`].
+    /// to the command itself, or a new kind of act that is never built in [`one_act_of_every_kind`].
     #[test]
     fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {
         for act in one_act_of_every_kind() {
@@ -1956,14 +1343,6 @@ mod tests {
                     "{act:?} says nothing under {what}: {said:?}"
                 );
             }
-            let read = prompt.render();
-            for part in [&prompt.command, &prompt.why, &prompt.if_declined] {
-                assert!(read.contains(part), "the rendering drops a part: {read}");
-            }
-            assert!(
-                read.contains("If you don't:"),
-                "the rendering does not put the cost of declining where it can be seen: {read}"
-            );
         }
 
         // The environment is part of the command, not a footnote: a create at 200 GB and the same
@@ -1972,179 +1351,7 @@ mod tests {
         assert_eq!(
             creating().command(),
             "DOCKER_SANDBOXES_ROOT_SIZE='200g' sbx 'create' '--name' 'skein-fleet' '-m' '26g'",
-            "the line offered is not the argv the warden would have run — `Act::Create` carries \
-             what `Warden::create` sends, so rendering it means `sbx` plus that argv and nothing \
-             added in front"
+            "the line offered is not `sbx` plus the create argv, with nothing added in front"
         );
-    }
-
-    /// An act that may have happened is never offered to a person to run again.
-    ///
-    /// The carve-out in the rule, and it is the same distinction §8.2 exists for: `undecided` and
-    /// `unknown` are not "it did not happen". Prompting there would offer a *second* execution — a
-    /// create over a sandbox that may already exist, a destroy of a fleet that may already be gone —
-    /// which is the failure the operation store was built to prevent, arriving through the fallback
-    /// instead of through a retry.
-    #[test]
-    fn an_act_that_may_have_happened_is_never_turned_into_a_prompt() {
-        let port = fake_warden(|path| match path {
-            "/v1/create" => (
-                409,
-                r#"{"state":"undecided","started_at":"2026-08-27T10:00:00Z"}"#.to_string(),
-            ),
-            _ => (
-                410,
-                r#"{"state":"unknown","error":"past the window"}"#.to_string(),
-            ),
-        });
-        let warden = Warden::at("127.0.0.1", port);
-
-        for act in [creating(), destroying()] {
-            match perform_through(&warden, &act) {
-                Performed::Uncertain(answered) => assert_eq!(
-                    answered.happened(),
-                    None,
-                    "{act:?} was called uncertain over an answer that is not"
-                ),
-                other => panic!(
-                    "{act:?} may already have happened and was offered for running again: {other:?}"
-                ),
-            }
-        }
-    }
-
-    /// A warden that finds the mapping already there answers `already`, and that counts as done.
-    ///
-    /// It is read as its own answer, `Already`, because the server's start-up ask says nothing about
-    /// it where a publish that ran is announced.
-    ///
-    /// **What makes this fail**: `read_answer` not reading `already` as `Already`, which would
-    /// announce a mapping nobody made or turn one that holds into a prompt to make it again.
-    #[test]
-    fn a_mapping_the_warden_found_in_place_is_done_and_nobody_is_asked_to_make_it() {
-        let port = fake_warden(|_| {
-            (
-                200,
-                r#"{"state":"already","ok":true,"said":"7878:7878/tcp is already published"}"#
-                    .to_string(),
-            )
-        });
-        match perform_through(&Warden::at("127.0.0.1", port), &publishing()) {
-            Performed::Warden(answered) => {
-                assert_eq!(answered.happened(), Some(true));
-                assert!(
-                    matches!(answered, Answered::Already(_)),
-                    "a mapping found in place was read as one that was made: {answered:?}"
-                );
-            }
-            other => panic!("a mapping already in place was put to a person: {other:?}"),
-        }
-    }
-
-    /// With no warden answering, a publish is put to the person, and names how the mapping is taken
-    /// back.
-    ///
-    /// The warden is asked first now (SKEIN-1130), so a prompt carries what the asking came to —
-    /// here, the transport error naming the address it tried.
-    ///
-    /// This doc used to say the wording was louder than the other two because **sbx has no
-    /// unpublish**, while the assertions below already checked the opposite — the drift SKEIN-457
-    /// exists to end, sitting inside the test that catches it. What is true: the mapping IS
-    /// recoverable, and that is worth saying to the person deciding, and it is not permanence.
-    #[test]
-    fn with_no_warden_a_publish_is_put_to_the_person_and_names_how_it_is_taken_back() {
-        // Port 1 on loopback: nothing listens there, and connecting fails immediately.
-        match perform_through(&Warden::at("127.0.0.1", 1), &publishing()) {
-            Performed::Prompt(prompt) => {
-                assert_eq!(
-                    prompt.command,
-                    "sbx 'ports' 'skein-fleet' '--publish' '7878:7878/tcp'"
-                );
-                assert!(
-                    prompt
-                        .warden_said
-                        .as_deref()
-                        .unwrap_or_default()
-                        .contains("not answering on 127.0.0.1:1"),
-                    "the prompt does not say which warden was asked: {:?}",
-                    prompt.warden_said
-                );
-                // The prompt has to say what a wrong number COSTS, and for years it said the cost
-                // was permanence — "sbx has no unpublish". `sbx ports --help` takes `--unpublish`,
-                // so that was a false statement made to a person at the moment they were deciding,
-                // and this assertion is what kept it there. What is true and worth saying is that
-                // the recovery exists and is named.
-                assert!(
-                    prompt.why.contains("--unpublish"),
-                    "the prompt does not tell the person how a wrong port is taken back: {}",
-                    prompt.why
-                );
-                assert!(
-                    !prompt.why.contains("no unpublish"),
-                    "the prompt still tells a person a wrong port cannot be undone: {}",
-                    prompt.why
-                );
-            }
-            other => panic!("a publish with no warden was not put to a person: {other:?}"),
-        }
-    }
-
-    /// What the warden could not write down reaches whoever asked — in every state, as far as
-    /// [`Performed`] (SKEIN-554).
-    ///
-    /// The warden runs an approved command when its log cannot be written and says so in the reply
-    /// as `unrecorded` (`warden/src/serve.rs`, `Unrecorded`). A client that parsed the state and
-    /// dropped the field would be the silent drop the owner ruled out, moved one process along. So
-    /// each arm of `Performed` is driven: a run, a refusal that becomes a prompt, and an undecided
-    /// answer — because an `asked` line is as missing from a refusal as a `settled` line is from a
-    /// run. The control is the same reply without the field, which must carry nothing.
-    #[test]
-    fn what_the_warden_could_not_record_reaches_whoever_asked() {
-        const WALL: &str = "open /h/.skein-warden/audit.jsonl: Is a directory (os error 21)";
-        let quiet = read_answer(200, r#"{"state":"ran","ok":true,"said":"made"}"#, "op-1").unwrap();
-        assert!(
-            quiet.unrecorded().is_empty(),
-            "a reply with no `unrecorded` field was read as carrying one: {quiet:?}"
-        );
-
-        let port = fake_warden(|path| match path {
-            "/v1/create" => (
-                200,
-                format!(r#"{{"state":"ran","ok":true,"said":"made","unrecorded":["{WALL}"]}}"#),
-            ),
-            "/v1/destroy" => (
-                409,
-                format!(r#"{{"state":"refused","ok":false,"error":"no","unrecorded":["{WALL}"]}}"#),
-            ),
-            _ => (
-                409,
-                format!(
-                    r#"{{"state":"undecided","started_at":"2026-09-15T10:00:00Z","unrecorded":["{WALL}"]}}"#
-                ),
-            ),
-        });
-        let warden = Warden::at("127.0.0.1", port);
-        for (act, arm) in [
-            (creating(), "Warden"),
-            (destroying(), "Prompt"),
-            (withdrawing(), "Uncertain"),
-        ] {
-            let performed = perform_through(&warden, &act);
-            let reached = match &performed {
-                Performed::Warden(_) => "Warden",
-                Performed::Prompt(_) => "Prompt",
-                Performed::Uncertain(_) => "Uncertain",
-            };
-            assert_eq!(
-                reached, arm,
-                "{act:?} landed in the wrong arm: {performed:?}"
-            );
-            assert_eq!(
-                performed.unrecorded(),
-                [WALL],
-                "{act:?}: the warden said its log could not take this, and skein dropped it: \
-                 {performed:?}"
-            );
-        }
     }
 }

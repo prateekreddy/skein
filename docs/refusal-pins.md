@@ -223,9 +223,6 @@ gives today's lines. "Refusals" is the count on the action's path.
 | `tests/save_boxes.rs` | `saving_one_box_that_fits_is_not_refused_for_the_size_of_the_whole_fleet` | `save_boxes → room_to_copy_out` | 6 | 300s timeout only | **a-timing** |
 | `tests/server/door.rs` | `told_the_socket_comes_from_outside_and_given_none_the_server_refuses_to_bind` ×2 | `skein-server startup` | 9 | none | **a-fixed** |
 | `tests/server/movestream.rs` | `a_target_that_holds_no_repos_refuses` | `send_bundle` | 16 | none | **a-fixed** |
-| `warden/src/outcome.rs` | `a_record_it_cannot_read_refuses_rather_than_running` | `Store::once` | 12 | none | **a-fixed** |
-| `warden/src/outcome.rs` | `an_id_that_is_not_one_is_refused_before_anything_else` | `Store::once` | 12 | none | **a-fixed** |
-| `warden/src/outcome.rs` | `a_host_nobody_could_read_neither_replays_the_record_nor_runs_the_work` | `Store::once` | 12 | none | **a-fixed** |
 | `warden/src/tunnel.rs` | `a_dropped_tunnel_is_reopened_and_one_that_never_opened_is_not_kept` | `tunnel::keep` | 3 | none | **a-fixed** |
 | `warden/src/tunnel.rs` | `closing_a_kept_tunnel_ends_its_ssh_and_nothing_reopens_it` | `tunnel::close` | 1 | none | **a** |
 | `src/act.rs` | `a_second_ask_is_refused_while_the_first_is_running` ×2 | `act::begin` | 3 | none | **a-fixed** |
@@ -279,7 +276,7 @@ gives today's lines. "Refusals" is the count on the action's path.
 | `tests/move_repo.rs` | `another_format_and_the_other_kind_of_bundle_are_refused` | `skein migrate receive` | ~30 | none | **a-fixed** |
 | `tests/move_repo.rs` | `a_cut_file_registers_nothing_and_the_whole_file_finishes_it` | `skein receive-repo` | ~30 | df pinned in debug | **a-fixed** |
 | `tests/server/pair.rs` | `paired_machines_pin_each_others_certificate` ×2 | `pair::hello` | 14 | loopback timing only | **a-fixed** |
-| `tests/warden_roundtrip.rs` | `skein_asks_the_warden_a_person_approves_and_sbx_runs_once` | `Warden::look` | 9 | none | **a-fixed** |
+| `tests/warden_roundtrip.rs` | `skein_reports_and_looks_through_the_warden_and_never_sends_it_the_fleet` | `Warden::look` | 9 | none | **a-fixed** |
 | `warden/src/sightings.rs` | `an_empty_fleet_is_not_an_unreadable_one` | `sightings::parse` | 2 | none | **a-fixed** |
 | `warden/src/sightings.rs` | `a_daemon_that_does_not_answer_is_an_error_rather_than_a_hang` | `sightings::bounded` | 5 | base tools only | **a-fixed** |
 | `warden/src/sightings.rs` | `a_deadline_ends_what_the_command_started_and_not_only_the_command` | `sightings::bounded` | 5 | none | **a-fixed** |
@@ -387,10 +384,6 @@ gives today's lines. "Refusals" is the count on the action's path.
 | `tests/skein_job.rs` | `a_bumped_job_says_its_new_place_and_runs_before_the_boxs_earlier_one` ×2 | `skein-job bump` | 8 | 30s exit 75 shielded by code assert | **a-fixed** |
 | `warden/src/approval.rs` | `approving_means_typing_the_operation_id` ×2 | `Console::approve` | 4 | none | **a-fixed** |
 | `warden/src/approval.rs` | `read` | `Console::approve` | 4 | none | **a-fixed** |
-| `warden/src/doer.rs` | `a_withdrawal_that_is_anything_but_a_withdrawal_of_this_sandbox_is_refused` ×2 | `argv_unpublish` | 4 | none | **a-fixed** |
-| `warden/src/doer.rs` | `a_publish_that_is_anything_but_one_port_into_this_sandbox_is_refused` | `argv_publish` | 5 | none | **a-fixed** |
-| `warden/src/doer.rs` | `a_create_naming_a_sandbox_other_than_the_approved_one_is_refused` ×4 | `argv_create` | 3 | none | **a-fixed** |
-| `warden/src/doer.rs` | `a_port_act_on_record_is_borne_out_by_the_listing_or_it_is_not` | `undone (fake sbx)` | 4 | none | **a-fixed** |
 | `warden/src/doer.rs` | `a_tunnel_that_is_anything_but_loopback_to_loopback_is_refused` | `argv_tunnel` | 6 | none | **a-fixed** |
 
 ## 7. What SKEIN-1903 found in section 5

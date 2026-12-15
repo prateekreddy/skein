@@ -107,17 +107,31 @@ enum Joined {
 #[derive(Deserialize)]
 pub(super) struct TunnelUpReq {
     address: String,
+    /// The near end to look at, when the page knows it: a forgotten machine's tunnel, whose port
+    /// was chosen when it was paired and is no longer in any record here (SKEIN-1515).
+    #[serde(default)]
+    local_port: Option<u16>,
 }
 
 /// Is the tunnel to the SSH destination `address` up yet? What the page asks, every couple of
-/// seconds, while it shows the person the line to run (SKEIN-1752). It asks nobody to open
-/// anything: a TLS handshake at the tunnel's near end, and nothing sent.
+/// seconds, while it shows the person the line to run (SKEIN-1752), and while it waits for a
+/// forgotten machine's tunnel to end after showing the line that ends it (SKEIN-1515). It asks
+/// nobody to open anything: a TLS handshake at the tunnel's near end, and nothing sent.
 pub(super) async fn api_tunnel_up(Json(req): Json<TunnelUpReq>) -> Response {
     let home = skein::config::skein_home();
     let looked = tokio::task::spawn_blocking(move || {
         match skein::machine::pair::Way::typed(&home, &req.address)? {
-            skein::machine::pair::Way::Ssh(route) => {
-                Ok(skein::machine::tunnel::up(&home, &route, None))
+            skein::machine::pair::Way::Ssh(mut route) => {
+                // Only a port a tunnel could have been given, so this looks at nothing else.
+                use skein::machine::tunnel::{FIRST_LOCAL, LOCALS};
+                if let Some(port) = req
+                    .local_port
+                    .filter(|p| (FIRST_LOCAL..FIRST_LOCAL + LOCALS).contains(p))
+                {
+                    route.local_port = port;
+                }
+                let held = skein::machine::tunnel::held(&route);
+                Ok((skein::machine::tunnel::up(&home, &route, None), held))
             }
             skein::machine::pair::Way::Direct(_) => {
                 Err("that is an address, not an SSH destination; it needs no tunnel".to_string())
@@ -126,8 +140,14 @@ pub(super) async fn api_tunnel_up(Json(req): Json<TunnelUpReq>) -> Response {
     })
     .await;
     match looked {
-        Ok(Ok(Ok(()))) => Json(serde_json::json!({ "up": true })).into_response(),
-        Ok(Ok(Err(why))) => Json(serde_json::json!({ "up": false, "said": why })).into_response(),
+        // `held`: whether anything still holds the near end, which is how the page sees a
+        // forgotten machine's `ssh` end (SKEIN-1515); `up` is whether the machine answers through it.
+        Ok(Ok((Ok(()), held))) => {
+            Json(serde_json::json!({ "up": true, "held": held })).into_response()
+        }
+        Ok(Ok((Err(why), held))) => {
+            Json(serde_json::json!({ "up": false, "held": held, "said": why })).into_response()
+        }
         Ok(Err(why)) => refused(StatusCode::BAD_REQUEST, why),
         Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -165,7 +185,7 @@ pub(super) async fn api_machine_tunnels() -> Response {
 }
 
 /// Open the tunnel to a paired machine reached through SSH: the warden keeps it if it can, and
-/// otherwise the answer carries the line for the person (`docs/decisions/warden-or-prompt.md`).
+/// otherwise the answer carries the line for the person (`docs/decisions/warden-audits-and-observes.md`).
 /// What the page asks when it finds a tunnel down, for instance after the warden restarted.
 pub(super) async fn api_open_tunnel(Path(fleet_id): Path<String>) -> Response {
     let home = skein::config::skein_home();

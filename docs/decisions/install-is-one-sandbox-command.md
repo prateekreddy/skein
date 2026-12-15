@@ -3,7 +3,8 @@
 **Decision.** Installing skein is: download one file, hand it to `sbx`, done. No clone on the host,
 no Rust on the host, and no skein binary or service on the host. The sandbox builds skein from
 source on its first start and keeps its own clone and toolchain, because upgrading is its job. The
-warden is optional, not removed: see [warden-or-prompt.md](warden-or-prompt.md).
+warden is optional, not removed: it audits and observes, and keeps a tunnel open; see
+[warden-audits-and-observes.md](warden-audits-and-observes.md).
 
 **Date.** 2026-08-25.
 
@@ -29,7 +30,7 @@ everyone will, so both routes to a privileged act are first-class.
   builds with a toolchain of its own, and `bootstrap.sh` is the whole install.
 - `README.md:145-148` — re-running the same lines is also the repair, because there is no skein on
   the host to repair with.
-- `src/warden_client.rs:1153` — the three-part prompt.
+- `src/warden_client.rs:808` — the three-part prompt.
 
 - `tools/install-check.py` — the first command is still written by hand in the README, because
   nothing can prompt for it before skein exists, so the gate holds it to the tree instead: the file

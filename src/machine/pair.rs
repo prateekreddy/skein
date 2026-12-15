@@ -593,7 +593,7 @@ pub fn forget(home: &Path, fleet_id: &str) -> Result<Option<Forgot>, String> {
     let tunnel = peer
         .ssh
         .as_ref()
-        .map(|route| super::tunnel::close(home, route, &peer.name, peer.fingerprint.clone()));
+        .map(|route| super::tunnel::close(home, route, &peer.name));
     Ok(Some(Forgot { peer, told, tunnel }))
 }
 

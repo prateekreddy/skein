@@ -50,30 +50,24 @@ pub(super) fn sbx_health(fleet: &Option<Vec<crate::sbx::SbxBox>>, degraded: bool
 /// Whether the host warden is answering, and what that changes — which is **information, not a
 /// verdict** (SKEIN-1184).
 ///
-/// The warden is optional, and the owner's decision says so in as many words
-/// (`docs/decisions/warden-or-prompt.md`): a privileged host act is done by a warden that can, or
-/// the person is shown the command. So no warden is a supported state with an ordinary path through
-/// it, and this line says which of the two routes this fleet is on rather than grading it.
+/// The warden is optional (`docs/decisions/warden-audits-and-observes.md`): it records what skein
+/// reports, lists the host's sandboxes, and keeps the SSH tunnels a person approves. Every other
+/// host act is a command skein shows the person. So no warden is a supported state with an
+/// ordinary path through it, and this line says what this fleet has rather than grading it.
 ///
 /// **It used to be a fault, counted on the banner, and the argument for that is overturned rather
 /// than forgotten.** It read: fleet create and destroy go only through the warden, so without one
 /// skein cannot do something it offers — and finding out late means a fleet you cannot resize at
 /// the moment you need to. Both premises went: a fleet is created by the person on the host before
 /// skein exists (`README.md`, "Getting started"), a resize from inside the fleet is always the line
-/// to run on the host (`fleet_lifecycle_refusal`), and every act that does go through
-/// `warden_client::perform` falls back to a prompt carrying the command, why, and what declining
-/// costs. What the fault's fix told a first run to do was compile Rust on a host the install
+/// to run on the host (`fleet_lifecycle_refusal`), and a tunnel the warden will not keep is a
+/// prompt carrying the command, why, and what declining costs. What the fault's fix told a first run to do was compile Rust on a host the install
 /// deliberately keeps free of it.
 ///
 /// **Something answering and refusing is still a fault**, because that is a warden somebody tried
 /// to run and got wrong — a port the two ends disagree about — and it has one fix. It no longer
 /// reaches the banner (`OnBanner::NotCounted` in `report.rs`); it stays on the diagnostics pane,
 /// where a person looking at their warden will see it.
-///
-/// **What it does not do is trust the answer.** `capabilities` is what the far end SAYS it can do,
-/// and §8.3 is blunt that this is never evidence — a malicious endpoint advertises whatever makes
-/// skein show a button. So it is reported, in the warden's own words, and nothing here decides
-/// anything from it.
 pub(super) fn warden_health(seen: Option<crate::warden_client::Sighting>) -> HealthCheck {
     // Said whichever way the check goes, because setting the warden's own variable on a client is a
     // mistake even when something happens to answer: it means this process is not asking where the
@@ -85,17 +79,12 @@ pub(super) fn warden_health(seen: Option<crate::warden_client::Sighting>) -> Hea
         None => text,
     };
     match seen {
-        Some(sighting) => {
-            let doers = match sighting.capabilities.is_empty() {
-                true => "it advertises no doers, so it can report but not create or destroy".into(),
-                false => format!("it says it can {}", sighting.capabilities.join(" and ")),
-            };
-            HealthCheck::satisfied(note(format!(
-                "answering on {}, and {doers} ({} sandbox(es) in view)",
-                crate::warden_client::where_it_asks(),
-                sighting.sandboxes.len()
-            )))
-        }
+        Some(sighting) => HealthCheck::satisfied(note(format!(
+            "answering on {}: it records what skein reports and keeps the SSH tunnels you approve \
+             ({} sandbox(es) in view)",
+            crate::warden_client::where_it_asks(),
+            sighting.sandboxes.len()
+        ))),
         None => match crate::warden_client::sighting_trouble() {
             // It answered, and it is not a warden this skein can use. Do not send anybody to a
             // compiler: the detail stays the client's own words and the fix is about the port.
@@ -110,9 +99,9 @@ pub(super) fn warden_health(seen: Option<crate::warden_client::Sighting>) -> Hea
                      setting only one of them aims skein at whatever else happens to be listening.",
                     crate::warden_client::where_it_asks()
                 ),
-                "skein hands nothing to a warden while that port answers this way: every host \
-                 command it needs — a sandbox create, a resize, a tunnel — is shown for you to \
-                 type by hand instead of being done after you approve it",
+                "skein hands nothing to a warden while that port answers this way: a tunnel to \
+                 another machine is shown for you to run by hand, as every other host command \
+                 already is",
             ),
             // Nothing there: the ordinary state of an install that never ran one. Where it looked
             // is still said, because somebody who IS running a warden and reads this needs the
@@ -120,7 +109,8 @@ pub(super) fn warden_health(seen: Option<crate::warden_client::Sighting>) -> Hea
             _ => HealthCheck::satisfied(note(format!(
                 "none answering at {} \u{2014} that is fine. When skein needs something done on \
                  the host, it shows you the command to run. `skein-warden`, running on the host, \
-                 does those for you instead, after you approve each one in its terminal.",
+                 keeps an SSH tunnel to another machine open for you instead, after you approve it \
+                 in its terminal.",
                 crate::warden_client::where_it_asks()
             ))),
         },
@@ -685,11 +675,10 @@ mod tests {
     /// The warden line, against a warden rather than by reading the code.
     ///
     /// Both arms matter and they fail differently. A warden that is not there is **information,
-    /// not a fault** (SKEIN-1184, `docs/decisions/warden-or-prompt.md`): the person is shown the
+    /// not a fault** (SKEIN-1184, `docs/decisions/warden-audits-and-observes.md`): the person is shown the
     /// command instead, so nothing is blocked, and the line says what a warden would add without
-    /// telling anybody to compile one. A warden that IS there has to be believed about being
-    /// reachable and quoted, never trusted, about what it can do: §8.3 says the advertised
-    /// capability set may decide what skein offers and may never stand in for a check.
+    /// telling anybody to compile one. A warden that IS there is described by what it does, and
+    /// never by the `sbx` acts it no longer does (SKEIN-1515).
     ///
     /// **The concrete change that makes it fail, named before it was written:** putting the old
     /// `HealthCheck::unsatisfied` arm back for a warden that is not there fails `a missing warden
@@ -740,7 +729,7 @@ mod tests {
             missing.detail
         );
 
-        // And one that answers, advertising both doers.
+        // And one that answers.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
@@ -750,7 +739,7 @@ mod tests {
                 use std::io::{Read, Write};
                 let mut raw = [0u8; 4096];
                 let _ = stream.read(&mut raw);
-                let body = r#"{"sandboxes":["skein-fleet"],"capabilities":["create","destroy"]}"#;
+                let body = r#"{"sandboxes":["skein-fleet"]}"#;
                 let _ = stream.write_all(
                     format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -777,12 +766,17 @@ mod tests {
             "a satisfied check carries a fix for a problem it does not have: {:?}",
             answering.fix
         );
-        // Quoted, not believed. What it says it can do is in the sentence because a person deciding
-        // whether to trust a Launch button wants to see it — and nothing in `health` reads it.
-        for said in ["create", "destroy"] {
+        // What it does now, and nothing it no longer does (SKEIN-1515).
+        assert!(
+            answering.detail.contains("keeps the SSH tunnels")
+                && answering.detail.contains("1 sandbox(es) in view"),
+            "the report does not say what the warden does: {:?}",
+            answering.detail
+        );
+        for gone in ["create", "destroy"] {
             assert!(
-                answering.detail.contains(said),
-                "the report does not pass on what the warden said it can do: {:?}",
+                !answering.detail.contains(gone),
+                "the report says the warden does something it no longer does: {:?}",
                 answering.detail
             );
         }

@@ -294,9 +294,8 @@ fn door_pid_script(port: u16) -> String {
 /// Wait, briefly, for the doorway to take the port and say so.
 ///
 /// A start returns before the python behind it has bound, so an immediate read of the stamp is a
-/// question asked too early — and the answer it gets ("no doorway") is the one that refuses to
-/// publish. The window is generous because what it guards is a mapping skein will not take back —
-/// see [`door_refusal`], which is where that rule and its reason live.
+/// question asked too early — and the answer it gets ("no doorway") is the wrong one. The window
+/// is generous because a wrong "no" sends the person to look for a doorway that is there.
 fn door_settles(sandbox: &str, port: u16) -> bool {
     let attempts = 20;
     for attempt in 0..attempts {
@@ -343,8 +342,7 @@ pub fn reload_command() -> String {
     )
 }
 
-/// What the doorway's pane last said — where a server that will not start says why. The same
-/// command `door_refusal` names for a door that is not held.
+/// What the doorway's pane last said — where a server that will not start says why.
 pub fn doorway_pane_command() -> String {
     format!(
         "tmux -S {} capture-pane -p -t {}",
@@ -440,8 +438,8 @@ fn stop_server_script() -> String {
 ///
 /// Deliberately not [`stop_server`], which is a teardown: ending the session ends the doorway, and
 /// a doorway that lets go of the port reopens exactly the hole the doorway exists to close. The
-/// `sbx` mapping outlives the process holding it and skein does not withdraw it
-/// (`door_refusal`) — a box that binds the freed port becomes the cockpit, and the browser
+/// `sbx` mapping outlives the process holding it and skein does not withdraw it — a box that
+/// binds the freed port becomes the cockpit, and the browser
 /// hands it the fleet token on the first request (architecture §9.4). Note the hole is the SANDBOX
 /// end of the mapping, which no host-side withdrawal reaches: `--unpublish` would not close this
 /// one even if skein called it. A stop that costs you that is not a stop anybody wants.
@@ -477,156 +475,6 @@ pub fn stop_serving(sandbox: &str) -> Result<String, String> {
         .map_err(|e| format!("stopping the server in {sandbox}: {e}"))?;
     reload_server(sandbox);
     Ok(was)
-}
-
-/// Why the cockpit's port is not to be published while the doorway does not hold it — §9.4's
-/// guard, which [`ask_warden_to_publish_cockpit_port_at_start`] puts before every ask.
-///
-/// `ensure_fleet_server` used to hold this guard: it refused to publish onto a port the doorway did
-/// not hold, because a mapping published to a squatter has handed the browser and the fleet token
-/// over by the time anyone could take it back — and skein withdraws nothing. Deleting it (SKEIN-576)
-/// did not delete the hazard. **The guard went with whoever is asked to publish next**, which is
-/// the warden's `publish` doer (SKEIN-1130): nothing is put to it for a port this refuses.
-///
-/// The judgement is the stamp and never a TCP connect ([`door_holds_port`]): a squatter accepts
-/// exactly as the doorway does, which is the whole of §9.4.
-fn door_refusal(sandbox: &str, port: u16) -> String {
-    format!(
-        "the cockpit's port :{port} in {sandbox} is not held by the doorway, so do not publish \
-         it. Either the doorway could not start (check `{look}` in the sandbox, or that \
-         python3 is present), or something else in the fleet is already on :{port} — which \
-         is architecture §9.4's squat, and a mapping published to it hands the browser and its \
-         token to whatever holds it. Nothing takes that back afterwards.",
-        look = doorway_pane_command(),
-    )
-}
-
-/// Whether this process has asked the warden to publish the cockpit's port yet.
-static ASKED_AT_START: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// How long an ask may take before the server log says it is waiting on a person.
-///
-/// A warden that finds the mapping in place answers within a `sbx ports`, so an ask still open
-/// after this is almost always one sitting at the warden's terminal.
-const ASK_QUIETLY_FOR: Duration = Duration::from_secs(5);
-
-/// **Ask the warden, once per server start, to publish the cockpit's port** (SKEIN-1130).
-///
-/// The owner's trigger (2026-09-24). `sbx create` publishes this port itself (`-p` in
-/// `create_argv`), so a publish is a repair, and skein cannot see a missing mapping from in-fleet
-/// — which host ports forward here is a fact about the host, and `sbx ports`, the one thing that
-/// knows it, is not in the sandbox (SKEIN-1811). A server start is the moment that repair is asked
-/// for: the warden looks at `sbx ports` first, so the usual answer is `already` and nobody is asked.
-///
-/// **Asked of the warden, and never run here.** `docs/delivery.md` rules out the fallback for every
-/// privileged act — *"an unreachable warden does not fall back to running `sbx` here, because that
-/// fallback would be taken on exactly the day something was wrong"* — so a warden that does not
-/// answer leaves the mapping as `sbx create` made it, and nothing else is tried.
-///
-/// **Spawned, and never waited on.** The warden's approval blocks on its terminal until a person
-/// types, so the ask runs on its own thread and holds nothing the server needs; the call returns
-/// as soon as that thread exists. The client's own reply budget (half an hour) is the timeout, and
-/// a timed-out ask is logged as the prompt it becomes and not retried until the next start.
-///
-/// What the log gets:
-/// - no warden answering: nothing, as before this existed;
-/// - the doorway does not hold the port: [`door_refusal`], and nothing is asked (§9.4);
-/// - `already`: nothing, unless the waiting line was already written, when the warden's own line
-///   closes it — so the log never ends on a wait that ended;
-/// - an ask still open after [`ASK_QUIETLY_FOR`]: the waiting line, then the published line once
-///   the person approves;
-/// - declined, refused or timed out: the prompt a person would be shown, [`Prompt::render`].
-///
-/// [`Prompt::render`]: crate::warden_client::Prompt::render
-pub fn ask_warden_to_publish_cockpit_port_at_start() {
-    let sandbox = fleet_sandbox();
-    let port = server_sandbox_port();
-    let door = sandbox.clone();
-    let _ = ask_at_start(
-        &ASKED_AT_START,
-        crate::warden_client::Warden::configured(),
-        sandbox,
-        port,
-        ASK_QUIETLY_FOR,
-        move || match door_holds_port(&door, port) {
-            true => Ok(()),
-            false => Err(door_refusal(&door, port)),
-        },
-        |line: &str| eprintln!("skein: {line}"),
-    );
-}
-
-/// [`ask_warden_to_publish_cockpit_port_at_start`], with everything it reads handed to it, so a
-/// test can put a fake warden, a door and a log behind it. Returns the thread asking, if this call
-/// started one.
-fn ask_at_start(
-    asked: &'static std::sync::atomic::AtomicBool,
-    warden: crate::warden_client::Warden,
-    sandbox: String,
-    port: u16,
-    quietly_for: Duration,
-    door: impl FnOnce() -> Result<(), String> + Send + 'static,
-    say: impl Fn(&str) + Send + 'static,
-) -> Option<std::thread::JoinHandle<()>> {
-    use crate::warden_client::{perform_through, Act, Answered, Performed};
-    if asked.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return None;
-    }
-    std::thread::Builder::new()
-        .name("warden-publish".into())
-        .spawn(move || {
-            // No warden answering is today's behaviour at a server start: nothing to say, and no
-            // terminal to say it to. Only a warden that answers is asked to do anything.
-            if warden.glance().is_err() {
-                return;
-            }
-            if let Err(refused) = door() {
-                say(&refused);
-                return;
-            }
-            let act = Act::Publish {
-                sandbox,
-                host_port: port,
-                sandbox_port: port,
-            };
-            // The ask on a thread of its own, so this one can tell a quick answer from a person
-            // being asked. A thread that cannot be had, or one that dies, leaves nothing to report.
-            let (sent, answer) = std::sync::mpsc::channel();
-            let asking = std::thread::Builder::new()
-                .name("warden-publish-ask".into())
-                .spawn(move || {
-                    let _ = sent.send(perform_through(&warden, &act));
-                });
-            if asking.is_err() {
-                return;
-            }
-            let mut waited = false;
-            let performed = match answer.recv_timeout(quietly_for) {
-                Ok(performed) => performed,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    say("waiting on the warden to approve the port…");
-                    waited = true;
-                    match answer.recv() {
-                        Ok(performed) => performed,
-                        Err(_) => return,
-                    }
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            };
-            match performed {
-                Performed::Warden(already @ Answered::Already(_)) => {
-                    if waited {
-                        say(already.detail());
-                    }
-                }
-                Performed::Warden(_) => say(&format!(
-                    "the cockpit's port is published — 127.0.0.1:{port} reaches it now."
-                )),
-                Performed::Prompt(prompt) => say(&prompt.render()),
-                Performed::Uncertain(answered) => say(answered.detail()),
-            }
-        })
-        .ok()
 }
 
 /// The mount set for a fleet whose sandbox will host the server: [`fleet_mounts`] plus the volume
@@ -1032,26 +880,6 @@ mod tests {
         );
     }
 
-    /// **The refusal names the squat**, or a person reads it as a transient fault and retries.
-    ///
-    /// It is what the server log carries when the warden's ask at a start is withheld (§9.4), and
-    /// what tells the reader it is not a flake. **What makes this fail**: rewording it so it no
-    /// longer says the port is not the doorway's or no longer cites §9.4.
-    #[test]
-    fn the_door_refusal_names_the_squat() {
-        // `doorway_pane_command` reads the fleet root, which a test must pin.
-        let _g = env_lock();
-        let tmp = tempdir();
-        let mut pins = crate::testutil::env_pins();
-        pins.set("SKEIN_FLEET_ROOT", tmp.join("fleet"))
-            .set("SKEIN_HOME", tmp.join("home"));
-        let said = door_refusal("skein-fleet", 7878);
-        assert!(
-            said.contains("§9.4") && said.contains("not held by the doorway"),
-            "the refusal does not name the squat: {said}"
-        );
-    }
-
     /// **A detached run tells tmux to open a file, and never hands it the script.**
     ///
     /// tmux caps one command at an imsg, and skein went through it: the update's script embeds the
@@ -1156,238 +984,6 @@ mod tests {
             "the detached run's tmux calls are the start's two, the liveness question's one and \
              Cancel's two: {commands:#?}"
         );
-    }
-
-    /// A warden on a port of its own: `/v1/fleet` answers, `/v1/publish` answers with whatever
-    /// `publish` returns (`None` holds the request open for good), and every publish is counted.
-    fn warden_at_start(
-        publish: impl Fn() -> Option<(u16, String)> + Send + Sync + 'static,
-    ) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let publishes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = publishes.clone();
-        let publish = std::sync::Arc::new(publish);
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let (counted, publish) = (counted.clone(), publish.clone());
-                std::thread::spawn(move || {
-                    let mut raw = [0u8; 8192];
-                    let read = stream.read(&mut raw).unwrap_or(0);
-                    let asked = String::from_utf8_lossy(&raw[..read]).to_string();
-                    let (code, body) = match asked.split_whitespace().nth(1).unwrap_or("") {
-                        "/v1/fleet" => {
-                            (200, r#"{"sandboxes":[],"capabilities":["publish"]}"#.into())
-                        }
-                        "/v1/publish" => {
-                            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            match publish() {
-                                Some(answer) => answer,
-                                None => loop {
-                                    std::thread::sleep(Duration::from_secs(3600));
-                                },
-                            }
-                        }
-                        _ => (404, r#"{"error":"no such endpoint"}"#.into()),
-                    };
-                    let _ = stream.write_all(
-                        format!(
-                            "HTTP/1.1 {code} Status\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                        .as_bytes(),
-                    );
-                });
-            }
-        });
-        (port, publishes)
-    }
-
-    /// A once-per-start flag of the test's own, since the real one is the process's.
-    fn fresh_start() -> &'static std::sync::atomic::AtomicBool {
-        Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false)))
-    }
-
-    /// Asks the warden at `port` as a server start would, collecting what the log is given.
-    fn start_asking(
-        asked: &'static std::sync::atomic::AtomicBool,
-        port: u16,
-        quietly_for: Duration,
-    ) -> (
-        Option<std::thread::JoinHandle<()>>,
-        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    ) {
-        let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let log = said.clone();
-        let asking = ask_at_start(
-            asked,
-            crate::warden_client::Warden::at("127.0.0.1", port),
-            "skein-test-fleet".into(),
-            7878,
-            quietly_for,
-            || Ok(()),
-            move |line: &str| log.lock().unwrap().push(line.to_string()),
-        );
-        (asking, said)
-    }
-
-    const RAN: &str = r#"{"state":"ran","ok":true,"said":"published"}"#;
-
-    /// A warden nobody answers at does not hold the server's start, and the log says why it waits.
-    ///
-    /// **What makes this fail**: the ask run on the caller's thread, or its thread joined before
-    /// returning — the start then waits as long as the warden's terminal does.
-    #[test]
-    fn a_warden_that_never_answers_does_not_hold_the_server_start() {
-        let (port, publishes) = warden_at_start(|| None);
-        let (returned, came_back) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = returned.send(start_asking(fresh_start(), port, Duration::from_millis(200)).1);
-        });
-        let said = came_back
-            .recv_timeout(Duration::from_secs(2))
-            .expect("the server start waited on a warden that never answers");
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while said.lock().unwrap().is_empty() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the log never said it was waiting"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert_eq!(publishes.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(
-            *said.lock().unwrap(),
-            vec!["waiting on the warden to approve the port…".to_string()]
-        );
-    }
-
-    /// The published line follows the waiting line only after the person approves.
-    #[test]
-    fn an_ask_a_person_approves_is_waited_on_and_then_announced() {
-        let (port, _) = warden_at_start(|| {
-            std::thread::sleep(Duration::from_millis(800));
-            Some((200, RAN.into()))
-        });
-        let (asking, said) = start_asking(fresh_start(), port, Duration::from_millis(100));
-        asking
-            .expect("the first ask of a start was not made")
-            .join()
-            .unwrap();
-        assert_eq!(
-            *said.lock().unwrap(),
-            vec![
-                "waiting on the warden to approve the port…".to_string(),
-                "the cockpit's port is published — 127.0.0.1:7878 reaches it now.".to_string(),
-            ]
-        );
-    }
-
-    /// One start asks once, however many times it is told to.
-    ///
-    /// **What makes this fail**: the once-per-start flag not consulted, so a second call asks the
-    /// warden again — and a person at its terminal is asked twice about one port.
-    #[test]
-    fn a_server_start_asks_the_warden_exactly_once() {
-        let (port, publishes) = warden_at_start(|| Some((200, RAN.into())));
-        let asked = fresh_start();
-        let (first, _) = start_asking(asked, port, Duration::from_secs(30));
-        let (second, _) = start_asking(asked, port, Duration::from_secs(30));
-        for asking in [first, second].into_iter().flatten() {
-            asking.join().unwrap();
-        }
-        assert_eq!(publishes.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
-
-    /// A mapping the warden found in place is the usual start, and it leaves the log alone.
-    ///
-    /// **What makes this fail**: `already` read as a publish that ran, which announces a mapping
-    /// nobody made at every start.
-    #[test]
-    fn a_mapping_already_in_place_is_asked_about_and_announces_nothing() {
-        let (port, publishes) = warden_at_start(|| {
-            Some((
-                200,
-                r#"{"state":"already","ok":true,"said":"7878:7878/tcp is already published for skein-test-fleet, so nothing was asked and nothing ran"}"#.into(),
-            ))
-        });
-        let (asking, said) = start_asking(fresh_start(), port, Duration::from_secs(30));
-        asking
-            .expect("the first ask of a start was not made")
-            .join()
-            .unwrap();
-        assert_eq!(publishes.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(*said.lock().unwrap(), Vec::<String>::new());
-    }
-
-    /// A refusal is logged as the prompt a person would be shown, naming what the warden said.
-    #[test]
-    fn a_refused_ask_logs_the_prompt_and_is_not_repeated() {
-        let (port, publishes) = warden_at_start(|| {
-            Some((
-                409,
-                r#"{"state":"refused","error":"the person declined"}"#.into(),
-            ))
-        });
-        let asked = fresh_start();
-        let (asking, said) = start_asking(asked, port, Duration::from_secs(30));
-        asking
-            .expect("the first ask of a start was not made")
-            .join()
-            .unwrap();
-        assert!(start_asking(asked, port, Duration::from_secs(30))
-            .0
-            .is_none());
-        let said = said.lock().unwrap();
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(
-            said[0].contains("The warden was asked first: the person declined"),
-            "{said:?}"
-        );
-        assert_eq!(publishes.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
-
-    /// With no warden answering, a start asks nothing and says nothing — today's behaviour.
-    ///
-    /// **What makes this fail**: asking without first seeing a warden there, which turns the
-    /// transport error into a prompt block in the log of every start on a machine with no warden.
-    #[test]
-    fn with_no_warden_a_server_start_asks_nothing_and_says_nothing() {
-        // A port that was just bound and let go, so nothing is listening on it.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let (asking, said) = start_asking(fresh_start(), port, Duration::from_secs(30));
-        asking
-            .expect("the first ask of a start was not made")
-            .join()
-            .unwrap();
-        assert_eq!(*said.lock().unwrap(), Vec::<String>::new());
-    }
-
-    /// A doorway that does not hold the port refuses the ask before the warden is asked (§9.4).
-    #[test]
-    fn a_port_the_doorway_does_not_hold_is_not_asked_for() {
-        let (port, publishes) = warden_at_start(|| Some((200, RAN.into())));
-        let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let log = said.clone();
-        ask_at_start(
-            fresh_start(),
-            crate::warden_client::Warden::at("127.0.0.1", port),
-            "skein-test-fleet".into(),
-            7878,
-            Duration::from_secs(30),
-            || Err("not held".to_string()),
-            move |line: &str| log.lock().unwrap().push(line.to_string()),
-        )
-        .expect("the first ask of a start was not made")
-        .join()
-        .unwrap();
-        assert_eq!(*said.lock().unwrap(), vec!["not held".to_string()]);
-        assert_eq!(publishes.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     /// **The cockpit's supervisor is started one way, and stopped one way** (SKEIN-1202, and

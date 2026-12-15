@@ -177,7 +177,7 @@ function frChecks() {
   const rows = [
     line(sbx.level === "satisfied", sbx.level === "satisfied" ? "The sandbox answers" : `The sandbox: ${sbx.detail || "not answering"}`),
   ];
-  // Information, never a step and never a question (docs/decisions/warden-or-prompt.md).
+  // Information, never a step and never a question (docs/decisions/warden-audits-and-observes.md).
   if (h.warden && h.warden.detail) rows.push(`<span class="frcheck frinfo"><span>·</span> Host warden, optional: ${esc(h.warden.detail)}</span>`);
   return rows.join("");
 }

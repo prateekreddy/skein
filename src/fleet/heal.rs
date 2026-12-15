@@ -86,7 +86,7 @@ pub fn heal_fleet() -> Result<(), String> {
 
 /// The fleet's door would not open, at a server start or a box start (SKEIN-752). Both of those
 /// run [`ensure_fleet_door`] again, so either is the retry; what the line lacked was where to look
-/// first, and that is the doorway's own pane, which [`door_refusal`] names for the same failure.
+/// first, and that is the doorway's own pane.
 pub(super) fn door_not_open(sandbox: &str, e: &str) -> String {
     format!(
         "skein: the cockpit's door is not open in {sandbox} ({e}); a box in this fleet can bind \

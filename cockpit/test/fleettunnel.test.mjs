@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  fleetForgetTunnel, fleetJoinTunnel, fleetJoinTunnelSaid, fleetTunnelOpened, fleetTunnelPrompt,
+  fleetForgetTunnel, fleetForgetTunnelWatched, fleetJoinTunnel, fleetJoinTunnelSaid, fleetTunnelOpened, fleetTunnelPrompt,
   fleetTunnelRow, fleetTunnelWaiting,
 } from "../src/fleetset.mjs";
 
@@ -67,4 +67,22 @@ test("a declined tunnel line is an offer, not a fault (SKEIN-452)", () => {
   assert.notEqual(forgot.tone, "bad", "the forget's still-running ssh");
   assert.equal(fleetForgetTunnel({ tunnel: {} }).tone, "bad", "not knowing is still not a decline");
   assert.equal(fleetForgetTunnel({}), null);
+});
+
+test("a forgotten machine's ssh is watched until nothing answers through it (SKEIN-1515)", () => {
+  // Fails if the line is offered with nowhere to look, if anything but `held: false` ends the wait
+  // (an ssh that cannot reach the machine still holds the port, so `up: false` alone would say an
+  // ssh ended that is still running), or if an ending the server saw loses what it saw.
+  const forgot = fleetForgetTunnel({ tunnel: { ended: false, prompt: tunnel, address: "ssh://agent@mini-01.example.net", local_port: 41900 } });
+  assert.deepEqual(forgot.watch, { address: "ssh://agent@mini-01.example.net", local_port: 41900 });
+  assert.match(forgot.said, /this page notices when it has ended:$/);
+  assert.equal(fleetForgetTunnelWatched({ up: true, held: true }).done, false);
+  assert.equal(fleetForgetTunnelWatched({ up: false, held: true }).done, false, "an ssh to an impostor still runs");
+  assert.equal(fleetForgetTunnelWatched({}).done, false);
+  assert.equal(fleetForgetTunnelWatched(null).done, false);
+  const gone = fleetForgetTunnelWatched({ up: false, held: false, said: "refused" });
+  assert.equal(gone.done, true);
+  assert.equal(gone.tone, "ok");
+  const ended = fleetForgetTunnel({ tunnel: { ended: true, said: "nothing holds 127.0.0.1:41900 for the tunnel to mini-01 any more" } });
+  assert.equal(ended.said, "Its tunnel is closed: nothing holds 127.0.0.1:41900 for the tunnel to mini-01 any more.");
 });
