@@ -781,95 +781,95 @@ cited_by = ["docs/threat-model.md"]
 historical = "`docs/designs/one-outbox.md` §1 and §6 cite the package shim's loop over every box's drop-box as the place its \"already asked\" merge read the courtesy `state`. Slice 7 (SKEIN-1517) removed that loop: the shim now reads only its own box's envelopes and skein's answers in its inbox. The survey is the record of what was there, so there is no line to re-point it at."
 cited_by = ["docs/designs/one-outbox.md"]
 
-["src/box-session.sh:1057"]
+["src/box-session.sh:1013"]
 line = "own_dir() {"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1080"]
+["src/box-session.sh:1036"]
 line = "pin_dir() {"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1207"]
+["src/box-session.sh:1163"]
 line = "seed_paths=(\".gitconfig\" \".bashrc\" \".profile\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1252"]
+["src/box-session.sh:1208"]
 line = "overlay_paths=(\".local\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1377"]
+["src/box-session.sh:1333"]
 line = "login_life() {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/box-session.sh:1572"]
+["src/box-session.sh:1528"]
 line = "merge_login \"$mine\" \"$canon\""
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1804"]
+["src/box-session.sh:1760"]
 line = "data[\"crossSessionInbound\"] = \"accept\""
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1949"]
+["src/box-session.sh:1905"]
 line = "binds+=(--overlay-src \"$HOME/$rel\" --tmp-overlay \"$HOME/$rel\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:1983"]
+["src/box-session.sh:1939"]
 line = "binds+=(--bind-fd \"${state_at##*/}\" \"$HOME/.local/state\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2134"]
+["src/box-session.sh:2090"]
 line = "open_new \"$tmp_at\" skein-start-id && printf '%s\\n' \"$start_id\" >&\"$new_fd\" && land_new =rw || { drop_new; exit 1; }"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2447"]
+["src/box-session.sh:2403"]
 line = "# roots and their checkouts are on (measured: one device number), so a toolchain unpacks at local"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2501"]
+["src/box-session.sh:2457"]
 line = "# npm's. skein reads them off the box's checkout, or takes the owner's choice for the repo, and"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 
-["src/box-session.sh:2681"]
+["src/box-session.sh:2637"]
 line = "binds+=(--remount-ro \"$npm_prefix\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2683"]
+["src/box-session.sh:2639"]
 line = "binds+=(--ro-bind \"$npm_prefix\" \"$npm_prefix\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2929"]
+["src/box-session.sh:2885"]
 line = "{ # the GitHub block"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:2939"]
+["src/box-session.sh:2895"]
 line = "# Measured again on 2026-09-21 it did not: every host tried presented its own real certificate"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/box-session.sh:3047"]
+["src/box-session.sh:3003"]
 line = "binds+=(--ro-bind-fd \"$new_fd\" \"$SSH_AUTH_SOCK\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3261"]
+["src/box-session.sh:3217"]
 line = "# No --unshare-pid: the pid recorded below has to be the pid skein sees from outside, or nsenter has"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3367"]
+["src/box-session.sh:3323"]
 line = "exec bwrap \\"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3420"]
+["src/box-session.sh:3376"]
 line = "export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3430"]
+["src/box-session.sh:3386"]
 line = "export SKEIN_GIT_TOKENS NO_PROXY no_proxy"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3462"]
+["src/box-session.sh:3418"]
 line = "export SKEIN_STATE CLAUDE_CODE_TMPDIR"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3532"]
+["src/box-session.sh:3488"]
 line = "export SKEIN_REPO_TOOLS=\"$repo_tools\" CARGO_INSTALL_ROOT=\"$repo_tools/tools\" \\"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 
