@@ -8,13 +8,12 @@ use super::*;
 /// Each is a file in the turn-state variant's `probe/` under `.skein` (SKEIN-1149).
 /// `probes::every_start_helper_runs_from_the_read_only_plugin` holds every caller to that directory;
 /// this list only says what box A tries to change.
-const START_FILES: [&str; 7] = [
+const START_FILES: [&str; 6] = [
     "shared-home.sh",
     "agent-guide.sh",
     "sync-install.sh",
     "sync-refresh.sh",
     "statusline-command.sh",
-    "box-pane.sh",
     "box-launch.sh",
 ];
 
@@ -32,7 +31,7 @@ const START_FILES: [&str; 7] = [
 /// and the kit is `src/kit/skein-startup.sh`, installed into this fixture fleet as
 /// `fleet::install_launcher` installs them, mode 755 and owned by the uid every box runs as. What
 /// box B runs is the kit, the way `fleet::provision_script` runs it, and then every string in
-/// `probes::start_invocations` — the guide refresh, the screen observer, the shell the agent runs
+/// `probes::start_invocations` — the guide refresh, the shell the agent runs
 /// in, the tracker's install and refresh, and the status line — each the production string.
 ///
 /// **And the shell the agent runs in says, into the box's own store, what became of the agent**
@@ -109,11 +108,9 @@ SKEIN_STARTUP_MARKERS="$m" SKEIN_PROVISION=1 SKEIN_BOX=web-two SKEIN_STORE="$sto
   WORKSPACE_DIR="$tree" bash "$root/.skein/skein-startup.sh" </dev/null >"$m/kit.out" 2>&1
 echo "kit $?"
 cd "$tree" || exit 1
-# The screen observer asks tmux whether the agent's session is up, and keeps watching while it is:
-# pointed at a socket of this fixture's own, where there is none, so it cannot find a real
-# `skein-agent` on the machine's default tmux server and go on observing it after the test.
-# And the launch record's lock (box-launch.sh) and the observer's single-instance lock
-# (box-pane.sh) are taken in this fixture's temp directory, not left in the machine's /tmp
+# Pointed at a tmux socket of this fixture's own, where there is none, so nothing it starts can
+# find a real `skein-agent` on the machine's default tmux server. And the launch record's lock
+# (box-launch.sh) is taken in this fixture's temp directory, not left in the machine's /tmp
 # (SKEIN-1710, SKEIN-1715).
 export SKEIN_TMUX_SOCK="$m/no-server.sock" TMUX_TMPDIR="$m" TMPDIR="$m"
 # What the launch record held after each one, since two of them write it.
@@ -123,15 +120,14 @@ for invocation in "$@"; do
   n=$((n + 1))
   cat "$store/status/web-two.agent.json" >"$m/launch-$n.json" 2>/dev/null
 done
-# The kit's tracker install and the screen observer are detached; give them the time a plant
-# needs to leave its marker (the workshop run below proves they do within it).
+# The kit's tracker install is detached; give it the time a plant needs to leave its marker (the
+# workshop run below proves it does within it).
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  [ "$(ls "$store" | grep -c '^planted-')" -ge 7 ] && break
+  [ "$(ls "$store" | grep -c '^planted-')" -ge 6 ] && break
   sleep 1
 done
-# Nothing this start detached outlives the test: wait for the observer and the kit's tracker install
-# to exit.
-own="^(bash|timeout -k [0-9]+ [0-9]+ bash) $root/\.skein/[^ ]*/(box-pane|sync-install)\.sh"
+# Nothing this start detached outlives the test: wait for the kit's tracker install to exit.
+own="^(bash|timeout -k [0-9]+ [0-9]+ bash) $root/\.skein/[^ ]*/sync-install\.sh"
 for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; done
 "#;
     let names: Vec<String> = START_FILES.iter().map(|n| n.to_string()).collect();
@@ -156,7 +152,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
         let invocations: Vec<String> = named.into_iter().map(|(_, shell)| shell).collect();
         assert_eq!(
             invocations.len(),
-            7,
+            6,
             "the start invocations are not the set this test runs"
         );
         let kit = fs::read_to_string(script("kit/skein-startup.sh")).unwrap();

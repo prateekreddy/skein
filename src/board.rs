@@ -26,9 +26,8 @@ use crate::runtime::valid_runtime;
 use crate::sbx::{box_liveness, git_branch_for, Liveness};
 use crate::signals::{
     classify_message, current_status_detail, current_task, engine_health, engine_limit_line,
-    engine_names_its_turn, engine_stop_line, engine_task, hook_health, is_generic_wait,
-    launch_line, read_pane, screen_health, session_signal, title_activity, title_is_fresh,
-    turn_state, EngineRead, Pause, Screen, StatusFrom, TurnState,
+    engine_stop_line, engine_task, hook_health, is_generic_wait, launch_line, session_signal,
+    turn_state, EngineRead, Pause, StatusFrom, TurnState,
 };
 use crate::util::{first_line, shorten, Name};
 use serde::Serialize;
@@ -140,19 +139,13 @@ pub fn load_views() -> Vec<BoxView> {
                 .unwrap_or_default();
             // Reuse the registry-derived state logic; status (turn-state) is the registry's specific
             // datum, lastSeen is only a fallback when sbx liveness is absent.
-            // Turn-state: the box's own engine where it has a word, and without one the level
-            // observation of the box's screen fused with the hook edges (docs/architecture.md
-            // §2.2). For a box the engine decides, `raw_pane`, `pane` and `level` are all `None`:
-            // its screen is not read (SKEIN-1583). `turn_state` is the one reader:
-            // the session digest and the handoff brief ask it too, so they cannot disagree with this
-            // row about the same box.
+            // Turn-state: what skein's plugin wrote about the box, its engine where it has a word
+            // and its hook edge where it has none, or the launch shell's word that the agent is
+            // gone. The box's screen is not read (SKEIN-1523). `turn_state` is the one reader.
             let TurnState {
-                status: fused,
+                status,
                 blocked_kind,
                 from: status_from,
-                raw_pane,
-                pane,
-                level,
                 engine,
                 launch,
             } = turn_state(&name, &agent);
@@ -160,7 +153,7 @@ pub fn load_views() -> Vec<BoxView> {
                 branch: branch.clone(),
                 dir: dir.clone(),
                 last_seen: r.map(|x| x.last_seen.clone()).unwrap_or_default(),
-                status: fused.unwrap_or_default(),
+                status: status.unwrap_or_default(),
             };
             // Liveness through `box_liveness`, never straight off the `sbx ls` row — for a box in
             // the fleet the two disagree, and the row wins in the worst possible way.
@@ -240,51 +233,9 @@ pub fn load_views() -> Vec<BoxView> {
             });
             // The live "what's it doing now" signal (box-task.sh / journal `next`), then the first
             // line of the prompt that started the turn now running, from the box's engine
-            // (`engine_task`), which is what replaced the terminal title (SKEIN-1583).
-            //
-            // The title's activity text is still the last resort for the two kinds of box the
-            // engine says nothing about the turn for, and each is a screen read left on purpose:
-            //   · a box the engine does not decide (no mod, another runtime): `pane` and `level`
-            //     are its own screen, read by `turn_state`, exactly as before;
-            //   · a session still running a mod from before the prompt was reported
-            //     (`engine_names_its_turn` is false), which the engine decides and so has no
-            //     `pane` here: the observation is read for the title alone, and only while the
-            //     engine says the box is at work. A running session keeps the mod it loaded, so
-            //     this goes when no session predates the field, not when skein is upgraded.
-            // Claude Code writes the running tool there ("Run bash command true"). Only while the
-            // box is busy: the title keeps the finished tool's text, so on an idle box it lies.
-            let task = current_task(&name)
-                .or_else(|| engine_task(&engine))
-                .or_else(|| {
-                    let engine_decided = status_from == StatusFrom::Engine;
-                    if engine_decided && engine_names_its_turn(&engine) {
-                        return None;
-                    }
-                    let (obs, busy) = if engine_decided {
-                        let busy = matches!(
-                            &engine,
-                            EngineRead::Fresh(sig)
-                                if matches!(sig.state.as_str(), "working" | "compacting")
-                        );
-                        (busy.then(|| read_pane(&name)).flatten()?, busy)
-                    } else {
-                        (
-                            pane.clone()?,
-                            level.as_ref().map(|(s, _)| s) == Some(&Screen::Busy),
-                        )
-                    };
-                    // Busy *and* a title this observer watched change recently: the text is a live
-                    // tool description only under both conditions (see PaneObs::title_age). Claude
-                    // only: another runtime's title need not name an activity at all.
-                    //
-                    // `title_is_fresh` rather than the bound spelled out here: the glyph half of
-                    // the title is gated on the same predicate (`title_is_spinning`), and two
-                    // spellings of one rule is how the glyph came to have no gate at all
-                    // (SKEIN-321).
-                    (agent == "claude" && busy && title_is_fresh(&obs))
-                        .then(|| title_activity(&obs.title))
-                        .flatten()
-                });
+            // (`engine_task`). The terminal title it replaced (SKEIN-1583) is not read: a session
+            // whose mod predates the prompt line has no task line from the engine (SKEIN-1523).
+            let task = current_task(&name).or_else(|| engine_task(&engine));
             let mut headline = signal_text.as_deref().and_then(first_line);
             // When the signal is absent or just the generic "waiting for your input", surface the
             // current task instead — so even a tier-0 needs-input row says what it was working on.
@@ -339,21 +290,10 @@ pub fn load_views() -> Vec<BoxView> {
             };
             // Hook-health: never-wired probes, a signal that turned out to be another box's, and
             // sessions still running an older box-side contract, told apart. This used to be
-            // spelled out here while the refusal it discloses lived in `signals.rs`, which is
-            // exactly the drift `pane_usable` was named to stop on the screen half: a signal could
-            // be refused there and announced as healthy here. It is `hook_health` now, beside
+            // spelled out here while the refusal it discloses lived in `signals.rs`, so a signal
+            // could be refused there and announced as healthy here. It is `hook_health` now, beside
             // `signal_is_ours`, so the disclosure cannot be one reason short of the refusal again.
             let hook_health = hook_health(&name, live == Some(Liveness::Running)).to_string();
-            // The other half's health: a box can be perfectly wired for hooks and still be blind to
-            // its own screen (no observer, an observer that stopped, a screen we can't parse), which
-            // is invisible unless we say it. Not for a box the engine decides: its screen is not
-            // read at all, so there is no half to be missing, and "no observer" said of it would
-            // send somebody to reattach a box that is reporting perfectly (SKEIN-1583). Nor for one
-            // the launch record decides: its agent is gone, and no screen was asked (SKEIN-1678).
-            let screen = match status_from {
-                StatusFrom::Engine | StatusFrom::Launcher => "",
-                _ => screen_health(&agent, &name, &raw_pane, live == Some(Liveness::Running)),
-            };
             // Whether skein's mod is reporting from inside the session, said quietly on the row.
             let running = live == Some(Liveness::Running);
             let engine_health = engine_health(&name, &agent, &engine, launch.as_ref(), running);
@@ -402,7 +342,6 @@ pub fn load_views() -> Vec<BoxView> {
                 pause,
                 blocked_kind: blocked_kind.to_string(),
                 hook_health,
-                screen_health: screen.to_string(),
                 status_from: status_from.key().to_string(),
                 engine_health: engine_health.to_string(),
                 engine_seen,
@@ -494,8 +433,8 @@ fn outcome_line(state: &str, reason: Option<&str>) -> String {
 /// (`signals::engine_turn_state`) while its process is up, `stale` when it is not, and `unknown`
 /// when the engine says nothing.
 ///
-/// Never the row's `state`, which falls back to the screen and the hook edges, and which for a box
-/// whose engine went quiet used to read as idle (SKEIN-1580): a rollout restart decided on an
+/// Never the row's `state`, which falls back to the plugin's hook edges, and which for a box whose
+/// engine went quiet used to read as idle (SKEIN-1580): a rollout restart decided on an
 /// inference cuts off a turn. Here rather than in `fleet::idle` because the two readings it joins,
 /// liveness and the engine, are both ones this module already makes for every row.
 pub fn engine_state(name: &str) -> String {
@@ -564,12 +503,12 @@ pub struct BoxView {
     pub task: Option<String>,
     /// why the turn ended (the fork-detector) — lets the inbox rank and label the asks.
     pub pause: Pause,
-    /// which dialog is blocking, when the box's own screen says one is: `permission` | `question` |
-    /// `trust` | `auth`. Empty when nothing blocks, or when no screen observation was available —
-    /// each wants a different move from you, so the row names it instead of saying "decision".
+    /// which dialog is blocking, when the box's engine says one is: `permission` | `question`. Empty
+    /// when nothing blocks, or when the engine is not the source — each wants a different move from
+    /// you, so the row names it instead of saying "decision".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub blocked_kind: String,
-    /// probe wiring health, and the hook half's answer to [`screen_health`](crate::signals::screen_health):
+    /// probe wiring health:
     /// "" = fine; "never" = the sandbox is Running but no probe has EVER reported (no heartbeat, no
     /// status file) — hooks dark for this box; "misfiled" = a signal IS there under this box's name
     /// and says it is a different box's, so it was refused; "stale" = the session predates the
@@ -581,10 +520,8 @@ pub struct BoxView {
     /// until this existed the second rendered as the first.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hook_health: String,
-    /// the *other* half's health — whether this box's own screen is being read, and if not why:
-    /// Where the displayed state came from: `screen`, `edge`, or `edge-ahead`. See
-    /// [`crate::signals::StatusFrom`] — the last one is a healthy observer whose reading lost to a
-    /// newer edge, which nothing disclosed before it existed.
+    /// Where the displayed state came from: `engine`, `edge` or `launcher`. See
+    /// [`crate::signals::StatusFrom`].
     pub status_from: String,
     /// Whether skein's mod is reporting for this box: "" | "absent" | "stale". See
     /// [`crate::signals::engine_health`]. Quiet by design: a box without the mod is a box on the
@@ -607,11 +544,6 @@ pub struct BoxView {
     /// start refused before it had one, and otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<crate::fleet::StartView>,
-    /// "" | "none" | "corrupt" | "stale" | "unreadable" | "unsupported" | "newer" | "misfiled". See
-    /// [`screen_health`]. Without it,
-    /// falling back to hook-only turn state looks exactly like everything working.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub screen_health: String,
     /// This sandbox is not a box skein placed — so skein can see it, and can do nothing with it.
     ///
     /// Two kinds land here and they need no telling apart: a sandbox someone created with `sbx`

@@ -34,16 +34,16 @@ pub(super) fn box_runner(program: &str) -> Command {
 /// The box-script locks in the machine's `/tmp` written since `since` that this run's own temp
 /// directory `own_tmp` holds no twin of, by file name (SKEIN-1812).
 ///
-/// The names are the two `${TMPDIR:-/tmp}` locks skein's box scripts take: box-pane.sh's
-/// `skein-pane.<box>.lock` and box-launch.sh's `skein-launch.<box>.lock`. `/tmp` literally, not
-/// `temp_dir()`, because that literal is the scripts' fallback.
+/// The name is the `${TMPDIR:-/tmp}` lock skein's box scripts take: box-launch.sh's
+/// `skein-launch.<box>.lock` (box-pane.sh took `skein-pane.<box>.lock` until SKEIN-1523 removed
+/// it). `/tmp` literally, not `temp_dir()`, because that literal is the scripts' fallback.
 ///
 /// **Three things it must not be fooled by, and the rule each one is answered by:**
 /// * a lock left before this run — `web-main` and the rest are on this machine from runs that
 ///   predate the fix — is older than `since`;
-/// * this box's own observer, the real one running beside the suite, holds a lock under the box's
+/// * this box's own agent, the real one running beside the suite, holds a lock under the box's
 ///   name, which is never a fixture's and is not rewritten by this run;
-/// * another run of this suite, on code without the pin, writing `/tmp/skein-pane.web-main.lock` in
+/// * another run of this suite, on code without the pin, writing `/tmp/skein-launch.web-main.lock` in
 ///   the same second: a run that pinned its own has the twin in `own_tmp`, so a fresh lock in `/tmp`
 ///   with a twin here is that other run's, and one without is this run's.
 pub(super) fn box_locks_left_in_tmp(since: std::time::SystemTime, own_tmp: &Path) -> Vec<String> {
@@ -54,8 +54,7 @@ pub(super) fn box_locks_left_in_tmp(since: std::time::SystemTime, own_tmp: &Path
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let lock = (name.starts_with("skein-pane.") || name.starts_with("skein-launch."))
-                && name.ends_with(".lock");
+            let lock = name.starts_with("skein-launch.") && name.ends_with(".lock");
             let fresh = e
                 .metadata()
                 .and_then(|m| m.modified())
@@ -599,13 +598,13 @@ impl Fleet {
         });
         // **The box's temp directory is this fixture's** (SKEIN-1812). A real box has `/tmp` bound
         // to its own `$root/tmp` (`--bind-fd "${tmp_at##*/}" /tmp`, after the block lifted here),
-        // and the scripts it runs take their locks there: box-pane.sh's `skein-pane.<box>.lock`,
-        // box-launch.sh's `skein-launch.<box>.lock`, each under `${TMPDIR:-/tmp}`. That bind is not
+        // and the scripts it runs take their locks there: box-launch.sh's `skein-launch.<box>.lock`,
+        // under `${TMPDIR:-/tmp}`. That bind is not
         // reproduced, because this fixture lives under the machine's `/tmp` and would vanish behind
         // it; so `$TMPDIR` is pointed here instead, and a probe that names its own still wins. Left
-        // unset, every box script run through here took `/tmp/skein-pane.web-main.lock`, shared by
-        // every run of this suite on the machine, and a second observer of `web-main` anywhere on
-        // it exited silently (the SKEIN-363 shape). [`Fleet::box_tmp`] says why it is checked.
+        // unset, every box script run through here took its lock in `/tmp`, shared by every run of
+        // this suite on the machine, and a second screen observer of `web-main` anywhere on it
+        // exited silently (the SKEIN-363 shape). [`Fleet::box_tmp`] says why it is checked.
         let box_tmp = self.box_tmp();
         fs::create_dir_all(&box_tmp).unwrap();
         format!(

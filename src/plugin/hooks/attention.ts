@@ -436,8 +436,8 @@ async function write($: EngineInterface, held: SkeinAttention, seen: string): Pr
     seen,
     detail: held.detail,
     stop: held.stop,
-    // Left out, not written empty, for what a session held from before this field: the cockpit
-    // reads its absence as a mod that does not report the prompt (`signals::engine_names_its_turn`).
+    // Left out, not written empty, for what a session held from before this field: the host reads
+    // its absence as a mod that does not report the prompt, and shows no task line from it.
     prompt: held.prompt,
     agent: held.agent,
     limit: held.limit,

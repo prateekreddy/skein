@@ -254,8 +254,8 @@ pub fn begin(id: &str, command: &str) -> Result<Look, String> {
         .stderr(Stdio::piped());
     // **Not in a group of its own, and not registered for interrupt forwarding** — the two are
     // the same decision, and `util::run_bounded` takes the opposite one. An act is allowed to leave
-    // work behind: skein's own box observer is a `setsid` started under an act precisely so it
-    // outlives it, so ending an act's group would kill the daemons acts exist to start. This child
+    // work behind: a `setsid` started under an act is started precisely so it outlives it, so
+    // ending an act's group would kill the daemons acts exist to start. This child
     // therefore stays in skein's own group, where a terminal's Ctrl-C already reaches it without
     // anything here forwarding anything. Nothing in `util`'s table is ever this pid: it holds only
     // groups `run_bounded` created, so the handler can never signal the group skein is in.
@@ -583,10 +583,9 @@ mod tests {
     ///
     /// **The grandchild is killed HERE, and not by `begin`** (SKEIN-912). The same defect at the
     /// warden's `bounded` was fixed in the production code, because a wedged command is nobody's
-    /// intention; this site is the opposite case. An act is *allowed* to leave work behind — skein's
-    /// own box observer is a `setsid` under an act (`runtime::pane_observer_start`) and exists precisely to
-    /// outlive it — so a `begin` that ended its child's process group would kill the daemons acts
-    /// are for. What was wrong was not the grandchild but this test's silence about it: a `sleep 30`
+    /// intention; this site is the opposite case. An act is *allowed* to leave work behind — a
+    /// `setsid` under an act exists precisely to outlive it — so a `begin` that ended its child's
+    /// process group would kill the daemons acts are for. What was wrong was not the grandchild but this test's silence about it: a `sleep 30`
     /// after every run made `tests/ui/harness/leaks.mjs` red for thirty seconds and green after, and
     /// a check whose verdict depends on how fast you type teaches its readers to re-run until green.
     /// So the script writes down what it started and the test ends exactly that pid — never a

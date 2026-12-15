@@ -96,21 +96,14 @@ writing.
 
 Therefore: **no displayed state may rest on an edge alone *without saying so*.**
 
-The absolute form was wrong and the shipped code is right. `fuse_status` has four rules and three
-display an edge with no level behind it: no level observation at all, an unrecognised screen, and a
-newer edge carrying an outcome. Each is correct — showing nothing would be worse, and the third is
-the fresher observation winning. What makes it honest is **provenance, rendered**: `hooks only`,
-`screen lost`, `screen unread`. A runtime with no screen grammar runs on edges by design, and the
-display says so. The law is about disclosure, not grounding.
-
-The third case had no disclosure at all until it was given one, and its absence is instructive: the
-other two are visible *because the observer is broken*, so the screen-health flag names them for
-free. A newer edge wins with the observer perfectly healthy — the flag is empty precisely because
-the screen is being read — so the row showed an edge-derived state and said nothing anywhere.
-`fuse_status` returns a provenance of its own now (`StatusFrom::EdgeAheadOfScreen`) and the row
-carries an `unconfirmed` caveat, which clears when the next sample confirms or corrects it. It is
-not a fault: showing the event at once is the whole point of the rule. It is a state nothing had
-yet seen.
+The absolute form was wrong, and so, for turn state, was the level half. The screen observer was
+the level signal that cleared what no edge cleared, and fusing its verdict with the hook edge took
+four rules, three of which displayed an edge with no level behind it, each disclosed by a provenance
+on the row. It is gone (SKEIN-1523): turn state is written by skein's plugin alone, and its mod
+hears from inside the engine the moments the edges missed — a prompt answered, a dialog dismissed, a
+turn interrupted — while the shell that ran the agent says when its process is gone. Where the mod
+says nothing, the row is on the plugin's command-hook edge, and says so (`status_from` `edge`, and
+`engine_health` `absent`). The law is about disclosure, not grounding.
 
 And the keying rule is its
 own bug: turn state keyed by box but written by session let any helper process overwrite the agent's
@@ -157,39 +150,26 @@ in its definition.
 
 **A signal's value is five-valued, not two**: `value | none | stale | unreadable | unsupported`.
 "Could not observe" is not "observed absent", and collapsing them is what drives spurious action.
-`none` — no observer was ever started, so reattach — is not `stale`, which is observations having
-stopped; the shipped code distinguishes them and an earlier draft of this document did not.
+`none` — nothing was ever written — is not `stale`, which is observations having stopped; the
+engine's `EngineRead::Absent` and `EngineRead::Stale` keep them apart.
 
-**Fusion, defined** — because §13 mandates a scenario matrix for it and an earlier draft never said
-what it was. Given a level observation `(screen, t_level)` and an edge `(status, t_edge)`:
+**Turn state, defined** (SKEIN-1523, which removed the fusion of a screen observation with the hook
+edge that stood here, and its five rules). In order, the first that has a word decides:
 
-1. no level observation → the edge
-2. level is `Unknown` → the edge
-3. `t_edge > t_level + 1` **and** the edge is an *outcome* (blocked, needs-input, needs-decision,
-   error, ended, done, waiting) → the edge; the fresher observation wins. The `+1` is a deliberate
-   one-second tie-break, not a `>`.
-4. level is `Dead` **and** the edge is `done` → `done` — a human-set outcome a screen cannot
-   contradict. The edge wins here *without* being newer, which is why this is its own rule.
-5. otherwise → the level, mapped to a displayed state
+1. **the launch record**, from the shell that ran the agent: an exit, a session closed under it, or
+   a CLI never found, with nothing written by a session since → `ended`, provenance `launcher`;
+2. **the engine's own word**, through skein's mod: a Claude box running it writes the state its
+   engine is in, entered on the event itself (a permission a person must answer, a question opened,
+   a turn's end and why), with a heartbeat. Fresh, that state is shown; stale, it is `ended` if that
+   was its last word and `not-reporting` otherwise; provenance `engine`. It is not an edge: the
+   heartbeat makes it re-readable and self-healing, which is what a level is, and a session that dies
+   is seen to stop. Its six things are declared on `signals::EngineSignal` (SKEIN-1360);
+3. **the plugin's command-hook edge**, as written, with a busy claim past its age dropped →
+   provenance `edge`. This is the disclosure the law asks for: a box here is one whose mod is not
+   reporting, and the row says that too (`engine_health`).
 
-Rule 3's outcome list is load-bearing: a *progress* edge must never override a level, or a stale hook
-re-latches the bug this primitive exists to prevent.
-
-**Above fusion, the engine's own word, while it is still speaking.** A Claude box running skein's
-mod writes the state its engine is in, entered on the event itself (a permission a person must
-answer, a question opened, a turn's end and why), with a heartbeat. While the heartbeat is fresh
-that state is shown, with provenance `engine`, and fusion is not consulted; past it, or with no
-such signal, fusion decides as above. It is not an edge in fusion's sense: the heartbeat makes it
-re-readable and self-healing, which is what a level is, and a session that dies is seen to stop.
-Its six things are declared on `signals::EngineSignal` (SKEIN-1360).
-
-**Where the disclosure law is currently violated, and it is rule 3.** Provenance is a *separate*
-function from fusion — it reports `hooks only`, `screen lost`, `screen unread` on its own conditions.
-Rules 1, 2 and 4 land on one of those, so they disclose. **Rule 3 does not**: the screen is fresh and
-readable, provenance returns empty, the badge renders nothing, and the board shows a state derived
-solely from an edge while saying so nowhere. An earlier revision cited provenance as the reason the
-relaxed law was safe; that is true of three rules and false of the one it leaned on. **Rule 3 needs a
-provenance value of its own** — the law is right, and the code does not yet meet it here.
+The screen is not read. What it alone used to say, and what is lost or said elsewhere, is listed in
+docs/inventory.md §9.1.
 
 **The Gate contract.** Every signal's observation is mediated by a gate that provides: single-flight
 (concurrent askers share one observation), serve-stale-refresh-behind (the last good value is
@@ -2418,7 +2398,7 @@ Each is a specific way this codebase has previously accumulated debt.
 - **Every check has a test that it fails when the thing is absent.** A check that passes
   unconditionally is worse than no check: it makes a broken system report as healthy.
 - **Every check has a test for `unknown`** — that an unreachable source reports rather than drives.
-- **Signal fusion is a scenario matrix**, including every missing-edge case.
+- **Turn state is a scenario matrix**, including every missing-signal case.
 - **Anything the UI computes is a pure function tested in node.** The build step (§11.7) is what makes
   this possible.
 - **Browser tests run in a box.** Correcting the first draft: this was fixed, and
@@ -2497,7 +2477,7 @@ trust boundary needs to be able to answer:
 |---|---|---|
 | `state` | the volume: **declared, requested, artifact, recorded** — and the different rule each carries (sole writer / lock protocol / box-writable / read-only bind); schema; generation stamp | — |
 | `source` | `enter`, `socket`, `file`, `http` | — |
-| `signal` | kinds, freshness, budgets, cadence, gates, fusion | `source`, `state` |
+| `signal` | kinds, freshness, budgets, cadence, gates, turn state | `source`, `state` |
 | `operation` | desired, tri-state check, recipe, doer, DAG, leases | `state`, `signal` |
 | `act` | streaming interactions; emits edges; reports outcomes | `source`, `signal`, `state` |
 | `warden-client` | protocol, operation ids | `operation` |

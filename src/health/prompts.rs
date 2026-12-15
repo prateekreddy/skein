@@ -5,8 +5,9 @@
 //! and hands the box the fleet's login (`box-session.sh`), so a box that asks either one is a box
 //! where one of those steps did not land, and the person needs the line that clears it, not a
 //! state on a row. Both come before Claude Code loads skein's mod, so the engine cannot say them;
-//! until this they were known only from the screen (`signals::classify_claude`'s `Blocked::Trust`
-//! and `Blocked::Auth`), which SKEIN-1583 is to stop reading.
+//! until this they were known only from the screen (the grammar's `Blocked::Trust` and
+//! `Blocked::Auth`), which SKEIN-1523 stopped reading, so these checks are now the only place
+//! either is said.
 //!
 //! What is read instead is the boot record the kit writes at every start (`skein-startup.sh`):
 //! `agent_trust` and `agent_login`, read inside the box, as the box, from the two files Claude

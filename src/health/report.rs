@@ -761,9 +761,9 @@ pub fn health_report() -> HealthReport {
         uncovered_boxes,
         uncapped_boxes,
     } = box_faults(load_views(), &mut probes, &mut memory);
-    // Deliberately NOT reported here: a box on hook-only turn state (see `screen_health`) is not
-    // unhealthy — it degrades to exactly its pre-observer behaviour. Nagging in the environment
-    // banner would be crying wolf; the caveat belongs on the row and tab it applies to.
+    // Deliberately NOT reported here: a box on hook-only turn state (its mod not loaded, the row's
+    // `engine_health`) is not unhealthy — it degrades to exactly its pre-mod behaviour. Nagging in
+    // the environment banner would be crying wolf; the caveat belongs on the row it applies to.
     let cover = cover_health(&uncovered_boxes);
     // Behind the same 30s gate the resources overlay reads, so a doctor run and an open cockpit
     // cost one measurement between them.

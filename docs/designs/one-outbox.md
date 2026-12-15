@@ -68,7 +68,7 @@ prompts and rule asks (`src/queue.rs:292`). Four modules each carry their own co
   `resources.json`, `usage.json`, `repo.json`, `jobs.json`, `machines.json` and `remote/` into it.
   Every one of these is a level that skein rewrites on its tick. This is the item's per-box signal
   directory for skein-to-box signals, and it needs no new mechanism.
-* **Box-to-skein signals** (`status/<box>.mod.json`, `.pane.json`, `sessions/<box>.json`,
+* **Box-to-skein signals** (`status/<box>.mod.json`, `sessions/<box>.json`,
   `tasks/<box>.json`) live in the repo's shared store. Any box of the repo can write any of them,
   so a box's identity there is a field inside the file, checked by `signals::signal_is_ours`.
 
@@ -88,9 +88,9 @@ Each place below is a contract written as prose and read back with a regex:
    (`src/mailbox.rs:673`), so a reword of the owner's wording was a protocol change. Slice 1 made
    the fields the protocol and the sentence only what a person reads.
 
-The screen grammar (`signals::classify_claude`) and the last-message reading
-(`signals::classify_message`) also read text, but they read the agent's screen, not a request. The
-engine's own signal is replacing them (architecture §2.2), and they are out of scope here.
+The last-message reading (`signals::classify_message`) also reads text, but it reads the agent's
+narrative, not a request, and is out of scope here. The screen grammar that read the agent's screen
+went in SKEIN-1523.
 
 ## 2. The target shape
 

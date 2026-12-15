@@ -448,6 +448,7 @@ fn forget_box_files(store: &Path, name: &str) {
             .join(format!("{name}.json")),
         store.join("sessions").join(format!("{name}.json")),
         store.join("status").join(format!("{name}.json")),
+        // What the screen observer left before SKEIN-1523 removed it.
         store.join("status").join(format!("{name}.pane.json")),
         store.join("status").join(format!("{name}.mod.json")),
         store.join("status").join(format!("{name}.agent.json")),
@@ -966,8 +967,7 @@ use crate::runtime::AGENT_CLI_WAIT_SECS;
 
 /// The shell that finds or creates a box's agent session — **one spelling for the attach and for
 /// the reopen**, so a session the Update pane reopens is started exactly as a reconnect would start
-/// it: the same resume command, the same instruction refresh, the same observer and the same tmux
-/// settings. Two copies of this would be two places for "how an agent session starts" to disagree.
+/// it: the same resume command, the same instruction refresh and the same tmux settings. Two copies of this would be two places for "how an agent session starts" to disagree.
 fn agent_session_shell(
     place: &crate::place::Place,
     name: &str,
@@ -1021,7 +1021,6 @@ fn agent_session_shell(
     // names are identical across boxes, so without the socket two boxes would both find a live
     // `skein-agent` on the sandbox's one server and attach to each other's.
     let tmux = place.tmux();
-    let observer = pane_observer_start(tmux_name, place.tmux_sock());
     let configure = TMUX_CONFIGURE.replace("tmux ", &format!("{tmux} "));
     // **A missing CLI is waited for before it is called missing** (SKEIN-1413). Every box runs the
     // sandbox's one copy, and an install into it (`skein_npm_install`) can leave it missing for a
@@ -1052,7 +1051,6 @@ fn agent_session_shell(
          if ! command -v tmux >/dev/null 2>&1; then echo 'skein: tmux is required for durable sessions but is missing; recreate this box or install tmux'; exit 1; fi; \
          created=0; if ! {tmux} has-session -t {tmux_name} 2>/dev/null; then {instruction}; {tmux} new-session -d -s {tmux_name} {command}; created=1; fi; \
          if [ \"$created\" = 1 ]; then {tmux} set-option -t {tmux_name} @skein-agent-contract {TMUX_AGENT_CONTRACT}; fi; \
-         {observer} \
          {configure}{last}"
     )
 }
@@ -2856,15 +2854,6 @@ mod tests {
             }
         }
 
-        // The observer runs its own tmux commands in a detached process, so it needs the socket too
-        // — otherwise turn state for this box would be read off a neighbour's pane.
-        assert!(
-            attach_argv(&crate::util::Name::new("thing-x").unwrap(), "/d")
-                .last()
-                .unwrap()
-                .contains("SKEIN_TMUX_SOCK='/boxes/thing-x/session.sock'")
-        );
-
         forget_place("thing-x");
         env::remove_var("SKEIN_HOME");
     }
@@ -3484,8 +3473,7 @@ mod tests {
             fs::write(path, body).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
         };
-        // The two helpers only: with the whole plugin there the shell would also start the screen
-        // observer, detached, and this test is not about it.
+        // The two helpers the guard runs, and no more of the plugin.
         let probe = fleet.join(".skein/plugin-turn-state/probe");
         script(&probe.join("box-launch.sh"), crate::probes::PROBE_LAUNCH_SH);
         script(&probe.join("box-self.sh"), crate::probes::BOX_SELF_SH);

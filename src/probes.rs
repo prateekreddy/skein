@@ -46,11 +46,6 @@ const SYNC_ORGANISING_MD: &str = include_str!("store/sync/work-tracking.organisi
 const SYNC_TROUBLESHOOTING_MD: &str = include_str!("store/sync/work-tracking.troubleshooting.md");
 
 const PROBE_STATUS_SH: &str = include_str!("probe/box-status.sh");
-// box-pane.sh: NOT hook-driven. Started detached by the attach command (see agent_attach_argv)
-// and it outlives the attach, because the states it exists to catch — a crashed agent, a trust
-// prompt before any session exists, a dialog dismissed with esc — are exactly the ones where no
-// hook will ever fire. Its output is the level half of turn-state (see read_pane/classify_pane).
-pub(crate) const PROBE_PANE_SH: &str = include_str!("probe/box-pane.sh");
 // box-launch.sh: run by the shell that runs the agent (`runtime::guarded_agent_command`), before
 // the agent's command and when it returns: an agent that never started or exited has no session
 // to fire a hook (SKEIN-1678).
@@ -150,12 +145,11 @@ fn statusline_cmd() -> String {
 /// the turn-state variant's [`PLUGIN_PROBE_DIR`]. A helper left in the store is one a
 /// sibling box can rewrite and this box then runs as it starts.
 /// `every_start_helper_runs_from_the_read_only_plugin` holds every caller to this list.
-fn start_helpers() -> [(&'static str, &'static str); 5] {
+fn start_helpers() -> [(&'static str, &'static str); 4] {
     [
         ("sync-install.sh", SYNC_INSTALL_SH),
         ("sync-refresh.sh", SYNC_REFRESH_SH),
         ("statusline-command.sh", STATUSLINE_SH),
-        ("box-pane.sh", PROBE_PANE_SH),
         ("box-launch.sh", PROBE_LAUNCH_SH),
     ]
 }
@@ -185,10 +179,6 @@ pub fn start_invocations_under(fleet_root: &str) -> Vec<(&'static str, String)> 
                 &crate::runtime::plugin_dir_under(fleet_root),
                 &crate::runtime::box_guide_under(fleet_root),
             ),
-        ),
-        (
-            "the attach shell's screen observer",
-            crate::runtime::pane_observer_start("skein-agent", ""),
         ),
         // The guard itself, around a stand-in for the agent's command that fails as an agent that
         // cannot start does: the guard is what runs `box-launch.sh`, whatever it is wrapped round.
@@ -338,7 +328,6 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
     fs::create_dir_all(&bin).map_err(|e| format!("mkdir {}: {e}", bin.display()))?;
     for (file, body) in [
         ("box-status.sh", PROBE_STATUS_SH),
-        ("box-pane.sh", PROBE_PANE_SH),
         ("box-task.sh", PROBE_TASK_SH),
         ("box-diff.sh", PROBE_DIFF_SH),
         ("box-journal.sh", PROBE_JOURNAL_SH),
@@ -1787,41 +1776,6 @@ mod tests {
         assert!(read > 5, "read only {read} tool names out of the rules");
     }
 
-    /// The launcher exports `SKEIN_TMUX_SOCK`; the observer has to read it.
-    ///
-    /// It did not, and nothing said so: `pane_observer_start` set the variable, `box-pane.sh` used
-    /// bare `tmux`, and in a fleet box that reaches the sandbox's default socket — which does not
-    /// exist. The first tick got `error connecting to /tmp/tmux-1000/default`, read the empty answer
-    /// as "the agent's window is gone", wrote one dead observation and exited. Every fleet box then
-    /// had a stale sample and the board said "screen lost" for all of them, permanently.
-    ///
-    /// A contract between a shell string and a shell script has no compiler behind it, so this is
-    /// the only thing that can hold the two halves together.
-    #[test]
-    fn the_screen_observer_reads_the_socket_its_launcher_exports() {
-        let launcher =
-            crate::runtime::pane_observer_start("skein-agent", "/boxes/web-main/session.sock");
-        assert!(
-            launcher.contains("SKEIN_TMUX_SOCK='/boxes/web-main/session.sock'"),
-            "the launcher must name the box's own tmux server: {launcher}"
-        );
-        assert!(
-            PROBE_PANE_SH.contains("SKEIN_TMUX_SOCK"),
-            "box-pane.sh must READ what the launcher exports, or it talks to the wrong tmux server \
-             and reports every box's agent as gone"
-        );
-        assert!(
-            PROBE_PANE_SH.contains("tmux -S \"$SKEIN_TMUX_SOCK\""),
-            "and it must use it as tmux's socket, not merely mention it"
-        );
-        // A box that IS its own sandbox has no socket, and must keep the bare call.
-        let alone = crate::runtime::pane_observer_start("skein-agent", "");
-        assert!(
-            !alone.contains("SKEIN_TMUX_SOCK"),
-            "a legacy box's tmux is the only one there: {alone}"
-        );
-    }
-
     /// A checkout the way the kit leaves one whose repo tracks `.claude/`: a `.claude` directory of
     /// its own, with only `skein/` linked to the store's (SKEIN-1053). Beside the store and never
     /// containing it, so a probe finds the store through the link — and a probe that took the
@@ -1921,310 +1875,10 @@ mod tests {
         std::env::remove_var("SKEIN_HOME");
     }
 
-    /// **A screen observation must be the box's own, and the reader must be able to check.**
-    ///
-    /// The same identity trap as the test above, in the one signal where getting it wrong is
-    /// invisible. `box-status.sh` misfiled makes a box report *nothing* — a hole you can see. A
-    /// screen observation misfiled is well-formed, fresh, and classifies perfectly, so it renders
-    /// as that box's turn state with nothing to mark it: a box that needs you reads as busy, or
-    /// the reverse, and the board looks entirely normal.
-    ///
-    /// The residue is on disk and it is unambiguous. Five separate repo stores under
-    /// `~/.skein/repos/*/store/.claude/status/` each hold a `skein-fleet.pane.json` — `skein-fleet`
-    /// is `config::default_fleet_sandbox`, the SANDBOX's name, and no box has ever been called
-    /// that. All five were written within five minutes of one another on 2026-08-04, one per box,
-    /// each `dead:1` with an empty title. That is every box in the shared sandbox falling through
-    /// `${SKEIN_BOX:-${SANDBOX_VM_ID:-...}}` to the sandbox's name at once (`wrap` in
-    /// src/place/argv.rs describes the same event from the launcher's side).
-    ///
-    /// Two halves, and the test drives both, because each covers what the other cannot:
-    ///   · the probe refuses to write when it cannot establish which box it is in — which fixes
-    ///     new observations but says nothing about a file already on disk;
-    ///   · the observation names its box, so the reader can refuse one that names someone else —
-    ///     which is the only thing that helps when the writer was some other, older probe.
-    #[test]
-    fn a_screen_observation_is_filed_under_its_own_box_and_says_which() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let _g = env_lock();
-        // Nothing in this process reads the fleet root: each run below names its own, so which
-        // world the observer is in is this fixture's. Cleared so a previous holder of the lock
-        // does not hand its root on to anything that might.
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-        let home = tempdir();
-        // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
-        // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
-        std::env::set_var("SKEIN_HOME", &home);
-        let store = home.join("store").join(".claude");
-        ensure_store(&store).unwrap();
-        let script = store.join("skein").join("bin").join("box-pane.sh");
-        let project_dir = checkout_linked_to(&store);
-        let status = store.join("status");
-
-        // A stub tmux that fails, which is what the script sees when the agent's window is gone.
-        // That path writes exactly one observation and exits, so the script terminates on its own
-        // and the test needs no tmux server, no timeout and no kill — and it is still the real
-        // `write_obs`, which is where the box's name has to appear.
-        let bin = home.join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        let stub = bin.join("tmux");
-        fs::write(&stub, "#!/bin/sh\nexit 1\n").unwrap();
-        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!(
-            "{}:{}",
-            bin.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
-
-        // Two roots, one with skein's launcher installed and the attach's SKEIN_TMUX_SOCK, one with
-        // neither, both this fixture's. Neither decides who the observer is: SKEIN_BOX does
-        // (`skein_box_name` in box-self.sh). The second was a box alone in its VM until the per-VM
-        // model went (SKEIN-1513).
-        let shared_root = home.join("shared-sandbox");
-        fs::create_dir_all(shared_root.join(".skein")).unwrap();
-        fs::write(shared_root.join(".skein/box-session.sh"), "#!/bin/sh\n").unwrap();
-        let legacy_root = home.join("per-vm-sandbox");
-        fs::create_dir_all(&legacy_root).unwrap();
-        let run = |skein_box: Option<&str>, shared: bool| {
-            let mut c = box_shell(&home);
-            c.arg(&script)
-                .arg("skein-agent")
-                .env("PATH", &path)
-                .env("CLAUDE_PROJECT_DIR", &project_dir)
-                // What every box in one sandbox agrees on, and why it is not an identity.
-                .env("SANDBOX_VM_ID", "skein-fleet")
-                .stdin(Stdio::null());
-            match skein_box {
-                Some(b) => c.env("SKEIN_BOX", b),
-                None => c.env_remove("SKEIN_BOX"),
-            };
-            if shared {
-                c.env("SKEIN_FLEET_ROOT", &shared_root)
-                    .env("SKEIN_TMUX_SOCK", "/no/such/session.sock");
-            } else {
-                c.env("SKEIN_FLEET_ROOT", &legacy_root)
-                    .env_remove("SKEIN_TMUX_SOCK");
-            }
-            let out = c.output().expect("run box-pane.sh");
-            assert!(out.status.success(), "box-pane.sh exited {:?}", out.status);
-            out
-        };
-        let obs = |name: &str| -> Option<crate::signals::PaneObs> {
-            let p = status.join(format!("{name}.pane.json"));
-            serde_json::from_str(&fs::read_to_string(p).ok()?).ok()
-        };
-
-        // 1. The box says who it is. That name is the filename AND it is inside the file.
-        run(Some("alpha"), true);
-        // Its single-instance lock is taken in the temp directory `box_shell` gives the script,
-        // so the run leaves nothing on the machine's /tmp (SKEIN-1715). Fails if the lock goes
-        // back to a fixed `/tmp`.
-        let lock = home.join(".box-script/tmp/skein-pane.alpha.lock");
-        assert!(
-            lock.exists(),
-            "the observer's lock was not taken in the test's own temp directory, {}",
-            lock.display()
-        );
-        let alpha = obs("alpha").expect("alpha wrote no observation");
-        assert_eq!(
-            alpha.box_name, "alpha",
-            "the observation must name the box it is about, or the filename is a claim nothing \
-             can check"
-        );
-
-        // 2. A shared sandbox with no SKEIN_BOX: the old chain would have written
-        //    `skein-fleet.pane.json` here, over whatever was already there. Nothing is written.
-        run(None, true);
-        assert!(
-            !status.join("skein-fleet.pane.json").exists(),
-            "a box with no identity filed its screen under the sandbox's name — the 2026-08-04 \
-             residue, reproduced"
-        );
-        let host = String::from_utf8_lossy(
-            &Command::new("hostname")
-                .output()
-                .map(|o| o.stdout)
-                .unwrap_or_default(),
-        )
-        .trim()
-        .to_string();
-        if !host.is_empty() {
-            assert!(
-                !status.join(format!("{host}.pane.json")).exists(),
-                "and not under the hostname either, which in a shared sandbox is the same trap"
-            );
-        }
-
-        // 3. No SKEIN_BOX and no launcher: nothing is written either. Fails if box-self.sh's
-        //    per-VM arm is put back, which took the sandbox's name where no launcher was installed.
-        run(None, false);
-        assert!(
-            obs("skein-fleet").is_none(),
-            "a process with no SKEIN_BOX filed its screen under the sandbox's name"
-        );
-
-        // 4. The reader's half. `alpha`'s own observation is hers; read under any other name it is
-        //    refused rather than classified, and `screen_health` says which fault it is — "none"
-        //    would send somebody to restart an observer that is running fine.
-        assert!(crate::signals::pane_usable(&alpha, "alpha"));
-        assert!(!crate::signals::pane_usable(&alpha, "beta"));
-        assert_eq!(
-            crate::signals::screen_health(
-                "claude",
-                "beta",
-                &crate::signals::PaneFile::Obs(alpha.clone()),
-                true
-            ),
-            "misfiled"
-        );
-        assert_eq!(
-            crate::signals::screen_health(
-                "claude",
-                "alpha",
-                &crate::signals::PaneFile::Obs(alpha.clone()),
-                true
-            ),
-            ""
-        );
-
-        // 5. And an observation from a probe that predates the field is still read. Every box in
-        //    the fleet is running one until it is reattached, and refusing them would turn a
-        //    hypothetical misattribution into a certain, fleet-wide loss of the screen signal.
-        let old = crate::signals::PaneObs {
-            box_name: String::new(),
-            ..alpha.clone()
-        };
-        assert!(
-            crate::signals::pane_usable(&old, "anybody"),
-            "an observation that names nobody could not be checked — that is not the same as \
-             being wrong"
-        );
-        std::env::remove_var("SKEIN_HOME");
-    }
-
-    /// **Whatever tmux says and whichever bash runs it, the probe writes JSON a reader can parse.**
-    ///
-    /// `write_obs` prints its numbers bare, so one empty or non-numeric field makes the whole
-    /// observation unparseable, and the reader can then only call the screen `corrupt` (SKEIN-330).
-    /// Two fields could do that: `dead` went from tmux's `#{pane_dead}` into the file unchecked,
-    /// and `ts` was `$EPOCHSECONDS`, which only bash 5 has — on an older bash, under the probe's
-    /// `set -u`, the first write died with "unbound variable" and the box never reported its
-    /// screen at all (SKEIN-1850).
-    ///
-    /// The real probe runs against a fake tmux that answers once, with `pane_dead` empty or
-    /// garbage, and fails the second time — so the probe writes one live observation, the fake
-    /// copies it aside before saying the window is gone, and the probe writes the "gone" one and
-    /// exits on its own. One run has bash 5's clock removed: `env -u EPOCHSECONDS` cannot do that,
-    /// bash sets the variable itself at startup, so `BASH_ENV` unsets it before the script runs,
-    /// which is what an older bash looks like to the script.
-    #[test]
-    fn a_screen_observation_parses_whatever_tmux_says_and_on_a_bash_without_epochseconds() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let _g = env_lock();
-        let home = tempdir();
-        let mut env = env_pins();
-        env.unset("SKEIN_FLEET_ROOT");
-        env.set("SKEIN_HOME", &home);
-        let store = home.join("store").join(".claude");
-        ensure_store(&store).unwrap();
-        let script = store.join("skein").join("bin").join("box-pane.sh");
-        let project_dir = checkout_linked_to(&store);
-        let out_file = store.join("status").join("gamma.pane.json");
-
-        let bin = home.join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        let stub = bin.join("tmux");
-        fs::write(
-            &stub,
-            "#!/bin/sh\n\
-             case \"$*\" in\n\
-             *display-message*)\n\
-             \x20 n=$(cat \"$FAKE_COUNT\" 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > \"$FAKE_COUNT\"\n\
-             \x20 if [ \"$n\" -gt 1 ]; then cat \"$FAKE_OBS\" > \"$FAKE_SNAP\"; exit 1; fi\n\
-             \x20 printf '%s|%s|claude|40|Claude Code\\n' \"$FAKE_ACTIVITY\" \"$FAKE_DEAD\" ;;\n\
-             *capture-pane*) printf '> hello\\n' ;;\n\
-             esac\n",
-        )
-        .unwrap();
-        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!(
-            "{}:{}",
-            bin.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
-        let no_clock = home.join("no-epochseconds.sh");
-        fs::write(&no_clock, "unset EPOCHSECONDS\n").unwrap();
-        let shared_root = home.join("shared-sandbox");
-        fs::create_dir_all(shared_root.join(".skein")).unwrap();
-        fs::write(shared_root.join(".skein/box-session.sh"), "#!/bin/sh\n").unwrap();
-        let epoch = || {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs() as i64
-        };
-
-        for (case, dead, old_bash) in [
-            ("garbage pane_dead, no EPOCHSECONDS", "x1", true),
-            ("empty pane_dead", "", false),
-        ] {
-            let _ = fs::remove_file(&out_file);
-            let run_dir = home.join(format!("run-{}", old_bash as u8));
-            fs::create_dir_all(&run_dir).unwrap();
-            let snap = run_dir.join("live.pane.json");
-            let before = epoch();
-            let mut c = box_shell(&home);
-            c.arg(&script)
-                .arg("skein-agent")
-                .env("PATH", &path)
-                .env("CLAUDE_PROJECT_DIR", &project_dir)
-                .env("SKEIN_BOX", "gamma")
-                .env("SKEIN_FLEET_ROOT", &shared_root)
-                .env("SKEIN_TMUX_SOCK", "/no/such/session.sock")
-                .env("FAKE_COUNT", run_dir.join("count"))
-                .env("FAKE_OBS", &out_file)
-                .env("FAKE_SNAP", &snap)
-                .env("FAKE_DEAD", dead)
-                .env("FAKE_ACTIVITY", before.to_string())
-                .stdin(Stdio::null());
-            if old_bash {
-                c.env("BASH_ENV", &no_clock);
-            } else {
-                c.env_remove("BASH_ENV");
-            }
-            let out = c.output().expect("run box-pane.sh");
-            let after = epoch();
-            assert!(
-                out.status.success(),
-                "{case}: box-pane.sh exited {:?}: {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr)
-            );
-            for (which, file) in [("live", &snap), ("gone", &out_file)] {
-                let text = fs::read_to_string(file)
-                    .unwrap_or_else(|e| panic!("{case}: no {which} observation: {e}"));
-                let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| {
-                    panic!("{case}: the {which} observation is not JSON ({e}): {text}")
-                });
-                let obs: crate::signals::PaneObs = serde_json::from_value(v.clone())
-                    .unwrap_or_else(|e| panic!("{case}: not a PaneObs ({e}): {text}"));
-                assert!(
-                    obs.ts >= before - 1 && obs.ts <= after + 1,
-                    "{case}: the {which} observation's ts {} is not the time it was taken \
-                     ({before}..{after}) — a probe with no clock wrote a default: {text}",
-                    obs.ts
-                );
-                let want_dead = if which == "gone" { 1 } else { 0 };
-                assert_eq!(obs.dead, want_dead, "{case}: {which} dead: {text}");
-            }
-        }
-    }
-
     /// **No probe files a signal under the sandbox's name — every one of them, every branch.**
     ///
-    /// `box-pane.sh` was fixed alone (the test above). The identical chain,
-    /// `${SKEIN_BOX:-${SANDBOX_VM_ID:-$(hostname)}}`, was still in ten other scripts, and the
+    /// The screen observer, `box-pane.sh` (gone since SKEIN-1523), was fixed alone first. The
+    /// identical chain, `${SKEIN_BOX:-${SANDBOX_VM_ID:-$(hostname)}}`, was still in ten other scripts, and the
     /// residue proves each of them ran it: under `~/.skein/repos/*/store/.claude/` there are
     /// `status/skein-fleet.json` and `.agents` (box-status.sh), `sessions/skein-fleet.json`
     /// (box-session.sh), `diffs/skein-fleet.{json,patch,commits}` (box-diff.sh),
@@ -2260,8 +1914,9 @@ mod tests {
         let bin = store.join("skein").join("bin");
         let project_dir = checkout_linked_to(&store);
 
-        // Two roots, one with skein's launcher installed (`fleet::box_session_path`) and one
-        // without, so that the answer is shown not to depend on it.
+        // A sandbox that holds boxes is one skein installed its launcher into
+        // (`fleet::box_session_path`), and that is the only thing a HOOK can read to tell the two
+        // worlds apart — it is not started by the attach, so `SKEIN_TMUX_SOCK` never reaches it. Two roots here, one of each kind.
         let fleet_root = home.join("boxes");
         fs::create_dir_all(fleet_root.join(".skein")).unwrap();
         fs::write(
@@ -2318,11 +1973,6 @@ mod tests {
                 "",
             ),
             ("sandbox-bootstrap.sh", &[], "{}"),
-            // The screen observer, which used to decide the question by SKEIN_TMUX_SOCK instead of
-            // the launcher and so wrote under the sandbox's name in world 2 below whenever the
-            // socket was not exported. The stub tmux on PATH fails, so it writes one observation
-            // and exits.
-            ("box-pane.sh", &["skein-agent"], ""),
         ];
         let stub_bin = home.join("stub-bin");
         fs::create_dir_all(&stub_bin).unwrap();
@@ -3154,7 +2804,7 @@ mod tests {
     /// every box of the repo can write (SKEIN-1149).
     ///
     /// Every caller, read as the shell it is: the kit's provisioning script, the
-    /// attach shell's guide refresh and screen observer, the tracker's install and refresh, and the
+    /// attach shell's guide refresh, the tracker's install and refresh, and the
     /// status line skein sets — fresh, and moved from the store-era default. Each path a caller
     /// names for one of these helpers is resolved the way the box resolves it
     /// (`${SKEIN_FLEET_ROOT:-/boxes}` is the fleet root; the kit's `$skein_probe` is its own

@@ -223,9 +223,6 @@ vars = ["SKEIN_HOME"]
 [leaks."src/place/run::a_write_to_a_box_that_never_reads_it_gives_up_instead_of_hanging"]
 vars = ["SKEIN_HOME"]
 
-[leaks."src/probes::a_screen_observation_is_filed_under_its_own_box_and_says_which"]
-vars = ["SKEIN_HOME"]
-
 [leaks."src/probes::a_settings_file_skein_cannot_parse_is_never_written_over"]
 vars = ["SKEIN_HOME"]
 
@@ -293,9 +290,6 @@ vars = ["SKEIN_LS_CMD"]
 vars = ["FAKE_BOX_HOME", "FAKE_BOX_WORK", "SKEIN_HOME"]
 
 [leaks."src/signals::current_task_prefers_live_then_journal"]
-vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
-
-[leaks."src/signals::read_pane_ignores_an_observation_that_has_gone_stale"]
 vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
 
 [leaks."src/signals::session_signal_reads_store_file"]

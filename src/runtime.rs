@@ -175,30 +175,6 @@ pub(crate) fn resolve_runtime(id: &str) -> &'static RuntimeAdapter {
     runtime_adapter(id).unwrap_or(&RUNTIME_ADAPTERS[0])
 }
 
-/// Shell that starts the level observer (box-pane.sh) beside the agent's tmux session.
-///
-/// Detached with `setsid` so it outlives this attach — a browser tab closing must not stop the box
-/// reporting what its screen says — and `nice -n 19` so it can never compete with the agent or the
-/// human's editor for CPU. Idempotent: the script takes a box-local lock and a second copy exits
-/// immediately, so every reconnect can run this blindly. Fail-soft throughout: a box whose store
-/// predates the script simply has no observer, and turn-state falls back to hook edges alone.
-/// `sock` is the box's tmux socket under the shared model, empty when the sandbox is the box. It is
-/// exported rather than passed as an argument so that a store whose `box-pane.sh` predates this
-/// still starts and simply ignores it — the observer is fail-soft by design, and a box that loses
-/// its observer loses turn-state detail, not its session.
-pub(crate) fn pane_observer_start(tmux_name: &str, sock: &str) -> String {
-    let socket_env = if sock.is_empty() {
-        String::new()
-    } else {
-        format!("SKEIN_TMUX_SOCK={} ", sh_quote(sock))
-    };
-    format!(
-        "obs=\"${{SKEIN_FLEET_ROOT:-/boxes}}/.skein/plugin-turn-state/probe/box-pane.sh\"; \
-         if [ -r \"$obs\" ]; then command -v setsid >/dev/null 2>&1 || setsid() {{ \"$@\"; }}; \
-         ( {socket_env}setsid nice -n 19 bash \"$obs\" {tmux_name} >/dev/null 2>&1 & ) ; fi;"
-    )
-}
-
 /// Wrap the command that becomes a tmux session's agent process so a *failure to start* leaves the
 /// window alive as a shell with the provider's error still on screen. Without it the window exits
 /// instantly and the attach right behind it dies on tmux's own "can't find session", the real cause

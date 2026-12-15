@@ -94,8 +94,7 @@ fires it on a needle embedded in a longer token every time this tool runs.
 WHAT IS NOT CHECKED, and deliberately. Prose that describes a person without naming them; a first
 name in a sentence; a project's internal vocabulary. Those are the half of a scrub that no pattern
 can do — a transcript is redacted by somebody reading it — and pretending otherwise would make the
-gate's silence mean more than it does. See `tests/fixtures/panes/README.md` for the half done by
-hand.
+gate's silence mean more than it does.
 
 NOTHING IN THIS FILE MAY SPELL WHAT IT LOOKS FOR. `tools/prose-check.py` learned this the hard
 way: a checker whose own source contains the thing under test goes quiet about it, because the

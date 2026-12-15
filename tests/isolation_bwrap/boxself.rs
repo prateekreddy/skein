@@ -122,8 +122,7 @@ export HOME="$home" SKEIN_BOX=web-main SANDBOX_VM_ID=skein-fleet CLAUDE_PROJECT_
 # The sandbox's own, which the launcher does not let into a box (`inherited_env`); left set, the
 # tracker's scripts would take it for the project.
 unset SKEIN_STORE SKEIN_TMUX_SOCK SKEIN_STATE WORKSPACE_DIR
-mkdir -p "$HOME/stub" "$HOME/.tmp"
-printf '#!/bin/sh\nexit 1\n' > "$HOME/stub/tmux"; chmod +x "$HOME/stub/tmux"
+mkdir -p "$HOME/.tmp"
 printf '%s\n%s\n' '{"type":"user","message":{"role":"user","content":"hi"}}' \
   '{"type":"assistant","message":{"usage":{"input_tokens":9,"output_tokens":3},"content":[{"type":"text","text":"done"}]}}' \
   > "$HOME/transcript.jsonl"
@@ -149,14 +148,13 @@ run box-token-usage.sh "{\"transcript_path\":\"$HOME/transcript.jsonl\"}"
 run box-handoff.sh '{}' claude
 run mailbox.sh '' send --to somebody --body 'a note'
 run sandbox-bootstrap.sh "{\"cwd\":\"$tree\"}"
-PATH="$HOME/stub:$PATH" run box-pane.sh '' skein-agent
 bash -c "$refresh" >/dev/null 2>>"$HOME/said"; echo "refresh $?"
 bash -c "$guide" >/dev/null 2>>"$HOME/said"; echo "guide $?"
 bash -c "$import" >/dev/null 2>>"$HOME/said"; echo "import $?"
 "#;
 
 /// What each script leaves in the store it found, relative to that store.
-const PER_BOX: [&str; 11] = [
+const PER_BOX: [&str; 10] = [
     "status/web-main.json",
     "sessions/web-main.json",
     "diffs/web-main.json",
@@ -164,7 +162,6 @@ const PER_BOX: [&str; 11] = [
     "tasks/web-main.json",
     "telemetry/web-main.jsonl",
     "handoffs/web-main.claude.consumed.md",
-    "status/web-main.pane.json",
     "sandboxes.json",
     "../shared-home/imported-thing.md",
     "hook-log/web-main.jsonl",
@@ -249,8 +246,6 @@ fn run_hops(fleet: &Fleet, born: Born, workspace: bool, kit: bool) -> Option<Str
 ///   first start's scripts find no store and write nothing (a signal is missing from the store);
 /// - box-self.sh falling back to the checkout's `.claude` instead of refusing: the second start
 ///   writes into the checkout;
-/// - `Fleet::in_box_mounting` no longer giving the box a `$TMPDIR` of the fixture's: the observer's
-///   lock is not in the box's temp directory, and the harness finds it fresh in `/tmp`.
 #[test]
 fn a_box_whose_repo_tracks_claude_never_reports_into_its_checkout() {
     for born in [Born::Covered, Born::Unmatched] {
@@ -298,15 +293,6 @@ fn a_box_whose_repo_tracks_claude_never_reports_into_its_checkout() {
             assert!(
                 !said.contains("could not be found"),
                 "a script said it found no store:\n{said}"
-            );
-            // The screen observer ran (its observation is in `PER_BOX`) and took its
-            // single-instance lock in the box's own temp directory, not the machine's /tmp, where
-            // every run of this suite shares `skein-pane.web-main.lock` (SKEIN-1812).
-            let lock = fleet.box_tmp().join("skein-pane.web-main.lock");
-            assert!(
-                lock.exists(),
-                "the screen observer took no lock in the box's temp directory {}:\n{said}",
-                lock.display()
             );
         } else {
             assert!(
