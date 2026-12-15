@@ -719,71 +719,71 @@ cited_by = ["docs/recovery-survey.md"]
 line = "names.extend(unreadable.keys().cloned());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:398"]
+["src/board.rs:403"]
 line = "foreign: record.is_none() && unreadable.is_none(),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:427"]
+["src/board.rs:433"]
 line = "views.sort_by(|a, b| {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:445"]
+["src/board.rs:451"]
 line = "fn outcome_line(state: &str, reason: Option<&str>) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:503"]
+["src/board.rs:509"]
 line = "pub state: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:530"]
+["src/board.rs:536"]
 line = "pub headline: Option<String>,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:536"]
+["src/board.rs:542"]
 line = "pub pause: Pause,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:539"]
+["src/board.rs:545"]
 line = "/// each wants a different move from you, so the row names it instead of saying \"decision\"."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:541"]
+["src/board.rs:547"]
 line = "pub blocked_kind: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:546"]
+["src/board.rs:552"]
 line = "/// installed probe contract. See [`crate::signals::hook_health`] for what each one asks of a"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:553"]
+["src/board.rs:559"]
 line = "pub hook_health: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:558"]
+["src/board.rs:564"]
 line = "pub status_from: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:583"]
+["src/board.rs:589"]
 line = "pub screen_health: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:595"]
+["src/board.rs:601"]
 line = "pub foreign: bool,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:613"]
+["src/board.rs:619"]
 line = "pub cover: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:631"]
+["src/board.rs:637"]
 line = "/// Three ways to be uncapped and they are not one problem. *no-limit-computed* is skein's own"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:636"]
+["src/board.rs:642"]
 line = "pub ceiling: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:645"]
+["src/board.rs:651"]
 line = "pub scoped: Option<bool>,"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1885,7 +1885,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[RuntimeAdapter {"
 cited_by = ["docs/decisions/harness-as-a-plugin.md"]
 
-["src/runtime.rs:149"]
+["src/runtime.rs:161"]
+line = "pub fn runtime_refusal(id: &str) -> String {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/runtime.rs:167"]
 line = "format!(\"unsupported runtime {id:?}; available: {available}\")"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1949,7 +1953,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "env[\"SKEIN_LISTEN_INHERITED_ONLY\"] = \"1\""
 cited_by = ["docs/architecture.md"]
 
-["src/signals.rs:399"]
+["src/signals.rs:411"]
 line = "LaunchEvent::Exited(0) => format!("
 cited_by = ["docs/recovery-survey.md"]
 

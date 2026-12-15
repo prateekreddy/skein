@@ -94,6 +94,20 @@ test("a box whose session started without skein's mod says so on its hint line, 
   assert.equal(starting.hint, "Step 2 of 7: Cloning", "a start's step is the line it has");
 });
 
+// SKEIN-1892. What would make it fail: the hint not read from `resume_failed`, a hint that was
+// there already replaced by it rather than followed by it, or the state and its word changed by it.
+test("a box whose resume failed says so on its hint line, after what else is there", () => {
+  const rowOf = b => fleetRows([b], [], res, { groupOf, labelOf, engineState: boxEngineState, now: 0 })[0];
+  const bare = { name: "plain", repo: "web", state: "waiting", task: "", age: "3m" };
+  const resumed = rowOf({ ...bare, resume_failed: 1 });
+  assert.equal(resumed.hint, "New conversation: claude --continue exited 1, so the earlier one was not "
+    + "reopened and anything it scheduled did not come back.");
+  assert.equal(resumed.label, rowOf(bare).label, "the state's word is the new session's");
+  assert.equal(resumed.group, rowOf(bare).group);
+  const both = rowOf({ ...bare, engine_health: "absent", resume_failed: 1 });
+  assert.match(both.hint, /^Mod not loaded: .*\. New conversation: claude --continue exited 1,/);
+});
+
 // Rows spelled as `jobs::FleetView` serialises them.
 const view = {
   at: "2026-12-09T12:00:00Z", cores: 11, granted: 5, free: 0, lent: 1, running: true,

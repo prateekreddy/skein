@@ -289,6 +289,7 @@ mod tests {
                 sandboxed,
                 ignore_persisted_trust: ignore,
             }),
+            resume_failed: None,
         };
         // Launched 30s after the boot record, as a start does.
         let now = "2026-12-10T10:00:30Z";

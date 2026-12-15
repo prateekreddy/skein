@@ -41,7 +41,7 @@ macro_rules! resume_failed_note {
     () => {
         "skein started this conversation new because claude --continue exited with an error: \
          either this box had no earlier conversation to continue, or the earlier one could not be \
-         opened or ended in an error. None of an earlier conversation is in this context, and any \
+         opened. None of an earlier conversation is in this context, and any \
          job it scheduled with CronCreate or ScheduleWakeup did not come back. If there was one, \
          its transcript is the most recent .jsonl file under ~/.claude/projects/ for this \
          directory, other than the one for this conversation: read it before redoing work it may \
@@ -91,24 +91,42 @@ pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[RuntimeAdapter {
     // "No conversation found", the tmux session dies with it, and every reconnect replayed that
     // same failure. Fall back to a fresh conversation.
     //
-    // **But never quietly** (SKEIN-1882). The fallback also runs when the conversation it
-    // should have continued could not be opened, or ended in an error, and then the earlier
+    // **Only when `--continue` fails at once** (SKEIN-1892, the owner's answer): within
+    // 15 s of starting it (`-lt 15`). Measured on 2.1.332, `--continue` with nothing to
+    // continue, or with a transcript it cannot read, says "No conversation found to continue" and
+    // exits 1 in about 2 s; a session that opened and ended later can exit 1 too, so the status
+    // cannot tell the two apart and the time does. A later non-zero exit is the session's own:
+    // `(exit N)` hands its status to the guard, which keeps the shell and records `exited N`, and
+    // the board says it as it says any exit. Starting a new conversation there would bury the
+    // error under a fresh session. `date +%s` and `$(( ))` only: tmux runs this with `sh`.
+    //
+    // **And never quietly** (SKEIN-1882). The fallback also runs when the conversation it
+    // should have continued could not be opened, and then the earlier
     // conversation and every job it scheduled are gone: measured on 2.1.332, a resumed session
     // gets its `CronCreate` jobs back from the transcript, and every job is session-only, even
     // one asked for with `durable: true` ("not written to disk, dies when Claude exits"). So the
-    // fallback says so twice: a line in the pane for the person, with `--continue`'s status,
-    // and `resume_failed_note!` in the new session's system prompt for the agent. The note
-    // goes by `--append-system-prompt` rather than a file the plugin reads, because this shell
-    // is the one place that knows the resume failed, the flag reaches a session given either
-    // variant of the plugin, and there is no file left behind for a later session to misread.
-    // It sends no turn: the session waits at its prompt as before.
+    // fallback says so three times: a line in the pane for the person, with `--continue`'s
+    // status, and `resume_failed_note!` in the new session's system prompt for the agent. The
+    // note goes by `--append-system-prompt` rather than a file the plugin reads, because this
+    // shell is the one place that knows the resume failed, the flag reaches a session given
+    // either variant of the plugin, and there is no file left behind for a later session to
+    // misread. It sends no turn: the session waits at its prompt as before.
+    //
+    // And the third time to the board (SKEIN-1892): `skein_launch started claude $$ <status>`,
+    // the launch guard's own function ([`guarded_agent_command`], which every attach shell runs
+    // this under), writes the launch record again for the same shell with the status as
+    // `resume_failed`, which the row says while this new session runs and which its exit or a
+    // closed session replaces. The status is kept first: `echo` sets `$?`.
     interactive_resume: concat!(
-        "claude --name '{box}' --plugin-dir {plugin} --continue || { ",
-        "echo \"skein: claude --continue exited $?, so this is a new conversation. ",
+        "skein_t0=$(date +%s); ",
+        "claude --name '{box}' --plugin-dir {plugin} --continue || { skein_continue=$?; ",
+        "if [ $(( $(date +%s) - skein_t0 )) -lt 15 ]; then ",
+        "echo \"skein: claude --continue exited $skein_continue, so this is a new conversation. ",
         "Anything an earlier one scheduled did not come back.\"; ",
+        "skein_launch started claude $$ \"$skein_continue\"; ",
         "claude --name '{box}' --plugin-dir {plugin} --append-system-prompt '",
         resume_failed_note!(),
-        "'; }"
+        "'; else (exit \"$skein_continue\"); fi; }"
     ),
     // Claude Code's one positional argument is the prompt its interactive session opens on.
     // After `--`, so a task that begins with `-` is the prompt and not an option: measured on
@@ -1199,5 +1217,172 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// **A resume that failed at once is on the launch record while the new conversation runs,
+    /// and one that failed later is the session's own exit** (SKEIN-1892).
+    ///
+    /// The resolved `interactive_resume` inside the real guard, run by `sh` the way tmux runs it,
+    /// with the plugin's own `box-launch.sh` and `box-self.sh` where the guard looks for them and
+    /// the store found the way a box finds it. A stub `claude` logs each start; for `--continue`
+    /// it copies the record, may sleep, and exits with the status it is given, and otherwise
+    /// copies the record as it stands while the new session runs, since the guard's `exited`
+    /// replaces it once it returns.
+    ///
+    /// * `--continue` exits 7 at once: the record says `started` by the same shell with
+    ///   `resume_failed` 7 while the new session runs, and `exited 0` after it.
+    /// * `--continue` works: no `resume_failed`.
+    /// * `--continue` exits 1 after the window, which this test shortens from 15 s to 1 s by
+    ///   rewriting the `-lt 15` it is spelled as: one claude only, no pane line, and the record
+    ///   says `exited 1`, which the board says as any exit.
+    ///
+    /// **What makes it fail:** the fallback not calling `skein_launch` (the record still says the
+    /// first `started`, with no `resume_failed`); the status taken after the `echo` (0, which the
+    /// reader refuses); `box-launch.sh` not writing the fourth word; the second `started` naming
+    /// another shell than the first; the time not checked (a late failure starts a second claude);
+    /// or a late failure's status lost (`exited 0`) or ended with `exit`, which ends the guard's
+    /// shell before it can say `exited`.
+    #[test]
+    fn a_failed_resume_is_on_the_launch_record_while_the_new_session_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+        let dir = crate::testutil::tempdir();
+        let dir: &Path = dir.as_ref();
+        let script = |path: &Path, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let probe = dir.join(".box-script/fleet/.skein/plugin-turn-state/probe");
+        script(&probe.join("box-launch.sh"), crate::probes::PROBE_LAUNCH_SH);
+        script(&probe.join("box-self.sh"), crate::probes::BOX_SELF_SH);
+        let store = dir.join("store");
+        let project = dir.join(".box-script/project");
+        std::fs::create_dir_all(store.join("skein")).unwrap();
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(store.join("skein"), project.join(".claude/skein")).unwrap();
+        let record = store.join("status/thing-x.agent.json");
+        let seen = dir.join("seen.json");
+        let first = dir.join("first.json");
+        let starts = dir.join("starts");
+        let resume = for_box_with(
+            runtime_adapter("claude").unwrap().interactive_resume,
+            "thing-x",
+            "/p",
+        );
+        struct Run {
+            before: serde_json::Value,
+            running: serde_json::Value,
+            after: serde_json::Value,
+            starts: usize,
+            pane: String,
+        }
+        let run = |resume: &str, fail: u8, sleep: u8| -> Run {
+            for path in [&record, &seen, &first, &starts] {
+                let _ = std::fs::remove_file(path);
+            }
+            script(
+                &dir.join("bin/claude"),
+                &format!(
+                    "#!/bin/sh\necho start >>'{starts}'\n\
+                     for a in \"$@\"; do [ \"$a\" = --continue ] && [ {fail} != 0 ] && \
+                     {{ cat '{record}' >'{first}'; sleep {sleep}; exit {fail}; }}; done\n\
+                     cat '{record}' >'{seen}'\nexit 0\n",
+                    starts = starts.display(),
+                    record = record.display(),
+                    first = first.display(),
+                    seen = seen.display()
+                ),
+            );
+            let out = crate::testutil::box_shell(dir)
+                .arg("-c")
+                .arg(format!(
+                    "sh -c {}",
+                    crate::util::sh_quote(&guarded_agent_command("claude", resume))
+                ))
+                .env("SKEIN_BOX", "thing-x")
+                .env(
+                    "PATH",
+                    format!("{}:/usr/local/bin:/usr/bin:/bin", dir.join("bin").display()),
+                )
+                .output()
+                .unwrap();
+            let read = |path: &Path| {
+                std::fs::read_to_string(path)
+                    .ok()
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or(serde_json::Value::Null)
+            };
+            Run {
+                before: read(&first),
+                running: read(&seen),
+                after: read(&record),
+                starts: std::fs::read_to_string(&starts)
+                    .unwrap_or_default()
+                    .lines()
+                    .count(),
+                pane: String::from_utf8_lossy(&out.stdout).into_owned(),
+            }
+        };
+
+        let Run {
+            before,
+            running,
+            after,
+            starts: n,
+            ..
+        } = run(&resume, 7, 0);
+        assert_eq!(
+            (
+                running["event"].as_str(),
+                running["agent"].as_str(),
+                running["resume_failed"].as_i64(),
+                running["pid"].is_u64(),
+            ),
+            (Some("started"), Some("claude"), Some(7), true),
+            "while the new conversation ran, the record did not say the resume failed: {running}"
+        );
+        assert_eq!(
+            (before["event"].as_str(), before.get("resume_failed")),
+            (Some("started"), None),
+            "the guard's own start, before --continue ran: {before}"
+        );
+        assert_eq!(
+            running["pid"], before["pid"],
+            "the failed resume was said by another shell than the one that started the agent"
+        );
+        assert_eq!(
+            (after["event"].as_str(), after["code"].as_i64(), n),
+            (Some("exited"), Some(0), 2),
+            "the new session's exit is the last word, after two starts: {after}"
+        );
+
+        let Run { running, .. } = run(&resume, 0, 0);
+        assert_eq!(
+            (running["event"].as_str(), running.get("resume_failed")),
+            (Some("started"), None),
+            "a resume that worked was said to have failed: {running}"
+        );
+
+        assert_eq!(
+            resume.matches(" -lt 15 ]").count(),
+            1,
+            "the window is not spelled `-lt 15` once, so this test cannot shorten it: {resume}"
+        );
+        let Run {
+            after,
+            starts: n,
+            pane,
+            ..
+        } = run(&resume.replace(" -lt 15 ]", " -lt 1 ]"), 1, 2);
+        assert_eq!(
+            (after["event"].as_str(), after["code"].as_i64(), n),
+            (Some("exited"), Some(1), 1),
+            "a --continue that failed after the window was not left as its own exit: {after}"
+        );
+        assert!(
+            !pane.contains("so this is a new conversation"),
+            "a late failure said it started a new conversation: {pane}"
+        );
     }
 }

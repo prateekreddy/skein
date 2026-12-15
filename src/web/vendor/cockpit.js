@@ -1196,13 +1196,20 @@ const FLEET_TONES = { attn: "wait", error: "attn", waiting: "wait", working: "wo
 const FLEET_MOD_NOT_LOADED = "Mod not loaded: Claude Code started this session without skein's mod, "
   + "so the row is read from the box's screen and the mod's features are off in it.";
 
+// A box whose agent `claude --continue` could not reopen, so the session running is the new one
+// skein started in its place (`resume_failed`, the exit status, SKEIN-1892). Said on the hint line
+// after whatever else is there, and only there: the new session's state is its own.
+const fleetResumeFailed = code => `New conversation: claude --continue exited ${code}, so the earlier `
+  + "one was not reopened and anything it scheduled did not come back.";
+
 // One row per box, from `/api/boxes` joined with `/api/fleet/load` by name, in `by` order
 // ("state" or "repo"; ties by name). `res` is `/api/fleet/resources`, the denominators for memory
 // and for a disk with no share of its own. Each usage cell is `{ text, pct, hint }`, or null when
 // nothing measured it. `engineState` is boxview.mjs's `boxEngineState`, the caller's to pass: a
 // starting, failed or quiet box is said as what it is (`label`, `doing`, and `hint`, the step a start
 // is on or stopped at and what to do), sorted with what it means, and measured, since it is up.
-// A box `engineState` says nothing of has `FLEET_MOD_NOT_LOADED` as its hint where its mod did not load.
+// A box `engineState` says nothing of has `FLEET_MOD_NOT_LOADED` as its hint where its mod did not load,
+// and any box whose resume failed has `fleetResumeFailed` after the rest of its hint.
 // `now` ages a quiet box's engine, in milliseconds since the epoch.
 function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, by = "state" } = {}) {
   const r = res || {};
@@ -1239,7 +1246,10 @@ function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, 
       label: e ? e.word : g === "stale" ? "stopped" : labelOf(b.state),
       tone: e ? ({ dim: "stop" }[e.tone] || e.tone) : FLEET_TONES[g] || "",
       doing: (e && e.doing) || b.task || b.headline || "",
-      hint: e ? [e.step, e.todo].filter(Boolean).join(". ") : b.engine_health === "absent" ? FLEET_MOD_NOT_LOADED : "",
+      hint: [
+        e ? [e.step, e.todo].filter(Boolean).join(". ") : b.engine_health === "absent" ? FLEET_MOD_NOT_LOADED : "",
+        Number.isInteger(b.resume_failed) ? fleetResumeFailed(b.resume_failed) : "",
+      ].filter(Boolean).map((t, i, all) => (i < all.length - 1 && !/[.!?]$/.test(t) ? `${t}.` : t)).join(" "),
       cpu: stopped ? null : cpu,
       mem: stopped ? null : mem,
       disk,
