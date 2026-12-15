@@ -166,12 +166,15 @@ reaches = {}
 # of the TLS stream it is wrapped in (`Open::tls`). The status, the forget notice and the pairing
 # all go through that one `open` (SKEIN-1741, SKEIN-1777); after pairing it trusts only the
 # certificate it pinned.
+# **And a third** (SKEIN-1515): `tunnel::held`, one `connect_timeout` to a tunnel's near end on
+# the warden's host, sending nothing. It is how a forgotten machine's `ssh` is seen to end: a
+# connection accepted there means something still holds the port, whatever answers behind it.
 #
 # **`fleet` is 5 from 2** (SKEIN-1519): the three are `fleet/client.rs`, the command line asking the
 # cockpit's server on loopback to make a verb's change — `TcpStream::connect` for a verb's request,
 # `connect_timeout` for the probe that asks whether it is up, and the stream type they share. One
 # host, the fleet's own server, and the fleet's own token.
-reaches = { doorway = 1, fleet = 5, github = 1, health = 2, machine = 2, place = 1, repos = 1, tracking = 3, "warden/serve" = 2, warden_client = 3 }
+reaches = { doorway = 1, fleet = 5, github = 1, health = 2, machine = 3, place = 1, repos = 1, tracking = 3, "warden/serve" = 2, warden_client = 3 }
 
 [sbx]
 # The warden's one is the read-only listing, `warden/sightings` (`sbx ls --json`), which decides
