@@ -249,7 +249,12 @@ function plantClaudeRollout(env) {
   fs.mkdirSync(path.dirname(program), { recursive: true });
   fs.writeFileSync(program, `#!/bin/sh\necho '${floor} (Claude Code)'\n`, { mode: 0o755 });
   fs.mkdirSync(path.join(at, "bin"), { recursive: true });
-  fs.symlinkSync(`../lib/node_modules/${pkg}/bin/claude.exe`, path.join(at, "bin", "claude"));
+  // Replaced rather than made: a suite that starts a second server on one fleet root, with a fresh
+  // `SKEIN_HOME`, finds the entry already planted, and the link is the one part that cannot be
+  // written over.
+  const link = path.join(at, "bin", "claude");
+  fs.rmSync(link, { force: true });
+  fs.symlinkSync(`../lib/node_modules/${pkg}/bin/claude.exe`, link);
   fs.mkdirSync(env.SKEIN_HOME, { recursive: true });
   fs.writeFileSync(record, JSON.stringify({ current: { claude: { entry, previous: null, at: 0 } } }));
 }
