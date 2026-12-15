@@ -149,6 +149,22 @@ test("a job on another machine is running there, and another machine's job here 
   ]);
 });
 
+// The owner's move to the front (SKEIN-1890). What would make it fail: a moved job's line not
+// saying so, Move to front offered on a job already moved and first (it does nothing there), or not
+// offered on a waiting job that is not, including one moved and since overtaken by a later move.
+test("a job the owner moved to the front says so, and Move to front is offered where it does something", () => {
+  const j = fleetJobs({ jobs: [
+    { box: "web", repo: "web", id: "j1", short: "cargo test", state: "waiting", fronted: true, position: 1, cores: 2, secs: 30 },
+    { box: "api", repo: "api", id: "j2", short: "cargo build", state: "waiting", fronted: true, position: 2, cores: 2, secs: 60 },
+    { box: "api", repo: "api", id: "j3", short: "make", state: "waiting", position: 3, reason: "an earlier job goes first", cores: 1, secs: 90 },
+  ] });
+  assert.deepEqual(j.waiting.map(w => [w.id, w.line, w.front]), [
+    ["j1", "moved to the front by you · needs 2 cores · waiting 30s", false],
+    ["j2", "moved to the front by you · needs 2 cores · waiting 1 min", true],
+    ["j3", "an earlier job goes first · waiting 2 min", true],
+  ]);
+});
+
 // SKEIN-1633's exit status on a finished job. Fails on: a done job with an exit read as "Ended", a
 // non-zero exit read as passed, the exit believed on a stopped job, or a done job without one
 // claimed to have passed.

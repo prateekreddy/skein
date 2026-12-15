@@ -20,6 +20,8 @@
 //   limits are the newest box status line's, with when each resets"; and `claude_limits::newest`
 //   keeping the first box it lists rather than the newest: the same check, which then reads 90%.
 // - Stop posting the box's name where the job's id goes: "Stop asks the queue to stop that job".
+// - The Move to front click handler returning before its fetch: "Move to front asks the queue to
+//   move that job ahead of every other, and it then reads as moved" (SKEIN-1890).
 // - `renderFleet` measuring the boxes whatever place is on screen: "the boxes are measured only
 //   while the page is on screen", and the checks after it, which never open the page.
 //
@@ -127,6 +129,7 @@ const jobs = {
 };
 let loadAsks = 0;
 const stops = [];
+const fronts = [];
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -145,6 +148,16 @@ await page.route("**/api/fleet/jobs", route => route.fulfill(json(jobs)));
 await page.route("**/api/fleet/jobs/*/*/stop", route => {
   stops.push(new URL(route.request().url()).pathname + " " + route.request().method());
   route.fulfill(json({ stopped: true }));
+});
+// The owner's move to the front (SKEIN-1890), answered as the queue's next tick leaves the list: the
+// job moved is first and marked so.
+await page.route("**/api/fleet/jobs/*/*/front", route => {
+  const [, , , , box, id] = new URL(route.request().url()).pathname.split("/");
+  fronts.push(new URL(route.request().url()).pathname + " " + route.request().method());
+  let at = 2;
+  jobs.jobs = jobs.jobs.map(j => j.state !== "waiting" ? j
+    : j.box === box && j.id === id ? { ...j, fronted: true, position: 1 } : { ...j, position: at++ });
+  route.fulfill(json({ moved: true }));
 });
 const base = `http://127.0.0.1:${door.port}`;
 const until = async (f, ms = 8000) => {
@@ -294,6 +307,26 @@ await check("Stop asks the queue to stop that job", async () => {
   await page.locator('#fleetlist .fjob[data-job="alpha-main/j-run"] button[data-stop]').click();
   if (!(await until(() => stops.length > 0))) throw new Error("no stop was sent");
   if (stops[0] !== "/api/fleet/jobs/alpha-main/j-run/stop POST") throw new Error(`sent ${stops[0]}`);
+});
+await check("Move to front asks the queue to move that job ahead of every other, and it then reads as moved", async () => {
+  const before = jobs.jobs;
+  jobs.jobs = [...before, { box: "beta-docs", repo: "beta", id: "j-later", class: "test", short: "cargo test", command: "cargo test",
+    state: "waiting", cores: 2, min: 2, granted_cores: 0, mem_mib: 1024, position: 2, reason: "an earlier job goes first", secs: 30 }];
+  const later = page.locator('#fleetlist .fjob[data-job="beta-docs/j-later"]');
+  await page.evaluate(() => loadFleet());
+  if (!(await until(() => later.locator("button[data-front]").isVisible()))) throw new Error("no Move to front on a waiting job");
+  const label = await later.locator("button[data-front]").innerText();
+  if (label !== "Move to front") throw new Error(`the button reads ${JSON.stringify(label)}`);
+  await later.locator("button[data-front]").click();
+  if (!(await until(() => fronts.length > 0))) throw new Error("no move was sent");
+  if (fronts[0] !== "/api/fleet/jobs/beta-docs/j-later/front POST") throw new Error(`sent ${fronts[0]}`);
+  const moved = () => later.locator(".fjl").innerText();
+  if (!(await until(async () => (await moved()).startsWith("1st · moved to the front by you")))) throw new Error(`it reads ${JSON.stringify(await moved())}`);
+  if (await later.locator("button[data-front]").count()) throw new Error("Move to front is still offered on the job it moved first");
+  const waitBtn = page.locator('#fleetlist .fjob[data-job="alpha-fix/j-wait"] button[data-front]');
+  if (!(await waitBtn.count())) throw new Error("the job it moved past is not offered Move to front");
+  jobs.jobs = before;
+  await page.evaluate(() => loadFleet());
 });
 await check("By repo orders the boxes by their repo", async () => {
   const order = () => page.locator("#fleetlist .frow[data-row]").evaluateAll(els => els.map(e => e.dataset.row));

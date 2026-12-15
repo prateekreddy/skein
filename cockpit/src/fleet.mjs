@@ -207,6 +207,8 @@ export function fleetJobs(view) {
   running.push(...sent);
   const waiting = jobs.filter(j => j.state !== "granted" && j.state !== "sent").map(j => {
     const parts = [];
+    // The owner's move to the front (SKEIN-1890): said first, since it is why the job is where it is.
+    if (j.fronted) parts.push("moved to the front by you");
     if (j.reason) parts.push(j.reason);
     else parts.push(j.min && j.min < j.cores ? `needs ${j.min}–${j.cores} cores` : `needs ${flCores(j.cores)}`);
     if (flNum(j.start_secs)) {
@@ -218,7 +220,9 @@ export function fleetJobs(view) {
       parts.push(holder ? `starts when ${holder.box}'s ${holder.short || holder.id} ends, ${when}` : `starts ${when}`);
     }
     parts.push(`waiting ${fleetSpan(j.secs)}`);
-    return { ...line(j), line: parts.join(" · "), first: j.position ? flOrdinal(j.position) : "", ago: "" };
+    // Move to front is offered for any waiting job but one already moved there and still first.
+    const front = j.state === "waiting" && !(j.fronted && j.position === 1);
+    return { ...line(j), line: parts.join(" · "), first: j.position ? flOrdinal(j.position) : "", ago: "", front };
   });
   const finished = (Array.isArray(v.finished) ? v.finished : []).map(j => {
     const end = fleetEnd(j);
