@@ -1506,6 +1506,82 @@ fn the_library_binary_declares_what_this_machine_needs() {
     }
 }
 
+/// **A binary whose pins recognise a missing tool declares that tool** (SKEIN-1903).
+///
+/// `src/testutil/refusal.rs` names, as `NO_<TOOL>`, the refusal skein gives when a tool it runs is
+/// not on PATH, and `pinned_refusal` SKIPS on it. A skip is a requirement. The library's tests
+/// recognised `NO_CURL` and `NO_OPENSSL` from SKEIN-946 on, while `common::REQUIREMENTS` listed
+/// neither for it, so on a machine without them `tools/noskip-check.py` judged the library hostable
+/// and counted those skips as failures: the list said the binary needed less than it did.
+///
+/// Derived from the constants rather than from a list here, so a constant added there for another
+/// tool is asked of every binary that recognises it without a line changing in this file.
+///
+/// **What makes it fail:** `CURL` or `OPENSSL` dropped from the library's row of
+/// `common::REQUIREMENTS`. Proved by dropping `CURL`.
+#[test]
+fn every_binary_that_recognises_a_missing_tool_declares_it() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testutil/refusal.rs");
+    let text = code_only(&std::fs::read_to_string(&path).expect("src/testutil/refusal.rs"));
+    let markers: Vec<(String, String)> = text
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("pub const NO_"))
+        .filter_map(|rest| rest.split_once(':'))
+        .map(|(tool, _)| (format!("NO_{tool}"), tool.to_ascii_lowercase()))
+        .collect();
+    assert!(
+        markers.len() >= 2,
+        "read {markers:?} out of src/testutil/refusal.rs, which holds NO_CURL and NO_OPENSSL at \
+         least, so this reader has drifted and every clause below is green about nothing"
+    );
+
+    let library: String = lib_tests()
+        .iter()
+        .map(|t| code_only(&t.body.join("\n")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // This file names the constants in its own messages, and skips on none of them: excluded by
+    // asking the compiler which file this is, for the reason the clause above gives.
+    let me = Path::new(file!())
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let mut binaries: Vec<(String, String)> = vec![(LIB.to_string(), library)];
+    binaries.extend(
+        integration_sources()
+            .into_iter()
+            .filter(|(name, _)| *name != me)
+            .map(|(name, src)| (name, code_only(&src))),
+    );
+    let mut asked = 0;
+    for (binary, code) in &binaries {
+        let declared: Vec<&str> = REQUIREMENTS
+            .iter()
+            .find(|(n, _)| n == binary)
+            .map(|(_, t)| t.iter().map(|t| t.name).collect())
+            .unwrap_or_default();
+        for (marker, tool) in &markers {
+            if !code.contains(marker.as_str()) {
+                continue;
+            }
+            asked += 1;
+            assert!(
+                declared.contains(&tool.as_str()),
+                "`{binary}` recognises `{marker}`, so it skips when `{tool}` is missing, and \
+                 common::REQUIREMENTS does not list `{tool}` for it ({declared:?}). On a machine \
+                 without `{tool}`, noskip-check then counts that skip as a failure of a binary it \
+                 believes this machine can host"
+            );
+        }
+    }
+    assert!(
+        asked > 0,
+        "no binary recognises any of {markers:?}, so either the pins stopped using them or this \
+         cannot see the pins"
+    );
+}
+
 /// The library and the suite name the SAME variable, which is the whole value of the switch.
 ///
 /// There are two `skip` implementations — `tests/common/mod.rs` for the integration binaries and
