@@ -60,7 +60,7 @@ fn start_visiting_box_inner(name: &Name) -> Result<(), String> {
         spec.tell_notice(name, &mut say_on_stderr);
         let pid = anchor_from_launch(&out)?;
         let (generation, start) = stamp_anchor(&sandbox, name, pid)?;
-        (Some(out), Some(spec.born()), (pid, generation, start))
+        (Some(out), Some(spec.born(name)), (pid, generation, start))
     };
     record_place(
         name,
@@ -85,6 +85,7 @@ fn start_visiting_box_inner(name: &Name) -> Result<(), String> {
             telemetry: born.as_ref().map(|b| b.telemetry),
             signals: launched.as_ref().and_then(|_| signals_said(name)),
             versions: born.as_ref().map(|b| b.versions.clone()),
+            walls: born.as_ref().map(|b| b.walls.clone()),
             // A visiting box is never provisioned, so no kit ran for it (SKEIN-1327).
             kit: None,
             purpose: crate::place::Purpose::Visiting,

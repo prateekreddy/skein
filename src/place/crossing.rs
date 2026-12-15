@@ -113,7 +113,8 @@ pub const INHERITED_ENV: &[&str] = &[
     "SKEIN_FLEET_GUARANTEES",
     "SKEIN_BOX_REPO",
     "SKEIN_BOX_PRIVILEGED",
-    "SKEIN_FLEET_MOUNTS",
+    // The box's walls, the spec's mount cover (SKEIN-1518, slice 8), applied by the launcher.
+    "SKEIN_BOX_WALLS",
     "SKEIN_BOX_STORE",
     "SKEIN_FLEET_NAME",
     // The master copy of a repo that lives only on this machine, for its own boxes (SKEIN-1660).
@@ -135,12 +136,6 @@ pub const INHERITED_ENV: &[&str] = &[
     // sets it, and then the probes and the request helpers inside its boxes must resolve the
     // fixture's launcher and queues rather than the live fleet's.
     "SKEIN_FLEET_ROOT",
-    // The runtime directory under a name a test can point elsewhere. Unset in production.
-    "SKEIN_RUNTIME_DIR",
-    // The sandbox's persistent-environment file under a name a test can point elsewhere (it must
-    // not write the real one). Unset in production; the launcher reads it and unsets it, so no box
-    // sees the seam. The cover is at `shell_env_file` in `src/box-session.sh`.
-    "SKEIN_SHELL_ENV_FILE",
     // The sandbox's egress: every request a box makes goes out through the sandbox proxy, and these
     // are how each toolchain is told where it is. Without them a box has no network. The scoped
     // block of the launcher adds the GitHub hosts to NO_PROXY.
@@ -194,8 +189,9 @@ pub const INHERITED_ENV: &[&str] = &[
     // NOT `BASH_ENV`, and not `ENV`, which were here as "the file every non-interactive bash
     // sources" (SKEIN-1491). In this sandbox that file is `/etc/sandbox-persistent.sh`, owned by
     // the uid every box runs as, so a box that inherited the name ran whatever any other box had
-    // written there, in every `bash -c` it started. The file itself is covered by the launcher, at
-    // `shell_env_file`, because the sandbox's `/etc/profile.d` names it again for every login shell.
+    // written there, in every `bash -c` it started. The file itself is covered by the walls
+    // (`fleet::walls::shell_env_file`), because the sandbox's `/etc/profile.d` names it again for
+    // every login shell.
     "NPM_CONFIG_PREFIX",
     "XDG_RUNTIME_DIR",
 ];
@@ -938,12 +934,10 @@ mod tests {
                 // the launcher and held by no box.
                 "SKEIN_BOX_VERSIONS",
                 "SKEIN_BOX_VISITING",
+                // SKEIN-1518, slice 8: the box's walls, applied by the launcher.
+                "SKEIN_BOX_WALLS",
                 "SKEIN_FLEET_LIMITS",
-                "SKEIN_FLEET_MOUNTS",
                 "SKEIN_NPM_PREFIX",
-                // The test seam for the sandbox's persistent-environment file, read and unset by
-                // the launcher now that the filter runs in front of it (SKEIN-1518).
-                "SKEIN_SHELL_ENV_FILE",
                 "SSH_AUTH_SOCK",
                 "SSH_AUTH_SOCK_GATEWAY",
                 "XAI_API_KEY",

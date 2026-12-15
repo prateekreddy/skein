@@ -3047,11 +3047,15 @@ mod tests {
         /// exists to delete.
         const FILES: &[&str] = &[
             "box-session.sh",
+            "docker-shim.sh",
             "fleet-size",
+            "gh-shim.sh",
             "git-credential-skein",
+            "git-shim.sh",
             "receive-mode",
             "release-state",
             "review-github.token",
+            "rustup-shim.sh",
             "server-doorway.py",
             "server.door",
             "server.tmux",
@@ -3061,6 +3065,7 @@ mod tests {
             "skein-server",
             "skein-startup.sh",
             "start-door.sh",
+            "sudo-shim.sh",
         ];
 
         // The name that follows an anchor, up to the next character a filename cannot hold. A
@@ -3102,10 +3107,7 @@ mod tests {
         for (file, anchors) in [
             (
                 "src/box-session.sh",
-                &[
-                    "${SKEIN_FLEET_ROOT:-/boxes}/.skein/",
-                    "$fleet_root_dir/.skein/",
-                ][..],
+                &["${SKEIN_FLEET_ROOT:-/boxes}/.skein/"][..],
             ),
             (
                 "bootstrap.sh",

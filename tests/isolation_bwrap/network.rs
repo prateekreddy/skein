@@ -8,29 +8,33 @@ use super::*;
 // The peer network — SKEIN-572, and across repos SKEIN-1618
 // ---------------------------------------------------------------------------------------------
 
-/// The launcher's `/run` cover and the peer-network block that opens one named hole in it.
+/// The `/run` cover and the peer network that opens one named hole in it, as the box's walls name
+/// them (`fleet::walls`, SKEIN-1518 slice 8b), rendered for the launcher's own walls applier.
 ///
-/// Lifted out of `box-session.sh` rather than copied, for the reason [`isolation_block`] is: a copy
-/// keeps passing against the version it was written from, and this block's whole job is to hold two
-/// decisions together that spent months drifting apart in that file.
-///
-/// Stops at the block's own last line, which unsets what it used.
-fn peer_network_block() -> String {
-    let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    let lines: Vec<&str> = src.lines().collect();
-    let from = lines
-        .iter()
-        .position(|l| l.starts_with("# --- /run:"))
-        .expect("the /run cover moved");
-    let to = lines
-        .iter()
-        .position(|l| *l == "unset runtime_dir peer_socks")
-        .expect("the peer network block has no end");
-    assert!(
-        to > from,
-        "the peer network block moved above the /run cover"
-    );
-    lines[from..=to].join("\n")
+/// The walls are the spec's, and the applier is lifted out of `box-session.sh` rather than copied,
+/// for the reason [`isolation_block`] is: a copy keeps passing against the version it was written
+/// from. Only the walls under the sandbox's `HOME` and `/run`: the rest are the mount cover, which
+/// these fixtures do not build.
+fn run_and_peer_walls(privileged: bool, home: &Path, runtime: &Path) -> String {
+    let home = home.to_string_lossy();
+    let runtime = runtime.to_string_lossy();
+    let walls: Vec<skein::fleet::Wall> = skein::fleet::cover(&skein::fleet::CoverOf {
+        name: "web-main",
+        fleet_root: "/nonexistent-fleet",
+        root: "/nonexistent-fleet/web-main",
+        state: "/nonexistent-state/web-main",
+        privileged,
+        home: &home,
+        runtime_dir: &runtime,
+        ..Default::default()
+    })
+    .into_iter()
+    .filter(|w| {
+        let at = w.mount.at();
+        at.starts_with(home.as_ref()) || at.starts_with(runtime.as_ref()) || at.starts_with("/run/")
+    })
+    .collect();
+    skein::util::sh_quote(&skein::fleet::render_walls(&walls))
 }
 
 /// A sandbox holding one peer that is **registered and listening**, and one box's view of it.
@@ -145,7 +149,8 @@ impl Peers {
             "set -uo pipefail\n\
              export HOME={home}\n\
              {peers}\
-             export SKEIN_BOX_PRIVILEGED={priv} SKEIN_RUNTIME_DIR={rt}\n\
+             export SKEIN_BOX_PRIVILEGED={priv} SKEIN_BOX_WALLS={walls}\n\
+             box=web-main\n\
              binds=(--bind {boxhome} {home})\n\
              {block}\n\
              exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} -- \
@@ -157,13 +162,13 @@ impl Peers {
             // every path in the sandbox and proves nothing about the peer network.
             home = skein::util::sh_quote(self.sandbox_home.to_string_lossy().as_ref()),
             boxhome = skein::util::sh_quote(self.box_home.to_string_lossy().as_ref()),
-            rt = skein::util::sh_quote(self.runtime.to_string_lossy().as_ref()),
+            walls = run_and_peer_walls(privileged, &self.sandbox_home, &self.runtime),
             priv = if privileged { "1" } else { "0" },
             peers = match peers {
                 None => String::new(),
                 Some(v) => format!("export SKEIN_BOX_PEERS={}\n", skein::util::sh_quote(v)),
             },
-            block = peer_network_block(),
+            block = walls_applier(),
             probe = skein::util::sh_quote(probe),
             args = quoted.join(" "),
         );
@@ -432,19 +437,16 @@ fn a_box_reaches_another_repos_running_box_by_message_and_nothing_else_of_that_r
     let runner = format!(
         "set -uo pipefail\n\
          export HOME={home}\n\
-         export SKEIN_RUNTIME_DIR={rt}\n\
          binds=(--bind {boxhome} {home})\n\
          box=web-main\n\
          root={root}\n\
          state={state}\n\
          export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED=0 \
-         SKEIN_FLEET_MOUNTS={mounts} SKEIN_BOX_STORE={store}\n\
+         SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store}\n\
          {cover}\n\
-         {peers}\n\
          exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} -- \
          /bin/sh -c 'probe=\"$1\"; shift; exec python3 -c \"$probe\" \"$@\"' skein-probe {probe} {args}\n",
         home = q(&sandbox_home),
-        rt = q(&runtime),
         // The box's private home over the sandbox's, as the launcher binds it: the peer block
         // binds the registry BACK through this, and without it the registry is readable for the
         // reason every path in the sandbox is.
@@ -452,10 +454,16 @@ fn a_box_reaches_another_repos_running_box_by_message_and_nothing_else_of_that_r
         root = q(&fleet.fleet_root.join("web-main")),
         state = q(&fleet.state_parent.join("web-main")),
         fleet = q(&fleet.fleet_root),
-        mounts = skein::util::sh_quote(&fleet.mounts(Born::Covered)),
+        walls = fleet.walls_with(
+            "web-main",
+            Born::Covered,
+            &fleet.store().to_string_lossy(),
+            "",
+            &sandbox_home.to_string_lossy(),
+            &runtime.to_string_lossy(),
+        ),
         store = q(&fleet.store()),
         cover = isolation_block(),
-        peers = peer_network_block(),
         probe = skein::util::sh_quote(probe),
         args = quoted.join(" "),
     );

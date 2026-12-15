@@ -21,7 +21,7 @@ use super::*;
 ///   * the plain bash: nothing. It is the presence the three absences below are measured against,
 ///     and fails only if a bash with `BASH_ENV` set no longer sources the file.
 ///   * fleet scope: taking `-u BASH_ENV` out of `Place::path_pin`.
-///   * `sourced`: taking the `--ro-bind-data` cover of `shell_env_file` out of the launcher. A
+///   * `sourced`: taking the shell-environment cover out of the walls (`fleet::walls`). A
 ///     bash in the box that names the file itself then sources the planted line.
 ///   * `write`, and the file read back from outside: the same.
 ///   * the box's tmux server: putting `BASH_ENV` (or `ENV`) back on `place::INHERITED_ENV`.

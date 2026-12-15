@@ -316,6 +316,10 @@ fn record_start(name: &str, launched: &str, anchor: u32) {
 ///   * every refusal: dropping `--remount-ro "$npm_prefix"` (the tmpfs is writable: `planted`,
 ///     `rm` and `mkdir` succeed), or binding the entry read-write (`append` and `entry` succeed).
 ///   * the spec's versions: naming no CLI for a rolled-out entry the box can be given.
+///   * `nested`, and the start itself (SKEIN-1971): a prefix that already holds `.skein-sandbox`,
+///     as the sandbox's own prefix does when the sandbox is itself a box, shared as one of its
+///     items over the live view bound at the same name. bwrap then refuses with "Can't make
+///     symlink at …/.skein-sandbox: destination exists" and the box does not start.
 #[test]
 fn a_rolled_out_cli_is_read_only_in_every_box() {
     let _env = env_lock();
@@ -353,6 +357,9 @@ fn a_rolled_out_cli_is_read_only_in_every_box() {
     let depot_entry = depot::kind_dir(&AGENT_CLI).join(&entry);
     let exe = depot_entry.join("lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe");
     let before = fs::read(&exe).unwrap();
+    // The live view a box of a box already has in its prefix (SKEIN-1971).
+    fs::create_dir_all(prefix.join(".skein-sandbox")).unwrap();
+    fs::write(prefix.join(".skein-sandbox/marker"), "nested-view\n").unwrap();
 
     let p = prefix.display().to_string();
     let e = depot_entry.display().to_string();
@@ -360,6 +367,7 @@ fn a_rolled_out_cli_is_read_only_in_every_box() {
         "p='{p}'; e='{e}'; pkg=\"$p/lib/node_modules/@anthropic-ai/claude-code\"; {{ \
            printf 'cli %s\\n' \"$(\"$p/bin/claude\" --version 2>&1)\"; \
            printf 'other %s\\n' \"$(\"$p/bin/other\" 2>&1)\"; \
+           printf 'nested %s\\n' \"$(cat \"$p/.skein-sandbox/.skein-sandbox/marker\" 2>&1)\"; \
            echo x > \"$p/bin/planted\" 2>/dev/null && echo 'planted yes' || echo 'planted no'; \
            rm -f \"$p/bin/claude\" 2>/dev/null && echo 'rm yes' || echo 'rm no'; \
            mkdir \"$p/lib/node_modules/mine\" 2>/dev/null && echo 'mkdir yes' || echo 'mkdir no'; \
@@ -383,6 +391,12 @@ fn a_rolled_out_cli_is_read_only_in_every_box() {
             field(&report, "other"),
             "other-from-the-sandbox",
             "the {case} box lost the sandbox's own packages: {report:?}"
+        );
+        assert_eq!(
+            field(&report, "nested"),
+            "nested-view",
+            "the {case} box does not see the sandbox's own `.skein-sandbox` through its live view: \
+             {report:?}"
         );
         for what in ["planted", "rm", "mkdir", "append", "chmod", "entry"] {
             assert_eq!(
@@ -1206,14 +1220,19 @@ fn start_in_repo(
     agent: &str,
     report: &str,
 ) -> (String, u32, String) {
+    // The store and the tools area it names together, as the spec decides them from one store.
     let script = with_launch_env(
-        &format!(
-            "export SKEIN_NPM_PREFIX={}\n{}",
-            prefix.display(),
-            session_script(&skein::util::Name::new(name).unwrap(), "skein-agent", agent)
+        &with_launch_env(
+            &format!(
+                "export SKEIN_NPM_PREFIX={}\n{}",
+                prefix.display(),
+                session_script(&skein::util::Name::new(name).unwrap(), "skein-agent", agent)
+            ),
+            "SKEIN_BOX_STORE",
+            &skein::util::sh_quote(store.to_string_lossy().as_ref()),
         ),
-        "SKEIN_BOX_STORE",
-        &skein::util::sh_quote(store.to_string_lossy().as_ref()),
+        "SKEIN_BOX_TOOLS",
+        &skein::util::sh_quote(&skein::fleet::tools_area_id(&store.to_string_lossy())),
     );
     let launched = own_sandbox(FLEET)
         .exec(&script, Duration::from_secs(60))

@@ -54,8 +54,8 @@ else in the sandbox:
   from outside, or nsenter has nothing to address."*
 - **IPC, UTS, cgroup**, and **uid** — every box is uid 1000.
 
-**Files, however, are covered** (`grep -n 'tmpfs "\$fleet_root_dir"\|tmpfs "\$state_parent"'
-src/box-session.sh`, and asserted by `tests/git_write_request.rs`). A `--tmpfs` goes over the fleet root and over the box-state parent,
+**Files, however, are covered** (`grep -n 'Mount::Tmpfs(fleet\|Mount::Tmpfs(state_parent'
+src/fleet/walls.rs`, and asserted by `tests/git_write_request.rs`). A `--tmpfs` goes over the fleet root and over the box-state parent,
 then only *this* box's root and state are bound back, with `.skein` read-only. So one box cannot read
 another's checkout, conversation or tokens — and cannot reach another's tmux socket, which lives
 under the covered root.
@@ -72,14 +72,14 @@ says in as many words that the tree its user works in "is not in the sandbox at 
 stronger than the read-only bind it replaced.
 
 The cover was the second half, and it is built. The launcher is *given* the mount set, tmpfses every
-path in it (`src/box-session.sh:2623`) and binds back only the one store this box is entitled to
-(`src/box-session.sh:2631`) — the inversion §9.5.2 asks for, not an enumeration. So:
+path in it (`src/fleet/walls.rs:505`) and binds back only the one store this box is entitled to
+(`src/fleet/walls.rs:516`) — the inversion §9.5.2 asks for, not an enumeration. So:
 
 - **across repos, the file boundary holds for a covered box.** Another repo's store, launch specs
-  and status are under a tmpfs. It does not hold for an **uncovered** one: a launcher already
-  installed in a running sandbox predates the mount set and passes none, and that is deliberately
-  read as "no cover" rather than "cover with nothing bound back", which would take every box's store
-  away (`src/box-session.sh:2598`). A fleet that has not had its boxes restarted onto a current
+  and status are under a tmpfs. It does not hold for an **uncovered** one: a box skein matched to
+  no repository has no mount manifest, and that is deliberately read as "no cover" rather than
+  "cover with nothing bound back", which would take the box's store away
+  (`src/fleet/walls.rs:490`). A fleet that has not had its boxes restarted onto a current
   launcher is still in the old state.
 - **the box → host code-execution path has lost both of its named instances, and its shape
   survives.** The two host-side git calls this section cited ran against a repo's *working checkout*
@@ -198,11 +198,11 @@ leaving them to be discovered.
    `/home/you/code/thing`. This used to name a second such path, `repo.work`, the host checkout of a
    repo adopted in place; there is no `work` field on `Repo` and no adopted repo to have one (§6),
    and the argument survives its loss intact, because one arbitrary path is enough to defeat a rule
-   written over a root. **Built**: the launcher is *given* the mount set rather than learning it, as
-   `SKEIN_FLEET_MOUNTS` from `mount_manifest` (`src/fleet/start.rs:87`), and each box gets back only its
+   written over a root. **Built**: the cover is *given* the mount set rather than learning it, as
+   the spec's manifest from `mount_manifest` (`src/fleet/start.rs:87`), and each box gets back only its
    own repo's store. `tmpfs` the whole of the state root and bind
-   back the short list a box needs — which is what the launcher's `--tmpfs "$fleet_root_dir"`
-   already does for the fleet root (`grep -n 'tmpfs "\$fleet_root_dir"' src/box-session.sh`). Enumerating what to *hide* is the wrong direction and an earlier revision froze that
+   back the short list a box needs — which is what the walls' tmpfs over the fleet root
+   already does (`grep -n 'Mount::Tmpfs(fleet' src/fleet/walls.rs`). Enumerating what to *hide* is the wrong direction and an earlier revision froze that
    list at three names while the root holds fifteen things that matter, among them `substrate.json`
    (replayed onto a **root** `apt-get`), `config.json`, `repos.json`, and `private/` with every
    credential skein keeps (`api-token`, `github-pats`, `tokens`, SKEIN-1152).

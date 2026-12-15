@@ -45,7 +45,7 @@ fn in_web_main(f: &Fleet, master: Option<&Path>, probe: &str) -> String {
          root={root}\n\
          state={state}\n\
          export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED=0 \
-         SKEIN_FLEET_MOUNTS={mounts} SKEIN_BOX_STORE={store}\n\
+         SKEIN_BOX_WALLS={walls} SKEIN_BOX_STORE={store}\n\
          {master}\n\
          {block}\n\
          cd {tree}\n\
@@ -53,7 +53,12 @@ fn in_web_main(f: &Fleet, master: Option<&Path>, probe: &str) -> String {
         root = q(&root),
         state = q(&f.state_parent.join("web-main")),
         fleet = q(&f.fleet_root),
-        mounts = skein::util::sh_quote(&f.mounts(Born::Covered)),
+        walls = f.walls(
+            "web-main",
+            Born::Covered,
+            &f.store().to_string_lossy(),
+            &master.map(|m| m.to_string_lossy().into_owned()).unwrap_or_default(),
+        ),
         store = q(&f.store()),
         master = match master {
             Some(m) => format!("export SKEIN_BOX_MASTER={}", q(m)),
