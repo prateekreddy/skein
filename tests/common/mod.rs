@@ -246,6 +246,12 @@ pub const TMUX: Tool = Tool {
     name: "tmux",
     probe: None,
 };
+/// util-linux's `script`, which gives a command a terminal: the signal-wall test in `fleet_launch`
+/// attaches to a box's tmux through a crossing, and a tmux client will not attach without one.
+pub const SCRIPT: Tool = Tool {
+    name: "script",
+    probe: None,
+};
 
 /// What each test binary needs on the machine, beyond a Rust toolchain.
 ///
@@ -287,7 +293,10 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // `jq` because the browser request pass reads the package queue through it (SKEIN-1341).
     // `flock` because the shim's install lock is one, and the test that serialises two auto-installs
     // (`versions.rs`, SKEIN-1431) skips without it.
-    ("fleet_launch", &[BWRAP, TMUX, GIT, GH, PYTHON3, JQ, FLOCK]),
+    (
+        "fleet_launch",
+        &[BWRAP, TMUX, GIT, GH, PYTHON3, JQ, FLOCK, SCRIPT],
+    ),
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),
     // `curl` because the git shim's reachability probe IS a curl call: the two tests that drive the
     // blocked-egress hint guard on it, and without it here a machine with no curl skips them while
