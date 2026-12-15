@@ -345,11 +345,7 @@ pub fn create_repo(id: &str, owner: &str, name: &str, private: bool) -> Result<C
         return Err(super::identities::identity_gone(id));
     };
     let mine = owner.is_empty() || owner.eq_ignore_ascii_case(&identity.login);
-    let path = match mine {
-        true => "/user/repos".to_string(),
-        false => format!("/orgs/{}/repos", crate::github::path_segment(owner)),
-    };
-    let body = serde_json::json!({ "name": name, "private": private, "auto_init": true });
+    let org = (!mine).then_some(owner);
     let mut tokens: Vec<&WriteCredential> = identity
         .credentials
         .iter()
@@ -373,7 +369,7 @@ pub fn create_repo(id: &str, owner: &str, name: &str, private: bool) -> Result<C
         else {
             continue;
         };
-        match crate::github::send_json("POST", &path, &token, &body) {
+        match crate::github::create_repository(org, name, private, &token) {
             Ok(made) => {
                 let slug = made
                     .get("full_name")

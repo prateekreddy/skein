@@ -726,12 +726,7 @@ fn mint_app_token_with(slug: &str, app_id: &str, key_path: &str) -> Result<Secre
             permissions[*key] = "read".into();
         }
         let body = serde_json::json!({ "repositories": [name], "permissions": permissions });
-        match crate::github::send_json(
-            "POST",
-            &format!("/app/installations/{id}/access_tokens"),
-            &jwt,
-            &body,
-        ) {
+        match crate::github::installation_token(id, &jwt, &body) {
             Ok(token) => {
                 let missing: Vec<&str> = APP_READS
                     .iter()
@@ -1310,12 +1305,7 @@ pub fn mint_read_token(installation: i64) -> Result<Secret, String> {
     let body = serde_json::json!({
         "permissions": { "contents": "read", "metadata": "read" },
     });
-    let token = crate::github::send_json(
-        "POST",
-        &format!("/app/installations/{installation}/access_tokens"),
-        &jwt,
-        &body,
-    )?;
+    let token = crate::github::installation_token(installation, &jwt, &body)?;
     token
         .get("token")
         .and_then(|v| v.as_str())
