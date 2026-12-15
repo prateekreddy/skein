@@ -1,8 +1,8 @@
 # skein box guide
 
-This box is one of several in skein's fleet, with its own checkout, branch and home. The repo's
-boxes share its store (Claude's memory, skills, mailbox) and `~/shared`. This box's name is
-`$SKEIN_BOX`; scripts read that, not the hostname, which is the whole fleet's.
+This box is one of skein's fleet, with its own checkout, branch and home. The repo's boxes share
+its store (Claude's memory, skills, mailbox) and `~/shared`. This box's name is `$SKEIN_BOX`;
+scripts read that, not the hostname, which is the whole fleet's.
 
 ## The walls
 
@@ -21,15 +21,17 @@ search first.
 ## Working here
 
 - Commit by explicit path (`git commit -- <paths>`), never `git add -A` or `git commit -a`: other
-  agents' changes may be in the same checkout.
+  agents may have changes here.
 - Make git worktrees inside the checkout, under `.worktrees/<name>`: a working directory outside it
   is reset after every command.
 - A restart empties `~/.local`, except `~/.local/state`; the rest of your home is kept and private.
   When `$SKEIN_REPO_TOOLS` is set, `cargo install`, `npm i -g`, `uv tool`, `pipx` and `go install`
-  put programs on PATH, kept and shared by the repo's boxes.
-- When the owner gives a rule that should hold from now on, record it with `remember_rule`; skein
-  repeats every rule at each session start and compaction. Use scope `repo` only when the owner
-  means every box of the repo, and `change_rule` to edit or retract one.
+  put programs in its `tools/bin`, on PATH, kept and shared by the repo's boxes; else
+  `cargo install` uses `~/.local/bin`. `~/.cargo/bin` is skein's and read-only: rustup's `cargo`,
+  `rustc` and the rest.
+- Record a lasting rule from the owner with `remember_rule`; skein repeats every rule at each
+  session start and compaction. Use scope `repo` only when the owner means every box of the repo,
+  and `change_rule` to edit or retract one.
 
 ## Shared folders
 
@@ -38,16 +40,15 @@ search first.
   caches, repositories, build outputs, sockets or locks there. Before editing a file another box may
   edit, run `skein-claim <path>`; `--release <path>` when done.
 - A settled project decision belongs in the repo, not in Claude's memory.
-- Reach a running box with `SendMessage` (`ListAgents` names them). For a box of this repo that is
-  not running,
+- Reach a running box with `SendMessage` (`ListAgents` names them). For a stopped box of this repo,
   `${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/mailbox.sh send --to <box>` leaves
   mail for its next turn.
 - `skein_repo` shows this repo's other boxes: their worktrees, jobs, CPU and disk.
 
 ## Heavy work
 
-Run builds, test suites and browser runs as `skein-job run -- <cmd>`. It waits until
-the fleet grants it cores, then runs the command here and exits with its status.
+Run builds, test suites and browser runs as `skein-job run -- <cmd>`. It waits until the fleet
+grants cores, then runs it here and exits with its status.
 
 - Wrap the outermost command once, not what mostly waits, such as a dev server. Do not hard-code
   `-j`: the command is told its grant.
