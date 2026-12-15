@@ -2681,17 +2681,18 @@ mod tests {
     /// no other box's job.**
     ///
     /// Two boxes of one repo, so the repo rule ranks them equal and only first-come orders them.
-    /// `web-main` holds both cores; then it files `j-a`, `web-lane` files `j-other`, and `web-main`
-    /// files `j-b` and `j-c`, in that order, a tick apart. `web-main` bumps `j-c`: the line is
-    /// `j-c, j-other, j-a, j-b`, and `j-other` is second as it was. It then bumps `j-b`, which goes
-    /// first. A bump `web-main` writes naming `web-lane`'s job, and one naming its own running job,
-    /// move nothing. Every bump file is gone once read. When the cores come free, the job granted
+    /// `web-main` holds both cores; then it files `j-a`, `web-lane` files `j-other`, `web-main`
+    /// files `j-b` and `j-c`, and `web-lane` files `j-other2`, in that order, a tick apart.
+    /// `web-main` bumps `j-c`: the line is `j-c, j-other, j-a, j-b, j-other2`, and `j-other` is
+    /// second as it was. It then bumps `j-b`, which goes first. A bump `web-main` writes naming
+    /// `web-lane`'s later job `j-other2`, which would put it ahead of `j-other` were it read, and
+    /// one naming its own running job, move nothing. Every bump file is gone once read. When the cores come free, the job granted
     /// is the bumped one, so the scheduler orders by it and not only the views.
     ///
     /// What would make it fail, each run as a sabotage: [`rank`] ending with `i` rather than
     /// `line[i]` (no bump moves anything); [`in_line`] grouping by repo rather than box (`j-other`
     /// is pushed back to third); the `Reverse` taken out (the first bump stays ahead of the
-    /// second); [`take_bumps`] matching the id in any box (`web-main` moves `j-other`); its
+    /// second); [`take_bumps`] matching the id in any box (`j-other2` goes ahead of `j-other`); its
     /// `remove_file` taken out (the files stay).
     #[test]
     fn a_bump_moves_a_boxs_own_job_ahead_of_its_others_and_no_other_boxs() {
@@ -2719,10 +2720,12 @@ mod tests {
         f.submit("web-main", "j-b", 103, serde_json::json!({}));
         f.tick(6, limits, &repos);
         f.submit("web-main", "j-c", 104, serde_json::json!({}));
-        let q = f.tick(8, limits, &repos);
+        f.tick(8, limits, &repos);
+        f.submit("web-lane", "j-other2", 105, serde_json::json!({}));
+        let q = f.tick(9, limits, &repos);
         assert_eq!(
             line(&q),
-            ["j-a", "j-other", "j-b", "j-c"],
+            ["j-a", "j-other", "j-b", "j-c", "j-other2"],
             "before any bump"
         );
 
@@ -2730,19 +2733,19 @@ mod tests {
         let q = f.tick(10, limits, &repos);
         assert_eq!(
             line(&q),
-            ["j-c", "j-other", "j-a", "j-b"],
+            ["j-c", "j-other", "j-a", "j-b", "j-other2"],
             "after bumping j-c"
         );
         assert_eq!(f.view("web-lane").jobs[0].position, Some(2));
 
         bump("web-main", "j-b");
         // Another box's job, and the box's own running one: neither moves.
-        bump("web-main", "j-other");
+        bump("web-main", "j-other2");
         bump("web-main", "j-run");
         let q = f.tick(12, limits, &repos);
         assert_eq!(
             line(&q),
-            ["j-b", "j-other", "j-c", "j-a"],
+            ["j-b", "j-other", "j-c", "j-a", "j-other2"],
             "after bumping j-b"
         );
         assert_eq!(state_of(&q, "j-run"), "granted");
@@ -2755,7 +2758,9 @@ mod tests {
         assert_eq!(places["j-b"], Some(1), "{places:?}");
         assert_eq!(places["j-c"], Some(3), "{places:?}");
         assert_eq!(places["j-a"], Some(4), "{places:?}");
-        assert_eq!(f.view("web-lane").jobs[0].position, Some(2));
+        let lane = f.view("web-lane");
+        assert_eq!(lane.jobs[0].position, Some(2), "{lane:#?}");
+        assert_eq!(lane.jobs[1].position, Some(5), "{lane:#?}");
         let left: Vec<_> = std::fs::read_dir(f.places.requests.join("web-main"))
             .unwrap()
             .flatten()
