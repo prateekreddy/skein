@@ -497,3 +497,15 @@ export async function startServer({ door, env = {}, token = "", cwd = REPO, trie
   srv.kill();
   throw new Error(`server never came up on ${port}\n${log}`);
 }
+
+// What a person sends from the Mac for a route the host terminal's floor holds (SKEIN-1944): the
+// request with the host's own credential, which the server minted into `home` as it started and
+// the page never holds. A suite uses it to do what the page now only shows, so what follows still
+// has the state it had when the page sent the request itself.
+export async function asHost(base, home, method, path, body) {
+  const token = fs.readFileSync(path.join(home, "private", "host-token"), "utf8").trim();
+  const headers = { Authorization: `Bearer ${token}` };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const r = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  return { status: r.status, text: await r.text() };
+}

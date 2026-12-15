@@ -1,8 +1,8 @@
 // Settings → GitHub identities at /next (SKEIN-1602), in a real browser against a real `skein-server`.
 //
 // Real: the repo records (`repos.json`, two repos recorded under the identity `work`) as
-// `GET /api/repos` serves them, `DELETE /api/fleet/git-credentials/<id>`, whose answer the page
-// reads, and every write of SKEIN-1668: `POST /api/fleet/identities` and `/<id>` and `/<id>/app`
+// `GET /api/repos` serves them, `DELETE /api/fleet/git-credentials/<id>`, sent as the host
+// (`asHost`) since the page only shows it (SKEIN-1944), and every write of SKEIN-1668: `POST /api/fleet/identities` and `/<id>` and `/<id>/app`
 // against a real `identities.json` holding the same three identities with no credential, and
 // `POST /api/repos/<id>/settings`, whose move is read back through the real `GET /api/repos`, and
 // `POST /api/fleet/git-pairs/withdraw` against a real `git-pair-grants.json` (SKEIN-1702). Each
@@ -35,8 +35,8 @@
 // - `idnRefusal` returning the text as it came: "a token an organisation has not authorised says
 //   which organisation". The same check went red when `drawIds` kept a typed token by writing it
 //   into the field's `value` attribute, which is the page's HTML.
-// - Remove's button deleting at once: "Remove first lists the boxes that lose push access, and
-//   removes only when confirmed".
+// - Remove sending the removal itself (SKEIN-1944): "Remove first lists the boxes that lose push
+//   access, then gives the request to send from the Mac".
 // - `idsAdd` sending the label as the id: "a token is added under a name with the repos ticked for it".
 // - `idsAdd` not sending the identity that is open: "a token is added under a name with the repos
 //   ticked for it" and "an identity no repo uses is given a token for a repo that is typed".
@@ -84,7 +84,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
 import { erring, ledger } from "./harness/browser.mjs";
-import { startServer } from "./harness/server.mjs";
+import { asHost, startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 
 const API_TOKEN = "c".repeat(64);
@@ -503,23 +503,29 @@ await check("a fine-grained token GitHub hides an organisation's repo from says 
   held.more = {};
   await readAgain();
 });
-await check("Remove first lists the boxes that lose push access, and removes only when confirmed", async () => {
+await check("Remove first lists the boxes that lose push access, then gives the request to send from the Mac", async () => {
   await page.locator('[data-cred="work-pat"] [data-ids="remove"]').click();
   if (!(await until(async () => await visible('[data-form="remove"]')))) throw new Error("Remove showed nothing first");
-  if (deletes.length) throw new Error("it was removed before anything was shown");
   if (await text("#idsrmsays") !== "2 boxes would have nothing to push with:") throw new Error(`it says ${await text("#idsrmsays")}`);
   const lose = await page.locator('[data-form="remove"] [data-lose]').evaluateAll(els => els.map(e => e.dataset.lose));
   if (JSON.stringify(lose) !== JSON.stringify(["alpha-main", "alpha-two"])) throw new Error(`it lists ${JSON.stringify(lose)}`);
   if (!(await text('[data-form="remove"]')).includes("acme/beta stays ticked on another token.")) throw new Error("it does not say beta keeps a token");
-  if (await text('[data-ids="remove-go"]') !== "Remove it, and 2 boxes stop pushing") throw new Error(`the button reads ${await text('[data-ids="remove-go"]')}`);
+  // Removing a stored key is the host terminal's (SKEIN-1944): the page shows the request and
+  // never sends it.
+  const floor = '[data-form="remove"] [data-hostfloor]';
+  if (await text(`${floor} .hfsays`) !== "Removing a stored token is done from your Mac's terminal, not the cockpit. Run this there:") throw new Error(`it says ${await text(floor)}`);
+  const line = `curl -sS -X DELETE -H "Authorization: Bearer $(cat ~/.skein/private/host-token)" 'http://127.0.0.1:7878/api/fleet/git-credentials/work-pat'`;
+  if (await text(`${floor} .hfcmd .mono`) !== line) throw new Error(`the line is ${await text(`${floor} .hfcmd .mono`)}`);
+  if (await page.locator('[data-form="remove"] button.danger').count()) throw new Error("the page still offers to remove it itself");
+  await page.waitForTimeout(300);
+  if (deletes.length) throw new Error(`the page sent the removal: ${JSON.stringify(deletes)}`);
   await page.locator('[data-form="remove"] [data-ids="cancel"]').click();
-  if (await visible('[data-form="remove"]') || deletes.length) throw new Error("Keep it did not keep it");
-  await page.locator('[data-cred="work-pat"] [data-ids="remove"]').click();
-  await page.locator('[data-ids="remove-go"]').click();
-  if (!(await until(() => deletes.length === 1))) throw new Error("the removal was not sent");
-  if (deletes[0].id !== "work-pat" || deletes[0].method !== "DELETE") throw new Error(`it sent ${JSON.stringify(deletes[0])}`);
-  if (deletes[0].status !== 200 || !Array.isArray(JSON.parse(deletes[0].body).problems)) throw new Error(`the server answered ${deletes[0].status} ${deletes[0].body}`);
-  if (!(await until(async () => (await said("top")) === "The token work-pat is removed and taken back from every box."))) throw new Error(`it says ${await said("top")}`);
+  if (await visible('[data-form="remove"]')) throw new Error("Close did not close it");
+  // Sent from the host as the line says, so the page has what it would have after.
+  const sent = await asHost(base, home, "DELETE", "/api/fleet/git-credentials/work-pat");
+  if (sent.status !== 200 || !Array.isArray(JSON.parse(sent.text).problems)) throw new Error(`the server answered the host ${sent.status} ${sent.text}`);
+  held.identities[1].credentials = held.identities[1].credentials.filter(c => c.id !== "work-pat");
+  await readAgain();
   if (!(await until(async () => (await page.locator("#identities .idcred").count()) === 1))) throw new Error("the removed token is still listed");
 });
 await check("a token is added under a name with the repos ticked for it", async () => {

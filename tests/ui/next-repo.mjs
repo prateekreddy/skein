@@ -3,7 +3,7 @@
 //
 // Real: the repo records (`repos.json`, two repos, `alpha` on GitHub), the box `alpha-main` placed as
 // in next-box.mjs so the server's own box list has it, and `DELETE /api/repos/:id`, whose refusal and
-// removal are asserted against the server itself. Faked in the BROWSER: the box list the page draws
+// removal are asserted against the server itself, sent as the host (SKEIN-1944). Faked in the BROWSER: the box list the page draws
 // (so it can hold a stopped box and another repo's box, which this fixture cannot run), each box's
 // unpushed answer (it lives inside a box), the settings write, the identities, GitHub's listing and
 // the create, the add, the box create and its act. The shapes faked are the ones the Rust tests and
@@ -24,11 +24,9 @@
 //   first, each with what it has not pushed".
 // - `repoStillOld` listing stopped boxes too: "changing the kinds saves them alone and offers a
 //   restart for each running box still on the old caches".
-// - `repoRemoveArmed` arming on any text: "Remove is armed only by the repo's name typed".
-// - repo.js sending `{}` as the DELETE body: "Remove sends the typed name and the server removes the
-//   repo and its box" (the server's 400 is then the page's message).
-// - repo.js saying the removal's warnings in `alert(...)` again: "what a removal left behind is
-//   said in the page, where it stays until it is closed, and not in a browser dialog".
+// - repo.js sending the removal itself, or `hostLine` naming another route or body: "Remove gives
+//   the request to send from the Mac, and sends nothing itself" (SKEIN-1944).
+// - the gate not holding the host floor: "the server refuses the cockpit's removal, …".
 // - `addRepoRows` forgetting "Already added": "the dialog lists what the identity reaches, marks
 //   what skein has, and filters as you type".
 // - `addRepoBody` sending the App's id: "adding a picked repo sends its identity, and no credential
@@ -81,8 +79,8 @@
 //   disk, and offers no Remove or Unarchive"; its disk line in bytes, not the server's words: the same.
 // - the move dialog's typed-name handler arming on any text: "Bring it back here warns … unless the
 //   name is typed …" (armed by "ep").
-// - `api_delete_copy` (src/bin/skein-server/repos.rs) passing no boxes: "Delete the copy here lists
-//   each path …" (the box's checkout stayed).
+// - `api_delete_copy` (src/bin/skein-server/repos.rs) passing no boxes, or the dialog sending the
+//   delete itself: "Delete the copy here lists each path …" (the box's checkout stayed).
 // - rail.js drawing "archived" after every archived repo's name: "the rail says where each repo in a
 //   move went, and archived only for one archived by hand" (SKEIN-1778).
 //
@@ -93,7 +91,7 @@ import net from "node:net";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
 import { erring, ledger } from "./harness/browser.mjs";
-import { startServer } from "./harness/server.mjs";
+import { asHost, startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 import { writeExecutable } from "./harness/executable.mjs";
 import { execFileSync } from "node:child_process";
@@ -256,18 +254,13 @@ await page.route("**/api/boxes/*/restart", route => {
   restarts.push(decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]));
   route.fulfill(json({ ok: true }));
 });
+// Removing a repo is the host terminal's (SKEIN-1944): the page shows the request and never sends
+// it, so every DELETE the page sends here is counted, and the suite sends the removal as the host.
 const deletes = [];
-// The real route removes the repo; its answer is given one more warning, so what the page does
-// with a removal that left something behind is seen whatever this fixture's removal leaves.
-const LEFT = "The test's own warning: something was left behind.";
 await page.route("**/api/repos/alpha", async route => {
   if (route.request().method() !== "DELETE") return route.continue();
   deletes.push(route.request().postData());
-  const real = await route.fetch();
-  const body = await real.text();
-  if (!real.ok()) return route.fulfill({ response: real, body });
-  const d = JSON.parse(body);
-  route.fulfill({ response: real, body: JSON.stringify({ ...d, warnings: [...(d.warnings || []), LEFT] }) });
+  route.continue();
 });
 // A browser dialog the page raised. There must be none: what it has to say is said in the page.
 const dialogs = [];
@@ -454,17 +447,18 @@ await check("Remove says what it deletes and what each box would lose before it 
   if (!main.includes("2 commits not pushed · 3 changes not committed")) throw new Error(`alpha-main reads ${JSON.stringify(main)}`);
   if (!(await visible(`#rprmbox [data-push="${BOX}"]`))) throw new Error("no Push branch for the running box with work");
   if (await page.locator('#rprmbox [data-push="alpha-old"]').count()) throw new Error("Push branch offered for a stopped box with nothing to push");
-  if (await text("#rprmgo") !== "Remove alpha and its 2 boxes") throw new Error(`the button reads ${await text("#rprmgo")}`);
   if (!(await visible('#rprmbox [data-rm="archive"]'))) throw new Error("Remove does not offer Archive instead");
 });
-await check("Remove is armed only by the repo's name typed", async () => {
-  if (!(await page.locator("#rprmgo").isDisabled())) throw new Error("armed with nothing typed");
-  await page.locator("#rptyped").fill("alph");
-  if (!(await page.locator("#rprmgo").isDisabled())) throw new Error("armed by a wrong name");
-  await page.locator("#rptyped").fill("alpha");
-  if (await page.locator("#rprmgo").isDisabled()) throw new Error("not armed by the name");
+await check("Remove gives the request to send from the Mac, and sends nothing itself", async () => {
+  const floor = "#rprmbox [data-hostfloor]";
+  if (await text(`${floor} .hfsays`) !== "Removing a repo is done from your Mac's terminal, not the cockpit. Run this there:") throw new Error(`it says ${JSON.stringify(await text(floor))}`);
+  const line = `curl -sS -X DELETE -H "Authorization: Bearer $(cat ~/.skein/private/host-token)" -H 'Content-Type: application/json' -d '{"name":"alpha"}' 'http://127.0.0.1:7878/api/repos/alpha'`;
+  if (await text(`${floor} .hfcmd .mono`) !== line) throw new Error(`the line is ${JSON.stringify(await text(`${floor} .hfcmd .mono`))}`);
+  if (await page.locator("#rprmgo, #rptyped").count()) throw new Error("the page still offers to remove it itself");
+  await page.waitForTimeout(300);
+  if (deletes.length) throw new Error(`the page sent ${JSON.stringify(deletes)}`);
 });
-await check("Save to this Mac is offered beside the box with work, downloads its bundle, says how to open it, and Remove does not wait on it", async () => {
+await check("Save to this Mac is offered beside the box with work, downloads its bundle, and says how to open it", async () => {
   if (!(await visible(`#rprmbox [data-save="${BOX}"]`))) throw new Error("no Save to this Mac for the box with commits no remote has");
   if (await page.locator('#rprmbox [data-save="alpha-old"]').count()) throw new Error("Save to this Mac offered for a box with nothing to save");
   if (!(await text("#rpsavesays")).includes("git clone")) throw new Error(`the offer reads ${JSON.stringify(await text("#rpsavesays"))}`);
@@ -472,7 +466,6 @@ await check("Save to this Mac is offered beside the box with work, downloads its
   if (!(await until(() => bundlePosts.length === 1))) throw new Error("nothing was asked of the server");
   if (bundlePosts[0].box !== BOX || bundlePosts[0].method !== "POST") throw new Error(`it asked ${JSON.stringify(bundlePosts)}`);
   if (!(await until(async () => (await text(`#rprmbox [data-save="${BOX}"]`)) === "Saving…"))) throw new Error("the button does not say it is saving");
-  if (await page.locator("#rprmgo").isDisabled()) throw new Error("Remove is held while the save is in flight");
   bundleGo = true;
   if (!(await until(() => downloads.length === 1))) throw new Error("the browser was handed no download");
   const file = `${BOX}-2026-12-11-0300.bundle`;
@@ -483,36 +476,28 @@ await check("Save to this Mac is offered beside the box with work, downloads its
   if (!(await until(async () => (await page.locator(`#rprmbox [data-saved="${BOX}"]`).count()) && (await text(`#rprmbox [data-saved="${BOX}"]`)) === want))) {
     throw new Error(`it says ${JSON.stringify(await text(`#rprmbox [data-lose="${BOX}"]`))}`);
   }
-  if (await page.locator("#rprmgo").isDisabled()) throw new Error("Remove is not armed after the save");
 });
-await check("the server refuses to remove a repo with boxes unless its name is sent, naming the box", async () => {
-  const r = await page.evaluate(async () => {
-    const resp = await fetch("/api/repos/alpha", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: "{}" });
+await check("the server refuses the cockpit's removal, and the host's unless the name is sent, naming the box", async () => {
+  const cockpit = await page.evaluate(async () => {
+    const resp = await fetch("/api/repos/alpha", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "alpha" }) });
     return { status: resp.status, text: await resp.text() };
   });
+  if (cockpit.status !== 403 || !cockpit.text.includes("This is done from the host terminal")) throw new Error(`the cockpit's removal was answered ${cockpit.status} ${JSON.stringify(cockpit.text)}`);
+  deletes.length = 0;
+  const r = await asHost(base, home, "DELETE", "/api/repos/alpha", {});
   if (r.status !== 400 || !r.text.includes("alpha-main") || !r.text.includes("Type the repo's name")) throw new Error(`it answered ${r.status} ${JSON.stringify(r.text)}`);
   const still = await page.evaluate(async () => (await (await fetch("/api/repos")).json()).map(x => x.id));
   if (!still.includes("alpha")) throw new Error("the refused request removed it anyway");
 });
-await check("Remove sends the typed name and the server removes the repo and its box", async () => {
-  const before = deletes.length;
-  await page.locator("#rprmgo").click();
-  if (!(await until(() => deletes.length > before))) throw new Error("nothing was sent");
-  if (deletes.at(-1) !== JSON.stringify({ name: "alpha" })) throw new Error(`it sent ${deletes.at(-1)}`);
-  if (!(await until(async () => !(await page.locator("#rprmbox").count()), 15000))) throw new Error(`the dialog stayed: ${JSON.stringify(await text("#rprmsaid"))}`);
+await check("the line, sent from the host, removes the repo and its box", async () => {
+  const r = await asHost(base, home, "DELETE", "/api/repos/alpha", { name: "alpha" });
+  if (r.status !== 200) throw new Error(`it answered ${r.status} ${r.text}`);
   const ids = await page.evaluate(async () => (await (await fetch("/api/repos")).json()).map(x => x.id));
   if (ids.includes("alpha")) throw new Error(`alpha is still registered: ${ids}`);
   if (fs.existsSync(path.join(home, "places", `${BOX}.json`))) throw new Error("its box's placement is still there");
-  if (!(await until(() => visible("#place-fleet.on")))) throw new Error("the page stayed on a repo that is gone");
-});
-await check("what a removal left behind is said in the page, where it stays until it is closed, and not in a browser dialog", async () => {
-  const note = page.locator("#notices .notice .ntext");
-  if (!(await until(async () => (await note.count()) === 1))) throw new Error(`no notice; dialogs raised: ${JSON.stringify(dialogs)}`);
-  const says = await note.innerText();
-  if (!says.startsWith("alpha is removed, but: ") || !says.endsWith(LEFT)) throw new Error(`it says ${JSON.stringify(says)}`);
-  if (dialogs.length) throw new Error(`the page raised ${JSON.stringify(dialogs)}`);
-  await page.locator("#notices button[data-notice]").click();
-  if (!(await until(async () => !(await page.locator("#notices").count())))) throw new Error("Close did not close it");
+  await page.locator('#rprmbox [data-rm="close"]').first().click();
+  await page.evaluate(async () => { go("fleet"); await Promise.all([loadBoxes(), loadRepos()]); });
+  if (!(await until(() => visible("#place-fleet.on")))) throw new Error("the fleet did not come back");
 });
 
 console.log("\nadding a repo");
@@ -854,7 +839,7 @@ await check("a one-time copy is made by the real server, which records where it 
 // "Adding…" and disabled while the add is in hand (a second press could then send it again), or
 // the add's `kept` left out of `AR.notes`.
 await check("an add over a removed repo's kept master copy is sent once, says so while it runs and after the dialog closes, and the next add is sent once too", async () => {
-  const removed = await page.evaluate(async () => (await fetch("/api/repos/notes", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "notes" }) })).status);
+  const removed = (await asHost(base, home, "DELETE", "/api/repos/notes", { name: "notes" })).status;
   if (removed !== 200) throw new Error(`removing notes answered ${removed}`);
   if (!fs.existsSync(path.join(home, "repos", "notes", "master", "HEAD"))) throw new Error("its master copy was not kept");
   for (const [name, kept] of [["notes", true], ["second", false]]) {
@@ -1070,7 +1055,7 @@ await check("Bring it back here warns both machines may work on it, keeps it as 
   if (!sent || sent.method !== "POST" || sent.body !== JSON.stringify({ name: "eps" })) throw new Error(`it sent ${JSON.stringify(sent)}`);
   if (!(await until(async () => (await moveSaid().catch(() => "")) === "eps is back here. Its boxes start again when started." && !(await page.locator("#rpmvbox").count()) && (await visible("#rpnew")), 20000))) throw new Error(`the page reads (its reads of the record since the press: ${readsSince(pressed)}) ${JSON.stringify(await text("#repopage"))}`);
 });
-await check("Delete the copy here lists each path and its size, goes only by the name, and leaves the repo on the other machine and every other repo alone", async () => {
+await check("Delete the copy here lists each path and its size, gives the request to send from the Mac, and that leaves the repo on the other machine and every other repo alone", async () => {
   await openArchived("gamma");
   await page.locator("#rpmvdel").click();
   if (!(await until(() => visible("#rpmvpaths")))) throw new Error(`no list: ${JSON.stringify(await text("#rpmvbox"))}`);
@@ -1079,20 +1064,24 @@ await check("Delete the copy here lists each path and its size, goes only by the
   if (!rows.includes(`${path.join(home, "repos", "gamma")} 2 KB`)) throw new Error(`it lists ${JSON.stringify(rows)}`);
   if (await text("#rpmvtotal") !== `${listedCopy.size} in all. gamma on mac-studio is not touched.`) throw new Error(`the total reads ${JSON.stringify(await text("#rpmvtotal"))}`);
   if (await page.locator("#rpmvbox .rpcmd").count()) throw new Error(`the dialog offers a command: ${JSON.stringify(await text("#rpmvbox .rpcard"))}`);
-  if (!(await page.locator("#rpmvboxgo").isDisabled())) throw new Error("armed with nothing typed");
-  await page.locator("#rpmvtyped").fill("gamm");
-  if (!(await page.locator("#rpmvboxgo").isDisabled())) throw new Error("armed by a wrong name");
-  if (!fs.existsSync(path.join(home, "repos", "gamma"))) throw new Error("something went before the name was typed");
-  await page.locator("#rpmvtyped").fill("gamma");
-  await page.locator("#rpmvboxgo").click();
-  if (!(await until(() => visible("#place-fleet.on"), 15000))) throw new Error(`the page stayed: ${JSON.stringify(await text("#rpmvbox").catch(() => ""))}`);
+  // Deleting is the host terminal's (SKEIN-1944): the dialog shows the request, and the suite
+  // sends it as the host.
+  const floor = "#rpmvbox [data-hostfloor]";
+  if (await text(`${floor} .hfsays`) !== "Deleting the copy left here is done from your Mac's terminal, not the cockpit. Run this there:") throw new Error(`it says ${JSON.stringify(await text(floor))}`);
+  const line = `curl -sS -X POST -H "Authorization: Bearer $(cat ~/.skein/private/host-token)" -H 'Content-Type: application/json' -d '{"name":"gamma"}' 'http://127.0.0.1:7878/api/repos/gamma/delete-copy'`;
+  if (await text(`${floor} .hfcmd .mono`) !== line) throw new Error(`the line is ${JSON.stringify(await text(`${floor} .hfcmd .mono`))}`);
+  if (await page.locator("#rpmvboxgo, #rpmvtyped").count()) throw new Error("the page still offers to delete it itself");
+  await page.waitForTimeout(300);
+  if (movePosts.some(p => p.repo === "gamma")) throw new Error(`the page sent ${JSON.stringify(movePosts)}`);
+  if (!fs.existsSync(path.join(home, "repos", "gamma"))) throw new Error("something went before the line was sent");
+  const r = await asHost(base, home, "POST", "/api/repos/gamma/delete-copy", { name: "gamma" });
+  if (r.status !== 200 || JSON.parse(r.text).removed.length !== listedCopy.paths.length) throw new Error(`it answered ${r.status} ${r.text}`);
   for (const gone of listedCopy.paths.map(p => p.path)) {
     if (fs.existsSync(gone)) throw new Error(`${gone} stayed`);
   }
   if (!fs.existsSync(path.join(home, "repos", "beta", "mirror", "HEAD"))) throw new Error("another repo's files went too");
   if (await record("gamma")) throw new Error("gamma is still registered");
-  const note = page.locator("#notices .notice .ntext");
-  if (!(await until(async () => (await note.count()) > 0 && (await note.last().innerText()).startsWith(`The copy of gamma left here is deleted: ${listedCopy.paths.length} places removed.`)))) throw new Error(`no notice: ${JSON.stringify(await note.allInnerTexts())}`);
+  await page.locator('#rpmvbox [data-mv="close"]').last().click();
   if (dialogs.length) throw new Error(`the page raised ${JSON.stringify(dialogs)}`);
 });
 

@@ -22,16 +22,11 @@
 // - `boxHeadState` handing `failed` to `railDot`/`labelOf`: "a failed start says so, with its reason".
 // - box.js not drawing `step`/`todo` (the start-step lines): "a start says which step it is on" and
 //   "a failed start says where it stopped and what to do".
-// - SKEIN-1596, two at a time: the name input arming the delete on any text ("the delete is armed
-//   only by the box's name typed"); `askAgentToPush` sending a "\r" after the request ("pushing
-//   first types the request into the Agent and does not send it"); `deleteBox` sending `{}` (the
-//   arming check again, and "a delete the server accepts"); the loss sentence drawn empty ("Delete
-//   says what the box would lose before it asks for the name").
-// - SKEIN-1651, each alone, the page and the server rebuilt: `deleteBox` back to `alert()` ("a
-//   delete that left something to do says so in the page", at "drew no notice"); `notice()` given
-//   the sentence without `destroyNotice`, so a clean delete says "but undefined" ("a delete the
-//   server accepts closes the box"); `closeNotice` not removing (the first again, at "Close left
-//   the notice"); the strip put inside `#place-box` (the same, at "inside the box's view").
+// - SKEIN-1596: `askAgentToPush` sending a "\r" after the request ("pushing first types the
+//   request into the Agent and does not send it"); the loss sentence drawn empty ("Delete says what
+//   the box would lose, then gives the request to send from the Mac").
+// - SKEIN-1944: the panel sending the destroy itself, or `hostLine` naming another route or body
+//   (the same check, at "the line is" or "the page sent the delete").
 // - SKEIN-864, each alone, the page rebuilt: the Mount cover row not pushed ("the settings say what
 //   the mount cover is", at "covered: no mount cover row"); the cover read from `repo` instead of
 //   `exposure` (the same, at "uncovered: Mount cover: on").
@@ -525,24 +520,18 @@ await check("Start uncovered is drawn for an uncovered box only, and flips the b
 });
 
 console.log("\nStop and Delete");
-// The loss and the destroy are faked here, the loss in each of its three shapes, because the real
-// routes need a box with a checkout (the Rust tests read real ones: `diff::tests`, `sandbox::tests`)
-// and a destroy that ran would end this fixture's box. What is under test is that the page shows
-// the loss before asking, sends the typed name and nothing until it is the box's, and offers the
-// safe step.
+// The loss is faked here, in each of its three shapes, because the real route needs a box with a
+// checkout (the Rust tests read real ones: `diff::tests`, `sandbox::tests`). What is under test is
+// that the page shows the loss, offers the safe step, and shows the delete itself as the request to
+// send from the Mac: deleting is the host terminal's (SKEIN-1944), so the page never sends it, and
+// a destroy route that is asked anyway is counted here.
 let loss = { known: true, commits: 3, changes: 1, stashes: 0, from: "box" };
 const destroys = [];
 const stops = [];
-let refuseDestroy = "";
-let destroyWarning = "";
-// A browser alert is what SKEIN-1651 removed: playwright dismisses one unseen, so they are counted.
-const dialogs = [];
-page.on("dialog", d => { dialogs.push(d.message()); d.dismiss().catch(() => {}); });
 await page.route(`**/api/boxes/${BOX}/unpushed`, route => { seen(route); route.fulfill(json(loss)); });
 await page.route(`**/api/boxes/${BOX}/destroy`, route => {
-  destroys.push(JSON.parse(route.request().postData() || "null"));
-  if (refuseDestroy) return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ ok: false, error: refuseDestroy }) });
-  route.fulfill(json(destroyWarning ? { ok: true, warning: destroyWarning } : { ok: true }));
+  destroys.push(route.request().postData());
+  route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ ok: false, floor: "host" }) });
 });
 await page.route(`**/api/boxes/${BOX}/stop`, route => { stops.push(route.request().method()); route.fulfill(json({ ok: true })); });
 const openDelete = async () => {
@@ -550,37 +539,28 @@ const openDelete = async () => {
   await until(async () => (await page.locator("#bsdel").count()) === 1);
   if ((await page.locator("#bsdel").getAttribute("aria-expanded")) !== "true") await page.locator("#bsdel").click();
 };
-await check("Delete says what the box would lose before it asks for the name", async () => {
+const DESTROY_LINE = `curl -sS -X POST -H "Authorization: Bearer $(cat ~/.skein/private/host-token)" -H 'Content-Type: application/json' -d '{"name":"alpha-main"}' 'http://127.0.0.1:7878/api/boxes/alpha-main/destroy'`;
+await check("Delete says what the box would lose, then gives the request to send from the Mac", async () => {
   await openDelete();
   if (!(await until(async () => (await page.locator("#bslosssays").count()) === 1))) throw new Error(`the panel says ${await text("#bsend")}`);
   const says = await text("#bslosssays");
   if (says !== "Deleting alpha-main loses work no remote has: 3 commits no remote has and 1 uncommitted change. It cannot be undone.") throw new Error(`it says ${JSON.stringify(says)}`);
-  if ((await text("#bsdelgo")) !== "Delete and lose 3 commits and 1 uncommitted change") throw new Error(`the button says ${await text("#bsdelgo")}`);
   if (!(await page.locator("#bspush").isVisible())) throw new Error("pushing first is not offered");
-});
-await check("the delete is armed only by the box's name typed, and sends that name", async () => {
-  if (!(await page.locator("#bsdelgo").isDisabled())) throw new Error("the delete is armed before anything is typed");
-  await page.locator("#bstyped").fill("alpha-mai");
-  if (!(await page.locator("#bsdelgo").isDisabled())) throw new Error("a name one letter short armed the delete");
-  await page.locator("#bstyped").press("Enter");
+  const floor = "#bsend [data-hostfloor]";
+  if ((await text(`${floor} .hfsays`)) !== "Deleting a box is done from your Mac's terminal, not the cockpit. Run this there:") throw new Error(`it says ${JSON.stringify(await text(floor))}`);
+  if ((await text(`${floor} .hfcmd .mono`)) !== DESTROY_LINE) throw new Error(`the line is ${JSON.stringify(await text(`${floor} .hfcmd .mono`))}`);
+  if (await page.locator("#bsend button.danger:not(#bsdel), #bstyped").count()) throw new Error("the page still offers to delete it itself");
+  await page.locator(`${floor} [data-hostcopy]`).click();
+  if ((await text(`${floor} [data-hostcopy]`)) !== "Copied") throw new Error("Copy did not say it copied");
   await page.waitForTimeout(300);
-  if (destroys.length) throw new Error(`sent ${JSON.stringify(destroys)} for a name that is not the box's`);
-  refuseDestroy = "the fleet said no";
-  await page.locator("#bstyped").fill("alpha-main");
-  if (await page.locator("#bsdelgo").isDisabled()) throw new Error("the box's name did not arm the delete");
-  await page.locator("#bsdelgo").click();
-  if (!(await until(async () => (await text("#bsendsaid")).includes("Not deleted: the fleet said no")))) throw new Error(`the panel says ${await text("#bsend")}`);
-  if (JSON.stringify(destroys) !== JSON.stringify([{ name: "alpha-main" }])) throw new Error(`sent ${JSON.stringify(destroys)}`);
-  if (!NXtabsHas(await page.evaluate(() => NX.tabs), BOX)) throw new Error("a refused delete closed the box");
+  if (destroys.length) throw new Error(`the page sent the delete: ${JSON.stringify(destroys)}`);
 });
-function NXtabsHas(tabs, name) { return Array.isArray(tabs) && tabs.includes(name); }
 await check("a box that could not be read is never said to have nothing to lose", async () => {
   loss = { known: false, why: "skein could not read alpha-main's checkout: no HEAD" };
   await page.locator("#bsrecheck").click();
   if (!(await until(async () => (await page.locator("#bslosssays").count()) && (await text("#bslosssays")).startsWith("skein could not tell")))) throw new Error(`it says ${await text("#bsend")}`);
   const says = await text("#bslosssays");
   if (!says.includes("no HEAD") || /loses only the box/.test(says)) throw new Error(`it says ${JSON.stringify(says)}`);
-  if ((await text("#bsdelgo")) !== "Delete alpha-main anyway") throw new Error(`the button says ${await text("#bsdelgo")}`);
   loss = { known: true, commits: 0, changes: 0, stashes: 0, from: "checkout" };
   await page.locator("#bsrecheck").click();
   if (!(await until(async () => (await text("#bsend")).includes("loses only the box")))) throw new Error(`it says ${await text("#bsend")}`);
@@ -606,48 +586,8 @@ await check("Stop says it keeps the checkout, and stops", async () => {
   await page.locator("#bsstop").click();
   if (!(await until(async () => (await text("#bsendsaid")).includes("Stopped.")))) throw new Error(`the panel says ${await text("#bsend")}`);
   if (JSON.stringify(stops) !== JSON.stringify(["POST"])) throw new Error(`stop sent ${JSON.stringify(stops)}`);
-});
-await check("a delete the server accepts closes the box", async () => {
-  refuseDestroy = "";
-  await openDelete();
-  await until(async () => (await page.locator("#bstyped").count()) === 1);
-  await page.locator("#bstyped").fill("alpha-main");
-  await page.locator("#bsdelgo").click();
-  if (!(await until(async () => !NXtabsHas(await page.evaluate(() => NX.tabs), BOX)))) throw new Error("the deleted box's tab is still open");
-  if (destroys.length !== 2 || destroys[1].name !== "alpha-main") throw new Error(`sent ${JSON.stringify(destroys)}`);
-  // The notice is drawn as the box's view closes, so there being none now is there being none.
-  if (await page.locator("#notices").count()) throw new Error(`a delete with nothing left to do said ${JSON.stringify(await text("#notices"))}`);
-  await page.evaluate(n => openBox(n), BOX);
-});
-await check("a delete that left something to do says so in the page, until it is closed", async () => {
-  destroyWarning = "its work-tracking token was not revoked: revoke it by hand";
-  try {
-    // The delete before this one closed the settings on a panel drawn mid-delete, and this fixture's
-    // box is still there to reopen, so that panel is what is in the DOM until the settings are read
-    // again. `openDelete` would take it for an open one; wait for the fresh one instead.
-    await page.locator("#boxsetbtn").click();
-    if (!(await until(async () => (await page.locator('#bsdel[aria-expanded="false"]:not([disabled])').count()) === 1))) throw new Error(`the panel says ${await text("#boxset")}`);
-    await page.locator("#bsdel").click();
-    if (!(await until(async () => (await page.locator("#bstyped").count()) === 1))) throw new Error(`the panel says ${await text("#bsend")}`);
-    await page.locator("#bstyped").fill("alpha-main");
-    await page.locator("#bsdelgo").click();
-    const want = "alpha-main is deleted, but its work-tracking token was not revoked: revoke it by hand";
-    if (!(await until(async () => (await page.locator("#notices .ntext").count()) === 1))) throw new Error("the page drew no notice for the warning");
-    if ((await text("#notices .ntext")) !== want) throw new Error(`the notice says ${JSON.stringify(await text("#notices .ntext"))}`);
-    if (dialogs.length) throw new Error(`the warning came as a browser alert: ${JSON.stringify(dialogs)}`);
-    // The box's view is gone, and the notice is not in it: it is still there in another place.
-    if (NXtabsHas(await page.evaluate(() => NX.tabs), BOX)) throw new Error("the deleted box's tab is still open");
-    if (await page.locator("#place-box #notices").count()) throw new Error("the notice is inside the box's view");
-    await page.locator("#nav-fleet").click();
-    await page.waitForTimeout(300);
-    if (!(await page.locator("#notices .ntext").isVisible())) throw new Error("the notice went when the place changed");
-    await page.locator("#notices button[data-notice]").click();
-    if (!(await until(async () => (await page.locator("#notices").count()) === 0))) throw new Error("Close left the notice on screen");
-  } finally {
-    // Whatever happened, the checks below have the box open and no notice left over.
-    destroyWarning = "";
-    await page.evaluate(n => { notices.length = 0; renderNotices(); openBox(n); }, BOX);
-  }
+  if (destroys.length) throw new Error(`the page sent the delete: ${JSON.stringify(destroys)}`);
+  await page.locator("#boxsetbtn").click();
 });
 
 console.log("\nthe header's states");

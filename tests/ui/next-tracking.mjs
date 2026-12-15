@@ -2,7 +2,8 @@
 // Work tracking's connections, a repo's tracker on its page, and Wire up in a box's settings.
 //
 // Real: the connections (`POST /api/sync/connections`, its token under the fixture's
-// `tokens/<id>`, Forget and Remove) and a repo's settings (`repos.json`), each asserted against the
+// `tokens/<id>`, Forget and Remove, sent as the host since the page only shows them, SKEIN-1944)
+// and a repo's settings (`repos.json`), each asserted against the
 // server itself or the file it writes. Faked in the BROWSER: the box list the page draws (so the
 // fixture's box reads as running), the box's settings answer (its `wired` is asked of a running
 // box), its tracking write, `POST /api/boxes/<name>/sync` (it mints at a gateway) and
@@ -40,9 +41,10 @@
 // - boot.js's `loadBoxes` not calling `boxWireOnBoard` (SKEIN-1827): "Wire up held back for a
 //   stopped box is offered once the board reads it running, with no reopening".
 //
-// Not broken by hand: "with no repo choosing it, Remove asks and the real route removes it". The
-// suite's first run found a real fault instead: one add made two connections, saved on Enter's
-// keydown and again on the change Chrome fires for it ("a connection added …" failed on the count).
+// Not broken by hand: "with no repo choosing it, Remove asks and gives the request to send from the
+// Mac, which removes it". The suite's first run found a real fault instead: one add made two
+// connections, saved on Enter's keydown and again on the change Chrome fires for it ("a connection
+// added …" failed on the count).
 //
 //   node tests/ui/next-tracking.mjs
 import { chromium } from "playwright";
@@ -51,7 +53,7 @@ import net from "node:net";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
 import { erring, ledger } from "./harness/browser.mjs";
-import { startServer } from "./harness/server.mjs";
+import { asHost, startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 import { writeExecutable } from "./harness/executable.mjs";
 
@@ -233,11 +235,26 @@ await check("Remove says which repo still chooses it, and offers nothing to pres
   if (await page.locator(`${card(CONN)} [data-trk="remove-go"]`).count()) throw new Error("Remove can be pressed while a repo chooses it");
   await page.locator(`${card(CONN)} [data-trk="cancel"]`).click();
 });
-await check("Forget asks in its card first, and the real route forgets the token", async () => {
+// Forgetting the token and removing the connection are the host terminal's (SKEIN-1944): the card
+// shows the request to send from the Mac, and the suite sends it as the host (`asHost`).
+const hostLineIn = async (sel, says, line) => {
+  if ((await text(`${sel} [data-hostfloor] .hfsays`)) !== says) throw new Error(`it says ${await text(sel)}`);
+  if ((await text(`${sel} [data-hostfloor] .hfcmd .mono`)) !== line) throw new Error(`the line is ${await text(`${sel} [data-hostfloor] .hfcmd .mono`)}`);
+  if (await page.locator(`${sel} button.danger`).count()) throw new Error("the page still offers to do it itself");
+};
+await check("Forget asks in its card first and gives the request to send from the Mac, which forgets the token", async () => {
   await page.locator(`${card(CONN)} [data-trk="forget"]`).click();
   if (!(await until(async () => (await page.locator(`${card(CONN)} [data-ask="forget"]`).count()) > 0))) throw new Error("nothing was asked");
-  if (!(await server()).connections[0].token_set) throw new Error("the token went before it was confirmed");
-  await page.locator(`${card(CONN)} [data-trk="forget-go"]`).click();
+  const path_ = `/api/sync/connections/${encodeURIComponent(CONN)}/token`;
+  await hostLineIn(`${card(CONN)} [data-ask="forget"]`,
+    "Forgetting a stored token is done from your Mac's terminal, not the cockpit. Run this there:",
+    `curl -sS -X DELETE -H "Authorization: Bearer $(cat ~/.skein/private/host-token)" 'http://127.0.0.1:7878${path_}'`);
+  await page.waitForTimeout(300);
+  if (!(await server()).connections[0].token_set) throw new Error("the page forgot the token itself");
+  const sentAsHost = await asHost(base, home, "DELETE", path_);
+  if (sentAsHost.status !== 200) throw new Error(`the server answered the host ${sentAsHost.status} ${sentAsHost.text}`);
+  await page.locator(`${card(CONN)} [data-trk="cancel"]`).click();
+  await page.evaluate(() => showTracking());
   if (!(await until(async () => !(await server()).connections[0].token_set))) throw new Error("the server still has the token");
   if (fs.existsSync(path.join(home, "private", "tokens", CONN))) throw new Error("the token file is still there");
   if (!(await until(async () => (await text(`${card(CONN)} [data-state]`)) === "no token"))) throw new Error(`the card says ${await text(card(CONN))}`);
@@ -284,7 +301,7 @@ await check("Wire up held back for a stopped box is offered once the board reads
 });
 
 console.log("\nRemoving it");
-await check("with no repo choosing it, Remove asks and the real route removes it", async () => {
+await check("with no repo choosing it, Remove asks and gives the request to send from the Mac, which removes it", async () => {
   await page.evaluate(() => openRepo("alpha"));
   if (!(await until(async () => (await page.locator("#rpsync").count()) > 0))) throw new Error("the repo page did not open");
   await page.locator("#rpsync").selectOption("");
@@ -294,10 +311,17 @@ await check("with no repo choosing it, Remove asks and the real route removes it
     throw new Error(`the card says ${await text("#tracking")}`);
   }
   await page.locator(`${card(CONN)} [data-trk="remove"]`).click();
-  await page.locator(`${card(CONN)} [data-trk="remove-go"]`).click();
+  const path_ = `/api/sync/connections/${encodeURIComponent(CONN)}`;
+  await hostLineIn(`${card(CONN)} [data-ask="remove"]`,
+    "Removing a connection is done from your Mac's terminal, not the cockpit. Run this there:",
+    `curl -sS -X DELETE -H "Authorization: Bearer $(cat ~/.skein/private/host-token)" 'http://127.0.0.1:7878${path_}'`);
+  await page.waitForTimeout(300);
+  if (!((await server()).connections || []).length) throw new Error("the page removed it itself");
+  const sentAsHost = await asHost(base, home, "DELETE", path_);
+  if (sentAsHost.status !== 200) throw new Error(`the server answered the host ${sentAsHost.status} ${sentAsHost.text}`);
   if (!(await until(async () => !((await server()).connections || []).length))) throw new Error("the server still has it");
-  if (!(await until(async () => (await page.locator("#trksaid").count()) && (await text("#trksaid")) === `${CONN} is removed.`))) throw new Error(`the page says ${await text("#tracking")}`);
-  if (!(await text("#trknote")).startsWith("No connections yet")) throw new Error(`the note says ${await text("#trknote")}`);
+  await page.evaluate(() => showTracking());
+  if (!(await until(async () => (await text("#trknote")).startsWith("No connections yet")))) throw new Error(`the note says ${await text("#trknote")}`);
 });
 
 await check("the page raised no errors and no browser dialog", () => {
