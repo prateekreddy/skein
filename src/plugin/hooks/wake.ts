@@ -338,8 +338,10 @@ function toldWrite(id: string, state: string | undefined): string | null {
   return null
 }
 
-/** What the agent is told of skein's refusal of a question, a disk ask, a write request, an
- * envelope or a withdrawal it filed: what it was, skein's reason, and, for a request, that the owner never saw it. */
+/** What the agent is told of skein's refusal of a question, a disk ask, a package or write
+ * request, an envelope or a withdrawal it filed: what it was, skein's reason, and, for a request,
+ * that the owner never saw it. A refused restart or measure ask is null: the agent waits on
+ * neither (one-outbox §2.7). */
 function toldRefusal(a: Partial<Answers>): string | null {
   const id = a.request ?? ''
   const what =
@@ -349,7 +351,9 @@ function toldRefusal(a: Partial<Answers>): string | null {
         : `your question ${id}`
       : a.queue === 'disk'
         ? `your disk ask ${id}`
-        : a.queue === 'write'
+        : a.queue === 'package'
+          ? `your package request ${id}`
+          : a.queue === 'write'
           ? `your write request ${id}`
           : a.queue === 'envelope'
             ? `your request ${id}`
