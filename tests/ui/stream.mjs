@@ -17,7 +17,10 @@
 //   act on `stale /api/acts/<id>`, on `behind` and on a stream opened again, never on a timer
 //   (`fsPeersAgain`, repo-add.js's `arActEnded`, `nxStaleWait`; SKEIN-1938);
 // - the pip says live on open and reconnecting on an error, and the stream is opened again on a
-//   backoff that an open resets.
+//   backoff that an open resets;
+// - a stream opened again after an error asks each `NX_STALE` route once, since a `stale` sent
+//   while it was down is not sent again; the first open does not, nor a retry that failed
+//   (`nxStreamLost`, SKEIN-1945).
 //
 // It runs the page's real functions, lifted out of next.html, against a fake EventSource, a fake
 // clock and a `fetch` that records every call, because "the string `queue` appears in next.html"
@@ -32,6 +35,8 @@
 // - the `queue` listener calling `loadQueue()`: "the Inbox is drawn from the event".
 // - `boardAfter` not ageing a held row: "a row the change did not carry keeps ageing".
 // - `onopen` not resetting `nxFollowTries`: "an open stream starts the backoff over".
+// - `onerror` not setting `nxStreamLost`: "a stream opened again asks each route it names once".
+// - the routes asked in `onerror` rather than at the open: "a retry that fails asks none of them".
 //
 //   node tests/ui/stream.mjs
 import { grab, harness, nextPage } from "./lift.mjs";
@@ -51,7 +56,8 @@ function page() {
     }
     addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
     close() { this.closed = true; }
-    fire(name, data) { for (const fn of this.listeners[name] || []) fn({ data: data === undefined ? "" : JSON.stringify(data) }); }
+    // A closed stream hears nothing: what the server sends meanwhile is lost to it.
+    fire(name, data) { if (this.closed) return; for (const fn of this.listeners[name] || []) fn({ data: data === undefined ? "" : JSON.stringify(data) }); }
   }
   const el = { live: { on: false, classList: null }, livetext: { textContent: "" } };
   el.live.classList = { add: c => { if (c === "on") el.live.on = true; }, remove: c => { if (c === "on") el.live.on = false; } };
@@ -66,6 +72,7 @@ function page() {
     let NX_LISTED = null;
     let nxQueueSent = 0, nxQueueDrawn = 0;
     let nxFollowTries = 0;
+    ${grab("nxStreamLost", nextPage)}
     ${grab("takeBoxes", nextPage)}
     ${grab("takeQueue", nextPage)}
     ${grab("NX_STALE", nextPage)}
@@ -179,6 +186,30 @@ t.check("a second failure in a row waits longer", [q.streams.length, q.timers.ma
 q.tick(1000);
 q.last().onopen();
 t.check("an open stream starts the backoff over", q.state.tries, 0);
+
+// A `stale` sent while the stream was down is not sent again (SKEIN-1945): the open after an error
+// asks each route the stream names once, however many retries failed before it.
+const down = page();
+down.last().onopen();
+t.check("the first open asks none of the routes the stream names, the page reads them anyway",
+  [down.asked.jobs, down.asked.update, down.asked.peers], [0, 0, 0]);
+down.last().onerror();
+// Sent while the stream was down: the page never hears it.
+down.last().fire("stale", { event: "stale", route: "/api/fleet/jobs" });
+down.tick(1000);
+down.last().onerror();
+down.tick(2000);
+t.check("a retry that fails asks none of them", [down.streams.length, down.asked.jobs, down.asked.update, down.asked.peers], [3, 0, 0, 0]);
+down.last().onopen();
+t.check("a stream opened again asks each route it names once",
+  [down.asked.jobs, down.asked.update, down.asked.peers], [1, 1, 1]);
+t.check("and not the board or the Inbox, which the new stream carries", [down.asked.boxes, down.asked.queue], [0, 0]);
+down.tick(60_000);
+t.check("nor again on a timer", [down.asked.jobs, down.asked.update, down.asked.peers, down.timers.length], [1, 1, 1, 0]);
+down.last().onerror();
+down.tick(1000);
+down.last().onopen();
+t.check("a second drop asks them once more", [down.asked.jobs, down.asked.update, down.asked.peers], [2, 2, 2]);
 
 // The polls the dialogs kept until SKEIN-1938, each now a `stale` the server sends where the
 // answer is written: a paired machine looked at, and a box create's act ended.

@@ -8109,6 +8109,10 @@ function nxEveryWait() {
 }
 // Failed opens in a row, for the backoff (streamRetryIn); an open stream sets it back to none.
 let nxFollowTries = 0;
+// The stream failed and has not opened since. A `stale` sent while it was down is not sent again,
+// so the open that ends it asks every `NX_STALE` route once (SKEIN-1945): once however many retries
+// failed meanwhile, and not on the first open, before which the page reads everything anyway.
+let nxStreamLost = false;
 function follow() {
   const live = document.getElementById("live");
   const events = new EventSource("/api/events");
@@ -8138,12 +8142,18 @@ function follow() {
   events.onopen = () => {
     nxFollowTries = 0;
     for (const wake of nxEveryWait()) wake();
+    if (nxStreamLost) {
+      nxStreamLost = false;
+      for (const ask of Object.values(NX_STALE)) ask();
+    }
     live.classList.add("on");
     document.getElementById("livetext").textContent = "live";
   };
   // Opened again by the page rather than by EventSource, on a backoff; the opening snapshot and
-  // Inbox of the new stream bring the page back up to date.
+  // Inbox of the new stream bring the page back up to date, and its open asks the routes it names
+  // (`nxStreamLost`).
   events.onerror = () => {
+    nxStreamLost = true;
     live.classList.remove("on");
     document.getElementById("livetext").textContent = "reconnecting";
     events.close();
