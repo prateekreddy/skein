@@ -1,10 +1,10 @@
 # One outbox, one inbox
 
 SKEIN-1517, a Phase 2 foundation. Written against master `9d8b6f1b` on 2026-12-15. The owner
-answered its five questions the same day (§5), so they read as decided. Slices 1 to 6 are built:
-questions, permission prompts, rule asks and disk asks are in the outbox, and withdraw and
-supersede cover questions, permission prompts and disk asks (§3 says what each built). Slices 7
-and 8 are not started.
+answered its five questions the same day (§5), so they read as decided. Slices 1 to 8 are built:
+questions, permission prompts, rule asks, disk asks, packages, restart and measure asks and git
+writes are in the outbox, and withdraw and supersede cover every kind a box can take back (§3 says
+what each built).
 
 The item asks for four things. Each box gets an outbox that only it writes. Each box gets a
 read-only inbox whose answers are typed and name the request they answer. Each box gets a signal
@@ -34,7 +34,7 @@ package shim depends on this to merge the same package asked for by two boxes.
 | path | what the box writes | who reads it | how the answer comes back | if the answer is lost |
 |---|---|---|---|---|
 | **package**, `substrate/requests/<box>/<id>.json` | `{id, box, kind: apt\|npm\|playwright, packages, why, asked}`. Written by the sudo shim, or by `skein_request_package`, both through the launcher's `--request-package`. The id is `<utc time>-<pid>` | `substrate::list` (3 production callers: `queue::waits_on_owner` and two in `fleet::browsers`) and `substrate::fleet_requests` (2: the cockpit route and the Inbox) | The decision is kept on the host at `substrate/<box>/<id>.json`. The inbox gets the sentence `package request <id>, granted`, and later `installed` or `not installed: <why>`. skein also writes `state` back into the box's own file "as a courtesy" | The box sees the request as waiting for ever. The shim merges against the courtesy `state` (`src/box-session.sh:606`), so if that write-back also failed, every re-ask prints "already asked … pending" and files nothing. Install runs only right after the press (`src/bin/skein-server/fleet.rs:95`), so a server that stops between the two leaves a granted request that is never installed |
-| **write**, `gitgate/requests/<box>/<id>.json` | `{id, box, repo, reason, asked}`. Written by the git shim on a refused push (`src/box-session.sh:4032`, reason `pushing <branch>`), or by `skein_request_write` | `gitgate::list` (1 production caller) and `gitgate::fleet_requests` (2) | The decision is on the host, the grant is in `git-grants.json`, and the token lands in the box's read-only token directory. The inbox gets `write request <id>, granted\|denied\|revoked`, and the courtesy `state` is written back | The token still arrives, so the push works. The dedupe has the same failure as the package shim |
+| **write**, `gitgate/requests/<box>/<id>.json` | `{id, box, repo, reason, asked}`. Written by the git shim on a refused push (`src/box-session.sh:4063`, reason `pushing <branch>`), or by `skein_request_write` | `gitgate::list` (1 production caller) and `gitgate::fleet_requests` (2) | The decision is on the host, the grant is in `git-grants.json`, and the token lands in the box's read-only token directory. The inbox gets `write request <id>, granted\|denied\|revoked`, and the courtesy `state` is written back | The token still arrives, so the push works. The dedupe has the same failure as the package shim |
 | **disk**, `disk-allowance` in the package drop-box | One file with no extension, `{id: d-…, size, why, asked}`, written by `skein_request_disk` | `diskask::fleet_asks` (2) and `diskask::for_box` (1, the signal writer) | The decision is in the box's declared state, one per box. The inbox gets `disk request <id>, approved\|denied`, and the signal file carries the same thing as `disk_ask` | The signal file is rewritten every tick, so the answer survives a lost line, but `skein_requests` reads only the inbox |
 | **question**, `asks/requests/<box>/<id>.json` | `{id: q-…, question, options, recommended, item, asked}`, written by `skein_ask_person` | `asks::fleet_asks` (2) and `asks::list` (1) | The decision is kept on the host at `asks/<box>/<id>.json`, written **before** the inbox line (`src/asks.rs:868`). The inbox gets `question <id> "<question>", answered "<answer>"` or `… was dismissed without an answer` | The box reads the question as waiting for ever, and the question keeps one of its five slots. Five lost lines leave the box unable to ask anything |
 | **permission**, `asks/requests/<box>/permission/<id>.json` | `{shape: permask-1, id, session, tool, input, rules, …}`, written by the plugin on the engine's own `PermissionRequest` | `permask::fleet_prompts` (3) | `$SKEIN_STATE/permission/<id>.json`, typed, naming the id. The box polls for it | The engine's own dialog is still open, so nothing is stranded. When the call settles, the box deletes its file, which is today's only withdraw |
@@ -52,7 +52,7 @@ prompts and rule asks (`src/queue.rs:292`). Four modules each carry their own co
 ### 1.2 The inbox, the mailbox and `signals/`
 
 * **The owner inbox** is `$SKEIN_STATE/inbox/`, which lives in the box's state directory and is
-  bound read-only into the box (`src/box-session.sh:4478`). That property is the whole mechanism:
+  bound read-only into the box (`src/box-session.sh:4510`). That property is the whole mechanism:
   nothing in a box can have written what is in it. It is a log of messages, one file per event,
   named by the nanosecond it was sent: `{from: skein, kind, body, ts}`. It has no schema field and
   no typed reference to a request. It has one writer, `mailbox::send_message`. Five production
@@ -85,7 +85,7 @@ Each place below is a contract written as prose and read back with a regex:
    sentence: `re.search(r"[Rr]equest (\S+) is ", done.stdout)` (`src/plugin/bin/skein-mcp:1848`).
    If that sentence is ever reworded, every request reports "not recorded".
 4. Both directions were written as sentences, now `format!("{} request {id}, {outcome}", a.queue)`
-   (`src/mailbox.rs:619`), so a reword of the owner's wording was a protocol change. Slice 1 made
+   (`src/mailbox.rs:663`), so a reword of the owner's wording was a protocol change. Slice 1 made
    the fields the protocol and the sentence only what a person reads.
 
 The screen grammar (`signals::classify_claude`) and the last-message reading
@@ -441,7 +441,7 @@ outbox, removes the measure file as skein removed it once measured, and leaves t
 whose removal, the old tool's `cancel`, withdraws the carried ask. `substrate` then left the
 launcher's loop: what a box started before files there is carried by `substrate::carry_old_requests`,
 `diskask::carry_old_ask` and `self_asks::carry_old_asks`, and the bwrap row
-`a_box_writes_no_ask_or_package_queue_now_its_asks_go_to_its_outbox` holds it read-only.
+`a_box_writes_no_ask_package_or_write_queue_now_its_asks_go_to_its_outbox` holds it read-only.
 
 **Slice 8. Writes** (required). The git shim and `skein_request_write` write `write` envelopes, and
 the courtesy write-back goes. The shim's "already asked" check reads the inbox and the token file,
@@ -450,6 +450,20 @@ keeping SKEIN-1495's rule that an ended grant may be asked again. `gitgate` leav
 write it filed by mistake, and the card disappears.
 *Sabotage*: let the shim trust `state` in its own envelope. An envelope saying `granted` stops a
 real ask.
+Built: the judge `gitgate::judge`, dispatched from `inbox::copy_box`, with the inbox answers
+`received`, `granted`, `denied`, `revoked`, `withdrawn`, `superseded` and `refused`. The cockpit's
+list and the owner's press read skein's copy, and `gitgate::decide` answers under the box's copy
+lock, so of a press and a withdrawal the first written wins. A withdrawal of a granted request gives
+the grant back, as Revoke does, and reads `revoked` (§4, the owner's answer 2); one of a denied or
+revoked request is refused, saying why. The shim's "already asked" reads `request_answer` in the
+launcher, the one `package_answer` now calls, and never a field of the request. A box started
+before this files in its old drop-box: `gitgate::carry_old_requests` files each request there into
+its outbox and leaves the old file until the request is answered, so that box's own "already asked"
+still collapses a retried push. Tests `a_box_withdraws_a_write_it_filed_by_mistake_and_the_card_disappears`
+and `a_box_gives_back_its_write_grant_by_withdrawing_it` (`src/gitgate/decide.rs`),
+`an_envelope_saying_granted_does_not_stop_a_real_ask` (`tests/git_write_request.rs`), which the
+sabotage fails, and the bwrap rows above. With writes read, every kind in `outbox::KINDS` has its
+judge, so the copy's "not read yet" refusal is reached by no envelope.
 
 **Not in this item, said so on purpose:**
 

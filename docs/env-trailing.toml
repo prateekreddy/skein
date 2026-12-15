@@ -68,7 +68,7 @@ vars = ["SKEIN_HOME"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
 [leaks."src/fleet/declared::a_box_is_told_who_it_commits_as_before_it_needs_to_know"]
-vars = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_DIR", "SKEIN_HOME"]
+vars = ["SKEIN_HOME"]
 
 [leaks."src/fleet/declared::a_boxs_disk_allowance_is_its_own_and_changes_without_a_restart"]
 vars = ["SKEIN_HOME"]
@@ -159,18 +159,6 @@ vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
 [leaks."src/fleet/transcript::the_conversation_carried_across_is_the_biggest_one_not_the_busiest_directory"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
-
-[leaks."src/gitgate/decide::a_decision_never_splices_a_value_into_the_script_unquoted"]
-vars = ["SKEIN_FLEET_ROOT"]
-
-[leaks."src/gitgate/decide::a_request_id_cannot_run_a_command_when_the_decision_script_does"]
-vars = ["SKEIN_FLEET_ROOT"]
-
-[leaks."src/gitgate/decide::a_request_id_reaches_the_decision_script_only_inside_its_own_quotes"]
-vars = ["SKEIN_FLEET_ROOT"]
-
-[leaks."src/gitgate/decide::the_box_a_request_is_from_is_the_directory_it_is_in"]
-vars = ["SKEIN_FLEET_ROOT"]
 
 [leaks."src/gitgate/decide::the_grant_recorded_is_the_one_that_was_shown"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
