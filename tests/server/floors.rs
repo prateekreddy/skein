@@ -41,18 +41,15 @@ fn as_chat(addr: &str, method: &str, path: &str, body: &[u8]) -> (u16, String) {
     send(addr, &format!("{method} {path} (chat)"), &raw)
 }
 
-/// A box's write request, waiting.
+/// A box's write request, filed in its outbox and waiting.
 fn write_request(home: &Scratch, id: &str) {
-    let dir = fleet_root_in(home).join(".skein/gitgate/requests/web-main");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join(format!("{id}.json")),
-        format!(
-            r#"{{"id":"{id}","box":"web-main","repo":"acme/docs","reason":"publish",
-                "asked":"2026-12-15T10:00:00Z","state":"pending"}}"#
-        ),
-    )
-    .unwrap();
+    file_in_outbox(
+        home,
+        "web-main",
+        id,
+        "write",
+        serde_json::json!({"repo": "acme/docs", "reason": "publish"}),
+    );
 }
 
 /// **Chat cannot approve write access, is told why and where to approve it instead, and its deny

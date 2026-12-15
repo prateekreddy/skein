@@ -30,17 +30,15 @@ fn body_of(raw: &str) -> serde_json::Value {
     serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {raw}"))
 }
 
-/// A box's package request, in its old drop-box.
+/// A box's package request, filed in its outbox.
 fn package_request(home: &Scratch, id: &str, package: &str) {
-    let dir = fleet_root_in(home).join(".skein/substrate/requests/web-main");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join(format!("{id}.json")),
-        serde_json::json!({"id": id, "box": "web-main", "kind": "apt", "packages": [package],
-            "why": "the tests need it", "asked": "2026-12-15T10:00:00Z"})
-        .to_string(),
-    )
-    .unwrap();
+    file_in_outbox(
+        home,
+        "web-main",
+        id,
+        "package",
+        serde_json::json!({"manager": "apt", "packages": [package], "why": "the tests need it"}),
+    );
 }
 
 /// **A package request is denied by its ref**, and the host records the denial for that box and
@@ -95,14 +93,13 @@ fn a_package_request_is_denied_by_its_ref() {
 #[test]
 fn a_write_request_is_denied_by_its_ref() {
     let home = fresh_home("reply-write");
-    let dir = fleet_root_in(&home).join(".skein/gitgate/requests/web-main");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("20261215-100000-2.json"),
-        r#"{"id":"20261215-100000-2","box":"web-main","repo":"acme/docs","reason":"publish",
-            "asked":"2026-12-15T10:00:00Z","state":"pending"}"#,
-    )
-    .unwrap();
+    file_in_outbox(
+        &home,
+        "web-main",
+        "20261215-100000-2",
+        "write",
+        serde_json::json!({"repo": "acme/docs", "reason": "publish"}),
+    );
     let (_kid, addr) = serve(&home);
 
     let (code, raw) = answer_by_ref(
