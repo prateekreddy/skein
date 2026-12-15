@@ -225,6 +225,8 @@ gates() {
     "residue-check|yes|python3 tools/residue-check.py" \
     "verb-check|yes|python3 tools/verb-check.py" \
     "pointer-check|yes|python3 tools/pointer-check.py" \
+    "door-check|yes|python3 tools/door-check.py" \
+    "sudo-check|yes|python3 tools/sudo-check.py" \
     "secret-check|yes|python3 tools/secret-check.py" \
     "claude-md-check|yes|python3 tools/claude-md-check.py" \
     "cockpit-tests|yes|node --test \"cockpit/test/*.test.mjs\"" \

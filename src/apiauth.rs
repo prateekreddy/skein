@@ -180,13 +180,11 @@ pub fn off_switch_refusal() -> &'static str {
 
 /// **The one way to open the cockpit with its token**, from the host (SKEIN-1185).
 ///
-/// Every place that tells a person how to get in used to say "open the URL skein printed", and on
-/// the documented install nothing prints one anywhere a person is looking: `skein-server` runs
-/// under the fleet's doorway inside the sandbox, and `bootstrap.sh` never printed it. The cockpit's
-/// own 401 page (`sayUnauthorised` in the old page's `board.js`) already had the line that works from
-/// the host, so that line is the one every other place gives — this refusal, the off-switch
-/// refusal above, and the end of `bootstrap.sh`.
-/// `the_way_in_is_one_line_everywhere_it_is_given` holds them to it.
+/// On the documented install nothing prints a URL anywhere a person is looking: `skein-server`
+/// runs under the fleet's doorway inside the sandbox. So every place that tells a person how to get
+/// in gives this line, which works from the host: this refusal, the off-switch refusal above, the
+/// cockpit's own 401 wall and the end of `bootstrap.sh`.
+/// `the_way_in_is_one_line_everywhere_it_is_given` names the tests that hold each to it.
 pub const OPEN_FROM_THE_HOST: &str =
     "open \"http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)\"";
 
@@ -462,12 +460,14 @@ mod tests {
         assert!(crate::secret::Secret::new("").same(""));
     }
 
-    /// **Every place that tells a person how to open the cockpit gives the same line, and it is
-    /// the one that works from the host** (SKEIN-1185).
+    /// **Every refusal that tells a person how to open the cockpit gives the same line, and it is
+    /// the one that works from the host** (SKEIN-1185): the API's 401 and the off-switch refusal.
+    /// The install's last words give it too (`fleet::install`'s
+    /// `a_first_install_ends_with_the_way_into_the_cockpit`, which runs a first install), and so
+    /// does the cockpit's own 401 wall (`tests/ui/next.mjs`, "a visitor with no token").
     ///
-    /// **The concrete change that makes it fail, named before it was written:** putting "the URL
-    /// skein printed" back into [`refusal`], or reverting the end of `bootstrap.sh` to "open what
-    /// the cockpit prints for its token", fails `points at output nobody sees`. Both planted.
+    /// What would make it fail: putting "the URL skein printed" back into [`refusal`] or
+    /// [`off_switch_refusal`], or either of them dropping the line.
     #[test]
     fn the_way_in_is_one_line_everywhere_it_is_given() {
         // `refusal` names the token's path, so it resolves `$SKEIN_HOME`: pinned, or run alone this
@@ -476,31 +476,12 @@ mod tests {
         let dir = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        // The cockpit answers a 401 with its own wall (SKEIN-1762).
-        let next = crate::cockpit::NEXT;
-        assert!(
-            next.contains(OPEN_FROM_THE_HOST),
-            "the cockpit's 401 wall (src/web/next/noauth.js) no longer gives `{OPEN_FROM_THE_HOST}`"
-        );
         let (_, said) = refusal();
-        assert!(
-            said.contains(OPEN_FROM_THE_HOST),
-            "the API's 401 gives the line: {said}"
-        );
-        assert!(
-            off_switch_refusal().contains(OPEN_FROM_THE_HOST),
-            "the off-switch refusal gives the line: {}",
-            off_switch_refusal()
-        );
-        // The install's last words, where the port is the one it just started on. Asserted on the
-        // shape that survives the shell — `\$(cat …)` in the heredoc prints as `$(cat …)`.
-        let install = include_str!("../bootstrap.sh");
-        assert!(
-            install
-                .contains("open \"http://127.0.0.1:$port/?t=\\$(cat ~/.skein/private/api-token)\""),
-            "the install ends with the line"
-        );
-        for said in [next, said.as_str(), off_switch_refusal(), install] {
+        for said in [said.as_str(), off_switch_refusal()] {
+            assert!(
+                said.contains(OPEN_FROM_THE_HOST),
+                "a refusal does not give `{OPEN_FROM_THE_HOST}`: {said}"
+            );
             for gone in [
                 "URL skein printed",
                 "URL skein prints",
