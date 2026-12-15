@@ -2,7 +2,7 @@
 // (cockpit/src/stream.mjs, SKEIN-1523). The page's wiring is tests/ui/stream.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boardAfter, streamRetryIn, STREAM_RETRY_MS } from "../src/stream.mjs";
+import { boardAfter, staleAsks, streamRetryIn, STREAM_RETRY_MS } from "../src/stream.mjs";
 
 const box = (name, state, age) => ({ name, state, age_secs: age });
 
@@ -42,4 +42,20 @@ test("the stream is opened again soon after a blip and no more than every half m
   assert.ok(streamRetryIn(1) > streamRetryIn(0));
   assert.equal(streamRetryIn(99), STREAM_RETRY_MS[STREAM_RETRY_MS.length - 1]);
   assert.equal(streamRetryIn(99), 30000);
+});
+
+// What a `stale` asks (SKEIN-1938). Fails on: a dialog's wait not woken by its route (only the
+// page's own table read), a wait woken by another route, the table's ask dropped when a dialog
+// also waits, or an inherited name such as "constructor" taken for a route.
+test("a stale route asks the page's own ask and every dialog waiting on it, and nothing else", () => {
+  const jobs = () => {}, first = () => {}, second = () => {}, other = () => {};
+  const table = { "/api/fleet/jobs": jobs };
+  const waits = new Map([["/api/acts/create-a", new Set([first, second])], ["/api/acts/create-b", new Set([other])]]);
+  assert.deepEqual(staleAsks(table, waits, "/api/acts/create-a"), [first, second]);
+  assert.deepEqual(staleAsks(table, waits, "/api/fleet/jobs"), [jobs]);
+  waits.set("/api/fleet/jobs", new Set([other]));
+  assert.deepEqual(staleAsks(table, waits, "/api/fleet/jobs"), [jobs, other]);
+  assert.deepEqual(staleAsks(table, waits, "/api/nothing-shown"), []);
+  assert.deepEqual(staleAsks(table, waits, "constructor"), []);
+  assert.deepEqual(staleAsks(table, waits, undefined), [], "a tick that named no route asks nothing");
 });

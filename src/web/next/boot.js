@@ -99,7 +99,33 @@ function renderAll() {
 const NX_STALE = {
   "/api/fleet/jobs": () => loadJobs(),
   "/api/update": () => { if (updShown()) loadUpdate(true); },
+  "/api/machine/peers": () => fsPeersAgain(),
 };
+// The routes an open dialog is waiting on (nxStaleWait), each with the set of what wakes its waits:
+// a route of its own, such as one act's, that the stream names when its answer changes (SKEIN-1938).
+const NX_WAITS = new Map();
+// Until the stream names `route`, or opens again: an event sent while it was down is not sent again,
+// so a dialog waiting on one asks its route once more then. Ask the route after calling this, not
+// before, or a change between the answer and the wait is missed; `drop()` ends a wait no longer
+// wanted.
+function nxStaleWait(route) {
+  let wake;
+  const woken = new Promise(res => {
+    wake = () => {
+      const set = NX_WAITS.get(route);
+      if (set) { set.delete(wake); if (!set.size) NX_WAITS.delete(route); }
+      res();
+    };
+  });
+  if (!NX_WAITS.has(route)) NX_WAITS.set(route, new Set());
+  NX_WAITS.get(route).add(wake);
+  woken.drop = wake;
+  return woken;
+}
+// Every wait a dialog has, for a stream that missed what it would have said.
+function nxEveryWait() {
+  return [...NX_WAITS.values()].flatMap(set => [...set]);
+}
 // Failed opens in a row, for the backoff (streamRetryIn); an open stream sets it back to none.
 let nxFollowTries = 0;
 function follow() {
@@ -119,17 +145,18 @@ function follow() {
     nxQueueDrawn = nxQueueSent;
     takeQueue(body);
   });
-  events.addEventListener("stale", e => { const ask = NX_STALE[(tick(e) || {}).route]; if (ask) ask(); });
+  events.addEventListener("stale", e => { for (const ask of staleAsks(NX_STALE, NX_WAITS, (tick(e) || {}).route)) ask(); });
   // Ticks this page missed: everything the stream carries or names is asked again.
   events.addEventListener("behind", () => {
     loadBoxes();
     loadQueue();
-    for (const ask of Object.values(NX_STALE)) ask();
+    for (const ask of [...Object.values(NX_STALE), ...nxEveryWait()]) ask();
   });
   // A terminal slot came free: a terminal refused for the cap reopens (box.js).
   events.addEventListener("pty-freed", () => termsWaiting("wait-pty"));
   events.onopen = () => {
     nxFollowTries = 0;
+    for (const wake of nxEveryWait()) wake();
     live.classList.add("on");
     document.getElementById("livetext").textContent = "live";
   };

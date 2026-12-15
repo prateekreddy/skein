@@ -2379,17 +2379,19 @@ function fsTakePeers(answer) {
   FS.peers = v.peers; FS.forgottenBy = v.forgottenBy; FS.freshFor = v.freshFor; FS.protocol = v.protocol;
 }
 
-// The peers' statuses, asked again while Fleet is on screen, and only their block redrawn, so a
-// field being typed in elsewhere on the page keeps its focus and its text.
-setInterval(async () => {
+// The peers' statuses, asked again when the event stream names `/api/machine/peers` (SKEIN-1938):
+// the server does at each look at the paired machines, which is what moves a row's "seen 12 s ago",
+// when a machine asks this one, and when a pairing is made or forgotten from either side. It used to
+// be asked every ten seconds. Only while Fleet is on screen, and only their block redrawn, so a field
+// being typed in elsewhere on the page keeps its focus and its text.
+async function fsPeersAgain() {
   if (!fsEl || fsEl.hidden || !FS.settings || FS.forget.busy) return;
-  if (!FS.peers.length && !FS.forgottenBy.length) return;
   const v = await readJson("/api/machine/peers").catch(() => null);
   if (!v || fsEl.hidden) return;
   fsTakePeers(v);
   const el = document.getElementById("fspeers");
   if (el) el.innerHTML = fsPeersInner();
-}, 10000);
+}
 
 function fsControl(r) {
   if (r.kind === "switch") {
@@ -2634,6 +2636,10 @@ function fsJoinNeedsTunnel(status, text, body) {
   return true;
 }
 
+// Asked every two seconds while a tunnel is down or a join waits on one: whether it is up is a
+// handshake at its near end (`machine::tunnel::up`), and the person opens it by running a line in
+// their own terminal, so nothing skein runs writes the change and nothing could name it on the event
+// stream (SKEIN-1938). It stops once every tunnel is up and no join waits, or Fleet is left.
 function fsTunnelWatch() {
   if (FT.timer) return;
   FT.timer = setInterval(fsTunnelTick, 2000);
@@ -5247,6 +5253,11 @@ async function repoMoveStart() {
   renderRepoMove();
   repoMovePoll();
 }
+// Asked every second while a move runs, and kept so (SKEIN-1938): what the dialog shows of it is
+// `written`, the size of the file a child process is writing or of the bundle sent so far, which the
+// route reads off the disk or a counter when asked. It grows with every write and nothing tells the
+// server so, so there is no write site to name it on the event stream; a stage change would be one,
+// but would not move "Written so far".
 function repoMovePoll() {
   clearInterval(MV.poll);
   const id = MV.id;
@@ -5413,7 +5424,7 @@ document.addEventListener("click", e => {
 // new one there (`POST /api/github/repos`), or paste a URL. Then the existing add,
 // `POST /api/repos`, with the identity and the stored token that reached it reused by id, and the
 // first box made with the existing create, `POST /api/boxes/<box>/create`, followed to its end through
-// its act (`GET /api/acts/<id>`). Each step is drawn as it happens (cockpit/src/addrepo.mjs's
+// its act (`GET /api/acts/<id>`, asked again when the event stream names it, `arActEnded`). Each step is drawn as it happens (cockpit/src/addrepo.mjs's
 // `addRepoSteps`); a step that fails says why, and Add again carries on from that step, so a repo
 // already added is not cloned twice.
 //
@@ -5679,20 +5690,16 @@ async function runAddRepo() {
     }
     AR.at = "agent"; renderAddRepo();
     // The create's act: followed until it ends. Its exit code is the answer; its last line, the why.
-    for (;;) {
-      let look;
-      try { look = (await arJson(`/api/acts/${encodeURIComponent(AR.act)}`)).v; }
-      catch (e) { arFail("agent", `skein stopped answering about the start (${e.message}). The box may still be starting: open it from the rail.`); return; }
-      if (look.state === "ended") {
-        if (look.code === 0) break;
-        const last = String(look.output || "").trim().split("\n").filter(Boolean).pop() || `it ended with code ${look.code}`;
-        AR.act = "";
-        AR.done = AR.done.filter(d => d !== "box");
-        arFail("agent", `The box did not start: ${last}`);
-        return;
-      }
-      await new Promise(res => setTimeout(res, 1000));
-      if (!AR.open) return;
+    let look;
+    try { look = await arActEnded(AR.act); }
+    catch (e) { arFail("agent", `skein stopped answering about the start (${e.message}). The box may still be starting: open it from the rail.`); return; }
+    if (!look) return;
+    if (look.code !== 0) {
+      const last = String(look.output || "").trim().split("\n").filter(Boolean).pop() || `it ended with code ${look.code}`;
+      AR.act = "";
+      AR.done = AR.done.filter(d => d !== "box");
+      arFail("agent", `The box did not start: ${last}`);
+      return;
     }
     AR.done.push("agent"); AR.at = "";
     AR.busy = false;
@@ -5704,6 +5711,21 @@ async function runAddRepo() {
   } finally {
     AR.busy = false;
     renderAddRepo();
+  }
+}
+
+// Act `id` once it has ended, or null if the dialog closed first. Asked again when the stream says
+// it ended (`stale /api/acts/<id>`, SKEIN-1938), where it was asked every second; the wait is made
+// before the ask, so an end between the two is still heard, and a stream that opens again asks too.
+async function arActEnded(id) {
+  for (;;) {
+    const route = `/api/acts/${encodeURIComponent(id)}`;
+    const moved = nxStaleWait(route);
+    let look;
+    try { look = (await arJson(route)).v; } catch (e) { moved.drop(); throw e; }
+    if (look.state === "ended") { moved.drop(); return look; }
+    await moved;
+    if (!AR.open) return null;
   }
 }
 
@@ -7292,7 +7314,9 @@ if (memEl) {
 // The messages boxes hand each other, and the ones skein delivered, as `GET /api/mailbox` lists
 // them: newest first, across every repo's store and every box's own inbox (src/mailbox.rs). Off the
 // main path: a dialog opened from the palette, read while it is open and every five seconds after,
-// since nothing pushes mail to the page. Nothing is sent from here — the current cockpit's send and
+// since nothing pushes mail to the page: boxes write their messages, and the "seen by" marks, into
+// the store themselves, so no write of skein's could name `/api/mailbox` on the event stream, and
+// noticing them would take a watcher on every repo's store kept for one dialog (SKEIN-1938). Nothing is sent from here — the current cockpit's send and
 // broadcast are not carried over (docs/designs/cockpit-swap.md, step 1 item 7).
 //
 // What each row says is cockpit/src/mailbox.mjs's; this draws it. `sender` is the server's: "you"
@@ -8056,7 +8080,33 @@ function renderAll() {
 const NX_STALE = {
   "/api/fleet/jobs": () => loadJobs(),
   "/api/update": () => { if (updShown()) loadUpdate(true); },
+  "/api/machine/peers": () => fsPeersAgain(),
 };
+// The routes an open dialog is waiting on (nxStaleWait), each with the set of what wakes its waits:
+// a route of its own, such as one act's, that the stream names when its answer changes (SKEIN-1938).
+const NX_WAITS = new Map();
+// Until the stream names `route`, or opens again: an event sent while it was down is not sent again,
+// so a dialog waiting on one asks its route once more then. Ask the route after calling this, not
+// before, or a change between the answer and the wait is missed; `drop()` ends a wait no longer
+// wanted.
+function nxStaleWait(route) {
+  let wake;
+  const woken = new Promise(res => {
+    wake = () => {
+      const set = NX_WAITS.get(route);
+      if (set) { set.delete(wake); if (!set.size) NX_WAITS.delete(route); }
+      res();
+    };
+  });
+  if (!NX_WAITS.has(route)) NX_WAITS.set(route, new Set());
+  NX_WAITS.get(route).add(wake);
+  woken.drop = wake;
+  return woken;
+}
+// Every wait a dialog has, for a stream that missed what it would have said.
+function nxEveryWait() {
+  return [...NX_WAITS.values()].flatMap(set => [...set]);
+}
 // Failed opens in a row, for the backoff (streamRetryIn); an open stream sets it back to none.
 let nxFollowTries = 0;
 function follow() {
@@ -8076,17 +8126,18 @@ function follow() {
     nxQueueDrawn = nxQueueSent;
     takeQueue(body);
   });
-  events.addEventListener("stale", e => { const ask = NX_STALE[(tick(e) || {}).route]; if (ask) ask(); });
+  events.addEventListener("stale", e => { for (const ask of staleAsks(NX_STALE, NX_WAITS, (tick(e) || {}).route)) ask(); });
   // Ticks this page missed: everything the stream carries or names is asked again.
   events.addEventListener("behind", () => {
     loadBoxes();
     loadQueue();
-    for (const ask of Object.values(NX_STALE)) ask();
+    for (const ask of [...Object.values(NX_STALE), ...nxEveryWait()]) ask();
   });
   // A terminal slot came free: a terminal refused for the cap reopens (box.js).
   events.addEventListener("pty-freed", () => termsWaiting("wait-pty"));
   events.onopen = () => {
     nxFollowTries = 0;
+    for (const wake of nxEveryWait()) wake();
     live.classList.add("on");
     document.getElementById("livetext").textContent = "live";
   };

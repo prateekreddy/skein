@@ -146,9 +146,17 @@ fn keep_a_launch_that_never_ran(id: String, name: String) {
         let Some((_, mut rest)) = skein::act::watch(&id) else {
             return;
         };
+        // An act that ended before the watch began sent its empty chunk to nobody, and waiting for
+        // it would wait for ever, with the add dialog waiting on the stream behind it (SKEIN-1938).
+        // Looked at after subscribing: the act says `Ended` before it sends that chunk, so one still
+        // running here sends it to this receiver.
+        let ended = matches!(
+            skein::act::look(&id).map(|l| l.state),
+            Some(skein::act::State::Ended { .. })
+        );
         // Drained to the end rather than polled: the empty chunk is the act's own "there will be no
         // more", and a closed channel is the only other thing that cannot be mistaken for a slow act.
-        loop {
+        while !ended {
             match rest.recv().await {
                 Ok(chunk) if chunk.is_empty() => break,
                 Ok(_) => {}
@@ -159,6 +167,9 @@ fn keep_a_launch_that_never_ran(id: String, name: String) {
         // The create ran in a child, whose settle reached the child's gates; these are this
         // server's, which the board reads (SKEIN-1887). However it ended, as the child's does.
         skein::fleet::settle(skein::operation::BoxLifecycle::Start);
+        // The add dialog that made the box waits on this act's route rather than asking it every
+        // second (SKEIN-1938): it ended, so its answer changed.
+        skein::stream::stale(&format!("/api/acts/{id}"));
         let Some(look) = skein::act::look(&id) else {
             return;
         };
@@ -829,6 +840,64 @@ mod tests {
         assert_eq!(
             restart_answer(Err(format!("{why}\n"))),
             serde_json::json!({ "ok": false, "error": why })
+        );
+    }
+
+    /// **A create's act that has ended is named on the event stream** (SKEIN-1938): the add dialog
+    /// waits for `stale /api/acts/<id>` where it used to ask the act every second, so a create
+    /// whose end is not named leaves that dialog saying "starting" for good.
+    ///
+    /// The act ends before its follower starts, which is the case of a create whose command could
+    /// not even run: its end was sent to nobody. What would make this fail: the `stale` call
+    /// dropped (nothing heard), or the follower waiting for an end already sent (it never gets to
+    /// the call, and the wait below runs out).
+    #[test]
+    fn a_create_that_has_ended_is_named_on_the_event_stream() {
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("1938");
+        let mut env = super::super::env_pins();
+        env.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &home);
+        let id = skein::act::creating("thing-1938");
+        let want = format!("/api/acts/{id}");
+        let heard = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a tokio runtime for this test's body")
+            .block_on(async {
+                let (_, mut rest) = skein::stream::subscribe();
+                skein::act::begin(&id, "exit 0").expect("an act that runs `exit 0`");
+                let ended = || {
+                    matches!(
+                        skein::act::look(&id).map(|l| l.state),
+                        Some(skein::act::State::Ended { .. })
+                    )
+                };
+                for _ in 0..1000 {
+                    if ended() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                assert!(ended(), "`exit 0` did not end within ten seconds");
+                keep_a_launch_that_never_ran(id.clone(), "thing-1938".into());
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        match rest.recv().await {
+                            Ok(skein::stream::Tick::Stale { route }) if route == want => {
+                                return true
+                            }
+                            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                            Err(_) => return false,
+                        }
+                    }
+                })
+                .await
+                .unwrap_or(false)
+            });
+        assert!(
+            heard,
+            "a create that ended was not named on the stream as {want}, so the add dialog waiting \
+             on it never learns that the box started"
         );
     }
 

@@ -81,7 +81,10 @@ pub(super) async fn api_pair_join(Json(req): Json<JoinReq>) -> Response {
     })
     .await;
     match joined {
-        Ok(Ok(peer)) => Json(serde_json::json!({ "peer": peer })).into_response(),
+        Ok(Ok(peer)) => {
+            peers_moved();
+            Json(serde_json::json!({ "peer": peer })).into_response()
+        }
         // A refusal from the other machine and a wrong address read alike to the person: both are
         // theirs to correct, and the sentence says how.
         Ok(Err(Joined::No(why))) => refused(StatusCode::BAD_GATEWAY, why),
@@ -244,6 +247,16 @@ pub(super) async fn api_machine_peers() -> Json<serde_json::Value> {
     }))
 }
 
+/// Name `/api/machine/peers` on the cockpit's event stream: what it answers moved (SKEIN-1938).
+///
+/// Called where that answer is written: a look at the paired machines (each records what it heard,
+/// with its time, so a row's "seen 12 s ago" moves at every look), a machine asking this one, a
+/// pairing made from either side, and a pairing forgotten from either side. The Fleet page asks the
+/// route again on it, where it used to ask every ten seconds.
+fn peers_moved() {
+    skein::stream::stale("/api/machine/peers");
+}
+
 /// Forget a paired machine (SKEIN-1767), and tell it (SKEIN-1777): its record and its pair secret
 /// go from this machine whether or not it could be told, and the answer says which
 /// (`machine::pair::Told`). The same route dismisses a note that a machine forgot this one, since
@@ -267,7 +280,11 @@ pub(super) async fn api_forget_peer(Path(fleet_id): Path<String>) -> Response {
     })
     .await;
     match gone {
-        Ok(Ok(Some(said))) => Json(said).into_response(),
+        // Forgotten, or a note dismissed: either way a row left the answer.
+        Ok(Ok(Some(said))) => {
+            peers_moved();
+            Json(said).into_response()
+        }
         Ok(Ok(None)) => refused(
             StatusCode::NOT_FOUND,
             "no machine with that id is paired with this one".to_string(),
@@ -296,7 +313,10 @@ async fn machine_pair(
     })
     .await;
     match answered {
-        Ok(Ok(answer)) => Json(answer).into_response(),
+        Ok(Ok(answer)) => {
+            peers_moved();
+            Json(answer).into_response()
+        }
         Ok(Err(refusal)) => refused(
             StatusCode::from_u16(refusal.status()).unwrap_or(StatusCode::FORBIDDEN),
             refusal.said(),
@@ -360,6 +380,7 @@ async fn machine_hello(
     Json(theirs): Json<skein::machine::pair::Hello>,
 ) -> Response {
     skein::machine::look::heard_from(&peer.fleet_id, theirs, unix_now());
+    peers_moved();
     match tokio::task::spawn_blocking(our_hello).await {
         Ok(Ok(ours)) => Json(ours).into_response(),
         Ok(Err(why)) => refused(StatusCode::INTERNAL_SERVER_ERROR, why),
@@ -381,6 +402,7 @@ async fn machine_forget(
     })
     .await;
     skein::machine::look::drop_heard(&id);
+    peers_moved();
     match gone {
         Ok(Ok(_)) => Json(serde_json::json!({ "forgotten": true })).into_response(),
         Ok(Err(why)) => refused(StatusCode::INTERNAL_SERVER_ERROR, why),
@@ -399,7 +421,10 @@ pub(super) fn start_machine_look(home: std::path::PathBuf) {
         .spawn(move || loop {
             if !skein::machine::pair::peers(&home).is_empty() {
                 match our_hello() {
-                    Ok(ours) => skein::machine::look::look_once(&home, &ours, unix_now),
+                    Ok(ours) => {
+                        skein::machine::look::look_once(&home, &ours, unix_now);
+                        peers_moved();
+                    }
                     Err(e) => eprintln!(
                         "skein-server: paired machines were not looked at: this machine cannot say \
                          who it is ({e})"
