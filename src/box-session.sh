@@ -2394,11 +2394,12 @@ printf "SKEIN_LIMITS %s\n" "$limits_state"
 
 # --- Every box's drop-boxes, the workshop box's too (SKEIN-1463) -------------------------------
 #
-# A box files what it asks for into `<fleet root>/.skein/<queue>/requests/<box>/`: a package, a
-# write, a job slot, a port it serves on (`skein-port`, SKEIN-1880), a shared file it is editing
-# (`skein-claim`, SKEIN-1873). Its questions, permission prompts and rule asks go into its outbox
-# below instead (SKEIN-1517), so `asks` is not made or bound for a box started now; a box started
-# before keeps the binds it started with, and skein carries what it files there into its outbox. The
+# A box files what it asks for into `<fleet root>/.skein/<queue>/requests/<box>/`: a write, a job
+# slot, a port it serves on (`skein-port`, SKEIN-1880), a shared file it is editing (`skein-claim`,
+# SKEIN-1873). Its questions, permission prompts, rule asks, packages, disk asks and its restart and
+# measure asks go into its outbox below instead (SKEIN-1517), so `asks` and `substrate` are not made
+# or bound for a box started now; a box started before keeps the binds it started with, and skein
+# carries what it files there into its outbox. The
 # directory is made HERE, at fleet scope
 # and before `exec bwrap`, for every box. It used to be made inside the cover below, which the
 # workshop box skips, so the workshop box never had one: its `skein-job` always ran unqueued, and
@@ -2409,7 +2410,7 @@ printf "SKEIN_LIMITS %s\n" "$limits_state"
 # A covered box sees `.skein` read-only, so the cover below binds each of these back read-write,
 # and that bind, the half that decides who a request is from, is the cover's and unchanged.
 drop_boxes=()
-for asking in substrate gitgate jobs ports claims; do
+for asking in gitgate jobs ports claims; do
   drop="${SKEIN_FLEET_ROOT:-/boxes}/.skein/$asking/requests/$box"
   mkdir -p "$drop" 2>/dev/null || true
   [ -d "$drop" ] && drop_boxes+=("$drop")
@@ -2419,7 +2420,7 @@ unset asking drop
 # --- This box's outbox (SKEIN-1517, docs/designs/one-outbox.md §2.3) ---------------------------
 #
 # `<fleet root>/.skein/outbox/<box>/` is where the box files what it asks of skein, one envelope per
-# request: questions, permission prompts and rule asks so far, the other kinds as each moves over. Made here, for every box, for the
+# request: every kind skein reads there but a git write, which moves over next. Made here, for every box, for the
 # drop-boxes' reasons: bwrap needs a source that exists, and the workshop box, which skips the
 # cover, still needs somewhere to ask. The cover below hides every other box's outbox and binds
 # this one back writable.
@@ -2550,7 +2551,7 @@ SKEIN_ANCESTOR_MOUNTS
   [ -d "$private" ] && binds+=(--tmpfs "$private")
   unset private
 
-  # --- the five drop-boxes a box may WRITE into, inside the read-only `.skein` -------------------
+  # --- the four drop-boxes a box may WRITE into, inside the read-only `.skein` -------------------
   #
   # Read-only `.skein` is right for everything in it except the one thing a box is supposed to put
   # there: a request for its owner to approve. `--request-package` (which the sudo shim calls on
@@ -2579,12 +2580,14 @@ SKEIN_ANCESTOR_MOUNTS
   # Per box, the identity of a request is the directory it is in — a fact about the mount namespace
   # rather than a value the box supplied — and no box has a writable path to any other's. Boxes can
   # still READ each other's asks through the read-only queue root, which is deliberate: they share a
-  # uid, `substrate.rs` says at length that this gate is a chokepoint and not a wall, and collapsing
-  # a repeated ask across boxes needs the read.
+  # uid, `substrate.rs` says at length that this gate is a chokepoint and not a wall, and the boxes
+  # read each other's ports and claims. A package request is no longer filed here at all: it is an
+  # envelope in the outbox, and the same ask from two boxes is merged on the host.
   #
   # The other three are bound the same way for the same reason: the directory is who asked. `jobs`
-  # is `skein-job`'s queue for a slot. `asks` was a fourth until its questions, permission prompts
-  # and rule asks all moved into the outbox below (SKEIN-1517, slice 5). `ports`
+  # is `skein-job`'s queue for a slot. `asks` and `substrate` were two more until what a box filed
+  # in them moved into the outbox below (SKEIN-1517, slices 5 and 7): questions, permission prompts
+  # and rule asks, then packages, disk asks and the restart and measure asks. `ports`
   # (`skein-port`, SKEIN-1880) and `claims` (`skein-claim`, SKEIN-1873) are not asks at all: skein
   # never reads them, and the boxes read each other's, which is why each box's must be its own to
   # write and every other box's readable.

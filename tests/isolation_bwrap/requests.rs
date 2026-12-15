@@ -28,7 +28,7 @@ fn a_box_can_write_its_own_request_queue_and_no_other_boxs() {
     let fleet = Fleet::make("queues");
     let report = fleet.seen_by_box(Born::Covered);
 
-    for queue in ["substrate", "gitgate"] {
+    for queue in ["gitgate"] {
         let root = fleet.fleet_root.join(format!(".skein/{queue}/requests"));
         assert_eq!(
             verdict(&report, &root.join("web-main")),
@@ -55,43 +55,47 @@ fn a_box_can_write_its_own_request_queue_and_no_other_boxs() {
     }
 }
 
-/// **A box started now writes no ask queue, its own or another's** (box-plugin §4, SKEIN-1061;
-/// SKEIN-1517, slice 5).
+/// **A box started now writes no ask queue and no package queue, its own or another's**
+/// (box-plugin §4, SKEIN-1061; SKEIN-1517, slices 5 and 7).
 ///
-/// Its questions, permission prompts and rule asks all go into its outbox (`outbox.rs` beside
-/// this file), so `asks` left the launcher's drop-box loop, and the old queue is as read-only to a
-/// box started now as the rest of `.skein`. A box started before keeps the bind it started with,
-/// and skein carries what it files there.
+/// Its questions, permission prompts and rule asks, and its packages, disk asks and restart and
+/// measure asks, all go into its outbox (`outbox.rs` beside this file), so `asks` and `substrate`
+/// left the launcher's drop-box loop, and each old queue is as read-only to a box started now as
+/// the rest of `.skein`. A box started before keeps the binds it started with, and skein carries
+/// what it files there.
 ///
-/// **What would make it fail**: `asks` back in the launcher's `for asking in substrate gitgate
-/// jobs` loop (the box can write its own old queue), or any bind under `.skein/asks/requests`.
+/// **What would make it fail**: `asks` or `substrate` back in the launcher's `for asking in gitgate
+/// jobs ports claims` loop (the box can write its own old queue), or any bind under
+/// `.skein/asks/requests` or `.skein/substrate/requests`.
 #[test]
-fn a_box_writes_no_ask_queue_now_its_asks_go_to_its_outbox() {
+fn a_box_writes_no_ask_or_package_queue_now_its_asks_go_to_its_outbox() {
     if !bwrap_works() {
         return skip(
             "bwrap cannot create \
-             a user namespace here, so the ask queue's cover was NOT exercised",
+             a user namespace here, so the old queues' cover was NOT exercised",
         );
     }
     let fleet = Fleet::make("asks");
     let report = fleet.seen_by_box(Born::Covered);
-    let root = fleet.fleet_root.join(".skein/asks/requests");
-    assert_eq!(
-        verdict(&report, &root.join("web-main")),
-        "see",
-        "the box can write its old ask queue, which nothing but a box started before slice 5 \
-         files into:\n{report}"
-    );
-    assert_eq!(
-        verdict(&report, &root.join("other-main")),
-        "see",
-        "a box can write another box's ask queue:\n{report}"
-    );
-    assert_eq!(
-        verdict(&report, &root),
-        "see",
-        "the ask queue root is writable:\n{report}"
-    );
+    for queue in ["asks", "substrate"] {
+        let root = fleet.fleet_root.join(format!(".skein/{queue}/requests"));
+        assert_eq!(
+            verdict(&report, &root.join("web-main")),
+            "see",
+            "the box can write its old {queue} queue, which nothing but a box started before the \
+             outbox took its kinds files into:\n{report}"
+        );
+        assert_eq!(
+            verdict(&report, &root.join("other-main")),
+            "see",
+            "a box can write another box's {queue} queue:\n{report}"
+        );
+        assert_eq!(
+            verdict(&report, &root),
+            "see",
+            "the {queue} queue root is writable:\n{report}"
+        );
+    }
 }
 
 /// **A box cannot answer its own git-write request, and cannot hide it from its owner** (SKEIN-940).
@@ -452,7 +456,7 @@ SKEIN_BOX=other-main python3 "$2" "$4" 2>&1"#,
 /// from inside the namespace, writes a file into each and runs the shipped `skein-job`, then reads
 /// what landed back from outside.
 ///
-/// What it proves: the launcher makes the five drop-boxes for a privileged box, and with the
+/// What it proves: the launcher makes the four drop-boxes for a privileged box, and with the
 /// privileged box's mounts as that block builds them each is writable from inside. What it does not:
 /// the binds the launcher adds after the block (the depot, the toolchain and the browsers, each
 /// read-only and none under `requests/`), and the real sandbox's own mounts under the fleet root.
@@ -469,7 +473,7 @@ fn the_workshop_box_gets_its_drop_boxes_and_can_file_into_them() {
         );
     }
     let fleet = Fleet::make("workshop-drops");
-    let queues = ["substrate", "gitgate", "jobs", "ports", "claims"];
+    let queues = ["gitgate", "jobs", "ports", "claims"];
     let drop = |queue: &str| {
         fleet
             .fleet_root
