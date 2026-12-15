@@ -1630,7 +1630,7 @@ mod tests {
         let name = crate::util::Name::new("web-main").unwrap();
         std::fs::create_dir_all(dir.join("home/boxes/web-main/inbox")).unwrap();
         let asked = asked_by("web-main", "w-11111111", "acme/thing", "pending");
-        assert_eq!(write_cards(), [asked.id.clone()], "the premise: a card");
+        assert_eq!(write_cards(), vec![asked.id.clone()], "the premise: a card");
 
         withdrawal("web-main", "x-11111111", &asked.id);
         crate::inbox::copy_box(&name).expect("copied");
