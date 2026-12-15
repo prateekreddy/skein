@@ -1546,10 +1546,16 @@ fn start_box_inner(
     // so — and it is the one condition under which one box's runaway build can kill the others.
     // Handed back rather than printed (SKEIN-1937): through the server, a start's stderr is the
     // server's log, which the person who restarted the box never reads.
-    Ok(uncapped_reason(name)
+    Ok(for_the_person(name))
+}
+
+/// What a start that brought `name` up hands its caller to put in front of the person
+/// ([`start_box`]'s answer): the uncapped warning, when the launcher left the box with no ceiling.
+fn for_the_person(name: &Name) -> Vec<String> {
+    uncapped_reason(name)
         .map(|why| uncapped_warning(name, &why))
         .into_iter()
-        .collect())
+        .collect()
 }
 
 /// A box whose name matches no registered repository, so it starts with no mount cover
@@ -2162,6 +2168,37 @@ mod tests {
     use super::*;
     use crate::fleet::testkit::*;
     use crate::testutil::*;
+
+    /// **A start hands an uncapped box's warning back to its caller, and nothing for a capped one**
+    /// (SKEIN-1937): the launcher's `limits.state`, read through the crossing, is what decides.
+    ///
+    /// What would make this fail: the warning printed to the start's stderr again rather than
+    /// handed back, which through the server is its log and reaches nobody; or a capped box given
+    /// one.
+    #[test]
+    fn a_start_hands_an_uncapped_boxs_warning_back_and_nothing_for_a_capped_one() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
+            .set("SKEIN_FLEET_ROOT", fleet.as_ref() as &std::path::Path);
+        let name = crate::util::Name::new("web-main").unwrap();
+        let state = std::sync::Arc::new(std::sync::Mutex::new("uncapped no-limit-computed"));
+        let said = state.clone();
+        let _crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            argv.iter().any(|a| a.contains("limits.state")).then(|| {
+                let line = *said.lock().unwrap();
+                vec!["sh".into(), "-c".into(), format!("echo {line}")]
+            })
+        }));
+        assert_eq!(
+            for_the_person(&name),
+            vec![uncapped_warning("web-main", "no-limit-computed")]
+        );
+        *state.lock().unwrap() = "capped 4G";
+        assert_eq!(for_the_person(&name), Vec::<String>::new());
+    }
 
     /// **What a start says when it goes on without something says what to do next, or that
     /// there is nothing skein can do, in full** (SKEIN-752). A box with no ceiling because skein's
