@@ -8,6 +8,18 @@ use super::*;
 /// Start a server for `machine` in `home`, answering other machines on `machine_port` when it is
 /// given (`127.0.0.1:0` for a port the kernel picks).
 fn machine(home: &Scratch, name: &str, machine_port: Option<&str>) -> (Kid, String) {
+    machine_asking(home, name, machine_port, "127.0.0.1:1")
+}
+
+/// [`machine`], whose warden is at `warden`: where nothing listens, unless the test put a stand-in
+/// there. The host is also where the tunnels to the machines it reaches through SSH listen
+/// (`Route::reach`), which is why a tunnel test names it ([`the_macs_loopback`]).
+fn machine_asking(
+    home: &Scratch,
+    name: &str,
+    machine_port: Option<&str>,
+    warden: &str,
+) -> (Kid, String) {
     let dot = fleet_root_in(home).join(".skein");
     std::fs::create_dir_all(&dot).unwrap();
     // Two servers in one sandbox share a hostname, so each is given the name a person would.
@@ -15,7 +27,7 @@ fn machine(home: &Scratch, name: &str, machine_port: Option<&str>) -> (Kid, Stri
     let mut cmd = skein_server();
     cmd.env("SKEIN_HOME", home.path())
         .env("SKEIN_FLEET_ROOT", fleet_root_in(home))
-        .env("SKEIN_WARDEN", "127.0.0.1:1")
+        .env("SKEIN_WARDEN", warden)
         // A look at each paired machine every second rather than ten (`machine::look`), so a test
         // sees one without waiting the design's cadence.
         .env("SKEIN_MACHINE_LOOK", "1")
@@ -778,13 +790,9 @@ fn paired_machines_pin_each_others_certificate() {
 // ------------------------------------------------------------------------------------------------
 
 /// The stand-in for `ssh -N -L 127.0.0.1:<local>:<to>`: carries each connection on `local` to
-/// `to`, until the flag it returns is set.
-fn forward(local: u16, to: String) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
-    forward_on("127.0.0.1", local, to)
-}
-
-/// [`forward`], listening on `host`: the address the stand-in warden's Mac answers on.
-fn forward_on(host: &str, local: u16, to: String) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+/// `to`, until the flag it returns is set. It listens on `host`, the Mac as the sandbox reaches it
+/// ([`the_macs_loopback`]), since that is where skein looks for the near end.
+fn forward(host: &str, local: u16, to: String) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
     use std::sync::atomic::{AtomicBool, Ordering};
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     // A forward just stopped lets go of the port within one turn of its loop.
@@ -862,7 +870,10 @@ fn local_port_in(line: &str) -> u16 {
 fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     let (mini_home, max_home) = (token_home("ssh-mini"), token_home("ssh-max"));
     let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
-    let (_max, max) = machine(&max_home, "m3-max", None);
+    // No warden listens there, so the person is given the line; it is also where the tunnel's
+    // near end is looked for.
+    let mac = the_macs_loopback();
+    let (_max, max) = machine_asking(&max_home, "m3-max", None, &format!("{mac}:1"));
     let port = machine_port(&mini_home);
     let far = port.rsplit(':').next().unwrap().to_string();
     let typed = format!("ssh://agent@mini-01.example.net/{far}");
@@ -890,7 +901,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
         said["tunnel"]["warden_said"]
             .as_str()
             .unwrap_or("")
-            .contains("127.0.0.1:1"),
+            .contains(&format!("{mac}:1")),
         "the prompt does not say the warden was asked first: {raw}"
     );
     let up = |addr: &str| {
@@ -904,7 +915,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     assert!(!up(&max), "the tunnel read up before anything listened");
 
     // The person runs the line.
-    let tunnel = forward(local, port.clone());
+    let tunnel = forward(mac, local, port.clone());
     assert!(up(&max), "the tunnel did not read up once it was open");
     let (status, raw) = post_json(&max, "/api/machine/pair/join", &ask);
     assert_eq!(status, 200, "{raw}");
@@ -938,7 +949,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     // certificate of its own. The pin refuses it through the tunnel as it would at an address.
     let fake_mini = impostor_of(&mini_home, "ssh-fake-mini");
     let _fake = machine(&fake_mini, "mini-01", Some("127.0.0.1:0"));
-    let _wrong = forward(local, machine_port(&fake_mini));
+    let _wrong = forward(mac, local, machine_port(&fake_mini));
     let (_, rows) = http_get(&max, "/api/machine/tunnels");
     let rows = json_body(&rows);
     assert_eq!(
@@ -975,7 +986,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
         prompt["warden_said"]
             .as_str()
             .unwrap_or("")
-            .contains("127.0.0.1:1"),
+            .contains(&format!("{mac}:1")),
         "the prompt does not say the warden was asked first: {gone}"
     );
 }
@@ -1056,7 +1067,7 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
                                 std::thread::sleep(Duration::from_millis(200));
                             }
                         } else {
-                            kept.insert(local, forward_on(mac, local, to.clone()));
+                            kept.insert(local, forward(mac, local, to.clone()));
                         }
                     }
                 }
