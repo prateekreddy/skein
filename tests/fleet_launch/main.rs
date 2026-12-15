@@ -23,7 +23,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use common::{bwrap_works, env_lock, env_pins, have, skip, Scratch};
+use common::{bwrap_works, env_lock, env_pins, have, landlock_scopes, skip, Scratch};
 use skein::config::{load_config, save_config, Config};
 use skein::fleet::{
     anchor_from_launch, box_root, box_session_path, box_sock, box_state, clone_script,
@@ -83,6 +83,7 @@ mod sudo;
 mod swapped;
 mod telemetry;
 mod trust;
+mod unscoped;
 mod versions;
 mod visiting;
 

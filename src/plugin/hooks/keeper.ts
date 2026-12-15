@@ -39,6 +39,7 @@ import type { EngineInterface, On, SessionStartInput } from 'claude-code'
 
 import { fileEnvelope, ownOutbox } from './outbox'
 import { heldNow, name } from './tracker'
+import { markDelivered } from './wake'
 
 type Engine = EngineInterface
 
@@ -59,6 +60,22 @@ const BOX_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 /** The longest rule kept, and the most rules text re-read into a compaction. */
 const RULE_MAX = 500
 const RULES_MAX = 6000
+
+/**
+ * What skein takes of an ask, so the keeper refuses up front what skein would refuse after it was
+ * filed (SKEIN-1913): `Filed::usable` in src/box_rules.rs names at most 32 rules, each by an id of
+ * letters, digits, `-` and `_` up to 64 long, and holds a text and a reason of at most [`RULE_MAX`]
+ * characters each; `boxfile::DROP_BOX_CAP` reads an envelope of at most 64 KB.
+ */
+const ASK_IDS_MAX = 32
+const NAMEABLE = /^[A-Za-z0-9_-]{1,64}$/
+const ENVELOPE_MAX = 64 << 10
+
+/** `$.store` key: the rule asks skein refused that a compaction has told the agent of, by id. */
+export const REFUSALS_TOLD_KEY = 'keeper.refusalsTold'
+
+/** The told refusals kept: far more than one box ever asks. */
+const TOLD_KEEP = 200
 
 /** At the session's start, from the one `session.start` hook register.tsx holds (SKEIN-1387). */
 export async function onStart($: Engine, e: SessionStartInput): Promise<void> {
@@ -199,8 +216,89 @@ export async function keep($: Engine, agentId: string | undefined): Promise<stri
   if (rules !== null) parts.push(rules)
   const waiting = now.asks.filter(p => p.state === 'waiting')
   if (waiting.length > 0) parts.push(`Rule changes you asked the owner for, not yet answered:\n${waiting.map(p => `- ${p.id}: ${askLine(p)}`).join('\n')}`)
+  const refused = await untoldRefusals($, now)
+  if (refused.length > 0) {
+    parts.push(
+      'Rule changes you asked the owner for that skein refused, so the owner never saw them (said once; ' +
+        `change_rule can ask again):\n${refused.map(p => `- ${p.id}: ${askLine(p)}\n  skein's reason: ${p.why ?? 'none given'}`).join('\n')}`,
+    )
+  }
 
   return parts.length === 0 ? null : [KEPT_HEADING, ...parts].join('\n\n')
+}
+
+/**
+ * The refused asks the agent has not been told of yet, marked told as they are returned: a refusal
+ * is final, so it is said once, and from then on the ask is in no list.
+ *
+ * The turn-boundary hooks hand the same refusal over as mail (`mailbox.sh`, design §2.7 of
+ * docs/designs/one-outbox.md), and whichever path is first tells it (SKEIN-1914). One the hooks
+ * already delivered, its inbox file named in their record `~/.skein-mail-seen`, is told here by
+ * nothing; one told here is appended to that record, so the hooks find it delivered. An append
+ * that fails leaves the hooks to say it a second time, which beats saying it by neither path.
+ */
+async function untoldRefusals($: Engine, now: Rules): Promise<Ask[]> {
+  const refused = now.asks.filter(p => p.state === 'refused')
+  if (refused.length === 0) return []
+  try {
+    const v = await $.store.get(REFUSALS_TOLD_KEY)
+    const told = Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []
+    const fresh = refused.filter(p => !told.includes(p.id))
+    if (fresh.length === 0) return []
+    await $.store.set(REFUSALS_TOLD_KEY, [...told, ...fresh.map(p => p.id)].slice(-TOLD_KEEP))
+    const home = (await $.env.get('HOME')) ?? ''
+    if (home === '') return fresh
+    const seenFile = `${home}/.skein-mail-seen`
+    let seen: Set<string>
+    try {
+      seen = new Set((await $.fs.read(seenFile)).split('\n').map(l => l.trim()))
+    } catch {
+      seen = new Set()
+    }
+    const unmailed = fresh.filter(p => !seen.has(refusalFile(p.id)))
+    if (unmailed.length > 0) await markDelivered($, seenFile, unmailed.map(p => refusalFile(p.id)))
+
+    return unmailed
+  } catch {
+    return []
+  }
+}
+
+/** The inbox file skein answers a refused rule ask in: `mailbox::write_answer` names an answer by
+ * its queue, request and state. */
+function refusalFile(id: string): string {
+  return `answer.rule.${id}.refused.json`
+}
+
+/**
+ * Each waiting ask skein refused, marked `refused` with skein's reason (SKEIN-1913). skein answers a
+ * rule envelope it will not take in the box's inbox, `$SKEIN_STATE/inbox`, which only the host
+ * writes, as `answer.rule.<id>.refused.json` (`mailbox::write_answer` names an answer by its queue,
+ * request and state), and that is final: the owner never sees the ask, so it would otherwise wait
+ * for good. Read by its fields, never its sentence, as wake.ts reads an answer.
+ */
+async function withRefusals($: Engine, now: Rules): Promise<Rules> {
+  const state = (await $.env.get('SKEIN_STATE')) ?? ''
+  const box = (await $.env.get('SKEIN_BOX')) ?? ''
+  if (state === '' || box === '') return now
+  for (const p of now.asks) {
+    if (p.state !== 'waiting' || !NAMEABLE.test(p.id)) continue
+    let m: unknown
+    try {
+      m = JSON.parse(await $.fs.read(`${state}/inbox/${refusalFile(p.id)}`))
+    } catch {
+      continue
+    }
+    if (typeof m !== 'object' || m === null) continue
+    const msg = m as Record<string, unknown>
+    const a = msg.answers as Record<string, unknown> | undefined
+    if (msg.from !== 'skein' || msg.to !== box || msg.kind !== 'answer' || typeof a !== 'object' || a === null) continue
+    if (a.queue !== 'rule' || a.request !== p.id || a.state !== 'refused') continue
+    p.state = 'refused'
+    p.why = typeof a.why === 'string' && a.why.trim() !== '' ? a.why.trim() : undefined
+  }
+
+  return now
 }
 
 /** The active rules as the compaction and a session's start both say them, or null when there are none. */
@@ -269,7 +367,18 @@ export type RuleRecord = {
 }
 
 export type Rule = { id: string; text: string; scope: 'box' | 'repo'; setBy: 'owner' | 'box'; state: 'active' | 'retracted' | 'replaced' }
-export type Ask = { id: string; change: string; ids: string[]; text: string; scope: string; reason: string; state: 'waiting' | 'accepted' | 'declined' }
+export type Ask = {
+  id: string
+  change: string
+  ids: string[]
+  text: string
+  scope: string
+  reason: string
+  /** `refused` when skein would not take the filed ask (SKEIN-1913), so the owner never saw it. */
+  state: 'waiting' | 'accepted' | 'declined' | 'refused'
+  /** skein's reason, for a refused ask. */
+  why?: string
+}
 export type Rules = { rules: Rule[]; asks: Ask[] }
 
 /**
@@ -376,9 +485,9 @@ async function ownerPath($: Engine): Promise<string> {
   return state === '' ? '' : `${state}/rules.jsonl`
 }
 
-/** Both logs, read now and replayed. */
+/** Both logs, read now and replayed, with the asks skein refused marked so. */
 export async function current($: Engine): Promise<Rules> {
-  return fold(parseLog(await readText($, await ownPath($))), parseLog(await readText($, await ownerPath($))))
+  return withRefusals($, fold(parseLog(await readText($, await ownPath($))), parseLog(await readText($, await ownerPath($)))))
 }
 
 /** The active rules, one line each with its id and who set it; empty when there are none. */
@@ -493,7 +602,7 @@ async function fileAsks($: Engine): Promise<void> {
   const dir = where.dir
   const own = parseLog(await readText($, await ownPath($)))
   const owner = parseLog(await readText($, await ownerPath($)))
-  const now = fold(own, owner)
+  const now = await withRefusals($, fold(own, owner))
   const answered = new Map<string, string>()
   for (const r of owner) if (r.proposal !== undefined && r.proposal !== '') answered.set(r.proposal, r.at ?? '')
   const since = (await $.clock.now()) - ANSWERED_KEPT_MS
@@ -541,11 +650,58 @@ async function importLegacy($: Engine): Promise<void> {
   await $.fs.write(legacy, '')
 }
 
+/** A text's length in characters, as src/box_rules.rs counts them (`chars().count()`), not UTF-16 units. */
+function chars(text: string): number {
+  return [...text].length
+}
+
+/** A text's length in UTF-8 bytes, as skein reads a file. */
+function utf8Bytes(text: string): number {
+  let n = 0
+  for (const c of text) {
+    const cp = c.codePointAt(0) ?? 0
+    n += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4
+  }
+  return n
+}
+
 function clean(given: string): string | { refused: string } {
   const rule = given.replace(/\s+/g, ' ').trim()
   if (rule === '') return { refused: 'nothing was recorded: the rule is empty.' }
-  if (rule.length > RULE_MAX) return { refused: `nothing was recorded: a rule is at most ${RULE_MAX} characters, and this one is ${rule.length}.` }
+  if (chars(rule) > RULE_MAX) return { refused: `nothing was recorded: a rule is at most ${RULE_MAX} characters, and this one is ${chars(rule)}.` }
   return rule
+}
+
+/**
+ * Why skein would refuse this ask once filed, or null when it would take it (SKEIN-1913). A merge
+ * that names too many rules is refused rather than split: two merges of the halves would leave two
+ * rules where the agent asked for one, and each is the owner's to accept on its own.
+ */
+function unaskable(ask: RuleRecord, now: Rules): string | null {
+  const ids = ask.ids ?? []
+  if (ids.length > ASK_IDS_MAX) {
+    return (
+      `nothing changed: an ask of the owner names at most ${ASK_IDS_MAX} rules, and this merge names ${ids.length}. ` +
+      `Merge at most ${ASK_IDS_MAX} at a time; once the owner accepts one, merge its rule with the rest.`
+    )
+  }
+  const odd = ids.filter(id => !NAMEABLE.test(id))
+  if (odd.length > 0) {
+    return (
+      `nothing changed: skein takes an ask only about rules whose ids are letters, digits, - and _, at most 64 long, ` +
+      `and ${odd.map(id => JSON.stringify(id)).join(', ')} is not one.`
+    )
+  }
+  const reason = ask.reason ?? ''
+  if (chars(reason) > RULE_MAX) return `nothing changed: a reason is at most ${RULE_MAX} characters, and this one is ${chars(reason)}.`
+  const bytes = utf8Bytes(JSON.stringify(askEnvelope(ask, now)))
+  if (bytes > ENVELOPE_MAX) {
+    return (
+      `nothing changed: the ask, with the text of each rule it names, comes to ${Math.ceil(bytes / 1024)} KB, ` +
+      `and skein reads at most ${ENVELOPE_MAX >> 10} KB of one. Name fewer rules in it.`
+    )
+  }
+  return null
 }
 
 /** Add one rule, and say what became of it. A repo-wide one is asked of the owner. */
@@ -597,8 +753,10 @@ async function changeRule($: Engine, e: Record<string, unknown>): Promise<string
     return change === 'edit' ? `${ids[0]} now reads: ${text}` : `retracted ${ids[0]}.`
   }
   const id = newId('p')
-  const reason = typeof e.reason === 'string' ? e.reason.replace(/\s+/g, ' ').trim().slice(0, RULE_MAX) : ''
+  const reason = typeof e.reason === 'string' ? e.reason.replace(/\s+/g, ' ').trim() : ''
   const ask: RuleRecord = { op: 'propose', id, change, ids, ...(text !== '' ? { text } : {}), ...(reason !== '' ? { reason } : {}), at }
+  const refused = unaskable(ask, now)
+  if (refused !== null) return refused
   await appendOwn($, [ask])
   await fileAsk($, ask, now)
 

@@ -38,6 +38,70 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 
 // ---------------------------------------------------------------------------------------------
+// Did this machine give the test the time it waited for? (SKEIN-942)
+// ---------------------------------------------------------------------------------------------
+
+/// The variable that points the load reading at a file of `/proc/loadavg`'s shape instead of at
+/// `/proc/loadavg`, so a test can fake a starved machine rather than starve one. `tools/gates.sh`
+/// reads the same variable, for the same reason.
+pub const LOADAVG_FILE: &str = "SKEIN_LOADAVG_FILE";
+
+/// Where the load is read from: `$SKEIN_LOADAVG_FILE`, else `/proc/loadavg`.
+pub fn loadavg_file() -> PathBuf {
+    std::env::var_os(LOADAVG_FILE)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/proc/loadavg"))
+}
+
+/// The sentence a timed wait adds to its failure when the machine was starved while it waited, or
+/// `None` when the machine kept up or its load cannot be read.
+///
+/// **Why a sentence and not a pass.** A wait that runs out on a starved machine proves nothing about
+/// the thing it waited for, and in September 2026 four tests failed for load alone, two of which
+/// read exactly like breakages: `locator.click: Timeout 4000ms` in `review.mjs` and `smoke.mjs`,
+/// and `fleet_launch`'s destroy (SKEIN-942). The tests in `src/util.rs` that check their own
+/// precondition — "pid N was not a running `sleep` before the deadline, so this run proves nothing"
+/// — cost the reader nothing. This is that precondition for a wait on the clock: the machine had
+/// cores free to run what was being waited for. The test still fails; it says which kind of red it is.
+///
+/// **Starved is the one-minute load average above one and a half times the online cores**: half
+/// again as many runnable tasks as there are cores to run them. The browser suites failed
+/// concurrently at load 18 to 32 on an 11-core box and passed one at a time (SKEIN-1549, the comment
+/// above `SKEIN_UI_LANES` in `tools/gates.sh`), and 18 on 11 is above the line. The ONLINE count,
+/// not `available_parallelism`, because the load average is the whole machine's and a cgroup's
+/// share of the cores would call an ordinary busy machine starved.
+pub fn starved_at(loadavg: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(loadavg).ok()?;
+    let load: f64 = text.split_whitespace().next()?.parse().ok()?;
+    // SAFETY: `sysconf` reads a constant and touches no memory of ours.
+    let cores = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    if cores < 1 {
+        return None;
+    }
+    (load > 1.5 * cores as f64).then(|| {
+        format!(
+            "this machine was starved while it waited: load {load:.2} over the last minute on \
+             {cores} cores ({}), so a wait that ran out here proves nothing",
+            loadavg.display()
+        )
+    })
+}
+
+/// [`starved_at`] on this machine's own reading, [`loadavg_file`].
+pub fn starved() -> Option<String> {
+    starved_at(&loadavg_file())
+}
+
+/// A failure message for a wait that ran out, with the starved sentence added when it applies —
+/// `breakage` unchanged when the machine kept up. `about` finishes "proves nothing about …".
+pub fn unless_starved_at(loadavg: &Path, breakage: String, about: &str) -> String {
+    match starved_at(loadavg) {
+        Some(starved) => format!("{breakage}\n\nTHIS RUN PROVES NOTHING: {starved} about {about}."),
+        None => breakage,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Is this machine able to run the thing under test?
 // ---------------------------------------------------------------------------------------------
 
@@ -301,9 +365,22 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // (`versions.rs`, SKEIN-1431) skips without it.
     // `cgroups` because a crossing's process is shown to be in its box's real cgroup, held by the
     // in-use scan and ended by the box's `cgroup.kill` (`crosscg.rs`, SKEIN-1902).
+    // `landlock-scope` because the signal wall on a real box is measured only where the kernel can
+    // scope signals (`sigscope.rs`, SKEIN-1898).
     (
         "fleet_launch",
-        &[BWRAP, TMUX, GIT, GH, PYTHON3, JQ, FLOCK, SCRIPT, CGROUPS],
+        &[
+            BWRAP,
+            TMUX,
+            GIT,
+            GH,
+            PYTHON3,
+            JQ,
+            FLOCK,
+            SCRIPT,
+            CGROUPS,
+            LANDLOCK_SCOPE,
+        ],
     ),
     ("fleet_move", &[TMUX, PYTHON3, RUSTUP]),
     // `curl` because the git shim's reachability probe IS a curl call: the two tests that drive the
@@ -322,9 +399,12 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     //
     // `npm-prefix` because the cover over the agent's npm prefix is only provable where a write
     // lands there without it (SKEIN-968, SKEIN-898).
+    //
+    // `landlock-scope` because the signal wall's shape is measured only where the kernel can scope
+    // signals (`pids.rs`, SKEIN-1898).
     (
         "isolation_bwrap",
-        &[BWRAP, GIT, JQ, PYTHON3, TMUX, NPM_PREFIX],
+        &[BWRAP, GIT, JQ, PYTHON3, TMUX, NPM_PREFIX, LANDLOCK_SCOPE],
     ),
     // `mode-bits` in both: an unreadable file or directory is the fixture of three tests.
     ("migrate_backup", &[BWRAP, GIT, MODE_BITS]),
@@ -1321,6 +1401,36 @@ pub fn transcripts_named() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// **Can this kernel scope signals with Landlock** — ABI 6 or newer, the question
+/// `skein::scope::support` asks before the launcher and every crossing put a box behind the signal
+/// wall (SKEIN-1898)? Without it a box starts unscoped, and the tests that measure the wall skip.
+///
+/// Asked with the same system call, `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`
+/// (444 on every architecture skein runs on), and NOT by calling `skein::scope::support` itself, for
+/// two reasons in this file: it is compiled into `skein-warden`'s tests too, which do not link
+/// `skein`, and `tools/noskip-check.py` asks the machine what a probe asks by reading the command out
+/// of its body, so a probe has to be a command. The two cannot drift apart unnoticed: each guard
+/// that asks this also asks `skein::scope::support` and asserts that they agree.
+pub fn landlock_scopes() -> bool {
+    Command::new("python3")
+        .args([
+            "-c",
+            "import ctypes, sys; libc = ctypes.CDLL(None, use_errno=True); \
+             libc.syscall.restype = ctypes.c_long; \
+             abi = libc.syscall(ctypes.c_long(444), ctypes.c_void_p(None), ctypes.c_long(0), \
+             ctypes.c_long(1)); sys.exit(0 if abi >= 6 else 1)",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// A capability: [`landlock_scopes`].
+pub const LANDLOCK_SCOPE: Tool = Tool {
+    name: "landlock-scope",
+    probe: Some(landlock_scopes),
+};
 /// A capability: [`mode_bits_bind`].
 pub const MODE_BITS: Tool = Tool {
     name: "mode-bits",

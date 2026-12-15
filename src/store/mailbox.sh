@@ -122,9 +122,17 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?'; }
 # every box's inbox (`mailbox::send_message`), and nothing in a box can write that directory.
 #
 # An answer to a permission prompt is not mail (SKEIN-1517, slice 5): the plugin that filed the
-# prompt reads the owner's answer where it waits on it, and the inbox's copy is the level
-# `skein_requests` reads. Told here, every prompt would be a hand-off the agent must read before it
-# stops, and one it did not file.
+# prompt reads the owner's answer where it waits on it, `$SKEIN_STATE/permission/<id>.json`
+# (permask.ts). Nothing in the box reads the inbox's copy: `skein_requests` lists no permission
+# prompts (skein-mcp's QUEUES and STATES have no `permission` entry). Told here, every prompt would
+# be a hand-off the agent must read before it stops, and one it did not file.
+#
+# Nor is an answer that tells the agent only what it already knows (SKEIN-1914): `received`, that
+# skein has what it filed, and `withdrawn` or `superseded`, which the box's own withdrawal or newer
+# ask made. Each asks nothing of the agent, and as mail each held up its next stop. `skein_requests`
+# lists them for a question or a disk ask, and the compaction keeper lists a rule ask still waiting.
+# Every other answer is mail: an answer from the owner, and skein's refusal, which the agent cannot
+# know until it is told. Design §2.7 of docs/designs/one-outbox.md gives the table, kind by kind.
 for_me_unseen='
   (.from // "") != $v
   and (.to // "") == $v
@@ -133,6 +141,7 @@ for_me_unseen='
 owner_for_me='
   ((.to // "broadcast") as $to | $to == "broadcast" or $to == $v)
   and ((.answers.queue? // "") != "permission")
+  and ((.answers.state? // "") as $s | $s != "received" and $s != "withdrawn" and $s != "superseded")
 '
 # An address no reader delivers: the three that were retired, and none at all.
 retired_address='
@@ -329,7 +338,7 @@ case "$cmd" in
     # claimed name cut to 64 characters and the body to 2048, `cut` saying whether the body was. At
     # most 10 messages a run, so the output stays well inside what the caller reads: the rest wait
     # for the next run or the turn-boundary hooks. The owner's inbox is not read here; wake.ts reads
-    # it itself, because only the owner's answers to questions wake a session.
+    # it itself, because only some of its answers wake a session (design §2.7).
     lock_ready || exit 0
     n=0
     for f in "$box"/*.json; do

@@ -4583,12 +4583,25 @@ tmux_bin="$(command -v tmux || true)"
 # is not. A skein that is not there, or a kernel without scoping (the helper decides that and says
 # so), starts the box unscoped with a sentence, the way the overlay above falls back: a fleet whose
 # every box refuses to start is the one failure this file must never have.
+#
+# **And says which on STDOUT, as `SKEIN_SIGNALS`** (SKEIN-1901), beside the launcher revision
+# below, because the sentence on stderr is dropped when the start succeeds (SKEIN-846) and a box
+# that can signal skein looked like every other box. `scoped`, or `unscoped` and the kernel's
+# reason, are the helper's answer to `--check`, since only it knows what the kernel offers;
+# `unscoped no-skein` and `workshop` are the two cases decided here. A helper too old to answer
+# leaves it unsaid, which skein reads as neither. skein keeps the line in the box's placement
+# record (`fleet::signals_from_launch`). Printed after this block rather than in it, so a fragment
+# that lifts the block to run a probe the way the session runs is not handed a line of output.
 scope_cmd=()
+signals=workshop
 if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then
   scope_bin="$(readlink -f -- "${SKEIN_FLEET_ROOT:-/boxes}/.skein/skein" 2>/dev/null || true)"
   if [ -n "$scope_bin" ] && [ -f "$scope_bin" ] && [ -x "$scope_bin" ]; then
     scope_cmd=("$scope_bin" scope-signals --)
+    signals="$("$scope_bin" scope-signals --check 2>/dev/null || true)"
+    case "$signals" in scoped | "unscoped "*) ;; *) signals="" ;; esac
   else
+    signals="unscoped no-skein"
     echo "skein: $box starts with its signals unscoped, because there is no skein at \
 ${SKEIN_FLEET_ROOT:-/boxes}/.skein/skein to scope them: what runs in it can signal processes \
 outside it, skein's among them. Installing skein again puts it there." >&2
@@ -4600,6 +4613,8 @@ fi
 # the only moment the answer exists. The namespace is about to be made, and afterwards nothing on
 # the host can ask which script made it — so it is said here and recorded in the placement.
 printf "SKEIN_LAUNCHER %s\n" "$launcher_revision"
+[ -z "$signals" ] || printf 'SKEIN_SIGNALS %s\n' "$signals"
+unset signals
 # What this box was given from the depot (SKEIN-1372), `key=entry` apart: each agent CLI and Rust
 # toolchain the binds above actually made, which is what the box runs until it restarts. Always
 # printed, empty when nothing was, so a box on the sandbox's own copies reads as that and not as

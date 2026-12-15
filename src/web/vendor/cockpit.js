@@ -1202,6 +1202,23 @@ const FLEET_MOD_NOT_LOADED = "Mod not loaded: Claude Code started this session w
 const fleetResumeFailed = code => `New conversation: claude --continue exited ${code}, so the earlier `
   + "one was not reopened and anything it scheduled did not come back.";
 
+// A box whose session started outside the signal wall without anyone choosing that (`signals`,
+// "unscoped <why>", SKEIN-1901). Said on the hint line, as a restart that failed to resume is: the
+// box works, and its state is its own. `no-skein` is the launcher's word for a fleet with no skein
+// where every box looks for it; anything else is the kernel's reason, in the helper's words. The
+// workshop box (`signals` "workshop") is outside the wall by design and gets no line.
+function fleetUnscoped(signals) {
+  const m = /^unscoped(?: (.*))?$/.exec(typeof signals === "string" ? signals.trim() : "");
+  if (!m) return "";
+  const why = (m[1] || "").trim();
+  const head = "Outside the signal wall: anything in this box can stop or kill skein and every other box.";
+  if (why === "no-skein") {
+    return `${head} There was no skein in the fleet's .skein folder when it started; install skein again, then restart this box.`;
+  }
+  if (!why) return head;
+  return `${head} ${why[0].toUpperCase()}${why.slice(1)}${/[.!?]$/.test(why) ? "" : "."}`;
+}
+
 // One row per box, from `/api/boxes` joined with `/api/fleet/load` by name, in `by` order
 // ("state" or "repo"; ties by name). `res` is `/api/fleet/resources`, the denominators for memory
 // and for a disk with no share of its own. Each usage cell is `{ text, pct, hint }`, or null when
@@ -1209,7 +1226,8 @@ const fleetResumeFailed = code => `New conversation: claude --continue exited ${
 // starting, failed or quiet box is said as what it is (`label`, `doing`, and `hint`, the step a start
 // is on or stopped at and what to do), sorted with what it means, and measured, since it is up.
 // A box `engineState` says nothing of has `FLEET_MOD_NOT_LOADED` as its hint where its mod did not load,
-// and any box whose resume failed has `fleetResumeFailed` after the rest of its hint.
+// and any box whose resume failed has `fleetResumeFailed` after the rest of its hint, and one
+// outside the signal wall `fleetUnscoped` after that.
 // `now` ages a quiet box's engine, in milliseconds since the epoch.
 function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, by = "state" } = {}) {
   const r = res || {};
@@ -1249,6 +1267,7 @@ function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, 
       hint: [
         e ? [e.step, e.todo].filter(Boolean).join(". ") : b.engine_health === "absent" ? FLEET_MOD_NOT_LOADED : "",
         Number.isInteger(b.resume_failed) ? fleetResumeFailed(b.resume_failed) : "",
+        fleetUnscoped(b.signals),
       ].filter(Boolean).map((t, i, all) => (i < all.length - 1 && !/[.!?]$/.test(t) ? `${t}.` : t)).join(" "),
       cpu: stopped ? null : cpu,
       mem: stopped ? null : mem,

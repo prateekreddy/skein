@@ -279,8 +279,22 @@ fn repo() -> &'static Path {
 /// Run one suite. `None` when node itself could not be started.
 ///
 /// A suite that fails gets one line more than it printed, **last**, so [`tail`] keeps it: how it
-/// ended and after how long ([`ending`]).
+/// ended and after how long ([`ending`]) — and, on a machine that was starved while it ran, that a
+/// timeout in it proves nothing ([`run_reading`]).
 fn run(suite: &str) -> Option<(bool, String)> {
+    run_reading(suite, &common::loadavg_file())
+}
+
+/// [`run`] with the load reading handed in, so a starved machine can be a fixture file in a test
+/// rather than a machine made busy.
+///
+/// **The suites' clicks wait 4 seconds** (`locator.click: Timeout 4000ms`), and in a loaded run in
+/// September 2026 `review.mjs` and `smoke.mjs` failed 5 of 97 and 17 of 62 checks on them — what a
+/// badly broken pane looks like — and passed whole on a quiet box (SKEIN-942). The load is read when
+/// the suite ends, as the one-minute average, which covers most of a suite's run. Said on the same
+/// line as [`ending`] rather than on one of its own, so the line [`tail`] keeps and the window
+/// arithmetic on it are unchanged.
+fn run_reading(suite: &str, loadavg: &Path) -> Option<(bool, String)> {
     let started = Instant::now();
     let out = Command::new("node")
         .arg(format!("tests/ui/{suite}.mjs"))
@@ -309,6 +323,12 @@ fn run(suite: &str) -> Option<(bool, String)> {
             said.push('\n');
         }
         said.push_str(&ending(suite, out.status, started.elapsed()));
+        if let Some(starved) = common::starved_at(loadavg) {
+            said.push_str(&format!(
+                " {starved} about the page: a `Timeout` above is the machine's, so run the suite \
+                 alone before reading it as a breakage"
+            ));
+        }
     }
     Some((out.status.success(), said))
 }
@@ -376,6 +396,52 @@ fn a_failed_suite_says_how_it_ended_and_after_how_long() {
     assert!(
         last.starts_with("── tests/ui/zz-no-such-suite.mjs exited 1 after "),
         "the last line of a failed suite's output does not say how it ended: {last:?}\n\n{said}"
+    );
+}
+
+/// **A suite that failed on a starved machine says so on its last line, and still failed**
+/// (SKEIN-942).
+///
+/// Through [`run_reading`] itself, on a suite name no file has, with the load as a fixture file in
+/// `/proc/loadavg`'s shape rather than a machine made busy: one reading above any machine's line,
+/// one below every machine's.
+///
+/// # What makes it fail
+///
+/// - [`run_reading`] no longer asking [`common::starved_at`], or asking it about `/proc/loadavg`
+///   rather than the reading it was handed: the first assertion.
+/// - the sentence printed on a line of its own, after the ending: the first assertion too, which
+///   reads the LAST line for both halves.
+/// - the sentence printed whatever the load: the second assertion.
+/// - a starved failure reported as a pass: `ok` is asserted false on both readings.
+#[test]
+fn a_suite_that_failed_on_a_starved_machine_says_so_on_its_last_line() {
+    let dir = std::env::temp_dir().join(format!("skein-starved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let starved = dir.join("loadavg-starved");
+    let quiet = dir.join("loadavg-quiet");
+    std::fs::write(&starved, "100000.00 100000.00 100000.00 9/999 1\n").unwrap();
+    std::fs::write(&quiet, "0.00 0.00 0.00 1/999 1\n").unwrap();
+    let on_starved = run_reading("zz-no-such-suite", &starved);
+    let on_quiet = run_reading("zz-no-such-suite", &quiet);
+    let _ = std::fs::remove_dir_all(&dir);
+    let (Some((ok_starved, starved)), Some((ok_quiet, quiet))) = (on_starved, on_quiet) else {
+        return skip("no node on this machine, so a suite cannot be run");
+    };
+    let last = starved.lines().last().unwrap_or_default();
+    assert!(
+        !ok_starved
+            && last.starts_with("── tests/ui/zz-no-such-suite.mjs exited 1 after ")
+            && last.contains("starved")
+            && last.contains("100000.00"),
+        "a suite that failed on a starved machine does not say so on the line `tail` keeps, so \
+         its timeouts read as a broken page: {last:?}\n\n{starved}"
+    );
+    let last = quiet.lines().last().unwrap_or_default();
+    assert!(
+        !ok_quiet && !last.contains("starved"),
+        "a suite that failed on a quiet machine excused itself as starved: {last:?}"
     );
 }
 

@@ -815,7 +815,7 @@ def main(argv):
     # is SKEIN-945: the literal `(3, 4)` that used to be on this line never learned about exit 5 or
     # exit 6 and would have failed the build on either.
     #
-    # `run` mode execs the gate's command and so normally carries cargo's status rather than any of
+    # `run` mode exits with the gate's own status, so it normally carries cargo's rather than any of
     # them; they are honoured anyway, because the alternative is this gate deciding that a refusal
     # is a red, one layer up from the defect it exists for.
     if status in refused or binaries == 0:

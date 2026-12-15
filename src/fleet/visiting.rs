@@ -27,6 +27,17 @@ pub fn start_visiting_box(v: &crate::repos::visiting::Visiting) -> Result<(), St
     let name = &name;
     crate::fence::ensure_owner(&skein_home(), false)?;
     refuse_a_repurpose(name, crate::place::Purpose::Visiting)?;
+    // Settled as `start_box` settles it (SKEIN-1893): the box's liveness and its disk are older than
+    // this start however it ends. Without it the board kept the sweep from before the start, so a
+    // visiting box that had just come up read as not running until the next sweep (SKEIN-1901's
+    // test found it, reading the new box's row straight after the start).
+    performing(crate::operation::BoxLifecycle::Start, || {
+        start_visiting_box_inner(name)
+    })
+}
+
+/// [`start_visiting_box`] once the box is known to be a visiting one and this fleet's to start.
+fn start_visiting_box_inner(name: &Name) -> Result<(), String> {
     let sandbox = fleet_sandbox();
     ensure_fleet(&sandbox)?;
     let fleet = own_sandbox(&sandbox);
@@ -67,6 +78,7 @@ pub fn start_visiting_box(v: &crate::repos::visiting::Visiting) -> Result<(), St
             scoped: launched.as_deref().and_then(scope_from_launch),
             exposure: launched.as_deref().and_then(exposure_from_launch),
             telemetry: launched.as_deref().and_then(telemetry_from_launch),
+            signals: launched.as_deref().and_then(signals_from_launch),
             versions: launched
                 .as_deref()
                 .and_then(super::versions::versions_from_launch),

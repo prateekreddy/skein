@@ -5,7 +5,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On, SessionMessage } from 'claude-code'
 
-import { agent, claimed, IN_BOX, OUTBOX, OWN_RULES, OWNER_RULES, RULE_ASKS, RULES, STATE, start, WATCH, world } from './world'
+import { agent, claimed, HOME, IN_BOX, OUTBOX, OWN_RULES, OWNER_RULES, RULE_ASKS, RULES, STATE, start, WATCH, world } from './world'
 import type { World } from './world'
 
 const CLAIM = 'mcp__plugin_sync_sync__claim'
@@ -441,4 +441,120 @@ test('outside a box skein launched, an ask is kept in the log and filed nowhere'
 
   expect(records(w, OWN_RULES)).toHaveLength(1)
   expect([...w.files.keys()].filter(k => k.endsWith('.json'))).toEqual([])
+})
+
+// SKEIN-1913. skein refuses a rule envelope `Filed::usable` will not take, and nothing in the box
+// reads that refusal back, so each limit is refused here, before anything is logged or filed.
+// Watched, one at a time: with the 32-rule cap dropped from `unaskable`, the 33-rule merge was
+// logged and filed; with the id check dropped, the merge naming `a-odd id` was; with the reason
+// sliced to 500 again instead of refused, the long reason was; with the size check dropped, the
+// 68 KB ask was.
+test('an ask skein would refuse is refused here, and nothing is logged or filed', async ($, on) => {
+  const w = world(on, IN_BOX)
+  mock.clock(on, { now: NOW })
+  const many = Array.from({ length: 33 }, (_, i) => `o-${i + 1}`)
+  const wide = '\u{1F600}'.repeat(500)
+  w.files.set(
+    OWNER_RULES,
+    many.map(id => line({ op: 'add', id, text: id === 'o-1' ? 'never push on Fridays' : wide, at: 't0' })).join(''),
+  )
+  w.files.set(OWN_RULES, line({ op: 'add', id: 'a-odd id', text: 'keep lanes small', at: 't1' }))
+  const log = w.files.get(OWN_RULES)
+
+  await start($)
+  const change = (e: Record<string, unknown>) => $.tool.call({ tool: 'mcp__skein__change_rule', ...e }).then(r => String(r.result))
+
+  expect(await change({ change: 'merge', ids: many, rule: 'one rule' })).toBe(
+    'nothing changed: an ask of the owner names at most 32 rules, and this merge names 33. ' +
+      'Merge at most 32 at a time; once the owner accepts one, merge its rule with the rest.',
+  )
+  expect(await change({ change: 'merge', ids: ['a-odd id', 'o-1'], rule: 'one rule' })).toBe(
+    'nothing changed: skein takes an ask only about rules whose ids are letters, digits, - and _, at most 64 long, ' +
+      'and "a-odd id" is not one.',
+  )
+  expect(await change({ change: 'retract', id: 'o-1', reason: 'x'.repeat(501) })).toBe(
+    'nothing changed: a reason is at most 500 characters, and this one is 501.',
+  )
+  expect(await change({ change: 'merge', ids: many.slice(0, 32), rule: wide, reason: wide })).toBe(
+    'nothing changed: the ask, with the text of each rule it names, comes to 66 KB, and skein reads at most 64 KB of one. ' +
+      'Name fewer rules in it.',
+  )
+
+  expect(w.files.get(OWN_RULES)).toBe(log)
+  expect(filed(w).size).toBe(0)
+  // At the edges, taken: 32 rules, and a reason of 500 characters, each of them one emoji.
+  expect(await change({ change: 'merge', ids: many.slice(0, 32), rule: 'one rule' })).toContain('asked the owner')
+  expect(await change({ change: 'retract', id: 'o-1', reason: wide })).toContain('asked the owner')
+  expect(filed(w).size).toBe(2)
+})
+
+/** The inbox answer skein writes for a rule ask it refused (`mailbox::write_answer`). */
+function refusal(id: string, why: string, to = 'web-main'): string {
+  return JSON.stringify({
+    from: 'skein',
+    to,
+    kind: 'answer',
+    ts: '2026-10-30T11:00:00Z',
+    body: `rule ask ${id}, refused: ${why}`,
+    answers: { schema: 1, request: id, queue: 'rule', state: 'refused', why },
+  })
+}
+
+// SKEIN-1913. Watched: with `withRefusals` not called from `current`, p-bad stayed under "not yet
+// answered" and its reason was never said; with the told mark not kept, the second compaction said
+// the refusal again; with the `to` check dropped, p-forged (an answer addressed to another box)
+// read as refused; with `fileAsks` folding without the refusals, the start filed p-bad again.
+test('a rule ask skein refused leaves the waiting list, and a compaction says why, once', async ($, on) => {
+  const w = world(on, IN_BOX)
+  mock.clock(on, { now: NOW })
+  mock.store(on, {})
+  compactor(on)
+  const ask = (id: string) => line({ op: 'propose', id, change: 'retract', ids: ['o-1'], reason: 'why', at: '2026-10-29T00:00:00Z' })
+  w.files.set(OWN_RULES, ask('p-bad') + ask('p-wait') + ask('p-forged'))
+  w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', text: 'never push on Fridays', at: '2026-10-01T00:00:00Z' }))
+  const why = 'it is not a rule ask skein can show: its id starts with p-'
+  w.files.set(`${STATE}/inbox/answer.rule.p-bad.refused.json`, refusal('p-bad', why))
+  w.files.set(`${STATE}/inbox/answer.rule.p-forged.refused.json`, refusal('p-forged', why, 'other-box'))
+
+  await start($)
+  expect([...filed(w).keys()].sort()).toEqual(['p-forged.json', 'p-wait.json'])
+
+  const first = (await $.session.compact(HISTORY)).messages?.at(-1)?.text ?? ''
+  expect(first).toContain('Rule changes you asked the owner for, not yet answered:\n- p-wait: retract o-1\n- p-forged: retract o-1')
+  expect(first).toContain(
+    'Rule changes you asked the owner for that skein refused, so the owner never saw them (said once; change_rule can ask again):\n' +
+      `- p-bad: retract o-1\n  skein's reason: ${why}`,
+  )
+
+  const second = (await $.session.compact(HISTORY)).messages?.at(-1)?.text ?? ''
+  expect(second).not.toContain('p-bad')
+  expect(second).toContain('- p-wait: retract o-1')
+})
+
+// SKEIN-1914. The turn-boundary hooks hand a refused rule ask over as mail too, so whichever of the
+// two is first tells it, and the other says nothing. What would make it fail: the keeper not
+// reading the hooks' record (p-mailed is said again at the compaction), or not appending to it
+// (the hooks would hand p-bad over again after the compaction said it). Watched: with the `seen`
+// filter dropped from `untoldRefusals`, the compaction listed p-mailed; with the `markDelivered`
+// call dropped, the record stayed as the hooks left it.
+test('a refused rule ask is told once, by the mail or by the compaction, whichever is first', async ($, on) => {
+  const w = world(on, IN_BOX)
+  mock.clock(on, { now: NOW })
+  mock.store(on, {})
+  compactor(on)
+  const ask = (id: string) => line({ op: 'propose', id, change: 'retract', ids: ['o-1'], reason: 'why', at: '2026-10-29T00:00:00Z' })
+  w.files.set(OWN_RULES, ask('p-bad') + ask('p-mailed'))
+  w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', text: 'never push on Fridays', at: '2026-10-01T00:00:00Z' }))
+  const why = 'it is not a rule ask skein can show: its id starts with p-'
+  w.files.set(`${STATE}/inbox/answer.rule.p-bad.refused.json`, refusal('p-bad', why))
+  w.files.set(`${STATE}/inbox/answer.rule.p-mailed.refused.json`, refusal('p-mailed', why))
+  const seen = `${HOME}/.skein-mail-seen`
+  // What `mailbox.sh inbox` writes once it has handed p-mailed's refusal over.
+  w.files.set(seen, 'answer.rule.p-mailed.refused.json\n')
+
+  await start($)
+  const kept = (await $.session.compact(HISTORY)).messages?.at(-1)?.text ?? ''
+  expect(kept).toContain(`- p-bad: retract o-1\n  skein's reason: ${why}`)
+  expect(kept).not.toContain('p-mailed')
+  expect(w.files.get(seen)).toBe('answer.rule.p-mailed.refused.json\nanswer.rule.p-bad.refused.json\n')
 })

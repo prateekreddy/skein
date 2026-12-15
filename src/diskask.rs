@@ -279,7 +279,13 @@ pub fn judge(
                 e.by,
                 crate::mailbox::stamp_of(&e.at)
             )),
-            None => Ok(Take::EndsWhatItNames),
+            None => {
+                #[cfg(test)]
+                if let Some(hook) = WHILE_WITHDRAWING.lock().unwrap().as_ref() {
+                    hook();
+                }
+                Ok(Take::EndsWhatItNames)
+            }
         };
     }
     ask_of(box_name, env)?;
@@ -297,6 +303,19 @@ pub fn judge(
         None => Take::New,
     })
 }
+
+/// For tests: run under the box's copy lock once [`judge`] has read that the ask a withdrawal
+/// names still waits, before the withdrawal is written, where a press at the same moment would
+/// fall.
+#[cfg(test)]
+pub(crate) static WHILE_WITHDRAWING: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> =
+    std::sync::Mutex::new(None);
+
+/// For tests: run under the same lock once [`decide`] has read that the ask still waits, before it
+/// writes anything, where a withdrawal copied at the same moment would fall.
+#[cfg(test)]
+pub(crate) static WHILE_DECIDING: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> =
+    std::sync::Mutex::new(None);
 
 /// When a disk envelope's ask has its final answer: when the owner answered it, or when the box
 /// withdrew or replaced it. `None` while it may still be answered.
@@ -544,6 +563,10 @@ fn decide_locked(name: &Name, rendered: &Ask, approve: bool) -> Result<Ask, Stri
         return Err(format!(
             "{name}'s ask has changed since this page drew it. Look at it again."
         ));
+    }
+    #[cfg(test)]
+    if let Some(hook) = WHILE_DECIDING.lock().unwrap().as_ref() {
+        hook();
     }
     let state = if approve {
         let now = crate::fleet::box_disk_limit(name);
@@ -877,6 +900,112 @@ mod tests {
             "{why}"
         );
         assert_eq!(crate::fleet::box_disk_limit(&name), Some(20 * 1024));
+    }
+
+    /// **A withdrawal and the owner's press on the same ask, at the same moment: whichever is
+    /// written first wins, and the other is refused** (§4 of `docs/designs/one-outbox.md`). Both use
+    /// the box's copy lock, as a question's do: the press holds it from reading that the ask waits to
+    /// writing its answer, and the copy holds it from reading that the ask is undecided to writing
+    /// the withdrawal.
+    ///
+    /// Each order is held open in its gap while the other starts on another thread: the press after
+    /// its check, with the withdrawal's copy started; then the copy after `judge` took the
+    /// withdrawal, with a press started.
+    ///
+    /// What would make it fail: `decide` not taking the lock around `decide_locked`. The first
+    /// order then copies the withdrawal in the press's gap, and the ask ends `withdrawn` and
+    /// `approved` at once. The second order holds the copy's side: a press started after `judge`
+    /// took a withdrawal is refused. Without that lock it still waits, because `decide` copies the
+    /// outbox first and that copy takes the lock, so it fails only if the copy stops holding the
+    /// lock across `judge` and the write. Watched on GitHub with `decide` calling `decide_locked`
+    /// bare: every run failed at the first order's `ended` assertion.
+    #[test]
+    fn a_withdrawal_racing_the_owners_press_ends_the_ask_one_way() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        let name = Name::new("web-main").unwrap();
+        let file_withdrawal = |wid: &str, target: &str| {
+            let envelope = serde_json::json!({"schema": 1, "id": wid, "kind": "withdraw",
+                                              "at": "2026-10-31T10:09:00Z", "withdraws": target});
+            crate::outbox::file_for(
+                &Name::new("web-main").unwrap(),
+                wid,
+                envelope.to_string().as_bytes(),
+            )
+            .unwrap();
+        };
+        let refused_why = |wid: &str| {
+            crate::outbox::refused("web-main")
+                .into_iter()
+                .find(|(id, _, _)| id == wid)
+                .map(|(_, r, _)| (r.queue, r.why))
+        };
+
+        // The press first: the withdrawal's copy waits for it, and is refused.
+        plant("web-main", asked("d-0000e1e1", "20g"));
+        let (sent, copier) = std::sync::mpsc::channel();
+        let sent = std::sync::Mutex::new(sent);
+        *WHILE_DECIDING.lock().unwrap() = Some(Box::new(move || {
+            file_withdrawal("x-0000e1e1", "d-0000e1e1");
+            let copy = std::thread::spawn(|| copy_box(&Name::new("web-main").unwrap()));
+            sent.lock().unwrap().send(copy).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }));
+        let pressed = decide(&rendered("web-main", "d-0000e1e1", 20 * 1024), true);
+        *WHILE_DECIDING.lock().unwrap() = None;
+        let copy = copier.try_recv().expect("the press's hook ran");
+        copy.join().unwrap().expect("the withdrawal was copied");
+        assert!(pressed.is_ok(), "{pressed:?}");
+        assert_eq!(
+            crate::outbox::ended("web-main", "d-0000e1e1"),
+            None,
+            "an approved ask was also withdrawn"
+        );
+        let (queue, why) = refused_why("x-0000e1e1").expect("the late withdrawal was taken");
+        assert_eq!(queue, "withdraw");
+        assert!(
+            why.starts_with("disk ask d-0000e1e1 was already approved at "),
+            "{why}"
+        );
+        assert_eq!(crate::fleet::box_disk_limit(&name), Some(20 * 1024));
+
+        // The withdrawal first: the press waits for its copy, and is refused.
+        plant("web-main", asked("d-0000f2f2", "30g"));
+        file_withdrawal("x-0000f2f2", "d-0000f2f2");
+        let (sent, presser) = std::sync::mpsc::channel();
+        let sent = std::sync::Mutex::new(sent);
+        *WHILE_WITHDRAWING.lock().unwrap() = Some(Box::new(move || {
+            let press =
+                std::thread::spawn(|| decide(&rendered("web-main", "d-0000f2f2", 30 * 1024), true));
+            sent.lock().unwrap().send(press).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }));
+        let copied = copy_box(&name);
+        *WHILE_WITHDRAWING.lock().unwrap() = None;
+        copied.expect("the withdrawal was copied");
+        let pressed = presser
+            .try_recv()
+            .expect("the withdrawal's hook ran")
+            .join()
+            .unwrap();
+        let refused = pressed.expect_err("a withdrawn ask was approved");
+        assert!(
+            refused.starts_with("web-main withdrew this ask at "),
+            "{refused}"
+        );
+        assert_eq!(
+            crate::outbox::ended("web-main", "d-0000f2f2").map(|e| e.state),
+            Some("withdrawn".to_string())
+        );
+        assert_eq!(
+            crate::fleet::box_disk_limit(&name),
+            Some(20 * 1024),
+            "the press on a withdrawn ask changed the allowance"
+        );
     }
 
     /// **An ask a box started before slice 6 wrote in its package drop-box is carried into its

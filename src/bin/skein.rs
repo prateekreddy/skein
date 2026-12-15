@@ -1266,6 +1266,23 @@ fn cmd_doctor() -> Result<(), String> {
         }
     }
 
+    // Which boxes can signal skein and every other box (SKEIN-1901). Beside the ceilings because
+    // it is the same question in another resource: whether one box can take the others down. The
+    // answer is in each box's placement record, as the ceiling's is, because the launcher's own
+    // sentence about it goes to a stderr a successful start drops (SKEIN-846). The workshop box is
+    // outside the wall by design, and is named as that rather than as a fault.
+    {
+        let (unscoped, workshop) = skein::health::unscoped_boxes();
+        let s = skein::health::signals_health(&unscoped, &workshop);
+        let mark = match s.level {
+            skein::health::Level::Satisfied => OK,
+            skein::health::Level::Unsatisfied => BAD,
+            skein::health::Level::Unknown => WARN,
+        };
+        println!("{mark} {:<13} {}", "signals", s.detail);
+        check_way_out(&s);
+    }
+
     // How full the fleet's filesystems are. Beside the ceilings above because it is the same
     // question about the other resource — except that nothing enforces this one: one filesystem
     // serves every box, so this is the only warning before a build dies half way through it.

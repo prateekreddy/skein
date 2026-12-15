@@ -146,7 +146,14 @@ fn scoping_works(what: &str) -> bool {
         ));
         return false;
     }
-    if let Err(why) = skein::scope::support() {
+    let support = skein::scope::support();
+    assert_eq!(
+        landlock_scopes(),
+        support.is_ok(),
+        "the suite's landlock-scope probe and skein::scope::support disagree about this kernel \
+         ({support:?}), so the no-skip gate is asking a different question from the launcher"
+    );
+    if let Err(why) = support {
         skip(&format!(
             "{why}, so a box here starts unscoped and {what} was NOT measured"
         ));
