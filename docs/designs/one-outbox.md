@@ -52,7 +52,7 @@ prompts and rule asks (`src/queue.rs:316`). Four modules each carry their own co
 ### 1.2 The inbox, the mailbox and `signals/`
 
 * **The owner inbox** is `$SKEIN_STATE/inbox/`, which lives in the box's state directory and is
-  bound read-only into the box (`src/box-session.sh:2506`). That property is the whole mechanism:
+  bound read-only into the box (`src/fleet/walls.rs:376`). That property is the whole mechanism:
   nothing in a box can have written what is in it. It is a log of messages, one file per event,
   named by the nanosecond it was sent: `{from: skein, kind, body, ts}`. It has no schema field and
   no typed reference to a request. It has one writer, `mailbox::send_message`. Five production

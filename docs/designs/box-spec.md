@@ -24,7 +24,7 @@ drift with every edit; the landmark in the third column is what to search for.
 | I | 2165–2318 | `sudo_real=`, `start_id=` | the sudo shim (writes the box's two values in front of `src/sudo-shim.sh`, slice 7); a live session kept; the start id | none |
 | J | 2318–2421 | `cgroup_root=` | the box's cgroup and ceiling; writes whether it took to `limits.state` in `$state` (slice 5) | `<limits>` positional |
 | K | 2421–2458 | `proxy-managed`, drop-boxes, outbox | placeholder key dropped; the box's request drop-boxes | none |
-| L | 2458–3057 | `if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]` | **the walls**: mount cover, fleet root, state, `private/`, repo caches and tools, `/run`, peer network, shell env file | `SKEIN_BOX_PRIVILEGED`, `SKEIN_FLEET_MOUNTS`, `SKEIN_BOX_STORE`, `SKEIN_BOX_MASTER`, `SKEIN_BOX_KINDS` |
+| L | 2458–3057 | `The walls: the spec's mount cover, applied` | **the walls**: the mount cover is `fleet::walls::cover`, applied from `SKEIN_BOX_WALLS` (slice 8a); still here: repo caches and tools, `~/.skein-bin`, `/run`, peer network, shell env file (8b) | `SKEIN_BOX_WALLS`, `SKEIN_BOX_PRIVILEGED`, `SKEIN_BOX_STORE`, `SKEIN_BOX_KINDS` |
 | M | 3057–3061 | `announce="${SKEIN_BOX_NOTICE-}"` | nothing now: prints the spec's notice (slice 1) | `SKEIN_BOX_NOTICE` |
 | N | 2948–3348 | `box_version()`, `toolchain=`, `browsers=` | agent CLI, Rust toolchain and browser binds of the entries the spec names (slice 4); writes the box's values in front of `src/rustup-shim.sh` (slice 7) | `SKEIN_BOX_VERSIONS`, the depot |
 | O | 3405–3656 | `{ # the GitHub block` | `NO_PROXY`, ssh-agent cover, gitconfig; writes the box's values in front of `src/gh-shim.sh` and `src/git-shim.sh` (slice 7) | `SKEIN_BOX_REPO`, `SKEIN_FLEET_NAME` |
@@ -163,6 +163,30 @@ drift with every edit; the landmark in the third column is what to search for.
 8. **The walls (L)**. Last and largest: the spec's mounts become a typed list of bind operations,
    rendered to bwrap arguments in the order the cover needs (ancestors before entitlements).
    Proof: the whole `tests/isolation_bwrap/` suite, unchanged, against the rendered argv.
+
+   *The mount cover is done (8a).* `fleet::walls::cover` decides it: a `Vec<Wall>`, each a typed
+   bwrap mount (`Mount::Tmpfs`, `Bind`, `RoBind`, `RemountRo`) with the checks only the sandbox
+   can answer at the start (`Check::Dir`, `RealDir`, `RealFile`, and `Made` for `private/`). The
+   ancestor mounts, the fleet root and its `.skein`, `private/`, the drop-boxes, the outbox, the
+   box's root and state, every other mount, then the store, its shared home and the master copy,
+   in that order; the reasons moved with them. `BoxSpec::walls` builds it and `render` hands it
+   over as `SKEIN_BOX_WALLS`, which replaces `SKEIN_FLEET_MOUNTS`. The launcher checks each wall
+   and appends it to `binds`, and fails closed: no walls for a box that is not the workshop box, a
+   line it cannot read, or `refuse` (a cover skein could not write as a line) stops the start.
+   Rendered as checked lines rather than bwrap words because the checks are the sandbox's: skein
+   builds the spec where it runs and execs the start into the sandbox, and until slice 9 runs
+   bwrap from skein nothing on its side can ask whether a source is a real directory there.
+   Proof: `tests/isolation_bwrap/`, its assertions unchanged, its harness handing the launcher the
+   walls rendered from the fixture's spec; `tests/fleet_launch/` under real bwrap through
+   `render`; and at the spec, `nothing_under_the_fleets_skein_is_writable_but_this_boxs_own_asks`
+   and `every_cover_comes_before_what_is_bound_back_beneath_it`.
+
+   *The rest of L (8b)* is what follows the cover in the launcher and is tied to the box's home or
+   to descriptors it holds: the old repo cache, the repo tools area (`--bind-fd` of a descriptor
+   checked against `/proc`), `~/.skein-bin`, the `/run` covers, the peer network, the visiting
+   box's docker cover and the shell-environment file. Each binds into `$HOME` through a directory
+   the launcher made in the pinned home, or binds a descriptor it opened, so it moves with slice 6's
+   pinning, in slice 9, not as a path list.
 9. **The session (R)**. With everything else rendered, skein runs bwrap itself and reads the pid,
    so `SKEIN_LAUNCHER` and `SKEIN_ANCHOR` go and the script is gone. C becomes `skein` verbs.
 

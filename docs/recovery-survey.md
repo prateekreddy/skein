@@ -647,7 +647,7 @@ three were comments. Two of the five have gone since: the placement filter with 
 **On 2026-12-14 the census prints ten: six code and four comments, and none of the six can be cut
 on the strength of the repair — read them before cutting.** The four comments are
 `src/fleet/mod.rs`'s module doc and the doc of the test there that asserts the invariant once
-(`src/fleet/mod.rs:148`), which record why the rest went, the note in `src/volume.rs` on the guard SKEIN-772 removed there, and a test's comment in
+(`src/fleet/mod.rs:150`), which record why the rest went, the note in `src/volume.rs` on the guard SKEIN-772 removed there, and a test's comment in
 `src/config.rs` on the deleted route. The six:
 
 - `src/config.rs:531` — the repair itself. Everything above rests on it.
