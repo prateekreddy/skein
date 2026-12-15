@@ -969,13 +969,13 @@ mod tests {
 
     /// A populated volume: enough shapes that a copy which skipped one would be caught.
     fn populate(home: &Path) {
-        fs::create_dir_all(crate::state::boxes::of_box(&home, "web-main")).unwrap();
+        fs::create_dir_all(crate::state::boxes::of_box(home, "web-main")).unwrap();
         fs::create_dir_all(crate::state::declared::of_box(home, "web-main")).unwrap();
         fs::create_dir_all(home.join("repos/web/mirror")).unwrap();
         fs::write(home.join("config.json"), "{}").unwrap();
         fs::write(home.join("repos.json"), "[]").unwrap();
         fs::write(
-            crate::state::boxes::of_box(&home, "web-main").join("conversation.jsonl"),
+            crate::state::boxes::of_box(home, "web-main").join("conversation.jsonl"),
             "{}",
         )
         .unwrap();
@@ -990,7 +990,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(
             "../repos/web/mirror",
-            crate::state::boxes::of_box(&home, "web-main").join("mirror"),
+            crate::state::boxes::of_box(home, "web-main").join("mirror"),
         )
         .unwrap();
         fs::create_dir_all(home.join("private")).unwrap();

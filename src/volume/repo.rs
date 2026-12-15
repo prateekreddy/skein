@@ -400,7 +400,7 @@ impl Import {
             Some(("box-state", key)) if of_box(key) => {
                 let mut paths: Vec<PathBuf> = BOX_STATE
                     .iter()
-                    .map(|part| crate::state::boxes::of_box(&home, key).join(part))
+                    .map(|part| crate::state::boxes::of_box(home, key).join(part))
                     .collect();
                 paths.push(crate::state::declared::of_box(home, key));
                 paths
