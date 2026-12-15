@@ -418,7 +418,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(300);
 /// its producer at the first client and stops at the last — "a server nobody is watching does no
 /// work at all" — and the day this exists for is the day the fleet reached 88% with nobody
 /// watching. A warning that only renders when somebody has the cockpit open is not a warning.
-pub fn watch_fleet_disk() -> FleetDisk<fn() -> HealthCheck, fn() -> DiskDemand> {
+pub fn watch_fleet_disk() -> impl crate::reconcile::Reconciler {
     FleetDisk {
         every: LOOK_EVERY,
         policy: Policy::default(),
