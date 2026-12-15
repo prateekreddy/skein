@@ -122,6 +122,61 @@ mod linux {
         .contains(&nr)
     }
 
+    /// The file a changing system call names: through its descriptor, or the path it was given.
+    /// `None` when neither can be read, which still counts.
+    fn file_of(tid: libc::pid_t, nr: i64, args: &[u64; 6]) -> Option<String> {
+        let by_fd = |fd: u64| {
+            fs::read_link(format!("/proc/{tid}/fd/{}", fd as i32))
+                .ok()
+                .map(|path| path.display().to_string())
+        };
+        let by_path = |at: u64| -> Option<String> {
+            use std::os::unix::fs::FileExt;
+            if at == 0 {
+                return None;
+            }
+            let mut bytes = vec![0u8; 4096];
+            let mem = fs::File::open(format!("/proc/{tid}/mem")).ok()?;
+            let read = mem.read_at(&mut bytes, at).ok()?;
+            bytes.truncate(read);
+            let end = bytes.iter().position(|&b| b == 0)?;
+            Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
+        };
+        #[cfg(target_arch = "x86_64")]
+        match nr {
+            libc::SYS_open
+            | libc::SYS_creat
+            | libc::SYS_mkdir
+            | libc::SYS_rmdir
+            | libc::SYS_unlink
+            | libc::SYS_chmod
+            | libc::SYS_rename => return by_path(args[0]),
+            libc::SYS_symlink | libc::SYS_link => return by_path(args[1]),
+            _ => {}
+        }
+        match nr {
+            libc::SYS_openat
+            | libc::SYS_mkdirat
+            | libc::SYS_unlinkat
+            | libc::SYS_renameat
+            | libc::SYS_renameat2
+            | libc::SYS_fchmodat => by_path(args[1]),
+            libc::SYS_symlinkat => by_path(args[2]),
+            libc::SYS_linkat => by_path(args[3]),
+            libc::SYS_utimensat => by_path(args[1]).or_else(|| by_fd(args[0])),
+            libc::SYS_copy_file_range => by_fd(args[2]),
+            _ => by_fd(args[0]),
+        }
+    }
+
+    /// A file the coverage runtime of an instrumented `skein` writes as it exits, under `cargo
+    /// llvm-cov` (`.profraw`, in the working directory, because the rig's cleared environment names
+    /// no profile file). It is the measurement, not the verb, so it is never a change the verb
+    /// made: counted, it made the read-only plan "change" nine files in the coverage job only.
+    fn is_coverage_output(file: Option<&str>) -> bool {
+        file.is_some_and(|f| f.ends_with(".profraw"))
+    }
+
     fn cstrings(items: &[String]) -> (Vec<CString>, Vec<*const libc::c_char>) {
         let owned: Vec<CString> = items
             .iter()
@@ -140,6 +195,7 @@ mod linux {
         cwd: &str,
         output: &Path,
         kill_at: Option<u64>,
+        counted: &mut Vec<String>,
     ) -> (u64, bool, i32) {
         let (_argv, argv_ptrs) = cstrings(argv);
         let (_env, env_ptrs) = cstrings(env);
@@ -235,6 +291,14 @@ mod linux {
                     && got > 0
                     && info.op == SYSCALL_INFO_ENTRY
                     && changes_a_file(info.nr as i64, &info.args)
+                    && {
+                        let file = file_of(tid, info.nr as i64, &info.args);
+                        let ours = !is_coverage_output(file.as_deref());
+                        if ours {
+                            counted.push(file.unwrap_or_else(|| format!("syscall {}", info.nr)));
+                        }
+                        ours
+                    }
                 {
                     count += 1;
                     if kill_at == Some(count) {
@@ -271,13 +335,16 @@ mod linux {
                 .collect()
         };
         let output = PathBuf::from(spec["output"].as_str().unwrap());
+        let mut counted = Vec::new();
         let (count, killed, code) = trace(
             &strings("argv"),
             &strings("env"),
             spec["cwd"].as_str().unwrap(),
             &output,
             spec["kill_at"].as_u64(),
+            &mut counted,
         );
+        fs::write(output.with_extension("changed"), counted.join("\n")).unwrap();
         fs::write(
             output.with_extension("report"),
             format!("{count} {killed} {code}"),
@@ -287,6 +354,8 @@ mod linux {
 
     struct Traced {
         mutations: u64,
+        /// The file each counted change named, in order, so a count that is wrong says what.
+        changed: String,
         killed: bool,
         code: i32,
         said: String,
@@ -697,6 +766,7 @@ mod linux {
             let fields: Vec<&str> = report.split(' ').collect();
             Traced {
                 mutations: fields[0].parse().unwrap(),
+                changed: fs::read_to_string(output.with_extension("changed")).unwrap_or_default(),
                 killed: fields[1] == "true",
                 code: fields[2].parse().unwrap(),
                 said: fs::read_to_string(&output).unwrap_or_default(),
@@ -1484,7 +1554,11 @@ mod linux {
         // Plan. It only reads, so there is no change to die at, and one is the failure.
         let plan = rig.traced(OLD, &["migrate", "plan"], None);
         assert_eq!(plan.code, 0, "the plan: {}", plan.said);
-        assert_eq!(plan.mutations, 0, "the plan changed a file");
+        assert_eq!(
+            plan.mutations, 0,
+            "the plan changed a file:\n{}",
+            plan.changed
+        );
         intact("after the plan");
 
         // Send. A cut file is never written over, so the rerun names a new one, as the refusal says.
