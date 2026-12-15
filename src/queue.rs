@@ -508,11 +508,19 @@ fn lock_decision_lists() -> std::sync::MutexGuard<'static, Fresh<DecisionLists>>
 /// that records a decision on one of them, and by each when it refuses one: a refusal is most often
 /// "already answered", which says the cache is stale (SKEIN-1769).
 ///
-/// And it tells the event stream the Inbox moved, so the page watching it is sent the new list at
-/// the producer's next turn: whatever made these lists stale changed the Inbox too (SKEIN-1523).
+/// And it marks the Inbox moved ([`take_moved`]), so the event stream's producer sends the page the
+/// new list at its next turn: whatever made these lists stale changed the Inbox too (SKEIN-1523).
 pub fn forget_decisions() {
     lock_decision_lists().forget();
-    crate::stream::queue_moved();
+    MOVED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Set by [`forget_decisions`], taken by the event stream's producer (`stream::queue_due`).
+static MOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether something the Inbox lists has moved since this was last asked; asking clears it.
+pub fn take_moved() -> bool {
+    MOVED.swap(false, std::sync::atomic::Ordering::SeqCst)
 }
 
 /// CI's rows (`crate::ci`, SKEIN-1554): a red default branch, and nothing else. It is

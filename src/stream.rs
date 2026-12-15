@@ -185,8 +185,6 @@ struct Producer {
     latest: Mutex<Option<Vec<BoxView>>>,
     /// The last Inbox sent, for the same reason; `None` until the producer has computed one.
     queue: Mutex<Option<Vec<Row>>>,
-    /// A loop outside the producer saw something the Inbox lists change ([`queue_moved`]).
-    queue_moved: std::sync::atomic::AtomicBool,
 }
 
 fn producer() -> &'static Producer {
@@ -196,37 +194,23 @@ fn producer() -> &'static Producer {
         ticks: std::sync::atomic::AtomicU64::new(1),
         latest: Mutex::new(None),
         queue: Mutex::new(None),
-        queue_moved: std::sync::atomic::AtomicBool::new(false),
     })
 }
 
 /// Recompute the Inbox every this many ticks even when nothing said it moved — a minute at
 /// [`TICK`].
 ///
-/// The board changing, or the outbox loop copying something ([`queue_moved`]), is what usually
-/// says so. A health check that starts failing, or a CI alert the GitHub tick kept, reaches the
+/// The board changing, or [`crate::queue::forget_decisions`] (an answer recorded, or the outbox
+/// loop copying a box's ask), is what usually says so. A health check that starts failing, or a CI alert the GitHub tick kept, reaches the
 /// Inbox without either; this bounds how late that can be, at one health report a minute while a
 /// page is watching and none while nobody is.
 pub const QUEUE_EVERY: u64 = 30;
 
-/// Say that something the Inbox lists has moved, so the producer recomputes it at its next turn.
-///
-/// Called through [`crate::queue::forget_decisions`], by the loop that already noticed — the outbox
-/// copy, which is how a box's question or request arrives — and by each route that records an
-/// answer, rather than by a watcher of its own.
-pub fn queue_moved() {
-    producer()
-        .queue_moved
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// Whether the producer should compute the Inbox this turn: the board moved, a loop said the Inbox
-/// did, or the floor in [`QUEUE_EVERY`] came round. Taking the flag clears it.
+/// Whether the producer should compute the Inbox this turn: the board moved, the request lists did
+/// ([`crate::queue::take_moved`], which this clears), or the floor in [`QUEUE_EVERY`] came round.
 pub fn queue_due(board_moved: bool) -> bool {
     let producer = producer();
-    let said = producer
-        .queue_moved
-        .swap(false, std::sync::atomic::Ordering::SeqCst);
+    let said = crate::queue::take_moved();
     let never = producer
         .queue
         .lock()

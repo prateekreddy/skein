@@ -1996,7 +1996,13 @@ pub fn repo_of_box(name: &str) -> String {
 /// The loop skein-server runs, handing each job asked onto another machine to `send`
 /// (`remotejob::dispatcher`, SKEIN-1743). Never returns. An error is printed once each time it changes, so a
 /// fleet with a broken drop-box does not print a line every two seconds.
-pub async fn watch_jobs(send: impl Fn(Vec<remote::ToSend>) + Send + Sync + 'static) {
+///
+/// `moved` is called when a tick leaves the queue different from the last: the server names
+/// `/api/fleet/jobs` on the cockpit's event stream with it (SKEIN-1523).
+pub async fn watch_jobs(
+    send: impl Fn(Vec<remote::ToSend>) + Send + Sync + 'static,
+    moved: impl Fn() + Send + Sync + 'static,
+) {
     let mut tick_every = tokio::time::interval(LOOK_EVERY);
     tick_every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last = String::new();
@@ -2039,7 +2045,7 @@ pub async fn watch_jobs(send: impl Fn(Vec<remote::ToSend>) + Send + Sync + 'stat
                     Ok((sending, queue)) => {
                         send(sending);
                         if last_queue.as_ref() != Some(&queue) {
-                            crate::stream::stale("/api/fleet/jobs");
+                            moved();
                             last_queue = Some(queue);
                         }
                         String::new()
