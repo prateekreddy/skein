@@ -193,11 +193,18 @@ const LAUNCHER_REVISION_MARK: &str = "@SKEIN_LAUNCHER_REVISION@";
 /// they are most of this file — the same argument [`crate::probes`]'s `probe_revision` makes for
 /// hashing generated hook wiring rather than the probe scripts' bodies.
 ///
-/// Computed once. It is a hash of a compile-time constant, so it cannot change while the process
+/// **The docker shim's body is hashed with it** (SKEIN-1518, slice 7): it was a heredoc in the
+/// launcher until it moved to `docker-shim.sh` beside it, and what a box's `docker` stamps and
+/// refuses is part of what the box was started with, so a change there asks for a restart as it
+/// did before the move.
+///
+/// Computed once. It is a hash of compile-time constants, so it cannot change while the process
 /// runs — and the caller is the board, which asks it once per box per tick.
 pub fn launcher_revision() -> String {
     static REVISION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    REVISION.get_or_init(|| revision_of(BOX_SESSION_SH)).clone()
+    REVISION
+        .get_or_init(|| revision_of_all([BOX_SESSION_SH, DOCKER_SHIM_SH]))
+        .clone()
 }
 
 /// Would this text behave differently from that one — the hash behind [`launcher_revision`], over
@@ -205,7 +212,9 @@ pub fn launcher_revision() -> String {
 ///
 /// Private to the module on purpose: the production answers are about the two embedded scripts,
 /// and a public version taking any script would invite a caller to ask about the copy on disk —
-/// which is the question this whole mechanism exists because nobody can answer.
+/// which is the question this whole mechanism exists because nobody can answer. Only the tests ask
+/// it of one script now; [`launcher_revision`] hashes the launcher and the docker shim's body.
+#[cfg(test)]
 fn revision_of(script: &str) -> String {
     revision_of_all([script])
 }
@@ -368,6 +377,7 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
         (box_provision_path(), KIT_STARTUP_SH),
         (box_link_browsers_path(), KIT_LINK_BROWSERS_SH),
         (git_credential_helper_path(), GIT_CREDENTIAL_SH),
+        (docker_shim_path(), DOCKER_SHIM_SH),
     ] {
         install_file(sandbox, &path, body)?;
     }

@@ -21,6 +21,13 @@ pub fn box_session_path() -> String {
     format!("{}/.skein/box-session.sh", fleet_root())
 }
 
+/// Where the docker shim's body is installed (SKEIN-1518, slice 7). Beside the launcher, because
+/// the launcher reads it from its own directory at every box start, and a launcher that cannot
+/// find it starts no box rather than one with a `docker` that stamps nothing.
+pub fn docker_shim_path() -> String {
+    format!("{}/.skein/docker-shim.sh", fleet_root())
+}
+
 /// Where git's credential helper is installed. Beside the launcher, because every box's gitconfig
 /// names this path and a box that cannot find it falls back to having no credential at all.
 pub fn git_credential_helper_path() -> String {

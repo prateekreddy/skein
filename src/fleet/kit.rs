@@ -28,6 +28,9 @@ pub(super) fn launcher_write_helpers() -> String {
         .join("\n")
 }
 pub(super) const GIT_CREDENTIAL_SH: &str = include_str!("../git-credential-skein.sh");
+/// The docker shim's body (SKEIN-1518, slice 7), which the launcher writes after each box's own
+/// three values to make that box's `docker`. Installed beside the launcher, where it reads it.
+pub(super) const DOCKER_SHIM_SH: &str = include_str!("../docker-shim.sh");
 /// The fleet sandbox's own sbx kit — one startup command, and the only thing in that sandbox that
 /// survives its own restart.
 ///

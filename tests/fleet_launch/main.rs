@@ -95,6 +95,7 @@ fn write_remote(root: &Path) -> String {
 mod anchor;
 mod browsers;
 mod crosscg;
+mod dockershim;
 mod environment;
 mod fixture;
 mod lifecycle;
