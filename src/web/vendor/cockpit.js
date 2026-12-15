@@ -4821,7 +4821,7 @@ const UPD_WORDS = {
   askRollBack: b => `Roll back to ${b}? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.`,
   askRollBackToBefore: "Roll back to the build that was installed before this one? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.",
   askRollForward: b => `Roll forward to ${b}? The cockpit restarts on it behind the same port, and this page reconnects by itself.`,
-  rollMoved: "Not rolled: the builds have changed since this page read them. Look again below.",
+  rollMoved: "Not rolled: the builds changed after this page read them, so nothing was done. The pane now shows them as they are.",
   rollNothing: "Not rolled: there is no other build to go to.",
   rollFailed: why => `Could not roll: ${why}`,
   rows: {
