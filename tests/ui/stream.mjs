@@ -11,7 +11,7 @@
 // - a `queue` redraws the Inbox from what it carries, and wins over an `/api/queue` read in flight;
 // - the Inbox's headline and the tab title are the standing the `queue` carries, never a count of
 //   its rows: every box in the fleet is a row, and a quiet one owes nothing (`ibHeadline`,
-//   SKEIN-1961);
+//   SKEIN-1961); the palette's Inbox says the same (`palCommands`, SKEIN-1943);
 // - a `stale` asks the route it names and nothing else; a route the page does not show, nothing;
 // - the heartbeat asks for nothing; `behind` asks everything the stream would have said;
 // - a `changed` with no board to apply it to asks for the board;
@@ -38,6 +38,7 @@
 // - the `queue` listener calling `loadQueue()`: "the Inbox is drawn from the event".
 // - `ibHeadline` counting `NX.queue` (or `takeQueue` not keeping the standing): "the headline is
 //   calm when the standing is, over a quiet box's row".
+// - `palCommands` counting `NX.queue` again: "the palette's Inbox says the standing, not the rows".
 // - `boardAfter` not ageing a held row: "a row the change did not carry keeps ageing".
 // - `onopen` not resetting `nxFollowTries`: "an open stream starts the backoff over".
 // - `onerror` not setting `nxStreamLost`: "a stream opened again asks each route it names once".
@@ -163,6 +164,17 @@ p.state.ibHeadline();
 t.check("the headline is calm when the standing is, over a quiet box's row", [p.el.inboxsub.textContent, p.doc.title], ["nothing waiting", "skein"]);
 p.last().fire("queue", inbox);
 p.state.ibHeadline();
+// The palette's Inbox line, over the same queue: a box that ended its turn and a working one are
+// rows too, and the server's standing is calm.
+const palInbox = NX => new Function("palMode", "NX", "SETTING_PAGES", "labelOf", "railDot", "groupOf",
+  "memoryCommands", "mailboxCommands", "inboxHeadline", `${grab("palCommands", nextPage)}\nreturn palCommands();`)(
+  "", NX, [], s => s, () => "", () => "", () => [], () => [], inboxHeadline).find(c => c.label === "Inbox").meta;
+const turnEnded = { source: "box", need: "your-attention", name: "t", state: "waiting" };
+const working = { source: "box", need: "machine", name: "w", state: "working" };
+t.check("the palette's Inbox says the standing, not the rows",
+  [palInbox({ boxes: [], repos: [], queue: [turnEnded, working, over], standing: { standing: "calm" } }),
+    palInbox({ boxes: [], repos: [], queue: [asking, turnEnded, working], standing: { standing: "needs-you", rows: 1 } })],
+  ["nothing waiting", "1 needs you"]);
 
 const drawn = p.asked.drawn;
 for (let i = 0; i < 6; i++) p.last().fire("alive");
