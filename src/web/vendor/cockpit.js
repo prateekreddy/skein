@@ -4816,6 +4816,10 @@ const UPD_WORDS = {
   rolledBack: (serving, left) => `Rolled back by you: the cockpit is on ${serving}, the build before ${left}.`,
   rolledBackToBefore: left => `Rolled back by you: the cockpit is on the build that was installed before ${left}.`,
   rolledBackWhy: "Roll forward runs the newer build again. Update skein installs the newest from GitHub.",
+  // An update whose build answered and whose new doorway did not (SKEIN-1886): bootstrap.sh put the
+  // doorway from before back. Said until an install succeeds or a roll, which replace `release-state`.
+  doorwayRestored: build => `The last update's new doorway did not start, so the cockpit kept the doorway from before it. The new build, ${build}, is serving.`,
+  doorwayRestoredWhy: "What the new doorway printed is in skein's server.log. Press Update skein to try it again.",
   rollBack: "Roll back",
   rollForward: "Roll forward",
   askRollBack: b => `Roll back to ${b}? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.`,
@@ -4936,6 +4940,14 @@ function updRolledBack(r) {
     ? UPD_WORDS.rolledBackToBefore(left)
     : UPD_WORDS.rolledBack(r.serving_build || r.serving || UPD_WORDS.unknown, left);
   return { text, why: UPD_WORDS.rolledBackWhy };
+}
+
+// The lasting line for an update whose new doorway did not start, from `/api/update`'s `release`
+// (`fleet::ReleaseState` with `state` `doorway-restored`, `fleet::DOORWAY_RESTORED`): `{ text, why }`,
+// or null when the doorway was not put back. `serving` is the new build, which is answering.
+function updDoorwayRestored(r) {
+  if (!r || r.state !== "doorway-restored") return null;
+  return { text: UPD_WORDS.doorwayRestored(r.serving_build || r.serving || UPD_WORDS.unknown), why: UPD_WORDS.doorwayRestoredWhy };
 }
 
 // The Roll back button, from `/api/update`'s `skein`: `{ to, label, ask }` — `to` the release the

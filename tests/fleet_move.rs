@@ -1895,6 +1895,73 @@ fn the_new_doorway_goes_live_only_after_the_new_build_answered() {
     );
 }
 
+/// **A new doorway that does not start is replaced by the one it replaced** (SKEIN-1886). The
+/// fixture's checkout carries a doorway marked `v2` that exits before it opens anything; the new
+/// build answers behind the old doorway, the second reload puts `v2` live and nothing answers, so
+/// bootstrap.sh renames `server-doorway.py.previous` back into place and reloads once more.
+///
+/// What would make it fail: no restore (nothing answers, and the install fails); the restore
+/// without `release-state` saying `doorway-restored`; or the staged doorway left behind.
+#[test]
+fn a_new_doorway_that_does_not_start_is_replaced_by_the_one_before_it() {
+    let _env = env_lock();
+    if cannot_hold_a_door() {
+        return;
+    }
+    let root = scratch();
+    let fleet = Install::new(&root);
+    let (ok, said) = fleet.bootstrap("aaaa111", 20);
+    assert!(ok, "the first install did not succeed:\n{said}");
+    let first = fs::read_to_string(fleet.doorway()).unwrap();
+    let broken = format!(
+        "raise SystemExit('fixture doorway v2 refusing to start')\n{first}\n# fixture-doorway: v2\n"
+    );
+    fs::write(root.join("doorway.py"), &broken).unwrap();
+
+    let (ok, said) = fleet.bootstrap("bbbb222", 20);
+    assert!(
+        ok,
+        "an update whose build answered failed because its new doorway did not start:\n{said}"
+    );
+    assert!(
+        fleet.wait_answering("bbbb222"),
+        "the cockpit is not serving the new build behind the old doorway: {:?}\n{said}",
+        fleet.answering()
+    );
+    let starts = fs::read_to_string(fleet.home.join("starts")).unwrap_or_default();
+    assert_eq!(
+        starts.lines().last(),
+        Some("bbbb222 under as built"),
+        "the build answering was not started by the doorway from before the update:\n{starts}"
+    );
+    assert_eq!(
+        fs::read_to_string(fleet.doorway()).unwrap(),
+        first,
+        "the doorway on disk is not the one from before the update"
+    );
+    let state = release_state(&fleet);
+    for line in [
+        format!("state={}", skein::fleet::DOORWAY_RESTORED),
+        "serving=bbbb222".to_string(),
+    ] {
+        assert!(
+            state.lines().any(|l| l == line),
+            "release-state does not say {line:?}:\n{state}\n{said}"
+        );
+    }
+    assert!(
+        !fleet
+            .fleet_root
+            .join(".skein/server-doorway.py.staged")
+            .exists(),
+        "the staged doorway was left behind"
+    );
+    assert!(
+        said.contains("behind the doorway from before this update"),
+        "the install did not say the old doorway was put back:\n{said}"
+    );
+}
+
 /// **A normal upgrade** — supervisor already on the new socket — reloads the running doorway in
 /// place: same pid, same listening socket, and the new build answering. The other path that
 /// already worked.

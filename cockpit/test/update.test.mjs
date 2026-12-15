@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  UPD_WORDS, updFellBack, updQuiet, updRestartRefused, updRev, updRoll, updRollRefused, updRolledBack, updSettled, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
+  UPD_WORDS, updFellBack, updQuiet, updRestartRefused, updRev, updRoll, updRollRefused, updRolledBack, updDoorwayRestored, updSettled, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
 } from "../src/update.mjs";
 
 test("not knowing the remote is never being behind", () => {
@@ -181,4 +181,22 @@ test("a refused roll says why in the pane's words (SKEIN-1877)", () => {
   assert.equal(updRollRefused({ why: "moved" }).text, UPD_WORDS.rollMoved);
   assert.equal(updRollRefused({ why: "nothing-to-roll-to" }).text, UPD_WORDS.rollNothing);
   assert.equal(updRollRefused({ why: "no-doorway", holder: { port: 7878, server: 12 } }).cmd, "kill 12");
+});
+
+test("an update whose new doorway did not start says the doorway from before was kept (SKEIN-1886)", () => {
+  // Fails if the line keys on anything but `doorway-restored`: drawn for a fall-back or a roll back,
+  // it says the new build is serving when the build before is; and if it names a build other than
+  // `serving`, the new one, which is answering.
+  const kept = { state: "doorway-restored", serving: "b2c3d4e", serving_build: "b2c3d4e-dirty" };
+  assert.deepEqual(updDoorwayRestored(kept), {
+    text: "The last update's new doorway did not start, so the cockpit kept the doorway from before it. The new build, b2c3d4e-dirty, is serving.",
+    why: "What the new doorway printed is in skein's server.log. Press Update skein to try it again.",
+  });
+  assert.equal(updDoorwayRestored(null), null);
+  assert.equal(updDoorwayRestored({ ...kept, state: "rolled-back" }), null);
+  assert.equal(updDoorwayRestored({ ...kept, state: "rolled-back-by-person" }), null);
+  assert.equal(updFellBack(kept), null);
+  assert.equal(updRolledBack(kept), null);
+  // A roll back stays on offer: the builds are as an install that succeeded left them.
+  assert.equal(updRoll({ previous: { name: "a1b2c3d", build: "a1b2c3d" }, release: kept }).label, "Roll back");
 });

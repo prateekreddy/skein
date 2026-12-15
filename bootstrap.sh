@@ -1653,9 +1653,17 @@ fi
 # The second reload (SKEIN-1877): the new build has answered behind the doorway that was already
 # here, so now the staged doorway replaces it, and a reload re-execs into it across the same socket.
 # The one it replaces is kept as `$doorway.previous`, copied rather than moved so that the path the
-# supervisor loop tests is never absent. The same doorway as before needs no second reload. If the
-# new doorway does not bring the build back, the check below reports it like any build that does
-# not answer.
+# supervisor loop tests is never absent. The same doorway as before needs no second reload.
+#
+# **A new doorway that does not bring the build back is replaced by the one it replaced**
+# (SKEIN-1886). The build answered a moment ago behind `$doorway.previous`, so that doorway is
+# renamed back into place and reloaded once more; a doorway that exited at start leaves only the
+# supervisor's loop, which runs the file on disk on its next turn whether or not the reload found a
+# process to signal. When it answers, `release-state` says `doorway-restored`, naming the build
+# serving, and the install goes on as one whose build answers: it is serving the new build, and only
+# the doorway is the old one. Written after the wait, not before it: `await_expected` gives up early
+# on a state it reads as this release's. When the old doorway does not answer either, the check
+# below reports it like any build that does not answer, with the command for what it finds.
 if [ -n "$expected" ] && [ "$answering" = "$expected" ] && [ -f "$doorway.staged" ]; then
   if [ "$(cat "$doorway.staged")" = "$(cat "$doorway")" ]; then
     rm -f "$doorway.staged"
@@ -1666,7 +1674,21 @@ if [ -n "$expected" ] && [ "$answering" = "$expected" ] && [ -f "$doorway.staged
     mv "$doorway.staged" "$doorway"
     say "the new build answers; reloading the cockpit once more to put the new doorway in place"
     "$skein_dir/start-door.sh"
-    await_expected || true
+    if ! await_expected && [ -f "$doorway.previous" ]; then
+      say "the new doorway did not bring the build back within ${answer_wait}s; putting the doorway"
+      say "it replaced back in place and reloading once more"
+      mv "$doorway.previous" "$doorway"
+      "$skein_dir/start-door.sh" || true
+      if await_expected; then
+        printf 'state=doorway-restored\nserving=%s\nserving_build=%s\n' "$release" "$expected" \
+          > "$skein_dir/release-state.new"
+        mv "$skein_dir/release-state.new" "$skein_dir/release-state"
+        say "the cockpit is serving $expected behind the doorway from before this update, because the"
+        say "new doorway did not start. What it printed is in $skein_home/server.log."
+      else
+        say "the doorway from before this update did not bring the build back either."
+      fi
+    fi
   fi
 fi
 
