@@ -810,9 +810,9 @@ fn a_decision_is_the_answer_skein_requests_reports() {
     // GitHub App, `gitgate::decide` refuses to grant it.
     skein::gitgate::store_repo_token("thing/example", "skein-test-pat").expect("a stored token");
     // The press copies the box's request first: a box started before its outbox existed filed it
-    // in its old drop-box, and skein carries it into its outbox (SKEIN-1517, slice 7).
+    // in its old drop-box, and skein carries it into its outbox (SKEIN-1517, slices 7 and 8).
     skein::substrate::decide(&package, false, false).expect("decided");
-    skein::gitgate::decide("no-such-sandbox", &write, true, Some(24)).expect("decided");
+    skein::gitgate::decide(&write, true, Some(24)).expect("decided");
 
     let state = b.at("home/boxes/example");
     let got = b.call_in(&state, "example", "skein_requests", json!({}));
