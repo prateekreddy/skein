@@ -331,6 +331,13 @@ pub struct Job {
     /// the box's own jobs among themselves and nothing else ([`in_line`]).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bumped: String,
+    /// When skein, by the host's clock, last took up the owner's ask from the cockpit to move it to
+    /// the front of the whole fleet ([`ask_owner_front`], SKEIN-1890). Empty for a job never
+    /// moved. Unlike [`Job::bumped`] it orders every waiting job, of every box, repo and machine,
+    /// and it is the first key of [`rank`]. Written by the tick alone, from a file only the host
+    /// can write ([`fronts_dir`]); never from anything a box wrote.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fronted: String,
 }
 
 /// What a finished job used, from its own cgroup.
@@ -1030,7 +1037,8 @@ pub(crate) fn waiting_order(queue: &Queue) -> Vec<usize> {
 }
 
 /// Where waiting job `i` goes: [`waiting_order`]'s key, and the one [`schedule`] picks by. A job
-/// holding newer jobs back for its memory ([`Job::memory_hold`], from the last pass) goes before
+/// the owner moved to the front ([`Job::fronted`]) goes before every other, the latest moved
+/// first. Then a job holding newer jobs back for its memory ([`Job::memory_hold`], from the last pass) goes before
 /// every other job of its kind, local or visiting: aging, read from skein's own clock and the
 /// memory reading, never from anything a box wrote. The last key is its place in line, `line[i]`
 /// ([`in_line`]), which is `i` for every job no bump has moved.
@@ -1039,9 +1047,19 @@ fn rank(
     per_repo: &BTreeMap<String, u32>,
     line: &[usize],
     i: usize,
-) -> (bool, bool, u32, usize) {
+) -> (
+    bool,
+    std::cmp::Reverse<Option<DateTime<Utc>>>,
+    bool,
+    bool,
+    u32,
+    usize,
+) {
     let job = &queue.jobs[i];
+    let fronted = parse_stamp(&job.fronted);
     (
+        fronted.is_none(),
+        std::cmp::Reverse(fronted),
         job.visiting(),
         !job.memory_hold,
         per_repo.get(&job.repo).copied().unwrap_or(0),
@@ -1656,6 +1674,9 @@ pub fn tick(
     merge(&mut queue, &requests, &alive, repo_of, now);
     // A box's asks to move one of its own waiting jobs ahead of its others (SKEIN-1388).
     take_bumps(&places.requests, &mut queue, now);
+    // The owner's moves to the front of the fleet, read from the host and never from a box's
+    // file (SKEIN-1890).
+    take_owner_fronts(&fronts_dir(places), &mut queue, now);
     // The owner's stops, read from the host and never from a box's file (SKEIN-1422).
     let stops = read_stops(&stops_dir(places));
     apply_owner_stops(&mut queue, &stops, now);
@@ -2084,6 +2105,88 @@ fn tidy_stops(dir: &Path, stops: &BTreeSet<(String, String)>, queue: &Queue) {
     }
 }
 
+// ───────────────────────────── the owner's move to the front ─────────────────────────────
+//
+// **Written the way the owner's stop is** (SKEIN-1890). The cockpit's press writes one file under
+// [`fronts_dir`], beside the queue on the host, where no box can write; the next tick takes it up
+// ([`take_owner_fronts`]), stamps [`Job::fronted`] and removes the file. A box's own ask to move a
+// job (`<id>.bump`, [`take_bumps`]) is read from its drop-box and orders only its own jobs; nothing
+// in a drop-box sets `fronted`.
+
+/// Where the owner's moves to the front wait for the next tick: beside the queue, on the host. One
+/// file per job, `<box>/<id>`.
+pub fn fronts_dir(places: &Places) -> PathBuf {
+    places.queue.with_file_name("fronts")
+}
+
+/// Ask for box `box_name`'s waiting job `id` to go before every other waiting job in the fleet on
+/// the next tick. Refused, in words for the cockpit, when no such job is waiting.
+pub fn ask_owner_front(places: &Places, box_name: &str, id: &str) -> Result<(), String> {
+    let gone = || format!("{box_name} has no job {id} waiting");
+    if !crate::util::valid_name(box_name) || !id_is_nameable(id) {
+        return Err(gone());
+    }
+    let queue = read_queue(&places.queue);
+    if !queue
+        .jobs
+        .iter()
+        .any(|j| j.box_name == box_name && j.id == id && j.state == "waiting")
+    {
+        return Err(gone());
+    }
+    let dir = fronts_dir(places).join(box_name);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    crate::util::write_atomic(&dir.join(id), &dir, b"")
+}
+
+/// Take up every move to the front the owner asked for: each waiting job named is stamped
+/// [`Job::fronted`] with `now`, and every file is removed once seen, so a job that is no longer
+/// waiting is not moved and the same job can be moved again later.
+pub fn take_owner_fronts(dir: &Path, queue: &mut Queue, now: DateTime<Utc>) {
+    for b in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Some(name) = b.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !crate::util::valid_name(&name) {
+            continue;
+        }
+        for f in std::fs::read_dir(b.path()).into_iter().flatten().flatten() {
+            if let Some(id) = f.file_name().to_str().filter(|i| id_is_nameable(i)) {
+                if let Some(job) = queue
+                    .jobs
+                    .iter_mut()
+                    .find(|j| j.box_name == name && j.id == id && j.state == "waiting")
+                {
+                    job.fronted = stamp(now);
+                }
+            }
+            let _ = std::fs::remove_file(f.path());
+        }
+        let _ = std::fs::remove_dir(b.path());
+    }
+}
+
+/// The cockpit's move to the front: ask, then wait up to a few ticks for the queue to take it up.
+/// `Ok(true)` once the job is moved, or no longer waiting; `Ok(false)` when the queue has not
+/// looked yet.
+pub fn front_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {
+    let places = Places::live();
+    ask_owner_front(&places, box_name, id)?;
+    let deadline = std::time::Instant::now() + LOOK_EVERY * 4;
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+        let done = read_queue(&places.queue)
+            .jobs
+            .iter()
+            .find(|j| j.box_name == box_name && j.id == id)
+            .is_none_or(|j| !j.fronted.is_empty() || j.state != "waiting");
+        if done {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Kill a running job's processes, leaving its wrapper: through its own cgroup when it has one,
 /// else every process under the wrapper.
 fn stop_running(places: &Places, job: &Job) -> Result<(), String> {
@@ -2363,6 +2466,9 @@ pub struct FleetJob {
     /// Its place among the waiting, from 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<usize>,
+    /// Whether the owner moved it to the front of the fleet ([`Job::fronted`]) and it still waits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fronted: bool,
     /// Why a waiting job has not started; why a running one is unmeasured, when it is.
     pub reason: String,
     /// Seconds it has waited, while it waits, or run, while it runs, at `at`.
@@ -2440,6 +2546,7 @@ pub fn fleet_view(
             },
             mem_measured: running && job.mem_mib.is_some(),
             position,
+            fronted: job.state == "waiting" && !job.fronted.is_empty(),
             reason: job.reason.clone(),
             secs: match (running, ended) {
                 (true, _) => secs_between(&job.granted, now),
@@ -4086,6 +4193,175 @@ mod tests {
             "{list:#?}"
         );
         assert!(list.jobs.iter().all(|j| j.exit.is_none()), "{list:#?}");
+    }
+
+    // ─────────── the owner's move to the front (SKEIN-1890) ───────────
+
+    /// **The owner's move to the front puts a waiting job before every other in the fleet**: other
+    /// boxes', other repos' and a visiting job's, and the scheduler, the box views and the
+    /// cockpit's list all say so.
+    ///
+    /// One core, held by `web-main`'s `j-run`. Waiting, in the order filed: `api-main`'s `j-api`
+    /// (first, its repo holds nothing), `web-main`'s `j-web`, and `guest`'s `j-guest`, a visiting
+    /// job (last, behind every local one). The owner moves `j-guest` to the front: the line is
+    /// `j-guest, j-api, j-web`, `guest`'s view says first, `api-main`'s says second, and the
+    /// cockpit's list (`fleet.json`) has `j-guest` first and marked moved. The owner then moves
+    /// `j-web`, which goes before `j-guest`, the latest moved first. The ask's files are gone once
+    /// read. When the core comes free, `j-web` is granted, and not `j-api`. A move of a running job
+    /// is refused.
+    ///
+    /// What would make it fail, each run as a sabotage: the `take_owner_fronts` call removed from
+    /// [`tick`] (`j-api` stays first); [`rank`] without its `fronted` keys (the same); the
+    /// `Reverse` on them taken out (`j-guest` stays ahead of `j-web`).
+    #[test]
+    fn the_owners_move_to_the_front_puts_a_job_before_every_other_in_the_fleet() {
+        let f = Fleet::new(&["web-main", "api-main", "guest"]);
+        let repos = [
+            ("web-main", "web"),
+            ("api-main", "api"),
+            ("guest", "visiting-ab12cd34-synapse"),
+        ];
+        let one = Limits {
+            oversubscribe: 1.0,
+            ..machine(1)
+        };
+        let line = |q: &Queue| -> Vec<String> {
+            waiting_order(q)
+                .iter()
+                .map(|&i| q.jobs[i].id.clone())
+                .collect()
+        };
+        let position = |b: &str, id: &str| {
+            f.view(b)
+                .jobs
+                .iter()
+                .find(|j| j.id == id)
+                .and_then(|j| j.position)
+        };
+        let cockpit = || -> Vec<(String, bool)> {
+            let text = std::fs::read_to_string(fleet_view_path(&f.places)).expect("no fleet.json");
+            let v: FleetView = serde_json::from_str(&text).unwrap();
+            v.jobs
+                .iter()
+                .filter(|j| j.state == "waiting")
+                .map(|j| (j.id.clone(), j.fronted))
+                .collect()
+        };
+        f.submit("web-main", "j-run", 100, serde_json::json!({"cores": 1}));
+        assert_eq!(state_of(&f.tick(0, one, &repos), "j-run"), "granted");
+        f.submit("api-main", "j-api", 201, serde_json::json!({"cores": 1}));
+        f.tick(2, one, &repos);
+        f.submit("web-main", "j-web", 101, serde_json::json!({"cores": 1}));
+        f.tick(4, one, &repos);
+        f.submit("guest", "j-guest", 301, serde_json::json!({"cores": 1}));
+        let q = f.tick(6, one, &repos);
+        assert_eq!(line(&q), ["j-api", "j-web", "j-guest"], "before any move");
+
+        ask_owner_front(&f.places, "guest", "j-guest").unwrap();
+        let q = f.tick(8, one, &repos);
+        assert_eq!(
+            line(&q),
+            ["j-guest", "j-api", "j-web"],
+            "after moving j-guest"
+        );
+        assert_eq!(position("guest", "j-guest"), Some(1));
+        assert_eq!(position("api-main", "j-api"), Some(2));
+        assert_eq!(
+            cockpit(),
+            [
+                ("j-guest".to_string(), true),
+                ("j-api".to_string(), false),
+                ("j-web".to_string(), false)
+            ]
+        );
+        assert!(
+            !fronts_dir(&f.places).join("guest/j-guest").exists(),
+            "a move taken up was left to be taken up again"
+        );
+
+        ask_owner_front(&f.places, "web-main", "j-web").unwrap();
+        let q = f.tick(10, one, &repos);
+        assert_eq!(
+            line(&q),
+            ["j-web", "j-guest", "j-api"],
+            "after moving j-web"
+        );
+        assert_eq!(position("web-main", "j-web"), Some(1));
+
+        // The core comes free: the job moved last is the one granted.
+        f.submit(
+            "web-main",
+            "j-run",
+            100,
+            serde_json::json!({"cores": 1, "state": "done"}),
+        );
+        let q = f.tick(12, one, &repos);
+        assert_eq!(state_of(&q, "j-web"), "granted", "{q:#?}");
+        assert_eq!(state_of(&q, "j-api"), "waiting", "{q:#?}");
+        assert!(ask_owner_front(&f.places, "web-main", "j-web").is_err());
+        assert!(ask_owner_front(&f.places, "web-main", "j-none").is_err());
+        assert!(ask_owner_front(&f.places, "../etc", "j-api").is_err());
+    }
+
+    /// **No box can move its job to the front of the fleet.** The owner's mark is a file under
+    /// [`fronts_dir`], on the host beside the queue, and nothing a box writes into its own
+    /// drop-box sets it.
+    ///
+    /// `api-main`'s `j-api` waits ahead of `web-main`'s `j-web`, both of one repo. `web-main` then
+    /// writes everything a box could try: `fronted` and `bumped` in its own request, a
+    /// `j-web.front` file, a `fronts/web-main/j-web` tree in its drop-box laid out as the owner's,
+    /// and a `j-web.bump`, which is its own ask and may only reorder its own jobs. `j-web` is still second, and its
+    /// `fronted` is empty. The owner's mark, written the owner's way, then moves it: so the test
+    /// is not passing on a move that can never happen.
+    ///
+    /// What would make it fail: [`take_bumps`] stamping `fronted` as well as `bumped` (the sabotage
+    /// that was run: `job.fronted = stamp(now)` added beside `job.bumped`, and `j-web` goes first);
+    /// [`fronts_dir`] placed under the drop-boxes (the sabotage that was run: `requests/fronts`, and
+    /// the `starts_with` assertion fails).
+    #[test]
+    fn no_box_can_move_its_job_to_the_front_of_the_fleet() {
+        let f = Fleet::new(&["web-main", "api-main"]);
+        // One repo, so only first-come orders the two waiting jobs.
+        let repos = [("web-main", "web"), ("api-main", "web")];
+        let one = Limits {
+            oversubscribe: 1.0,
+            ..machine(1)
+        };
+        let line = |q: &Queue| -> Vec<String> {
+            waiting_order(q)
+                .iter()
+                .map(|&i| q.jobs[i].id.clone())
+                .collect()
+        };
+        f.submit("api-main", "j-hold", 200, serde_json::json!({"cores": 1}));
+        f.tick(0, one, &repos);
+        f.submit("api-main", "j-api", 201, serde_json::json!({"cores": 1}));
+        f.tick(2, one, &repos);
+        f.submit("web-main", "j-web", 101, serde_json::json!({"cores": 1}));
+        let q = f.tick(4, one, &repos);
+        assert_eq!(line(&q), ["j-api", "j-web"], "{q:#?}");
+
+        let drop = f.places.requests.join("web-main");
+        f.submit(
+            "web-main",
+            "j-web",
+            101,
+            serde_json::json!({"cores": 1, "fronted": "2026-10-30T12:00:06Z",
+                "bumped": "2026-10-30T12:00:06Z"}),
+        );
+        std::fs::write(drop.join("j-web.front"), "").unwrap();
+        std::fs::write(drop.join("j-web.bump"), "").unwrap();
+        std::fs::create_dir_all(drop.join("fronts/web-main")).unwrap();
+        std::fs::write(drop.join("fronts/web-main/j-web"), "").unwrap();
+        let q = f.tick(6, one, &repos);
+        assert_eq!(line(&q), ["j-api", "j-web"], "a box moved itself: {q:#?}");
+        let web = q.jobs.iter().find(|j| j.id == "j-web").unwrap();
+        assert_eq!(web.fronted, "", "{web:#?}");
+        assert!(!fronts_dir(&f.places).starts_with(&f.places.requests));
+
+        ask_owner_front(&f.places, "web-main", "j-web").unwrap();
+        let q = f.tick(8, one, &repos);
+        assert_eq!(line(&q), ["j-web", "j-api"], "the owner's move: {q:#?}");
     }
 
     // ─────────── the owner's stop (SKEIN-1422) ───────────

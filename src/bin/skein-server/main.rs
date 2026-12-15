@@ -618,9 +618,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/load", get(api_fleet_load))
         // The Claude 5-hour and weekly limits, from the boxes' status lines (SKEIN-1631).
         .route("/api/fleet/claude-limits", get(api_claude_limits))
-        // The fleet's heavy jobs, and the owner's stop of one (SKEIN-1422).
+        // The fleet's heavy jobs, the owner's stop of one (SKEIN-1422), and the owner's move of a
+        // waiting one to the front of the fleet (SKEIN-1890).
         .route("/api/fleet/jobs", get(api_fleet_jobs))
         .route("/api/fleet/jobs/:name/:id/stop", post(api_fleet_job_stop))
+        .route("/api/fleet/jobs/:name/:id/front", post(api_fleet_job_front))
         // This machine's name and its two switches, Holds repos and boxes and Takes jobs from
         // other machines (SKEIN-1739): what a paired machine will be answered with.
         .route("/api/machine/status", get(api_machine_status))
