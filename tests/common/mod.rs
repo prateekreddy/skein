@@ -38,6 +38,70 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 
 // ---------------------------------------------------------------------------------------------
+// Did this machine give the test the time it waited for? (SKEIN-942)
+// ---------------------------------------------------------------------------------------------
+
+/// The variable that points the load reading at a file of `/proc/loadavg`'s shape instead of at
+/// `/proc/loadavg`, so a test can fake a starved machine rather than starve one. `tools/gates.sh`
+/// reads the same variable, for the same reason.
+pub const LOADAVG_FILE: &str = "SKEIN_LOADAVG_FILE";
+
+/// Where the load is read from: `$SKEIN_LOADAVG_FILE`, else `/proc/loadavg`.
+pub fn loadavg_file() -> PathBuf {
+    std::env::var_os(LOADAVG_FILE)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/proc/loadavg"))
+}
+
+/// The sentence a timed wait adds to its failure when the machine was starved while it waited, or
+/// `None` when the machine kept up or its load cannot be read.
+///
+/// **Why a sentence and not a pass.** A wait that runs out on a starved machine proves nothing about
+/// the thing it waited for, and in September 2026 four tests failed for load alone, two of which
+/// read exactly like breakages: `locator.click: Timeout 4000ms` in `review.mjs` and `smoke.mjs`,
+/// and `fleet_launch`'s destroy (SKEIN-942). The tests in `src/util.rs` that check their own
+/// precondition — "pid N was not a running `sleep` before the deadline, so this run proves nothing"
+/// — cost the reader nothing. This is that precondition for a wait on the clock: the machine had
+/// cores free to run what was being waited for. The test still fails; it says which kind of red it is.
+///
+/// **Starved is the one-minute load average above one and a half times the online cores**: half
+/// again as many runnable tasks as there are cores to run them. The browser suites failed
+/// concurrently at load 18 to 32 on an 11-core box and passed one at a time (SKEIN-1549, the comment
+/// above `SKEIN_UI_LANES` in `tools/gates.sh`), and 18 on 11 is above the line. The ONLINE count,
+/// not `available_parallelism`, because the load average is the whole machine's and a cgroup's
+/// share of the cores would call an ordinary busy machine starved.
+pub fn starved_at(loadavg: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(loadavg).ok()?;
+    let load: f64 = text.split_whitespace().next()?.parse().ok()?;
+    // SAFETY: `sysconf` reads a constant and touches no memory of ours.
+    let cores = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    if cores < 1 {
+        return None;
+    }
+    (load > 1.5 * cores as f64).then(|| {
+        format!(
+            "this machine was starved while it waited: load {load:.2} over the last minute on \
+             {cores} cores ({}), so a wait that ran out here proves nothing",
+            loadavg.display()
+        )
+    })
+}
+
+/// [`starved_at`] on this machine's own reading, [`loadavg_file`].
+pub fn starved() -> Option<String> {
+    starved_at(&loadavg_file())
+}
+
+/// A failure message for a wait that ran out, with the starved sentence added when it applies —
+/// `breakage` unchanged when the machine kept up. `about` finishes "proves nothing about …".
+pub fn unless_starved_at(loadavg: &Path, breakage: String, about: &str) -> String {
+    match starved_at(loadavg) {
+        Some(starved) => format!("{breakage}\n\nTHIS RUN PROVES NOTHING: {starved} about {about}."),
+        None => breakage,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Is this machine able to run the thing under test?
 // ---------------------------------------------------------------------------------------------
 
