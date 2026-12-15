@@ -101,12 +101,18 @@ pub fn memory_plan() -> Option<MemoryPlan> {
 ///
 /// `pids.max` is the fork-bomb guard; a runaway spawn loop in one box would otherwise exhaust the
 /// VM's pid space and no box could start a process.
+///
+/// **A configured size that does not parse is never passed through** (SKEIN-1942). Handed to the
+/// launcher as written, its write to `memory.max` failed quietly and the box still joined its
+/// cgroup, so it was recorded `capped max=<that text>`: a box with no cap, read as capped. Such a
+/// half gets skein's own share instead, as if the setting were empty, and [`box_memory_problem`]
+/// says why: the settings refuse to save one, a start says so, and "apply now" applies nothing.
 pub fn box_limits() -> String {
     let config = load_config();
     let share = memory_plan().map(|plan| plan.boxes);
     let pick = |explicit: &str, fraction: u64| -> Option<String> {
         let explicit = explicit.trim();
-        if !explicit.is_empty() {
+        if size_is_readable(explicit) {
             return Some(explicit.to_string());
         }
         share.map(|boxes| format!("{}M", (boxes * fraction / 100).max(512)))
@@ -120,6 +126,33 @@ pub fn box_limits() -> String {
     }
     parts.push("pids=8192".to_string());
     parts.join(",")
+}
+
+/// Is `value` a size skein can read and the kernel can be handed: a whole number with `g`, `m` or
+/// `k`, or bytes, above zero ([`parse_mib`]).
+fn size_is_readable(value: &str) -> bool {
+    parse_mib(value).is_some_and(|mib| mib > 0)
+}
+
+/// Why the per-box memory settings cannot be used as they are, in a sentence, or `None` when each
+/// is empty or a size (SKEIN-1942). [`box_limits`] never passes such a value through.
+pub fn box_memory_problem(max: &str, high: &str) -> Option<String> {
+    [("Per-box memory cap", max), ("Per-box throttle", high)]
+        .into_iter()
+        .map(|(label, value)| (label, value.trim()))
+        .find(|(_, value)| !value.is_empty() && !size_is_readable(value))
+        .map(|(label, value)| {
+            format!(
+                "{label}: {value:?} is not a size. Write a whole number with g or m, like 18g, or \
+                 leave it empty for skein's own share."
+            )
+        })
+}
+
+/// [`box_memory_problem`] of the settings as they are now.
+pub fn box_limits_problem() -> Option<String> {
+    let c = load_config();
+    box_memory_problem(&c.box_memory_max, &c.box_memory_high)
 }
 
 /// The ceilings on the two cgroups that hold everything a box can cause, as the `<cgroup>=max/high`
@@ -461,7 +494,7 @@ pub fn fleet_guarantees() -> String {
 /// kill (box-plugin.md, answer 3), and this floor kills nothing.
 ///
 /// An explicit `box_memory_max` is taken as it is. If it reaches the shared `high` there is no gap,
-/// and no floor.
+/// and no floor. One that does not parse is skein's own share here, as it is in [`box_limits`].
 pub fn box_floor_budget() -> u64 {
     let Some(plan) = memory_plan() else {
         return 0;
@@ -471,10 +504,10 @@ pub fn box_floor_budget() -> u64 {
     let skein_high = (plan.boxes * 9 / 10).max(512);
     let one_box_max = match load_config().box_memory_max.trim() {
         "" => (plan.boxes * 70 / 100).max(512),
-        explicit => match parse_mib(explicit) {
+        explicit => match parse_mib(explicit).filter(|mib| *mib > 0) {
             Some(mib) => mib,
-            // A size this skein cannot read is not one it can promise underneath.
-            None => return 0,
+            // Not passed to the launcher either: the box gets the share (`box_limits`).
+            None => (plan.boxes * 70 / 100).max(512),
         },
     };
     skein_high.saturating_sub(one_box_max)
@@ -538,6 +571,11 @@ pub(super) fn ceilings_command() -> String {
 /// delegation existed, say) must not stop the others being corrected. `Err` when the boxes could not
 /// be listed at all, since then none was.
 pub fn apply_box_limits() -> Result<Vec<String>, String> {
+    // A setting that does not parse applies nothing (SKEIN-1942): "apply now" is the person
+    // asking for what they set, and what they set cannot be written.
+    if let Some(why) = box_limits_problem() {
+        return Err(format!("{why} Nothing was applied."));
+    }
     let sandbox = fleet_sandbox();
     let limits = box_limits();
     let fleet = own_sandbox(&sandbox);
@@ -732,6 +770,60 @@ mod tests {
         .unwrap();
         assert!(box_limits().contains("max=4g"), "{}", box_limits());
         std::env::remove_var("SKEIN_HOME");
+    }
+
+    /// **A configured per-box size that does not parse is never handed to the launcher, and
+    /// every path that would use it says so** (SKEIN-1942). Passed through, its write to
+    /// `memory.max` failed quietly and the box was still recorded `capped max=<the text>`.
+    ///
+    /// What would make it fail: `box_limits` passing a set value through without reading it
+    /// (`lots` reaches the spec); `box_memory_problem` taking any text, or zero, as a size;
+    /// `apply_box_limits` applying anyway; `BoxSpec::for_box` starting the box without a word.
+    #[test]
+    fn a_per_box_size_that_does_not_parse_is_never_passed_through() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        for good in ["", "18g", " 18G ", "4096m", "26gi"] {
+            assert_eq!(box_memory_problem(good, ""), None, "{good:?} was refused");
+        }
+        for bad in ["lots", "0g", "18 gigs", "18t", "-4g"] {
+            let why = box_memory_problem(bad, "").expect(bad);
+            assert!(
+                why.contains("Per-box memory cap") && why.contains("not a size"),
+                "{why}"
+            );
+            let why = box_memory_problem("", bad).expect(bad);
+            assert!(why.contains("Per-box throttle"), "{why}");
+        }
+
+        save_config(&Config {
+            fleet_memory: "26g".into(),
+            box_memory_max: "lots".into(),
+            ..Config::default()
+        })
+        .unwrap();
+        let spec = box_limits();
+        assert!(!spec.contains("lots"), "passed through: {spec}");
+        let derived = format!(
+            "max={}M",
+            (memory_plan().unwrap().boxes * 70 / 100).max(512)
+        );
+        assert!(spec.contains(&derived), "not skein's share: {spec}");
+        let why = apply_box_limits().expect_err("applied a size that does not parse");
+        assert!(why.contains("Nothing was applied"), "{why}");
+        let mut told = Vec::new();
+        let _ = crate::fleet::BoxSpec::for_box(
+            &crate::util::Name::new("web-main").unwrap(),
+            &mut |w| told.push(w.to_string()),
+        );
+        assert!(
+            told.iter().any(|w| w.contains("\"lots\" is not a size")
+                && w.contains("web-main starts with skein's own share")),
+            "the start said nothing of the setting it set aside: {told:?}"
+        );
     }
 
     /// **Ceilings are shares of the memory the sandbox has, not of the next create's size** (the
