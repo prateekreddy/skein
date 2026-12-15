@@ -282,47 +282,47 @@ line = "eprintln!(\"skein-server: {e}\");"
 window = "if let Err(e) = skein::volume::ensure_volume() {\u000beprintln!(\"skein-server: {e}\");\u000bstd::process::exit(1);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:350"]
+["src/bin/skein-server/main.rs:368"]
 line = "match tokio::task::spawn_blocking(skein::fleet::heal_logins).await {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:355"]
+["src/bin/skein-server/main.rs:373"]
 line = "\"skein: a working login reached {} place(s) that had none\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:441"]
+["src/bin/skein-server/main.rs:459"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:831"]
+["src/bin/skein-server/main.rs:849"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:941"]
+["src/bin/skein-server/main.rs:959"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:947"]
+["src/bin/skein-server/main.rs:965"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1184"]
-line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:1192"]
-line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/bin/skein-server/main.rs:1202"]
-line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
+line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/main.rs:1203"]
 historical = "the survey records this message as it read it in 2026-12. SKEIN-1513 deleted the line with what it reported on, the sbx kit spec that only a box running as its own sandbox read, so there is no line left to re-point it at. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1212"]
+["src/bin/skein-server/main.rs:1210"]
+line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1220"]
+line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1230"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1486,13 +1486,13 @@ cited_by = ["docs/decisions/one-identity.md"]
 line = "pub fn choose_identity(slug: &str) -> IdentityChoice {"
 cited_by = ["docs/decisions/one-identity.md", "docs/designs/move-a-repo.md"]
 
-["src/gitgate/identities.rs:918"]
-line = "\"{identity:?} is not one of your GitHub identities, so {repo_id} keeps the one it had. \\"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/gitgate/identities.rs:841"]
 line = "pub fn identity_questions() -> Vec<String> {"
 cited_by = ["docs/decisions/one-identity.md"]
+
+["src/gitgate/identities.rs:918"]
+line = "\"{identity:?} is not one of your GitHub identities, so {repo_id} keeps the one it had. \\"
+cited_by = ["docs/recovery-survey.md"]
 
 ["src/gitgate/mint.rs:102"]
 line = "\"could not sign the App JWT: {}. The App's private key cannot be used: set the App up \\"
