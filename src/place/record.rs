@@ -94,11 +94,11 @@ pub struct PlaceRecord {
     /// is the one place it is kept. `None` is a launcher too old to say, read as neither answer.
     #[serde(default)]
     pub signals: Option<String>,
-    /// The depot entries the launcher bound into this box at start: each agent CLI's version and
-    /// its Rust toolchains, as `SKEIN_VERSIONS` reported them (`fleet::versions`, SKEIN-1372).
+    /// The depot entries this box was given at start: each agent CLI's version and its Rust
+    /// toolchains, as its spec named them (`fleet::BoxSpec::versions`, SKEIN-1372, SKEIN-1518).
     /// Each entry is immutable, so this is what the box runs until it restarts. A component absent
-    /// from the map is one the box runs the sandbox's own copy of. `None` is a launcher too old to
-    /// say, read as neither current nor stale, as [`Self::scoped`] is.
+    /// from the map is one the box runs the sandbox's own copy of. `None` is a record from before
+    /// skein kept this, read as neither current nor stale, as [`Self::scoped`] is.
     #[serde(default)]
     pub versions: Option<std::collections::BTreeMap<String, String>>,
     /// Which kit provisioned this box at its start — `fleet::kit_revision` of the provisioning

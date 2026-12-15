@@ -657,8 +657,8 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
          box's own profile wrote `forged-by-the-box` over it, or the old record survived"
     );
     // And what it was given from the depot (SKEIN-1372): nothing is rolled out here, so the map is
-    // empty, but present. What would make this fail: `restart_box`'s start not recording
-    // `versions_from_launch`, which leaves `None`, the answer of a launcher too old to say.
+    // empty, but present. What would make this fail: `restart_box`'s start not recording the
+    // spec's versions, which leaves `None`, the answer of a record from before skein kept them.
     assert_eq!(
         after.versions,
         Some(Default::default()),

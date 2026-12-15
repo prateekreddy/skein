@@ -279,7 +279,13 @@ fn field(report: &str, key: &str) -> String {
         .to_string()
 }
 
-/// The record a start writes, with what the launcher said it bound.
+/// The depot entries the spec for box `name` names, which the placement record of its start keeps
+/// (SKEIN-1518 slice 4). Read right after a start, so it is the spec that start rendered.
+fn given(name: &str) -> std::collections::BTreeMap<String, String> {
+    skein::fleet::BoxSpec::for_box(&skein::util::Name::new(name).unwrap(), &mut |_| {}).versions
+}
+
+/// The record a start writes, with the entries its spec named.
 fn record_start(name: &str, launched: &str, anchor: u32) {
     record_place(
         name,
@@ -289,7 +295,7 @@ fn record_start(name: &str, launched: &str, anchor: u32) {
             tree: format!("{}/tree", box_root(&skein::util::Name::new(name).unwrap())),
             sock: box_sock(&skein::util::Name::new(name).unwrap()),
             launcher: skein::fleet::launcher_from_launch(launched),
-            versions: versions::versions_from_launch(launched),
+            versions: Some(given(name)),
             ..Default::default()
         },
     )
@@ -309,7 +315,7 @@ fn record_start(name: &str, launched: &str, anchor: u32) {
 ///   * `other`: a projection that drops the sandbox's own packages.
 ///   * every refusal: dropping `--remount-ro "$npm_prefix"` (the tmpfs is writable: `planted`,
 ///     `rm` and `mkdir` succeed), or binding the entry read-write (`append` and `entry` succeed).
-///   * the launch report: dropping the `SKEIN_VERSIONS` line, or reporting a CLI it did not bind.
+///   * the spec's versions: naming no CLI for a rolled-out entry the box can be given.
 #[test]
 fn a_rolled_out_cli_is_read_only_in_every_box() {
     let _env = env_lock();
@@ -386,12 +392,9 @@ fn a_rolled_out_cli_is_read_only_in_every_box() {
             );
         }
         assert_eq!(
-            versions::versions_from_launch(&launched),
-            Some(std::collections::BTreeMap::from([(
-                "claude".to_string(),
-                entry.clone()
-            )])),
-            "the {case} box's launcher did not report the CLI it bound: {launched}"
+            given(name),
+            std::collections::BTreeMap::from([("claude".to_string(), entry.clone())]),
+            "the {case} box's spec does not name the CLI its box runs: {launched}"
         );
     }
     let marks: Vec<PathBuf> = [
@@ -659,11 +662,8 @@ fn a_box_keeps_the_sandboxs_own_package_across_an_install_into_the_sandbox() {
     end(name, anchor);
 
     assert_eq!(
-        versions::versions_from_launch(&launched),
-        Some(std::collections::BTreeMap::from([(
-            "claude".to_string(),
-            claude.clone()
-        )])),
+        given(name),
+        std::collections::BTreeMap::from([("claude".to_string(), claude.clone())]),
         "the box was not started with the prefix projected, so this proves nothing: {launched}"
     );
     assert_eq!(field(&report, "cli"), "first-install", "{report:?}");
@@ -703,8 +703,7 @@ fn skein_prefixes(prefix: &Path) -> Vec<String> {
 /// from inside it.
 ///
 /// What would make each assertion fail:
-///   * `versions` in the record: `versions_from_launch` not reading the launcher's line, or the
-///     launcher not printing it.
+///   * `versions` in the record: the record not keeping the spec's versions.
 ///   * the stale key: dropping the versions comparison from `why_cover_is_stale`.
 ///   * `still 1.0.0` after the rollout: a projection that follows the rollout live (a bind of the
 ///     depot rather than of the entry the box started with).
@@ -977,7 +976,7 @@ fn a_repos_rust_toolchain_file_selects_its_toolchain() {
             "no",
             "{name} wrote its rustup home: {report:?}"
         );
-        let bound = versions::versions_from_launch(&launched).unwrap_or_default();
+        let bound = given(name);
         assert_eq!(bound.get("rust"), Some(&default), "{launched}");
         assert_eq!(
             bound.get("rust-repo"),
@@ -1104,7 +1103,7 @@ fn a_repos_pinned_toolchain_is_bound_without_a_fleet_default_and_a_missing_one_i
     );
     assert_eq!(field(&report, "write"), "no", "{report:?}");
     assert_eq!(field(&report, "own"), "cargo-from-own", "{report:?}");
-    let bound = versions::versions_from_launch(&launched).unwrap_or_default();
+    let bound = given("rustwasm-main");
     assert_eq!(bound.get("rust-repo"), Some(&wasm), "{launched}");
     assert_eq!(bound.get("rust"), None, "{launched}");
 
@@ -1129,7 +1128,7 @@ fn a_repos_pinned_toolchain_is_bound_without_a_fleet_default_and_a_missing_one_i
         "rustc-from-bootstrap",
         "the lacking box, outside its tree, was refused or moved: {report:?}"
     );
-    let bound = versions::versions_from_launch(&launched).unwrap_or_default();
+    let bound = given("rustlack-main");
     assert_eq!(
         bound,
         std::collections::BTreeMap::from([("rust-repo-missing".to_string(), lacking.clone())]),
@@ -1311,7 +1310,7 @@ fn a_repo_with_no_toolchain_file_builds_with_the_linked_fleet_toolchain() {
             .is_ok_and(|t| t.ends_with(format!("toolchains/stable-{triple}"))),
         "the area's `fleet` toolchain is not a link to the bootstrap's: {report:?}"
     );
-    let bound = versions::versions_from_launch(&launched).unwrap_or_default();
+    let bound = given("rustarea-main");
     assert_eq!(bound.get("rust"), None, "{launched}");
 
     let default = format!("1.98.0-{triple}");
@@ -1324,7 +1323,7 @@ fn a_repo_with_no_toolchain_file_builds_with_the_linked_fleet_toolchain() {
         format!("rustc-from-{default}"),
         "after a rollout, the area's default is not the rolled-out toolchain: {report:?}"
     );
-    let bound = versions::versions_from_launch(&launched).unwrap_or_default();
+    let bound = given("rustarea-two");
     assert_eq!(bound.get("rust"), Some(&default), "{launched}");
 }
 

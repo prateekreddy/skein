@@ -26,7 +26,7 @@ drift with every edit; the landmark in the third column is what to search for.
 | K | 2421–2458 | `proxy-managed`, drop-boxes, outbox | placeholder key dropped; the box's request drop-boxes | none |
 | L | 2458–3057 | `if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]` | **the walls**: mount cover, fleet root, state, `private/`, repo caches and tools, `/run`, peer network, shell env file | `SKEIN_BOX_PRIVILEGED`, `SKEIN_FLEET_MOUNTS`, `SKEIN_BOX_STORE`, `SKEIN_BOX_MASTER`, `SKEIN_BOX_KINDS` |
 | M | 3057–3061 | `announce="${SKEIN_BOX_NOTICE-}"` | nothing now: prints the spec's notice (slice 1) | `SKEIN_BOX_NOTICE` |
-| N | 3061–3478 | `versions_bound=`, `toolchain=`, `browsers=` | agent CLI, Rust toolchain and browser binds; prints `SKEIN_VERSIONS` | `SKEIN_BOX_VERSIONS`, the depot |
+| N | 2948–3348 | `box_version()`, `toolchain=`, `browsers=` | agent CLI, Rust toolchain and browser binds of the entries the spec names (slice 4) | `SKEIN_BOX_VERSIONS`, the depot |
 | O | 3478–4050 | `{ # the GitHub block` | `NO_PROXY`, the `gh` and `git` shims, ssh-agent cover | `SKEIN_BOX_REPO`, `SKEIN_FLEET_NAME` |
 | P | 4050–4385 | `docker_real=` | the Docker shim | none |
 | Q | 4274–4278 | `Who this box is` | nothing now: the spec sets the identity on the launcher (slice 2) | none |
@@ -54,9 +54,17 @@ drift with every edit; the landmark in the third column is what to search for.
    `place::inherited_env` reads the constant instead of parsing the script. Proof: the canary test
    `a_box_session_inherits_only_its_allow_list`, `tests/fleet_launch/visiting.rs`, and
    `the_rendered_start_hands_the_launcher_only_the_specs_environment` at the spec.
-4. **Versions (N)**. The spec names the depot entries; the record keeps the spec's, not
-   `SKEIN_VERSIONS`. Binds are read-only, so the risk is a missing tool, not a wider reach. Proof:
-   `tests/fleet_launch/versions.rs`.
+4. **Versions (N)** (done, slice 4). `BoxSpec::versions` is the map `versions::wanted_versions`
+   decides, and `BornAs` carries it into the placement record; the launcher's `versions_bound`,
+   its `SKEIN_VERSIONS` line and `versions_from_launch` are gone. So are the launcher's own checks
+   on an entry: its shape and that it is a real directory were `depot::is_published` already, and
+   that a CLI's command is npm's link into its own package is `versions::cli_is_bindable`, so the
+   spec never names an entry the launcher would leave out. The launcher still binds what it is
+   named; where it cannot (no npm prefix, no fleet toolchain), the record now says the entry
+   anyway, which costs a missing tool, never a wider reach. Proof: `tests/fleet_launch/versions.rs`
+   under real bwrap, its in-box reads unchanged and its record checks reading the spec;
+   `a_spec_names_the_depot_entries_its_box_is_given` at the spec, which publishes entries into a
+   pinned depot and builds the spec with `for_box`.
 5. **Limits (B, J)**. The spec carries ceilings as numbers; the launcher (or skein through the
    sandbox) writes the cgroup. The one fact skein cannot know in advance, whether the write took,
    stays a result in `limits.state` rather than a printed line. Proof: `src/fleet/limits.rs`'s
