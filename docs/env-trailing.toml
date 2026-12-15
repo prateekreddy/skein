@@ -316,23 +316,8 @@ vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
 [leaks."src/substrate::a_decision_file_skein_cannot_read_does_not_let_a_request_be_approved_a_second_time"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
-[leaks."src/substrate::a_decision_never_splices_a_value_into_the_script_unquoted"]
-vars = ["SKEIN_FLEET_ROOT"]
-
 [leaks."src/substrate::a_package_manifest_skein_cannot_read_is_never_written_over"]
 vars = ["SKEIN_HOME"]
-
-[leaks."src/substrate::a_request_id_cannot_run_a_command_when_a_decision_or_a_log_is_written"]
-vars = ["SKEIN_FLEET_ROOT"]
-
-[leaks."src/substrate::a_request_id_reaches_the_decision_script_only_inside_its_own_quotes"]
-vars = ["SKEIN_FLEET_ROOT"]
-
-[leaks."src/substrate::declining_to_remember_is_carried_into_the_decision"]
-vars = ["SKEIN_FLEET_ROOT"]
-
-[leaks."src/substrate::the_box_a_request_is_from_is_the_directory_it_is_in"]
-vars = ["SKEIN_FLEET_ROOT"]
 
 [leaks."src/substrate::the_packages_approved_are_the_ones_that_were_on_screen"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
