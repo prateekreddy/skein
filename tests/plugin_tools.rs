@@ -809,8 +809,9 @@ fn a_decision_is_the_answer_skein_requests_reports() {
     // A stored token for the repository, so the write has something to place: with none and no
     // GitHub App, `gitgate::decide` refuses to grant it.
     skein::gitgate::store_repo_token("thing/example", "skein-test-pat").expect("a stored token");
-    // No sandbox: the courtesy write-back into the box's file fails and is ignored.
-    skein::substrate::decide("no-such-sandbox", &package, false, false).expect("decided");
+    // The press copies the box's request first: a box started before its outbox existed filed it
+    // in its old drop-box, and skein carries it into its outbox (SKEIN-1517, slice 7).
+    skein::substrate::decide(&package, false, false).expect("decided");
     skein::gitgate::decide("no-such-sandbox", &write, true, Some(24)).expect("decided");
 
     let state = b.at("home/boxes/example");
@@ -1870,9 +1871,9 @@ fn the_answer_skein_delivers_is_the_one_skein_requests_reads() {
     );
 }
 
-/// **`skein_request_package` files through the launcher's own entry point, into this box's own
-/// drop-box, with the agent's `why` on the request, and answers with the id and the launcher's
-/// sentence**; and it is capped at five waiting, with the ending the owner chose for this queue:
+/// **`skein_request_package` files through the launcher's own entry point, one `package` envelope
+/// in this box's own outbox (SKEIN-1517, slice 7), with the agent's `why` in its body, and answers
+/// with the id and the launcher's sentence**; and it is capped at five waiting, with the ending the owner chose for this queue:
 /// "granted or denied", where a question's is "answered or dismissed".
 ///
 /// What would make it fail: the tool writing the file itself (no launcher sentence, and a second
@@ -1889,7 +1890,7 @@ fn a_package_request_goes_through_the_launcher_and_is_capped() {
         "fleet/.skein/box-session.sh",
         include_str!("../src/box-session.sh"),
     );
-    fs::create_dir_all(b.at("fleet/.skein/substrate/requests/example")).unwrap();
+    fs::create_dir_all(b.at("fleet/.skein/outbox/example")).unwrap();
     let (got, said) = b.call_said(
         "example",
         "skein_request_package",
@@ -1904,22 +1905,30 @@ fn a_package_request_goes_through_the_launcher_and_is_capped() {
         "{said}"
     );
     let filed: Value = serde_json::from_str(
-        &fs::read_to_string(b.at(&format!(
-            "fleet/.skein/substrate/requests/example/{id}.json"
-        )))
-        .unwrap(),
+        &fs::read_to_string(b.at(&format!("fleet/.skein/outbox/example/{id}.json"))).unwrap(),
     )
     .unwrap();
-    assert_eq!(filed["packages"], json!(["libnss3"]));
-    assert_eq!(filed["why"], "chromium needs it to start", "{filed}");
+    assert_eq!(filed["kind"], "package", "{filed}");
+    assert_eq!(filed["body"]["manager"], "apt", "{filed}");
+    assert_eq!(filed["body"]["packages"], json!(["libnss3"]));
+    assert_eq!(
+        filed["body"]["why"], "chromium needs it to start",
+        "{filed}"
+    );
+    assert!(
+        !b.at("fleet/.skein/substrate/requests/example").exists(),
+        "a box with an outbox filed in its old drop-box"
+    );
     let id = id.to_string();
 
     // Four more waiting, filed by hand in the launcher's shape, make five.
     for n in 1..5 {
+        let rid = format!("2026010{n}-000000-1");
         b.put(
-            &format!("fleet/.skein/substrate/requests/example/2026010{n}-000000-1.json"),
-            &json!({"id": format!("2026010{n}-000000-1"), "kind": "apt", "packages": [format!("p{n}")],
-                    "asked": format!("2026-01-0{n}T00:00:00Z"), "state": "pending"})
+            &format!("fleet/.skein/outbox/example/{rid}.json"),
+            &json!({"schema": 1, "id": rid, "kind": "package",
+                    "at": format!("2026-01-0{n}T00:00:00Z"),
+                    "body": {"manager": "apt", "packages": [format!("p{n}")], "why": "x"}})
             .to_string(),
         );
     }

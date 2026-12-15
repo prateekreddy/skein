@@ -35,7 +35,9 @@
 #
 # and four ask (SKEIN-1061, SKEIN-1425), each into the box's own drop-box and nowhere else:
 #
-#   skein_request_package  `box-session.sh --request-package`, the path the sudo shim takes.
+#   skein_request_package  `box-session.sh --request-package`, the path the sudo shim takes: one
+#                          `package` envelope in the box's outbox (SKEIN-1517), the same ask from
+#                          other boxes drawn as one card by the host (`substrate::merged_cards`).
 #   skein_request_write    `box-session.sh --request-write`, the path the git shim takes.
 #   skein_ask_person       one `question` envelope in `<fleet root>/.skein/outbox/<box>/`, a question
 #                          for the fleet's owner, answered from the cockpit into the box's inbox
@@ -1576,7 +1578,7 @@ QUEUES = (
 )
 
 # The kinds a box files as envelopes in its outbox, which `own_requests` reads there.
-OUTBOX_KINDS = ("question", "disk")
+OUTBOX_KINDS = ("question", "disk", "package")
 
 
 def inbox_answers():
@@ -1618,7 +1620,7 @@ def inbox_answers():
 # The states an answer can carry, by queue, as `mailbox::STATES` has them. The tools report each as
 # it is, except `not-installed`, which they have always reported as `not installed`.
 STATES = {
-    "package": ("granted", "denied", "installed", "not-installed"),
+    "package": ("received", "granted", "denied", "installed", "not-installed", "withdrawn", "superseded", "refused"),
     "write": ("granted", "denied", "revoked"),
     "disk": ("received", "approved", "denied", "withdrawn", "superseded", "refused"),
     "question": ("received", "answered", "dismissed", "refused", "withdrawn", "superseded"),
@@ -1717,9 +1719,9 @@ def read_dir_json(d):
 def own_requests(kind, queue, refused=()):
     """This box's requests of one kind, as (id, request), each request carrying `asked`.
 
-    A question or a disk ask is an envelope in the box's outbox, read here in the old drop-box's
-    shape, and also any still in the old drop-box: a box started before the outbox existed files
-    there, and skein moves or carries those into the outbox within seconds. An envelope's id is its
+    A question, a disk ask or a package request is an envelope in the box's outbox, read here in
+    the old drop-box's shape, and also any still in the old drop-box: a box started before the
+    outbox existed files there, and skein moves or carries those into the outbox within seconds. An envelope's id is its
     file's name, as skein reads it. `refused` is the ids skein refused before it read their kind
     (`envelope_refusals`), which are not requests of any kind.
     """
@@ -1734,7 +1736,12 @@ def own_requests(kind, queue, refused=()):
                 continue
             body = env.get("body") if isinstance(env.get("body"), dict) else {}
             seen.add(rid)
-            rows.append((rid, dict(body, id=rid, asked=str(env.get("at", "")))))
+            row = dict(body, id=rid, asked=str(env.get("at", "")))
+            # A package envelope names its manager; the row has always called it `kind`.
+            if kind == "package":
+                row["kind"] = body.get("manager", "")
+                row.pop("manager", None)
+            rows.append((rid, row))
     # The old disk ask is one file by one name in the package drop-box, beside the package requests.
     old = [("", own_disk_ask())] if kind == "disk" else read_dir_json(own_queue(queue))
     for name, r in old:
@@ -1903,9 +1910,9 @@ def requests(_args):
             # **Never `r["state"]`.** The box wrote this file and can write `granted` into it; the
             # only answer is one found in the inbox, which it cannot write.
             answer, decision, why = answer_for(kind, rid, answers)
-            # A question or a disk ask skein has `received` still waits for the owner, and is listed
-            # as waiting, which is what the band and the compaction keeper count; `received` says
-            # skein has it.
+            # A question, a disk ask or a package request skein has `received` still waits for the
+            # owner, and is listed as waiting, which is what the band and the compaction keeper
+            # count; `received` says skein has it.
             if decision == "received":
                 row["received"] = True
                 decision = None

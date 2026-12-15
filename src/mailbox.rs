@@ -160,9 +160,21 @@ pub const ANSWERS_SCHEMA: u32 = 1;
 
 /// Every state an answer can carry, by queue. A closed set: the box's tools match on these words.
 pub const STATES: &[(&str, &[&str])] = &[
+    // A package request, filed in the box's outbox (`crate::substrate`, SKEIN-1517 slice 7):
+    // `granted` and then `installed` or `not-installed`, or `denied`; `withdrawn` or `superseded`
+    // when the box ended it while it waited.
     (
         "package",
-        &["granted", "denied", "installed", "not-installed"],
+        &[
+            "received",
+            "granted",
+            "denied",
+            "installed",
+            "not-installed",
+            "withdrawn",
+            "superseded",
+            "refused",
+        ],
     ),
     ("write", &["granted", "denied", "revoked"]),
     // A box's ask for a bigger disk allowance, filed in its outbox (`crate::diskask`, SKEIN-1517
@@ -494,6 +506,35 @@ pub fn answer_body(a: &Answers) -> String {
                 a.why.as_deref().unwrap_or("no reason given")
             ),
         };
+    }
+    if a.queue == "package" {
+        match a.state.as_str() {
+            "received" => {
+                return format!(
+                    "package request {id}, received: it waits for the owner in the Inbox"
+                )
+            }
+            "withdrawn" => {
+                return format!(
+                    "package request {id}, withdrawn: you took it back before the owner answered"
+                )
+            }
+            "superseded" => {
+                return format!(
+                    "package request {id}, superseded by {}: the owner is asked that one instead",
+                    a.by.as_deref().unwrap_or("a newer request")
+                )
+            }
+            "refused" => {
+                return format!(
+                    "package request {id}, refused: {}",
+                    a.why.as_deref().unwrap_or("no reason given")
+                )
+            }
+            // `granted`, `denied`, `installed` and `not installed` in the words every request is
+            // answered in.
+            _ => {}
+        }
     }
     if a.queue == "disk" {
         match a.state.as_str() {

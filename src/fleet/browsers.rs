@@ -796,8 +796,8 @@ fn sweep_staging() {
 ///
 /// At most one request per box per pass, oldest first, which is what makes "one outstanding
 /// request per box" hold even for a box that wrote its queue directly instead of asking through
-/// the launcher, which refuses a second. A request that is not a browser and a version is refused
-/// with the reason. While the store has no room, requests stay pending and [`store_view`] says why.
+/// the launcher, which refuses a second. A request that is not a browser and a version never
+/// reaches here: skein refuses it, with the reason, when it copies it (`substrate::judge`). While the store has no room, requests stay pending and [`store_view`] says why.
 /// Returns a line for each thing it did, for the server's log.
 pub fn serve(sandbox: &str) -> Vec<String> {
     let mut said = Vec::new();
@@ -818,17 +818,10 @@ pub fn serve(sandbox: &str) -> Vec<String> {
         if !seen.insert(r.box_name.clone()) {
             continue;
         }
-        if let Some(why) = r.problem() {
-            match crate::substrate::refuse(sandbox, &r, &why) {
-                Ok(_) => said.push(format!("refused {}'s browser request: {why}", r.box_name)),
-                Err(e) => said.push(format!("{}'s browser request: {e}", r.box_name)),
-            }
-            continue;
-        }
         if no_room(store_bytes()).is_some() {
             continue;
         }
-        if let Err(e) = crate::substrate::decide(sandbox, &r, true, false) {
+        if let Err(e) = crate::substrate::decide(&r, true, false) {
             said.push(format!("{}'s browser request: {e}", r.box_name));
             continue;
         }

@@ -816,9 +816,12 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "trans
 
 [current.substrate]
 # `mailbox` for one call: `send_answer`, the owner's answer to a package request put in the asking
-# box's read-only inbox (SKEIN-1142), for the reason `gitgate` gives for the same edge. `boxfile`
-# to read the queue and feed both write-backs, for `gitgate`'s reason too (SKEIN-1406).
-depends_on = ["boxfile", "config", "fleet", "mailbox", "place", "util"]
+# box's read-only inbox (SKEIN-1142), for the reason `gitgate` gives for the same edge. `outbox`
+# for the `package` envelopes a box files (SKEIN-1517 slice 7): this module is their judge and
+# reads skein's copies, and `outbox` knows no kind, so the edge runs one way. `boxfile` to read
+# the old drop-box a box started before slice 7 still files in, for `gitgate`'s reason
+# (SKEIN-1406).
+depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "util"]
 
 [current.testutil]
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
