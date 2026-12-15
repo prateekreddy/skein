@@ -213,6 +213,55 @@ pub fn mark_answered(r: &str) {
     }
 }
 
+/// The lowest surface allowed to send `body` as an answer to a row of `kind` (SKEIN-1565, TARGET
+/// 2c; the owner's floors, product-review C).
+///
+/// Chat may answer a question and deny anything; every approval (a package, write access, disk, a
+/// permission prompt, a rule) is the cockpit's. A deny is read as the kind's own judge reads it, so
+/// a body that would be taken as anything but a no is held to the cockpit: `approve` must be
+/// `false` (for disk, which defaults it to `false`, absent too), a permission's `decision` must be
+/// `deny`, a rule ask's `action` must be `decline`. A kind not named here is the cockpit's.
+///
+/// What the floor is checked against comes from the credential the call used
+/// (`apiauth::surface`), never from this body.
+pub fn floor(
+    kind: &str,
+    body: &serde_json::Map<String, serde_json::Value>,
+) -> crate::apiauth::Surface {
+    use crate::apiauth::Surface;
+    let field = |k: &str| body.get(k);
+    let no = serde_json::Value::Bool(false);
+    let denies = match kind {
+        "question" => true,
+        "package" | "git-write" => field("approve") == Some(&no),
+        "disk" => field("approve").is_none_or(|a| *a == no),
+        "permission" => field("decision").and_then(|d| d.as_str()) == Some("deny"),
+        "rule" => field("action").and_then(|a| a.as_str()) == Some("decline"),
+        _ => false,
+    };
+    match denies {
+        true => Surface::Chat,
+        false => Surface::Cockpit,
+    }
+}
+
+/// What chat is told when it approves a row of `kind`, ref `r`: what the approval would do, and
+/// where it can be given instead.
+pub fn above_chat(kind: &str, r: &str) -> String {
+    let what = match kind {
+        "package" => "a package installs as root for every box",
+        "git-write" => "write access lets a box push to a repository",
+        "disk" => "a box's disk allowance comes out of the space every box shares",
+        "permission" => "allowing a tool lets the box run it with nothing more asked",
+        "rule" => "a standing rule changes what a box does from now on",
+        _ => "this kind of decision is the cockpit's",
+    };
+    format!(
+        "Approving {r} from chat is refused: {what}, so it needs the cockpit. \
+         Approve it in the cockpit's Inbox, or deny it from here."
+    )
+}
+
 /// A clause closed as a sentence: a full stop added when it ends in none.
 fn closed(text: String) -> String {
     match text.trim_end().ends_with(['.', '?', '!']) {
@@ -370,6 +419,62 @@ mod tests {
             says_rule("web-main", "retract", "box", "", &s(&["never push"])),
             "web-main asks to retract a standing rule: never push."
         );
+    }
+
+    /// **Chat answers a question and denies anything; every approval is the cockpit's**
+    /// (SKEIN-1565). A body is a deny only as its kind's judge would read it.
+    ///
+    /// What would make it fail: a kind's approval let down to chat; a deny read from a field its
+    /// judge does not read, so `"approve":"false"` or an absent decision passes as one.
+    #[test]
+    fn chat_answers_and_denies_and_the_cockpit_approves() {
+        use crate::apiauth::Surface::{Chat, Cockpit};
+        let body = |v: serde_json::Value| v.as_object().cloned().unwrap();
+        for (kind, b, want) in [
+            ("question", serde_json::json!({"answer": "Staging"}), Chat),
+            ("question", serde_json::json!({"dismiss": true}), Chat),
+            ("package", serde_json::json!({"approve": false}), Chat),
+            ("package", serde_json::json!({"approve": true}), Cockpit),
+            ("package", serde_json::json!({"approve": "false"}), Cockpit),
+            ("package", serde_json::json!({}), Cockpit),
+            (
+                "git-write",
+                serde_json::json!({"approve": false, "hours": 0}),
+                Chat,
+            ),
+            (
+                "git-write",
+                serde_json::json!({"approve": true, "pair": true}),
+                Cockpit,
+            ),
+            ("disk", serde_json::json!({"mb": 20480}), Chat),
+            (
+                "disk",
+                serde_json::json!({"mb": 20480, "approve": true}),
+                Cockpit,
+            ),
+            ("permission", serde_json::json!({"decision": "deny"}), Chat),
+            (
+                "permission",
+                serde_json::json!({"decision": "allow"}),
+                Cockpit,
+            ),
+            (
+                "permission",
+                serde_json::json!({"decision": "always"}),
+                Cockpit,
+            ),
+            ("permission", serde_json::json!({}), Cockpit),
+            ("rule", serde_json::json!({"action": "decline"}), Chat),
+            ("rule", serde_json::json!({"action": "accept"}), Cockpit),
+            (
+                "something-new",
+                serde_json::json!({"approve": false}),
+                Cockpit,
+            ),
+        ] {
+            assert_eq!(floor(kind, &body(b.clone())), want, "{kind} {b}");
+        }
     }
 
     /// A ref is typed as it reads: case and spaces do not matter; a character not in the alphabet

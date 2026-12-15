@@ -13,10 +13,17 @@ use super::*;
 const RULE_ANSWERS: &[&str] = &["accept", "decline"];
 
 /// Answer the row `r` names, with `body` as its kind takes it.
+///
+/// The answer is held to its kind's floor (`skein::reply::floor`, SKEIN-1565) against the surface
+/// the gate read off the credential. A request the gate did not mark is held as chat, the lowest.
 pub(super) async fn api_queue_answer(
     Path(r): Path<String>,
+    surface: Option<axum::Extension<skein::apiauth::Surface>>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
+    let surface = surface
+        .map(|axum::Extension(s)| s)
+        .unwrap_or(skein::apiauth::Surface::Chat);
     let looked = {
         let r = r.clone();
         tokio::task::spawn_blocking(move || skein::reply::find(&r)).await
@@ -42,6 +49,13 @@ pub(super) async fn api_queue_answer(
             return (StatusCode::BAD_REQUEST, "An answer is a JSON object.").into_response();
         }
     };
+    if surface < skein::reply::floor(&entry.kind, &body) {
+        return (
+            StatusCode::FORBIDDEN,
+            skein::reply::above_chat(&entry.kind, r.trim()),
+        )
+            .into_response();
+    }
     if let Some(named) = body.get("box").and_then(|b| b.as_str()) {
         if named != entry.box_name {
             return (
