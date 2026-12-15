@@ -165,7 +165,19 @@ pub const STATES: &[(&str, &[&str])] = &[
         &["granted", "denied", "installed", "not-installed"],
     ),
     ("write", &["granted", "denied", "revoked"]),
-    ("disk", &["approved", "denied"]),
+    // A box's ask for a bigger disk allowance, filed in its outbox (`crate::diskask`, SKEIN-1517
+    // slice 6): `superseded` when a new ask replaced it while it waited, one at a time.
+    (
+        "disk",
+        &[
+            "received",
+            "approved",
+            "denied",
+            "withdrawn",
+            "superseded",
+            "refused",
+        ],
+    ),
     (
         "question",
         &[
@@ -482,6 +494,32 @@ pub fn answer_body(a: &Answers) -> String {
                 a.why.as_deref().unwrap_or("no reason given")
             ),
         };
+    }
+    if a.queue == "disk" {
+        match a.state.as_str() {
+            "received" => {
+                return format!("disk request {id}, received: it waits for the owner in the Inbox")
+            }
+            "withdrawn" => {
+                return format!(
+                    "disk request {id}, withdrawn: you took it back before the owner answered"
+                )
+            }
+            "superseded" => {
+                return format!(
+                    "disk request {id}, superseded by {}: the owner is asked that one instead",
+                    a.by.as_deref().unwrap_or("a newer ask")
+                )
+            }
+            "refused" => {
+                return format!(
+                    "disk request {id}, refused: {}",
+                    a.why.as_deref().unwrap_or("no reason given")
+                )
+            }
+            // `approved` and `denied` in the words every other request is answered in.
+            _ => {}
+        }
     }
     let outcome = match (a.state.as_str(), a.why.as_deref()) {
         ("not-installed", Some(w)) => format!("not installed: {w}"),

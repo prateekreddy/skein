@@ -1,37 +1,49 @@
 //! A box's ask for a bigger disk allowance, and the owner's answer (SKEIN-1425).
 //!
-//! An agent asks with the `skein_request_disk` tool (`src/plugin/bin/skein-mcp`), which writes one
-//! file, [`ASK_FILE`], into the box's own package drop-box: the directory the launcher makes and
-//! binds, alone, read-write into that box (`substrate::box_requests_dir`). As for the other queues,
-//! **the directory is the identity** and every field in the file is the box's own word. Not a
-//! `.json`, so the package queue never reads it, the way `fleet::versions`' `restart-when-idle`
-//! sits beside it: a box's ask about itself, not a request for the fleet.
+//! An agent asks with the `skein_request_disk` tool (`src/plugin/bin/skein-mcp`), which files one
+//! `disk` envelope in the box's own outbox (`crate::outbox`, SKEIN-1517, slice 6 of
+//! `docs/designs/one-outbox.md`): `{size, why}` in its body. The launcher binds that directory,
+//! alone, read-write into that box, so **the directory is the identity**, and every field in the
+//! envelope is the box's own word. skein reads it once and copies it; the copy is what the Inbox
+//! draws and what the owner's press acts on ([`decide`]), so a box that rewrites its file after the
+//! owner looked changes nothing.
 //!
-//! **One file, so one open ask per box**: a new ask replaces the old one, and carries a new id. The
-//! owner's answer is kept on the **host**, in the box's declared state (`fleet::box_declared`,
-//! `DECISION_FLAG`), where no box can write, and it answers the ask whose id it names and no other.
-//! So a replaced ask is a new question, and an answer cannot be carried over to it.
+//! **One open ask per box**: a new ask replaces the one still waiting, whether or not it names it
+//! in `supersedes` ([`judge`]), and the old one reads `superseded`. An ask already decided stays
+//! decided, and a new one after it is a new question. A box takes a waiting ask back with a
+//! `withdraw` envelope; one already decided cannot be taken back, and the withdrawal is refused
+//! saying so.
+//!
+//! **The owner's answer is kept on the host**, in the box's declared state (`fleet::box_declared`),
+//! one record per ask ([`decision`]), where no box can write, and it answers the ask whose id it
+//! names and no other.
 //!
 //! **Approve is the box-settings field's own path**, `fleet::set_box_disk_limit`, so it takes effect
-//! at once: the allowance is read at every check. The box is told in its read-only inbox
-//! (`mailbox::send_answer`, `disk request <id>, approved` or `denied`), which `skein_requests`
-//! reads, and in its resource signal (`resource_signal`, `disk_ask`).
+//! at once: the allowance is read at every check. The box is told in its read-only inbox, one
+//! answer per ask ([`recorded_answers`]: `received`, then `approved` or `denied`, or `withdrawn`,
+//! `superseded` or `refused`), which `skein_requests` reads, and in its resource signal
+//! (`resource_signal`, `disk_ask`), which the band reads until it reads the inbox.
 //!
-//! **What the owner approves is what the page drew.** The press echoes the box, the id and the size
-//! back, and [`decide`] refuses when the box's file no longer says that: a box can rewrite its own
-//! ask between the render and the press.
+//! A box started before slice 6 runs the tool it started with, which writes one file, [`ASK_FILE`],
+//! into its package drop-box. [`carry_old_ask`] files that ask into the box's outbox as the tool
+//! now would, and leaves the file for the old tool to list.
 
 use crate::util::Name;
 use serde::{Deserialize, Serialize};
 
-/// The ask's name in the box's package drop-box.
+/// The file a box started before slice 6 asks in, in its package drop-box.
 pub const ASK_FILE: &str = "disk-allowance";
 
+/// The kind of the envelope a disk ask is filed as (`crate::outbox`).
+pub const KIND: &str = "disk";
+
 /// The most a reason may be, in bytes. The owner reads it on one row of the decision inbox; the
-/// tool refuses a longer one, and one a box wrote round the tool is not shown.
+/// tool refuses a longer one, and one a box wrote round the tool is refused.
 pub const MAX_WHY: usize = 300;
 
-/// Where the owner's answer is kept, in the box's declared state on the host.
+/// Where the owner's answer to one ask is kept, in the box's declared state on the host:
+/// `disk-ask.<id>`. Before slice 6 one record, `disk-ask`, held the latest answer alone; it is
+/// still read for the ask it names.
 const DECISION_FLAG: &str = "disk-ask";
 
 /// One box's ask, as the cockpit is shown it.
@@ -39,14 +51,13 @@ const DECISION_FLAG: &str = "disk-ask";
 pub struct Ask {
     #[serde(default)]
     pub id: String,
-    /// The box that asked: the directory the file was found in, never the file's own field.
+    /// The box that asked: the outbox the envelope was found in, never a field of its own.
     #[serde(default, rename = "box")]
     pub box_name: String,
     /// The allowance asked for, as the box wrote it (`20g`).
     #[serde(default)]
     pub size: String,
-    /// [`Ask::size`] in MiB, by `fleet::parse_mib`. The host's reading of the box's word; whatever
-    /// the file says here is replaced.
+    /// [`Ask::size`] in MiB, by `fleet::parse_mib`. The host's reading of the box's word.
     #[serde(default)]
     pub mb: u64,
     /// The box's own reason. Rendered escaped, as plain text.
@@ -55,7 +66,7 @@ pub struct Ask {
     #[serde(default)]
     pub asked: String,
     /// `waiting`, `approved` or `denied`: **the host's**, from the declared record. Whatever the
-    /// box's file says is thrown away.
+    /// box wrote is thrown away.
     #[serde(default)]
     pub state: String,
     #[serde(default)]
@@ -74,7 +85,7 @@ struct Decision {
 impl Ask {
     /// Why this ask must not be shown or decided, or `None`.
     pub fn problem(&self) -> Option<String> {
-        if !id_is_nameable(&self.id) {
+        if !crate::outbox::id_is_nameable(&self.id) {
             return Some(format!("unusable ask id {:?}", self.id));
         }
         if !crate::util::valid_name(&self.box_name) {
@@ -92,18 +103,6 @@ impl Ask {
         }
         None
     }
-}
-
-/// An ask id: a path component and an inbox word, the shapes `asks` allows. The tool writes `d-`
-/// and eight hex digits.
-fn id_is_nameable(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && !id.starts_with('-')
-        && !id.contains("..")
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
 /// A size as the inbox prints it: `20 GB`, `12.6 GB`.
@@ -128,36 +127,79 @@ pub fn headline(ask: &Ask, now_mb: u64, using_mb: Option<u64>) -> String {
     }
 }
 
-// ───────────────────────────── the queue ─────────────────────────────
+// ───────────────────────────── the outbox ─────────────────────────────
 
-/// The box's ask as its file says it, stamped with the box, or `None`. Read through
-/// `boxfile::read_in`, so a link, a FIFO or an oversized file in its place is never read.
-fn filed(box_name: &Name) -> Option<Ask> {
-    let dir = crate::substrate::box_requests_dir(box_name);
-    let text = crate::boxfile::read_in(
-        std::path::Path::new(&dir),
-        ASK_FILE,
-        crate::boxfile::DROP_BOX_CAP,
-    )
-    .ok()?;
-    let mut ask: Ask = serde_json::from_str(&text).ok()?;
-    ask.box_name = box_name.to_string();
-    ask.mb = crate::fleet::parse_mib(&ask.size).unwrap_or(0);
-    Some(ask)
+/// What a `disk` envelope's body holds.
+#[derive(Deserialize)]
+struct Body {
+    #[serde(default)]
+    size: String,
+    #[serde(default)]
+    why: String,
 }
 
-/// The host's answer, or none. An unreadable record reads as none: the ask shows again, and
-/// pressing a button is [`decide`], which refuses.
-fn decision(box_name: &Name) -> Option<Decision> {
-    let raw = crate::fleet::declared_read(box_name, DECISION_FLAG)?;
-    serde_json::from_str(&raw).ok()
+/// The ask a box's `disk` envelope makes, or why skein will not take it.
+pub fn ask_of(
+    box_name: &str,
+    env: &crate::outbox::Envelope,
+) -> Result<Ask, crate::outbox::Refusal> {
+    let refused = |why: String| crate::outbox::Refusal {
+        queue: KIND.into(),
+        why,
+    };
+    if env.kind != KIND {
+        return Err(refused(format!("a {} is not a disk ask", env.kind)));
+    }
+    let body: Body = serde_json::from_value(env.body.clone())
+        .map_err(|e| refused(format!("its body is not a disk ask ({e})")))?;
+    let ask = Ask {
+        id: env.id.clone(),
+        box_name: box_name.to_string(),
+        mb: crate::fleet::parse_mib(&body.size).unwrap_or(0),
+        size: body.size,
+        why: body.why,
+        asked: env.at.clone(),
+        state: String::new(),
+        decided: String::new(),
+    };
+    match ask.problem() {
+        Some(why) => Err(refused(why)),
+        None => Ok(ask),
+    }
 }
 
-/// The host's answer over the box's file, for the one id it names. Pure but for the record's read.
-fn decided_over(mut ask: Ask) -> Ask {
-    // `filed` stamped this name after minting it, so the mint here does not refuse anything it let in.
-    let decided = Name::new(&ask.box_name).and_then(|name| decision(&name));
-    match decided.filter(|d| d.id == ask.id) {
+/// Every disk ask skein copied from this box and took, as its copy says it, with the host's answer
+/// over it.
+fn copied_asks(box_name: &Name) -> Vec<Ask> {
+    let name = box_name.as_str();
+    crate::outbox::copied(name)
+        .into_iter()
+        .filter_map(|c| ask_of(name, &c.envelope).ok())
+        .map(|a| decided_over(box_name, a))
+        .collect()
+}
+
+/// Ask `id` of this box, as skein's copy says it, or `None` when skein took no disk ask by that id.
+fn copied_ask(box_name: &Name, id: &str) -> Option<Ask> {
+    copied_asks(box_name).into_iter().find(|a| a.id == id)
+}
+
+/// The host's answer to ask `id`, or none. An unreadable record reads as none: the ask shows
+/// again, and pressing a button is [`decide`], which refuses a second answer only by this same
+/// read, so a record is written once and never over.
+fn decision(box_name: &Name, id: &str) -> Option<Decision> {
+    if !crate::outbox::id_is_nameable(id) {
+        return None;
+    }
+    let read = |flag: &str| -> Option<Decision> {
+        serde_json::from_str(&crate::fleet::declared_read(box_name, flag)?).ok()
+    };
+    read(&format!("{DECISION_FLAG}.{id}")).or_else(|| read(DECISION_FLAG).filter(|d| d.id == id))
+}
+
+/// The host's answer over an ask, for the one id it names. What the box wrote is never read here.
+fn decided_over(box_name: &Name, mut ask: Ask) -> Ask {
+    match decision(box_name, &ask.id) {
         Some(d) => {
             ask.state = d.state;
             ask.decided = d.decided;
@@ -170,46 +212,253 @@ fn decided_over(mut ask: Ask) -> Ask {
     ask
 }
 
-/// The answer this box's inbox should hold for its disk ask, from the one record [`decide`] keeps,
-/// with when it was decided (SKEIN-1517). Only the latest ask has a record, so only its answer is
-/// kept; an earlier ask's answer, already in the inbox, is left there. `crate::inbox` keeps the
-/// inbox equal to this.
-pub fn recorded_answers(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
-    decision(box_name)
-        .filter(|d| id_is_nameable(&d.id) && matches!(d.state.as_str(), "approved" | "denied"))
-        .map(|d| {
-            (
-                crate::mailbox::answers_to("disk", &d.id, &d.state),
-                crate::mailbox::stamp_of(&d.decided),
-            )
-        })
+/// This box's ask that waits for the owner: taken, not decided, and not withdrawn or replaced.
+/// [`judge`] ends the waiting one whenever it takes a new one, so there is one at most.
+fn waiting(box_name: &Name) -> Option<Ask> {
+    copied_asks(box_name)
         .into_iter()
-        .collect()
+        .filter(|a| a.state == "waiting")
+        .filter(|a| crate::outbox::ended(box_name.as_str(), &a.id).is_none())
+        .max_by(|a, b| a.asked.cmp(&b.asked).then(a.id.cmp(&b.id)))
 }
 
-/// This box's ask, with the host's answer over it, or `None` when it has none that can be shown.
+/// Whether this module judges `env`: a disk ask, or a withdrawal of one skein holds.
+pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
+    match env.kind.as_str() {
+        KIND => true,
+        "withdraw" => env
+            .withdraws
+            .as_deref()
+            .and_then(|t| crate::outbox::kind_of(box_name, t))
+            .is_some_and(|k| k == KIND),
+        _ => false,
+    }
+}
+
+/// **The judge of a disk envelope, or of a withdrawal of one** (SKEIN-1517, slice 6), under the
+/// box's copy lock.
 ///
-/// The name is minted here because this is where it enters: [`list`] reads it off a directory a box
-/// can write into, and a name that is not one has no ask.
-pub fn for_box(box_name: &str) -> Option<Ask> {
-    filed(&Name::new(box_name)?)
-        .filter(|a| a.problem().is_none())
-        .map(decided_over)
+/// An ask is taken when it reads as one, and it replaces the ask still waiting, if there is one,
+/// whatever its `supersedes` names: a box has one open ask ([`crate::outbox::Take::Supersedes`]).
+/// A `supersedes` that names no disk ask skein holds from this box is refused, as for a question.
+/// A withdrawal is taken while the ask still waits, and refused, naming what became of it, once it
+/// is decided or ended.
+pub fn judge(
+    box_name: &str,
+    env: &crate::outbox::Envelope,
+) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
+    use crate::outbox::{Refusal, Take};
+    let name = Name::new(box_name).ok_or_else(|| Refusal {
+        queue: KIND.into(),
+        why: format!("unusable box name {box_name:?}"),
+    })?;
+    if env.kind == "withdraw" {
+        let target = env.withdraws.as_deref().unwrap_or_default();
+        let refused = |why: String| {
+            Err(Refusal {
+                queue: "withdraw".into(),
+                why,
+            })
+        };
+        if let Some(d) = decision(&name, target) {
+            return refused(format!(
+                "disk ask {target} was already {} at {}, before skein read your withdrawal; an \
+                 answered disk ask cannot be taken back",
+                d.state,
+                crate::mailbox::stamp_of(&d.decided)
+            ));
+        }
+        return match crate::outbox::ended(box_name, target) {
+            Some(e) if e.by == env.id => Ok(Take::EndsWhatItNames),
+            Some(e) if e.state == "superseded" => refused(format!(
+                "disk ask {target} was already replaced by {}; withdraw that one instead",
+                e.by
+            )),
+            Some(e) => refused(format!(
+                "disk ask {target} was already withdrawn by {} at {}",
+                e.by,
+                crate::mailbox::stamp_of(&e.at)
+            )),
+            None => Ok(Take::EndsWhatItNames),
+        };
+    }
+    ask_of(box_name, env)?;
+    if let Some(old) = &env.supersedes {
+        if crate::outbox::kind_of(box_name, old).as_deref() != Some(KIND) {
+            return Err(Refusal {
+                queue: KIND.into(),
+                why: format!("it supersedes {old}, which is not a disk ask skein has from you"),
+            });
+        }
+    }
+    Ok(match waiting(&name).filter(|w| w.id != env.id) {
+        Some(w) if env.supersedes.as_deref() == Some(w.id.as_str()) => Take::EndsWhatItNames,
+        Some(w) => Take::Supersedes(w.id),
+        None => Take::New,
+    })
 }
 
-/// Every box's ask, oldest first: one per box at most, by the file's single name.
+/// When a disk envelope's ask has its final answer: when the owner answered it, or when the box
+/// withdrew or replaced it. `None` while it may still be answered.
+pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> {
+    (env.kind == KIND).then_some(())?;
+    let name = Name::new(box_name)?;
+    decision(&name, &env.id)
+        .map(|d| d.decided)
+        .or_else(|| crate::outbox::ended(box_name, &env.id).map(|e| e.at))
+}
+
+/// The answer this box's inbox should hold for each disk ask skein copied from it, each with when
+/// (SKEIN-1517): `approved` or `denied` from the owner's record, `withdrawn` or `superseded` once the
+/// box ended it, `received` until then. An answer recorded before slice 6, for an ask that was
+/// never in the outbox, is kept too. `crate::inbox` keeps the inbox equal to this.
+pub fn recorded_answers(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
+    let name = box_name.as_str();
+    let mut out = Vec::new();
+    let mut ids = std::collections::HashSet::new();
+    for c in crate::outbox::copied(name) {
+        if ask_of(name, &c.envelope).is_err() {
+            continue;
+        }
+        let id = c.envelope.id;
+        ids.insert(id.clone());
+        let (fields, at) = match (decision(box_name, &id), crate::outbox::ended(name, &id)) {
+            (Some(d), _) if matches!(d.state.as_str(), "approved" | "denied") => {
+                (crate::mailbox::answers_to(KIND, &id, &d.state), d.decided)
+            }
+            (_, Some(e)) => (
+                crate::mailbox::Answers {
+                    by: Some(e.by),
+                    ..crate::mailbox::answers_to(KIND, &id, &e.state)
+                },
+                e.at,
+            ),
+            _ => (crate::mailbox::answers_to(KIND, &id, "received"), c.copied),
+        };
+        out.push((fields, crate::mailbox::stamp_of(&at)));
+    }
+    let before = crate::fleet::declared_read(box_name, DECISION_FLAG)
+        .and_then(|raw| serde_json::from_str::<Decision>(&raw).ok())
+        .filter(|d| crate::outbox::id_is_nameable(&d.id) && !ids.contains(&d.id))
+        .filter(|d| matches!(d.state.as_str(), "approved" | "denied"));
+    out.extend(before.map(|d| {
+        (
+            crate::mailbox::answers_to(KIND, &d.id, &d.state),
+            crate::mailbox::stamp_of(&d.decided),
+        )
+    }));
+    out
+}
+
+/// Copy what is new in every outbox, disk asks and their withdrawals alone, first carrying what a
+/// box started before slice 6 asked the old way. Every other envelope is left for the pass that
+/// judges every kind (`inbox::copy_box`); this one is for the Inbox and the owner's press, which
+/// want an ask filed since skein's last pass now.
+pub fn copy_every_box() {
+    let mut boxes = crate::asks::asking_boxes();
+    // A box whose only queue is its package drop-box, where a box started before slice 6 asks.
+    boxes.extend(crate::outbox::box_dirs(std::path::Path::new(
+        &crate::substrate::requests_dir(),
+    )));
+    boxes.sort();
+    boxes.dedup();
+    for name in boxes {
+        if let Err(e) = copy_box(&name) {
+            eprintln!("skein: {name}'s disk asks were not read: {e}");
+        }
+    }
+}
+
+fn copy_box(name: &Name) -> Result<usize, String> {
+    carry_old_ask(name);
+    let n = name.as_str();
+    crate::outbox::copy_box(name, |env| match reads(n, env) {
+        true => judge(n, env),
+        false => Ok(crate::outbox::Take::NotMine),
+    })
+    .map(|p| p.copied)
+}
+
+/// The ask a box started before slice 6 wrote into its package drop-box.
+#[derive(Deserialize)]
+struct Old {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    size: String,
+    #[serde(default)]
+    why: String,
+    #[serde(default)]
+    asked: String,
+}
+
+/// **The one-time move of a running box's disk ask from its package drop-box into its outbox**
+/// (SKEIN-1517, slice 6).
+///
+/// A box started before slice 6 runs the tool it started with, which writes its ask as one file,
+/// [`ASK_FILE`], in its package drop-box, a new ask over the old one. The ask there is filed into
+/// the box's outbox as the envelope the tool now writes, once: an id skein already holds is not
+/// filed again. The file is left where it is, for the old tool's `skein_requests` to list. Read
+/// through `boxfile::read_in`, so a link, a FIFO or an oversized file in its place is never read.
+pub fn carry_old_ask(box_name: &Name) {
+    let dir = crate::substrate::box_requests_dir(box_name.as_str());
+    let Ok(text) = crate::boxfile::read_in(
+        std::path::Path::new(&dir),
+        ASK_FILE,
+        crate::boxfile::DROP_BOX_CAP,
+    ) else {
+        return;
+    };
+    let Ok(old) = serde_json::from_str::<Old>(&text) else {
+        return;
+    };
+    let copies = crate::outbox::copies_dir(box_name.as_str());
+    if !crate::outbox::id_is_nameable(&old.id)
+        || copies.join(format!("{}.json", old.id)).exists()
+        || copies.join(format!("{}.refused", old.id)).exists()
+    {
+        return;
+    }
+    let envelope = serde_json::json!({
+        "schema": crate::outbox::SCHEMA, "id": old.id, "kind": KIND, "at": old.asked,
+        "body": {"size": old.size, "why": old.why},
+    });
+    let filed = serde_json::to_vec(&envelope)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| crate::outbox::file_for(box_name, &old.id, &bytes));
+    if let Err(e) = filed {
+        eprintln!(
+            "skein: disk ask {} of {box_name} stays in its old queue: {e}",
+            old.id
+        );
+    }
+}
+
+// ───────────────────────────── the queue ─────────────────────────────
+
+/// This box's ask as the cockpit and its signal file show it: the one waiting, or else the one the
+/// owner answered last. `None` when it has none.
+///
+/// Read off skein's copies, which [`copy_every_box`] and `inbox::copy_box` keep. The name is minted
+/// here because this is where it enters: [`list`] reads it off a directory skein keeps per box.
+pub fn for_box(box_name: &str) -> Option<Ask> {
+    let name = Name::new(box_name)?;
+    let asks = copied_asks(&name);
+    waiting(&name).or_else(|| {
+        asks.into_iter()
+            .filter(|a| a.state != "waiting")
+            .max_by(|a, b| a.decided.cmp(&b.decided).then(a.id.cmp(&b.id)))
+    })
+}
+
+/// Every box's ask, oldest first: one per box at most. The outboxes are copied first, so an ask
+/// filed since skein's last pass is listed now.
 pub fn list(sandbox: &str) -> Result<Vec<Ask>, String> {
     crate::place::standing_in(sandbox)?;
-    let root = crate::substrate::requests_dir();
-    let Ok(entries) = std::fs::read_dir(&root) else {
-        return Ok(Vec::new());
-    };
-    let mut out: Vec<Ask> = entries
-        .flatten()
-        // The entry's own type, which is not followed: a box's drop-box is a directory.
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter_map(|name| for_box(&name))
+    copy_every_box();
+    let mut out: Vec<Ask> = crate::outbox::copied_boxes()
+        .iter()
+        .filter_map(|name| for_box(name.as_str()))
         .collect();
     out.sort_by(|a, b| a.asked.cmp(&b.asked).then(a.box_name.cmp(&b.box_name)));
     Ok(out)
@@ -249,39 +498,62 @@ pub fn open_above(ask: &Ask, now_mb: Option<u64>) -> bool {
 
 /// Approve or deny **the ask the owner was looking at**, once.
 ///
-/// `rendered` carries the box, the id and the size in MiB the page drew. An approval sets the
-/// allowance first, through the box-settings field's path, so a record never says approved over an
-/// allowance that did not change; then the record, then the inbox line, so a lost line leaves the
-/// box reading its ask as waiting, the direction that is not a lie.
+/// `rendered` carries the box, the id and the size in MiB the page drew, and is checked against
+/// skein's copy of that ask, never the box's file: a box can rewrite its file between the render
+/// and the press, and what is approved must be what was seen. The box's outbox is copied first, so
+/// a withdrawal or a new ask it filed is read, and the check and the record are written under the
+/// lock a withdrawal is copied under, so of the two the first wins and the other is refused (§4 of
+/// `docs/designs/one-outbox.md`).
+///
+/// An approval sets the allowance first, through the box-settings field's path, so a record never
+/// says approved over an allowance that did not change; then the record, then the inbox answer, so
+/// a lost answer leaves the box reading its ask as received, the direction that is not a lie, until
+/// `crate::inbox` writes it from the record.
 pub fn decide(rendered: &Ask, approve: bool) -> Result<Ask, String> {
     let name = Name::checked(&rendered.box_name)?;
-    let current =
-        filed(&name).ok_or_else(|| format!("{} has no disk ask now", rendered.box_name))?;
-    if let Some(why) = current.problem() {
-        return Err(format!("refusing to act on this ask: {why}"));
+    if let Err(e) = copy_box(&name) {
+        eprintln!("skein: {name}'s disk asks were not read: {e}");
     }
-    if current.id != rendered.id || current.mb != rendered.mb {
-        return Err(format!(
-            "{}'s ask has changed since this page drew it. Look at it again.",
-            rendered.box_name
-        ));
-    }
-    if let Some(d) = decision(&name).filter(|d| d.id == current.id) {
+    crate::outbox::with_requests_lock(&name, || decide_locked(&name, rendered, approve))
+}
+
+/// [`decide`], under the box's copy lock.
+fn decide_locked(name: &Name, rendered: &Ask, approve: bool) -> Result<Ask, String> {
+    let current = copied_ask(name, &rendered.id)
+        .ok_or_else(|| format!("{name} has no disk ask {}", rendered.id))?;
+    if current.state != "waiting" {
         return Err(format!(
             "this ask is already {}; an ask is decided once",
-            d.state
+            current.state
+        ));
+    }
+    if let Some(e) = crate::outbox::ended(name.as_str(), &current.id) {
+        return Err(match e.state.as_str() {
+            "withdrawn" => format!(
+                "{name} withdrew this ask at {}. Nothing was changed.",
+                crate::mailbox::stamp_of(&e.at)
+            ),
+            _ => format!(
+                "{name} replaced this ask with {} at {}. Look at it again.",
+                e.by,
+                crate::mailbox::stamp_of(&e.at)
+            ),
+        });
+    }
+    if current.mb != rendered.mb {
+        return Err(format!(
+            "{name}'s ask has changed since this page drew it. Look at it again."
         ));
     }
     let state = if approve {
-        let now = crate::fleet::box_disk_limit(&name);
+        let now = crate::fleet::box_disk_limit(name);
         if !now.is_some_and(|now| current.mb > now) {
             return Err(format!(
-                "{} would not raise {}'s allowance, so there is nothing to approve",
+                "{} would not raise {name}'s allowance, so there is nothing to approve",
                 gb(current.mb),
-                current.box_name
             ));
         }
-        crate::fleet::set_box_disk_limit(&name, Some(&format!("{}m", current.mb)))?;
+        crate::fleet::set_box_disk_limit(name, Some(&format!("{}m", current.mb)))?;
         "approved"
     } else {
         "denied"
@@ -294,19 +566,19 @@ pub fn decide(rendered: &Ask, approve: bool) -> Result<Ask, String> {
     };
     let body = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
     // The record and its answer under the box's inbox lock (`mailbox::with_inbox_lock`).
-    crate::mailbox::with_inbox_lock(&current.box_name, || {
-        crate::fleet::declared_write(&name, DECISION_FLAG, &body)?;
+    crate::mailbox::with_inbox_lock(name.as_str(), || {
+        crate::fleet::declared_write(name, &format!("{DECISION_FLAG}.{}", current.id), &body)?;
         if let Err(e) = crate::mailbox::send_answer(
-            &current.box_name,
-            "disk",
+            name.as_str(),
+            KIND,
             &current.id,
             state,
             None,
             &record.decided,
         ) {
             eprintln!(
-                "skein: the answer to disk ask {} did not reach {}'s inbox: {e}",
-                current.id, current.box_name
+                "skein: the answer to disk ask {} did not reach {name}'s inbox: {e}",
+                current.id
             );
         }
         Ok(())
@@ -321,11 +593,17 @@ pub fn decide(rendered: &Ask, approve: bool) -> Result<Ask, String> {
 mod tests {
     use super::*;
 
-    /// Plant `body` as `box_name`'s ask, the way the tool writes it.
+    /// File `body` as `box_name`'s ask, a `disk` envelope in its outbox the way the tool writes it,
+    /// every field but `size` and `why` too, and run the copy pass that reads it.
     fn plant(box_name: &str, body: serde_json::Value) {
-        let dir = crate::substrate::box_requests_dir(box_name);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(std::path::Path::new(&dir).join(ASK_FILE), body.to_string()).unwrap();
+        let name = Name::new(box_name).unwrap();
+        let id = body["id"].as_str().unwrap().to_string();
+        let mut inner = body.clone();
+        inner.as_object_mut().unwrap().remove("id");
+        let envelope = serde_json::json!({"schema": 1, "id": id, "kind": KIND,
+                                          "at": body["asked"], "body": inner});
+        assert!(crate::outbox::file_for(&name, &id, envelope.to_string().as_bytes()).unwrap());
+        copy_box(&name).unwrap();
     }
 
     fn asked(id: &str, size: &str) -> serde_json::Value {
@@ -409,10 +687,14 @@ mod tests {
     }
 
     /// **A new ask replaces the old one, and the old one's answer is not the new one's.** And the
-    /// owner's press acts only on the ask the page drew.
+    /// owner's press acts only on the ask the page drew. A box has one open ask: a new one filed
+    /// while one waits replaces it without naming it in `supersedes` (SKEIN-1517, slice 6), the old
+    /// one reads `superseded` in the box's inbox, and a press on it is refused.
     ///
-    /// What would make it fail: `decided_over` applying a record whatever id it names, or `decide`
-    /// not comparing the id and the size with what the box's file says now.
+    /// What would make it fail: `decided_over` applying a record whatever id it names, `decide` not
+    /// comparing the id and the size with skein's copy, or `judge` taking a new ask as
+    /// [`crate::outbox::Take::New`] while another waits (two asks wait, and the old one can be
+    /// approved).
     #[test]
     fn a_new_ask_replaces_the_old_and_is_asked_afresh() {
         let _g = crate::testutil::env_lock();
@@ -441,6 +723,41 @@ mod tests {
             crate::fleet::box_disk_limit(&crate::util::Name::new("web-main").unwrap()),
             Some(10 * 1024)
         );
+
+        // One open ask: a new one while d-0000dddd waits replaces it, unnamed.
+        let mut later = asked("d-0000eeee", "25g");
+        later["asked"] = "2026-10-31T10:05:00Z".into();
+        plant("web-main", later);
+        let now = for_box("web-main").unwrap();
+        assert_eq!(
+            (now.id.as_str(), now.state.as_str()),
+            ("d-0000eeee", "waiting")
+        );
+        let name = Name::new("web-main").unwrap();
+        let told = recorded_answers(&name);
+        let of = |id: &str| {
+            told.iter()
+                .find(|(a, _)| a.request == id)
+                .map(|(a, _)| (a.state.clone(), a.by.clone()))
+        };
+        assert_eq!(
+            of("d-0000dddd"),
+            Some(("superseded".into(), Some("d-0000eeee".into()))),
+            "{told:?}"
+        );
+        assert_eq!(of("d-0000cccc"), Some(("denied".into(), None)));
+        assert_eq!(of("d-0000eeee"), Some(("received".into(), None)));
+        let refused = decide(&rendered("web-main", "d-0000dddd", 20 * 1024), true)
+            .expect_err("the replaced ask was approved");
+        assert!(
+            refused.starts_with("web-main replaced this ask with d-0000eeee at "),
+            "{refused}"
+        );
+        assert_eq!(
+            crate::fleet::box_disk_limit(&name),
+            Some(10 * 1024),
+            "the replaced ask raised the allowance"
+        );
     }
 
     /// **A size that is not a size is never shown, and an ask for no more than the box has is not
@@ -456,7 +773,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
-        plant("web-main", asked("d-0000eeee", "plenty"));
+        plant("web-main", asked("d-0000e0e0", "plenty"));
         assert_eq!(for_box("web-main"), None);
         plant("web-main", asked("d-0000eeee", "8g"));
         let small = for_box("web-main").unwrap();
@@ -471,8 +788,8 @@ mod tests {
         );
     }
 
-    /// **A box's own `state` is thrown away**: an ask whose file says `approved` or `denied`, with no
-    /// host record, reads as waiting and is a row in the decision inbox.
+    /// **A box's own `state` is thrown away**: an ask whose envelope says `approved` or `denied`,
+    /// with no host record, reads as waiting and is a row in the decision inbox.
     ///
     /// What would make it fail: `decided_over`'s `None` arm keeping the file's `state` — the ask
     /// then reads as decided and `open_above` drops it from the inbox.
@@ -484,8 +801,8 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", &fleet);
-        for claimed in ["approved", "denied"] {
-            let mut body = asked("d-0000abab", "20g");
+        for (claimed, id) in [("approved", "d-0000abab"), ("denied", "d-0000baba")] {
+            let mut body = asked(id, "20g");
             body["state"] = claimed.into();
             body["decided"] = "2026-10-31T10:01:00Z".into();
             plant("web-main", body);
@@ -502,6 +819,114 @@ mod tests {
                 "a box that says {claimed:?} left the inbox"
             );
         }
+    }
+
+    /// **A waiting ask is taken back by a withdrawal, and an answered one is not** (§4 of
+    /// `docs/designs/one-outbox.md`): the waiting one reads `withdrawn` in the box's inbox and the
+    /// owner's press on it is refused, naming the withdrawal; a withdrawal of an approved ask is
+    /// refused, saying the allowance stands.
+    ///
+    /// What would make it fail: `reads` not taking a withdrawal of a disk ask (this kind's pass
+    /// leaves it uncopied), `judge` taking a withdrawal of a decided ask, or `decide_locked` not
+    /// reading the end.
+    #[test]
+    fn a_waiting_ask_is_withdrawn_and_an_answered_one_is_not() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        let name = Name::new("web-main").unwrap();
+        let withdraw = |wid: &str, target: &str| {
+            let envelope = serde_json::json!({"schema": 1, "id": wid, "kind": "withdraw",
+                                              "at": "2026-10-31T10:09:00Z", "withdraws": target});
+            crate::outbox::file_for(&name, wid, envelope.to_string().as_bytes()).unwrap();
+            copy_box(&name).unwrap();
+        };
+        plant("web-main", asked("d-0000a1a1", "20g"));
+        withdraw("x-0000a1a1", "d-0000a1a1");
+        let told = recorded_answers(&name);
+        assert_eq!(
+            told.iter()
+                .find(|(a, _)| a.request == "d-0000a1a1")
+                .map(|(a, _)| (a.state.as_str(), a.by.as_deref())),
+            Some(("withdrawn", Some("x-0000a1a1"))),
+            "{told:?}"
+        );
+        assert_eq!(for_box("web-main"), None, "a withdrawn ask is still shown");
+        let refused = decide(&rendered("web-main", "d-0000a1a1", 20 * 1024), true)
+            .expect_err("a withdrawn ask was approved");
+        assert!(
+            refused.starts_with("web-main withdrew this ask at "),
+            "{refused}"
+        );
+
+        plant("web-main", asked("d-0000b2b2", "20g"));
+        decide(&rendered("web-main", "d-0000b2b2", 20 * 1024), true).expect("approved");
+        withdraw("x-0000b2b2", "d-0000b2b2");
+        let why = crate::outbox::refused("web-main")
+            .into_iter()
+            .find(|(id, _, _)| id == "x-0000b2b2")
+            .map(|(_, r, _)| (r.queue, r.why));
+        let (queue, why) = why.expect("the late withdrawal was taken");
+        assert_eq!(queue, "withdraw");
+        assert!(
+            why.starts_with("disk ask d-0000b2b2 was already approved at ")
+                && why.ends_with("an answered disk ask cannot be taken back"),
+            "{why}"
+        );
+        assert_eq!(crate::fleet::box_disk_limit(&name), Some(20 * 1024));
+    }
+
+    /// **An ask a box started before slice 6 wrote in its package drop-box is carried into its
+    /// outbox once, as the tool now files it**, and the box's own `state` in it is dropped on the
+    /// way. The old file stays for the old tool to list.
+    ///
+    /// What would make it fail: `carry_old_ask` not reading the old file (nothing is listed), filing
+    /// it again once skein holds its id (a rewrite the box is told of), or carrying the box's
+    /// `state`.
+    #[test]
+    fn an_ask_filed_the_old_way_is_carried_into_the_outbox_once() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        let dir = std::path::PathBuf::from(crate::substrate::box_requests_dir("web-main"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut old = asked("d-0000c3c3", "20g");
+        old["state"] = "approved".into();
+        std::fs::write(dir.join(ASK_FILE), old.to_string()).unwrap();
+
+        copy_every_box();
+        let ask = for_box("web-main").expect("the old ask was not carried");
+        assert_eq!(
+            (ask.id.as_str(), ask.mb, ask.state.as_str()),
+            ("d-0000c3c3", 20 * 1024, "waiting")
+        );
+        let filed: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(
+                std::path::Path::new(&crate::outbox::box_outbox_dir("web-main"))
+                    .join("d-0000c3c3.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            filed["body"],
+            serde_json::json!({"size": "20g", "why": "the index is 14G"})
+        );
+        assert!(dir.join(ASK_FILE).exists(), "the old tool's file was taken");
+
+        let outbox = std::path::PathBuf::from(crate::outbox::box_outbox_dir("web-main"));
+        std::fs::remove_file(outbox.join("d-0000c3c3.json")).unwrap();
+        copy_every_box();
+        assert!(
+            !outbox.join("d-0000c3c3.json").exists(),
+            "an ask skein holds was carried again"
+        );
     }
 
     /// The inbox's figures, as the owner approved the row.

@@ -3,10 +3,10 @@
 use super::*;
 use std::os::unix::fs::OpenOptionsExt;
 
-/// The three queues a box writes into, each with a record of the shape its reader keeps, so that a
-/// file left out below was left out for how it was put there and not for what it says. Questions
-/// are filed in the box's outbox now (SKEIN-1517), which is read by the same rules.
-const QUEUES: [(&str, &str); 3] = [
+/// The queues a box writes into, each with a record of the shape its reader keeps, so that a file
+/// left out below was left out for how it was put there and not for what it says. Questions and
+/// disk asks are filed in the box's outbox now (SKEIN-1517), which is read by the same rules.
+const QUEUES: [(&str, &str); 4] = [
     (
         "substrate",
         r#"{"id":"ID","kind":"apt","packages":["tmux"],"asked":"2026-10-30T12:00:00Z"}"#,
@@ -18,6 +18,10 @@ const QUEUES: [(&str, &str); 3] = [
     (
         "outbox",
         r#"{"schema":1,"id":"ID","kind":"question","at":"2026-10-30T12:00:00Z","body":{"question":"keep the table?","options":[]}}"#,
+    ),
+    (
+        "disk",
+        r#"{"schema":1,"id":"ID","kind":"disk","at":"2026-10-30T12:00:00Z","body":{"size":"20g","why":"the index is 14G"}}"#,
     ),
 ];
 
@@ -44,7 +48,7 @@ fn a_box_cannot_make_the_queue_read_anything_but_its_own_files(queue: &str, shap
     let fleet = Fleet::make_on_volume(&format!("dropbox-{queue}"));
     let volume = fleet.volume.clone().expect("this fleet is on a volume");
     let drop_box = match queue {
-        "outbox" => fleet.fleet_root.join(".skein/outbox/web-main"),
+        "outbox" | "disk" => fleet.fleet_root.join(".skein/outbox/web-main"),
         _ => fleet
             .fleet_root
             .join(format!(".skein/{queue}/requests/web-main")),
@@ -114,6 +118,19 @@ cat "$3" >/dev/null 2>&1 && echo "THE BOX CAN READ $3" || echo "the box cannot r
                     .map(|v| v.into_iter().map(|r| (r.id, r.box_name)).collect()),
                 "gitgate" => skein::gitgate::list(&sandbox)
                     .map(|v| v.into_iter().map(|r| (r.id, r.box_name)).collect()),
+                // Every ask skein took from each box `list` lists, not only the one that waits:
+                // a box has one open ask, so a file the reader should never have read would hide
+                // behind the ask filed after it.
+                "disk" => skein::diskask::list(&sandbox).map(|v| {
+                    v.into_iter()
+                        .flat_map(|r| {
+                            skein::outbox::copied(&r.box_name)
+                                .into_iter()
+                                .filter(|c| c.envelope.kind == "disk")
+                                .map(move |c| (c.envelope.id, r.box_name.clone()))
+                        })
+                        .collect()
+                }),
                 _ => skein::asks::list(&sandbox)
                     .map(|v| v.into_iter().map(|r| (r.id, r.box_name)).collect()),
             };
@@ -154,7 +171,7 @@ cat "$3" >/dev/null 2>&1 && echo "THE BOX CAN READ $3" || echo "the box cannot r
     // record under a new id.
     fs::remove_file(drop_box.join("planted.json")).unwrap();
     let control = match queue {
-        "outbox" => "planted-again",
+        "outbox" | "disk" => "planted-again",
         _ => "planted",
     };
     fs::write(
@@ -189,5 +206,13 @@ fn a_box_cannot_make_the_git_write_queue_read_anything_but_its_own_files() {
 #[test]
 fn a_box_cannot_make_the_ask_queue_read_anything_but_its_own_files() {
     let (queue, shape) = QUEUES[2];
+    a_box_cannot_make_the_queue_read_anything_but_its_own_files(queue, shape);
+}
+
+/// The disk ask's row, read from the outbox by `diskask::list` (SKEIN-1517, slice 6), and listed
+/// as every ask skein took from the box, since a box's later ask replaces its earlier one.
+#[test]
+fn a_box_cannot_make_the_disk_ask_queue_read_anything_but_its_own_files() {
+    let (queue, shape) = QUEUES[3];
     a_box_cannot_make_the_queue_read_anything_but_its_own_files(queue, shape);
 }

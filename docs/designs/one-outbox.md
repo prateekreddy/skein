@@ -1,9 +1,10 @@
 # One outbox, one inbox
 
 SKEIN-1517, a Phase 2 foundation. Written against master `9d8b6f1b` on 2026-12-15. The owner
-answered its five questions the same day (§5), so they read as decided. Slices 1 to 5 are built:
-questions, permission prompts and rule asks are in the outbox, and withdraw and supersede cover
-questions and permission prompts (§3 says what each built). Slices 6 to 8 are not started.
+answered its five questions the same day (§5), so they read as decided. Slices 1 to 6 are built:
+questions, permission prompts, rule asks and disk asks are in the outbox, and withdraw and
+supersede cover questions, permission prompts and disk asks (§3 says what each built). Slices 7
+and 8 are not started.
 
 The item asks for four things. Each box gets an outbox that only it writes. Each box gets a
 read-only inbox whose answers are typed and name the request they answer. Each box gets a signal
@@ -84,7 +85,7 @@ Each place below is a contract written as prose and read back with a regex:
    sentence: `re.search(r"[Rr]equest (\S+) is ", done.stdout)` (`src/plugin/bin/skein-mcp:1848`).
    If that sentence is ever reworded, every request reports "not recorded".
 4. Both directions were written as sentences, now `format!("{} request {id}, {outcome}", a.queue)`
-   (`src/mailbox.rs:492`), so a reword of the owner's wording was a protocol change. Slice 1 made
+   (`src/mailbox.rs:530`), so a reword of the owner's wording was a protocol change. Slice 1 made
    the fields the protocol and the sentence only what a person reads.
 
 The screen grammar (`signals::classify_claude`) and the last-message reading
@@ -420,6 +421,18 @@ the inbox.
 answer. A new real-bwrap row for the disk ask, which has none today.
 *Sabotage*: approve against the box's file instead of the copy. A size the box rewrote after the
 render is the one granted.
+Built: the judge `diskask::judge`, dispatched from `inbox::copy_box`, and a kind-scoped pass,
+`diskask::copy_every_box`, for the Inbox and the press. One open ask is `outbox::Take::Supersedes`:
+a judge that ends a request its envelope does not name, recorded as `superseded` like a named
+supersede; the tool names the waiting ask too, so two asks in one second are copied in order. The
+owner's answer is kept per ask (`disk-ask.<id>` in declared state, the old single `disk-ask` still
+read for the ask it names), so every answer can be put back in the inbox. The inbox answers are
+`disk` `received | approved | denied | withdrawn | superseded | refused`. A withdrawal of an
+answered ask is refused: a raised allowance is not taken back that way. `diskask::for_box`, which
+the signal file's `disk_ask` and the Inbox read, reads skein's copies. A running box started before
+this slice keeps its tool and asks in `disk-allowance`; `diskask::carry_old_ask` files that ask into
+its outbox once and leaves the file for the old tool to list. The sabotage as run: `decide` reading
+the box's file is refused as a change, since the press still compares the size.
 
 **Slice 7. Packages, restart and measure** (required). The sudo shim and `skein_request_package`
 write `package` envelopes. The courtesy write-back into the box's file goes, and so does the

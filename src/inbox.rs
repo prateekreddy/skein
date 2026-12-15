@@ -16,8 +16,8 @@
 //! the doer is the write. An inbox that already holds an answer is left alone, so the pass is free
 //! when nothing is lost.
 //!
-//! An answer in an inbox that no record names is not removed: the disk ask keeps only its latest
-//! record, and an answer the box already read is not the pass's to take back.
+//! An answer in an inbox that no record names is not removed: an answer the box already read is not
+//! the pass's to take back.
 
 use crate::util::Name;
 
@@ -56,7 +56,8 @@ fn refused_envelopes(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> 
 
 /// **Copy what is new in one box's outbox, judging every kind skein reads there** (SKEIN-1517):
 /// a question and its withdrawal by `asks`, a permission prompt and its withdrawal by `permask`, a
-/// rule ask by `box_rules`, and anything else refused, since no kind reads it. What a box started
+/// rule ask by `box_rules`, a disk ask and its withdrawal by `diskask`, and anything else refused,
+/// since no kind reads it. What a box started
 /// before the outbox filed in its old drop-box is carried first, by each kind. A withdrawal is
 /// judged by the kind of the request it names; one that names nothing skein holds goes to `asks`,
 /// which refuses it. Then each rewrite is told once, and each settled envelope's file goes seven
@@ -65,6 +66,7 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
     crate::asks::carry_old_questions(box_name);
     crate::permask::carry_old_prompts(box_name);
     crate::box_rules::carry_old_asks(box_name);
+    crate::diskask::carry_old_ask(box_name);
     let name = box_name.as_str();
     let mut questions = crate::asks::Judge::default();
     let pass = crate::outbox::copy_box(box_name, |env| {
@@ -72,6 +74,8 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
             crate::permask::judge(name, env)
         } else if crate::box_rules::reads(name, env) {
             crate::box_rules::judge(name, env)
+        } else if crate::diskask::reads(name, env) {
+            crate::diskask::judge(name, env)
         } else if env.kind == "question" || env.kind == "withdraw" {
             questions.judge(name, env)
         } else {
@@ -87,6 +91,7 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
     let settled = |env: &crate::outbox::Envelope| match env.kind.as_str() {
         crate::permask::KIND => crate::permask::settled(name, env),
         crate::box_rules::KIND => crate::box_rules::settled(name, env),
+        crate::diskask::KIND => crate::diskask::settled(name, env),
         _ => crate::asks::settled(name, env),
     };
     if let Err(e) = crate::outbox::delete_settled(box_name, chrono::Utc::now(), settled) {
