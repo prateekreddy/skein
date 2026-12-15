@@ -5,7 +5,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On, SessionMessage } from 'claude-code'
 
-import { agent, claimed, HOME, IN_BOX, OUTBOX, OWN_RULES, OWNER_RULES, RULE_ASKS, RULES, STATE, start, WATCH, world } from './world'
+import { agent, claimed, HOME, IN_BOX, OUTBOX, OWN_RULES, OWNER_RULES, RULES, STATE, start, WATCH, world } from './world'
 import type { World } from './world'
 
 const CLAIM = 'mcp__plugin_sync_sync__claim'
@@ -321,7 +321,7 @@ test('/skein-rule-review asks the agent to review the rules, with every active o
   expect(w.prompts[0]).toContain('- never push to main (o-1, set by the owner)')
 })
 
-/** Every rule ask filed in the box's outbox, or in `dir`, by file name; a name being written is not filed. */
+/** Every rule ask filed in the box's outbox, by file name; a name being written is not filed. */
 function filed(w: World, dir = OUTBOX): Map<string, Record<string, unknown>> {
   const out = new Map<string, Record<string, unknown>>()
   for (const [k, v] of w.files) {
@@ -403,32 +403,21 @@ test("a session's start files the asks the outbox lacks: the waiting ones and th
   expect(filed(w).get('p-today.json')).toMatchObject({ id: 'p-today', kind: 'rule', body: { before: [{ id: 'o-1', text: 'never push on Fridays' }] } })
 })
 
-// SKEIN-1664. Watched: with the start's refile keeping every ask, p-old (answered two days ago)
-// stayed filed; with it keeping only the waiting ones, p-today was gone; with the drop-box not
-// emptied first, the stray file stayed.
-test("a box started before it had an outbox files its asks in its old drop-box, again at each start", async ($, on) => {
+// SKEIN-1517. What would fail it: `askDir` falling back to the old drop-box, which files both asks
+// there.
+test('a box with no outbox it can write files no ask, and keeps each in its log', async ($, on) => {
   const w = world(on, IN_BOX)
   w.outbox = false
   mock.clock(on, { now: NOW })
   const ask = (id: string) => line({ op: 'propose', id, change: 'retract', ids: ['o-1'], reason: 'why', at: '2026-10-25T00:00:00Z' })
-  w.files.set(OWN_RULES, ask('p-wait') + ask('p-today') + ask('p-old'))
-  w.files.set(
-    OWNER_RULES,
-    line({ op: 'add', id: 'o-1', text: 'never push on Fridays', at: '2026-10-01T00:00:00Z' }) +
-      line({ op: 'decline', proposal: 'p-today', at: '2026-10-30T08:00:00Z' }) +
-      line({ op: 'decline', proposal: 'p-old', at: '2026-10-28T08:00:00Z' }),
-  )
-  w.files.set(`${RULE_ASKS}/p-gone.json`, '{}')
+  w.files.set(OWN_RULES, ask('p-wait'))
+  w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', text: 'never push on Fridays', at: '2026-10-01T00:00:00Z' }))
 
   await start($)
+  await $.tool.call({ tool: 'mcp__skein__remember_rule', rule: 'run clippy before pushing', scope: 'repo' })
 
-  expect([...filed(w, RULE_ASKS).keys()].sort()).toEqual(['p-today.json', 'p-wait.json'])
-  expect(filed(w, RULE_ASKS).get('p-wait.json')).toMatchObject({
-    shape: 'rule-ask-1',
-    id: 'p-wait',
-    before: [{ id: 'o-1', text: 'never push on Fridays' }],
-  })
-  expect(filed(w).size).toBe(0)
+  expect(records(w, OWN_RULES)).toHaveLength(2)
+  expect([...w.files.keys()].filter(k => k.endsWith('.json'))).toEqual([])
 })
 
 // Watched: with `askDir` ignoring a missing SKEIN_BOX, the ask was filed under `requests//rule`.

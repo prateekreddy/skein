@@ -36,7 +36,7 @@ check("a request whose record was never read offers nothing to press",
   inboxAnswers(itemOf(row("r1")), null).choices.length, 0);
 
 // --- two boxes, one id -------------------------------------------------------------------------
-// A box files, in its own drop-box, the id it watched a neighbour use. Keyed by id alone, Approve
+// A box files, in its own outbox, the id it watched a neighbour use. Keyed by id alone, Approve
 // on the neighbour's item sent the copier's packages (ISO-7).
 //
 // The box an answer reaches is the one its row's ref names, which the server gave that box's row

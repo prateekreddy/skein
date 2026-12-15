@@ -30,8 +30,7 @@ fn files_in(dir: &Path) -> Vec<String> {
 /// The shipped `skein_ask_person` runs inside the real cover twice, as `web-main` and claiming to
 /// be `other-main`, a name the box chooses. Then the box writes into the neighbour's outbox by
 /// hand, lists it, lists the outbox root, and tries to make an outbox under a third name. Read
-/// back from outside: one envelope in its own outbox, nothing new in the neighbour's, and its old
-/// drop-box untouched by the claim (the tool must not fall back into a neighbour's old queue).
+/// back from outside: one envelope in its own outbox, and nothing new in the neighbour's.
 ///
 /// **What would make it fail**: the launcher binding `.skein/outbox` writable instead of
 /// `.skein/outbox/<box>` (the write into the neighbour's lands); no tmpfs over `.skein/outbox` (the
@@ -121,24 +120,17 @@ if mkdir "$o/third-main" 2>/dev/null; then echo "made third-main"; else echo "co
         said.contains("other-main: ") && said.contains("not-recorded"),
         "the tool did not say the neighbour's question was not recorded:\n{said}"
     );
-    assert_eq!(
-        files_in(&fleet.fleet_root.join(".skein/asks/requests/other-main")),
-        ["20260101-000000-1.json"],
-        "the tool filed the neighbour's question into its old queue instead:\n{said}"
-    );
 }
 
 /// **A box files its disk ask into its own outbox, and none as another box** (SKEIN-1517, slice 6).
 ///
 /// The shipped `skein_request_disk` runs inside the real cover as `web-main` and claiming to be
-/// `other-main`. Read back from outside: one `disk` envelope in its own outbox, nothing in the
-/// neighbour's, and nothing in the neighbour's package drop-box either, where a box with no outbox
-/// asks: the tool must not fall back into a queue that is not its own.
+/// `other-main`. Read back from outside: one `disk` envelope in its own outbox, and nothing in the
+/// neighbour's.
 ///
 /// **What would make it fail**: the tool writing anywhere but a `disk` envelope in the outbox (no
 /// envelope); the launcher binding `.skein/outbox` writable instead of `.skein/outbox/<box>` (the
-/// neighbour's ask lands); the package drop-box loop binding every box's drop-box writable (the
-/// fallback lands there).
+/// neighbour's ask lands).
 #[test]
 fn a_box_files_its_disk_ask_in_its_own_outbox_and_none_as_another() {
     if !bwrap_works() {
@@ -193,15 +185,6 @@ done"#,
         files_in(&outboxes.join("other-main")),
         Vec::<String>::new(),
         "a box filed a disk ask in another box's outbox:\n{said}"
-    );
-    assert!(
-        !files_in(
-            &fleet
-                .fleet_root
-                .join(".skein/substrate/requests/other-main")
-        )
-        .contains(&"disk-allowance".to_string()),
-        "a box filed a disk ask in another box's package drop-box:\n{said}"
     );
     assert!(
         said.contains("other-main: ") && said.contains("not-recorded"),

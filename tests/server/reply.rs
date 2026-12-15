@@ -296,12 +296,12 @@ fn a_ref_is_never_given_twice_across_a_restart() {
 #[test]
 fn two_answers_to_one_question_sent_at_once_one_counts_and_the_other_hears_the_first() {
     let home = fresh_home("reply-race");
-    let queue = fleet_root_in(&home).join(".skein/asks/requests/web-main");
+    let queue = fleet_root_in(&home).join(".skein/outbox/web-main");
     std::fs::create_dir_all(&queue).unwrap();
     std::fs::write(
         queue.join("q-3ace0001.json"),
-        r#"{"id":"q-3ace0001","box":"web-main","question":"staging or the stub?",
-            "options":["Staging","The stub"],"asked":"2026-12-15T10:00:00Z"}"#,
+        r#"{"schema":1,"id":"q-3ace0001","kind":"question","at":"2026-12-15T10:00:00Z",
+            "body":{"question":"staging or the stub?","options":["Staging","The stub"]}}"#,
     )
     .unwrap();
     let (_kid, addr) = serve(&home);

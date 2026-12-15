@@ -1,7 +1,7 @@
 // A box's ask for a bigger disk allowance, decided in the Inbox at /next, against the real server
-// reading a real drop-box (SKEIN-1425, moved to /next by SKEIN-1634).
+// reading a real outbox (SKEIN-1425, moved to /next by SKEIN-1634).
 //
-// The box wrote one file, `disk-allowance`, into its own package drop-box: a size and a reason. The
+// The box filed one `disk` envelope in its own outbox: a size and a reason. The
 // Inbox lists it as "asks for 20 GB disk (now 10 GB, …)" from the box, the reason as plain text
 // beside it, with Approve and Deny as its answers. Approve raises the box's allowance at once — the
 // same setting the box-settings field writes — the box's inbox gets the approved line, and the
@@ -32,13 +32,14 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));
   fs.writeFileSync(path.join(home, "repos.json"), "[]");
-  // The box's ask, where `diskask` reads it: its own package drop-box, one file by one name.
-  const dropBox = path.join(fleet, ".skein", "substrate", "requests", BOX);
-  fs.mkdirSync(dropBox, { recursive: true });
-  fs.writeFileSync(path.join(dropBox, "disk-allowance"), JSON.stringify({
-    id: ID, size: "20g", why: "the search index is <b>14G</b> and grows", asked: "2026-10-31T10:00:00Z",
+  // The box's ask, where `diskask` reads it: a `disk` envelope in its own outbox.
+  const outbox = path.join(fleet, ".skein", "outbox", BOX);
+  fs.mkdirSync(outbox, { recursive: true });
+  fs.writeFileSync(path.join(outbox, `${ID}.json`), JSON.stringify({
+    schema: 1, id: ID, kind: "disk", at: "2026-10-31T10:00:00Z",
     // What the box says about itself, which is nobody's answer.
     state: "approved",
+    body: { size: "20g", why: "the search index is <b>14G</b> and grows" },
   }));
   fs.mkdirSync(path.join(fleet, BOX, "tree"), { recursive: true });
   return { root, home, fleet };
@@ -89,7 +90,7 @@ try {
   await page.locator("#nav-inbox").click();
   const row = page.locator("#inboxlist .qrow", { has: page.locator(".tag", { hasText: "Disk" }) });
   const detail = page.locator("#inboxdetail");
-  // **What would make this fail:** the ask not read from the box's drop-box, a box's own `state`
+  // **What would make this fail:** the ask not read from the box's outbox, a box's own `state`
   // believed, or the row not one of the Inbox's items.
   check("the Inbox lists the box's disk ask, its own `approved` notwithstanding",
     await until(async () => (await row.count()) === 1), true);

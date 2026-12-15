@@ -3,8 +3,8 @@
 # `.mcp.json` (box-plugin.md §2.3, SKEIN-1059).
 #
 # It runs INSIDE the box, as the box's uid, and its whole reach is the box's own reach. It holds no
-# token and opens no socket: it reads a handful of files, writes into the box's own request
-# drop-boxes, and answers on stdin/stdout. Four tools read:
+# token and opens no socket: it reads a handful of files, writes into the box's own outbox, and
+# answers on stdin/stdout. Four tools read:
 #
 #   skein_resources   what this box is using and what skein asks it to give back: the box's signal
 #                     file, `$SKEIN_STATE/signals/resources.json`, as skein wrote it. With `by`, also
@@ -14,10 +14,10 @@
 #                     output on lines of their own. It never offers to stop anything: the kernel's
 #                     limits are the ceiling, and this is only how the agent sees what it is holding.
 #                     With `restart`, it also writes the box's one ask about itself: restart me onto
-#                     the rolled-out versions once this turn ends (SKEIN-1372), into its own
-#                     package drop-box. With `measure: "disk"`, the file there that has skein
-#                     measure the box's disk at its next look (SKEIN-1870); `skein_clean` writes it
-#                     too, after a removal.
+#                     the rolled-out versions once this turn ends (SKEIN-1372), a `restart`
+#                     envelope in its outbox. With `measure: "disk"`, a `measure` envelope there
+#                     that has skein measure the box's disk at its next look (SKEIN-1870);
+#                     `skein_clean` files it too, after a removal.
 #   skein_top         the old name of `skein_resources` with `by` (SKEIN-1611): the same listing on
 #                     its own, and a line pointing at the new name. It answers for one release.
 #   skein_repo        this box's repo's boxes, each with its worktrees and their branches, lane
@@ -33,7 +33,7 @@
 #                     which is how the hooks module's band and compaction keeper read it
 #                     (SKEIN-1362, SKEIN-1364).
 #
-# and four ask (SKEIN-1061, SKEIN-1425), each into the box's own drop-box and nowhere else:
+# and four ask (SKEIN-1061, SKEIN-1425), each into the box's own outbox and nowhere else:
 #
 #   skein_request_package  `box-session.sh --request-package`, the path the sudo shim takes: one
 #                          `package` envelope in the box's outbox (SKEIN-1517), the same ask from
@@ -42,17 +42,15 @@
 #                          `write` envelope in the box's outbox (SKEIN-1517, slice 8).
 #   skein_ask_person       one `question` envelope in `<fleet root>/.skein/outbox/<box>/`, a question
 #                          for the fleet's owner, answered from the cockpit into the box's inbox
-#                          (SKEIN-1517). A box started before the outbox existed files into
-#                          `.skein/asks/requests/<box>/`, which skein moves into the outbox.
+#                          (SKEIN-1517).
 #   skein_request_disk     one `disk` envelope in the box's outbox: a bigger disk allowance and why
 #                          (SKEIN-1517). One open ask per box, so a new ask replaces the one still
 #                          waiting; the owner approves or denies it in the cockpit
-#                          (`src/diskask.rs`). A box started before the outbox existed writes one
-#                          file, `disk-allowance`, in its package drop-box, which skein carries.
+#                          (`src/diskask.rs`).
 #
 # Each of the three refuses a box's sixth waiting request in its queue (`CAP`), and a question is at
 # most 2 KB, text and options together (`MAX_ASK_BYTES`). The cap is the tool's courtesy to the
-# agent; the cockpit enforces its own (`asks::list`), because a box can write its drop-box without
+# agent; the cockpit enforces its own (`asks::list`), because a box can write its outbox without
 # this file.
 #
 # Two rules carry the security of this file, and each has a test that fails without it
@@ -129,10 +127,6 @@ REQUEST_ID = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._-]{1,64}$")
 
 # A disk ask's reason, at most, in bytes: `diskask::MAX_WHY`, which does not show a longer one.
 MAX_DISK_WHY = 300
-# The disk ask's one file in the package drop-box of a box started before its outbox existed:
-# `diskask::ASK_FILE`.
-DISK_ASK_FILE = "disk-allowance"
-
 # Tests only: the directory standing in for `/`, so `/proc` and `/sys` can be a fake tree. It moves
 # nothing a box cannot already read.
 ROOT = os.environ.get("SKEIN_TOOLS_FAKE_ROOT", "")
@@ -227,7 +221,7 @@ def own_waiting(kind):
     answers = inbox_answers()
     rows = sorted(
         (str(r.get("asked", "")), rid)
-        for rid, r in own_requests(kind, None, envelope_refusals(answers))
+        for rid, r in own_requests(kind, envelope_refusals(answers))
         if answer_for(kind, rid, answers)[1] in (None, "received")
     )
     return [rid for _, rid in rows]
@@ -235,42 +229,18 @@ def own_waiting(kind):
 
 def file_self_ask(kind, letter, body):
     """File a restart or measure ask in this box's outbox (SKEIN-1517, slice 7), unless one waits
-    already: (its id, whether it was written), or (None, False) when it could not be. A box started
-    before it had an outbox asks the old way, with one file in its package drop-box
-    (`OLD_SELF_ASK`), which skein carries into its outbox."""
+    already: (its id, whether it was written), or (None, False) when it could not be."""
     outbox = own_outbox()
-    if outbox is None:
+    if outbox is None or not (os.path.isdir(outbox) and os.access(outbox, os.W_OK)):
         return None, False
-    if os.path.isdir(outbox) and os.access(outbox, os.W_OK):
-        waiting = own_waiting(kind)
-        if waiting:
-            return waiting[-1], False
-        rid = letter + "-" + os.urandom(4).hex()
-        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        if not write_envelope(outbox, rid, {"schema": 1, "id": rid, "kind": kind, "at": at, "body": body}):
-            return None, False
-        return rid, True
-    d = own_queue("substrate")
-    if d is None or not os.access(d, os.W_OK):
+    waiting = own_waiting(kind)
+    if waiting:
+        return waiting[-1], False
+    rid = letter + "-" + os.urandom(4).hex()
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if not write_envelope(outbox, rid, {"schema": 1, "id": rid, "kind": kind, "at": at, "body": body}):
         return None, False
-    name = OLD_SELF_ASK[kind]
-    tmp = os.path.join(d, ".tmp.%s.%d" % (name, os.getpid()))
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
-        os.replace(tmp, os.path.join(d, name))
-    except OSError:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        return None, False
-    return name, True
-
-
-# The file a box started before its outbox existed asks with, by kind, in its package drop-box
-# (`fleet::versions::restart_request_path`, `fleet::measure_request_path`). Its presence is the ask.
-OLD_SELF_ASK = {"restart": "restart-when-idle", "measure": "measure-disk"}
+    return rid, True
 
 
 def ask_measure():
@@ -305,15 +275,6 @@ def own_resources(args):
         return {"error": "no-box-name"}
     outbox = own_outbox()
     if restart == "cancel":
-        if not (os.path.isdir(outbox) and os.access(outbox, os.W_OK)):
-            # A box started before it had an outbox asked with a file, and takes it back by
-            # removing it, which skein reads as a withdrawal.
-            d = own_queue("substrate")
-            try:
-                os.unlink(os.path.join(d, OLD_SELF_ASK["restart"]))
-            except OSError:
-                pass
-            return reply(dict(read_signals(), restart="not-asked"), "skein: the restart ask is withdrawn.")
         waiting = own_waiting("restart")
         withdrawn = []
         for rid in waiting:
@@ -1617,19 +1578,15 @@ def clean(args):
 # skein_requests
 # ------------------------------------------------------------------------------------------------
 
-# The two queues a box files into (`substrate_dir` and `gitgate_dir` in `box-session.sh`), and the
-# fields of each that are the ASK. `state`, `decided` and anything else are not carried over.
+# The kinds `skein_requests` lists, and the fields of each that are the ASK. `state`, `decided`
+# and anything else are not carried over. `restart` and `measure` are skein's to carry out, not the
+# owner's to answer, so they are not listed; `skein_resources` reads them to file one at a time.
 QUEUES = (
-    ("package", "substrate", ("kind", "packages")),
-    ("write", "gitgate", ("repo", "reason")),
-    ("question", "asks", ("question", "options")),
-    ("disk", "substrate", ("size", "why")),
+    ("package", ("kind", "packages")),
+    ("write", ("repo", "reason")),
+    ("question", ("question", "options")),
+    ("disk", ("size", "why")),
 )
-
-# The kinds a box files as envelopes in its outbox, which `own_requests` reads there.
-# `restart` and `measure` are skein's to carry out, not the owner's to answer, so `skein_requests`
-# does not list them (`QUEUES`); `skein_resources` reads them to file one at a time.
-OUTBOX_KINDS = ("question", "disk", "package", "write", "restart", "measure")
 
 
 def inbox_answers():
@@ -1722,25 +1679,12 @@ def answer_for(queue, request_id, answers):
     return None, None, None
 
 
-def own_queue(queue):
-    """This box's own drop-box in one queue, or None when `$SKEIN_BOX` is not a box name.
-
-    The name only chooses which directory to try. What makes it this box's is the mount: the
-    launcher binds this one directory read-write and every other box's read-only, so a name that is
-    not this box's is a write that fails.
-    """
-    box = os.environ.get("SKEIN_BOX", "")
-    if not BOX_NAME.match(box) or ".." in box:
-        return None
-    fleet = os.environ.get("SKEIN_FLEET_ROOT") or "/boxes"
-    return os.path.join(fleet, ".skein", queue, "requests", box)
-
-
 def own_outbox():
     """This box's outbox (SKEIN-1517), or None when `$SKEIN_BOX` is not a box name.
 
-    As for `own_queue`, the name only chooses the directory. The launcher hides every other box's
-    outbox and binds this one alone writable, so a name that is not this box's finds nothing there.
+    The name only chooses the directory. What makes it this box's is the mount: the launcher hides
+    every other box's outbox and binds this one alone writable, so a name that is not this box's
+    finds nothing there.
     """
     box = os.environ.get("SKEIN_BOX", "")
     if not BOX_NAME.match(box) or ".." in box:
@@ -1769,88 +1713,50 @@ def read_dir_json(d):
     return out
 
 
-def own_requests(kind, queue, refused=()):
+def own_requests(kind, refused=()):
     """This box's requests of one kind, as (id, request), each request carrying `asked`.
 
-    A question, a disk ask, a package request or a write request is an envelope in the box's
-    outbox, read here in the old drop-box's shape, and also any still in the old drop-box: a box
-    started before the outbox existed files there, and skein moves or carries those into the outbox
-    within seconds. An envelope's id is its file's name, as skein reads it. `refused` is the ids
-    skein refused before it read their kind
-    (`envelope_refusals`), which are not requests of any kind.
+    Each is an envelope in the box's outbox, read here as its body with its id and `asked`. An
+    envelope's id is its file's name, as skein reads it. `refused` is the ids skein refused before
+    it read their kind (`envelope_refusals`), which are not requests of any kind.
     """
     rows = []
-    seen = set()
-    if kind in OUTBOX_KINDS:
-        for name, env in read_dir_json(own_outbox()):
-            rid = name[: -len(".json")]
-            # A file skein cannot read by its name is never a request: `unreadable_envelopes`
-            # lists it, and it waits for nothing. Nor is an envelope skein refused unread.
-            if env.get("kind") != kind or not REQUEST_ID.fullmatch(rid) or rid in refused:
-                continue
-            body = env.get("body") if isinstance(env.get("body"), dict) else {}
-            seen.add(rid)
-            row = dict(body, id=rid, asked=str(env.get("at", "")))
-            # A package envelope names its manager; the row has always called it `kind`.
-            if kind == "package":
-                row["kind"] = body.get("manager", "")
-                row.pop("manager", None)
-            rows.append((rid, row))
-    # The old disk ask is one file by one name in the package drop-box, beside the package requests.
-    # A restart or measure ask has no old queue of `<id>.json` files (`queue` None).
-    if queue is None:
-        old = []
-    elif kind == "disk":
-        old = [(DISK_ASK_FILE, own_disk_ask())]
-    else:
-        old = read_dir_json(own_queue(queue))
-    for name, r in old:
-        if r is None:
+    for name, env in read_dir_json(own_outbox()):
+        rid = name[: -len(".json")]
+        # A file skein cannot read by its name is never a request: `unreadable_envelopes` lists it,
+        # and it waits for nothing. Nor is an envelope skein refused unread.
+        if env.get("kind") != kind or not REQUEST_ID.fullmatch(rid) or rid in refused:
             continue
-        rid = drop_box_id(kind, name, r)
-        if rid is not None and rid not in seen:
-            rows.append((rid, r))
+        body = env.get("body") if isinstance(env.get("body"), dict) else {}
+        row = dict(body, id=rid, asked=str(env.get("at", "")))
+        # A package envelope names its manager; the row has always called it `kind`.
+        if kind == "package":
+            row["kind"] = body.get("manager", "")
+            row.pop("manager", None)
+        rows.append((rid, row))
     return rows
 
 
-def drop_box_id(kind, name, r):
-    """The id skein reads a request in an old drop-box by, or None when skein reads it as none.
-
-    A package or write request goes by its `id` field: skein reads the file into its request and
-    drops one with no id (`substrate::requests_from`, `gitgate::decide::requests_from`). A question
-    in the old drop-box goes by its `id` field when that can be an id, and else by its file's name,
-    as skein moves it into the outbox (`asks::envelope_of_old`); one with neither is not moved.
-    Never `str()` of the field: a number there is no id to skein, so it is none here either.
-    """
-    field = r.get("id")
-    if kind != "question":
-        return field if isinstance(field, str) and field else None
-    if isinstance(field, str) and REQUEST_ID.fullmatch(field):
-        return field
-    stem = name[: -len(".json")]
-    return stem if REQUEST_ID.fullmatch(stem) else None
-
-
-def waiting_in(kind, queue, answers):
+def waiting_in(kind, answers):
     """The ids of this box's requests in one queue that nobody has answered, oldest first.
 
     Answered is the inbox's word, never the file's, as in `requests` below. A question skein has
     `received` still waits; one it `refused` holds no slot.
     """
     rows = []
-    for rid, r in own_requests(kind, queue, envelope_refusals(answers)):
+    for rid, r in own_requests(kind, envelope_refusals(answers)):
         if answer_for(kind, rid, answers)[1] in (None, "received"):
             rows.append((str(r.get("asked", "")), rid))
     return [rid for _, rid in sorted(rows)]
 
 
-def at_cap(kind, queue, replacing=None):
+def at_cap(kind, replacing=None):
     """The refusal for a box that already has `CAP` waiting in this queue, or None.
 
     `replacing` is a waiting request the new one supersedes: it gives up its slot to the new one,
     so it is not counted (§4 of docs/designs/one-outbox.md, flooding).
     """
-    waiting = [rid for rid in waiting_in(kind, queue, inbox_answers()) if rid != replacing]
+    waiting = [rid for rid in waiting_in(kind, inbox_answers()) if rid != replacing]
     if len(waiting) < CAP:
         return None
     # The ending names what frees a slot in THIS queue: the owner answers or dismisses a question,
@@ -1983,8 +1889,8 @@ def requests(_args):
     refusals = envelope_refusals(answers)
     disk_now = disk_ask_now()
     out = []
-    for kind, queue, fields in QUEUES:
-        for rid, r in own_requests(kind, queue, refusals):
+    for kind, fields in QUEUES:
+        for rid, r in own_requests(kind, refusals):
             row = {"queue": kind, "id": rid, "asked": str(r.get("asked", ""))}
             for field in fields:
                 if field in r:
@@ -2103,23 +2009,6 @@ def write_access_now(repo):
     }
 
 
-def own_disk_ask():
-    """The disk ask a box started before its outbox existed wrote in its package drop-box, as its
-    file says it, or None. A link in its place is not an ask."""
-    d = own_queue("substrate")
-    if d is None:
-        return None
-    path = os.path.join(d, DISK_ASK_FILE)
-    try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
-            return None
-        with open(path, encoding="utf-8") as f:
-            r = json.load(f)
-    except (OSError, ValueError):
-        return None
-    return r if isinstance(r, dict) else None
-
-
 # ------------------------------------------------------------------------------------------------
 # skein_request_package, skein_request_write, skein_ask_person
 # ------------------------------------------------------------------------------------------------
@@ -2142,17 +2031,17 @@ def launcher():
     return os.path.join(os.environ.get("SKEIN_FLEET_ROOT") or "/boxes", ".skein", "box-session.sh")
 
 
-def file_through_launcher(kind, queue, argv):
+def file_through_launcher(kind, argv):
     """Run one of the launcher's two filing entry points, and say what it said.
 
     The launcher does the filing, so there is one path per queue: the same validation, the same
-    collapse of a repeated ask, the same drop-box, and the same sentences the shims print. Its exit
+    collapse of a repeated ask, the same outbox, and the same sentences the shims print. Its exit
     codes are its vocabulary: 0 filed (or already asked), 3 refused for the name, 4 not recorded.
     """
     box = os.environ.get("SKEIN_BOX", "")
     if not BOX_NAME.match(box) or ".." in box:
         return {"error": "no-box-name"}
-    refused = at_cap(kind, queue)
+    refused = at_cap(kind)
     if refused is not None:
         return refused
     # The launcher says the id of the request it filed, or found already asked, on a pipe of its
@@ -2214,7 +2103,7 @@ def request_package(args):
         return {"error": "packages-must-be-a-list-of-names"}
     tool = {"apt": "apt-get", "npm": "npm", "playwright": "playwright"}[manager]
     return file_through_launcher(
-        "package", "substrate", ["--request-package", "--why", why.strip(), tool, "install"] + packages
+        "package", ["--request-package", "--why", why.strip(), tool, "install"] + packages
     )
 
 
@@ -2225,7 +2114,7 @@ def request_write(args):
         return {"error": "repo-must-be-owner/name"}
     if not isinstance(why, str):
         return {"error": "why-must-be-text"}
-    return file_through_launcher("write", "gitgate", ["--request-write", repo] + ([why] if why else []))
+    return file_through_launcher("write", ["--request-write", repo] + ([why] if why else []))
 
 
 def parse_mib(value):
@@ -2268,9 +2157,8 @@ def request_disk(args):
             {"error": "why-must-be-one-line"},
             "skein: say why in one line of at most %d bytes." % MAX_DISK_WHY,
         )
-    d = own_queue("substrate")
     outbox = own_outbox()
-    if d is None or outbox is None:
+    if outbox is None:
         return {"error": "no-box-name"}
     # The allowance skein measures this box against, from the signal file skein wrote. When that
     # cannot be read the ask is filed, and the cockpit shows the owner the allowance it has.
@@ -2295,38 +2183,22 @@ def request_disk(args):
     answers = inbox_answers()
     waiting = sorted(
         (str(r.get("asked", "")), rid)
-        for rid, r in own_requests("disk", "substrate", envelope_refusals(answers))
+        for rid, r in own_requests("disk", envelope_refusals(answers))
         if answer_for("disk", rid, answers)[1] in (None, "received")
     )
     before = waiting[-1][1] if waiting else None
     rid = "d-" + os.urandom(4).hex()
     asked = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     # The ask goes into this box's outbox as an envelope (SKEIN-1517), as a question does, and for
-    # `ask_person`'s reasons the outbox is never made here. A box started before the outbox existed
-    # writes its one file in its package drop-box, which skein carries into the outbox.
-    if os.path.isdir(outbox) and os.access(outbox, os.W_OK):
-        envelope = {"schema": 1, "id": rid, "kind": "disk", "at": asked,
-                    "body": {"size": size.strip(), "why": why.strip()}}
-        if before is not None and REQUEST_ID.fullmatch(before):
-            envelope["supersedes"] = before
-        if not write_envelope(outbox, rid, envelope):
-            return {"error": "not-recorded", "queue": outbox}
-    else:
-        if not os.access(d, os.W_OK):
-            return {"error": "not-recorded", "queue": d}
-        body = {"id": rid, "size": size.strip(), "why": why.strip(), "asked": asked}
-        tmp = os.path.join(d, ".tmp." + rid)
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(body, f)
-            # Named only once complete, as a question is: skein reads this file.
-            os.replace(tmp, os.path.join(d, DISK_ASK_FILE))
-        except OSError:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            return {"error": "not-recorded", "queue": d}
+    # `ask_person`'s reasons the outbox is never made here.
+    if not (os.path.isdir(outbox) and os.access(outbox, os.W_OK)):
+        return {"error": "not-recorded", "queue": outbox}
+    envelope = {"schema": 1, "id": rid, "kind": "disk", "at": asked,
+                "body": {"size": size.strip(), "why": why.strip()}}
+    if before is not None and REQUEST_ID.fullmatch(before):
+        envelope["supersedes"] = before
+    if not write_envelope(outbox, rid, envelope):
+        return {"error": "not-recorded", "queue": outbox}
     said = (
         "skein: asked the owner for a %s disk allowance (ask %s). The answer arrives in your inbox, "
         "and skein_requests shows it." % (gib(mb), rid)
@@ -2376,9 +2248,8 @@ def ask_person(args):
             {"error": "too-long", "bytes": size},
             "skein: a question is at most 2 KB and this one is %s KB. Shorten it and ask again." % kb(size),
         )
-    d = own_queue("asks")
     outbox = own_outbox()
-    if d is None or outbox is None:
+    if outbox is None:
         return {"error": "no-box-name"}
     # The question this one replaces (SKEIN-1517): one of this box's own, which skein marks
     # superseded and whose card this one takes while it still waits. Replacing a waiting question
@@ -2386,36 +2257,21 @@ def ask_person(args):
     supersedes = args.get("supersedes", "")
     if not isinstance(supersedes, str) or (supersedes and not REQUEST_ID.fullmatch(supersedes)):
         return reply({"error": "supersedes-must-be-an-id"}, "skein: supersedes is the id of one of your questions, such as q-3f9a2c1d.")
-    if supersedes and supersedes not in [rid for rid, _ in own_requests("question", "asks")]:
+    if supersedes and supersedes not in [rid for rid, _ in own_requests("question")]:
         return reply(
             {"error": "no-such-question", "id": supersedes},
             "skein: you have no question %s to replace. skein_requests lists yours." % supersedes,
         )
-    if supersedes and not (os.path.isdir(outbox) and os.access(outbox, os.W_OK)):
-        return reply(
-            {"error": "no-outbox"},
-            "skein: this box started before it had an outbox, so a question cannot be replaced from it. "
-            "Ask the new question without supersedes.",
-        )
-    refused = at_cap("question", "asks", replacing=supersedes or None)
+    refused = at_cap("question", replacing=supersedes or None)
     if refused is not None:
         return refused
     # The question goes into this box's outbox as an envelope (SKEIN-1517). The launcher made the
     # outbox outside the box and bound it in, and it is never made here: in a box every outbox but
-    # this one's is hidden under a read-only cover, so one that is not there is a box started before
-    # the outbox existed. Such a box still files into its old drop-box, which skein moves into the
-    # outbox. Writability is asked, not assumed, for `request_package`'s reason: `makedirs` succeeds
-    # on a neighbour's directory that exists and is read-only here.
-    if os.path.isdir(outbox) and os.access(outbox, os.W_OK):
-        d = outbox
-    else:
-        outbox = None
-        try:
-            os.makedirs(d, exist_ok=True)
-        except OSError:
-            pass
-        if not os.access(d, os.W_OK):
-            return {"error": "not-recorded", "queue": d}
+    # this one's is hidden under a read-only cover, so making one would only file where skein never
+    # reads. Writability is asked, not assumed: a neighbour's directory can be there and read-only.
+    if not (os.path.isdir(outbox) and os.access(outbox, os.W_OK)):
+        return {"error": "not-recorded", "queue": outbox}
+    d = outbox
     answers = inbox_answers()
     for _ in range(20):
         rid = "q-" + os.urandom(4).hex()
@@ -2425,12 +2281,9 @@ def ask_person(args):
         return {"error": "not-recorded", "queue": d}
     asked = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     ask = {"question": question, "options": options, "recommended": recommended, "item": item}
-    if outbox is not None:
-        body = {"schema": 1, "id": rid, "kind": "question", "at": asked, "body": ask}
-        if supersedes:
-            body["supersedes"] = supersedes
-    else:
-        body = dict(ask, id=rid, box=os.environ.get("SKEIN_BOX", ""), asked=asked)
+    body = {"schema": 1, "id": rid, "kind": "question", "at": asked, "body": ask}
+    if supersedes:
+        body["supersedes"] = supersedes
     if not write_envelope(d, rid, body):
         return {"error": "not-recorded", "queue": d}
     if supersedes:
@@ -2512,7 +2365,7 @@ def withdraw(args):
     if not (os.path.isdir(outbox) and os.access(outbox, os.W_OK)):
         return reply(
             {"error": "no-outbox"},
-            "skein: this box started before it had an outbox, so nothing can be withdrawn from it.",
+            "skein: this box has no outbox it can write, so nothing can be withdrawn from it.",
         )
     # An envelope's id is its file's name, as skein reads it.
     files = read_dir_json(outbox)
