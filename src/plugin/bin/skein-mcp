@@ -28,9 +28,10 @@
 #                     its own repo only (`resource_signal::repo_view`).
 #   skein_requests    the box's own package, git-write and disk requests and questions, and the
 #                     owner's answers, each file in its outbox whose name skein cannot read as an
-#                     id (SKEIN-1907), and for a day each envelope skein refused unread (SKEIN-1908). `skein-mcp requests` answers the same on the command line, which is
-#                     how the hooks module's band and compaction keeper read it (SKEIN-1362,
-#                     SKEIN-1364).
+#                     id (SKEIN-1907), and for a day each envelope skein refused unread
+#                     (SKEIN-1908). `skein-mcp requests` answers the same on the command line,
+#                     which is how the hooks module's band and compaction keeper read it
+#                     (SKEIN-1362, SKEIN-1364).
 #
 # and four ask (SKEIN-1061, SKEIN-1425), each into the box's own drop-box and nowhere else:
 #
