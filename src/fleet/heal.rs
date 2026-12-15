@@ -55,6 +55,15 @@ pub fn heal_fleet() -> Result<(), String> {
     // cockpit's port must be held before anything that can make a box is in place. Here as well as
     // there because a fleet that has been up for days is otherwise repaired only at the next box
     // start — the argument the deleted agent's own repair tick made, applied to the door.
+    //
+    // **The socket file the cockpit's session had before SKEIN-529, removed** (SKEIN-1513). It sat
+    // directly in `.skein`, where every box can connect to it, until the session moved under
+    // `private/`; `start-door.sh` renamed a live one across, and nothing asks the old place any
+    // more. What a fleet still has there is the file a stopped tmux server left, so this is the
+    // migration that ends it, and a no-op once it is gone. Spelled from the fleet root rather than
+    // through `skein_dir()`, so `substrate_names_the_code_spells_are_all_accounted_for` reads it as
+    // the name it accounts for, as `review-github.token`'s removal is.
+    let _ = std::fs::remove_file(format!("{}/.skein/server.tmux", fleet_root()));
     if let Err(e) = ensure_fleet_door(&sandbox) {
         eprintln!("{}", door_not_open(&sandbox, &e));
     }

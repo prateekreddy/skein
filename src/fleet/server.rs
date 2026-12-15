@@ -333,12 +333,11 @@ pub fn reload_server(sandbox: &str) -> bool {
 /// exact command when a reload it sent did not take (SKEIN-1029), rather than a paraphrase of it.
 pub fn reload_command() -> String {
     format!(
-        "{DOOR_SH}\nskein_door_reload {stamp} {port} {doorway} {sock} {old}",
+        "{DOOR_SH}\nskein_door_reload {stamp} {port} {doorway} {sock}",
         stamp = sh_quote(&server_door_stamp_path()),
         port = server_sandbox_port(),
         doorway = sh_quote(&server_doorway_path()),
         sock = sh_quote(&server_tmux_sock()),
-        old = sh_quote(&pre_move_server_tmux_sock()),
     )
 }
 
@@ -379,20 +378,13 @@ fn start_server_script() -> String {
     // this the first `new-session` on a fresh fleet dies with "error creating … (No such file or
     // directory)" and the cockpit's port is never held. `start-door.sh` carries the same two lines
     // for the same reason. `700` because the cover is the mount and the mode is the belt beside it.
-    //
-    // A session on the PRE-move socket is a running cockpit too (SKEIN-1025): a fleet that has not
-    // re-run `bootstrap.sh` since SKEIN-529 still supervises its doorway there, and starting one on
-    // the new socket beside it gives two supervisors contending for one port — SKEIN-1020's state,
-    // reached from Rust. So it is asked, and left alone; moving it is `start-door.sh`'s job.
     format!(
         "{DOOR_SH}\nmkdir -p {private} && chmod 700 {private}; \
          tmux -S {sock} has-session -t {session} 2>/dev/null && exit 0; \
-         tmux -S {old} has-session -t {session} 2>/dev/null && exit 0; \
          skein_door_start {sock} {doorway} {port} {server} {stamp} {home} {hold} {log} \
          {SERVER_LOG_MAX}",
         private = sh_quote(&fleet_private_dir()),
         sock = sh_quote(&server_tmux_sock()),
-        old = sh_quote(&pre_move_server_tmux_sock()),
         session = sh_quote(SERVER_SESSION),
         doorway = sh_quote(&server_doorway_path()),
         port = server_sandbox_port(),
@@ -413,11 +405,6 @@ fn start_server_script() -> String {
 /// command line, so any process that mentioned either path — a box's shell, an editor, a `grep` —
 /// was ended with them, and nothing about the stop needed a guess: door.sh already names the
 /// doorway by pid for the reload.
-///
-/// **Both sockets** (SKEIN-1025). On a fleet whose supervisor is still on the pre-move socket
-/// ([`pre_move_server_tmux_sock`]), a kill-session on the new one found nothing, the doorway was
-/// ended, and the surviving supervisor loop started it again two seconds later — a stop that did
-/// not stop.
 pub fn stop_server(sandbox: &str) {
     let _ = own_sandbox(sandbox).exec(&stop_server_script(), Duration::from_secs(30));
 }
@@ -425,12 +412,11 @@ pub fn stop_server(sandbox: &str) {
 /// What [`stop_server`] runs in the sandbox, readable without one.
 fn stop_server_script() -> String {
     format!(
-        "{DOOR_SH}\nskein_door_stop {stamp} {port} {doorway} {sock} {old}",
+        "{DOOR_SH}\nskein_door_stop {stamp} {port} {doorway} {sock}",
         stamp = sh_quote(&server_door_stamp_path()),
         port = server_sandbox_port(),
         doorway = sh_quote(&server_doorway_path()),
         sock = sh_quote(&server_tmux_sock()),
-        old = sh_quote(&pre_move_server_tmux_sock()),
     )
 }
 

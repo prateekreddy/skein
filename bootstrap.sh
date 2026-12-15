@@ -1058,23 +1058,6 @@ log_max=10485760
 mkdir -p "$private"
 chmod 700 "$private"
 
-# ---- a supervisor still on the socket every fleet had before SKEIN-529 --------------------------
-#
-# The session used to live at `.skein/server.tmux`, beside `private/` instead of in it. A fleet
-# serving since then still has it there, and asking only the new path whether the cockpit runs
-# answered "no" about a cockpit that was running: this started a SECOND supervisor, whose doorway
-# looped on "cannot bind" while the first kept the port and kept serving the build it was started
-# with (SKEIN-1020). Both are asked now.
-#
-# The old session is MOVED, not restarted: its socket file is renamed into `private/`. The tmux
-# server keeps its listening socket — a rename moves the name, not the socket — so it goes on
-# answering at the new path and nowhere else, and the doorway it supervises is reloaded in place
-# below like any other. Restarting it on the new socket instead would mean letting go of the port
-# for a moment, which is architecture §9.4's squat window; leaving it where it is would keep a tmux
-# socket every box can connect to, which is the fleet-scope command channel SKEIN-529 closed. The
-# rename costs neither.
-legacy_sock="$skein_dir/server.tmux"
-
 supervising() { tmux -S "$1" has-session -t skein-server 2>/dev/null; }
 
 # The doorway the stamp names, and the reload: the same bytes `fleet::door_pid` and
@@ -1310,65 +1293,14 @@ skein_door_stop() {
 }
 # <<< door.sh
 
-# Is the doorway $2 the one the session on socket $1 runs? The supervisor loop is the pane's shell
-# and the doorway is its child.
-runs_door() {
-  pane=$(tmux -S "$1" list-panes -t skein-server -F '#{pane_pid}' 2>/dev/null | head -n1)
-  parent=$(awk '/^PPid:/ { print $2 }' "/proc/$2/status" 2>/dev/null)
-  [ -n "$pane" ] && [ "$pane" = "$parent" ]
-}
-
-# End the tmux server on socket $1 and wait for it to be gone. The wait is not politeness: tmux
-# unlinks its socket's path as it exits, and a rename onto that path made before it has finished
-# would be deleted by it.
-retire() {
-  t=$(tmux -S "$1" display-message -p '#{pid}' 2>/dev/null || true)
-  tmux -S "$1" kill-server 2>/dev/null || true
-  n=0
-  while [ -n "$t" ] && kill -0 "$t" 2>/dev/null && [ "$n" -lt 50 ]; do
-    sleep 0.1
-    n=$((n + 1))
-  done
-}
-
-door=$(skein_stamped_door "$stamp" "$port" "$doorway" || true)
-on_new=''
-on_old=''
-supervising "$sock" && on_new=yes
-supervising "$legacy_sock" && on_old=yes
-
-# Both at once is what the bug above leaves behind. The one to keep is the one whose doorway holds
-# the port, so ending the other frees nothing; with no stamp to say which, the new socket's.
-if [ -n "$on_new" ] && [ -n "$on_old" ]; then
-  if [ -n "$door" ] && runs_door "$legacy_sock" "$door"; then
-    say "two cockpit supervisors are running; ending the one on $sock, which does not hold :$port"
-    retire "$sock"
-    on_new=''
-  else
-    say "two cockpit supervisors are running; ending the one on $legacy_sock"
-    retire "$legacy_sock"
-    on_old=''
-  fi
-fi
-
-if [ -n "$on_old" ]; then
-  if mv -f "$legacy_sock" "$sock"; then
-    say "moved the running cockpit's tmux socket from $legacy_sock to $sock, where no box can reach it"
-    on_new=yes
-  else
-    say "could not move the cockpit's tmux socket from $legacy_sock into $private, so it keeps"
-    say "running there — a socket every box can connect to (SKEIN-529). Reloading it in place."
-  fi
-fi
-
-if [ -n "$on_new" ] || [ -n "$on_old" ]; then
+if supervising "$sock"; then
   if [ -z "$quiet" ]; then
     say "the cockpit is already running; sending it the reload it uses to swap binaries"
   fi
   # SIGUSR1 re-execs the doorway across the SAME descriptor, so the socket is never closed and the
   # port is never free. Killing and restarting here would reopen exactly the window the doorway
   # exists to close (architecture §9.4).
-  if ! skein_door_reload "$stamp" "$port" "$doorway" "$sock" "$legacy_sock" >/dev/null \
+  if ! skein_door_reload "$stamp" "$port" "$doorway" "$sock" >/dev/null \
     && [ -z "$quiet" ]; then
     say "no doorway holds :$port by its stamp at $stamp, and the supervisor is not running one, so"
     say "there is nothing to reload; the supervisor starts the doorway on disk the next time round"

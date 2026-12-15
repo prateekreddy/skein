@@ -122,12 +122,6 @@ fn scratch() -> Scratch {
                 "kill-server",
             ])
             .status();
-        // And the socket every fleet had before SKEIN-529, which the upgrade tests at the end of
-        // this file start a supervisor on — see `legacy_sock`. Usually finds nothing.
-        let _ = Command::new("tmux")
-            .args(["-S", &legacy_sock(&fleet_root), "kill-server"])
-            .stderr(std::process::Stdio::null())
-            .status();
         std::thread::sleep(Duration::from_millis(250));
     })
 }
@@ -1081,14 +1075,13 @@ fn a_squatter_on_the_cockpits_port_is_not_mistaken_for_the_door() {
     drop(squatter);
 }
 
-// ---- bootstrap.sh across the tmux socket move (SKEIN-1020) ---------------------------------------
+// ---- bootstrap.sh over a running cockpit (SKEIN-1020) -------------------------------------------
 //
-// SKEIN-529 moved the cockpit's tmux socket from `.skein/server.tmux` into `.skein/private/`, and
-// `start-door.sh` — which bootstrap.sh writes and runs — then asked only the new path whether the
-// cockpit was running. On a fleet serving since before the move it was told "no" about a cockpit
-// that was running, started a second supervisor beside it, and the first one kept the port and
-// kept serving the build it was started with. The install printed "built <sha>" and "listening on
-// :7878", both true: nothing it said could tell an upgraded fleet from one serving the old build.
+// An install over a running cockpit once started a second supervisor beside it, and the first one
+// kept the port and kept serving the build it was started with (SKEIN-1020, over the tmux socket
+// SKEIN-529 moved, whose old place SKEIN-1513 stopped asking about). The install printed "built
+// <sha>" and "listening on :7878", both true: nothing it said could tell an upgraded fleet from one
+// serving the old build.
 //
 // So these run the real bootstrap.sh, fed on stdin the way `sbx exec -i … bash < bootstrap.sh`
 // feeds it, against a real tmux and the real doorway. Only three things are stood in for: `git`
@@ -1101,18 +1094,6 @@ fn a_squatter_on_the_cockpits_port_is_not_mistaken_for_the_door() {
 // the fleet root, the volume and `$HOME` are under it, and the port is a free one — never 7878 —
 // because bootstrap.sh's defaults are the live fleet (`tests-can-reach-the-live-fleet`). `sudo` is
 // a stub that fails, so nothing here can escalate either.
-
-/// The cockpit's tmux socket as every fleet had it before SKEIN-529 moved it under `private/`.
-/// Nothing makes a session there any more: it is a fact about fleets installed before the move.
-/// Spelled here independently of `fleet::pre_move_server_tmux_sock` and `start-door.sh`, the two
-/// places that still ASK it (SKEIN-1020, SKEIN-1025), so a fixture built here is one neither of
-/// them could have agreed with by construction.
-fn legacy_sock(fleet_root: &Path) -> String {
-    fleet_root
-        .join(".skein/server.tmux")
-        .to_string_lossy()
-        .into_owned()
-}
 
 /// The token the stand-in server demands, so the install's question is asked the way the real
 /// cockpit requires it — with the fleet's token — rather than of a server that answers anyone.
@@ -1260,10 +1241,6 @@ impl Install {
         server_tmux_sock_in(self.fleet_root.to_string_lossy().as_ref())
     }
 
-    fn old_sock(&self) -> String {
-        legacy_sock(&self.fleet_root)
-    }
-
     fn doorway(&self) -> PathBuf {
         self.fleet_root.join(".skein/server-doorway.py")
     }
@@ -1302,23 +1279,14 @@ impl Install {
             .is_ok_and(|s| s.success())
     }
 
-    /// Which sockets have a cockpit supervisor on them, by name — so a failure says which.
+    /// The cockpit supervisors running, by socket name — so a failure says which, and an empty list
+    /// says none.
     fn supervisors(&self) -> Vec<&'static str> {
         let mut on = vec![];
         if self.supervising(&self.new_sock()) {
             on.push("private/server.tmux");
         }
-        if self.supervising(&self.old_sock()) {
-            on.push("server.tmux (pre-move)");
-        }
         on
-    }
-
-    /// Start a supervisor on the PRE-move socket, as `start-door.sh` did before SKEIN-529 — the
-    /// same loop, the same doorway, the same stamp; only the socket differs, which is the whole
-    /// of what a fleet serving since then has.
-    fn start_pre_move_supervisor(&self) {
-        self.start_supervisor(&self.old_sock());
     }
 
     fn start_supervisor(&self, sock: &str) {
@@ -1413,46 +1381,6 @@ impl Install {
         false
     }
 
-    /// Doorway processes of THIS fleet: `python3 <its doorway> …`, found in `/proc`.
-    fn doorways(&self) -> Vec<u32> {
-        let doorway = self.doorway().to_string_lossy().into_owned();
-        let mut found = vec![];
-        for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
-            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
-                continue;
-            };
-            let Ok(raw) = fs::read(entry.path().join("cmdline")) else {
-                continue;
-            };
-            let argv: Vec<String> = raw
-                .split(|b| *b == 0)
-                .map(|a| String::from_utf8_lossy(a).into_owned())
-                .collect();
-            if argv.first().is_some_and(|a| {
-                Path::new(a)
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with("python"))
-            }) && argv.get(1) == Some(&doorway)
-            {
-                found.push(pid);
-            }
-        }
-        found
-    }
-
-    /// The doorways, once any that are on their way out have gone.
-    fn settled_doorways(&self) -> Vec<u32> {
-        let mut found = self.doorways();
-        for _ in 0..30 {
-            if found.len() <= 1 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            found = self.doorways();
-        }
-        found
-    }
-
     /// Where a link in `.skein` points, as written — `releases/<build>`.
     fn link(&self, name: &str) -> String {
         fs::read_link(self.fleet_root.join(".skein").join(name))
@@ -1482,12 +1410,11 @@ fn cannot_hold_a_door() -> bool {
     false
 }
 
-/// **A first install** — nothing running anywhere — ends with one supervisor, on the new socket,
-/// serving the build it installed. The path that already worked, held here so the fix for the
-/// upgrade cannot quietly break it.
+/// **A first install** — nothing running anywhere — ends with one supervisor, on the cockpit's
+/// socket, serving the build it installed.
 ///
-/// What would make it fail: `start-door.sh` choosing the pre-move socket for a new session, or
-/// the closing check refusing a server that is in fact the new build.
+/// What would make it fail: `start-door.sh` starting its session on any other socket, or the
+/// closing check refusing a server that is in fact the new build.
 #[test]
 fn bootstrap_on_a_fresh_fleet_starts_one_supervisor_serving_what_it_built() {
     let _env = env_lock();
@@ -1502,7 +1429,7 @@ fn bootstrap_on_a_fresh_fleet_starts_one_supervisor_serving_what_it_built() {
     assert_eq!(
         fleet.supervisors(),
         vec!["private/server.tmux"],
-        "a first install did not leave exactly one supervisor, on the new socket:\n{said}"
+        "a first install did not leave exactly one supervisor, on the cockpit's socket:\n{said}"
     );
     assert_eq!(
         fleet.answering().as_deref(),
@@ -1948,9 +1875,8 @@ fn a_new_doorway_that_does_not_start_is_replaced_by_the_one_before_it() {
     );
 }
 
-/// **A normal upgrade** — supervisor already on the new socket — reloads the running doorway in
-/// place: same pid, same listening socket, and the new build answering. The other path that
-/// already worked.
+/// **A normal upgrade** — a supervisor already running — reloads the running doorway in place:
+/// same pid, same listening socket, and the new build answering.
 ///
 /// What would make it fail: a `new-session` beside the running one (two supervisors), or a
 /// restart instead of the reload (a new doorway pid, a re-bound socket).
@@ -1991,198 +1917,6 @@ fn bootstrap_over_a_supervisor_on_the_new_socket_reloads_it_in_place() {
         "the upgrade left the old build answering:\n{said}"
     );
     assert!(ok, "the upgrade did not succeed:\n{said}");
-}
-
-/// **SKEIN-1020 itself**: a fleet serving since before SKEIN-529, its supervisor on
-/// `.skein/server.tmux`. The install must end with exactly one supervisor, serving the new build —
-/// and with no gap on the port (the same doorway, the same socket), and with the pre-move socket
-/// gone, since it is one every box can connect to.
-///
-/// What would make it fail, and did: `start-door.sh` asking only the new path. It then starts a
-/// second supervisor, which is the first assertion; and the old doorway is never reloaded, so the
-/// old build answers, which is the one after.
-#[test]
-fn bootstrap_over_a_supervisor_on_the_pre_move_socket_ends_with_one_serving_the_new_build() {
-    let _env = env_lock();
-    if cannot_hold_a_door() {
-        return;
-    }
-    let root = scratch();
-    let fleet = Install::new(&root);
-    let (ok, said) = fleet.bootstrap("aaaa111", 20);
-    assert!(ok, "the first install did not succeed:\n{said}");
-
-    // Put the running cockpit where a pre-move fleet has it.
-    fleet.retire(&fleet.new_sock());
-    fleet.start_pre_move_supervisor();
-    assert!(
-        fleet.wait_answering("aaaa111"),
-        "the pre-move supervisor never served — the fixture is wrong, not the install"
-    );
-    assert_eq!(
-        fleet.supervisors(),
-        vec!["server.tmux (pre-move)"],
-        "the fixture is not a pre-move fleet"
-    );
-    let pid = fleet.door_pid().expect("the pre-move doorway stamped");
-    let socket = door_socket(pid);
-
-    let (ok, said) = fleet.bootstrap("bbbb222", 20);
-    assert_eq!(
-        fleet.supervisors(),
-        vec!["private/server.tmux"],
-        "upgrading a fleet whose supervisor is on the pre-move socket did not end with exactly \
-         one supervisor, on the new socket:\n{said}"
-    );
-    assert_eq!(
-        fleet.answering().as_deref(),
-        Some("bbbb222"),
-        "the pre-move supervisor kept serving the old build after the upgrade:\n{said}"
-    );
-    assert_eq!(
-        fleet.door_pid(),
-        Some(pid),
-        "the pre-move doorway was replaced rather than reloaded, so the port was let go:\n{said}"
-    );
-    assert_eq!(
-        door_socket(pid),
-        socket,
-        "the cockpit's listening socket was closed and re-opened by the migration:\n{said}"
-    );
-    assert_eq!(
-        fleet.settled_doorways().len(),
-        1,
-        "more than one doorway is running for this fleet after the upgrade:\n{said}"
-    );
-    assert!(
-        !Path::new(&fleet.old_sock()).exists(),
-        "the pre-move socket is still there, and every box can connect to it (SKEIN-529):\n{said}"
-    );
-    assert!(ok, "the upgrade did not succeed:\n{said}");
-}
-
-/// **The state the bug leaves behind**: the pre-move supervisor holding the port and serving the
-/// old build, and a second one on the new socket whose doorway loops on "cannot bind". An install
-/// over that keeps the one holding the port — so nothing is let go — ends the other, and serves the
-/// new build.
-///
-/// What would make it fail: keeping both (two supervisors), or ending the one that holds the port
-/// (a new doorway pid).
-#[test]
-fn bootstrap_over_two_supervisors_keeps_the_one_holding_the_port_and_ends_the_other() {
-    let _env = env_lock();
-    if cannot_hold_a_door() {
-        return;
-    }
-    let root = scratch();
-    let fleet = Install::new(&root);
-    let (ok, said) = fleet.bootstrap("aaaa111", 20);
-    assert!(ok, "the first install did not succeed:\n{said}");
-    fleet.retire(&fleet.new_sock());
-    fleet.start_pre_move_supervisor();
-    assert!(
-        fleet.wait_answering("aaaa111"),
-        "the pre-move supervisor never served"
-    );
-    let pid = fleet.door_pid().expect("the pre-move doorway stamped");
-    // What the unfixed install did next: a second supervisor on the new socket.
-    fleet.start_supervisor(&fleet.new_sock());
-    assert_eq!(
-        fleet.supervisors().len(),
-        2,
-        "the fixture does not have two supervisors"
-    );
-
-    let (ok, said) = fleet.bootstrap("bbbb222", 20);
-    assert_eq!(
-        fleet.supervisors(),
-        vec!["private/server.tmux"],
-        "two supervisors did not end as one:\n{said}"
-    );
-    assert_eq!(
-        fleet.door_pid(),
-        Some(pid),
-        "the supervisor holding the port was the one ended, so the port was let go:\n{said}"
-    );
-    assert_eq!(
-        fleet.answering().as_deref(),
-        Some("bbbb222"),
-        "the old build is still answering:\n{said}"
-    );
-    assert_eq!(
-        fleet.settled_doorways().len(),
-        1,
-        "the ended supervisor's doorway is still running:\n{said}"
-    );
-    assert!(ok, "the install did not succeed:\n{said}");
-}
-
-/// **skein can stop — and does not double — a cockpit whose supervisor is still on the pre-move
-/// socket** (SKEIN-1025).
-///
-/// A fleet serving since before SKEIN-529 keeps its supervisor at `.skein/server.tmux` until
-/// `bootstrap.sh` next runs. The Rust side used to ask only `private/server.tmux`, so on that fleet
-/// `stop_server` killed a session that was not there, `pkill`ed the doorway, and the surviving loop
-/// started it again two seconds later; and `start_server` would have added a second supervisor.
-///
-/// **What makes it fail:** `stop_server` without its kill-session on the pre-move socket — the
-/// supervisor is still listed afterwards, and the port answers again once the loop restarts the
-/// doorway. `start_server` without its has-session there fails the first assertion instead: two
-/// supervisors.
-#[test]
-fn skein_stops_a_cockpit_whose_supervisor_is_still_on_the_pre_move_socket() {
-    let _env = env_lock();
-    if cannot_hold_a_door() {
-        return;
-    }
-    let root = scratch();
-    let fleet = Install::new(&root);
-    let (ok, said) = fleet.bootstrap("aaaa111", 20);
-    assert!(ok, "the first install did not succeed:\n{said}");
-    fleet.retire(&fleet.new_sock());
-    fleet.start_pre_move_supervisor();
-    assert!(
-        fleet.wait_answering("aaaa111"),
-        "the pre-move supervisor never served — the fixture is wrong, not skein"
-    );
-    assert_eq!(
-        fleet.supervisors(),
-        vec!["server.tmux (pre-move)"],
-        "the fixture is not a pre-move fleet"
-    );
-
-    // skein pointed at the same fleet the install was, and allowed to run what it runs there.
-    let mut pins = env_pins();
-    pins.set("SKEIN_HOME", &fleet.home);
-    pins.set("SKEIN_FLEET_ROOT", &fleet.fleet_root);
-    pins.set("SKEIN_SERVER_PORT", fleet.port.to_string());
-    let _crossings = skein::place::seam::real_crossings();
-    let sandbox = skein::place::fleet_sandbox();
-
-    start_server(&sandbox).expect("start_server over a running pre-move cockpit");
-    assert_eq!(
-        fleet.supervisors(),
-        vec!["server.tmux (pre-move)"],
-        "start_server started a second supervisor beside the pre-move one, and the two contend for \
-         one port (SKEIN-1020's state)"
-    );
-
-    stop_server(&sandbox);
-    assert_eq!(
-        fleet.supervisors(),
-        Vec::<&str>::new(),
-        "stop_server left a supervisor running, which restarts the doorway it just killed"
-    );
-    // Longer than the supervisor's two-second restart, so a loop that survived has had its turn.
-    let mut answered = false;
-    for _ in 0..30 {
-        answered |= connects(fleet.port);
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert!(
-        !answered,
-        "the cockpit's port answered again after stop_server — the stop did not stop"
-    );
 }
 
 /// Field 22 of `/proc/<pid>/stat`, or `None` for a process that is gone or a zombie — the same
@@ -2420,7 +2154,7 @@ fn deaf_doorway(build: &str) -> String {
     deaf
 }
 
-/// **The reload did not take**: the supervisor on the new socket is the CURRENT one, and its
+/// **The reload did not take**: the supervisor on the cockpit's socket is the CURRENT one, and its
 /// doorway ignored the SIGUSR1 and goes on serving the old build. This is the likeliest way a
 /// real upgrade ends up here, and it is the one where fixing it ends the only supervisor there is
 /// — so the install has to put one back, with `start-door.sh`, or it leaves the port unsupervised.
@@ -2492,7 +2226,7 @@ fn bootstrap_replaces_a_supervisor_whose_doorway_ignored_the_reload() {
     assert_eq!(
         fleet.supervisors(),
         vec!["private/server.tmux"],
-        "the install did not end with exactly one supervisor, on the new socket:\n{said}"
+        "the install did not end with exactly one supervisor, on the cockpit's socket:\n{said}"
     );
     for &(pid, started) in &recorded.0 {
         assert_ne!(
@@ -3205,7 +2939,7 @@ fn the_update_button_ends_with_the_new_build_answering_over_a_doorway_that_ignor
     assert_eq!(
         fleet.supervisors(),
         vec!["private/server.tmux"],
-        "the update did not end with exactly one supervisor, on the new socket:\n{}",
+        "the update did not end with exactly one supervisor, on the cockpit's socket:\n{}",
         ran.log
     );
     for &(pid, started) in &recorded.0 {
