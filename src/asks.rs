@@ -1026,6 +1026,38 @@ mod tests {
         }
     }
 
+    /// **A kind no judge reads is refused with a reason, never taken as a question** (SKEIN-1517).
+    ///
+    /// `inbox::copy_box` hands this judge every envelope no other kind reads. Since slice 8 every
+    /// kind in `outbox::KINDS` has its own judge, so no envelope a box writes reaches here as
+    /// anything but a question or a withdrawal; a kind added to `KINDS` before its judge would, and
+    /// this is the line that keeps it from being asked of the owner. The envelope is made by hand,
+    /// since `outbox::read_envelope` refuses a kind outside `KINDS` before any judge sees it.
+    ///
+    /// What would make it fail: `question_of` reading the body of an envelope whatever its kind.
+    #[test]
+    fn a_kind_no_judge_reads_is_refused_and_never_asked() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let poem = crate::outbox::Envelope {
+            id: "q-0c000001".into(),
+            kind: "poem".into(),
+            at: "2026-12-15T10:00:00Z".into(),
+            body: serde_json::json!({"question": "keep the table?"}),
+            supersedes: None,
+            withdraws: None,
+        };
+        assert_eq!(
+            Judge::default().judge("web-main", &poem),
+            Err(crate::outbox::Refusal::envelope(
+                "skein does not read a poem from the outbox yet; ask for it with its own tool"
+            ))
+        );
+    }
+
     /// **Only a tracker id's shape names an item** (SKEIN-1375): a box writes the field, and the
     /// server posts on what it names.
     ///

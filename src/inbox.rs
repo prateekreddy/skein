@@ -88,16 +88,11 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
             crate::gitgate::judge(name, env)
         } else if crate::fleet::self_asks::reads(name, env) {
             crate::fleet::self_asks::judge(name, env)
-        } else if env.kind == "question" || env.kind == "withdraw" {
-            questions.judge(name, env)
         } else {
-            // Unreached by any envelope since slice 8: every kind in `outbox::KINDS` has its judge
-            // above, and `outbox::read_envelope` refuses any other kind first. Kept so that a kind
-            // added to `KINDS` before its judge is refused with a reason rather than taken.
-            Err(crate::outbox::Refusal::envelope(format!(
-                "skein does not read a {} from the outbox yet; ask for it with its own tool",
-                env.kind
-            )))
+            // A question, or a withdrawal no other kind reads. Any other kind is refused there too
+            // (`asks::question_of`): none reaches it since slice 8, but a kind added to
+            // `outbox::KINDS` before its judge would, and is refused with a reason, not taken.
+            questions.judge(name, env)
         }
     })?;
     for id in pass.rewritten {
