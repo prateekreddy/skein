@@ -79,6 +79,10 @@ pub enum Source {
     /// CI on a repository's default branch: red at a commit, or unreadable (`crate::ci`,
     /// SKEIN-1554). Nothing to answer; a later commit whose checks pass clears it.
     Ci,
+    /// A request queue skein could not read (SKEIN-1567): the questions, package, write-access or
+    /// disk requests. Its own row because an unread queue is not an empty one: anything waiting in
+    /// it is missing from the list, and the board must not read as calm while it is.
+    Unread,
 }
 
 /// One thing waiting on you.
@@ -286,23 +290,21 @@ pub fn who_needs_you() -> Vec<Row> {
         .collect();
     rows.extend(views.iter().map(box_row));
     // The decision inbox: every request a box made of you, in the same list and ranked by the same
-    // comparator. Each of the three reads its queue through the function its own panel reads, so
-    // the inbox and the panel cannot disagree about what is waiting.
-    let (asks, packages, writes, disks, prompts, rule_asks) =
-        lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, || {
-            (
-                crate::asks::fleet_asks(),
-                crate::substrate::fleet_requests(),
-                crate::gitgate::fleet_requests(),
-                crate::diskask::with_figures(crate::diskask::fleet_asks()),
-                crate::permask::fleet_prompts(),
-                crate::box_rules::fleet_rule_asks(),
-            )
-        });
-    rows.extend(decisions(asks, packages, writes, &repo_of));
-    rows.extend(disk_decisions(disks, &repo_of));
-    rows.extend(permission_decisions(prompts, &repo_of));
-    rows.extend(rule_decisions(rule_asks, &repo_of));
+    // comparator. Each queue is read by the `list` its own panel's reader wraps, so the inbox and
+    // the panel cannot disagree about what is waiting; but here a read that fails is kept as the
+    // error it is, because the panels' readers turn it into an empty list (SKEIN-1567).
+    let lists = lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, || {
+        let sandbox = crate::place::fleet_sandbox();
+        (
+            crate::asks::list(&sandbox),
+            crate::substrate::list(&sandbox).map(crate::substrate::merged_cards),
+            crate::gitgate::list(&sandbox),
+            crate::diskask::list(&sandbox).map(crate::diskask::with_figures),
+            crate::permask::fleet_prompts(),
+            crate::box_rules::fleet_rule_asks(),
+        )
+    });
+    rows.extend(request_rows(lists, &repo_of));
     // A red default branch: read from what the server's GitHub tick kept, so asking costs one small
     // file and no network. CI skein cannot read is no row (`crate::ci`'s module doc says why).
     rows.extend(ci_rows(crate::ci::alerts()));
@@ -327,14 +329,101 @@ pub fn who_needs_you() -> Vec<Row> {
 /// ([`forget_decisions`]), so an answered card does not linger for the window.
 pub const DECISIONS_FRESH: Duration = Duration::from_secs(5);
 
-type DecisionLists = (
-    Vec<crate::asks::Ask>,
-    Vec<crate::substrate::Request>,
-    Vec<crate::gitgate::Request>,
-    Vec<DiskAsk>,
+/// One queue as read: its requests, or why it could not be read.
+type Read<T> = Result<Vec<T>, String>;
+
+pub(crate) type DecisionLists = (
+    Read<crate::asks::Ask>,
+    Read<crate::substrate::Request>,
+    Read<crate::gitgate::Request>,
+    Read<DiskAsk>,
     Vec<crate::permask::Prompt>,
     Vec<crate::box_rules::RuleAsk>,
 );
+
+/// Every request's row, and a row for each queue that could not be read.
+///
+/// **An unreadable queue is not an empty one** (SKEIN-1567). Read as empty, a fleet sandbox that
+/// stopped answering showed "Nothing needs you right now" while questions waited in it. So a failed
+/// read becomes a [`Source::Unread`] row ([`unread_rows`]), and the queues that did read are shown
+/// beside it as usual.
+pub(crate) fn request_rows(lists: DecisionLists, repo_of: &HashMap<String, String>) -> Vec<Row> {
+    let (asks, packages, writes, disks, prompts, rule_asks) = lists;
+    let mut unread = Vec::new();
+    let asks = readable("questions", asks, &mut unread);
+    let packages = readable("package requests", packages, &mut unread);
+    let writes = readable("write-access requests", writes, &mut unread);
+    let disks = readable("disk requests", disks, &mut unread);
+    let mut rows = decisions(asks, packages, writes, repo_of);
+    rows.extend(disk_decisions(disks, repo_of));
+    rows.extend(permission_decisions(prompts, repo_of));
+    rows.extend(rule_decisions(rule_asks, repo_of));
+    rows.extend(unread_rows(unread));
+    rows
+}
+
+/// A queue's requests, or none with its error kept in `unread` under `label`.
+fn readable<T>(
+    label: &'static str,
+    read: Read<T>,
+    unread: &mut Vec<(&'static str, String)>,
+) -> Vec<T> {
+    read.unwrap_or_else(|e| {
+        unread.push((label, e));
+        Vec::new()
+    })
+}
+
+/// One [`Source::Unread`] row per distinct error, naming every queue it kept from being read: a
+/// fleet sandbox that is down fails all four reads the same way, and that is one thing to say, not
+/// four. [`Need::You`], for the reason a failed check is: what it hides may be waiting on you.
+pub(crate) fn unread_rows(unread: Vec<(&'static str, String)>) -> Vec<Row> {
+    let mut by_error: Vec<(String, Vec<&'static str>)> = Vec::new();
+    for (label, e) in unread {
+        // The first line is the reason; a read's error can go on with a command's whole output.
+        let e = e
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("it did not say why");
+        match by_error.iter_mut().find(|(seen, _)| seen == e) {
+            Some((_, labels)) => labels.push(label),
+            None => by_error.push((e.to_string(), vec![label])),
+        }
+    }
+    by_error
+        .into_iter()
+        .map(|(e, labels)| {
+            let what = match labels.as_slice() {
+                [one] => one.to_string(),
+                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+                [] => unreachable!("a group is made with its first label"),
+            };
+            Row {
+                source: Source::Unread,
+                need: Need::You,
+                repo: String::new(),
+                name: labels.join(", "),
+                headline: format!("Could not read {what}: {e}"),
+                state: "unreadable".into(),
+                waiting_secs: None,
+                url: String::new(),
+                fix: String::new(),
+                if_declined: "Anything waiting there is missing from this list until it can be \
+                              read. The Inbox reads it again every few seconds, and this row goes \
+                              once a read succeeds."
+                    .into(),
+                blocked: String::new(),
+                why: String::new(),
+                id: String::new(),
+                asked: String::new(),
+                disk: None,
+                permission: None,
+                rule: None,
+            }
+        })
+        .collect()
+}
 
 /// A disk ask with the two figures its row prints (`diskask::with_figures`).
 pub(crate) type DiskAsk = (crate::diskask::Ask, Option<u64>, Option<u64>);
@@ -678,9 +767,9 @@ fn seconds_since(rfc3339: &str) -> Option<i64> {
 /// Does anything box `name` asked of the owner still wait for an answer? The rollout's "truly
 /// idle" (`fleet::idle::truly`) is handed this by skein-server, so `fleet` does not read the queue. Read through the same
 /// filters the Inbox ranks with ([`decisions`], [`disk_decisions`], [`permission_decisions`]), so
-/// "waiting on you" cannot mean one thing in the Inbox and another here. Unlike the Inbox, a queue
-/// that cannot be read is an error, not an empty list: an unreadable queue must not read as
-/// nothing waiting.
+/// "waiting on you" cannot mean one thing in the Inbox and another here. A queue that cannot be
+/// read is an error, not an empty list: an unreadable queue must not read as nothing waiting (the
+/// Inbox draws it as a [`Source::Unread`] row for the same reason).
 pub fn waits_on_owner(name: &str) -> Result<bool, String> {
     let sandbox = crate::place::fleet_sandbox();
     let no_repos = std::collections::HashMap::new();
@@ -1120,6 +1209,74 @@ mod tests {
         );
         let heads: Vec<&str> = rows.iter().map(|r| r.headline.as_str()).collect();
         assert_eq!(heads, ["apt: jq"], "{rows:?}");
+    }
+
+    /// **A queue that cannot be read is a row saying so, never an empty list** (SKEIN-1567).
+    ///
+    /// Read as empty, a fleet sandbox that stopped answering made the Inbox say "Nothing needs you
+    /// right now" over questions it could not see. The four reads failing the same way are one row
+    /// naming all four; a queue that read empty is no row at all.
+    ///
+    /// What would make it fail: a failed read turned into an empty list again (no row, and the
+    /// board calm), the row spelled other than `unread` on the wire the Inbox reads, or one error
+    /// split into a row per queue.
+    #[test]
+    fn a_queue_that_cannot_be_read_says_so_rather_than_nothing_waiting() {
+        fn down<T>() -> Read<T> {
+            Err("the fleet sandbox is not running\nexit status 1".into())
+        }
+        let none = HashMap::new();
+
+        let rows = request_rows(
+            (down(), Ok(vec![]), Ok(vec![]), Ok(vec![]), vec![], vec![]),
+            &none,
+        );
+        assert_eq!(rows.len(), 1, "one unreadable queue is one row: {rows:?}");
+        assert_eq!(rows[0].source, Source::Unread);
+        assert_eq!(rows[0].need, Need::You);
+        assert_eq!(
+            rows[0].headline,
+            "Could not read questions: the fleet sandbox is not running"
+        );
+        assert!(
+            !rows[0].if_declined.is_empty(),
+            "it does not say what it hides"
+        );
+        assert_ne!(
+            standing(&rows),
+            Standing::Calm,
+            "an unread queue read as calm"
+        );
+        let wire = serde_json::to_value(&rows[0]).unwrap();
+        assert_eq!(
+            wire["source"], "unread",
+            "the Inbox reads the source by this word"
+        );
+
+        let rows = request_rows((down(), down(), down(), down(), vec![], vec![]), &none);
+        assert_eq!(rows.len(), 1, "one cause is one row: {rows:?}");
+        assert_eq!(
+            rows[0].headline,
+            "Could not read questions, package requests, write-access requests and disk \
+             requests: the fleet sandbox is not running"
+        );
+
+        let rows = request_rows(
+            (
+                Ok(vec![]),
+                Ok(vec![]),
+                Ok(vec![]),
+                Ok(vec![]),
+                vec![],
+                vec![],
+            ),
+            &none,
+        );
+        assert!(
+            rows.is_empty(),
+            "a queue that read empty drew a row: {rows:?}"
+        );
+        assert_eq!(standing(&rows), Standing::Calm);
     }
 
     /// **Two asks inside the window read the queues once; one after it, or after a decision, reads

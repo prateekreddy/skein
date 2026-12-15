@@ -2660,6 +2660,9 @@ const INBOX_KINDS = {
   // CI on a repository's default branch (`crate::ci`): red at a commit. CI skein cannot read is no
   // row (SKEIN-1920); the repository's page says it.
   "ci": "CI failed",
+  // A request queue the server could not read (`queue::unread_rows`, SKEIN-1567): what is waiting
+  // in it is missing from this list, so it is said here rather than read as nothing waiting.
+  "unread": "Could not read",
 };
 
 // The rows that are the owner's to answer, in the server's order, each made an item.
@@ -2691,23 +2694,25 @@ function inboxItems(rows) {
     }
     const identity = r.source === "setup" && inboxIdentityQuestion(r);
     if (r.source !== "setup" && r.source !== "box" && !r.name) continue;
-    // A CI row is about a repository, not a box: its name is the repository's `owner/name`.
+    // A CI row is about a repository, not a box: its name is the repository's `owner/name`. An
+    // unread row is about the queues it names, which are its name.
     const ci = r.source === "ci";
+    const unread = r.source === "unread";
     out.push({
       key: inboxKeyOf(r),
       source: r.source,
       tag: identity ? "Choose an identity" : tag,
       // A question is not a fault, so it is not drawn as one.
-      bad: (r.source === "setup" && !identity) || ci,
-      box: r.source === "setup" || ci ? "" : r.name,
-      check: r.source === "setup" ? (identity ? "GitHub identity" : r.name) : ci ? r.name : "",
+      bad: (r.source === "setup" && !identity) || ci || unread,
+      box: r.source === "setup" || ci || unread ? "" : r.name,
+      check: r.source === "setup" ? (identity ? "GitHub identity" : r.name) : ci || unread ? r.name : "",
       // Where the failing job is on GitHub, when GitHub said.
       link: ci && /^https:\/\/github\.com\//.test(r.url || "") ? r.url : "",
       repo: r.repo || "",
       // A failed check's headline is its diagnosis, which the report writes as a clause under the
       // check's label; here it stands on its own, so it is closed as a sentence. Its fix is not
       // touched: it is often a command, and a command with a full stop after it is not one.
-      text: r.source === "setup" || ci ? inboxSentence(r.headline || "") : (r.headline || r.state || ""),
+      text: r.source === "setup" || ci || unread ? inboxSentence(r.headline || "") : (r.headline || r.state || ""),
       why: r.why || "",
       fix: r.fix || "",
       // What leaving a failed check costs (`HealthCheck::if_declined`, SKEIN-1839), drawn under
