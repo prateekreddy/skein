@@ -1853,8 +1853,11 @@ design stays below as the record of what was weighed; nothing builds it. `docs/d
 
    `box-session.sh` now shims `docker` the way it already shims `git`, stamping `run` and `create`
    with `--label skein.box=<box>` and `--cgroup-parent /skein/containers/<box>`. Each reaches a case
-   the other cannot: the label is how the stop finds them, and it removes rather than signals,
-   because killing a container's processes leaves the daemon believing it runs; the per-box cgroup —
+   the other cannot: the label is how the stop and the destroy find them, and each asks the daemon
+   rather than signalling, because killing a container's processes behind the daemon's back is a
+   crash. A stop or restart `docker stop`s them and keeps them, so the next start or `compose up`
+   runs the same containers again; destroying the box `docker rm -f`s them, and named volumes stay
+   (the owner, 2026-12-15). The per-box cgroup —
    still inside the shared parent, so the fleet ceiling above is untouched — is what the stop can
    reach when dockerd is the thing that has stopped answering, which a runaway container is one way
    to cause.

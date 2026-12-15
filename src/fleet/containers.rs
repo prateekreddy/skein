@@ -19,26 +19,48 @@ pub fn box_container_cgroup(name: &str) -> String {
     format!("{}{CONTAINER_CGROUP}/{name}", crate::util::cgroup_root())
 }
 
-/// End the containers a box started.
+/// Stop the containers a box started, and keep them: what a box's stop and restart do (the owner,
+/// 2026-12-15: "when box is stopped, just stop the docker/compose stack").
 ///
-/// **`docker rm -f`, not a signal**, and that is the whole reason this is separate from
-/// [`namespace_kill`]: killing a container's processes leaves the daemon believing it runs, so the
-/// name stays taken, the volumes stay attached and `docker ps` disagrees with the machine. Removing
-/// it is what a person means by "stop the container".
+/// **`docker stop`, not a signal**, and that is the whole reason this is separate from
+/// [`namespace_kill`]: killing a container's processes behind the daemon's back is a crash, not a
+/// stop, and a database ended that way is one that has to recover. `docker stop` is the daemon's own
+/// ending, with the container's grace period, and what it leaves is a container the next `docker
+/// start` or `docker compose up` starts again, with its name, its volumes and its writable layer as
+/// they were. Only the running ones are asked: a container already stopped has nothing to stop.
 ///
 /// Then the cgroup, as a backstop for the case the first half cannot cover: a daemon that is not
 /// answering. `docker ps` needs dockerd, and a wedged dockerd is one of the ways a box's container
 /// got out of hand in the first place — so the kill is aimed at the box's own subtree under the
-/// shared parent, which reaches the container's processes with dockerd out of the picture.
+/// shared parent, which reaches the container's processes with dockerd out of the picture. After a
+/// `docker stop` that worked, the subtree is empty and the write ends nothing.
 ///
 /// Neither half reaches a container the shim never saw. A box holds the daemon (§9.5 R11 says so),
 /// so a container started by talking to the socket directly carries no label and lands in whatever
 /// cgroup it asked for. That is stated rather than closed, and [`unattributed_containers`] is what
 /// keeps it from being silent.
-pub fn box_containers_kill(name: &str) -> String {
+pub fn box_containers_stop(name: &str) -> String {
+    box_containers_end(name, "ps -q", "stop")
+}
+
+/// Remove the containers a box started: what destroying a box does (the owner, 2026-12-15: "when
+/// box is removed, remove the docker/compose stack as well").
+///
+/// **`docker rm -f`**, every one of them, running or stopped: a destroyed box has no next start to
+/// reuse them, and a stopped container left behind keeps its name taken and its layer on disk for
+/// nobody. Named volumes are not removed (`rm` without `-v`): a volume can hold data someone means
+/// to keep, and the box that made it is no longer there to ask. The cgroup backstop is the same as
+/// [`box_containers_stop`]'s, for the same reason.
+pub fn box_containers_remove(name: &str) -> String {
+    box_containers_end(name, "ps -aq", "rm -f")
+}
+
+/// The shared shape of [`box_containers_stop`] and [`box_containers_remove`]: find the box's
+/// containers by [`CONTAINER_LABEL`], end them with `verb`, then the cgroup backstop.
+fn box_containers_end(name: &str, list: &str, verb: &str) -> String {
     format!(
         "if command -v {docker} >/dev/null 2>&1; then \
-           {docker} ps -aq --filter {filter} 2>/dev/null | xargs -r {docker} rm -f >/dev/null 2>&1 || true; \
+           {docker} {list} --filter {filter} 2>/dev/null | xargs -r {docker} {verb} >/dev/null 2>&1 || true; \
          fi; \
          sudo sh -c 'echo 1 > \"$1\"' _ {kill} 2>/dev/null || true",
         docker = sh_quote(&docker_program()),
@@ -77,8 +99,8 @@ pub fn unattributed_containers() -> String {
 /// `$DOCKER_HOST` or a context, so pinning the fleet root does nothing to keep a test off it. And a
 /// test reached it. `sandbox`'s stop test runs [`unattributed_containers`] for real, and a full
 /// `cargo test` printed "container … belongs to no box" for every container this machine was
-/// running. The same scripts' [`box_containers_kill`] sends `docker rm -f` to whatever carries the
-/// test box's label. `volume`'s move plan and [`watch_unowned`] ask the daemon directly.
+/// running. The same scripts' [`box_containers_stop`] and [`box_containers_remove`] send `docker
+/// stop` and `docker rm -f` to whatever carries the test box's label. `volume`'s move plan and [`watch_unowned`] ask the daemon directly.
 ///
 /// So every docker call in skein goes through here. A test names a fake, a recording one or a
 /// path where nothing is, and one that names nothing is refused before anything runs.
@@ -575,7 +597,7 @@ mod tests {
     }
 
     /// A fake docker daemon and CLI in one, for the shim to stand in front of. What the daemon holds
-    /// is `state/containers`, one line per container: `name|label|working_dir|project`. Every call
+    /// is `state/containers`, one line per container: `name|label|working_dir|project|state`. Every call
     /// that reaches it is a line of `state/log`, so a refusal is told from a pass by what is NOT
     /// there.
     ///
@@ -586,13 +608,19 @@ mod tests {
     /// was checked by hand with `docker compose config`, which reads files and asks no daemon.)
     const FAKE_DOCKER: &str = r##"#!/bin/sh
 # A fake docker daemon and CLI, in one: `$state/containers` is what the daemon holds, one line per
-# container, `name|label|working_dir|project`, and `$state/log` is every call that reached it.
+# container, `name|label|working_dir|project|running-or-exited`, and `$state/log` is every call that
+# reached it.
 state=${FAKE_DOCKER_STATE:?}
 printf '%s\n' "$*" >>"$state/log"
 while :; do
   case "$1" in -H | --host | -c | --context) shift 2 ;; -*) shift ;; *) break ;; esac
 done
 drop() { grep -v "$1" "$state/containers" >"$state/kept"; cat "$state/kept" >"$state/containers"; }
+# Set the last field of the lines matching $1 to $2.
+mark() {
+  sed "/$1/s/|[a-z]*\$/|$2/" "$state/containers" >"$state/kept"
+  cat "$state/kept" >"$state/containers"
+}
 case "$1" in
   container) shift ;;
 esac
@@ -609,10 +637,43 @@ case "$1" in
     done
     exit "$rc"
     ;;
-  rm | stop | kill)
+  ps)
+    # `-a` for stopped ones too; `--filter label=skein.box` for any label, `=<box>` for one box's.
+    shift
+    all=0
+    want=''
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -a | -aq) all=1; shift ;;
+        --filter) want=${2#label=}; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    while IFS='|' read -r name label from project run; do
+      [ "$all" = 1 ] || [ "$run" = running ] || continue
+      case "$want" in
+        '') ;;
+        skein.box) [ -n "$label" ] || continue ;;
+        skein.box=*) [ "$label" = "${want#skein.box=}" ] || continue ;;
+      esac
+      printf '%s\n' "$name"
+    done <"$state/containers"
+    ;;
+  rm | stop | kill | start)
     verb=$1
     shift
-    for n in "$@"; do case "$n" in -*) ;; *) [ "$verb" = rm ] && drop "^$n|" ;; esac; done
+    for n in "$@"; do
+      case "$n" in
+        -*) ;;
+        *)
+          case "$verb" in
+            rm) drop "^$n|" ;;
+            stop | kill) mark "^$n|" exited ;;
+            start) mark "^$n|" running ;;
+          esac
+          ;;
+      esac
+    done
     exit 0
     ;;
   compose)
@@ -648,16 +709,21 @@ case "$1" in
         [ "${1-}" = -q ] && exit 0
         cat "$first"
         ;;
-      ps) grep "|$proj\$" "$state/containers" | cut -d'|' -f1 ;;
+      ps) grep "|$proj|[a-z]*\$" "$state/containers" | cut -d'|' -f1 ;;
       up | create | run)
+        # An existing project is started again, as compose does when nothing about it changed.
+        if grep -q "|$proj|[a-z]*\$" "$state/containers"; then
+          mark "|$proj|[a-z]*\$" running
+          exit 0
+        fi
         label=$(printf '%s' "$files" | tr ':' '\n' | xargs -r grep -h 'skein.box:' 2>/dev/null |
           sed 's/.*skein.box: *"\(.*\)"/\1/' | head -1)
         for svc in $(awk '/^  [^ ]/ { sub(/:$/, ""); print $1 }' "$first"); do
-          printf '%s|%s|%s|%s\n' "$proj-$svc-1" "$label" "$(cd "$(dirname "$first")" && pwd)" "$proj" \
-            >>"$state/containers"
+          printf '%s|%s|%s|%s|running\n' "$proj-$svc-1" "$label" \
+            "$(cd "$(dirname "$first")" && pwd)" "$proj" >>"$state/containers"
         done
         ;;
-      down | rm) drop "|$proj\$" ;;
+      down | rm) drop "|$proj|[a-z]*\$" ;;
     esac
     ;;
 esac
@@ -935,8 +1001,8 @@ exit 0
         // A stack started before compose was labelled: whose it is comes from where compose was
         // run. One inside box A, one outside every box.
         let a_dir = fleet.dir.join("fleet/web-a/tree/old");
-        fleet.holds(&format!("old-db-1||{}|old", a_dir.display()));
-        fleet.holds("stray-1||/srv/elsewhere|stray");
+        fleet.holds(&format!("old-db-1||{}|old|running", a_dir.display()));
+        fleet.holds("stray-1||/srv/elsewhere|stray|running");
         let out = fleet.docker(TwoBoxes::B, ".", &[], &["rm", "-f", "old-db-1", "stray-1"]);
         let said = String::from_utf8_lossy(&out.stderr).to_string();
         assert!(!out.status.success());
@@ -1015,33 +1081,117 @@ exit 0
         }
     }
 
-    /// The stop's two halves, and what each is for.
+    /// **A box's stop stops its containers and keeps them; destroying the box removes them** (the
+    /// owner, 2026-12-15: "when box is removed, remove the docker/compose stack as well. But when
+    /// box is stopped, just stop the docker/compose stack"). Run through the real stop and destroy
+    /// scripts, against two boxes' compose stacks and a `docker run` container of box A's.
+    ///
+    /// What would make it fail: the stop going back to `rm -f` (A's containers are gone after the
+    /// stop, not exited); the destroy given the stop's `docker stop` (they are still there after
+    /// it); either aimed past the box's label (B's stack is touched); or the backstop dropped (the
+    /// box's container cgroup is not written). And a restart has to find the stopped containers
+    /// again: the next `compose up` and `docker start` run them, with no second copy made.
     #[test]
-    fn stopping_a_box_removes_its_containers_and_can_still_reach_them_without_the_daemon() {
+    fn a_stop_keeps_a_boxs_stacks_stopped_and_a_destroy_removes_them() {
         let _g = env_lock();
+        let fleet = TwoBoxes::with_two_stacks();
+        fleet.holds("loose-1|web-a|||running");
         let mut pins = env_pins();
-        pins.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
-        pins.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
-        let script = box_containers_kill("web-feat-x");
-        assert!(
-            script.contains("'/dev/null/docker' rm -f"),
-            "killing a container's processes leaves the daemon believing it runs: {script}"
+        pins.set("SKEIN_TEST_DOCKER", fleet.dir.join("docker.real"));
+        pins.set("FAKE_DOCKER_STATE", fleet.dir.join("state"));
+        pins.set("SKEIN_TEST_CGROUP_ROOT", fleet.dir.join("cgroup"));
+        pins.set("SKEIN_FLEET_ROOT", fleet.dir.join("placed"));
+        let kill = fleet.dir.join("cgroup/skein/containers/web-a/cgroup.kill");
+        std::fs::create_dir_all(kill.parent().unwrap()).unwrap();
+        std::fs::write(&kill, "").unwrap();
+        let sock = fleet.dir.join("session.sock");
+        std::fs::write(&sock, "").unwrap();
+        let rec = crate::place::PlaceRecord {
+            sock: sock.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let states = || -> std::collections::BTreeMap<String, String> {
+            std::fs::read_to_string(fleet.dir.join("state/containers"))
+                .unwrap()
+                .lines()
+                .filter_map(|l| {
+                    Some((
+                        l.split('|').next()?.to_string(),
+                        l.rsplit('|').next()?.to_string(),
+                    ))
+                })
+                .collect()
+        };
+        let all = |pairs: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
+        // As root, with `sudo` made harmless: the stop's cgroup write is to the pinned scratch tree.
+        let run_as_root = |script: &str| -> i32 {
+            assert!(!script.contains("/sys/fs/cgroup"), "{script}");
+            std::process::Command::new("bash")
+                .arg("-c")
+                .arg(format!("sudo() {{ \"$@\"; }}\n{script}\n"))
+                .stdin(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .code()
+                .unwrap_or(-1)
+        };
+
+        assert_eq!(run_as_root(&crate::fleet::stop_script("web-a", &rec)), 0);
+        assert_eq!(
+            states(),
+            all(&[
+                ("deploy-db-1", "exited"),
+                ("deploy-web-1", "exited"),
+                ("loose-1", "exited"),
+                ("stackb-cache-1", "running"),
+            ]),
+            "a stop of web-a did not leave exactly its own containers stopped and kept"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&kill).unwrap().trim(),
+            "1",
+            "the stop's backstop for a daemon that does not answer is gone"
+        );
+
+        // The restart: the same project and the same container, started again rather than made again.
+        let up = fleet.docker(
+            TwoBoxes::A,
+            "fleet/web-a/tree/deploy/sub",
+            &[],
+            &["compose", "up", "-d"],
         );
         assert!(
-            script.contains("--filter 'label=skein.box=web-feat-x'"),
-            "the removal is not aimed at this box's containers: {script}"
+            up.status.success(),
+            "{}",
+            String::from_utf8_lossy(&up.stderr)
         );
-        // The backstop: a wedged dockerd cannot answer `docker ps`, and a container that wedged it
-        // is one of the ways a box gets here.
+        let start = fleet.docker(TwoBoxes::A, ".", &[], &["start", "loose-1"]);
         assert!(
-            script.contains("/dev/null/cgroup/skein/containers/web-feat-x/cgroup.kill"),
-            "nothing reaches the containers when the daemon has stopped answering: {script}"
+            start.status.success(),
+            "{}",
+            String::from_utf8_lossy(&start.stderr)
         );
-        // And it is a child of the shared parent, so SKEIN-89's fleet ceiling still covers it.
-        assert!(
-            box_container_cgroup("web-feat-x")
-                .starts_with(&format!("/dev/null/cgroup{CONTAINER_CGROUP}/")),
-            "the box's containers left the parent the fleet's ceiling is on"
+        assert_eq!(
+            states(),
+            all(&[
+                ("deploy-db-1", "running"),
+                ("deploy-web-1", "running"),
+                ("loose-1", "running"),
+                ("stackb-cache-1", "running"),
+            ])
+        );
+
+        let name = crate::util::Name::new("web-a").unwrap();
+        assert_eq!(run_as_root(&crate::sandbox::destroy_script(&name, &rec)), 0);
+        assert_eq!(
+            states(),
+            all(&[("stackb-cache-1", "running")]),
+            "destroying web-a did not remove exactly its own containers"
         );
     }
 
@@ -1072,7 +1222,8 @@ exit 0
         pins.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         assert_eq!(docker_program(), "/dev/null/docker");
         for (what, script) in [
-            ("the stop's removal", box_containers_kill("web-feat-x")),
+            ("the stop's stop", box_containers_stop("web-feat-x")),
+            ("the destroy's removal", box_containers_remove("web-feat-x")),
             ("the stop's orphan report", unattributed_containers()),
         ] {
             let bare = script.replace("'/dev/null/docker'", "").contains("docker ");

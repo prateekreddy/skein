@@ -3966,9 +3966,10 @@ GITSHIM
 # So the shim stamps two things onto every container a box makes, and each reaches a case the
 # other cannot:
 #
-#   * a **label**, which is how the box's stop finds them — `docker rm -f` rather than a signal,
-#     because killing a container's processes leaves the daemon believing it still runs, so the name
-#     stays taken and the volumes stay attached;
+#   * a **label**, which is how the box's stop and destroy find them: the stop ends them with
+#     `docker stop` and keeps them, for the next start to run again, and the destroy removes them
+#     with `docker rm -f` (the owner, 2026-12-15). Either is the daemon's own ending rather than a
+#     signal, because killing a container's processes behind the daemon's back is a crash;
 #   * a **cgroup under the box's own name**, still inside the shared parent so the fleet ceiling
 #     above is untouched, which is what the stop can reach when dockerd is the thing that has
 #     stopped answering — and a container that wedged dockerd is one of the ways a box gets here.
@@ -4293,7 +4294,7 @@ case "$verb" in
       fi
     fi
     if [ -z "$labelled" ]; then
-      printf "skein: could not label this compose project as this box's (skein.box=%s), so stopping the box will not remove its containers. Running it anyway.\n" \
+      printf "skein: could not label this compose project as this box's (skein.box=%s), so stopping the box will not stop its containers. Running it anyway.\n" \
         "$skein_box" >&2
     fi
     exec "$skein_docker" "$@"

@@ -367,7 +367,7 @@ pub(crate) fn destroy_script(name: &Name, rec: &crate::place::PlaceRecord) -> St
         sock = sh_quote(&rec.sock),
         kill = crate::fleet::box_cgroup_kill(name),
         sweep = crate::fleet::namespace_sweep(),
-        containers = crate::fleet::box_containers_kill(name),
+        containers = crate::fleet::box_containers_remove(name),
         root = sh_quote(&box_root(name)),
         cgroup = sh_quote(&crate::fleet::box_cgroup(name)),
         containers_cgroup = sh_quote(&crate::fleet::box_container_cgroup(name)),
