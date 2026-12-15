@@ -313,7 +313,12 @@ pub fn fleet_mounts_telling(tell: &mut dyn FnMut(&str)) -> Vec<String> {
     let workspace = fleet_workspace();
     // The box-state parent too: boxes keep their conversation there, on the host, so it survives the
     // sandbox rather than only surviving a planned resize.
-    let mut mounts = vec![workspace.clone(), box_state_root()];
+    let mut mounts = vec![
+        workspace.clone(),
+        crate::state::boxes::root(&crate::config::skein_home())
+            .display()
+            .to_string(),
+    ];
     for repo in load_repos() {
         // The store, and NOT the checkout. A repo's working tree used to be mounted so that boxes
         // could clone from it and read a list of gitignored files out of it; they clone from the
@@ -351,7 +356,7 @@ pub fn fleet_mounts_telling(tell: &mut dyn FnMut(&str)) -> Vec<String> {
 /// which runs commands as the sandbox in *any* box's namespace — the git grants, the tracker
 /// connections and every box's declared state. Two directories under it are shared with boxes on
 /// purpose: [`fleet_workspace`], because a repo's work clone and store live there, and
-/// [`box_state_root`], because a box writes its own conversation. **Everything else is private**,
+/// [`crate::state::boxes::root`], because a box writes its own conversation. **Everything else is private**,
 /// and this asks the allow-list question rather than the deny-list one, so a secret written
 /// tomorrow at a path nobody thought to add here is private without anybody adding it.
 ///
@@ -381,7 +386,12 @@ pub fn fleet_mounts_telling(tell: &mut dyn FnMut(&str)) -> Vec<String> {
 /// pointing into it through as "not under the volume at all"; either is a mount of the credentials.
 pub fn volume_exposure(path: &str) -> Option<VolumeExposure> {
     let home = skein_home().to_string_lossy().into_owned();
-    let shared = [fleet_workspace(), box_state_root()];
+    let shared = [
+        fleet_workspace(),
+        crate::state::boxes::root(&crate::config::skein_home())
+            .display()
+            .to_string(),
+    ];
     let resolved = (|| {
         let shared = [
             resolve_host_path(&shared[0])?,
@@ -1093,15 +1103,25 @@ mod tests {
         ])
         .unwrap();
         // And a box's own state, which IS shared with it.
-        std::fs::create_dir_all(box_state(&crate::util::Name::new("web-main").unwrap())).unwrap();
+        std::fs::create_dir_all(crate::state::boxes::of_box(
+            &crate::config::skein_home(),
+            "web-main",
+        ))
+        .unwrap();
         std::fs::write(
-            box_state(&crate::util::Name::new("web-main").unwrap()) + "/conversation.jsonl",
+            crate::state::boxes::of_box(&crate::config::skein_home(), "web-main")
+                .join("conversation.jsonl"),
             "{}",
         )
         .unwrap();
 
         let mounts = fleet_mounts();
-        let shared = [fleet_workspace(), box_state_root()];
+        let shared = [
+            fleet_workspace(),
+            crate::state::boxes::root(&crate::config::skein_home())
+                .display()
+                .to_string(),
+        ];
 
         // No mount is the volume root, or holds it.
         let volume = skein_home();
@@ -1180,7 +1200,12 @@ mod tests {
 
         assert_eq!(
             fleet_mounts(),
-            vec![fleet_workspace(), box_state_root()],
+            vec![
+                fleet_workspace(),
+                crate::state::boxes::root(&crate::config::skein_home())
+                    .display()
+                    .to_string()
+            ],
             "a repo pointed at skein's own volume was mounted into every box"
         );
     }

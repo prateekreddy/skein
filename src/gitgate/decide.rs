@@ -1296,7 +1296,7 @@ mod tests {
 
     #[test]
     fn a_token_file_is_named_so_a_repo_cannot_address_another_boxs_file() {
-        // `token_file` builds its path under `fleet::box_state_root`, which is `config::skein_home`
+        // `token_file` builds its path under `state::boxes::root`, which is `config::skein_home`
         // — so unpinned this containment test was naming a file inside the owner's live
         // `~/.skein/boxes/web-main`, which is a real box on this machine. It only ever passed
         // because a neighbour had left `$SKEIN_HOME` set (SKEIN-646); the guard added by SKEIN-626

@@ -317,7 +317,7 @@ fn stamped_launcher() -> String {
 ///
 /// A start-time result the launcher could not know before it ran, kept where a box cannot rewrite
 /// it (SKEIN-1518, slice 5): every box writes its root, so a file there is one a box could
-/// make say anything, while a covered box has [`box_state`] read-only. The path is the same on
+/// make say anything, while a covered box has [`crate::state::boxes::of_box`] read-only. The path is the same on
 /// the host and in the sandbox, so this is a read, not a crossing. Looked for twice, 10 ms apart,
 /// because the launcher renames the file into place on the virtiofs share, where a file being
 /// replaced can briefly fail to open (SKEIN-1553).
@@ -949,7 +949,10 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", crate::testutil::fleet_root_beside(&home));
+        env.set(
+            "SKEIN_FLEET_ROOT",
+            crate::testutil::fleet_root_beside(&home),
+        );
         let inputs = crate::place::WallsBorn {
             fleet_root: "/boxes".into(),
             root: "/boxes/web-main".into(),
@@ -1263,7 +1266,7 @@ mod tests {
 
     /// **Whether a box is behind the signal wall is what the launcher left in its host state, or
     /// nothing** (SKEIN-1901; SKEIN-1518, slice 5): the `SKEIN_SIGNALS` line and its parser are
-    /// gone, and `signals.state` in [`box_state`] is the one answer.
+    /// gone, and `signals.state` in [`crate::state::boxes::of_box`] is the one answer.
     ///
     /// What would make this fail: [`signals_said`] reading the box's root, which the box writes
     /// (the planted `scoped` there is then what it says), an empty file read as an answer, or the
@@ -1285,7 +1288,7 @@ mod tests {
             None,
             "a box with nothing in its host state was read as having said something"
         );
-        let state = std::path::PathBuf::from(box_state(&name));
+        let state = crate::state::boxes::of_box(&crate::config::skein_home(), name.as_str());
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(state.join("signals.state"), "\n").unwrap();
         assert_eq!(signals_said(&name), None, "an empty answer was read as one");

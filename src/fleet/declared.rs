@@ -62,25 +62,6 @@ pub fn allow_uncovered(name: &Name, on: bool) -> Result<(), String> {
     }
 }
 
-/// One box's durable host-side state directory — **which the box reads and does not write.**
-///
-/// The doc here said "and the box can write it" for a long time and had stopped being true. The
-/// launcher covers the state parent with a tmpfs and binds this directory back `--ro-bind`
-/// (`box-session.sh`, the state cover), and `tests/isolation_bwrap/` reads it back from a real
-/// namespace as `see` rather than `write`. What the box writes are its conversation and
-/// transcripts, and those reach it through a *different, read-write* mount of the same directories
-/// at `$HOME/.claude/projects` — a separate mount, so read-only here
-/// costs nothing there. `git-tokens/` is the other half and is the reason: the host mints and
-/// places those, and a box that could write this path could write itself a token for a repository
-/// it was never given.
-///
-/// It is still the wrong home for anything skein *decides*, which is what [`box_declared`] exists
-/// for, and the read-only bind is what makes putting one back here impossible rather than merely
-/// discouraged (SKEIN-7). Reported state here; declared state there (architecture §2.1).
-pub fn box_state(name: &Name) -> String {
-    format!("{}/{name}", box_state_root())
-}
-
 /// Where skein keeps what it has **decided** about a box, as opposed to what the box reports.
 ///
 /// Host-only, and never in [`fleet_mounts`] — so it is not merely covered inside a box's namespace,
@@ -101,35 +82,14 @@ pub fn box_declared(name: &Name) -> std::path::PathBuf {
     crate::state::declared::of_box(&skein_home(), name.as_str())
 }
 
-/// Boxes whose abandoned pre-split files have already been mentioned, so a per-tick reader does not
-/// say it every tick.
-static SAID_ABANDONED: std::sync::Mutex<Option<std::collections::BTreeSet<String>>> =
-    std::sync::Mutex::new(None);
-
 /// Read one declared answer, or `None`.
 ///
-/// A value left at the OLD path is **ignored, not migrated**, and said out loud once. Migrating it
-/// would carry the vulnerability across: any box could have written any of those files at any point
-/// before this existed, so a value found there proves nothing about who chose it. The cost of
-/// ignoring is that someone re-ticks a setting; the cost of trusting is the workshop box.
+/// Only from `declared/`. A value left at the old path in the box's state directory is **not
+/// read, not migrated and not mentioned**: any box could have written any of those files at any
+/// point before the split, so a value found there proves nothing about who chose it. The cost is
+/// that someone re-ticks a setting; the cost of trusting it is the workshop box.
 pub fn declared_read(name: &Name, flag: &str) -> Option<String> {
-    let fresh = crate::state::declared::read(&skein_home(), name.as_str(), flag);
-    if fresh.is_none() {
-        let stale = std::path::Path::new(&box_state(name)).join(flag);
-        if stale.exists() {
-            let mut said = SAID_ABANDONED.lock().unwrap_or_else(|e| e.into_inner());
-            let seen = said.get_or_insert_with(Default::default);
-            if seen.insert(format!("{name}/{flag}")) {
-                eprintln!(
-                    "skein: {name} has an old {flag} setting at {} — ignored, because that \
-                     directory is writable from inside the box. Set it again in the cockpit and \
-                     delete the old file.",
-                    stale.display()
-                );
-            }
-        }
-    }
-    fresh
+    crate::state::declared::read(&skein_home(), name.as_str(), flag)
 }
 
 pub(crate) fn declared_write(name: &Name, flag: &str, body: &[u8]) -> Result<(), String> {
@@ -340,7 +300,7 @@ mod tests {
 
         let declared = box_declared(&crate::util::Name::new("web-main").unwrap());
         assert!(
-            !declared.starts_with(box_state_root()),
+            !declared.starts_with(crate::state::boxes::root(&crate::config::skein_home())),
             "declared state is back inside the directory boxes write: {}",
             declared.display()
         );
@@ -376,8 +336,7 @@ mod tests {
         );
 
         let box_writable =
-            std::path::Path::new(&box_state(&crate::util::Name::new("web-main").unwrap()))
-                .to_path_buf();
+            crate::state::boxes::of_box(&crate::config::skein_home(), "web-main").to_path_buf();
         for flag in ["privileged", "disk", "identity"] {
             assert!(
                 !box_writable.join(flag).exists(),
@@ -445,8 +404,7 @@ mod tests {
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
 
-        let stale =
-            std::path::PathBuf::from(box_state(&crate::util::Name::new("web-main").unwrap()));
+        let stale = crate::state::boxes::of_box(&crate::config::skein_home(), "web-main");
         std::fs::create_dir_all(&stale).unwrap();
         std::fs::write(stale.join("privileged"), "1").unwrap();
 

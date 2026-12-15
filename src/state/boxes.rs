@@ -10,11 +10,36 @@
 use std::path::{Path, PathBuf};
 
 /// Every box's state directory: `boxes/`.
+///
+/// Where boxes keep the state that must outlive the sandbox, on the **host**.
+///
+/// A host path, mounted into the sandbox at that same absolute path — so this one string addresses
+/// it from both sides, exactly as a repo store does. The *parent* is mounted, so a box added later
+/// needs no recreate.
+///
+/// Distinct from a repo's store on purpose: this is per-box and skein-owned, not project-scoped
+/// shared data, so nothing here crosses between boxes and it is not somewhere the user puts files.
 pub fn root(home: &Path) -> PathBuf {
     home.join("boxes")
 }
 
 /// Box `name`'s state directory: `boxes/<name>/`.
+///
+/// One box's durable host-side state directory — **which the box reads and does not write.**
+///
+/// The doc here said "and the box can write it" for a long time and had stopped being true. The
+/// launcher covers the state parent with a tmpfs and binds this directory back `--ro-bind`
+/// (`box-session.sh`, the state cover), and `tests/isolation_bwrap/` reads it back from a real
+/// namespace as `see` rather than `write`. What the box writes are its conversation and
+/// transcripts, and those reach it through a *different, read-write* mount of the same directories
+/// at `$HOME/.claude/projects` — a separate mount, so read-only here
+/// costs nothing there. `git-tokens/` is the other half and is the reason: the host mints and
+/// places those, and a box that could write this path could write itself a token for a repository
+/// it was never given.
+///
+/// It is still the wrong home for anything skein *decides*, which is what `state::declared` exists
+/// for, and the read-only bind is what makes putting one back here impossible rather than merely
+/// discouraged (SKEIN-7). Reported state here; declared state there (architecture §2.1).
 pub fn of_box(home: &Path, name: &str) -> PathBuf {
     root(home).join(name)
 }
@@ -73,6 +98,11 @@ pub fn signals_state(home: &Path, name: &str) -> PathBuf {
 /// The box's memory ceiling, as the launcher left it at its last start: `boxes/<name>/limits.state`.
 pub fn limits_state(home: &Path, name: &str) -> PathBuf {
     of_box(home, name).join("limits.state")
+}
+
+/// A copy of the box saved out of the sandbox by run `run`: `boxes/<name>/<run>.tar`.
+pub fn archive(home: &Path, name: &str, run: &str) -> PathBuf {
+    of_box(home, name).join(format!("{run}.tar"))
 }
 
 /// The box's resource signal, which its plugin's hooks read: `boxes/<name>/signals/resources.json`.

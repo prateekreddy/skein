@@ -844,7 +844,7 @@ impl Places {
     pub fn live() -> Places {
         Places {
             requests: PathBuf::from(requests_dir()),
-            states: PathBuf::from(crate::fleet::box_state_root()),
+            states: crate::state::boxes::root(&crate::config::skein_home()),
             queue: queue_path(),
             // The cgroup root's guard, which a test must pin (SKEIN-1840): the tick writes job
             // cgroups and weights under this.

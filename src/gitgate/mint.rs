@@ -2512,9 +2512,7 @@ mod tests {
         // Somewhere the token must not land: a directory outside the box entirely.
         let elsewhere = home.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        let state = std::path::PathBuf::from(crate::fleet::box_state(
-            &crate::util::Name::new("web-main").unwrap(),
-        ));
+        let state = crate::state::boxes::of_box(&crate::config::skein_home(), "web-main");
         std::fs::create_dir_all(&state).unwrap();
         std::os::unix::fs::symlink(&elsewhere, state.join("git-tokens")).unwrap();
 

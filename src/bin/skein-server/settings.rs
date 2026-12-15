@@ -829,7 +829,7 @@ mod tests {
             .set("GIT_CONFIG_SYSTEM", "/dev/null")
             .set("GIT_CONFIG_NOSYSTEM", "1");
         let name = skein::util::Name::new("web-main").unwrap();
-        let own = std::path::PathBuf::from(skein::fleet::box_state(&name));
+        let own = skein::state::boxes::of_box(&skein::config::skein_home(), name.as_str());
         std::fs::create_dir_all(&own).unwrap();
         std::fs::write(own.join("disk"), "999g\n").unwrap();
         std::fs::write(own.join("privileged"), "1\n").unwrap();
