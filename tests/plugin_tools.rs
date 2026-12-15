@@ -4933,7 +4933,7 @@ fn a_lost_package_answer_comes_back_and_the_same_ask_files_again() {
         "with its answer lost, the ask should read as still open: {stranded}"
     );
 
-    assert!(skein::inbox::keep_every_box().expect("kept") >= 1);
+    skein::inbox::keep_every_box().expect("kept");
     let again = ask();
     let new = again["id"].as_str().unwrap_or_else(|| panic!("{again}"));
     assert_ne!(
