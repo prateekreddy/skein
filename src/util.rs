@@ -1403,6 +1403,12 @@ struct Asked<T> {
     /// gets while the sandbox is unreachable, so the board keeps its last picture of the fleet
     /// instead of blanking on one slow tick.
     good: Option<T>,
+    /// Bumped by every [`Gate::invalidate`], and read by an ask before it starts. An ask begun under
+    /// an older generation stores nothing (SKEIN-1883): clearing the clock alone was undone by a
+    /// refresh already running behind another caller, which finished after the invalidate, re-armed
+    /// the clock with a figure from before the change, and was then served to the caller waiting
+    /// for the truth.
+    generation: u64,
 }
 
 /// However bad it gets, keep asking this often — a daemon that came back must be noticed.
@@ -1414,6 +1420,7 @@ impl<T: Clone> Gate<T> {
             cell: std::sync::Mutex::new(Asked {
                 at: None,
                 good: None,
+                generation: 0,
             }),
             fails: std::sync::atomic::AtomicU32::new(0),
             lane: std::sync::Mutex::new(()),
@@ -1498,24 +1505,37 @@ impl<T: Clone> Gate<T> {
     }
 
     /// Ask, and remember the answer. Blocking, single-flighted, and the only writer of the clock.
+    ///
+    /// **Unless the gate was invalidated while the ask ran.** Then what it took may predate the
+    /// change skein just made, so it is not remembered: the clock stays clear and the next caller
+    /// asks again, after the change. The caller of this ask is still handed what it took, which is
+    /// no worse than what it would have had if the invalidate had come a moment later.
     fn ask(&self, fresh: Duration, take: impl FnOnce() -> Option<T>) -> Option<T> {
         let _lane = self.lane.lock().unwrap_or_else(|e| e.into_inner());
         // Whoever held the lane may have just answered this for us while we waited.
         if let Some(remembered) = self.remembered(fresh) {
             return remembered;
         }
+        let began = self
+            .cell
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation;
         let taken = take();
         let mut cell = self.cell.lock().unwrap_or_else(|e| e.into_inner());
-        match taken {
-            Some(value) => {
-                self.fails.store(0, std::sync::atomic::Ordering::Relaxed);
-                cell.good = Some(value);
-            }
-            // A failed ask keeps the last good answer rather than reporting the fleet gone.
-            None => {
-                self.fails
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
+        // Whether the sandbox answered is true whatever was invalidated meanwhile.
+        if taken.is_some() {
+            self.fails.store(0, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            self.fails
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        if cell.generation != began {
+            return taken.or_else(|| cell.good.clone());
+        }
+        // A failed ask keeps the last good answer rather than reporting the fleet gone.
+        if taken.is_some() {
+            cell.good = taken;
         }
         // Re-armed either way — that is what makes the *next* ask the backed-off one.
         cell.at = Some(std::time::Instant::now());
@@ -1560,8 +1580,13 @@ impl<T: Clone> Gate<T> {
     /// to what was true a moment ago still beats reporting that the fleet has gone. And it leaves
     /// the failure count alone, because that records whether the sandbox is answering, which skein
     /// having changed something says nothing about. Any successful ask clears it.
+    ///
+    /// Bumps the generation too, so an ask already running when this is called — a refresh behind
+    /// another caller — cannot re-arm the clock with what it took before the change (SKEIN-1883).
     pub(crate) fn invalidate(&self) {
-        self.cell.lock().unwrap_or_else(|e| e.into_inner()).at = None;
+        let mut cell = self.cell.lock().unwrap_or_else(|e| e.into_inner());
+        cell.at = None;
+        cell.generation = cell.generation.wrapping_add(1);
     }
 }
 
@@ -2535,6 +2560,50 @@ mod tests {
             GATE.get(fresh, || Some(2)),
             Some(2),
             "an invalidated gate must return what it just asked for, not what it remembered"
+        );
+    }
+
+    /// The race SKEIN-1883 names: a refresh already running behind a caller when skein invalidates
+    /// the gate finishes afterwards. Clearing the clock alone let that refresh re-arm it with the
+    /// figure it took before the change, and the next caller, who was meant to wait for the truth,
+    /// was handed that figure instead.
+    ///
+    /// Deterministic rather than timed: the refresh is held inside its closure by a barrier until
+    /// the invalidate has happened, and let go only then.
+    ///
+    /// **What would make this fail:** `ask` storing its answer without comparing the generation it
+    /// began under, or `invalidate` not bumping it. The refresh then re-arms the clock with `2`, and
+    /// the next caller is handed `2` (remembered, or served stale while it refreshes) instead of
+    /// asking for `3`.
+    #[test]
+    fn a_refresh_begun_before_an_invalidate_does_not_hand_its_figure_to_the_next_caller() {
+        use std::sync::{Arc, Barrier};
+        static GATE: Gate<u32> = Gate::new();
+        let fresh = Duration::from_millis(20);
+        GATE.invalidate();
+        assert_eq!(GATE.get(fresh, || Some(1)), Some(1));
+        std::thread::sleep(fresh * 2);
+
+        // Aged out, so this caller is served `1` and the refresh runs behind it, held open.
+        let started = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let (s, r) = (started.clone(), release.clone());
+        let served = GATE.get(fresh, move || {
+            s.wait();
+            r.wait();
+            Some(2)
+        });
+        assert_eq!(served, Some(1), "an aged-out gate serves what it has");
+        started.wait();
+
+        // skein changes the thing being asked about while that refresh is still running.
+        GATE.invalidate();
+        release.wait();
+
+        assert_eq!(
+            GATE.get(fresh, || Some(3)),
+            Some(3),
+            "the next caller after an invalidate was handed the figure a refresh took before it"
         );
     }
 
