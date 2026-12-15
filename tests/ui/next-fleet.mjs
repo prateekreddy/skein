@@ -260,7 +260,11 @@ await check("the heavy jobs say what runs, what waits and when it starts, and wh
 });
 // The server's own list, as its route answers it: what the page must draw, whatever it holds.
 await check("every loop on a clock of its own is listed with its last pass and why", async () => {
-  const want = await page.evaluate(async () => (await readJson("/api/reconcilers")).reconcilers.filter(r => r.why).map(r => r.name).sort());
+  // Asked as the page asks it when its stream has fallen behind: this suite's page has no stream.
+  const want = await page.evaluate(async () => {
+    await loadReconcilers();
+    return NX.reconcilers.filter(r => r.why).map(r => r.name).sort();
+  });
   if (want.length < 3) throw new Error(`the server lists ${want.length} loops on a clock of their own`);
   const drawn = async () => (await page.locator("#fleetlist [data-reconciler]:has([data-why])")
     .evaluateAll(els => els.map(e => e.dataset.reconciler))).sort();
