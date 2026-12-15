@@ -545,7 +545,6 @@ pub(crate) fn secs_ago(s: i64) -> String {
 pub(crate) fn sb(status: &str, last_seen: &str) -> Sandbox {
     Sandbox {
         branch: "b".into(),
-        dir: "/d".into(),
         last_seen: last_seen.into(),
         status: status.into(),
     }
@@ -559,13 +558,19 @@ pub(crate) fn sb(status: &str, last_seen: &str) -> Sandbox {
 /// too — any name at all, including a sandbox skein never made — so it is gone, and a fixture now
 /// has to say the box exists.
 pub(crate) fn placed(name: &str) {
+    placed_with_tree(name, &format!("/boxes/{name}/tree"));
+}
+
+/// [`placed`], with its checkout at `tree`: where skein reads the box's files from on the host
+/// (`sbx::lookup_dir`, SKEIN-1954).
+pub(crate) fn placed_with_tree(name: &str, tree: &str) {
     record_place(
         name,
         &PlaceRecord {
             sandbox: "skein-fleet".into(),
             ns_pid: std::process::id(), // alive, so the record is followed
             home: format!("/boxes/{name}/home"),
-            tree: format!("/boxes/{name}/tree"),
+            tree: tree.to_string(),
             sock: format!("/boxes/{name}/session.sock"),
             // Stamped, because an unstamped record is not a placed box any more — it is a box whose
             // address skein refuses to use. A fixture that left this off would be testing the

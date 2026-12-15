@@ -20,9 +20,11 @@ use super::*;
 /// Box A (`web-main`) tries to overwrite, append to, delete and move that script, to add a file
 /// beside it and to move the whole plugin away. Then it writes a script of its own into the
 /// store's `skein/bin/box-status.sh`, which it can; that write succeeding is what makes the rest of
-/// this a statement about the plugin rather than about a box that can write nothing. Box B
-/// (`web-two`) then fires its hook under the same cover, and its state has to arrive in the store
-/// while A's planted script never runs.
+/// this a statement about the plugin rather than about a box that can write nothing. Box B then
+/// fires its hook under the same cover, and its state has to arrive in its own reports while A's
+/// planted script never runs. B is run in the fixture's one namespace, `web-main`'s, and so as
+/// `web-main`: a box can report only as itself now (SKEIN-1896, `ownreports.rs`), and the cover is
+/// the same for every box of the repo.
 ///
 /// **The workshop box runs A's writes as the control**: it skips the isolation block, so they land.
 ///
@@ -151,7 +153,7 @@ mkdir -p "$(dirname "$plant")" 2>/dev/null
 
         // B fires its hook, under the same cover: the plugin and the store are bound alike into
         // every box of the repo.
-        let fire = r#"cd "$1" && CLAUDE_PROJECT_DIR="$1" CLAUDE_PLUGIN_ROOT="$2" SKEIN_BOX=web-two \
+        let fire = r#"cd "$1" && CLAUDE_PROJECT_DIR="$1" CLAUDE_PLUGIN_ROOT="$2" SKEIN_BOX=web-main \
 bash -c "$3" </dev/null; echo "exit $?""#;
         let out = fleet.in_box(
             born,
@@ -167,10 +169,10 @@ bash -c "$3" </dev/null; echo "exit $?""#;
             !store.join("a-planted-script-ran").exists(),
             "the sibling's hook ran the script another box planted in the store"
         );
-        let status = fs::read_to_string(store.join("status/web-two.json"))
+        let status = fs::read_to_string(fleet.fleet_root.join(".skein/reports/web-main/turn.json"))
             .unwrap_or_else(|e| panic!("the sibling's hook reported no turn state: {e}"));
         let status: serde_json::Value = serde_json::from_str(&status).expect(&status);
         assert_eq!(status["status"], "working", "{status}");
-        assert_eq!(status["box"], "web-two", "{status}");
+        assert_eq!(status["box"], "web-main", "{status}");
     }
 }

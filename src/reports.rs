@@ -1,0 +1,220 @@
+//! **What a box reports about itself, in a directory only that box can write** (SKEIN-1896, the
+//! owner's answer 1b in `docs/designs/one-outbox.md` §5).
+//!
+//! A box's turn state, its engine's word, what became of its agent's process, the last thing it
+//! said and the task it is on are written from inside the box, by skein's plugin and the probe
+//! scripts beside it. They used to go into the repo's store (`<store>/status/<box>.json`,
+//! `status/<box>.mod.json`, `status/<box>.agent.json`, `sessions/<box>.json`, `tasks/<box>.json`),
+//! which every box of the repo can write, so any box could set any other box's row on the board.
+//! The `box` field inside each file was the only attribution, and a box writes that field too.
+//!
+//! Now each box writes them into `<fleet root>/.skein/reports/<box>/`, bound the way its outbox is
+//! (`src/box-session.sh`, "the outbox and the reports"): the launcher makes the directory at fleet
+//! scope, covers `.skein/reports` with a tmpfs, binds this box's own directory back writable and
+//! makes the cover read-only. So **the directory is who reported**: no box sees another's reports,
+//! and none can write them. The workshop box sees the fleet root read-write, as it sees everything.
+//!
+//! The same holds since SKEIN-1948 for the rest of what the board reads about a box out of a store
+//! any box of the repo could write: its hook heartbeat, its diff badge, its journal and its
+//! registry entry; and since SKEIN-1954 for its boot report. What a store still takes from a box,
+//! skein shows the person none of (`docs/threat-model.md`, the row for `.skein/reports/<box>/`).
+//!
+//! Every file here is still *requested* state (architecture §2.1): the box says it about itself,
+//! and it decides only what the board shows. The readers are in `signals`.
+
+use crate::util::Name;
+use std::path::{Path, PathBuf};
+
+/// The plugin's command hooks' turn state, `box-status.sh`'s `{status, detail?, ts, box}`.
+pub const TURN: &str = "turn.json";
+/// `box-status.sh`'s count of sub-agents in flight, and the lock it is changed under.
+pub const SUBAGENTS: &str = "turn.agents";
+pub const SUBAGENTS_LOCK: &str = "turn.agents.lock";
+/// Where `box-status.sh` writes down the state a compaction interrupted, to restore it after.
+pub const PRECOMPACT: &str = "turn.precompact";
+/// The box's engine's own word, written by the plugin's `attention.ts` (`signals::engine_signal`).
+pub const ENGINE: &str = "mod.json";
+/// What became of the agent's process, written by `probe/box-launch.sh` (`signals::agent_launch`).
+pub const LAUNCH: &str = "agent.json";
+/// The last thing the agent said, or the prompt it is blocked on (`probe/box-session.sh`).
+pub const SESSION: &str = "session.json";
+/// The task in progress, from its TodoWrite list (`probe/box-task.sh`).
+pub const TASK: &str = "task.json";
+/// One line per probe firing, appended before the probe does anything else (`probe/box-status.sh`,
+/// `probe/box-session.sh`): whether it exists at all is how `signals::hook_health` tells a box
+/// whose hooks never fired from a quiet one (SKEIN-1948).
+pub const HOOK_LOG: &str = "hook-log.jsonl";
+/// The branch's shortstat against its base, the board's diff badge (`probe/box-diff.sh`,
+/// `diff::read_diffstat_file`; SKEIN-1948).
+pub const DIFF: &str = "diff.json";
+/// The tail of the box's own `.skein/journal.md`, which the board reads for what it says comes next
+/// (`probe/box-journal.sh`, `digest::read_journal`; SKEIN-1948). The repo's store keeps its own
+/// copy as the repo's record of past runs, which skein does not read.
+pub const JOURNAL: &str = "journal.md";
+/// Which branch the box is on, where its checkout is and when it last said so, `{branch, dir,
+/// lastSeen, started}` (`store/sandbox-bootstrap.sh` at its start, `probe/box-status.sh` at each
+/// turn): the box's entry in the registry, `registry::all_sandboxes` (SKEIN-1948). It was the box's
+/// key in the store's `sandboxes.json`, which any box of the repo could rewrite.
+pub const REGISTRY: &str = "registry.json";
+/// The box's boot report: what its kit found as it started (its store link, shared home, tools,
+/// the prompts its agent will ask) and the hook revision its session loaded, `probe_revision`
+/// (`kit/skein-startup.sh`, `store/sandbox-bootstrap.sh`). Read by `signals::probe_is_stale` for
+/// a row's `stale` hook health and by the health page's boot lines (SKEIN-1954). It was the
+/// store's `skein/boot/<box>.json`, which any box of the repo could rewrite.
+pub const BOOT: &str = "boot.json";
+/// The lock `REGISTRY`'s two writers merge under.
+pub const REGISTRY_LOCK: &str = "registry.lock";
+
+/// Every box's reports: the parent the launcher covers.
+pub fn reports_dir() -> String {
+    format!("{}/.skein/reports", crate::util::fleet_root())
+}
+
+/// One box's reports, the one directory of them the launcher binds writable into that box.
+pub fn box_reports_dir(box_name: &str) -> PathBuf {
+    Path::new(&reports_dir()).join(box_name)
+}
+
+/// One file of a box's reports: `file` is one of the names above.
+pub fn report(box_name: &str, file: &str) -> PathBuf {
+    box_reports_dir(box_name).join(file)
+}
+
+/// Where each report was in the repo's store before SKEIN-1896, as `(kind directory, suffix of
+/// the box's name, file now)`: `<store>/<kind>/<box><suffix>` moves to [`report`]`(box, file)`.
+const OLD_PLACES: &[(&str, &str, &str)] = &[
+    ("status", ".json", TURN),
+    ("status", ".agents", SUBAGENTS),
+    ("status", ".precompact", PRECOMPACT),
+    ("status", ".mod.json", ENGINE),
+    ("status", ".agent.json", LAUNCH),
+    ("sessions", ".json", SESSION),
+    ("tasks", ".json", TASK),
+    // SKEIN-1948. The journal is not carried: the store's copy is the repo's record and stays.
+    // Nor the store's `sandboxes.json`, whose entries are one file and not one per box; see
+    // `registry::all_sandboxes`.
+    ("hook-log", ".jsonl", HOOK_LOG),
+    ("diffs", ".json", DIFF),
+    // SKEIN-1954.
+    ("skein/boot", ".json", BOOT),
+];
+
+/// **Once, at start: move each report a box filed in one of `stores` into its own directory**
+/// (SKEIN-1896, SKEIN-1948, SKEIN-1954); `probes::carry_old_reports` hands it every store skein
+/// knows. Each file named in [`OLD_PLACES`] whose name is a box's moves to that box's directory,
+/// made here if the box has not started since, unless the box has already written one there,
+/// which is newer; either way the store's copy is removed. Returns how many moved. A no-op once no store holds one.
+///
+/// A box started before this keeps writing its reports into the store until it starts again,
+/// and nothing reads them there: its row reads `not-reporting` until then.
+pub fn carry_old_reports_from(stores: &[PathBuf]) -> usize {
+    let mut moved = 0;
+    for store in stores {
+        for (kind, suffix, file) in OLD_PLACES {
+            let dir = store.join(kind);
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                // A plain file only: a link in the store is a box's, and could name anything.
+                if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                    continue;
+                }
+                let Some(name) = entry.file_name().to_str().and_then(|f| {
+                    let stem = f.strip_suffix(suffix)?;
+                    // `<box>.json` must not take `<box>.mod.json` as a box named `<box>.mod`.
+                    (!stem.contains('.')).then_some(stem)?;
+                    Name::new(stem)
+                }) else {
+                    continue;
+                };
+                let to = report(name.as_str(), file);
+                let from = entry.path();
+                let carried = to.exists()
+                    || (std::fs::create_dir_all(box_reports_dir(name.as_str())).is_ok()
+                        && std::fs::rename(&from, &to).is_ok());
+                if carried {
+                    moved += usize::from(!from.exists() || std::fs::remove_file(&from).is_ok());
+                }
+            }
+        }
+    }
+    moved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The move takes each old report to its box's directory, keeps one the box already wrote
+    /// there, and leaves a file that is not a box's report alone.
+    ///
+    /// **What would make it fail**: a suffix matched loosely (`web-main.mod.json` carried as the
+    /// turn state of a box `web-main.mod`); the newer report overwritten by the store's; the old
+    /// file left behind.
+    #[test]
+    fn old_reports_move_once_into_each_boxs_own_directory() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let root = dir.to_path_buf();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", root.join("fleet"));
+        pins.set("SKEIN_HOME", root.join("home"));
+        let store = root.join("store");
+        for (kind, file, body) in [
+            ("status", "web-main.json", "turn"),
+            ("status", "web-main.mod.json", "engine"),
+            ("status", "web-main.agent.json", "launch"),
+            ("status", "web-main.agents", "2"),
+            ("sessions", "web-main.json", "said"),
+            ("tasks", "web-main.json", "task"),
+            ("hook-log", "web-main.jsonl", "beat"),
+            ("diffs", "web-main.json", "diff"),
+            ("status", "other-main.mod.json", "old engine"),
+            ("status", "notes.txt", "not a report"),
+        ] {
+            std::fs::create_dir_all(store.join(kind)).unwrap();
+            std::fs::write(store.join(kind).join(file), body).unwrap();
+        }
+        std::fs::create_dir_all(box_reports_dir("other-main")).unwrap();
+        std::fs::write(report("other-main", ENGINE), "new engine").unwrap();
+
+        assert_eq!(carry_old_reports_from(std::slice::from_ref(&store)), 9);
+        for (file, body) in [
+            (TURN, "turn"),
+            (ENGINE, "engine"),
+            (LAUNCH, "launch"),
+            (SUBAGENTS, "2"),
+            (SESSION, "said"),
+            (TASK, "task"),
+            (HOOK_LOG, "beat"),
+            (DIFF, "diff"),
+        ] {
+            assert_eq!(
+                std::fs::read_to_string(report("web-main", file))
+                    .ok()
+                    .as_deref(),
+                Some(body),
+                "{file}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(report("other-main", ENGINE)).unwrap(),
+            "new engine"
+        );
+        assert!(!box_reports_dir("web-main.mod").exists());
+        for gone in [
+            "status/web-main.json",
+            "status/web-main.mod.json",
+            "status/other-main.mod.json",
+            "sessions/web-main.json",
+            "tasks/web-main.json",
+            "hook-log/web-main.jsonl",
+            "diffs/web-main.json",
+        ] {
+            assert!(!store.join(gone).exists(), "{gone} was left in the store");
+        }
+        assert!(store.join("status/notes.txt").exists());
+        assert_eq!(carry_old_reports_from(std::slice::from_ref(&store)), 0);
+    }
+}

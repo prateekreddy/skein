@@ -208,7 +208,7 @@ fn the_cockpit_credential_is_unchanged() {
         .to_string(),
     )
     .unwrap();
-    // The box's repo, whose store is where the engine's signals are read from.
+    // The box's repo and its store. The engine's signal is in the box's own reports (SKEIN-1896).
     let store = home.join("store");
     std::fs::create_dir_all(store.join("status")).unwrap();
     std::fs::write(
@@ -220,7 +220,7 @@ fn the_cockpit_credential_is_unchanged() {
     .unwrap();
     let beat = || {
         std::fs::write(
-            store.join("status/web-main.mod.json"),
+            engine_report(&home, "web-main"),
             serde_json::json!({"box": "web-main", "from": "mod", "shape": "attention-1",
                 "state": "permission", "at": chrono::Utc::now().to_rfc3339(),
                 "seen": chrono::Utc::now().to_rfc3339(), "session": "s1"})

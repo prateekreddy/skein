@@ -76,9 +76,9 @@ box_self="false"
 . "$skein_probe/box-self.sh" 2>/dev/null && box_self="true"
 
 # The box identity: SKEIN_BOX, which provisioning passes. Never the sandbox's SANDBOX_VM_ID: every
-# box in the sandbox would read each other's launch spec and overwrite each other's boot report —
-# one box's diagnosis for all of them. So a box that cannot say which box it is has no name here:
-# it reads no launch spec and writes no boot report, rather than the sandbox's.
+# box in the sandbox would write one boot report — one box's diagnosis for all of them. So a box
+# that cannot say which box it is has no name here: it writes no boot report, rather than the
+# sandbox's.
 vmid=""
 if [ "$box_self" = "true" ]; then
   vmid="$(skein_box_name)" || vmid=""
@@ -104,24 +104,13 @@ if [ -z "$store" ] && [ "$box_self" = "true" ]; then
   store="$(skein_box_store "$clone_root")" || store=""
 fi
 
-# Read the launch spec skein recorded for this box.
-# jq-free by design: the agent image may not ship jq, and a missed branch here is exactly the
-# "box stuck on the base branch" failure — so parse the small skein-written JSON with sed/grep
-# when jq is absent rather than silently skipping the checkout.
-spec="$store/skein/launch/$vmid.json"
-branch=""
-selected_agent=""
-if [ -r "$spec" ]; then
-  if command -v jq >/dev/null 2>&1; then
-    branch="$(jq -r '.branch // ""' "$spec" 2>/dev/null)"
-    selected_agent="$(jq -r '.agent // ""' "$spec" 2>/dev/null)"
-  else
-    branch="$(sed -n 's/.*"branch"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$spec" | head -n1)"
-    selected_agent="$(sed -n 's/.*"agent"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$spec" | head -n1)"
-  fi
-else
-  echo "[skein-kit] no launch spec at $spec — staying on the clone's default branch" >&2
-fi
+# The launch spec skein recorded for this box, its branch and its runtime, as provisioning hands
+# them over (`fleet::provision_script`). Never read from the store: its `skein/launch/<box>.json`
+# was every box of the repo's to write, so a sibling could choose the branch this box checks out
+# and the agent it starts (SKEIN-1954). skein keeps the spec in its own home now.
+branch="$(printenv SKEIN_BRANCH 2>/dev/null || true)"
+selected_agent="$(printenv SKEIN_BOX_AGENT 2>/dev/null || true)"
+[ -n "$branch" ] || echo "[skein-kit] no branch from provisioning — staying on the clone's default branch" >&2
 
 # Check out the branch skein recorded for this box (creating it if it's new) — but ONLY on
 # the box's first-ever startup. This hook re-runs on every `sbx run` including reattaches
@@ -141,9 +130,8 @@ if [ -n "$branch" ] && [ ! -e "$marker" ]; then
 fi
 
 # Install the box-side tools the agent image may lack — one apt pass for whatever's missing:
-#   jq   — the bootstrap's registry writer (sandboxes.json) and the launch-spec read both use
-#          it; the sed/grep fallback above only covers the branch, so without jq a box still
-#          never registers. Always ensure it.
+#   jq   — the bootstrap's registry writer (sandboxes.json) uses it, so without jq a box never
+#          registers. Always ensure it.
 #   tmux — the persistent shell/agent sessions (`tmux new-session -A`). Without it, a UI
 #          reload would kill or fork in-progress work, so it is part of the box contract.
 # Installation is best-effort until the boot report is written, then missing tools fail the
@@ -421,7 +409,7 @@ claude_note=""
 rc="$clone_root/.claude"
 if [ ! -d "$store" ]; then
   link_state="no-store"
-  echo "[skein-kit] no store found — probes will not report; check the launch spec mount" >&2
+  echo "[skein-kit] no store found — probes will not report; check the store provisioning names" >&2
 else
   store_real="$(cd "$store" 2>/dev/null && pwd -P)"
   converted="false"
@@ -593,12 +581,16 @@ skein_step "writing the agent's guide"
 agent_guide_state="failed"
 instruction_file=""
 instruction_override=""
-if [ -r "$store/skein/runtimes.tsv" ]; then
+# The runtime manifest is skein's, beside these helpers and read-only to every box (SKEIN-1962): the
+# store's `skein/runtimes.tsv` was every box of the repo's to rewrite, and so to choose which
+# runtime's guidance a sibling's start wrote and which runtimes its boot report claimed.
+runtimes="$skein_probe/runtimes.tsv"
+if [ -r "$runtimes" ]; then
   # A spec can name a runtime this build no longer has (a box created as Codex, SKEIN-1511). The host
   # starts such a box on the fleet's default, so its guidance is the first row's rather than none.
-  if [ -n "$selected_agent" ] && ! cut -f1 "$store/skein/runtimes.tsv" | grep -Fxq -- "$selected_agent"; then
-    echo "[skein-kit] this box was created for $selected_agent, which skein no longer runs; using $(head -n 1 "$store/skein/runtimes.tsv" | cut -f1)" >&2
-    selected_agent="$(head -n 1 "$store/skein/runtimes.tsv" | cut -f1)"
+  if [ -n "$selected_agent" ] && ! cut -f1 "$runtimes" | grep -Fxq -- "$selected_agent"; then
+    echo "[skein-kit] this box was created for $selected_agent, which skein no longer runs; using $(head -n 1 "$runtimes" | cut -f1)" >&2
+    selected_agent="$(head -n 1 "$runtimes" | cut -f1)"
   fi
   while IFS="$(printf '\t')" read -r runtime_id runtime_label runtime_exe runtime_instruction runtime_override; do
     if [ "$runtime_id" = "$selected_agent" ]; then
@@ -606,7 +598,7 @@ if [ -r "$store/skein/runtimes.tsv" ]; then
       instruction_override="$runtime_override"
       break
     fi
-  done < "$store/skein/runtimes.tsv"
+  done < "$runtimes"
 fi
 if [ -n "$instruction_file" ] && [ -r "$skein_probe/agent-guide.sh" ] \
   && bash "$skein_probe/agent-guide.sh" "$store" "$instruction_file" "$instruction_override"; then
@@ -651,15 +643,18 @@ if [ "$selected_agent" = "claude" ]; then
 fi
 
 # Boot report: one small JSON the cockpit (and `skein doctor`) can read instead of guessing
-# why a box is dark. Written into the store when reachable, best-effort, and under the box's own
-# name only: a box that cannot say which it is writes none rather than the sandbox's.
+# why a box is dark. Written into the box's own reports (`skein_box_reports`, box-self.sh), which no
+# other box can write (SKEIN-1954): it was the store's `skein/boot/<box>.json`, every box of the
+# repo's to write, and it decides the row's `stale` hook health and the health page's boot lines.
+# Best-effort, and under the box's own name only: a box that cannot say which it is has no reports.
 skein_step "writing the boot report"
-if [ -d "$store" ] && [ -n "$vmid" ]; then
-  mkdir -p "$store/skein/boot" 2>/dev/null || true
+boot_reports=""
+[ -n "$vmid" ] && boot_reports="$(skein_box_reports 2>/dev/null)" || boot_reports=""
+if [ -n "$boot_reports" ]; then
   jqp="false"; command -v jq >/dev/null 2>&1 && jqp="true"
   tmuxp="false"; command -v tmux >/dev/null 2>&1 && tmuxp="true"
   cap=""
-  if [ -r "$store/skein/runtimes.tsv" ]; then
+  if [ -r "$runtimes" ]; then
     while IFS="$(printf '\t')" read -r runtime_id runtime_label runtime_exe runtime_instruction runtime_override; do
       [ -n "$runtime_id" ] && [ -n "$runtime_exe" ] || continue
       if [ "$runtime_id" = "$selected_agent" ] \
@@ -668,12 +663,14 @@ if [ -d "$store" ] && [ -n "$vmid" ]; then
         [ -n "$cap" ] && cap="$cap,"
         cap="$cap$runtime_id"
       fi
-    done < "$store/skein/runtimes.tsv"
+    done < "$runtimes"
   fi
-  revision="$(sed -n '1p' "$store/skein/probe-revision" 2>/dev/null || true)"
+  # The hook wiring this start loads, as skein installed it beside these helpers, read-only to every
+  # box (`probes::plugin_install`): the store's copy was every box of the repo's to rewrite.
+  revision="$(sed -n '1p' "$skein_probe/probe-revision" 2>/dev/null || true)"
   printf '{"ts":"%s","claude_link":"%s","claude_note":"%s","shared_home":"%s","agent_guide":"%s","agents":"%s","jq":%s,"tmux":%s,"probe_revision":"%s","branch":"%s","agent_trust":"%s"}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$link_state" "$claude_note" "$shared_home_state" "$agent_guide_state" "$cap" "$jqp" "$tmuxp" "$revision" "$branch" "$agent_trust" \
-    > "$store/skein/boot/$vmid.json" 2>/dev/null || true
+    > "$boot_reports/boot.json" 2>/dev/null || true
 fi
 [ "$tools_ok" = "true" ] || exit 1
 [ "$shared_home_state" = "linked" ] || exit 1

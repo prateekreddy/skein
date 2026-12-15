@@ -8,7 +8,7 @@
 //! compacted read "working" until an idle Notification a minute later happened to correct it.
 //!
 //! The script needs nothing but a directory and `bash`, so this drives the real file — not a copy —
-//! through a throwaway store and reads back the JSON the board would have read.
+//! through a throwaway store and the box's own reports, and reads back the JSON the board would have read.
 
 use std::fs;
 mod common;
@@ -35,12 +35,19 @@ impl Probe {
         let root = Scratch::boxes(&format!("skein-turnstate-it-{what}"));
         fs::create_dir_all(root.join("store/.claude/skein")).unwrap();
         fs::create_dir_all(root.join("tree/.claude")).unwrap();
+        // The box's own reports, which the launcher makes (SKEIN-1896), under the fleet root
+        // `box_shell` points the script at.
+        fs::create_dir_all(Self::reports(&root)).unwrap();
         std::os::unix::fs::symlink(
             root.join("store/.claude/skein"),
             root.join("tree/.claude/skein"),
         )
         .unwrap();
         Probe { root }
+    }
+
+    fn reports(root: &Path) -> PathBuf {
+        root.join(".box-script/fleet/.skein/reports").join(BOX)
     }
 
     fn script() -> PathBuf {
@@ -82,11 +89,7 @@ impl Probe {
 
     /// (status, detail) as the board reads them. Detail is empty when the state carries none.
     fn state(&self) -> (String, String) {
-        let p = self
-            .root
-            .join("store/.claude")
-            .join("status")
-            .join(format!("{BOX}.json"));
+        let p = Self::reports(&self.root).join("turn.json");
         let text = fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         let v: serde_json::Value = serde_json::from_str(&text).expect(&text);
         let get = |k: &str| {

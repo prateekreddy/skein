@@ -111,20 +111,19 @@ pub fn load_views() -> Vec<BoxView> {
         .into_iter()
         .map(|name| {
             let r = reg.get(&name);
-            // The registry's known-good directory. The `sbx ls` row used to stand in behind it and
-            // no longer can: a placed box has no sandbox of its own for sbx to have a workspace for.
-            let dir = r
-                .map(|x| x.dir.clone())
-                .filter(|d| !d.is_empty())
+            // The box's checkout as its placement record names it, which skein writes. Not its
+            // registry entry's `dir`, which the box writes (SKEIN-1954, `sbx::lookup_dir`). The
+            // `sbx ls` row used to stand in behind it and no longer can: a placed box has no
+            // sandbox of its own for sbx to have a workspace for.
+            let dir = crate::place::shared_record(&name)
+                .map(|p| p.tree)
                 .unwrap_or_default();
             // The repo this box belongs to (if any), used for grouping + branch fallback.
             let repo = repo_for_box(&name);
             // Runtime resolution mirrors branch resolution: the launch spec records the per-box
             // pick, and the fleet's default is the rest. sbx used to lead this list with the agent
             // that created the box's own sandbox — a box does not have one.
-            let agent = repo
-                .as_ref()
-                .and_then(|rp| launch_spec_agent(rp, &name))
+            let agent = launch_spec_agent(&name)
                 .filter(|a| valid_runtime(a))
                 .unwrap_or_else(crate::runtime::fleet_default_runtime);
             // Branch resolution, most-authoritative first. Lifecycle probes refresh the per-store
@@ -133,7 +132,7 @@ pub fn load_views() -> Vec<BoxView> {
             let branch = r
                 .map(|x| x.branch.clone())
                 .filter(|b| !b.is_empty() && b != "?")
-                .or_else(|| repo.as_ref().and_then(|rp| launch_spec_branch(rp, &name)))
+                .or_else(|| repo.as_ref().and_then(|_| launch_spec_branch(&name)))
                 // Nothing is read out of the name: a box is not named after a branch (rebuild
                 // 0.3), and one made on the base branch has none until its probe records one. Host
                 // git only for a box of no registered repo, as `repos::branch_of` does: the slug
@@ -155,7 +154,6 @@ pub fn load_views() -> Vec<BoxView> {
             } = turn_state(&name, &agent);
             let sb = Sandbox {
                 branch: branch.clone(),
-                dir: dir.clone(),
                 last_seen: r.map(|x| x.last_seen.clone()).unwrap_or_default(),
                 status: status.unwrap_or_default(),
             };
