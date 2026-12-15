@@ -37,7 +37,7 @@ day are the ones who never turned it on (`src/warden_client.rs:1199-1206`).
 **Enforced at.**
 
 - `src/warden_client.rs:838` — `perform`, the rule, which every privileged caller goes through:
-  `src/machine/tunnel.rs:317`. The resize's destroy was another until it was deleted, never having
+  `src/machine/tunnel.rs:334`. The resize's destroy was another until it was deleted, never having
   been reachable past its refusal (SKEIN-1811), and the fleet create another until its route,
   which nothing posted to, was deleted (SKEIN-1826).
 - `src/warden_client.rs:808` — `Prompt`, whose three fields are the three parts.
