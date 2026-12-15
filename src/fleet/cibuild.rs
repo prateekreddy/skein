@@ -365,6 +365,7 @@ mod tests {
         let reading = |mb: u64| crate::resource_signal::Reading {
             at: chrono::Utc::now(),
             disk_mb: Some(mb),
+            disk_at: None,
             disk_limit_mb: Some(4),
             fleet: crate::resource_signal::FleetDisk::NotAsked { over_by: 0 },
             cgroup: None,

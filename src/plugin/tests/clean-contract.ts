@@ -26,7 +26,7 @@ export const CLEAN_CONTRACT = [
       "listed_bytes": 4096,
       "failed": []
     },
-    "said": "skein: removed 1, about 1M. This box's disk figure catches up within five minutes."
+    "said": "skein: removed 1, about 1M. This box's disk is measured again at skein's next look, a minute away at most."
   },
   {
     "paths": ["/fixture/fleet/web-main/tree/web/node_modules"],
@@ -37,7 +37,7 @@ export const CLEAN_CONTRACT = [
       "listed_bytes": 104857600,
       "failed": []
     },
-    "said": "skein: removed 1, which freed about 1M of the 100M listed: the rest was files also linked from outside it, or other work wrote to the disk meanwhile. This box's disk figure catches up within five minutes."
+    "said": "skein: removed 1, which freed about 1M of the 100M listed: the rest was files also linked from outside it, or other work wrote to the disk meanwhile. This box's disk is measured again at skein's next look, a minute away at most."
   },
   {
     "paths": ["/fixture/fleet/web-main/tree/target/debug"],
@@ -48,7 +48,7 @@ export const CLEAN_CONTRACT = [
       "listed_bytes": 8192,
       "failed": []
     },
-    "said": "skein: removed 1, about 1M. This box's disk figure catches up within five minutes."
+    "said": "skein: removed 1, about 1M. This box's disk is measured again at skein's next look, a minute away at most."
   },
   {
     "paths": ["/fixture/fleet/web-main/home/.cache/agent-notes"],

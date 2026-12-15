@@ -16,6 +16,31 @@ use super::*;
 /// for it. `-x` keeps it on the sandbox's own filesystem — a box's store is a host mount, and
 /// walking virtiofs to count bytes that are not on this disk would be both slow and wrong.
 pub fn fleet_disk_usage() -> std::collections::HashMap<String, u64> {
+    fleet_disk_measured(None)
+        .map(|(_, usage)| usage)
+        .unwrap_or_default()
+}
+
+/// [`fleet_disk_usage`] with the moment its walk began, and, given `not_before`, a walk that began
+/// no earlier than that (SKEIN-1870).
+///
+/// **The moment is the walk's, not the caller's.** The gate hands back a remembered figure up to
+/// five minutes old, and while it refreshes it hands back the old one, so a reader stamping the
+/// figure with its own clock says a five-minute-old figure is new. The start of the walk rather than
+/// its end, because a removal made while the walk runs may or may not be counted: everything
+/// removed before this moment is.
+///
+/// `not_before` is for a caller that knows something was removed: a box's resource tick, when a
+/// box removed something skein listed or asked to be measured again. The gate is forgotten, so the
+/// caller waits for a walk rather than being served the remembered figure. **Twice at most**,
+/// because forgetting is not enough on its own: a walk already running behind another caller when
+/// this one forgets the gate finishes after the forget, re-arms the gate with a figure from before
+/// `not_before`, and is what this caller would be handed. The second walk starts after the first
+/// has finished, so it is new. A walk that fails keeps the remembered figure, stamped with its own
+/// older moment.
+pub fn fleet_disk_measured(
+    not_before: Option<chrono::DateTime<chrono::Utc>>,
+) -> Option<DiskMeasured> {
     // No `fleet_sandbox()` call here at all: the name was read only to be tested for emptiness,
     // and the measurement below is a local `du` under `fleet_root()` rather than anything
     // addressed to a sandbox.
@@ -40,23 +65,42 @@ pub fn fleet_disk_usage() -> std::collections::HashMap<String, u64> {
     } else {
         Duration::from_secs(300)
     };
-    DISK_GATE
-        .get(fresh, move || {
-            // In-fleet the fleet root is a local path, so the `du` is a walk and the `sbx exec`
-            // around it was only ever transport (SKEIN-60). Still **one pass for the whole fleet**
-            // — `local_disk_usage` lists the root once and walks what it finds, so this stays
-            // `Scale::PerPass`. A walk per box, driven from the board's row loop, is the shape that
-            // took the branch fallback to twelve forks a tick (SKEIN-49).
-            // The walk, in this process. The `sbx exec du` beside it was the host's way of
-            // reaching the same tree, and it is what made this signal cost a fork (SKEIN-576).
-            //
-            // Then each repo's declared CI build output comes off its box (SKEIN-1476), here, so
-            // every reader of this map is told the one charged figure.
-            let mut usage = local_disk_usage(&fleet_root());
-            charge_ci_builds(&mut usage);
-            Some(usage)
-        })
-        .unwrap_or_default()
+    let Some(since) = not_before else {
+        return DISK_GATE.get(fresh, walk_the_fleet);
+    };
+    let mut got = None;
+    for _ in 0..2 {
+        DISK_GATE.invalidate();
+        got = DISK_GATE.get(fresh, walk_the_fleet);
+        if got.as_ref().is_some_and(|(at, _)| *at >= since) {
+            break;
+        }
+    }
+    got
+}
+
+/// What each box is charged, as [`DISK_GATE`] remembers it: when the walk began, and MiB per box.
+pub type DiskMeasured = (
+    chrono::DateTime<chrono::Utc>,
+    std::collections::HashMap<String, u64>,
+);
+
+/// One walk of the fleet, the ask behind [`DISK_GATE`].
+fn walk_the_fleet() -> Option<DiskMeasured> {
+    // In-fleet the fleet root is a local path, so the `du` is a walk and the `sbx exec`
+    // around it was only ever transport (SKEIN-60). Still **one pass for the whole fleet**
+    // — `local_disk_usage` lists the root once and walks what it finds, so this stays
+    // `Scale::PerPass`. A walk per box, driven from the board's row loop, is the shape that
+    // took the branch fallback to twelve forks a tick (SKEIN-49).
+    // The walk, in this process. The `sbx exec du` beside it was the host's way of
+    // reaching the same tree, and it is what made this signal cost a fork (SKEIN-576).
+    //
+    // Then each repo's declared CI build output comes off its box (SKEIN-1476), here, so
+    // every reader of this map is told the one charged figure.
+    let at = chrono::Utc::now();
+    let mut usage = local_disk_usage(&fleet_root());
+    charge_ci_builds(&mut usage);
+    Some((at, usage))
 }
 
 /// [`disk_usage_script`] as a walk: what `du -sxm <root>/*/` answers, without a process.
@@ -1352,8 +1396,7 @@ pub fn reclaimable_report(
 /// See [`crate::util::Gate`]: remembered, asked by one caller at a time, and asked less often while the
 /// sandbox is failing to answer — a `du` over every box is the most expensive question skein asks
 /// on a tick, and the last thing a struggling sandbox should be handed more of.
-pub(super) static DISK_GATE: crate::util::Gate<std::collections::HashMap<String, u64>> =
-    crate::util::Gate::new();
+pub(super) static DISK_GATE: crate::util::Gate<DiskMeasured> = crate::util::Gate::new();
 
 #[cfg(test)]
 mod tests {

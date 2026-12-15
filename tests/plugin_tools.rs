@@ -1637,6 +1637,39 @@ fn a_link_in_a_listed_cache_is_removed_and_its_target_kept() {
     );
 }
 
+/// **A clean that removed something asks skein to measure the box's disk again** (SKEIN-1870), in
+/// the box's own package drop-box, so the figure it is held on is walked at skein's next look and
+/// not up to five minutes later. A refused clean asks nothing: it removed nothing.
+///
+/// What would make it fail: `skein_clean` not writing the ask, or writing it before its refusals.
+#[test]
+fn a_clean_that_removed_something_asks_to_be_measured_again() {
+    let b = Box_::new("skein-tools-it-clean-measure");
+    let c = Cleanable::plant(&b);
+    c.listed(&b, &c.root, (0, 0), Some(stamp_ago(10)));
+    fs::create_dir_all(b.at("fleet/.skein/substrate/requests/web-main")).unwrap();
+    let ask = b.at("fleet/.skein/substrate/requests/web-main/measure-disk");
+
+    let (got, _) = clean_said(
+        &b,
+        &[b.at("fleet/web-main/home/.cache/agent-notes")
+            .display()
+            .to_string()],
+    );
+    assert_eq!(got["error"], "not-on-the-list", "{got}");
+    assert!(
+        !ask.exists(),
+        "a clean that removed nothing asked to be measured"
+    );
+
+    let (got, said) = clean_said(&b, &[c.pip()]);
+    assert_eq!(got["removed"].as_array().map(Vec::len), Some(1), "{got}");
+    assert!(
+        ask.is_file(),
+        "a clean that removed something asked nothing: {said}"
+    );
+}
+
 /// **A path that is not on skein's list is refused, and then nothing is removed**, not even the
 /// listed paths asked for beside it (SKEIN-1356). That covers what the agent put in `~/.cache`
 /// itself, and cargo's `credentials.toml` in the repo's cache.
@@ -3189,6 +3222,113 @@ fn disk_box(prefix: &str) -> (Box_, std::path::PathBuf) {
     (b, state)
 }
 
+/// **A box over its share that removes files skein never listed, and asks, is measured again and
+/// released on the next tick**, rather than held on the old figure for up to five minutes
+/// (SKEIN-1870). And the file says when its figure was measured, not when it was written.
+///
+/// Through `tests/` because the disk gate is live only here: `cfg!(test)` turns it off inside the
+/// crate, where every read is a walk and a stale figure cannot happen. The box's half is the shipped
+/// `skein_resources` writing its ask; skein's half is `write_every_box`, the tick itself.
+///
+/// What would make it fail: the tick not reading the ask (the box is still asked for disk, 3M of
+/// 1M); the tool writing anywhere but `resource_signal::measure_request_path`; `disk.measured_at`
+/// stamped with the tick's time (the stale tick's stamp is then a second after the walk's);
+/// the ask left behind once answered.
+#[test]
+fn a_box_over_its_share_that_removes_files_and_asks_is_released_on_the_next_tick() {
+    let _lock = common::env_lock();
+    let (b, state) = disk_box("skein-tools-it-measure");
+    let mut env = common::env_pins();
+    env.set("SKEIN_HOME", b.at("home"));
+    env.set("SKEIN_FLEET_ROOT", b.at("fleet"));
+    // The tick reads the fleet's cgroups for its memory figures, which are not asserted here.
+    env.set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
+    // The fleet's own reading answers for a roomy disk: this machine's real one may be over its
+    // line, and then every box is asked for the fleet's sake, which is not this test's subject.
+    // Anything else the tick would run does nothing.
+    let _seam = skein::place::seam::install(Box::new(|argv| {
+        let fleet = argv.iter().any(|a| a.contains("/proc/meminfo"));
+        let out = match fleet {
+            true => {
+                "printf 'mem_total 8192\\nmem_used 1024\\ncpus 4\\ndisk_dev /dev/x\\n\
+                     disk_total 102400\\ndisk_used 1024\\ndisk_avail 101376\\n'"
+            }
+            false => "true",
+        };
+        Some(vec!["sh".to_string(), "-c".to_string(), out.to_string()])
+    }));
+    let name = skein::util::Name::new("example").unwrap();
+    skein::fleet::set_box_disk_limit(&name, Some("1m")).unwrap();
+    // Not on the box's clean list: a file of its own work, as `rm` or `git worktree remove` takes.
+    let big = b.at("fleet/example/tree/big");
+    fs::create_dir_all(big.parent().unwrap()).unwrap();
+    fs::write(&big, vec![7u8; 3 * 1024 * 1024]).unwrap();
+    let signals = || -> Value {
+        serde_json::from_str(&fs::read_to_string(state.join("signals/resources.json")).unwrap())
+            .unwrap()
+    };
+    let asked_for_disk = |s: &Value| {
+        s["asks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["kind"] == "disk")
+    };
+
+    // The gate warmed on this fleet, as a tick five minutes ago would have left it.
+    let (walked, _) =
+        skein::fleet::fleet_disk_measured(Some(chrono::Utc::now())).expect("the fleet walked");
+    assert!(
+        skein::fleet::fleet_resources().is_some(),
+        "the fleet's disk cannot be read, so its band never moves and this proves nothing"
+    );
+    skein::resource_signal::write_every_box().unwrap();
+    let first = signals();
+    assert!(
+        asked_for_disk(&first),
+        "3M of a 1M share asks nothing: {first}"
+    );
+
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    fs::remove_file(&big).unwrap();
+    skein::resource_signal::write_every_box().unwrap();
+    let stale = signals();
+    assert!(
+        asked_for_disk(&stale),
+        "the figure was not stale to begin with, so this proves nothing: {stale}"
+    );
+    let stamp = walked.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    assert_eq!(
+        stale["disk"]["measured_at"], stamp,
+        "the remembered figure was stamped with something other than its walk: {stale}"
+    );
+    assert_ne!(stale["at"], stale["disk"]["measured_at"], "{stale}");
+
+    let (got, said) = said_in(&b, &state, "skein_resources", json!({"measure": "disk"}));
+    assert_eq!(got["measure"], "asked", "{got} {said}");
+    let ask = skein::resource_signal::measure_request_path("example");
+    assert!(ask.is_file(), "no ask at {}", ask.display());
+
+    let asked_at = chrono::Utc::now() - chrono::Duration::seconds(1);
+    skein::resource_signal::write_every_box().unwrap();
+    let after = signals();
+    assert!(
+        !asked_for_disk(&after),
+        "still asked for disk a tick after removing it and asking: {after}"
+    );
+    assert!(after["disk"]["mb"].as_u64().unwrap() <= 1, "{after}");
+    let measured: chrono::DateTime<chrono::Utc> = after["disk"]["measured_at"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no measured_at: {after}"))
+        .parse()
+        .unwrap();
+    assert!(
+        measured >= asked_at,
+        "measured {measured}, asked {asked_at}"
+    );
+    assert!(!ask.exists(), "the ask outlived the walk that answered it");
+}
+
 /// **A box asks for a bigger disk allowance, a new ask replaces the old, and the owner's approval
 /// raises the allowance at once and reaches the box** — in `skein_requests`, from the inbox, and
 /// in its signal file, from the host's record.
@@ -3259,6 +3399,7 @@ fn a_disk_ask_approved_raises_the_allowance_and_the_box_is_told() {
     let reading = skein::resource_signal::Reading {
         at: chrono::Utc::now(),
         disk_mb: Some(12902),
+        disk_at: None,
         disk_limit_mb: skein::fleet::box_disk_limit(&skein::util::Name::new("example").unwrap()),
         fleet: skein::resource_signal::FleetDisk::NotAsked { over_by: 0 },
         cgroup: None,
