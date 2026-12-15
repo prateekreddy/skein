@@ -93,14 +93,16 @@ pub const OLD_COPIES_FACT: &str = "a newer build of the same crates is beside th
 pub const MOVED_FACT: &str = "this box now uses the copy in its repo's tools area";
 
 /// The download caches under a box's home that its repo's tools area takes over when there is
-/// one (`box-session.sh`, SKEIN-1431): `CARGO_HOME`, `npm_config_cache`, `PIP_CACHE_DIR` and
-/// `UV_CACHE_DIR` all point into the area then, so these are stray copies nothing reads.
-const MOVED_TO_REPO_TOOLS: &[&str] = &[
-    ".cargo/registry",
-    ".cargo/git",
-    ".npm/_cacache",
-    ".cache/pip",
-    ".cache/uv",
+/// one, each with the repo kind it moves for (`box-session.sh`, SKEIN-1431, SKEIN-1373): in a rust
+/// repo `CARGO_HOME` points into the area, in a node one `npm_config_cache`, in a python one
+/// `PIP_CACHE_DIR` and `UV_CACHE_DIR`, so these are stray copies nothing reads. A kind the repo
+/// lacks leaves its cache the box's own, in use (SKEIN-1897).
+const MOVED_TO_REPO_TOOLS: &[(&str, &str)] = &[
+    ("rust", ".cargo/registry"),
+    ("rust", ".cargo/git"),
+    ("node", ".npm/_cacache"),
+    ("python", ".cache/pip"),
+    ("python", ".cache/uv"),
 ];
 
 /// How long a `gh` answer about a branch is kept, and how long a failure to get one is.
@@ -441,13 +443,14 @@ pub fn box_spelling(box_dir: &Path, path: &Path) -> String {
 }
 
 /// The [`Facts`] of every item in `items`, (path, kind) as [`box_cleanables`] lists them, in box
-/// `box_dir`. `moved`: the box's repo has a tools area, so [`MOVED_TO_REPO_TOOLS`] are strays.
+/// `box_dir`. `moved`: the kinds whose caches the box's repo's tools area took over, empty when it
+/// has none (`fleet::cache_kinds`); [`MOVED_TO_REPO_TOOLS`] of those kinds are strays.
 /// `inbox`: how to ask the box, or `None` when it is not running. `now`: seconds, for `gh`'s
 /// answers in `gh`.
 pub fn facts(
     box_dir: &Path,
     items: &[(&str, &str)],
-    moved: bool,
+    moved: &[String],
     inbox: Option<&InBox>,
     gh: &mut GhCache,
     now: i64,
@@ -462,10 +465,9 @@ pub fn facts(
             "scratchpad" => f.transcript_at = transcript_at(box_dir, p),
             super::OLD_BUILD_COPIES_KIND => f.fact = OLD_COPIES_FACT.to_string(),
             "download cache"
-                if moved
-                    && MOVED_TO_REPO_TOOLS
-                        .iter()
-                        .any(|rel| p == home.join(rel).as_path()) =>
+                if MOVED_TO_REPO_TOOLS.iter().any(|(kind, rel)| {
+                    moved.iter().any(|k| k == kind) && p == home.join(rel).as_path()
+                }) =>
             {
                 f.fact = MOVED_FACT.to_string()
             }
@@ -666,7 +668,7 @@ pub const ASK_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
 struct Wanted {
     box_dir: PathBuf,
     items: Vec<(String, String)>,
-    moved: bool,
+    moved: Vec<String>,
 }
 
 fn wanted() -> &'static std::sync::Mutex<BTreeMap<String, Wanted>> {
@@ -682,14 +684,14 @@ fn answers() -> &'static std::sync::Mutex<BTreeMap<String, BTreeMap<String, Fact
 }
 
 /// Record what the tick listed in box `name`, (path, kind), for the next [`ask_wanted`].
-pub fn want(name: &str, box_dir: &Path, items: &[(&str, &str)], moved: bool) {
+pub fn want(name: &str, box_dir: &Path, items: &[(&str, &str)], moved: &[String]) {
     let entry = Wanted {
         box_dir: box_dir.to_path_buf(),
         items: items
             .iter()
             .map(|(p, k)| (p.to_string(), k.to_string()))
             .collect(),
-        moved,
+        moved: moved.to_vec(),
     };
     wanted()
         .lock()
@@ -738,7 +740,7 @@ pub fn ask_wanted(liveness: &HashMap<String, bool>) {
             .collect();
         let said = {
             let mut gh = gh_cache().lock().unwrap_or_else(|e| e.into_inner());
-            facts(&w.box_dir, &pairs, w.moved, Some(&inbox), &mut gh, now)
+            facts(&w.box_dir, &pairs, &w.moved, Some(&inbox), &mut gh, now)
         };
         answers()
             .lock()
@@ -839,11 +841,13 @@ mod tests {
     /// `origin`, with SKEIN_HOME and SKEIN_FLEET_ROOT pinned into the tempdir, and a `gh` stub
     /// that answers from `gh/<branch with / as ->` and logs each call.
     struct Box_ {
-        _lock: crate::testutil::EnvGuard,
         _pins: crate::testutil::EnvPins,
         dir: crate::testutil::TempDir,
         box_dir: PathBuf,
         tree: PathBuf,
+        // Last, because fields drop in order: the pins are put back while the lock is still held.
+        // Held first, the next test took the lock and then lost its `SKEIN_HOME` to these pins.
+        _lock: crate::testutil::EnvGuard,
     }
 
     impl Box_ {
@@ -975,7 +979,7 @@ mod tests {
         fn facts(
             &self,
             items: &[(&str, &str)],
-            moved: bool,
+            moved: &[String],
             gh: &mut GhCache,
             now: i64,
         ) -> BTreeMap<String, Facts> {
@@ -1025,7 +1029,7 @@ mod tests {
             (live.as_str(), "build output"),
             (fresh.as_str(), "build output"),
         ];
-        let got = b.facts(&items, false, &mut GhCache::default(), 0);
+        let got = b.facts(&items, &[], &mut GhCache::default(), 0);
         assert_eq!(
             got[&merged],
             Facts {
@@ -1081,13 +1085,13 @@ mod tests {
             (merged.as_str(), "build output"),
             (after.as_str(), "build output"),
         ];
-        let got = b.facts(&items, false, &mut GhCache::default(), 0);
+        let got = b.facts(&items, &[], &mut GhCache::default(), 0);
         assert_eq!(got[&merged].merged, "merged into master");
         assert_eq!(got[&merged].unpushed, Some(false));
         assert_eq!(got[&after].merged, "not merged", "{:?}", got[&after]);
 
         git(&b.tree, &["checkout", "-q", "-b", "side"]);
-        let off = b.facts(&items[..1], false, &mut GhCache::default(), 0);
+        let off = b.facts(&items[..1], &[], &mut GhCache::default(), 0);
         assert_eq!(
             off[&merged].merged, "not merged",
             "merged into a branch that is not the default one"
@@ -1116,17 +1120,17 @@ mod tests {
         );
         let mut gh = GhCache::default();
         let items = [(squashed.as_str(), "build output")];
-        let got = b.facts(&items, false, &mut gh, 1000);
+        let got = b.facts(&items, &[], &mut gh, 1000);
         assert_eq!(got[&squashed].merged, "its pull request is merged");
         assert_eq!(got[&squashed].unpushed, Some(false));
         assert_eq!(b.gh_calls(), 1);
-        let again = b.facts(&items, false, &mut gh, 1000 + 3600);
+        let again = b.facts(&items, &[], &mut gh, 1000 + 3600);
         assert_eq!(again[&squashed].merged, "its pull request is merged");
         assert_eq!(b.gh_calls(), 1, "gh was asked again inside the day");
 
         std::fs::write(b.root().join("gh/fail"), "").unwrap();
         let items = [(failing.as_str(), "build output")];
-        let got = b.facts(&items, false, &mut gh, 1000);
+        let got = b.facts(&items, &[], &mut gh, 1000);
         assert_eq!(
             got[&failing].merged, "1 commit not in origin/master",
             "a failing gh was guessed at"
@@ -1149,7 +1153,7 @@ mod tests {
             (clean.as_str(), "build output"),
             (dirty.as_str(), "build output"),
         ];
-        let got = b.facts(&items, false, &mut GhCache::default(), 0);
+        let got = b.facts(&items, &[], &mut GhCache::default(), 0);
         assert_eq!(got[&clean].uncommitted, Some(false), "{:?}", got[&clean]);
         assert_eq!(got[&dirty].uncommitted, Some(true), "{:?}", got[&dirty]);
     }
@@ -1173,10 +1177,10 @@ mod tests {
             (registry.as_str(), "download cache"),
             (browsers.as_str(), "download cache"),
         ];
-        let moved = b.facts(&items, true, &mut GhCache::default(), 0);
+        let moved = b.facts(&items, &["rust".into()], &mut GhCache::default(), 0);
         assert_eq!(moved[&registry].fact, MOVED_FACT);
         assert_eq!(moved[&browsers].fact, "");
-        let own = b.facts(&items, false, &mut GhCache::default(), 0);
+        let own = b.facts(&items, &[], &mut GhCache::default(), 0);
         assert_eq!(own[&registry].fact, "");
     }
 
@@ -1190,7 +1194,7 @@ mod tests {
         let debug = b.tree.join("target/debug").display().to_string();
         let got = b.facts(
             &[(&debug, super::super::OLD_BUILD_COPIES_KIND)],
-            false,
+            &[],
             &mut GhCache::default(),
             0,
         );
@@ -1207,12 +1211,7 @@ mod tests {
         let target = b.tree.join(".worktrees/gone/target");
         std::fs::create_dir_all(&target).unwrap();
         let path = target.display().to_string();
-        let got = b.facts(
-            &[(&path, "build output")],
-            false,
-            &mut GhCache::default(),
-            0,
-        );
+        let got = b.facts(&[(&path, "build output")], &[], &mut GhCache::default(), 0);
         assert!(got[&path].worktree_gone, "{:?}", got[&path]);
     }
 
@@ -1238,7 +1237,7 @@ mod tests {
         let (e, n) = (ended.display().to_string(), bare.display().to_string());
         let got = b.facts(
             &[(&e, "scratchpad"), (&n, "scratchpad")],
-            false,
+            &[],
             &mut GhCache::default(),
             0,
         );
