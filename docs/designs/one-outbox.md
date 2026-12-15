@@ -307,7 +307,7 @@ An answer reaches the agent by three paths. **Mail** is what the turn-boundary h
 holds the stop until the agent has read it. **The wake** (`wake.ts`) starts a turn in an idle
 session. **The level** is what the agent reads when it looks: `skein_requests` for questions,
 disk, package and write requests, and the compaction keeper's lists (`keeper.ts`) for rule asks.
-Every answer is in the level. Two rules choose the rest (SKEIN-1914):
+Every answer is in the level. Two rules choose the rest (SKEIN-1914, SKEIN-1918):
 
 * **An answer is mail when it tells the agent something it cannot know until it is told**: the
   owner's answer, or skein's refusal. One that tells it only what it did is not: `received` says
@@ -326,7 +326,8 @@ Every answer is in the level. Two rules choose the rest (SKEIN-1914):
 | `disk` | `approved`, `denied`, `refused` | the same three | `received`, `withdrawn`, `superseded` |
 | `rule` | `approved`, `denied`, `refused` | none | `received` |
 | `permission` | none | none | every state, and only the plugin reads it |
-| `package`, `write` | every state | none | none |
+| `package` | every state | `installed`, `not-installed`, `denied` | none |
+| `write` | every state | `granted`, `denied` | none |
 | `withdraw`, `envelope` | `refused` | `refused` | none |
 
 Why each kind is where it is:
@@ -385,9 +386,27 @@ Why each kind is where it is:
   nothing of the agent: `permask::judge` tells it in the prompt's own queue, where the two rules
   above keep it out of the wake and out of the mail. Told in the `withdraw` queue, as slice 5 first
   told it, it woke an idle agent with "skein refused your withdrawal".
-* **Package and write answers are as they were.** They have no `received`, `withdrawn` or
-  `superseded`, so every one is mail, and none wakes. SKEIN-1914 did not revisit whether an agent
-  waits on a package as it waits on disk.
+* **A package request's outcome wakes the agent, and its grant does not** (SKEIN-1918). An agent
+  that needs an apt package to go on may stop and wait for it as one short of disk does, and
+  `skein_request_package` tells it nothing is installed until the owner approves and that the
+  answer arrives in its inbox. What it can act on is the outcome: `installed`, `not-installed`
+  with the install's last line, or `denied` with the owner's reason, and those wake it. `granted`
+  is mail only. The owner's approval starts the install (`substrate::decide`), and an approval
+  left with no outcome is installed by skein-server's pass over the records
+  (`substrate::install_granted`, SKEIN-1894), so `installed` or `not-installed` always follows; a
+  wake for `granted` would wake the agent twice for one ask, the first time to nothing it can use.
+  A package answer has no `received`, `withdrawn` or `superseded`, so every one is still mail.
+* **A write request's answer wakes the agent** (SKEIN-1918). The git shim files one when a push is
+  refused, and `skein_request_write` says the answer arrives in the inbox, so the agent may be
+  waiting to push. `granted` is written only after the grant is recorded, and only for a repository
+  a token can be minted for (`gitgate::decide`, which refuses the press otherwise), so it is the
+  agent's cue to push again; `denied` ends the wait. Both wake.
+  `revoked` ends a grant, by the owner's **Revoke** or, after slice 8, the box's own withdrawal
+  (§4), and nothing waits on that, so it is mail only. Built in `wake.ts` (`toldWrite`), which reads
+  only the answer's fields and is none of slice 8's files. Slice 8 adds `received`, `withdrawn`,
+  `superseded` and `refused` to the `write` queue; the two rules above place them as for a disk
+  ask: the first three left to the level, `refused` mail that wakes. `toldRefusal` names no
+  `write` queue yet, so slice 8 must add its arm there, or a refused write would wake nothing.
 
 ## 3. Migration, in slices
 

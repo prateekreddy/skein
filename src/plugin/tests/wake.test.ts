@@ -307,7 +307,7 @@ test('what a session was woken for is not woken for again after a reload, from t
 })
 
 // What would make it fail: an owner line that is no answer to a question waking a session (the
-// owner's answer to a request, a note, a line addressed to another box, or a question's answer as a
+// grant of a package request, which its install's answer follows, a note, a line addressed to another box, or a question's answer as a
 // sentence with no fields, which `answer` must not read, SKEIN-1517). Watched: with `answer`
 // falling back to the old `question <id>, "<answer>"` sentence when there were no fields, the last
 // line woke it.
@@ -468,6 +468,51 @@ test('a disk answer from long ago is told as what the press did then, at the tim
       "skein: the owner denied your disk ask d-8, which left this box's disk allowance as it was.",
     ].join('\n'),
   ])
+})
+
+// What would make it fail: a package request's outcome or a write request's answer left to the next
+// prompt while the agent that asked waits on it, as one short of disk does (SKEIN-1918); a
+// package's `granted` waking it, though the install's own answer follows and is what it can act
+// on; a write's `revoked` waking it, though nothing waits on a grant ending; any of them told
+// twice. Watched: with the `package` branch out of `toldAnswer`, the three package lines were
+// missing; with the `write` branch out, the two write lines were; with `toldPackage` and
+// `toldWrite` saying `granted` and `revoked`, those two woke it too.
+test("a package request's outcome and a write request's answer wake the session once, and a grant to be installed or a revoke does not", async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  const answer = (queue: string, id: string, state: string, why?: string) =>
+    owner({ request: id, queue, state, ...(why === undefined ? {} : { why }) })
+  b.files.set(`${INBOX}/answer.package.p-1.granted.json`, answer('package', 'p-1', 'granted'))
+  b.files.set(`${INBOX}/answer.package.p-1.installed.json`, answer('package', 'p-1', 'installed'))
+  b.files.set(`${INBOX}/answer.package.p-2.denied.json`, answer('package', 'p-2', 'denied', 'use the one in the image'))
+  b.files.set(`${INBOX}/answer.package.p-3.not-installed.json`, answer('package', 'p-3', 'not-installed', 'E: Unable to locate package nosuch'))
+  b.files.set(`${INBOX}/answer.write.w-1.granted.json`, answer('write', 'w-1', 'granted'))
+  b.files.set(`${INBOX}/answer.write.w-2.denied.json`, answer('write', 'w-2', 'denied'))
+  b.files.set(`${INBOX}/answer.write.w-3.revoked.json`, answer('write', 'w-3', 'revoked'))
+
+  await b.clock.advance(TICK)
+  expect(b.submitted).toEqual([
+    [
+      'skein: skein installed what your package request p-1 asked for.',
+      'skein: the owner denied your package request p-2: use the one in the image.',
+      'skein: the owner approved your package request p-3, but it did not install: E: Unable to locate package nosuch.',
+      'skein: the owner granted your write request w-1.',
+      'skein: the owner denied your write request w-2.',
+    ].join('\n'),
+  ])
+  expect(b.files.get(SEEN)).toBe(
+    [
+      'answer.package.p-1.installed.json',
+      'answer.package.p-2.denied.json',
+      'answer.package.p-3.not-installed.json',
+      'answer.write.w-1.granted.json',
+      'answer.write.w-2.denied.json',
+      '',
+    ].join('\n'),
+  )
+
+  await b.clock.advance(TICK)
+  expect(b.submitted.length).toBe(1)
 })
 
 // What would make it fail: a message in the shared mailbox told as anything but its sender's own
