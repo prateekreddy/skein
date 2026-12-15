@@ -24,6 +24,7 @@ import type { Register } from 'claude-code'
 import {
   register as attention,
   onEnd as attentionEnd,
+  onLoad as attentionLoad,
   onMeasure as attentionMeasure,
   onStart as attentionStart,
   onStop as attentionStop,
@@ -111,6 +112,15 @@ export const register: Register = on => {
     await quietly(attentionMeasure($, e))
 
     return next(e)
+  })
+
+  // A swap binds another session with no `session.start` (a /clear, a resume): the signal is
+  // moved to the one bound once it is.
+  on('session.load', async ($, e, next) => {
+    const loaded = await next(e)
+    await quietly(attentionLoad($))
+
+    return loaded
   })
 
   on('session.end', async ($, e, next) => {

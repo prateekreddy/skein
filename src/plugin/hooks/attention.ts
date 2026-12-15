@@ -173,9 +173,21 @@ async function beat($: EngineInterface): Promise<void> {
 // said it ended does not beat: the next turn of it, if its process went on, says `working` first.
 // Nothing is awaited between reading the heartbeat and starting one, so two events at once start
 // one between them.
+//
+// It also moves the file to the session bound now (SKEIN-1951). A /clear or a resume binds another
+// session with no `session.start` (the types' `SessionEndInput`), so a file that kept the id the
+// start read named the session the swap had ended. Every ask the box files is stamped with the
+// session this file names (`live_session` in box-session.sh), and the host marks an answer late
+// when the file names another (`transcript::session_ended`), so the file must follow the swap:
+// at the swap itself (`onLoad`), and at the next event of the session if that was missed.
 async function keep($: EngineInterface, by: string): Promise<void> {
-  const held = await read($, attention)
-  if (held === null || held.state === 'ended') return
+  const was = await read($, attention)
+  if (was === null || was.state === 'ended') return
+  const bound = await $.session.id().catch(() => was.session)
+  if (bound !== '' && bound !== was.session) {
+    await change($, held => (held.session === bound ? null : { ...held, session: bound }))
+  }
+  const held = (await read($, attention)) ?? was
   const now = await $.clock.now()
   const why = heartbeat === null ? 'unarmed' : now - tickedAt > SILENT_MS ? 'silent' : ''
   if (why === '') return
@@ -305,6 +317,11 @@ export async function onEnd($: EngineInterface, e: SessionEndInput): Promise<voi
   await change($, was => moved(was, 'ended', { detail: e.reason, stop: '', asking: '', agent: '' }))
   heartbeat?.cancel()
   heartbeat = null
+}
+
+/** The conversation was swapped (a /clear, a resume, a branch, a rewind): see `keep`. */
+export async function onLoad($: EngineInterface): Promise<void> {
+  await keep($, 'session.load')
 }
 
 // The hooks that are this feature's alone, each under a matcher of its own.

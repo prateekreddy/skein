@@ -209,13 +209,17 @@ export async function onPermissionRequest<R extends { decision?: PermissionReque
     agent: e.agent_id ?? '',
   }
   const file = `${where.asks}/${pending.id}.json`
+  // The session bound now, not the one the start read: a /clear or a resume binds another with no
+  // `session.start`, and the cockpit offers only the asks of the session the engine signal names,
+  // which follows the one bound (attention.ts `keep`, SKEIN-1951).
+  const session = await $.session.id().catch(() => where.session)
   if (where.outbox) {
     const filed = await fileEnvelope($, where.asks, {
       schema: 1,
       id: pending.id,
       kind: 'permission',
       at: new Date(await $.clock.now()).toISOString(),
-      body: { session: where.session, tool: pending.tool, input: pending.input, rules: pending.rules, agent: pending.agent },
+      body: { session, tool: pending.tool, input: pending.input, rules: pending.rules, agent: pending.agent },
     })
     // Not filed: the dialog is the only place to answer, as it was.
     if (!filed) return beneath
@@ -226,7 +230,7 @@ export async function onPermissionRequest<R extends { decision?: PermissionReque
         `${JSON.stringify({
           shape: SHAPE,
           id: pending.id,
-          session: where.session,
+          session,
           tool: pending.tool,
           input: pending.input,
           rules: pending.rules,
