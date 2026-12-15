@@ -356,7 +356,7 @@ pub fn unreadable(box_name: &str) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FleetUnread {
     /// Why the fleet-side outbox every box files into ([`outbox_dir`]) could not be listed, naming
-    /// it (SKEIN-1952). [`outbox_boxes`] reads that as no boxes, so no box's new request is copied.
+    /// it (SKEIN-1952). [`filing_boxes`] reads that as no boxes, so no box's new request is copied.
     pub outbox: Option<String>,
     /// Why the directory of skein's copies could not be listed, naming it (SKEIN-1949).
     pub copies: Option<String>,
@@ -417,10 +417,44 @@ pub fn copied_boxes() -> Vec<Name> {
     box_dirs(&copies_root())
 }
 
-/// The boxes with an outbox. None when the fleet's outbox cannot be listed; [`fleet_unreadable`]
-/// says why, for the Inbox to say (SKEIN-1952).
-pub fn outbox_boxes() -> Vec<Name> {
-    box_dirs(Path::new(&outbox_dir()))
+/// **Every box filing into the fleet's outbox, or into one of the `old` drop-boxes a box started
+/// before its kind moved to the outbox may still file into**: the boxes a copy pass reads, sorted.
+///
+/// A directory that cannot be listed adds no boxes, and its pass copies nothing from it, so that is
+/// said in the log, once each time why changes rather than at every tick (SKEIN-1955). The fleet's
+/// outbox is also a row in the Inbox ([`fleet_unreadable`], SKEIN-1952); an old drop-box is said
+/// only here.
+pub fn filing_boxes(old: &[String]) -> Vec<Name> {
+    filing_boxes_saying(old, &mut |line| eprintln!("{line}"))
+}
+
+/// [`filing_boxes`], with each listing that failed told to `say` once per change of why.
+fn filing_boxes_saying(old: &[String], say: &mut dyn FnMut(String)) -> Vec<Name> {
+    static SAID: std::sync::Mutex<std::collections::BTreeMap<PathBuf, String>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let mut boxes = Vec::new();
+    for root in std::iter::once(outbox_dir()).chain(old.iter().cloned()) {
+        let root = PathBuf::from(root);
+        let listed = box_dirs_or_why(&root);
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        match listed {
+            Ok(names) => {
+                said.remove(&root);
+                boxes.extend(names);
+            }
+            Err(why) if said.get(&root) != Some(&why) => {
+                say(format!(
+                    "skein: could not list {why}; no box's new request filed there is copied \
+                     until it can be."
+                ));
+                said.insert(root, why);
+            }
+            Err(_) => {}
+        }
+    }
+    boxes.sort();
+    boxes.dedup();
+    boxes
 }
 
 /// The directories directly in `root` that are boxes' names, by their own entries (a link is not
@@ -1503,5 +1537,63 @@ mod tests {
         );
         assert_eq!(state_of(&f, "q-12000001"), "answered");
         assert_eq!(state_of(&f, "x-12000001"), "refused");
+    }
+
+    /// **A copy pass that cannot list where boxes file says so in the log, once per change of
+    /// why, not at every tick** (SKEIN-1955).
+    ///
+    /// The fleet's outbox is made unlistable for real, beside an old drop-box that lists. Read as
+    /// no boxes, as it was, every pass (`substrate`'s, `asks`', `diskask`'s, `gitgate`'s) skipped
+    /// every box filing there and nothing said so, not even the log. Two passes say it once; once
+    /// it lists again and fails again, it is said again.
+    ///
+    /// What would make it fail: a listing error read as no boxes with nothing said, the line not
+    /// naming the directory and the error, said at every pass, or never again after it recovered.
+    #[test]
+    fn an_outbox_that_cannot_be_listed_is_said_in_the_log_once_per_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture();
+        let old = f.home.join("old");
+        std::fs::create_dir_all(old.join("web-old")).unwrap();
+        let old = [old.display().to_string()];
+        let root = PathBuf::from(outbox_dir());
+        let mut said = Vec::new();
+        let mut passes = Vec::new();
+        let chmod =
+            |mode| std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+        chmod(0o000);
+        let listed = std::fs::read_dir(&root).map(|_| ());
+        for _ in 0..2 {
+            passes.push(filing_boxes_saying(&old, &mut |l| said.push(l)));
+        }
+        chmod(0o755);
+        let after_unlisted = said.len();
+        passes.push(filing_boxes_saying(&old, &mut |l| said.push(l)));
+        let after_listed = said.len();
+        chmod(0o000);
+        filing_boxes_saying(&old, &mut |l| said.push(l));
+        // Readable again before any assertion, so the temporary directory can be removed.
+        chmod(0o755);
+
+        assert!(
+            listed.is_err(),
+            "{} is still readable: is this test running as root?",
+            root.display()
+        );
+        let names = |p: &Vec<Name>| p.iter().map(|n| n.as_str().to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            names(&passes[0]),
+            ["web-old"],
+            "the old drop-box still lists"
+        );
+        assert_eq!(names(&passes[2]), ["web-main", "web-old"]);
+        assert_eq!(after_unlisted, 1, "said once over two passes: {said:?}");
+        assert_eq!(after_listed, 1, "said while it listed: {said:?}");
+        assert_eq!(said.len(), 2, "not said again after it recovered: {said:?}");
+        let head = format!("skein: could not list {}: ", root.display());
+        assert!(
+            said[0].starts_with(&head) && said[0].contains("Permission denied"),
+            "{said:?}"
+        );
     }
 }

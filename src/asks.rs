@@ -213,7 +213,7 @@ pub fn asks_dir() -> String {
     format!("{}/.skein/asks", crate::fleet::fleet_root())
 }
 
-fn requests_dir() -> String {
+pub(crate) fn requests_dir() -> String {
     format!("{}/requests", asks_dir())
 }
 
@@ -691,13 +691,7 @@ pub fn copy_every_box() -> Vec<(crate::util::Name, Result<usize, String>)> {
 
 /// Every box with an outbox, or with an old drop-box a running box may still file into.
 pub fn asking_boxes() -> Vec<crate::util::Name> {
-    let mut boxes = crate::outbox::outbox_boxes();
-    boxes.extend(crate::outbox::box_dirs(std::path::Path::new(
-        &requests_dir(),
-    )));
-    boxes.sort();
-    boxes.dedup();
-    boxes
+    crate::outbox::filing_boxes(&[requests_dir()])
 }
 
 /// **The one-time move of a box's questions from its old drop-box into its outbox** (SKEIN-1517).

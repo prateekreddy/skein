@@ -1739,7 +1739,7 @@ mod tests {
     /// (SKEIN-1952).
     ///
     /// `<fleet root>/.skein/outbox` is made unreadable for real, with a box's request filed under
-    /// it. Every kind finds the boxes to copy from by listing that directory (`outbox_boxes`), so
+    /// it. Every kind finds the boxes to copy from by listing that directory (`filing_boxes`), so
     /// no box's new request is copied and none reaches the Inbox; read as no boxes, as it was,
     /// nothing said so.
     ///
@@ -1766,7 +1766,7 @@ mod tests {
         let root = std::path::PathBuf::from(crate::outbox::outbox_dir());
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
         let listed = std::fs::read_dir(&root).map(|_| ());
-        let boxes = crate::outbox::outbox_boxes();
+        let boxes = crate::outbox::filing_boxes(&[]);
         let unread = crate::outbox::fleet_unreadable();
         // Readable again before any assertion, so the temporary directory can be removed.
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
