@@ -76,6 +76,7 @@ mod fixture;
 mod lifecycle;
 mod onboarding;
 mod shellenv;
+mod sigscope;
 mod start;
 mod sudo;
 mod swapped;

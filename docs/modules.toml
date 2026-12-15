@@ -244,7 +244,9 @@ depends_on = []
 # `usage` for `skein usage --rereads`, the offline counterfactual (SKEIN-1072): it replays the
 # transcripts `usage` already reads and calls no model, so it is a verb a person runs by hand, not
 # a route the cockpit polls.
-depends_on = ["agentpath", "announce", "apiauth", "board", "config", "fence", "fleet", "gitgate", "health", "place", "registry", "repos", "runtime", "sandbox", "sbx", "sharedhome", "usage", "util", "volume"]
+# `scope` for `skein scope-signals` (SKEIN-1898): the launcher and every crossing run this binary to
+# put a box in its Landlock signal domain, and it is checked before anything else in `main` runs.
+depends_on = ["agentpath", "announce", "apiauth", "board", "config", "fence", "fleet", "gitgate", "health", "place", "registry", "repos", "runtime", "sandbox", "sbx", "scope", "sharedhome", "usage", "util", "volume"]
 
 [current."bin/skein-server"]
 # `dockerd` because this is the process that runs the Docker watchdog. `dockerd` is pid-1-parented
@@ -616,7 +618,9 @@ depends_on = ["asks", "diskask", "fleet", "gitgate", "mailbox", "substrate", "ut
 [current.place]
 # `secret` left with the fleet agent's token (SKEIN-521): the `Secret` wrapper was here to keep that
 # credential out of a log on its way to the transport, and there is no transport and no token.
-depends_on = ["config", "util"]
+# `scope` for one word, its verb (SKEIN-1898): `Place::enter` runs `skein scope-signals` after the
+# hop, and the verb is spelled once, where the helper reads it. `scope` depends on nothing.
+depends_on = ["config", "scope", "util"]
 
 [current.ports]
 # Where a box's port claims are kept (SKEIN-1880). `util` alone, for the fleet root, so the queue's
@@ -790,7 +794,7 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "place", "util"]
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
 # different one from `assets`, `knock` or `doorway` above, and it is worth saying which.
 #
-# **This whole unit is test code.** `src/lib.rs:76` is `mod testutil;` under the `#[cfg(test)]` on
+# **This whole unit is test code.** `src/lib.rs:77` is `mod testutil;` under the `#[cfg(test)]` on
 # the line above it, so
 # not one byte of `src/testutil.rs` is in a release build. The other empty rows say "this module
 # reaches nothing"; this one says "this module is not in the architecture", which is the same rule
@@ -808,7 +812,7 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "place", "util"]
 # `#[cfg(test)] mod tests` block.
 #
 # Empty rather than deleted, so the argument stays where the module is and the failure stays loud:
-# take the `#[cfg(test)]` off `src/lib.rs:76`'s declaration and `place` and `registry` come back,
+# take the `#[cfg(test)]` off `src/lib.rs:77`'s declaration and `place` and `registry` come back,
 # with nothing here allowing them.
 depends_on = []
 

@@ -4450,6 +4450,34 @@ unset SKEIN_MODEL_SCRATCH
 tmux_bin="$(command -v tmux || true)"
 [ -n "$tmux_bin" ] || { echo "skein: no tmux on the sandbox's own PATH, so this box has no session" >&2; exit 1; }
 
+# The wall that keeps this box's signals in (SKEIN-1898), resolved here and by absolute path, for
+# `tmux_bin`'s reason: what runs it is the shell inside the box, and it has to be skein's program
+# and not one the box chose. Every box shares the sandbox's PID namespace and uid (no
+# --unshare-pid, below), so without it any process here could signal skein and every other box.
+# `skein scope-signals` puts the session in a Landlock domain scoped to LANDLOCK_SCOPE_SIGNAL and
+# then becomes it: a process in the domain signals only its own domain, and skein, outside every
+# domain, still signals in. `src/scope.rs` says what it restricts and why; each crossing
+# (`Place::enter`) is put in a domain of its own the same way.
+#
+# `skein` under the fleet root's `.skein`, which every covered box sees read-only, resolved through
+# its `current` link now, so an update that swaps the link mid-start cannot hand the box half of
+# each. Not for the workshop box, which is given the sandbox as it is, as the isolation block above
+# is not. A skein that is not there, or a kernel without scoping (the helper decides that and says
+# so), starts the box unscoped with a sentence, the way the overlay above falls back: a fleet whose
+# every box refuses to start is the one failure this file must never have.
+scope_cmd=()
+if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then
+  scope_bin="$(readlink -f -- "${SKEIN_FLEET_ROOT:-/boxes}/.skein/skein" 2>/dev/null || true)"
+  if [ -n "$scope_bin" ] && [ -f "$scope_bin" ] && [ -x "$scope_bin" ]; then
+    scope_cmd=("$scope_bin" scope-signals --)
+  else
+    echo "skein: $box starts with its signals unscoped, because there is no skein at \
+${SKEIN_FLEET_ROOT:-/boxes}/.skein/skein to scope them: what runs in it can signal processes \
+outside it, skein's among them. Installing skein again puts it there." >&2
+  fi
+  unset scope_bin
+fi
+
 # Reported over the channel skein opened, beside the anchor below and for the same reason: this is
 # the only moment the answer exists. The namespace is about to be made, and afterwards nothing on
 # the host can ask which script made it — so it is said here and recorded in the placement.
@@ -4496,6 +4524,7 @@ exec bwrap \
   --bind-fd "${tmp_at##*/}" /tmp \
   "${binds[@]}" \
   -- \
+  ${scope_cmd[@]+"${scope_cmd[@]}"} \
   bash --noprofile --norc -c '
     tmux_bin="$1"; session="$2"; sock="$3"; pidfile="$4"; tree="$5"; box_path="$6"; repo_tools="$7"
     rustup_home="$8"; repo_kinds="$9"

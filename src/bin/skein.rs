@@ -12,6 +12,14 @@ const DIM: &str = "\x1b[2m";
 const CYAN: &str = "\x1b[36m";
 
 fn main() {
+    // **The signal wall, before anything else this binary does** (SKEIN-1898). The launcher and
+    // every crossing run `skein scope-signals -- <program>` to put a box in its Landlock domain and
+    // become the program; nothing below — a signal handler, a `.env`, a volume check — belongs in
+    // the process that becomes a box's session. `skein::scope` says what it restricts and why.
+    if std::env::args().nth(1).as_deref() == Some(skein::scope::VERB) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        skein::scope::run(&rest);
+    }
     // **Ctrl-C has to reach the command, and this is the only `main` where that is true.**
     // `util::run_bounded` puts every child it spawns in a process group of its own so that a
     // deadline ends the work and not the shell in front of it (SKEIN-912) — which also takes that

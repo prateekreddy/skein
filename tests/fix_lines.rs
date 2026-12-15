@@ -41,7 +41,27 @@ fn verbs() -> BTreeSet<String> {
             rest = &after[close + 1..];
         }
     }
+    found.extend(early_verb(&cli));
     found
+}
+
+/// The one verb `main` answers before its dispatch `match`: `skein scope-signals`, which the
+/// launcher and every crossing run to wall a box's signals in (SKEIN-1898), and which has to run
+/// before anything else `main` does. `main` compares the first argument with `skein::scope::VERB`,
+/// so the word is read from that constant's own line in `src/scope.rs`, and only while `main`
+/// still compares with it: take the comparison out and the verb is not the CLI's any more.
+fn early_verb(cli: &str) -> Option<String> {
+    if !cli.contains("== Some(skein::scope::VERB)") {
+        return None;
+    }
+    let scope = std::fs::read_to_string(root().join("src/scope.rs")).expect("read src/scope.rs");
+    scope.lines().find_map(|l| {
+        let word = l
+            .trim()
+            .strip_prefix("pub const VERB: &str = \"")?
+            .strip_suffix("\";")?;
+        Some(word.to_string())
+    })
 }
 
 /// Every `` `skein <verb>` `` skein can print, with the file and line it is printed from.
