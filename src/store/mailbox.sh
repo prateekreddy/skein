@@ -120,6 +120,11 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?'; }
 # an address any box could write, and it is no longer one: a message there with any `to` but this
 # box's name is not this box's mail. In the owner's inbox it is how skein marks a note it put in
 # every box's inbox (`mailbox::send_message`), and nothing in a box can write that directory.
+#
+# An answer to a permission prompt is not mail (SKEIN-1517, slice 5): the plugin that filed the
+# prompt reads the owner's answer where it waits on it, and the inbox's copy is the level
+# `skein_requests` reads. Told here, every prompt would be a hand-off the agent must read before it
+# stops, and one it did not file.
 for_me_unseen='
   (.from // "") != $v
   and (.to // "") == $v
@@ -127,6 +132,7 @@ for_me_unseen='
 '
 owner_for_me='
   ((.to // "broadcast") as $to | $to == "broadcast" or $to == $v)
+  and ((.answers.queue? // "") != "permission")
 '
 # An address no reader delivers: the three that were retired, and none at all.
 retired_address='

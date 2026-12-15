@@ -1421,6 +1421,12 @@ mod tests {
             r#"{"from":"skein","to":"boxB","kind":"answer","body":"question q-1, \"yes\"","ts":"2026-11-02T10:00:00Z"}"#,
         )
         .unwrap();
+        // A permission prompt's answer is the plugin's to read, and no hand-off (SKEIN-1517).
+        fs::write(
+            inbox.join("2-skein.json"),
+            r#"{"from":"skein","to":"boxB","kind":"answer","body":"permission prompt toolu_1, withdrawn","ts":"2026-11-02T10:00:01Z","answers":{"schema":1,"request":"toolu_1","queue":"permission","state":"withdrawn"}}"#,
+        )
+        .unwrap();
         let seen_file = home
             .join(".box-script")
             .join("home")
@@ -1453,6 +1459,10 @@ mod tests {
         assert!(
             then.contains("from you: question q-1"),
             "the owner's message was not left to the turn-boundary hooks: {then}"
+        );
+        assert!(
+            !then.contains("permission prompt"),
+            "a permission prompt's answer was delivered as mail: {then}"
         );
         // The record the comparison above read is the one `inbox` writes, or it compared nothing.
         assert!(fs::read_to_string(&seen_file)
