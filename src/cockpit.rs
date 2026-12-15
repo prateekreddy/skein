@@ -497,13 +497,17 @@ mod tests {
     /// quiet box made "1 needs you"; and the server's standing counted a box that ended its turn,
     /// which the list leaves out. Here the body `/api/queue` sends is built as its route builds it,
     /// from the server's own rows and `queue::standing`, and the page's `inboxHeadline` and its
-    /// list (`loginsAndItems(inboxItems(…))`, with `/api/health` saying the same dead login as the
-    /// login row) are run over it.
+    /// list (`loginsAndItems` of the same rows) are run over it.
+    ///
+    /// **And while a login dies and comes back** (SKEIN-1964): the "Sign in" item is the queue's
+    /// `login` row, so the one body decides both. `/api/health` is handed to the list as `{}` here,
+    /// so an item drawn from health again lists nothing where the headline counts the login.
     ///
     /// What would make it fail: the headline taken from the rows rather than the standing (a quiet
     /// box counted), `queue::standing` counting a row the Inbox does not list or missing one it
     /// does (a box that ended its turn, a box's permission wait beside its prompt, a dead login),
-    /// or the standing's wire names changed on either side.
+    /// the login item drawn from anything but the queue's row, or the standing's or the login
+    /// row's wire names changed on either side.
     #[test]
     fn the_headline_counts_what_the_inbox_lists() {
         use crate::queue::{standing, Need, Source, Standing};
@@ -534,7 +538,7 @@ mod tests {
         question.id = "q-1".into();
         let mut check = decision_row(Source::Setup, "sbx", "sbx is not installed.");
         check.need = Need::You;
-        let login = decision_row(Source::Login, "claude", "The fleet's claude login expired.");
+        let login = crate::queue::login_row("claude", "2026-12-15T10:00:00Z");
         let with = |more: &[&crate::queue::Row]| {
             let mut rows = quiet.clone();
             rows.extend(more.iter().map(|r| (*r).clone()));
@@ -546,21 +550,18 @@ mod tests {
             with(&[&asking, &prompt]),
             with(&[&question]),
             with(&[&check, &question]),
+            // A login dies, something else arrives beside it, and the login comes back.
             with(&[&login]),
+            with(&[&login, &question]),
+            with(&[&question]),
         ];
         for rows in cases {
             let said = standing(&rows);
             let body = serde_json::json!({ "standing": said, "waiting": rows });
-            let dead: Vec<_> = rows
-                .iter()
-                .filter(|r| r.source == Source::Login)
-                .map(|r| serde_json::json!({ "runtime": r.name, "expired_at": "" }))
-                .collect();
             let script = format!(
                 "{BUNDLE}\nconst body = {body};\nconst h = inboxHeadline(body.standing);\n\
-                 const items = loginsAndItems(inboxItems(body.waiting), {{ expired_logins: {} }});\n\
-                 process.stdout.write(JSON.stringify([h.calm, h.count, items.length, h.sub]));",
-                serde_json::Value::Array(dead)
+                 const items = loginsAndItems(body.waiting, inboxItems(body.waiting), {{}});\n\
+                 process.stdout.write(JSON.stringify([h.calm, h.count, items.length, h.sub]));"
             );
             let Ok(out) = node_eval(&script) else {
                 crate::testutil::skip("no node on this machine to run the cockpit bundle");

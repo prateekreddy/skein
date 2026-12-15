@@ -4,7 +4,8 @@
 // There should be an easy way to do it. I just click something, a session opens I login there and
 // then it closes and everything else starts working."
 //
-// On /next the "popup" is an Inbox item (`loginItems`, cockpit/src/login.mjs, and its browser half
+// On /next the "popup" is an Inbox item, drawn from the queue's `login` row (`loginItems`,
+// cockpit/src/login.mjs, and its browser half
 // is in next-inbox.mjs), and the "something" opens login.js's terminal. These are that terminal's
 // contracts, against its real functions lifted out of next.html and the real module behind them:
 //   * a press opens a socket onto exactly GET /api/login/:runtime/terminal, and a second press while

@@ -88,8 +88,8 @@ pub enum Source {
     /// The fleet's login for a runtime, found dead (`fleet::expired_logins`): every box is handed
     /// that login when it starts, so until it is renewed a box that starts or restarts has none.
     /// Not a check, so it was no row, and [`standing`] said calm over the Inbox's "Sign in" item
-    /// (SKEIN-1961). The page draws that item from `/api/health`, which carries the moment and the
-    /// terminal it opens; this row is what the headline counts.
+    /// (SKEIN-1961). The page draws its "Sign in" item from this row (`loginItems`), the same read
+    /// the headline counts, so the two agree while a login dies and comes back (SKEIN-1964).
     Login,
 }
 
@@ -858,7 +858,7 @@ pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
 /// `blocked` travels so a surface can tell a box asking a question on its own screen from one that
 /// merely stopped: the first is a decision, and only its terminal can take the answer.
 /// A dead fleet login as a row ([`Source::Login`]), named by its runtime.
-fn login_row(runtime: &str, expired_at: &str) -> Row {
+pub(crate) fn login_row(runtime: &str, expired_at: &str) -> Row {
     Row {
         source: Source::Login,
         r#ref: String::new(),

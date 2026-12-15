@@ -1396,7 +1396,8 @@ async function loadInboxLists() {
     readJson("/api/fleet/git-grants").catch(() => null),
     readJson("/api/fleet/rule-asks").catch(() => null),
     readJson("/api/fleet/disk-asks").catch(() => null),
-    // Whose login is dead, which the queue has no row for (cockpit/src/login.mjs).
+    // Whether a login is live and which boxes wait at the sign-in screen (cockpit/src/login.mjs);
+    // a dead login's item is the queue's row.
     readJson("/api/health").catch(() => null),
   ]);
   if (ticket < ibListsDrawn) return;
@@ -1412,8 +1413,9 @@ async function loadInboxLists() {
   renderInbox();
 }
 
-// The fleet's dead logins first, then the queue's items (`loginsAndItems`, cockpit/src/login.mjs).
-const ibItems = () => loginsAndItems(inboxItems(NX.queue), NX.health, localStamp);
+// The queue's dead logins first, then its other items (`loginsAndItems`, cockpit/src/login.mjs): one
+// read, the one the headline's standing was derived from.
+const ibItems = () => loginsAndItems(NX.queue, inboxItems(NX.queue), NX.health, localStamp);
 const ibSelected = items => items.find(i => i.key === IB.sel) || null;
 // An age on the page carries the two numbers it is made of — `age_secs` as observed, and when the
 // page received it — so `tickAges` can re-draw the words alone, every second, with nothing else
