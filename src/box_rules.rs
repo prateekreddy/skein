@@ -1706,7 +1706,7 @@ mod tests {
             "body": {"change": "add", "text": "lint before pushing", "scope": "box"},
         });
         std::fs::write(dir.join("p-9.json"), body.to_string()).unwrap();
-        assert_eq!(fleet_rule_asks().len(), 1, "the ask was not filed");
+        assert_eq!(fleet_rule_asks().0.len(), 1, "the ask was not filed");
 
         let there = Arc::new((Mutex::new(0usize), Condvar::new()));
         let held = there.clone();
