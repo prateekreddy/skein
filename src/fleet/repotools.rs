@@ -337,8 +337,8 @@ pub enum Unlooked {
 /// **Only a box's own processes are held to that** (`<box>` and its jobs, not its containers):
 /// skein runs as the boxes' uid, so the sandbox's own processes and a container's, which run as
 /// other users, are never readable, and a process skein may not read outside every box is passed
-/// over as before. A box that cannot be read by skein is still read from inside at the call
-/// (`skein-mcp`'s `open_here`). Open is what a process runs (`exe`), works in (`cwd`), holds
+/// over as before. `skein-mcp` reads the box's own processes again from inside, at the call.
+/// Open is what a process runs (`exe`), works in (`cwd`), holds
 /// open (`fd`) or has mapped (`maps`, which is where a running toolchain's shared libraries are).
 ///
 /// A box sees its repo's area at `~/.repo-tools`, so a path a box process has open reads

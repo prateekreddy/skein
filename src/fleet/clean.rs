@@ -2468,7 +2468,8 @@ mod tests {
     ///
     /// What would make it fail: `process_paths` skipping a refused read (`unreadable` empty), a
     /// refusal for a process that ended (4244 named), or containers held to it (5005 named).
-    /// Watched: with `refused` made `false`, the first assertion failed with `""`.
+    /// Watched: with `refused` made `false`, the first assertion failed with `""`; with the
+    /// container check dropped from `holders`, the last failed with `a process (pid 5005)`.
     #[test]
     fn a_box_process_skein_may_not_read_is_named_not_cleared() {
         use std::os::unix::fs::PermissionsExt;
