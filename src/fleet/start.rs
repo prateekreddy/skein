@@ -3256,68 +3256,35 @@ mod tests {
 
     /// **A tracker install does not stop the box coming up, and does not slow it down either.**
     ///
-    /// This is the last block of provisioning, and its comment has always said "a box with no
-    /// tracker is not a broken box, so this can never gate startup". Nothing made that true, twice
-    /// over.
-    ///
-    /// First it FAILED starts: the script it runs reached GitHub over ssh with no bound, on a fleet
-    /// with no token that clone sat on a credential prompt, provisioning was killed at its deadline,
-    /// and the kill landed BEFORE `touch /tmp/skein-startup.ready` — so the EXIT trap wrote
-    /// `startup_failed` and the next agent launch read a fully provisioned box as one whose setup
-    /// had failed. The box worked. Nothing could start in it. Bounding the block fixed that.
-    ///
-    /// Then it COST them, and the bound is why nobody saw it: this test used to shorten
-    /// `sync_budget=240` to 2 before running it, so it proved the block was bounded and never once
-    /// asked what the bound was worth. On a live fleet, 2026-09-03, nine boxes out of nine
-    /// spent 240s here — every one within a second of the others, on trees from 130 MB to 1.5 GB —
-    /// and not one of them had an artifact to show for it. Four minutes per box, for nothing.
-    ///
-    /// So the budget is left ALONE now and the clock is the assertion. The stand-in hangs for 45s
-    /// against a 240s bound: a block that waits for it takes 45s, and a block that has been put
-    /// behind the marker and detached takes none of them.
+    /// The tracker wiring is the last block of provisioning, and a box with no tracker is not a
+    /// broken box. So it runs after the ready marker, where a kill at the provisioning deadline
+    /// cannot leave `startup_failed` on a box that is provisioned, and detached, so a hanging
+    /// install costs a box creation nothing. The budget is left as the script has it and the clock
+    /// is the assertion: the stand-in hangs for 45s against a 240s bound, so a block that waits for
+    /// it takes 45s and a detached one takes none of them. Why the block sits where it does is in
+    /// the commits that put it there (`git log -S sync_budget`).
     ///
     /// **What would make this fail:** dropping the `&` (or the redirections and `setsid` that make
-    /// it real — the fleet agent reads to EOF, so a child still holding the pipe blocks the create
-    /// exactly as before) takes the elapsed time to 45s; moving the block back above
-    /// `touch "$startup_ready"` fails the ordering assertion, which is the half that decides
-    /// whether a killed tracker can still condemn a working box.
+    /// it real — the fleet agent reads to EOF, so a child still holding the pipe blocks the create)
+    /// takes the elapsed time to 45s; moving the block above the last `touch "$startup_ready"`
+    /// takes it out of what runs, and no log is written.
     ///
     /// Linux because `timeout(1)` is GNU coreutils — and a box is Linux, which is why the script may
     /// depend on it at all.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_tracker_install_that_hangs_does_not_hold_up_the_box() {
-        // The marker first. Asserted on the real script, because the whole failure this block has
-        // had twice is about which side of that line it falls on.
-        // `rfind`, and the reason is a sabotage that this test survived when it should not have:
-        // the direct-mode early exit near the top writes the same marker, so `find` matched THAT
-        // one and the comparison held however far down the real write moved. The marker this test
-        // is about is the last one — the end of provisioning.
-        let ready_at = KIT_STARTUP_SH
-            .rfind(r#"touch "$startup_ready""#)
-            .expect("the ready marker is written somewhere");
-        let sync_at = KIT_STARTUP_SH
-            .rfind("sync_install=")
-            .expect("the tracker block is still here");
-        assert!(
-            ready_at < sync_at,
-            "the tracker wiring runs before the box is marked ready, so anything that kills it \
-             mid-way leaves a fully provisioned box looking like a failed one"
-        );
-
-        // The block, lifted from the script rather than restated — a copy here would pass while the
-        // real one hung.
-        let block: String = KIT_STARTUP_SH
-            .lines()
-            .skip_while(|l| !l.starts_with("sync_install="))
-            .take_while(|l| *l != "fi")
-            .chain(std::iter::once("fi"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            block.contains("sync_budget") && block.contains("timeout"),
-            "the tracker block is not the shape this test lifts:\n{block}"
-        );
+        // The script from its last ready marker (the end of provisioning; the direct-mode early
+        // exit writes an earlier one) to its end, run as it stands rather than restated: a tracker
+        // block moved above that marker is not in what runs, and the log assertion below fails.
+        let tail: String = {
+            let lines: Vec<&str> = KIT_STARTUP_SH.lines().collect();
+            let at = lines
+                .iter()
+                .rposition(|l| l.trim() == r#"touch "$startup_ready""#)
+                .expect("the kit writes no ready marker");
+            lines[at..].join("\n")
+        };
 
         let home = crate::testutil::tempdir();
         let dir = home.as_ref() as &std::path::Path;
@@ -3333,7 +3300,7 @@ mod tests {
 
         // The budget is NOT shortened. That edit is what hid the cost for as long as it did.
         let script = format!(
-            "skein_probe={p}\nmarkers={d}\n{block}\n",
+            "skein_probe={p}\nmarkers={d}\nstartup_ready=\"$markers/skein-startup.ready\"\n{tail}\n",
             p = sh_quote(&bin.display().to_string()),
             d = sh_quote(&dir.display().to_string())
         );
@@ -3357,9 +3324,14 @@ mod tests {
              box creation pays for it — which is what nine boxes at 240s apiece looked like"
         );
         assert!(
+            dir.join("skein-startup.ready").exists(),
+            "the end of provisioning did not mark the box ready"
+        );
+        assert!(
             dir.join("skein-sync.log").exists(),
-            "no log, so the wiring was not started at all — detaching it must not become skipping \
-             it, or a box silently stops coming up with a tracker"
+            "no log, so the wiring did not start after the ready marker: it was skipped, or it runs \
+             before the marker, where anything that kills it leaves a provisioned box looking like a \
+             failed one"
         );
     }
 

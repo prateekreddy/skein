@@ -736,18 +736,35 @@ mod tests {
 
     /// The marker line and the report have to agree, because nothing later can catch it if they do
     /// not: a launcher that prints an empty revision is indistinguishable from one too old to print
-    /// anything, and both are reported as an older cover forever.
+    /// anything, and both are reported as an older cover forever. So the installed launcher's
+    /// stamp line and its report are run, and what they print is read back as the host reads it.
+    ///
+    /// What would make it fail: the report printing a variable other than the stamped one, a
+    /// second stamp line after the first, or the report reading as anything but `SKEIN_LAUNCHER`.
     #[test]
     fn the_launcher_reports_the_stamp_it_was_given() {
         let installed = stamped_launcher();
-        let stamped: Vec<&str> = installed
+        let run: Vec<&str> = installed
             .lines()
-            .filter(|l| l.trim_start().starts_with("launcher_revision="))
+            .filter(|l| {
+                l.trim_start().starts_with("launcher_revision=")
+                    || (l.trim_start().starts_with("printf") && l.contains("SKEIN_LAUNCHER"))
+            })
             .collect();
-        assert_eq!(stamped.len(), 1, "expected one stamp line, got {stamped:?}");
+        let out = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(format!("set -u\n{}", run.join("\n")))
+            .output()
+            .expect("bash");
         assert!(
-            installed.contains("printf \"SKEIN_LAUNCHER %s\\n\" \"$launcher_revision\""),
-            "the launcher does not report the variable it was stamped with"
+            out.status.success(),
+            "the stamp and the report did not run: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            launcher_from_launch(&String::from_utf8_lossy(&out.stdout)),
+            launcher_revision(),
+            "the launcher does not report the revision it was stamped with: {run:?}"
         );
     }
 
