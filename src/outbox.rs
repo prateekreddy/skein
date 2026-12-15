@@ -434,7 +434,7 @@ pub fn copy_box(
                 ))),
                 Some(text) => read_envelope(&id, text)
                     .map_err(Refusal::envelope)
-                    .and_then(|env| Ok((judge(&env)?, env))),
+                    .and_then(|env| judge(&env).map(|take| (take, env))),
             };
             match &verdict {
                 // The refusal first: a copy with no refusal beside it reads as taken, so a stop
@@ -1022,17 +1022,17 @@ mod tests {
         let f = fixture();
         file("q-12000001", &question_envelope("q-12000001", "keep it?"));
         assert!(pass().is_empty());
-        let copier: std::sync::Arc<std::sync::Mutex<Option<std::thread::JoinHandle<Vec<String>>>>> =
-            Default::default();
-        let held = copier.clone();
+        let (copying, copier) = std::sync::mpsc::channel();
+        let copying = std::sync::Mutex::new(copying);
         *crate::asks::WHILE_DECIDING.lock().unwrap() = Some(Box::new(move || {
             withdraw("x-12000001", "q-12000001");
-            *held.lock().unwrap() = Some(std::thread::spawn(crate::inbox::read_outboxes));
+            let copy = std::thread::spawn(crate::inbox::read_outboxes);
+            copying.lock().unwrap().send(copy).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(300));
         }));
         let pressed = press("q-12000001");
         *crate::asks::WHILE_DECIDING.lock().unwrap() = None;
-        let copied = copier.lock().unwrap().take().expect("the hook ran");
+        let copied = copier.try_recv().expect("the hook ran");
         assert!(copied.join().unwrap().is_empty());
 
         assert!(pressed.is_ok(), "{pressed:?}");

@@ -431,7 +431,8 @@ enum Standing {
     /// skein refused it when it copied it.
     Refused,
     Waiting,
-    Decided(Ask),
+    /// The owner answered or dismissed it: the state, and when.
+    Decided(String, String),
     Ended(crate::outbox::Ended),
 }
 
@@ -446,7 +447,7 @@ fn standing(box_name: &str, id: &str) -> Standing {
         return Standing::Unknown;
     }
     if let Some(d) = decision(box_name, id) {
-        return Standing::Decided(d);
+        return Standing::Decided(d.state, d.decided);
     }
     match crate::outbox::ended(box_name, id) {
         Some(e) => Standing::Ended(e),
@@ -532,7 +533,7 @@ fn judge(
                 return Ok(Take::EndsWhatItNames)
             }
             // Already decided or ended: this is a new question that asks again.
-            Standing::Decided(_) | Standing::Ended(_) => {}
+            Standing::Decided(..) | Standing::Ended(_) => {}
         }
     }
     if *waiting >= CAP {
@@ -565,9 +566,9 @@ fn judge_withdrawal(
         Standing::Refused => refused(format!(
             "request {target} was refused, so it never reached the owner"
         )),
-        Standing::Decided(d) => refused(format!(
+        Standing::Decided(state, at) => refused(format!(
             "question {target} was already {}, before skein read your withdrawal",
-            how_it_ended(&d.state, &d.decided)
+            how_it_ended(&state, &at)
         )),
         Standing::Ended(e) if e.state == "superseded" => refused(format!(
             "question {target} was already replaced by {}; withdraw that one instead",
