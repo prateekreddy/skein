@@ -4831,6 +4831,7 @@ mod tests {
             let r = Reading {
                 at: Utc::now(),
                 disk_mb: Some(9626),
+                disk_at: None,
                 disk_limit_mb: None,
                 fleet: FleetDisk::NotAsked { over_by: 0 },
                 cgroup: Some(calm()),
