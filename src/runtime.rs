@@ -660,6 +660,7 @@ mod tests {
             "skein_request_package",
             "skein_request_write",
             "skein_request_disk",
+            "skein_repo",
         ] {
             assert!(
                 guide.contains(name),
