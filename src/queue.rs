@@ -81,9 +81,9 @@ pub enum Source {
     Ci,
     /// A request queue skein could not read (SKEIN-1567): the questions, package, write-access or
     /// disk requests, or one box's permission prompts or rule asks (SKEIN-1941), or one box's
-    /// requests whose copies skein cannot read (SKEIN-1947). Its own row because an unread queue is
-    /// not an empty one: anything waiting in it is missing from the list, and the board must not
-    /// read as calm while it is.
+    /// requests whose copies skein cannot read, or the refs answers are sent by (SKEIN-1947). Its
+    /// own row because an unread queue is not an empty one: anything waiting in it is missing from
+    /// the list, or cannot be answered, and the board must not read as calm while it is.
     Unread,
 }
 
@@ -329,8 +329,10 @@ pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
     // A red default branch: read from what the server's GitHub tick kept, so asking costs one small
     // file and no network. CI skein cannot read is no row (`crate::ci`'s module doc says why).
     rows.extend(ci_rows(crate::ci::alerts()));
-    // Every row the owner answers gets the ref its answer is sent back by (`crate::reply`).
-    give_refs(&mut rows);
+    // Every row the owner answers gets the ref its answer is sent back by (`crate::reply`), and
+    // when none can be given, a row says why rather than the answers going quietly (SKEIN-1947).
+    let refs_unread = give_refs(&mut rows);
+    rows.extend(refs_unread);
 
     rows.sort_by(|a, b| {
         a.need
@@ -358,7 +360,13 @@ pub fn answerable(source: Source) -> bool {
 
 /// Give every answerable row its ref (`crate::reply::give_refs`), keyed by its source as the wire
 /// spells it, its box and its request's id.
-fn give_refs(rows: &mut [Row]) {
+///
+/// **Refs that cannot be kept are a row saying so** (SKEIN-1947). The refs live in one file
+/// (`reply::refs_path`); when it cannot be read or written, every answerable row is left without
+/// a ref, and the Inbox offers no answer for a row with none. Only logged, that read as a list of
+/// requests nobody could answer, with no word why. The row names the file and the error, and is
+/// [`Need::You`] as an unread queue is: every request listed is waiting on an answer it cannot get.
+pub(crate) fn give_refs(rows: &mut [Row]) -> Option<Row> {
     let at: Vec<usize> = (0..rows.len())
         .filter(|&i| {
             answerable(rows[i].source) && !rows[i].id.is_empty() && !rows[i].name.is_empty()
@@ -374,9 +382,26 @@ fn give_refs(rows: &mut [Row]) {
             (kind, rows[i].name.clone(), rows[i].id.clone())
         })
         .collect();
-    for (i, r) in at.into_iter().zip(crate::reply::give_refs(&keys)) {
+    let refs = match crate::reply::give_refs(&keys) {
+        Ok(refs) => refs,
+        Err(why) => {
+            let mut row = unread_rows(vec![Unread {
+                queue: "the refs answers are sent by",
+                from: None,
+                error: why,
+            }])
+            .pop()?;
+            row.if_declined = "Every request is still listed, but none of them can be answered \
+                               here until that file can be read. The Inbox reads it again every \
+                               few seconds, and this row goes once a read succeeds."
+                .into();
+            return Some(row);
+        }
+    };
+    for (i, r) in at.into_iter().zip(refs) {
         rows[i].r#ref = r;
     }
+    None
 }
 
 /// How long the three request queues read for the decision inbox stay good.
@@ -1622,6 +1647,64 @@ mod tests {
         assert!(!row.headline.contains("web-one"), "{:?}", row.headline);
         assert!(!row.if_declined.is_empty());
         assert_ne!(standing(&rows), Standing::Calm);
+    }
+
+    /// **When the refs answers are sent by cannot be read, a row says so, naming the file**
+    /// (SKEIN-1947).
+    ///
+    /// `queue-refs.json` is made unreadable for real. Every answerable row is then left without a
+    /// ref, and the Inbox offers no answer for a row without one; before, the reason went only to
+    /// the log. Once the file reads again the row goes and the request gets its ref.
+    ///
+    /// What would make it fail: `reply::give_refs` swallowing the error again (no row), the row
+    /// not naming the file or the error, or it not being the owner's.
+    #[test]
+    fn refs_that_cannot_be_read_are_a_row_naming_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        let refs = crate::reply::refs_path();
+        std::fs::write(&refs, r#"{"next": 0, "refs": {}}"#).unwrap();
+        make_unreadable(&refs);
+        let request = || {
+            let mut row = unread_rows(vec![Unread {
+                queue: "stand-in",
+                from: None,
+                error: "stand-in".into(),
+            }])
+            .remove(0);
+            row.source = Source::Question;
+            row.name = "web-one".into();
+            row.id = "q-1".into();
+            row
+        };
+
+        let mut rows = vec![request()];
+        let said = give_refs(&mut rows).expect("unreadable refs said nothing");
+        assert_eq!(rows[0].r#ref, "", "a ref was given from a file never read");
+        assert_eq!((said.source, said.need), (Source::Unread, Need::You));
+        let head = format!(
+            "Could not read the refs answers are sent by: reading {}: ",
+            refs.display()
+        );
+        assert!(
+            said.headline.starts_with(&head) && said.headline.contains("Permission denied"),
+            "{:?}",
+            said.headline
+        );
+        assert!(
+            said.if_declined
+                .starts_with("Every request is still listed"),
+            "{:?}",
+            said.if_declined
+        );
+
+        std::fs::set_permissions(&refs, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut rows = vec![request()];
+        assert_eq!(give_refs(&mut rows), None);
+        assert!(!rows[0].r#ref.is_empty(), "{rows:?}");
     }
 
     /// **Two asks inside the window read the queues once; one after it, or after a decision, reads

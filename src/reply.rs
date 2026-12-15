@@ -112,26 +112,20 @@ fn same(e: &Entry, key: &Key) -> bool {
     e.kind == key.0 && e.box_name == key.1 && e.id == key.2
 }
 
-/// The ref of each of `keys`, in order: the one it already has, or the next never given. `""` for
-/// every key when no ref can be kept.
+/// The ref of each of `keys`, in order: the one it already has, or the next never given; or, when
+/// no ref can be kept, why, naming the file.
 ///
 /// The file is read first without writing, and written only when a row has none yet, so a queue
 /// read on every stream event writes nothing while nothing new arrives. A file skein cannot read is
 /// never written over (`util::update_json`): the counter in it is what keeps refs from being given
-/// twice. Its rows are then left without a ref, and the reason is logged.
-pub fn give_refs(keys: &[Key]) -> Vec<String> {
-    let none = || vec![String::new(); keys.len()];
+/// twice. Its rows are then left without a ref, and the queue draws a row saying why
+/// (`queue::give_refs`, SKEIN-1947).
+pub fn give_refs(keys: &[Key]) -> Result<Vec<String>, String> {
     if keys.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let path = refs_path();
-    let known = match crate::util::read_json_or_why::<Refs>(&path) {
-        Ok(found) => found.unwrap_or_default(),
-        Err(why) => {
-            eprintln!("skein: the queue's refs were not given: {why}");
-            return none();
-        }
-    };
+    let known = crate::util::read_json_or_why::<Refs>(&path)?.unwrap_or_default();
     let found = |refs: &Refs, key: &Key| {
         refs.refs
             .iter()
@@ -176,17 +170,15 @@ pub fn give_refs(keys: &[Key]) -> Vec<String> {
             }
             Ok(refs.refs.clone())
         });
-        match wrote {
-            Ok(refs) => Refs { next: 0, refs },
-            Err(why) => {
-                eprintln!("skein: the queue's refs were not given: {why}");
-                return none();
-            }
+        Refs {
+            next: 0,
+            refs: wrote?,
         }
     };
-    keys.iter()
+    Ok(keys
+        .iter()
         .map(|k| found(&given, k).unwrap_or_default())
-        .collect()
+        .collect())
 }
 
 /// What `r` names, or `None` when no ref of that spelling is kept.
