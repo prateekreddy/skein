@@ -288,7 +288,7 @@ fn a_flood_that_never_authenticates_cannot_hold_the_door() {
 /// other spawn in this file shares cannot hide here too. It is also the nearer copy of what
 /// actually starts a server in the fleet — `src/server-doorway.py` is python, and does exactly
 /// this and no more. (The standard library still exposes neither `dup2` nor a way to clear
-/// `CLOEXEC`; `handed` declares the three libc calls it needs.)
+/// `CLOEXEC`; `handed` calls `dup`, `dup2` and `close` through the `libc` crate.)
 #[test]
 fn the_server_serves_on_a_socket_it_was_handed_rather_than_one_it_bound() {
     if Command::new("python3")

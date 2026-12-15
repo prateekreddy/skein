@@ -22,7 +22,7 @@
 //!     it in every running box after a fill (SKEIN-1355), and the box's agent may run it itself. A
 //!     version the store lacks still downloads, privately, into the same directory, so nothing a
 //!     box did before breaks.
-//!   * **The request**, through the package queue a box already has: kind `playwright`, one
+//!   * **The request**, a package request the box files in its outbox: manager `playwright`, one
 //!     `<browser>@<version>`, refused unless both are strictly the shape of a real one
 //!     ([`want_is_nameable`]). [`serve`] approves it without the owner and fills it.
 //!   * **The fill**, [`fill`]: Playwright's own installer, `npx playwright@<version> install

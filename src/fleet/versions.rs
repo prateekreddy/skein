@@ -1835,14 +1835,6 @@ pub fn let_go_of_stranded() -> Option<String> {
 /// rollout on its own. Long enough that a person reading the box's last answer is not cut off.
 pub const IDLE_GRACE: Duration = Duration::from_secs(10 * 60);
 
-/// Where a box started before slice 7 of `docs/designs/one-outbox.md` asks to be restarted onto a
-/// rollout once its turn ends: one file in its own package drop-box, whose presence is all it says.
-/// A box asks with a `restart` envelope in its outbox now, and `self_asks::carry_old_asks` files
-/// this file's ask there.
-pub fn restart_request_path(name: &str) -> PathBuf {
-    Path::new(&crate::substrate::box_requests_dir(name)).join("restart-when-idle")
-}
-
 /// Has box `name` asked? By skein's copies of the `restart` envelopes in its outbox that wait
 /// (`self_asks::restart_asked`), never by a file the box can still change.
 pub fn restart_requested(name: &str) -> bool {
