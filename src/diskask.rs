@@ -23,16 +23,9 @@
 //! answer per ask ([`recorded_answers`]: `received`, then `approved` or `denied`, or `withdrawn`,
 //! `superseded` or `refused`), which `skein_requests` reads, and in its resource signal
 //! (`resource_signal`, `disk_ask`), which the band reads until it reads the inbox.
-//!
-//! A box started before slice 6 runs the tool it started with, which writes one file, [`ASK_FILE`],
-//! into its package drop-box. [`carry_old_ask`] files that ask into the box's outbox as the tool
-//! now would, and leaves the file for the old tool to list.
 
 use crate::util::Name;
 use serde::{Deserialize, Serialize};
-
-/// The file a box started before slice 6 asks in, in its package drop-box.
-pub const ASK_FILE: &str = "disk-allowance";
 
 /// The kind of the envelope a disk ask is filed as (`crate::outbox`).
 pub const KIND: &str = "disk";
@@ -418,17 +411,11 @@ fn told(ask: &Ask, state: &str, late: bool) -> crate::mailbox::Answers {
     }
 }
 
-/// Copy what is new in every outbox, disk asks and their withdrawals alone, first carrying what a
-/// box started before slice 6 asked the old way. Every other envelope is left for the pass that
+/// Copy what is new in every outbox, disk asks and their withdrawals alone. Every other envelope is left for the pass that
 /// judges every kind (`inbox::copy_box`); this one is for the Inbox and the owner's press, which
 /// want an ask filed since skein's last pass now.
 pub fn copy_every_box() {
-    // A box whose only queue is its package drop-box, where a box started before slice 6 asks.
-    let old = [
-        crate::asks::requests_dir(),
-        crate::substrate::requests_dir(),
-    ];
-    for name in crate::outbox::filing_boxes(&old) {
+    for name in crate::outbox::filing_boxes() {
         if let Err(e) = copy_box(&name) {
             eprintln!("skein: {name}'s disk asks were not read: {e}");
         }
@@ -436,68 +423,12 @@ pub fn copy_every_box() {
 }
 
 fn copy_box(name: &Name) -> Result<usize, String> {
-    carry_old_ask(name);
     let n = name.as_str();
     crate::outbox::copy_box(name, |env| match reads(n, env) {
         true => judge(n, env),
         false => Ok(crate::outbox::Take::NotMine),
     })
     .map(|p| p.copied)
-}
-
-/// The ask a box started before slice 6 wrote into its package drop-box.
-#[derive(Deserialize)]
-struct Old {
-    #[serde(default)]
-    id: String,
-    #[serde(default)]
-    size: String,
-    #[serde(default)]
-    why: String,
-    #[serde(default)]
-    asked: String,
-}
-
-/// **The one-time move of a running box's disk ask from its package drop-box into its outbox**
-/// (SKEIN-1517, slice 6).
-///
-/// A box started before slice 6 runs the tool it started with, which writes its ask as one file,
-/// [`ASK_FILE`], in its package drop-box, a new ask over the old one. The ask there is filed into
-/// the box's outbox as the envelope the tool now writes, once: an id skein already holds is not
-/// filed again. The file is left where it is, for the old tool's `skein_requests` to list. Read
-/// through `boxfile::read_in`, so a link, a FIFO or an oversized file in its place is never read.
-pub fn carry_old_ask(box_name: &Name) {
-    let dir = crate::substrate::box_requests_dir(box_name.as_str());
-    let Ok(text) = crate::boxfile::read_in(
-        std::path::Path::new(&dir),
-        ASK_FILE,
-        crate::boxfile::DROP_BOX_CAP,
-    ) else {
-        return;
-    };
-    let Ok(old) = serde_json::from_str::<Old>(&text) else {
-        return;
-    };
-    let copies = crate::outbox::copies_dir(box_name.as_str());
-    if !crate::outbox::id_is_nameable(&old.id)
-        || copies.join(format!("{}.json", old.id)).exists()
-        || copies.join(format!("{}.refused", old.id)).exists()
-    {
-        return;
-    }
-    let envelope = serde_json::json!({
-        "schema": crate::outbox::SCHEMA, "id": old.id, "kind": KIND, "at": old.asked,
-        "body": {"size": old.size, "why": old.why},
-    });
-    let filed = serde_json::to_vec(&envelope)
-        .map_err(|e| e.to_string())
-        .and_then(|bytes| crate::outbox::file_for(box_name, &old.id, &bytes));
-    if let Err(e) = filed {
-        eprintln!(
-            "skein: disk ask {} of {box_name} stays in its old queue: {e}",
-            old.id
-        );
-    }
 }
 
 // ───────────────────────────── the queue ─────────────────────────────
@@ -1053,56 +984,6 @@ mod tests {
             crate::fleet::box_disk_limit(&name),
             Some(20 * 1024),
             "the press on a withdrawn ask changed the allowance"
-        );
-    }
-
-    /// **An ask a box started before slice 6 wrote in its package drop-box is carried into its
-    /// outbox once, as the tool now files it**, and the box's own `state` in it is dropped on the
-    /// way. The old file stays for the old tool to list.
-    ///
-    /// What would make it fail: `carry_old_ask` not reading the old file (nothing is listed), filing
-    /// it again once skein holds its id (a rewrite the box is told of), or carrying the box's
-    /// `state`.
-    #[test]
-    fn an_ask_filed_the_old_way_is_carried_into_the_outbox_once() {
-        let _g = crate::testutil::env_lock();
-        let home = crate::testutil::tempdir();
-        let fleet = crate::testutil::tempdir();
-        let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", &fleet);
-        let dir = std::path::PathBuf::from(crate::substrate::box_requests_dir("web-main"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut old = asked("d-0000c3c3", "20g");
-        old["state"] = "approved".into();
-        std::fs::write(dir.join(ASK_FILE), old.to_string()).unwrap();
-
-        copy_every_box();
-        let ask = for_box("web-main").expect("the old ask was not carried");
-        assert_eq!(
-            (ask.id.as_str(), ask.mb, ask.state.as_str()),
-            ("d-0000c3c3", 20 * 1024, "waiting")
-        );
-        let filed: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(
-                std::path::Path::new(&crate::outbox::box_outbox_dir("web-main"))
-                    .join("d-0000c3c3.json"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            filed["body"],
-            serde_json::json!({"size": "20g", "why": "the index is 14G"})
-        );
-        assert!(dir.join(ASK_FILE).exists(), "the old tool's file was taken");
-
-        let outbox = std::path::PathBuf::from(crate::outbox::box_outbox_dir("web-main"));
-        std::fs::remove_file(outbox.join("d-0000c3c3.json")).unwrap();
-        copy_every_box();
-        assert!(
-            !outbox.join("d-0000c3c3.json").exists(),
-            "an ask skein holds was carried again"
         );
     }
 

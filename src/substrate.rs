@@ -36,9 +36,7 @@
 //!
 //! **What a box is told is in its read-only inbox and nowhere else** ([`recorded_answers`]:
 //! `received`, then `granted` or `denied`, then `installed` or `not-installed`, or `withdrawn`,
-//! `superseded` or `refused`). skein no longer writes a courtesy `state` back into the box's own
-//! file. A box started before slice 7 may still file in its old package drop-box when it has no
-//! outbox; [`carry_old_requests`] moves each such request into its outbox once.
+//! `superseded` or `refused`). skein writes nothing back into the box's own file.
 //!
 //! **Where the queue lives, and why not the shared store.** The `.claude` store is per-repo; one
 //! sandbox holds boxes from several repos. Scoping a fleet-wide decision to whichever repo asked
@@ -228,25 +226,14 @@ pub fn substrate_dir() -> String {
     format!("{}/.skein/substrate", crate::fleet::fleet_root())
 }
 
-/// The queue root, and **one directory below it is a box's identity**.
-///
-/// A request lives at `requests/<box>/<id>.json`. The launcher creates that directory outside the
-/// box's mount namespace and binds it — alone — read-write into that box, so a request that landed
-/// there landed there because that box wrote it. The root itself is read-only in every box, which
-/// is what makes the one writable directory mean something. Everything else about a request is a
-/// value the box chose, the `box` field included, which is why [`list`] overwrites that field from
-/// the path rather than reading it.
+/// The root of the package drop-boxes boxes filed in before the outbox. skein reads none of them,
+/// and no box started now is given one; what one left behind goes with its box ([`box_requests_dir`]).
 pub(crate) fn requests_dir() -> String {
     format!("{}/requests", substrate_dir())
 }
 
-/// One box's drop-box in that queue — the directory the launcher makes and binds, and the only path
-/// under `.skein` a box can write.
-///
-/// It exists because the drop-box has to be *removable* by the same spelling that reads it:
-/// destroying a box leaves this directory behind, which `fleet::forget_departed_box` now sweeps
-/// (SKEIN-736), and a `format!("{}/requests/{name}", …)` written over there would be a second
-/// spelling of one location, free to drift from this one the day the layout changes.
+/// One box's old package drop-box, spelled once so what sweeps it when the box departs
+/// (`fleet::forget_departed_box`, SKEIN-736) cannot drift from the layout.
 pub(crate) fn box_requests_dir(box_name: &str) -> String {
     format!("{}/{box_name}", requests_dir())
 }
@@ -421,12 +408,11 @@ pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> 
     }
 }
 
-/// Copy what is new in every outbox, package requests and their withdrawals alone, first carrying
-/// what a box started before slice 7 filed the old way. Every other envelope is left for the pass
+/// Copy what is new in every outbox, package requests and their withdrawals alone. Every other envelope is left for the pass
 /// that judges every kind (`inbox::copy_box`); this one is for the readers that want a request
 /// filed since skein's last pass now: the Inbox, the owner's press, and the browser pass.
 pub fn copy_every_box() {
-    for name in crate::outbox::filing_boxes(&[requests_dir()]) {
+    for name in crate::outbox::filing_boxes() {
         if let Err(e) = copy_box(&name) {
             eprintln!("skein: {name}'s package requests were not read: {e}");
         }
@@ -434,72 +420,12 @@ pub fn copy_every_box() {
 }
 
 fn copy_box(name: &crate::util::Name) -> Result<usize, String> {
-    carry_old_requests(name);
     let n = name.as_str();
     crate::outbox::copy_box(name, |env| match reads(n, env) {
         true => judge(n, env),
         false => Ok(crate::outbox::Take::NotMine),
     })
     .map(|p| p.copied)
-}
-
-/// **The one-time move of a box's package requests from its old drop-box into its outbox**
-/// (SKEIN-1517, slice 7).
-///
-/// A box started before its outbox existed has the mounts it started with, so the launcher files
-/// its request in `requests/<box>/` instead. Each `<id>.json` found there is written into the
-/// box's outbox as the envelope the launcher now writes, under the same id, and the old file is
-/// removed, so the copy reads it like any other. Answered ones move too: the owner's answer is kept
-/// on the host by box and id and still answers it. Read through `boxfile`, so a link, a FIFO or an
-/// oversized file is never read; the other files there, the disk ask among them, are not requests
-/// and are left alone.
-pub fn carry_old_requests(box_name: &crate::util::Name) {
-    let old = std::path::PathBuf::from(box_requests_dir(box_name.as_str()));
-    let (read, _) = crate::boxfile::drop_box_dir(&old, crate::boxfile::DROP_BOX_CAP);
-    for (file, text) in read {
-        let stem = file.strip_suffix(".json").unwrap_or(&file).to_string();
-        if let Some((id, bytes)) = envelope_of_old(&stem, &text) {
-            if let Err(e) = crate::outbox::file_for(box_name, &id, &bytes) {
-                eprintln!("skein: package request {id} of {box_name} stays in its old queue: {e}");
-                continue;
-            }
-        }
-        let _ = std::fs::remove_file(old.join(&file));
-    }
-}
-
-/// The envelope a request in the old drop-box's shape is, with the id it goes by: its own `id`
-/// field, which the owner's answer is kept under, or else the file's name.
-fn envelope_of_old(stem: &str, text: &str) -> Option<(String, Vec<u8>)> {
-    let old: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text).ok()?;
-    let id = old
-        .get("id")
-        .and_then(serde_json::Value::as_str)
-        .filter(|id| id_is_nameable(id))
-        .unwrap_or(stem)
-        .to_string();
-    if !id_is_nameable(&id) {
-        return None;
-    }
-    // A field the old file left out is what the old reader took it as: an empty one.
-    let field = |k: &str, empty: serde_json::Value| {
-        old.get(k)
-            .filter(|v| !v.is_null())
-            .cloned()
-            .unwrap_or(empty)
-    };
-    let envelope = serde_json::json!({
-        "schema": crate::outbox::SCHEMA,
-        "id": id,
-        "kind": KIND,
-        "at": old.get("asked").and_then(serde_json::Value::as_str).unwrap_or(""),
-        "body": {
-            "manager": field("kind", "".into()),
-            "packages": field("packages", serde_json::json!([])),
-            "why": field("why", "".into()),
-        },
-    });
-    Some((id, serde_json::to_vec(&envelope).ok()?))
 }
 
 // ───────────────────────────── the queue ─────────────────────────────
@@ -2597,12 +2523,10 @@ mod tests {
     ///
     /// Each box's outbox is the one directory the launcher binds writable into that box, so the
     /// reader takes the name from the directory. An envelope cannot even say a box: its body has
-    /// no such field, and a `box` written into it is ignored. A request left in the old drop-box
-    /// root, from before it was split per box, is never read: nothing can say which box wrote it.
+    /// no such field, and a `box` written into it is ignored.
     ///
     /// What would make it fail: [`queued`] reading a box out of the envelope (the first request
-    /// would come back as `api`'s), or [`carry_old_requests`] reaching past the box's own
-    /// directory into the queue root.
+    /// would come back as `api`'s).
     #[test]
     fn the_box_a_request_is_from_is_the_outbox_it_is_in() {
         let _g = crate::testutil::env_lock();
@@ -2625,43 +2549,17 @@ mod tests {
             );
             crate::outbox::file_for(&name, id, text.as_bytes()).unwrap();
         }
-        let queue = std::path::PathBuf::from(requests_dir());
-        std::fs::create_dir_all(queue.join("web-main")).unwrap();
-        std::fs::write(
-            queue.join("c.json"),
-            r#"{"id":"c","box":"web-main","kind":"apt","packages":["rg"],"asked":"2026-01-03"}"#,
-        )
-        .unwrap();
-        // A box started before it had an outbox files in its old drop-box, and the request is
-        // carried into its outbox, and out of the drop-box, once.
-        std::fs::write(
-            queue.join("web-main/d.json"),
-            r#"{"id":"d","box":"api","kind":"npm","packages":["left-pad"],"asked":"2026-01-04"}"#,
-        )
-        .unwrap();
         copy_every_box();
 
         let got = queued();
         let by = |id: &str| got.iter().find(|r| r.id == id).map(|r| r.box_name.clone());
-        assert_eq!(got.len(), 3, "one request per box's envelope: {got:?}");
-        assert_eq!(by("d").as_deref(), Some("web-main"), "{got:?}");
-        assert!(
-            !queue.join("web-main/d.json").exists(),
-            "the old file stays"
-        );
-        let d = got.iter().find(|r| r.id == "d").unwrap();
-        // The sudo shim never wrote a `why`, and such a request is carried, not refused.
-        assert_eq!((d.kind.as_str(), d.why.as_str()), ("npm", ""), "{d:?}");
+        assert_eq!(got.len(), 2, "one request per box's envelope: {got:?}");
         assert_eq!(
             by("a").as_deref(),
             Some("web-main"),
             "the envelope said `api` and was found in `web-main`'s outbox"
         );
         assert_eq!(by("b").as_deref(), Some("api"));
-        assert!(
-            queue.join("c.json").exists() && by("c").is_none(),
-            "a request in the queue root names no box and is neither read nor moved"
-        );
     }
 
     #[test]
