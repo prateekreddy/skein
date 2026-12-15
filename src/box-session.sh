@@ -2333,7 +2333,8 @@ printf "SKEIN_LIMITS %s\n" "$limits_state"
 # --- Every box's drop-boxes, the workshop box's too (SKEIN-1463) -------------------------------
 #
 # A box files what it asks for into `<fleet root>/.skein/<queue>/requests/<box>/`: a package, a
-# write, a question for its owner, a job slot. The directory is made HERE, at fleet scope and before
+# write, a question for its owner, a job slot, a port it serves on (`skein-port`, SKEIN-1880). The
+# directory is made HERE, at fleet scope and before
 # `exec bwrap`, for every box. It used to be made inside the cover below, which the workshop box
 # skips, so the workshop box never had one: its `skein-job` always ran unqueued, and its questions
 # and requests had nowhere to land.
@@ -2343,7 +2344,7 @@ printf "SKEIN_LIMITS %s\n" "$limits_state"
 # A covered box sees `.skein` read-only, so the cover below binds each of these back read-write,
 # and that bind, the half that decides who a request is from, is the cover's and unchanged.
 drop_boxes=()
-for asking in substrate gitgate asks jobs; do
+for asking in substrate gitgate asks jobs ports; do
   drop="${SKEIN_FLEET_ROOT:-/boxes}/.skein/$asking/requests/$box"
   mkdir -p "$drop" 2>/dev/null || true
   [ -d "$drop" ] && drop_boxes+=("$drop")

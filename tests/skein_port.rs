@@ -1,5 +1,6 @@
 //! The port claim, `skein-port` (SKEIN-1872), run as a box runs it: the shipped bytes, by
-//! `python3`, against a scratch fleet's jobs drop-boxes and the kernel's real `/proc/net/tcp`.
+//! `python3`, against a scratch fleet's port drop-boxes (SKEIN-1880) and the kernel's real
+//! `/proc/net/tcp`.
 //!
 //! Every box shares the fleet's one network namespace (no `--unshare-net` in `src/box-session.sh`),
 //! so whoever bound Vite's 4173 first was every box's test server. These tests hold the claim to the
@@ -21,12 +22,15 @@ use std::time::{Duration, SystemTime};
 
 const HELPER: &str = include_str!("../src/plugin/bin/skein-port");
 
-/// A fleet whose boxes each have the jobs drop-box the launcher makes for every box.
+/// Where the launcher puts every box's port drop-box (`ports::box_requests_dir`).
+const QUEUE: &str = "fleet/.skein/ports/requests";
+
+/// A fleet whose boxes each have the port drop-box the launcher makes for every box.
 fn fleet(prefix: &str, boxes: &[&str]) -> Scratch {
     let dir = Scratch::temp(prefix);
     fs::write(dir.path().join("skein-port"), HELPER).unwrap();
     for b in boxes {
-        fs::create_dir_all(dir.path().join("fleet/.skein/jobs/requests").join(b)).unwrap();
+        fs::create_dir_all(dir.path().join(QUEUE).join(b)).unwrap();
     }
     dir
 }
@@ -151,10 +155,7 @@ fn boxes_asking_at_once_get_different_ports() {
 fn an_hour_old_claim_on_a_port_nothing_serves_holds_nothing() {
     let dir = fleet("skein-port-stale", &["a", "b"]);
     let asked = free_port();
-    let claim = dir
-        .path()
-        .join("fleet/.skein/jobs/requests/a/ports")
-        .join(asked.to_string());
+    let claim = dir.path().join(QUEUE).join("a").join(asked.to_string());
     fs::create_dir_all(claim.parent().unwrap()).unwrap();
     fs::write(&claim, "{}").unwrap();
     fs::File::options()
@@ -168,6 +169,50 @@ fn an_hour_old_claim_on_a_port_nothing_serves_holds_nothing() {
     assert_eq!(
         got, asked,
         "an hour-old claim on an idle port still held it: {said}"
+    );
+}
+
+/// **A claim lands in the box's own port queue and nowhere else, and one left in the jobs
+/// drop-box, where claims were kept before SKEIN-1880, holds nothing.**
+///
+/// What would make it fail: the helper still writing under `.skein/jobs/requests/<box>/ports`
+/// (*"box a's claim is not in its port queue"*), or still reading claims there (*"a claim in the
+/// jobs drop-box still held"*). Both proved by doing them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_claim_lands_in_the_boxs_own_port_queue_and_the_jobs_drop_box_is_not_read() {
+    let dir = fleet("skein-port-queue", &["a", "b"]);
+    let jobs = dir.path().join("fleet/.skein/jobs/requests");
+    for b in ["a", "b"] {
+        fs::create_dir_all(jobs.join(b)).unwrap();
+    }
+    let asked = free_port();
+
+    let (got, said) = granted(ask(dir.path(), "a", asked).output().unwrap());
+    assert_eq!(got, asked, "{said}");
+    let claim = dir.path().join(QUEUE).join("a").join(asked.to_string());
+    assert!(
+        claim.is_file(),
+        "box a's claim is not in its port queue at {}: {said}",
+        claim.display()
+    );
+    let filed: serde_json::Value = serde_json::from_str(&fs::read_to_string(&claim).unwrap())
+        .expect("a claim is the helper's JSON");
+    assert_eq!(filed["box"], "a", "{filed}");
+    assert!(
+        !jobs.join("a/ports").exists(),
+        "box a's claim was also written into its jobs drop-box"
+    );
+
+    // A claim of the old shape, fresh, on a port nothing serves: not read, so not held.
+    let other = free_port();
+    let old = jobs.join("a/ports").join(other.to_string());
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, "{}").unwrap();
+    let (got, said) = granted(ask(dir.path(), "b", other).output().unwrap());
+    assert_eq!(
+        got, other,
+        "a claim in the jobs drop-box still held: {said}"
     );
 }
 
