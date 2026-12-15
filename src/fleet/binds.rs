@@ -379,7 +379,7 @@ mod tests {
                 "open_new() {{ new_fd=9; exec 9>{shim}; }}\nland_new() {{ :; }}\ndrop_new() {{ :; }}\n{block}",
                 shim = shim.display()
             );
-            let out = std::process::Command::new(&bash)
+            let out = std::process::Command::new(bash)
                 .arg("-c")
                 .arg(format!(
                     "set -u\nbinds=()\n{script}\nprintf '%s\\0' \"${{binds[@]}}\""
