@@ -1573,7 +1573,8 @@ mod tests {
         let put = |b: &str, id: &str, at: &str, body: serde_json::Value| {
             let dir = std::path::PathBuf::from(crate::outbox::box_outbox_dir(b));
             std::fs::create_dir_all(&dir).unwrap();
-            let env = serde_json::json!({"schema": 1, "id": id, "kind": KIND, "at": at, "body": body});
+            let env =
+                serde_json::json!({"schema": 1, "id": id, "kind": KIND, "at": at, "body": body});
             std::fs::write(dir.join(format!("{id}.json")), env.to_string()).unwrap();
         };
         let file = |b: &str, id: &str| {
