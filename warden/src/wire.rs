@@ -22,8 +22,8 @@
 //! * **A duplicate `Content-Length` is refused**, rather than the first or last winning.
 //!
 //! Nothing here authenticates. That is deliberate and it is not an omission to be fixed here:
-//! connecting is not authenticating (§9.4), and the warden's answer to "who is asking" is not a
-//! header at all — it is that the approval is confirmed by a human on the host (§8.1).
+//! connecting is not authenticating (docs/decisions/the-cockpit-port-is-never-free.md §9.4), and the warden's answer to "who is asking" is not a
+//! header at all — it is that the approval is confirmed by a human on the host (docs/decisions/the-warden-is-a-separate-host-service.md §8.1).
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};

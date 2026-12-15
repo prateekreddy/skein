@@ -202,7 +202,7 @@ mod tests {
         }
     }
 
-    /// The workshop switch names what it grants, in the launcher and on the switch alike (§9.5 R9).
+    /// The workshop switch names what it grants, in the launcher and on the switch alike (docs/decisions/a-box-is-covered-not-enumerated.md, R9).
     ///
     /// The risk of this one is not that somebody turns it on by accident — it is that they turn it
     /// on for a reason and then forget which box carries it. So the box says what it is at every

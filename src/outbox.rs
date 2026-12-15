@@ -3,24 +3,24 @@
 //!
 //! A box files a request as one file, `<id>.json`, in `<fleet root>/.skein/outbox/<box>/`. The
 //! launcher makes that directory at fleet scope, covers every outbox in the box with a read-only
-//! tmpfs and binds this one back writable (`src/box-session.sh`, §2.3 of the design), so **the
+//! tmpfs and binds this one back writable (`src/box-session.sh`, §2.3 of `docs/designs/one-outbox.md`), so **the
 //! directory is who asked**, and no box sees or writes another's.
 //!
 //! skein reads each envelope **once**, by `boxfile`'s rules, and copies the bytes it read into its
 //! own record on the host, [`copies_dir`]. The copy is what the cockpit draws and what an answer
-//! acts on (architecture §8.4: the approving side keeps the bytes it rendered). After the copy,
+//! acts on (architecture §2.2: the approving side keeps the bytes it rendered). After the copy,
 //! rewriting or deleting the box's file changes nothing. The verdict is taken at the copy too: an
 //! envelope skein cannot read, or that its kind's reader will not take, is refused with a reason,
 //! kept beside the copy as `<id>.refused`. Every other copy is its kind's to answer.
 //!
 //! A box takes a request back, or replaces it, with another envelope, never by deleting or
-//! rewriting the file (slice 4, §4 of the design): a `withdraw` naming it in `withdraws`, or a new
+//! rewriting the file (slice 4, §4 of `docs/designs/one-outbox.md`): a `withdraw` naming it in `withdraws`, or a new
 //! request naming it in `supersedes`. When the kind's judge says that envelope ends the one it
 //! names, the end is kept beside that request's copy ([`ended`]), under the same lock a decision is
 //! written under ([`with_requests_lock`]), so of a decision and an end only the first is written. A
 //! rewrite under an id already copied is read once more only to tell the box it changes nothing
 //! ([`Pass::rewritten`], SKEIN-1907). Seven days after a request's final answer the box's file of it
-//! is deleted, and skein's copy kept ([`delete_settled`], §5 of the design).
+//! is deleted, and skein's copy kept ([`delete_settled`], §5 of `docs/designs/one-outbox.md`).
 //!
 //! This module knows envelopes and nothing of any kind: what a question must hold, and what it is
 //! answered, is `asks`'s, a permission prompt `permask`'s, a rule ask `box_rules`'s and a disk ask
@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 /// The version of the envelope a box writes.
 pub const SCHEMA: u64 = 1;
 
-/// Every kind an envelope may name (the design's §2.2). Which of them skein reads from the outbox
+/// Every kind an envelope may name (`docs/designs/one-outbox.md` §2.2). Which of them skein reads from the outbox
 /// yet is the judge's to say ([`copy_box`]).
 pub const KINDS: &[&str] = &[
     "question",
@@ -110,7 +110,7 @@ pub struct Envelope {
     /// The box's own clock, shown to people and trusted for nothing.
     pub at: String,
     pub body: serde_json::Value,
-    /// The request of the same kind from this box that this one replaces (§4 of the design).
+    /// The request of the same kind from this box that this one replaces (§4 of `docs/designs/one-outbox.md`).
     pub supersedes: Option<String>,
     /// On a `withdraw` alone: the request of this box's it takes back.
     pub withdraws: Option<String>,
@@ -520,8 +520,8 @@ pub fn ended(box_name: &str, id: &str) -> Option<Ended> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// **Run `f` under the lock every one of this box's requests is decided under** (SKEIN-1517, §4
-/// of the design): the copy lock, which [`copy_box`] holds while it copies. A decision takes it
+/// **Run `f` under the lock every one of this box's requests is decided under** (SKEIN-1517, §4 of
+/// `docs/designs/one-outbox.md`): the copy lock, which [`copy_box`] holds while it copies. A decision takes it
 /// around reading whether the request still stands and writing what was decided, and the copying
 /// of a withdrawal or a supersede holds it around reading whether the request is decided and
 /// writing that it ended, so of a press and a withdrawal one is written first and the other reads
@@ -568,7 +568,7 @@ pub fn told_rewrite(box_name: &Name, id: &str) -> Result<(), String> {
 /// next pass, and the judge reads an end made by this same envelope as its own.
 ///
 /// It also finds each envelope the box wrote again, under an id skein already holds, with other
-/// bytes. That rewrite is never read (§2.2: the copy is the request), and it is not refused in the
+/// bytes. That rewrite is never read (`docs/designs/one-outbox.md` §2.2: the copy is the request), and it is not refused in the
 /// inbox either, where its refusal would replace the answer to the request it rewrote. It is
 /// returned in [`Pass::rewritten`], for the caller to tell the box once.
 pub fn copy_box(
@@ -676,11 +676,11 @@ pub fn copy_box(
 }
 
 /// How long a box's own file of a request stays in its outbox after the request's final answer
-/// (§5 of the design): seven days.
+/// (§5 of `docs/designs/one-outbox.md`): seven days.
 pub const KEEP_SETTLED: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 /// **Delete from this box's outbox each envelope whose request has had its final answer for
-/// [`KEEP_SETTLED`]** (§5 of the design), under the box's copy lock. Returns the ids deleted.
+/// [`KEEP_SETTLED`]** (§5 of `docs/designs/one-outbox.md`), under the box's copy lock. Returns the ids deleted.
 ///
 /// Only the box's file goes. skein's copy, its refusal and its end stay: they are the record every
 /// answer is made from (`crate::inbox` puts a lost answer back from them), the cockpit's account
@@ -730,8 +730,8 @@ pub fn delete_settled(
             }
         }
         // A file whose name cannot be an id is never read, so nothing settles it: it is final the
-        // moment it is written, and it goes seven days after the box last wrote it (§2.2 of the
-        // design). A name starting with a dot is where the tools write an envelope before naming
+        // moment it is written, and it goes seven days after the box last wrote it (§2.2 of
+        // `docs/designs/one-outbox.md`). A name starting with a dot is where the tools write an envelope before naming
         // it, and a directory is not an envelope: both are left alone.
         let Ok(entries) = std::fs::read_dir(outbox.path("")) else {
             return Ok(deleted);
@@ -1375,7 +1375,7 @@ mod tests {
 
     /// **Seven days after a request's final answer, the box's file of it is deleted from its outbox;
     /// skein's copy stays, so every answer is still made from it and the id stays taken**
-    /// (SKEIN-1907, §5 of the design).
+    /// (SKEIN-1907, §5 of `docs/designs/one-outbox.md`).
     ///
     /// Settled eight days ago and deleted: a question answered, a question withdrawn and its
     /// withdrawal, an envelope skein refused. Kept: a question answered six days ago, and one that
@@ -1448,7 +1448,7 @@ mod tests {
     }
 
     /// **A file whose name cannot be an id leaves the outbox seven days after the box last wrote
-    /// it** (SKEIN-1908, §2.2 of the design). skein never reads it, so no answer settles it.
+    /// it** (SKEIN-1908, §2.2 of `docs/designs/one-outbox.md`). skein never reads it, so no answer settles it.
     ///
     /// Deleted, written eight days ago: `my question.json` (a space), `-q-1.json` (a leading dash)
     /// and `notes.txt` (not `.json`). Kept: `later.txt`, written six days ago; `.q-1.tmp`, where a
@@ -1501,7 +1501,7 @@ mod tests {
     }
 
     /// **A withdrawal copied while the owner's answer is being written waits for it, and is refused:
-    /// the question ends one way, never both** (SKEIN-1517, §4: the decision and the copied
+    /// the question ends one way, never both** (SKEIN-1517, `docs/designs/one-outbox.md` §4: the decision and the copied
     /// withdrawal are written under the request's lock, and whichever is written first wins).
     ///
     /// The press is held after it has read that the question stands and before it writes, and the

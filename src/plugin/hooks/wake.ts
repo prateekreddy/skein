@@ -363,7 +363,7 @@ function toldWrite(id: string, state: string | undefined, asked: string): string
 /** What the agent is told of skein's refusal of a question, a disk ask, a package or write
  * request, an envelope or a withdrawal it filed: what it was, skein's reason, and, for a request,
  * that the owner never saw it. A refused restart or measure ask is null: the agent waits on
- * neither (one-outbox §2.7). */
+ * neither (one-outbox.md §2.7). */
 function toldRefusal(a: Partial<Answers>): string | null {
   const id = a.request ?? ''
   const what =

@@ -84,7 +84,7 @@ fn in_web_main(f: &Fleet, master: Option<&Path>, probe: &str) -> String {
 /// `origin` in the box's checkout is the master copy's path, as `fleet::clone_script` leaves it.
 /// The same box started without `SKEIN_BOX_MASTER`, which is every box of a repo with a remote,
 /// finds nothing at that path and its push fails. Neither box sees the repo's mirror, which skein
-/// runs git in (`docs/architecture.md` §9.1), nor another repo's master copy.
+/// runs git in (`docs/decisions/a-box-is-covered-not-enumerated.md` §9.1), nor another repo's master copy.
 ///
 /// # What was planted and watched to fail it
 ///

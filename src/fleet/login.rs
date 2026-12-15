@@ -406,7 +406,7 @@ for key, path in ranked:
     # logged out. A second way was evidence of skein's OWN that the copy did not work — a model call
     # skein made with it, refused — and it went with skein's own model calls (SKEIN-1802).
     #
-    # Box to box is untouched. Those are one trust domain (architecture §9.2) and a box that has
+    # Box to box is untouched. Those are one trust domain (architecture §7) and a box that has
     # just refreshed is how the others learn a rotation happened before they try to spend a token
     # that is gone — which is SKEIN-488 and must keep working.
     if path == home_path and key is not None:
@@ -447,7 +447,7 @@ done
 /// **And "already dead" is a fact skein has to have observed, not one the file may assert** —
 /// ISO-5, and the correction to the paragraph above. "Still works" was read out of the credential
 /// itself, so a box writing `{"expiresAt": 9e15}` into its own private HOME declared every other
-/// copy strictly worse and became the fleet's login: the poisoning §9.3 and §9.6 say was closed,
+/// copy strictly worse and became the fleet's login: the poisoning docs/decisions/a-credential-never-wins-on-its-own-word.md §9.3 and §9.6 say was closed,
 /// through the field the vacuum clause was measured in. The rule now has a subject — the fleet's
 /// copy is replaced only when it carries no login at all. Box to box keeps the election, because boxes are one trust domain and
 /// because carrying a refresh from the box that made it to the ones that lost it is SKEIN-488.

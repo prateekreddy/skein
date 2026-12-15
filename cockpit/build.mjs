@@ -7,7 +7,7 @@
 //
 // **It refuses a module with an `import` in it.** That is the design constraint the modules keep:
 // what belongs here is leaf functions, all inputs as arguments, no module state, no DOM — exactly
-// the set §13's pure-function law is about. Concatenation is only correct for those, so the build
+// the set docs/decisions/five-nouns-replace-the-primitives.md §13's pure-function law is about. Concatenation is only correct for those, so the build
 // checks rather than assumes; a module that grew a dependency fails the build instead of producing a
 // bundle whose behaviour differs from the modules the tests import.
 //

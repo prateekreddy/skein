@@ -3,7 +3,7 @@
 //! # Why this exists before there is a bundle
 //!
 //! The asset layer was compile-time: four vendored scripts as four `include_str!` constants and four
-//! handlers. A build step (§11.7) produces a directory whose file *names* carry content hashes, so
+//! handlers. A build step (docs/decisions/surfaces-are-designed-from-five-jobs.md §11.7) produces a directory whose file *names* carry content hashes, so
 //! neither the count nor the names are known when the code is written — there is nothing to port
 //! that shape to. A table generated from a directory is the only shape that serves both.
 //!

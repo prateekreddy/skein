@@ -108,7 +108,7 @@ carries the warden's pairing secret (`src/volume.rs:795`): under `private/`, onl
 
 Each machine that takes jobs answers on a second port, the **machine port**, which serves only the
 machine routes and never the cockpit's. Its own port, because every box shares the sandbox's
-network namespace (`docs/architecture.md` §9.4): connecting is not authenticating, and the
+network namespace (`docs/architecture.md` §7): connecting is not authenticating, and the
 cockpit's port, its token and its page must stay out of reach of other machines.
 
 - **Encryption.** TLS, each machine with a self-signed certificate made at first run. The pairing
@@ -202,7 +202,7 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    today (`src/plugin/bin/skein-job:533`), with the machine named. It also lists the checkout's
    files with `git ls-files -co --exclude-standard -z` into a file beside the request. That runs
    in the box because a box controls its own `.git/config`, and skein runs git only where no box
-   can write (`docs/architecture.md` §9.1).
+   can write (`docs/decisions/a-box-is-covered-not-enumerated.md` §9.1).
 2. **Check.** skein-server refuses, and the job runs here in the local queue with the reason said,
    when the repo's switch is off, the machine is not paired, its status is older than 30 s, it does
    not take jobs, or its architecture differs. That is the wrapper's rule today: it never strands

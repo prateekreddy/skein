@@ -3,7 +3,7 @@
 //! # Where it listens, and why that is the answer
 //!
 //! **Loopback, and the host's own address on each Docker bridge. Never `0.0.0.0`** — the owner
-//! decided that, and §9.5 records it. §8 left the address open and §2.3 says only that `http`
+//! decided that, and R5 of docs/decisions/the-warden-is-a-separate-host-service.md records it. docs/decisions/the-warden-is-a-separate-host-service.md §8 left the address open and docs/decisions/five-nouns-replace-the-primitives.md §2.3 says only that `http`
 //! reaches "GitHub, and the warden", so the reason lives here with the code.
 //!
 //! ## What was measured, and what it corrects
@@ -11,7 +11,7 @@
 //! The note this replaces asserted that a loopback listener "answers host processes and nothing
 //! inside the sandbox", because a box reaches the host through the gateway address rather than
 //! through `127.0.0.1`. **That is true on a Linux host and false on Docker Desktop**, and the
-//! whole of §8.6 was built on it. From inside the fleet sandbox, against a warden bound to
+//! whole of docs/decisions/the-warden-is-a-separate-host-service.md §8.6 was built on it. From inside the fleet sandbox, against a warden bound to
 //! `Ipv4Addr::LOCALHOST` on a macOS host, `host.docker.internal` resolves to `169.254.1.1` and
 //! port 7879 answers — with this crate's own 401, so it is this process and not something else
 //! on the port. Docker Desktop proxies the gateway address from the host side, so the connection
@@ -33,22 +33,22 @@
 //!
 //! It is one line and it works everywhere, and it puts port 7879 on whatever network the laptop is
 //! attached to, with the shared secret as the only thing between a café and the tunnel doer. The
-//! bridge is reachable from the sandbox and from nowhere else. §9.4's exposure — "reach to the
+//! bridge is reachable from the sandbox and from nowhere else. docs/decisions/the-cockpit-port-is-never-free.md §9.4's exposure — "reach to the
 //! warden over the gateway, indistinguishable from skein by address or uid" — is the one this
 //! deliberately accepts, and step 4a's shared secret is what pays for it: [`crate::secret`] is
 //! checked before anything is routed, so reaching the port and being skein are different things.
 //!
 //! # What is here
 //!
-//! **Two reporters and one doer** (§8.3, SKEIN-1515). `GET /v1/fleet` lists the host's sandboxes,
+//! **Two reporters and one doer** (docs/decisions/the-warden-is-a-separate-host-service.md §8.3, SKEIN-1515). `GET /v1/fleet` lists the host's sandboxes,
 //! `POST /v1/audit` records what skein reports, and `POST /v1/tunnel` and `POST /v1/untunnel` keep
 //! and end an SSH tunnel to another of the person's machines, each only after a person at the
-//! host approves it (§8.1). The `sbx` doers (create, destroy, publish, unpublish) are gone, and so
+//! host approves it (docs/decisions/the-warden-is-a-separate-host-service.md §8.1). The `sbx` doers (create, destroy, publish, unpublish) are gone, and so
 //! are the outcome store and the doorway in front of them: each of those acts is one command skein
 //! shows the person.
 //!
 //! **Who is asking is answered twice, and the two answers are different questions.** A tunnel is
-//! kept because a human at the host confirmed it (§8.1), and that is not a header. What a header
+//! kept because a human at the host confirmed it (docs/decisions/the-warden-is-a-separate-host-service.md §8.1), and that is not a header. What a header
 //! answers is whether the caller is skein at all: [`crate::secret`] is checked before anything is
 //! routed, so the reporting endpoints are not readable by whoever can open the port.
 
@@ -63,13 +63,13 @@ use std::time::Duration;
 pub struct Warden {
     pub log: Log,
     pub approver: Box<dyn Approver>,
-    /// What tells skein from anybody else who can open the port (§9.5 R5).
+    /// What tells skein from anybody else who can open the port (docs/decisions/the-warden-is-a-separate-host-service.md, R5).
     pub secret: crate::secret::Secret,
 }
 
 /// What a tunnel doer is asked for, on the wire.
 ///
-/// **`deny_unknown_fields` is the load-bearing attribute.** §8.1's rule is that approval is a fact
+/// **`deny_unknown_fields` is the load-bearing attribute.** docs/decisions/the-warden-is-a-separate-host-service.md §8.1's rule is that approval is a fact
 /// the approving side writes, never a field the requester supplies — and serde's default is to
 /// *ignore* what it does not recognise, which would make `{"approved": true}` a field that is
 /// silently dropped rather than one that does not exist. There is no field for display text
@@ -91,7 +91,7 @@ struct Told {
     what: String,
     #[serde(default)]
     detail: String,
-    /// Who is claiming this. Recorded as a claim — this endpoint cannot check one. Since §9.5 R5 the
+    /// Who is claiming this. Recorded as a claim — this endpoint cannot check one. Since R5 of docs/decisions/the-warden-is-a-separate-host-service.md the
     /// caller held the shared secret, so it says "whoever holds skein's secret says this is skein".
     reported_by: String,
 }
@@ -146,7 +146,7 @@ impl Warden {
                 401,
                 &format!(
                     "this warden does not know who is asking — skein presents the secret from \
-                     under the mount cover, and nothing else can read it (architecture §9.5 R5). \
+                     under the mount cover, and nothing else can read it (architecture §6). \
                      This warden reads {}; skein reads `$SKEIN_HOME/warden/secret`, or \
                      `$SKEIN_WARDEN_HOME/secret` where that is set. Where those are not one file, \
                      start the warden again with skein's `$SKEIN_HOME`",
@@ -225,7 +225,7 @@ impl Warden {
                     true => format!(
                         "this warden has no `approved` field, and adding one to the request would \
                          not create it: approval is a fact the approving side writes, confirmed \
-                         by a human at the host (architecture §8.1). {said}"
+                         by a human at the host (architecture §6). {said}"
                     ),
                     false => format!("that is not an operation: {said}"),
                 };
@@ -269,7 +269,7 @@ impl Warden {
 ///
 /// **A reply rather than stderr, because the warden's stderr is not where anybody is looking** when
 /// it matters. A person who approved a destroy is reading skein, and the one log that exists
-/// because skein cannot audit itself (§5) going quietly missing is the failure the audit sink is
+/// because skein cannot audit itself (docs/decisions/the-volume-is-the-only-thing-that-persists.md §5) going quietly missing is the failure the audit sink is
 /// meant to make impossible. `Log::append` already writes the path into every error it returns
 /// (`open <path>: <why>`), so each entry here says where the record should have been and why it
 /// is not.
@@ -317,7 +317,7 @@ impl Unrecorded {
 /// `audit::Log::record`, and a claim by whoever called `/v1/audit`. The field is the only thing
 /// telling them apart, and it was taken verbatim from the request — so skein could file an entry
 /// that read exactly like the warden's own, in the one log that exists because **skein cannot audit
-/// itself** (§5). A claim to be the warden is kept rather than dropped: the attempt is worth more in
+/// itself** (docs/decisions/the-volume-is-the-only-thing-that-persists.md §5). A claim to be the warden is kept rather than dropped: the attempt is worth more in
 /// the record than out of it, and `claimed:` is the prefix that says which it was.
 ///
 /// It is rewritten rather than refused because this endpoint's job is to accept what it is told.
@@ -381,7 +381,7 @@ pub fn checked_id(id: &str) -> Result<&str, String> {
 }
 
 /// The request, or why it is not one — checked once, at the wire. **Nothing can reach the
-/// approval text that the approval text cannot show** (§8.4).
+/// approval text that the approval text cannot show** (docs/decisions/the-approving-side-keeps-the-bytes.md §8.4).
 fn vetted(asked: Asked, which: Verb) -> Result<doer::Request, String> {
     checked_id(&asked.operation)?;
     // `skein::util::valid_name`'s class, written out again because the warden deliberately cannot
@@ -842,7 +842,7 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
 
     /// Nothing reaches the approval text that the approval text cannot show.
     ///
-    /// §8.4 says the warden renders the resolved arguments it will itself execute, and that was true
+    /// docs/decisions/the-approving-side-keeps-the-bytes.md §8.4 says the warden renders the resolved arguments it will itself execute, and that was true
     /// while being insufficient: the render is still made of bytes the requester chose, and
     /// `approval::prompt` writes them to a terminal. A `\n` repaints the lines above it, `\x1b[`
     /// drives the cursor anywhere on the screen, and a bidirectional override reorders a line
@@ -936,7 +936,7 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
 
     /// A requester cannot claim its own approval, and cannot say what a person will be shown.
     ///
-    /// The done-when of §8.1, at the wire. Both are the same mechanism: there is no field for
+    /// The done-when of docs/decisions/the-warden-is-a-separate-host-service.md §8.1, at the wire. Both are the same mechanism: there is no field for
     /// either, and `deny_unknown_fields` makes sending one an error rather than something silently
     /// dropped.
     #[test]
@@ -1001,7 +1001,7 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
     ///
     /// `reported_by` is the only thing separating the warden's own account from a claim by whoever
     /// called it, and it was taken verbatim from the request. The audited thing could therefore
-    /// write a line in the log that exists **because skein cannot audit itself** (§5), indexed the
+    /// write a line in the log that exists **because skein cannot audit itself** (docs/decisions/the-volume-is-the-only-thing-that-persists.md §5), indexed the
     /// same way as the warden's own.
     ///
     /// The test this replaces was named for this property and could not see it: it handed
@@ -1370,7 +1370,7 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
             said["error"],
             format!(
                 "this warden does not know who is asking — skein presents the secret from under the \
-                 mount cover, and nothing else can read it (architecture §9.5 R5). This warden \
+                 mount cover, and nothing else can read it (architecture §6). This warden \
                  reads {}; skein reads `$SKEIN_HOME/warden/secret`, or \
                  `$SKEIN_WARDEN_HOME/secret` where that is set. Where those are not one file, start \
                  the warden again with skein's `$SKEIN_HOME`",

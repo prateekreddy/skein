@@ -104,12 +104,12 @@ item = "SKEIN-1516"
 depends_on = ["config", "doorway", "secret"]
 
 [current.act]
-# `util` for the name guard, and nothing else. §14 gives `act` `source`, `signal` and `state`, none
+# `util` for the name guard, and nothing else. docs/decisions/five-nouns-replace-the-primitives.md §14 gives `act` `source`, `signal` and `state`, none
 # of which it needs yet: today an Act is a command line somebody else composed, run in the
 # background, with its transcript kept so a surface that was not watching can still read it. The
 # guard is deliberately `util::valid_name` — the same one box names use, because an act id is
 # derived from the box it is about. And `signal`, for the names of the remembered answers an Act
-# says it disturbs: §14 gives `act` exactly that edge, and it is what lets an Act make the
+# says it disturbs: docs/decisions/five-nouns-replace-the-primitives.md §14 gives `act` exactly that edge, and it is what lets an Act make the
 # declaration without knowing a gate exists.
 depends_on = ["signal", "util"]
 
@@ -283,7 +283,7 @@ depends_on = ["asks", "boxfile", "fleet", "mailbox", "outbox", "place", "state",
 
 [current.files]
 # `source` for the same reason as `diff`: a listing says whether it was read by entering the box or
-# off the host's copy, and those are two different §2.3 reaches with two different failure modes.
+# off the host's copy, and those are two different docs/decisions/five-nouns-replace-the-primitives.md §2.3 reaches with two different failure modes.
 depends_on = ["answer", "place", "sbx", "source", "util"]
 
 [current.box_rules]
@@ -327,12 +327,12 @@ depends_on = ["util"]
 
 [current.fleet]
 # `dockerd` for one call: `pressure` reads the kernel's counters from that module instead of asking
-# the in-sandbox agent over HTTP. The agent is deleted (§13a, SKEIN-521) and the counters are files
+# the in-sandbox agent over HTTP. The agent is deleted (docs/decisions/five-nouns-replace-the-primitives.md §13a, SKEIN-521) and the counters are files
 # in the sandbox this process runs in, so what was a transport is now a read.
 #
 # `warden_client` since delivery step 3: fleet create and the resize's destroy no longer run `sbx`
 # here — they are asked of the host warden, which is the whole point of building it before skein
-# moves inside (§8). No `sbx` edge since SKEIN-1835: the last reference was the sandbox listing's
+# moves inside (docs/decisions/the-warden-is-a-separate-host-service.md §8). No `sbx` edge since SKEIN-1835: the last reference was the sandbox listing's
 # forget, which went when no act declared that listing any more.
 #
 # The `operation` edge went with SKEIN-1835, when the cockpit's port stopped being an Operation, and
@@ -367,7 +367,7 @@ depends_on = [
   # did with one is told in the box's read-only inbox, the one writer of which is `mailbox`, under
   # its inbox lock. Both modules are already in the knot, so the edge does not grow it.
   "mailbox",
-  # `operation` for the box lifecycle: starting a box is an Operation (§3), and `start_box`, the
+  # `operation` for the box lifecycle: starting a box is an Operation (docs/decisions/five-nouns-replace-the-primitives.md §3), and `start_box`, the
   # relaunch in `ensure_box_session` and its orphan stop settle what `BoxLifecycle` declares through
   # `performing`, rather than a list written at each call (SKEIN-1893). One direction only:
   # `operation` names the gates through `signal` and knows no fleet. The `act` edge this replaced
@@ -401,7 +401,7 @@ depends_on = [
   # login, which it saves out of a sandbox. The in-sandbox agent's own token was the other one, and
   # went with the agent (SKEIN-521).
   "secret",
-  # `signal` for the NAMES of the remembered answers, which are part of what a signal is (§2.2's
+  # `signal` for the NAMES of the remembered answers, which are part of what a signal is (docs/decisions/a-signal-says-where-it-came-from.md §2.2's
   # cadence and its Gate contract). The gates themselves stay here. Split that way so an Act can
   # declare what it disturbs without depending on the module that owns them.
   "signal",
@@ -418,7 +418,7 @@ depends_on = ["util"]
 
 [current.gitgate]
 # `warden_client` for the same reason as `sandbox`: a credential arriving at a box or being taken
-# away from it is what §9.5 R6 exists to make permanent, and this is where that happens.
+# away from it is what R6 of docs/decisions/the-warden-is-a-separate-host-service.md exists to make permanent, and this is where that happens.
 #
 # `secret` because every credential in this module is one: the stored PATs, the App JWT, the
 # installation tokens minted with it, and the per-repo token placed inside a box. The
@@ -537,7 +537,7 @@ depends_on = ["probes"]
 depends_on = ["config", "fence", "place", "secret", "util", "warden_client"]
 
 [current.mailbox]
-# `fleet` for one path: `box_state`, which is where a box's own inbox lives. §9.5 R10's whole
+# `fleet` for one path: `box_state`, which is where a box's own inbox lives. In R10 of docs/decisions/a-box-is-covered-not-enumerated.md the whole
 # mechanism is *which directory* a message was found in — the shared store's mailbox is writable
 # from inside every box, and the state directory is bound read-only into one — so the module that
 # reads mail has to be able to name the second.
@@ -626,7 +626,7 @@ depends_on = ["asks", "board", "box_rules", "ci", "diskask", "gitgate", "health"
 depends_on = ["mailbox", "repos", "sbx", "util"]
 
 [current.repos]
-# `deployment` and `gitgate` both left with the fleet-wide GitHub secret (architecture §13a). The
+# `deployment` and `gitgate` both left with the fleet-wide GitHub secret (docs/decisions/five-nouns-replace-the-primitives.md §13a). The
 # seeding was host-side on both halves — `gh auth token` read the host's login, `sbx secret set -g`
 # wrote the host's keyring — and the store it wrote to was the *machine's*, so two fleets on one host
 # shared one token. `deployment` was the edge that refused it in-fleet and `gitgate` the one that
@@ -706,7 +706,7 @@ depends_on = ["config", "repos", "util"]
 
 [current.sandbox]
 # `warden_client` for one call and not for a doer: destroying a box is the most consequential thing
-# skein does WITHOUT asking the warden to do it, and §9.5 R6 says the record of it belongs in a log
+# skein does WITHOUT asking the warden to do it, and R6 of docs/decisions/the-warden-is-a-separate-host-service.md says the record of it belongs in a log
 # skein does not own. The edge carries an audit entry, never a decision.
 # `diff` for what a destroy would lose (SKEIN-1596): the box's own count when it is running, and
 # `checkout_unpushed_script`, which reads a stopped box's checkout through a scratch repo of
@@ -733,7 +733,7 @@ depends_on = ["kit", "place", "probes", "repos", "util"]
 depends_on = ["boxfile", "digest", "registry", "util"]
 
 [current.stream]
-# `board` for the shape it carries, and nothing else. §14 lists `stream` beside `api` for the same
+# `board` for the shape it carries, and nothing else. docs/decisions/five-nouns-replace-the-primitives.md §14 lists `stream` beside `api` for the same
 # reason it is separate here: the fan-out is a mechanism, and the *policy* — how often, and where a
 # snapshot comes from — belongs to whoever is producing. A stream module that fetched its own would
 # be a second producer, which is the thing it exists to end.
@@ -804,7 +804,7 @@ depends_on = ["boxfile", "fleet", "place", "repos", "util"]
 # box leaves it reading a copy nobody writes to any more — and `create_line`, so the recipe below
 # names the mounts this installation actually has rather than a guess at them.
 #
-# `operation` because moving the volume IS one (§2.4, SKEIN-574): the volume is bind-mounted at
+# `operation` because moving the volume IS one (docs/decisions/five-nouns-replace-the-primitives.md §2.4, SKEIN-574): the volume is bind-mounted at
 # sandbox create and skein runs inside that sandbox, so the move ends the process performing it.
 # `class: destructive` is what says nobody may drive it, and it is on the operation rather than at
 # the call site so a new caller cannot acquire the permission by not knowing about it.
@@ -828,17 +828,17 @@ depends_on = ["apiauth", "config", "fence", "fleet", "gitgate", "kit", "operatio
 [current.operation]
 # The primitive is a shape — desired, a tri-state check, a printable recipe, a class — and every
 # edge out of it would be a way for one of those to depend on something. `may_drive`'s two refusals
-# (`unknown` never drives; destructive is never auto-driven) are the whole of §2.4 that is
+# (`unknown` never drives; destructive is never auto-driven) are the whole of docs/decisions/five-nouns-replace-the-primitives.md §2.4 that is
 # load-bearing, and they must be decidable from the value alone.
 #
 # `signal`, and only for names: `BoxLifecycle` declares which remembered answers a box's start,
-# stop, destroy and relaunch make wrong, as `act` does for an Act (SKEIN-1893). §14 gives
+# stop, destroy and relaunch make wrong, as `act` does for an Act (SKEIN-1893). docs/decisions/five-nouns-replace-the-primitives.md §14 gives
 # `operation` this edge. The gates stay in `fleet`, which `operation` does not know.
 depends_on = ["signal"]
 
 [current.answer]
 # `source` only. An answer carries two axes — which copy of the fact it is, and how it was reached —
-# and the second is §2.3's type rather than a string this module invents. Nothing else: provenance
+# and the second is docs/decisions/five-nouns-replace-the-primitives.md §2.3's type rather than a string this module invents. Nothing else: provenance
 # that had to ask `config` or `fleet` anything would be provenance the subject could shape.
 depends_on = ["source"]
 
@@ -864,7 +864,7 @@ depends_on = ["source"]
 depends_on = ["config", "fleet", "github", "health", "secret", "stream", "util"]
 
 [current.warden_client]
-# §14 calls this `warden-client` and gives it `operation`. `util` for `sh_quote`, which is the
+# docs/decisions/five-nouns-replace-the-primitives.md §14 calls this `warden-client` and gives it `operation`. `util` for `sh_quote`, which is the
 # hand-run line a person gets when the warden cannot be reached — nothing else, because a client that
 # had to ask `config` or `fleet` anything would be a client the thing it is talking about could shape.
 depends_on = ["util"]
@@ -872,18 +872,18 @@ depends_on = ["util"]
 [current.source]
 # Nothing, and that is the rule rather than an accident: reaching a subject is precisely the thing
 # that must not require privilege, so a Source that had to ask `config` where something lived would
-# be a Source that could be denied. §14 says the same with an empty row.
+# be a Source that could be denied. docs/decisions/five-nouns-replace-the-primitives.md §14 says the same with an empty row.
 depends_on = []
 
 [current.signal]
-# `source` and nothing else, which is exactly what §14's destination row says (`signal` depends on
+# `source` and nothing else, which is exactly what docs/decisions/five-nouns-replace-the-primitives.md §14's destination row says (`signal` depends on
 # `source` and `state`; `state` does not exist yet). A signal declares which Source produced it, so
-# it names §2.3's type rather than a string of its own. Nothing further: a budget that had to ask
+# it names docs/decisions/five-nouns-replace-the-primitives.md §2.3's type rather than a string of its own. Nothing further: a budget that had to ask
 # `config` how much it could spend would be a budget the thing being measured gets to set.
 #
-# Note the name — this is §14's `signal` module, which today holds the primitive's *declaration*
+# Note the name — this is docs/decisions/five-nouns-replace-the-primitives.md §14's `signal` module, which today holds the primitive's *declaration*
 # (budgets, costs, cadence, sources). `signals` beside it is the current code that computes
-# observations, and the two meet when that is rewritten against §14.
+# observations, and the two meet when that is rewritten against docs/decisions/five-nouns-replace-the-primitives.md §14.
 depends_on = ["source"]
 
 [current.announce]
@@ -895,7 +895,7 @@ depends_on = ["source"]
 # fix line would then name one box while the agent that got interrupted was another.
 #
 # `mailbox` because a box's own inbox is the one directory the launcher binds READ-ONLY into it
-# (§9.5 R10), so a warning delivered there cannot have been forged by a box — which is the property
+# (docs/decisions/a-box-is-covered-not-enumerated.md, R10), so a warning delivered there cannot have been forged by a box — which is the property
 # that makes an interruption worth obeying. `config` and `util` for one file each: where the record
 # of what was already said lives, and writing it atomically.
 #

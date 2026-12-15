@@ -220,7 +220,7 @@ impl Drop for EnvPins {
 /// warden to ask, rather than opening a connection to `host.docker.internal:7879` — whatever
 /// warden the machine running the tests can reach (SKEIN-762). Most of the tests that reach it
 /// never meant to: they destroy a fixture box, and `sandbox::destroy_box` reports the destroy into
-/// the host audit log (§9.5 R6). Thirty-one lib tests were doing that when the guard went in.
+/// the host audit log (docs/decisions/the-warden-is-a-separate-host-service.md, R6). Thirty-one lib tests were doing that when the guard went in.
 ///
 /// What those tests want is *no warden at all*, and that is what this is. Port 1 on loopback is
 /// refused by the kernel before a packet leaves the machine, so the call fails in microseconds,

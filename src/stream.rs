@@ -1,4 +1,4 @@
-//! One producer, fanned out — and transitions rather than snapshots (§10.1).
+//! One producer, fanned out — and transitions rather than snapshots (docs/decisions/a-signal-says-where-it-came-from.md §10.1).
 //!
 //! # What this replaces
 //!
@@ -14,7 +14,7 @@
 //!
 //! # Transitions, not snapshots
 //!
-//! A full snapshot on connect, and after that only what changed. That is §10.1's design.
+//! A full snapshot on connect, and after that only what changed. That is docs/decisions/a-signal-says-where-it-came-from.md §10.1's design.
 //!
 //! # A slow client is told, never silently skipped
 //!

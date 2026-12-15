@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// **A box cannot write its own signal file** (SKEIN-1054, box-plugin §4).
+/// **A box cannot write its own signal file** (SKEIN-1054, box-plugin.md §4).
 ///
 /// `<box_state>/signals/resources.json` is where skein tells a box what is asked of it, and the
 /// plugin's hook holds one of the agent's commands on what it says. A box that could write it could

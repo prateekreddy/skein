@@ -9,7 +9,7 @@
 //! and diff measured the host clone as if it were the branch. Neither was a wrong *computation*:
 //! each value was correct for where it came from and wrong for what it claimed to be.
 //!
-//! So provenance travels with the value, in one type. [`Answer::reach`] is §2.3's Source — how the
+//! So provenance travels with the value, in one type. [`Answer::reach`] is architecture §2.3's Source — how the
 //! value was reached — and a fallback to the host's copy cannot be made without a [`Answer::note`]
 //! saying so ([`Answer::from_host`]). A `vantage` enum once said which copy as well; nothing in
 //! `/next` read it, and the note already says it in words, so it was cut (SKEIN-1804).
@@ -22,7 +22,7 @@ use serde::Serialize;
 pub struct Answer<T> {
     #[serde(flatten)]
     pub value: T,
-    /// How it was reached — §2.3's Source, which §2.2 says every signal carries.
+    /// How it was reached — architecture §2.3's Source, which docs/decisions/a-signal-says-where-it-came-from.md §2.2 says every signal carries.
     pub reach: crate::source::Source,
     /// Why it isn't the box's own answer, in words meant for the person reading it. Empty for an
     /// answer straight from the box.
@@ -34,7 +34,7 @@ impl<T> Answer<T> {
     /// Straight from the box, just now — and say how it was reached.
     ///
     /// The reach is a parameter here and hardcoded in [`Self::from_host`], which is the asymmetry
-    /// §2.3 predicts: the host copy is a file by definition, and a box is the one subject with
+    /// docs/decisions/five-nouns-replace-the-primitives.md §2.3 predicts: the host copy is a file by definition, and a box is the one subject with
     /// more than one way in.
     pub fn from_box(value: T, reach: crate::source::Source) -> Self {
         Answer {

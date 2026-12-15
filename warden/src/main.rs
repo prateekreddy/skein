@@ -1,5 +1,5 @@
 //! `skein-warden` — the host service that audits and observes, and keeps SSH tunnels open
-//! (architecture §8, SKEIN-1515).
+//! (architecture §6, SKEIN-1515).
 //!
 //! Run it on the host, outside the fleet. It listens on loopback and on each Docker bridge, and
 //! never on `0.0.0.0`; see [`skein_warden::serve`] for the measurement that decided that.
@@ -22,7 +22,7 @@ fn main() {
         .and_then(|p| p.parse().ok())
         .unwrap_or(WHERE_SKEIN_LOOKS);
     // Derived from the volume root, so the secret below sits under the cover skein derives over
-    // the same root (§9.5 R5) — `home()` says why, and `warden_client::secret` is the other end.
+    // the same root (docs/decisions/the-warden-is-a-separate-host-service.md, R5) — `home()` says why, and `warden_client::secret` is the other end.
     let home = skein_warden::home();
     // A secret from before the home followed the volume is moved in, not re-minted — the pairing
     // survives the path change, and nothing secret-shaped stays at the uncovered old default.
@@ -117,7 +117,7 @@ fn main() {
     // **The pairing, said at the moment somebody changes the port.**
     //
     // The two ends have separate variables — `$SKEIN_WARDEN_PORT` here, `$SKEIN_WARDEN` there —
-    // because a warden binds loopback and takes no host (§8.6), while a client after 4c has to name
+    // because a warden binds loopback and takes no host (docs/decisions/the-warden-is-a-separate-host-service.md §8.6), while a client after 4c has to name
     // one. That is right and it is also the trap: move this one and skein goes on asking 7879, where
     // it now meets whatever else is listening and reports a warden that refuses rather than one that
     // is missing. Saying it here costs a line and closes the loop where the decision was made.

@@ -110,7 +110,7 @@ set -uo pipefail
 # The export above keeps skein's own scripts out of what a box can decide. `overlay_paths` and the
 # `--ro-bind` beside it are the other half: neither entry of `box_path` is writable from inside a
 # box, so the agent one box runs is not a file another box can replace.
-# Boxes remain one trust domain for their STATE — §9.2 says so and it is still true — but the
+# Boxes remain one trust domain for their STATE — docs/decisions/a-box-is-covered-not-enumerated.md §9.2 says so and it is still true — but the
 # domain's membership is no longer writable from inside it (SKEIN-963, SKEIN-968).
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # The third entry is the repo's tools area, bound at `~/.repo-tools` in every box of the repo (SKEIN-1431):
@@ -290,7 +290,7 @@ apply_fleet_ceilings() {
     sudo -n sh -c 'echo "$1" > "$2"' _ "${mib}M" "$dir/memory.min" 2>/dev/null || true
   done
 
-  # What a container is worth against a box when both want the machine (architecture §9.5).
+  # What a container is worth against a box when both want the machine (docs/decisions/a-box-is-covered-not-enumerated.md, R11).
   #
   # **A weight, not a cap.** A `cpu.max` would idle cores while a container waits, which is the waste
   # the paragraph below rejects for boxes and rejects here for the same reason: when nothing else
@@ -652,7 +652,7 @@ request_package() {
        '{id:$id, box:$box, kind:$kind, packages:$ARGS.positional, why:$why, asked:$asked}' \
        --args "${packages[@]}" 2>&1 >"$tmp")" || rc=$?
   else
-    # The envelope of §2.2: the box's clock in `at`, trusted for nothing, and the agent session
+    # The envelope of `docs/designs/one-outbox.md` §2.2: the box's clock in `at`, trusted for nothing, and the agent session
     # its engine names now (`live_session`), so an answer that comes once another session runs here
     # is told as late (SKEIN-1566, `transcript::answered_late`).
     said="$(jq -n --arg id "$id" --arg manager "$kind" --arg why "$why" --arg at "$asked" \
@@ -867,7 +867,7 @@ request_write() {
        --arg asked "$asked" \
        '{id:$id, box:$box, repo:$repo, reason:$reason, asked:$asked}' 2>&1 >"$tmp")" || rc=$?
   else
-    # The envelope of §2.2, with the session that asked, as `request_package` writes it.
+    # The envelope of `docs/designs/one-outbox.md` §2.2, with the session that asked, as `request_package` writes it.
     said="$(jq -n --arg id "$id" --arg repo "$repo" --arg reason "$reason" --arg at "$asked" \
        --arg session "$(live_session)" \
        '{schema:1, id:$id, kind:"write", at:$at, body:{repo:$repo, reason:$reason}}
@@ -2398,7 +2398,7 @@ if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then
   # down: bwrap applies its arguments in order, so a tmpfs over `~/.skein` written after the binds
   # of `~/.skein/boxes/<box>` throws them away, and the box comes up with no state at all. That is
   # why the loop skips ancestors — and skipping is not covering. The fleet skein-server runs inside
-  # is mounted at exactly such an ancestor (delivery §3 4c: the volume holding `credentials/`,
+  # is mounted at exactly such an ancestor (docs/delivery.md §3 4c: the volume holding `credentials/`,
   # `private/api-token` and `private/github-pats/`), so from every box on that fleet the fleet's own credentials
   # were one `cat` away. Measured, not reasoned: `tests/isolation_bwrap/` runs bwrap and reads
   # them back.
@@ -2486,7 +2486,7 @@ SKEIN_ANCESTOR_MOUNTS
   # wins.
   #
   # **`requests/<box>/`, not `requests/`, and the difference is who a request is from.** Unmasking
-  # the queue as one shared directory is the second of the three steps architecture §8.4 puts in
+  # the queue as one shared directory is the second of the three steps docs/decisions/the-approving-side-keeps-the-bytes.md §8.4 puts in
   # order — "bind the artifact, make the request path per box, *then* unmask" — and it was the step
   # that got skipped. With one directory every box could delete, rewrite or flip the state of every
   # other box's pending request, and could file one in another box's name; the only thing standing
@@ -2544,7 +2544,7 @@ SKEIN_ANCESTOR_MOUNTS
   # Guarded on the two being different directories: if a fleet ever put box state inside the fleet
   # root, a tmpfs over it here would erase the bind just made above.
   #
-  # READ-ONLY, and the box loses nothing by it. Architecture §5 divides a box's durable state by who
+  # READ-ONLY, and the box loses nothing by it. Architecture §2.1 divides a box's durable state by who
   # writes it, and this directory holds two kinds:
   #
   #   * **recorded** — `claude-projects/`, the box's own conversation. Bound read-WRITE a hundred
@@ -2821,7 +2821,7 @@ unset SKEIN_FLEET_MOUNTS SKEIN_BOX_STORE
 # marker away rather than leaving a file whose only meaning was a mechanism that no longer exists.
 rm -f "$root/no-fleet-token" 2>/dev/null || true
 
-# --- /run: what the cover never reached (architecture §9.5 R11) ---------------------------------
+# --- /run: what the cover never reached (docs/decisions/a-box-is-covered-not-enumerated.md, R11) ---
 #
 # Every cover above is about paths skein chose. `/run` is not one of them, and three things live
 # there that every box shares because every box is the same uid:
@@ -2834,7 +2834,7 @@ rm -f "$root/no-fleet-token" 2>/dev/null || true
 #     retires the premise, not the requirement — the cover stays, and what changes is that the one
 #     channel through it is declared, reasoned about and tested rather than discovered later.
 #   * `/run/secrets` — world-writable and sticky. Same treatment, and no hole.
-#   * `/run/docker.sock` — **deliberately left reachable**, and §9.5 R11 says why: skein points the
+#   * `/run/docker.sock` — **deliberately left reachable**, and R11 of docs/decisions/a-box-is-covered-not-enumerated.md says why: skein points the
 #     sandbox's dockerd at the workload cgroup precisely so containers a box starts are accounted
 #     for. Covering it would remove a capability the design supports. What it grants — a container
 #     in this sandbox, as root, with any bind mount — is written down there rather than here.
@@ -2863,7 +2863,7 @@ if [ -n "${visiting-}" ] && [ -S /run/docker.sock ]; then
   unset docker_fd
 fi
 
-# --- The peer network: discovery and transport, together, for every box (architecture §9.5 R11) ---
+# --- The peer network: discovery and transport, together, for every box (docs/decisions/a-box-is-covered-not-enumerated.md, R11) ---
 #
 # Claude Code's session-to-session messaging is TWO shared paths, and skein controls them
 # separately: `ListAgents` finds a session by reading `~/.claude/sessions/<pid>.json` (DISCOVERY),
@@ -3397,7 +3397,7 @@ unset browsers
 # as the account, exactly as one can re-export the ssh-agent socket path the block binds a file over:
 # a variable anything can set again is not a containment. This narrows the NORMAL path to skein's own
 # credential; escaping it takes intent, and the substrate (a deny-by-default egress policy, SKEIN-926)
-# is what turns intent away. `docs/architecture.md` §9.5/§9.6 carry the mechanism; `docs/threat-model.md`
+# is what turns intent away. `docs/architecture.md` §7 carries the mechanism; `docs/threat-model.md`
 # ("GitHub through the sandbox proxy", and the commands under "Checking this page") and
 # `tests/github_reach_live.rs` carry the reproduction.
 #
@@ -3926,7 +3926,7 @@ GITSHIM
 # **The shim is a convention, not a boundary**, exactly as the git shim above is. A box holds the
 # daemon: it can curl the socket directly and ask for anything, or run `docker.real`, and neither
 # carries what this stamps nor meets what this refuses. That is stated where it is decided
-# (architecture §9.5 R11) rather than pretended away, and skein's stop names every running container
+# (docs/decisions/a-box-is-covered-not-enumerated.md, R11) rather than pretended away, and skein's stop names every running container
 # it cannot attribute rather than reporting success over the ones it missed. What the shim buys is
 # that the ordinary command is neither a leak nor an accident.
 #

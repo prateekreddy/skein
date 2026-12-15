@@ -1,15 +1,15 @@
 //! Which socket the cockpit is served on, and whether skein is the one that opened it.
 //!
-//! architecture §9.5 R3 was decided against — the port stays, because a browser cannot open a
+//! R3 of docs/decisions/the-cockpit-port-is-never-free.md was decided against — the port stays, because a browser cannot open a
 //! filesystem socket and every alternative cost either a proxy the page then depends on or a tunnel
-//! before the first load. §9.4 records what that leaves open, and two of the three residues are
+//! before the first load. docs/decisions/the-cockpit-port-is-never-free.md §9.4 records what that leaves open, and two of the three residues are
 //! accepted deliberately: the HTTP surface is reachable from every box, and connecting costs
 //! something bounded by [`crate::knock`].
 //!
 //! **The third has no answer the token can give.** One network namespace plus a mapping that
 //! outlives skein — `sbx ports --unpublish` exists but is not a call skein makes (the argument is
 //! carried once, at `fleet::stop_serving`), and it withdraws the HOST end, where this race is on
-//! the SANDBOX end (§7.4) — means a box that binds the
+//! the SANDBOX end (docs/decisions/the-warden-is-a-separate-host-service.md §7.4) — means a box that binds the
 //! cockpit's port *before skein does* becomes the cockpit — and the browser hands it the fleet token on the first request. A
 //! separate uid stops `SO_REUSEPORT` theft from a **live** listener; it says nothing about an empty
 //! port at sandbox start. The filesystem socket would have closed this for free, since a box cannot
@@ -245,7 +245,7 @@ pub fn missing() -> String {
     format!(
         "skein-server: {INHERITED_ONLY}=1 and no listening socket was passed in. In the fleet the \
          cockpit's socket is opened before any box exists, precisely so no box can bind that port \
-         first (architecture §9.4) — binding here would run the race it exists to close. Whatever \
+         first (architecture §3) — binding here would run the race it exists to close. Whatever \
          starts skein-server must pass the socket as descriptor {FIRST} with LISTEN_FDS=1 and \
          LISTEN_PID set to this process, or unset {INHERITED_ONLY} to bind (host-driven mode)."
     )
@@ -420,6 +420,6 @@ mod tests {
         let why = missing();
         assert!(why.contains("LISTEN_FDS=1"), "{why}");
         assert!(why.contains(INHERITED_ONLY), "{why}");
-        assert!(why.contains("§9.4"), "{why}");
+        assert!(why.contains("architecture §3"), "{why}");
     }
 }

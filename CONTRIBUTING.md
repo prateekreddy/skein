@@ -75,7 +75,7 @@ cargo build --release --workspace
 
 `--workspace` and not a bare `cargo build`: the workspace's second crate is `warden/`, which
 produces `skein-warden`, and the fleet cannot be created or resized without it. The warden is a
-separate crate deliberately — architecture §14 gives it an empty depends-on column, because it
+separate crate deliberately — architecture §10 gives it an empty depends-on column, because it
 exists to authorise the privileged operations skein is not trusted to authorise for itself, and a
 shared library would be a shared blast radius.
 
@@ -279,7 +279,7 @@ tools/gates.sh --list | wc -l                        # → 29
 | `submodule-check` | every declared submodule is checked out, so the tests that read one run rather than skip | — |
 | `test` | the suite, every binary | — |
 | `alone-check` | every lib test still passes in a process of its own — **the one CI does not run**, below | — |
-| `module-check` | the module graph of architecture §14 | `docs/modules.toml` |
+| `module-check` | the module graph of architecture §10 | `docs/modules.toml` |
 | `source-check` | the Source law of §2.3, and every GitHub write spelled only in `src/github.rs` (SKEIN-1524) | `docs/sources.toml` |
 | `env-lock-check` | no `set_var` outside `env_lock()` | `docs/env-lock.toml` |
 | `shell-path-check` | a test that writes the process's `PATH` — `set_var`, `EnvPins::set` or anything that passes through to them — leaves a shell on it: it prepends to the existing `PATH` or names `/bin` or `/usr/bin`, and a value it cannot read is refused rather than passed (SKEIN-437) | `WRITERS` in `tools/shell-path-check.py`, for the helpers that write a name they were handed |

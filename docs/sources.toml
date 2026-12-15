@@ -7,9 +7,9 @@
 # get wider while the rewrite is under way.
 #
 # architecture.md §2.3 is the design; `src/source.rs` is the taxonomy, and its own test
-# checks itself against §2.3.
+# checks itself against docs/decisions/five-nouns-replace-the-primitives.md §2.3.
 #
-# Two crates are read. `warden/…` units are the host service (§8), which is deliberately not
+# Two crates are read. `warden/…` units are the host service (architecture §6), which is deliberately not
 # part of skein — and is the one component whose reaches matter most, because it is the
 # process that runs `sbx create` and `sbx rm`.
 #
@@ -78,9 +78,9 @@ reaches = {}
 
 [http]
 # `warden/serve` is the warden's own listener and `warden_client` is the near end: together they
-# are §2.3's "http reaches GitHub, and the warden", and this is the pair that carries fleet create
+# are docs/decisions/five-nouns-replace-the-primitives.md §2.3's "http reaches GitHub, and the warden", and this is the pair that carries fleet create
 # and destroy since delivery step 3. The warden listens on loopback and on each Docker bridge and
-# never on `0.0.0.0` — §8.6 says why, and what it measured to correct the reasoning it used to
+# never on `0.0.0.0` — docs/decisions/the-warden-is-a-separate-host-service.md §8.6 says why, and what it measured to correct the reasoning it used to
 # give. The client's end is the one that moved with the deployment: in-fleet `127.0.0.1` is the
 # sandbox, so it asks `host.docker.internal`.
 #
@@ -210,7 +210,7 @@ reaches = { doorway = 1, fleet = 5, github = 1, health = 2, machine = 3, place =
 # the tool list `skein doctor` checks for, and that list dropped it wherever its absence was
 # correct — which is now everywhere, so the entry went with the condition that made it conditional.
 #
-# `repos` came off this list with the fleet-wide GitHub secret (architecture §13a). Its reach was
+# `repos` came off this list with the fleet-wide GitHub secret (docs/decisions/five-nouns-replace-the-primitives.md §13a). Its reach was
 # `sbx secret set -g github -t <token>`: the machine-global store, which is why two fleets on one
 # host shared one credential — and a token on argv, which is the leak `github`'s `--config -`
 # document exists to close. Nothing replaces it, and since SKEIN-1643 every box is scoped, so no

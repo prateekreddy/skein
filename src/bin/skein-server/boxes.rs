@@ -27,7 +27,7 @@ pub(super) async fn api_queue() -> Json<serde_json::Value> {
 /// Start creating a box, and hand back the act to watch.
 ///
 /// **Not a POST that returns 201.** Creating a box is minutes of clone, substrate and provisioning,
-/// and §2.5 is explicit that an Act is streaming and unacknowledged — so what a caller gets is the
+/// and docs/decisions/five-nouns-replace-the-primitives.md §2.5 is explicit that an Act is streaming and unacknowledged — so what a caller gets is the
 /// identity of something running, which it can watch, poll, or come back to after its stream has
 /// closed. That last one is the property a plain POST would lose and the reason
 /// `fleet::remember_start_failure` had to exist.
@@ -287,7 +287,7 @@ pub(super) async fn act_stream(
                     }
                 }
                 // Lagged: this watcher fell behind the buffer. Told, never silently skipped —
-                // §10.1's rule, and the alternative is a transcript with a hole nobody can see.
+                // docs/decisions/a-signal-says-where-it-came-from.md §10.1's rule, and the alternative is a transcript with a hole nobody can see.
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
                     let _ = socket
                         .send(Message::Text(format!(

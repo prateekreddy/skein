@@ -16,7 +16,7 @@ const FLEET_TOKEN_VAR: &str = "SKEIN_FLEET_GIT_TOKEN";
 /// A `credential.helper` that answers from [`FLEET_TOKEN_VAR`] and from nothing else.
 ///
 /// **The token reaches git through the environment and never through argv or a URL**, which is
-/// §9.5's rule about secrets and the reason this is a helper rather than the one-liner that rewrites
+/// docs/decisions/skein-and-its-boxes-share-one-uid.md §9.5's rule about secrets and the reason this is a helper rather than the one-liner that rewrites
 /// `https://github.com/…` into `https://<token>@github.com/…`. A rewritten URL is in
 /// `/proc/<pid>/cmdline`, in git's own error messages, and in the `origin` of anything cloned from
 /// it; an environment variable is readable only by the same uid.

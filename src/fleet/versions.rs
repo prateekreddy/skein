@@ -1433,8 +1433,8 @@ pub fn adopt_default_toolchain(
 }
 
 /// Publish the toolchain `bootstrap.sh` installed as the depot's first Rust entry, named for the
-/// version its `rustc` reports, so it can be rolled out as the fleet's default (§9 M3 of the
-/// design). A copy, made in the depot's namespace from the toolchain bound read-only.
+/// version its `rustc` reports, so it can be rolled out as the fleet's default (`docs/design/box-environment.md`
+/// §9 M3). A copy, made in the depot's namespace from the toolchain bound read-only.
 pub fn adopt_bootstrap_toolchain(sandbox: &str) -> Result<String, String> {
     let triple = host_triple();
     let from = format!(

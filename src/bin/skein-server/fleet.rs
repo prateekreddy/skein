@@ -222,7 +222,7 @@ pub(super) async fn api_machine_status() -> Json<skein::machine::Status> {
 
 /// How hard the front door is being leaned on — `signal::Signal::MachineDoorstep`.
 ///
-/// `knock` makes a flood **harmless** (§9.4) and that is exactly what makes it **invisible**: the
+/// `knock` makes a flood **harmless** (docs/decisions/the-cockpit-port-is-never-free.md §9.4) and that is exactly what makes it **invisible**: the
 /// cockpit keeps answering, and the only trace is a counter inside this process. A steady eviction
 /// rate means one of two opposite things — something is flooding the port, or the room is too small
 /// for how the cockpit is really used and honest handshakes are being displaced — and neither can be
