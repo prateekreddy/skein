@@ -34,7 +34,7 @@
 
 mod common;
 
-use common::{env_lock, env_pins, have, skip, EnvPins, Scratch};
+use common::{env_lock, env_pins, free_port, have, refusing, skip, EnvPins, Scratch};
 use skein::fleet::{
     door_holds_port, ensure_fleet, ensure_fleet_door, fleet_serve_mounts, reload_server,
     server_door_stamp_path, server_path, server_tmux_sock, server_tmux_sock_in, start_server,
@@ -130,14 +130,6 @@ fn scratch() -> Scratch {
             .status();
         std::thread::sleep(Duration::from_millis(250));
     })
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn connects(port: u16) -> bool {
@@ -2906,6 +2898,10 @@ fn the_updates_clone_of_a_remote_that_wants_a_login_names_the_address_it_was_giv
 /// A remote that is not there at all — nothing listening on the port — fails the fetch in git's
 /// words ("Failed to connect"), and the log must not say GitHub refused a login.
 ///
+/// **The port refuses for the whole test** ([`common::refusing`], SKEIN-1963). It was a number
+/// bound and let go, which another test's server could take before git connected: git then heard
+/// an answer, not a refusal, and "Failed to connect" was never written.
+///
 /// **What would make it fail:** printing the sentence for every failure of remote_git (or matching
 /// on anything git says after "fatal:"); the second assertion then fails.
 #[test]
@@ -2916,9 +2912,10 @@ fn the_updates_fetch_that_fails_for_another_reason_keeps_gits_own_error() {
     }
     let root = scratch();
     let fleet = Install::new(&root);
+    let nothing = refusing();
     let origin = format!(
         "http://127.0.0.1:{}/skein-test-owner/thing.git",
-        free_port()
+        nothing.port
     );
     fleet.with_real_git(&origin);
     let env = stated_size();

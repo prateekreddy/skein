@@ -1926,10 +1926,9 @@ mod tests {
 
         // GitHub out of reach: Work's tick still answers, but Personal's App and Spare's token
         // could not be asked, so one reach is not "exactly one".
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead = free.local_addr().unwrap().port();
-        drop(free);
-        env.set("SKEIN_GITHUB_API", format!("http://127.0.0.1:{dead}"));
+        // Port 1 refuses, and nothing in a test can take it (SKEIN-1963): a number bound and
+        // dropped was back in the ephemeral range, for a sibling's server to answer on.
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
         match choose_identity("w/job") {
             IdentityChoice::Undecided(why) => assert!(
                 why.contains("Work can reach w/job") && why.contains("could not ask"),

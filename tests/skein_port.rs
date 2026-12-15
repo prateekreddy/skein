@@ -13,7 +13,7 @@
 
 mod common;
 
-use common::Scratch;
+use common::{free_port, Scratch};
 use std::fs;
 use std::net::TcpListener;
 use std::path::Path;
@@ -55,15 +55,6 @@ fn granted(out: Output) -> (u16, String) {
         .parse()
         .unwrap_or_else(|_| panic!("skein-port printed no port: {stdout:?} {stderr}"));
     (port, stderr)
-}
-
-/// A port nothing listens on as the test starts: the kernel's own pick, released.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// **The item's bar.** Box `a` asks for a free port and gets it; box `b` asks for the same one,

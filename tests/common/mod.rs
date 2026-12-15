@@ -1535,3 +1535,76 @@ pub fn fixture_port() -> FixturePort {
         dir.display()
     );
 }
+
+/// A port number nothing is listening on as this returns: the kernel's own pick, released.
+///
+/// **Not an address that refuses** — [`refusing`] is that — **and not the address of a server a
+/// test spawns** — that server is handed its socket, or a [`fixture_port`] is held for it. The
+/// number is back in the ephemeral range from the instant it is returned, where every other
+/// test's `bind(0)` and every outgoing connection's source port come from, so anything may be on
+/// it a moment later. Spawning a server on it lost that race (SKEIN-526); pointing a client at it
+/// to be refused lost it too, when a sibling's server took the number and the client got an
+/// answer, or a hang, instead (SKEIN-795, SKEIN-1963).
+///
+/// What is left is a number whose taker does not matter: one the real doorway binds for itself and
+/// retries on `EADDRINUSE`, one a stand-in never binds, or one a port helper is asked about.
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A loopback port where a connection is **refused**, for as long as this is held (SKEIN-795).
+///
+/// A socket bound and never listened on: the kernel answers a connection to it with a reset, which
+/// is "nothing is running there", and it keeps the number from everyone else while it is held. It
+/// does not set `SO_REUSEADDR`, so no later `bind` can share the port (Linux lets two sockets share
+/// one only when both asked to), and `connect`'s own choice of an ephemeral port skips a port that
+/// was bound explicitly. [`free_port`] gives the number back instead, and a sibling took it: the
+/// server suite's warden check connected and timed out reading (SKEIN-795), and `fleet_move`'s
+/// failed fetch could have heard an answer where it was meant to be refused (SKEIN-1963).
+///
+/// **Held for the whole test**, not read once for its number: drop it and it is [`free_port`].
+pub struct Refusing {
+    fd: std::os::fd::RawFd,
+    pub port: u16,
+}
+
+impl Drop for Refusing {
+    fn drop(&mut self) {
+        // SAFETY: `fd` is the socket `refusing` opened, owned by this value alone.
+        unsafe { libc::close(self.fd) };
+    }
+}
+
+/// See [`Refusing`].
+pub fn refusing() -> Refusing {
+    // SAFETY: plain socket calls on a descriptor this function opens and either returns inside
+    // `Refusing` or closes before it panics; the address structures are fully initialised before
+    // they are read.
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        assert!(fd >= 0, "a socket: {}", std::io::Error::last_os_error());
+        let failed = |what: &str| -> ! {
+            let e = std::io::Error::last_os_error();
+            libc::close(fd);
+            panic!("{what}: {e}")
+        };
+        let mut addr: libc::sockaddr_in = std::mem::zeroed();
+        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
+        let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        if libc::bind(fd, &addr as *const _ as *const libc::sockaddr, len) != 0 {
+            failed("binding 127.0.0.1:0");
+        }
+        if libc::getsockname(fd, &mut addr as *mut _ as *mut libc::sockaddr, &mut len) != 0 {
+            failed("reading the bound port");
+        }
+        Refusing {
+            fd,
+            port: u16::from_be(addr.sin_port),
+        }
+    }
+}
