@@ -118,7 +118,7 @@ try {
     await until(async () => (await page.locator(".icalm").count()) === 1, 5000), true);
   check("the box's allowance is 20 GB at once", await allowance(), 20480);
   await until(async () => inbox().length === 1);
-  check("the box's inbox got the approved line once", inbox(), [`answer: disk request ${ID}, approved`]);
+  check("the box's inbox got the approved line once", inbox(), [`answer: disk request ${ID} "a disk allowance of 20g", approved`]);
 
   // SKEIN-1634. **What would make this fail:** the page not reading `/api/fleet/disk-asks`, the
   // route listing only waiting asks, or `inboxDecided` leaving disk asks out.
