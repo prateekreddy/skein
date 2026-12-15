@@ -36,6 +36,16 @@ function flReconcilers() {
       + `<span class="fjl"><span class="fend${r.tone ? ` ${r.tone}` : ""}">${esc(r.said)}</span>`
       + (r.ago ? ` · last ran ${esc(r.ago)}` : "") + `</span></div></div>`).join("");
 }
+// The loops skein runs by itself that are not on the registry, under the ones that are: what each
+// keeps and why it is outside (`fleetOutside`, cockpit/src/fleet.mjs). Read-only, with no last pass.
+function flOutside() {
+  const lines = fleetOutside(NX.outside);
+  if (!lines.length) return "";
+  return `<div class="fjhead freconhead"><span class="fjtitle">Also running</span><span class="dim">kept outside the registry, so no last pass is shown</span></div>`
+    + lines.map(o => `<div class="fjob frecon" data-outside="${esc(o.name)}"><div class="fjt">`
+      + `<span class="fjc"><span class="fcmd">${esc(o.name)}</span><span class="fwhere">${esc(o.keeps)}</span></span>`
+      + `<span class="fjl dim">kept outside the registry: ${esc(o.why)}</span></div></div>`).join("");
+}
 function flStop(l, word) {
   const busy = FL.stopping.has(l.key);
   return `<button type="button" class="fbtn" data-stop data-box="${esc(l.box)}" data-id="${esc(l.id)}"${busy ? " disabled" : ""}`
@@ -142,7 +152,8 @@ function renderFleet() {
     + sub("Finished", "last hour")
     + (j.finished.length ? j.finished.map(l => flJobLine({ ...l, line: "" }, `<span class="dim fago">${esc(l.ago)}</span>`, l)).join("") : none("Nothing finished in the last hour."))
     + `<div class="note">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>. A job never uses more than its grant; spare cores are lent while nobody waits.</div>`
-    + flReconcilers();
+    + flReconcilers()
+    + flOutside();
 
   list.innerHTML = `<div class="fpage"><div class="fmain">${pulse}<div class="fscroll">${head}${boxes}</div>${measuring}</div>`
     + `<aside class="fjobs" aria-label="Heavy jobs">${jobs}</aside></div>`;

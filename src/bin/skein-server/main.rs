@@ -624,6 +624,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/versions", get(api_versions))
         // Every unattended loop on the reconciler registry, with its last run and result.
         .route("/api/reconcilers", get(api_reconcilers))
+        .route("/api/reconcilers/outside", get(api_reconcilers_outside))
         .route("/api/fleet/versions/rollout", post(api_versions_rollout))
         .route("/api/fleet/versions/clean", post(api_versions_clean))
         // A box's questions for its owner (SKEIN-1061); each is answered by its ref, as every row

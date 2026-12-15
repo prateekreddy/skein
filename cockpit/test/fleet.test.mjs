@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fleetCpuGauge, fleetEnd, fleetGb, fleetJobs, fleetReconcilers, fleetRows, fleetSandbox, fleetSpan, fleetSummary } from "../src/fleet.mjs";
+import { fleetCpuGauge, fleetEnd, fleetGb, fleetJobs, fleetOutside, fleetReconcilers, fleetRows, fleetSandbox, fleetSpan, fleetSummary } from "../src/fleet.mjs";
 import { boxEngineState } from "../src/boxview.mjs";
 import { groupOf, labelOf } from "../src/groups.mjs";
 
@@ -45,6 +45,21 @@ test("each loop skein runs by itself says how its last pass went, in its own wor
   ]);
   assert.equal(got[0].keeps, "a working agent login in every place that has none");
   assert.deepEqual(fleetReconcilers(null, now), []);
+});
+
+// The loops kept outside the registry (SKEIN-1523). Fails on: an entry without a name drawn; what
+// it keeps or why it is outside dropped; a missing why drawn as "undefined".
+test("each loop kept outside the registry says what it keeps and why it is outside", () => {
+  assert.deepEqual(fleetOutside([
+    { name: "fleet owner", keeps: "this machine the owner", why: "it stops this server" },
+    { name: "", keeps: "x", why: "y" },
+    { keeps: "nameless" },
+    { name: "docker", keeps: "dockerd running" },
+  ]), [
+    { name: "fleet owner", keeps: "this machine the owner", why: "it stops this server" },
+    { name: "docker", keeps: "dockerd running", why: "" },
+  ]);
+  assert.deepEqual(fleetOutside(null), []);
 });
 
 test("sizes and spans read as a person would say them", () => {

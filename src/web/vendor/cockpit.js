@@ -1379,6 +1379,15 @@ function fleetReconcilers(list, now) {
   });
 }
 
+// The loops skein runs by itself that are not on its registry (SKEIN-1523), as
+// `/api/reconcilers/outside` lists them: what each keeps and why it is kept outside, said as is.
+// They have no last pass to say.
+function fleetOutside(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter(o => o && typeof o.name === "string" && o.name)
+    .map(o => ({ name: o.name, keeps: String(o.keeps || ""), why: String(o.why || "") }));
+}
+
 // A span of seconds, short: `40s`, `3 min`, `2 h 5 min`.
 function fleetSpan(secs) {
   const s = Math.max(0, Math.round(Number(secs) || 0));

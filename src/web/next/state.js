@@ -19,6 +19,7 @@ const NX = {
   res: null,          // /api/fleet/resources
   limits: null,       // /api/fleet/claude-limits
   reconcilers: null,  // /api/reconcilers, each loop skein runs by itself and its last pass
+  outside: null,      // /api/reconcilers/outside, the loops it runs that are not on its registry
   place: "inbox",     // inbox | fleet | settings | box | setup (firstrun.js)
   box: null,          // the box on screen when place is "box"
   setting: "cost",    // which of Settings' pages: a key of SETTING_PAGES (settings.js)
