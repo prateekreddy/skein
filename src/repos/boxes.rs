@@ -121,7 +121,7 @@ pub fn branch_of(name: &str) -> Option<String> {
 pub fn agent_for_box(name: &str) -> String {
     // Not for a box in the fleet. Migration leaves the old sandbox stopped but still listed under
     // the box's name, so `sbx ls` answers with a record from before the move — which would outrank
-    // the launch spec a later takeover wrote. A placed box's spec is the live answer.
+    // the launch spec written since. A placed box's spec is the live answer.
     if crate::place::shared_record(name).is_none() {
         if let Some(agent) = fleet_boxes()
             .and_then(|boxes| boxes.into_iter().find(|b| b.name == name))

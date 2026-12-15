@@ -635,9 +635,6 @@ mod tests {
         );
     }
 
-    // The takeover path reaches into the source box for its branch and HEAD, and until now nothing
-    // exercised that. The guard is deliberately the *argv*: `Place` is about to change how skein
-    // addresses a box, and this is the contract it must not silently alter.
     /// Four different faults, four different sentences.
     ///
     /// `fleet_boxes` answers `Option`, so a caller can only say "no fleet" — and every one of them
