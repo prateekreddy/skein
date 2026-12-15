@@ -922,7 +922,7 @@ cited_by = ["docs/threat-model.md"]
 line = "export SKEIN_STATE CLAUDE_CODE_TMPDIR"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4639"]
+["src/box-session.sh:4643"]
 line = "export SKEIN_REPO_TOOLS=\"$repo_tools\" CARGO_INSTALL_ROOT=\"$repo_tools/tools\" \\"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 
@@ -1428,7 +1428,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:2922"]
+["src/fleet/start.rs:2935"]
 line = "/// Both inversions have happened. `PROVISION_BUDGET` was 300s against a script allowing 600, and"
 cited_by = ["docs/prose-symbols.toml"]
 
