@@ -1072,7 +1072,7 @@ await check("Delete the copy here lists each path and its size, gives the reques
   if (await text(`${floor} .hfcmd .mono`) !== line) throw new Error(`the line is ${JSON.stringify(await text(`${floor} .hfcmd .mono`))}`);
   if (await page.locator("#rpmvboxgo, #rpmvtyped").count()) throw new Error("the page still offers to delete it itself");
   await page.waitForTimeout(300);
-  if (movePosts.some(p => p.repo === "gamma")) throw new Error(`the page sent ${JSON.stringify(movePosts)}`);
+  if (movePosts.some(p => p.route === "delete-copy")) throw new Error(`the page sent ${JSON.stringify(movePosts)}`);
   if (!fs.existsSync(path.join(home, "repos", "gamma"))) throw new Error("something went before the line was sent");
   const r = await asHost(base, home, "POST", "/api/repos/gamma/delete-copy", { name: "gamma" });
   if (r.status !== 200 || JSON.parse(r.text).removed.length !== listedCopy.paths.length) throw new Error(`it answered ${r.status} ${r.text}`);
