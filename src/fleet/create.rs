@@ -103,7 +103,7 @@ pub fn create_line(sandbox: &str) -> String {
 /// to run on the host instead.
 ///
 /// **Create and destroy both kill skein** — create because the sandbox does not exist yet, destroy
-/// because it will not afterwards — so `docs/architecture.md` §7.5 puts fleet lifecycle outside the
+/// because it will not afterwards — so `docs/architecture.md` §5 puts fleet lifecycle outside the
 /// fleet permanently. A resize IS a destroy and a create, which is what made this urgent: in-fleet the destroy *succeeds*, takes the machine this process is on with it, and the
 /// last thing the browser renders is `resize failed:` — a failure message at the moment the
 /// irreversible half worked (SKEIN-467).
@@ -1361,7 +1361,7 @@ mod tests {
     ///
     /// What this replaces: in-fleet, pressing Rebuild destroyed the sandbox skein was running in,
     /// so the destroy SUCCEEDED and the browser then rendered `resize failed:` — the word "failed"
-    /// at the one moment it was most wrong, with the boxes already gone. `docs/architecture.md`
+    /// at the one moment it was most wrong, with the boxes already gone. `docs/decisions/the-warden-is-a-separate-host-service.md`
     /// §7.5: create and destroy both kill skein, so fleet lifecycle cannot live inside the fleet,
     /// permanently. The refusal that replaced it then had one clause about boxes — "nothing left to
     /// bring the boxes back" — which reads as availability, when what `sbx rm -f` does to a box is

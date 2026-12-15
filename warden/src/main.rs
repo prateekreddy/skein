@@ -1,5 +1,5 @@
 //! `skein-warden` — the host service that audits and observes, and keeps SSH tunnels open
-//! (architecture §8, SKEIN-1515).
+//! (architecture §6, SKEIN-1515).
 //!
 //! Run it on the host, outside the fleet. It listens on loopback and on each Docker bridge, and
 //! never on `0.0.0.0`; see [`skein_warden::serve`] for the measurement that decided that.

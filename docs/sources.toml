@@ -211,7 +211,7 @@ reaches = { doorway = 1, fleet = 5, github = 1, health = 2, machine = 3, place =
 # the tool list `skein doctor` checks for, and that list dropped it wherever its absence was
 # correct — which is now everywhere, so the entry went with the condition that made it conditional.
 #
-# `repos` came off this list with the fleet-wide GitHub secret (architecture §13a). Its reach was
+# `repos` came off this list with the fleet-wide GitHub secret (docs/decisions/five-nouns-replace-the-primitives.md §13a). Its reach was
 # `sbx secret set -g github -t <token>`: the machine-global store, which is why two fleets on one
 # host shared one credential — and a token on argv, which is the leak `github`'s `--config -`
 # document exists to close. Nothing replaces it, and since SKEIN-1643 every box is scoped, so no

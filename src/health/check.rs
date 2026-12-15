@@ -40,7 +40,7 @@ pub struct HealthCheck {
     pub level: Level,
     /// What is true. The diagnosis, and only the diagnosis.
     pub detail: String,
-    /// **What would clear it** — architecture §2.4's `recipe`, and the reason the parent property
+    /// **What would clear it** — docs/decisions/five-nouns-replace-the-primitives.md §2.4's `recipe`, and the reason the parent property
     /// holds at all: skein can only be blocked in a way it can explain if the check that found the
     /// block carries the way out with it.
     ///

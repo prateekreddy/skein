@@ -60,7 +60,7 @@ F_SETFL = "an `fcntl(2)` command, the kernel's. `src/doorway.rs` names it in `a_
 # ---- named in the past tense, deliberately -------------------------------------------------
 fuse_status = "the function that combined a screen observation with the hook edge into a box's turn state, removed with the screen reading by SKEIN-1523. `docs/inventory.md` §5 names it in the PAST TENSE, as the code that turned the architecture's no-edge-alone law into its disclosure form."
 classify_pane = "the screen grammar's entry point, which classified the observer's capture of a box's screen; removed by SKEIN-1523 with the observer. `docs/inventory.md` §9.1 names it in the PAST TENSE, introducing the table of what the screen said that nothing says now."
-read_anchor = "architecture.md §9 describes what the old anchor read and why the box could write it. The paragraph is the argument for the current design and needs the former name to make it."
+read_anchor = "docs/decisions/skein-and-its-boxes-share-one-uid.md describes what the old anchor read and why the box could write it. The paragraph is the argument for the current design and needs the former name to make it."
 SKEIN_STOP_CMD = "the test seam that stopped a box skein had not placed by running a shell template, deleted by SKEIN-1200 because it made Stop two mechanisms with the real one untested. `src/sandbox.rs` names it in the PAST TENSE where `stop_box` says why there is one path, and its tests' `crossing_answering` says what replaced it."
 SKEIN_DESTROY_CMD = "the same seam for Destroy, deleted with `SKEIN_STOP_CMD` (SKEIN-1200). Named in the PAST TENSE by `src/sandbox.rs`'s `destroy_box_inner` and its tests, for the same reason."
 sbx_guest_output = "the wrapper that looked a box's place up and called `Place::exec`, deleted by SKEIN-1201 for `place::located(name)?.exec`. `src/place/record.rs`'s `located` names it in the PAST TENSE as what it replaced, and `src/transcript.rs`'s history note names it as what the removed Verify feature ran through."
@@ -117,7 +117,7 @@ versions_bound = "the launcher's list of the entries it bound, printed as `SKEIN
 versions_from_launch = "the parser of the launcher's `SKEIN_VERSIONS` line, retired by SKEIN-1518 slice 4 for `BoxSpec::versions`. Named in the PAST TENSE by `docs/designs/box-spec.md`."
 
 # ---- proposed, not built -------------------------------------------------------------------
-observed_at = "a field of the signal shape architecture.md §2.2 designs (the table at :84). Nothing carries it yet — `src/signal.rs` is the taxonomy, and its `//!` at :35 is arguing about where the answering Source belongs in that same design."
+observed_at = "a field of the signal shape docs/decisions/a-signal-says-where-it-came-from.md §2.2 designs (the table at :49). Nothing carries it yet — `src/signal.rs` is the taxonomy, and its `//!` at :35 is arguing about where the answering Source belongs in that same design."
 
 ensure_fleet_server = "the host-side move — install the server over stdin, reload the doorway, publish the port — deleted with host-driven skein (SKEIN-576, architecture \u00a713a). `bootstrap.sh` installs and starts the server INSIDE the sandbox and a person publishes the port. Named in the PAST TENSE by `src/fleet/server.rs`'s account of where \u00a79.4's guard went (it moved to `door_refusal`, before the warden is asked to publish) and by `tests/fleet_move.rs`, which records which driver each retargeted test used to have."
 

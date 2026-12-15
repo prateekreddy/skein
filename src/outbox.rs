@@ -8,7 +8,7 @@
 //!
 //! skein reads each envelope **once**, by `boxfile`'s rules, and copies the bytes it read into its
 //! own record on the host, [`copies_dir`]. The copy is what the cockpit draws and what an answer
-//! acts on (architecture §8.4: the approving side keeps the bytes it rendered). After the copy,
+//! acts on (architecture §2.2: the approving side keeps the bytes it rendered). After the copy,
 //! rewriting or deleting the box's file changes nothing. The verdict is taken at the copy too: an
 //! envelope skein cannot read, or that its kind's reader will not take, is refused with a reason,
 //! kept beside the copy as `<id>.refused`. Every other copy is its kind's to answer.

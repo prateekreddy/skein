@@ -18,7 +18,7 @@
 # ## Why the toolchain is not the sandbox's own
 #
 # `box-session.sh` once bound `~/.cargo` and `~/.rustup` read-write into EVERY box (`share_paths`,
-# gone since SKEIN-1350; architecture §9.2: no shared writable path may contain anything another box
+# gone since SKEIN-1350; docs/decisions/a-box-is-covered-not-enumerated.md §9.2: no shared writable path may contain anything another box
 # executes). Building the server with those put the process that holds the fleet's credentials
 # downstream of a compiler any box could overwrite — worse than the host build this replaces, where the sandbox's most privileged
 # process was the one thing the sandbox did not build. So CARGO_HOME and RUSTUP_HOME are pointed at
@@ -1069,7 +1069,7 @@ chmod 700 "$private"
 # server keeps its listening socket — a rename moves the name, not the socket — so it goes on
 # answering at the new path and nowhere else, and the doorway it supervises is reloaded in place
 # below like any other. Restarting it on the new socket instead would mean letting go of the port
-# for a moment, which is architecture §9.4's squat window; leaving it where it is would keep a tmux
+# for a moment, which is architecture §3's squat window; leaving it where it is would keep a tmux
 # socket every box can connect to, which is the fleet-scope command channel SKEIN-529 closed. The
 # rename costs neither.
 legacy_sock="$skein_dir/server.tmux"
@@ -1139,7 +1139,7 @@ skein_supervised_door() {
 # skein_door_reload STAMP PORT DOORWAY SOCKET...
 #
 # Send the doorway SIGUSR1, which ends the server behind it and re-execs the doorway across the
-# SAME listening socket, so the port is never free (architecture §9.4). Print the pid signalled,
+# SAME listening socket, so the port is never free (architecture §3). Print the pid signalled,
 # or fail when there was no doorway to signal, which tells the caller to start one.
 #
 # The stamp's doorway first. When the stamp says nothing, the supervisor's: a doorway that is alive
@@ -1215,7 +1215,7 @@ _door_q() {
 # before the condition was added. The doorway is renamed into place, so the file is never absent
 # while it is being replaced. The `sleep` is conditional, so a doorway that cannot start backs off,
 # while one that had been up is restarted in the time python takes to start: that gap is the port
-# standing empty (architecture §9.4). bootstrap.sh's upgrade check and the leak harness find a
+# standing empty (architecture §3). bootstrap.sh's upgrade check and the leak harness find a
 # supervisor by its `while [ -f '<doorway>' ]`, so the loop's first words are kept as they are.
 skein_door_pane() {
   case "$2" in '' | *[!0-9]*) return 1 ;; esac
@@ -1370,7 +1370,7 @@ if [ -n "$on_new" ] || [ -n "$on_old" ]; then
   fi
   # SIGUSR1 re-execs the doorway across the SAME descriptor, so the socket is never closed and the
   # port is never free. Killing and restarting here would reopen exactly the window the doorway
-  # exists to close (architecture §9.4).
+  # exists to close (architecture §3).
   if ! skein_door_reload "$stamp" "$port" "$doorway" "$sock" "$legacy_sock" >/dev/null \
     && [ -z "$quiet" ]; then
     say "no doorway holds :$port by its stamp at $stamp, and the supervisor is not running one, so"
@@ -1433,7 +1433,7 @@ commands:
     # `start-door.sh` is the same file the install runs and the same file a person
     # runs by hand. It is safe to run when the door is already open: it reloads
     # across the existing socket rather than rebinding, so the port is never free
-    # (architecture §9.4). That is what makes it correct to run unconditionally at
+    # (architecture §3). That is what makes it correct to run unconditionally at
     # every start rather than only when something looks wrong.
     - command:
         - bash

@@ -440,7 +440,7 @@ fn stop_server_script() -> String {
 /// a doorway that lets go of the port reopens exactly the hole the doorway exists to close. The
 /// `sbx` mapping outlives the process holding it and skein does not withdraw it — a box that
 /// binds the freed port becomes the cockpit, and the browser
-/// hands it the fleet token on the first request (architecture §9.4). Note the hole is the SANDBOX
+/// hands it the fleet token on the first request (architecture §3). Note the hole is the SANDBOX
 /// end of the mapping, which no host-side withdrawal reaches: `--unpublish` would not close this
 /// one even if skein called it. A stop that costs you that is not a stop anybody wants.
 ///

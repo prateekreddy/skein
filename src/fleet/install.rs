@@ -291,7 +291,7 @@ pub fn skein_source_path() -> String {
 ///
 /// The sandbox may have its own `~/.cargo` and `~/.rustup`, and using them would be the obvious
 /// thing. Until SKEIN-1350 `box-session.sh`'s `share_paths` bound both read-write from the
-/// sandbox's real `$HOME` into *every* box, against architecture §9.2's rule: **no shared writable
+/// sandbox's real `$HOME` into *every* box, against docs/decisions/a-box-is-covered-not-enumerated.md §9.2's rule: **no shared writable
 /// path may contain anything another box executes.** Build the server with that toolchain and the
 /// process holding `credentials/`, `github-pats/` and the API token is downstream of a compiler any
 /// box can overwrite — which is strictly worse than the host build it replaces, where the sandbox's
@@ -578,7 +578,7 @@ mod tests {
     /// This is SKEIN-448's whole point, and the failure it guards against is quiet: build the
     /// server with the sandbox's own `~/.cargo` and everything works, for ever, while the process
     /// holding `credentials/` and the API token is compiled by a toolchain every box can rewrite
-    /// (architecture §9.2 — "no shared writable path may contain anything another box executes").
+    /// (docs/decisions/a-box-is-covered-not-enumerated.md §9.2 — "no shared writable path may contain anything another box executes").
     /// There is no symptom. There is only the property, so the property is what is asserted.
     ///
     /// The shared list is READ FROM `box-session.sh`, not restated here: a copy would be correct
@@ -874,7 +874,7 @@ mod tests {
     ///
     /// The two variables are the whole security property and they fail **silently**: unset, the
     /// build succeeds against the sandbox's own toolchain under its home, which `box-session.sh`
-    /// bound read-write into every box until SKEIN-1350 (architecture §9.2).
+    /// bound read-write into every box until SKEIN-1350 (docs/decisions/a-box-is-covered-not-enumerated.md §9.2).
     #[test]
     fn the_bootstrap_builds_with_the_private_toolchain_and_renames_the_binary_into_place() {
         // The root is pinned in THIS process as well as in the two children below, and the lock is

@@ -146,7 +146,7 @@ impl Warden {
                 401,
                 &format!(
                     "this warden does not know who is asking — skein presents the secret from \
-                     under the mount cover, and nothing else can read it (architecture §9.5 R5). \
+                     under the mount cover, and nothing else can read it (architecture §6). \
                      This warden reads {}; skein reads `$SKEIN_HOME/warden/secret`, or \
                      `$SKEIN_WARDEN_HOME/secret` where that is set. Where those are not one file, \
                      start the warden again with skein's `$SKEIN_HOME`",
@@ -225,7 +225,7 @@ impl Warden {
                     true => format!(
                         "this warden has no `approved` field, and adding one to the request would \
                          not create it: approval is a fact the approving side writes, confirmed \
-                         by a human at the host (architecture §8.1). {said}"
+                         by a human at the host (architecture §6). {said}"
                     ),
                     false => format!("that is not an operation: {said}"),
                 };
@@ -1370,7 +1370,7 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
             said["error"],
             format!(
                 "this warden does not know who is asking — skein presents the secret from under the \
-                 mount cover, and nothing else can read it (architecture §9.5 R5). This warden \
+                 mount cover, and nothing else can read it (architecture §6). This warden \
                  reads {}; skein reads `$SKEIN_HOME/warden/secret`, or \
                  `$SKEIN_WARDEN_HOME/secret` where that is set. Where those are not one file, start \
                  the warden again with skein's `$SKEIN_HOME`",

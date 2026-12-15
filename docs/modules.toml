@@ -616,7 +616,7 @@ depends_on = ["asks", "board", "box_rules", "ci", "diskask", "gitgate", "health"
 depends_on = ["mailbox", "repos", "sbx", "util"]
 
 [current.repos]
-# `deployment` and `gitgate` both left with the fleet-wide GitHub secret (architecture §13a). The
+# `deployment` and `gitgate` both left with the fleet-wide GitHub secret (docs/decisions/five-nouns-replace-the-primitives.md §13a). The
 # seeding was host-side on both halves — `gh auth token` read the host's login, `sbx secret set -g`
 # wrote the host's keyring — and the store it wrote to was the *machine's*, so two fleets on one host
 # shared one token. `deployment` was the edge that refused it in-fleet and `gitgate` the one that

@@ -6,7 +6,7 @@
 //! gateway address, so a loopback listener answers host processes and nothing inside the sandbox.
 //! `serve.rs` says so, and says the rest of this paragraph: **step 4c is precisely when that has to
 //! change.** Once skein is a process *inside* the sandbox it reaches the warden the way a box would,
-//! and architecture §9.4 states the consequence — "indistinguishable from skein by address or uid".
+//! and docs/decisions/the-cockpit-port-is-never-free.md §9.4 states the consequence — "indistinguishable from skein by address or uid".
 //!
 //! So the bind widens at 4c and something else has to answer "who is asking". This is it, and it is
 //! only possible because 4a landed: `src/box-session.sh` covers the state root and binds back what a

@@ -3,7 +3,7 @@
 //! Every guard skein has runs **after** accept. `apiauth::authorised` is a layer over the router, so
 //! it sees a request; the PTY and event caps are inside their handlers, so they count clients that
 //! already presented a credential. That leaves the space before the first byte unguarded, and
-//! architecture §9.4 names what lives there: the cockpit port is reachable from every box —
+//! architecture §7 names what lives there: the cockpit port is reachable from every box —
 //! one network namespace, nothing to be done about it — and a box that opens sockets and never
 //! authenticates costs the control plane, and therefore the approval surface, with no credential at
 //! all. §11.5's blocked state cannot render if nothing serves it.

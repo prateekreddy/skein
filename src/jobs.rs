@@ -135,7 +135,7 @@ pub const BEHIND_LOCAL: &str = "this machine's own jobs go first";
 
 /// How many jobs one box may have waiting or running at once. A box that writes more files than
 /// this has the rest left unread until earlier ones finish: the queue is shared, and one box must
-/// not be able to fill it (architecture §8.5).
+/// not be able to fill it (docs/decisions/the-warden-is-a-separate-host-service.md §8.5).
 pub const PER_BOX: usize = 20;
 
 /// How long a finished job stays in the queue, for its durations.

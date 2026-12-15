@@ -1,6 +1,6 @@
 //! The durable volume — its schema version, and moving one.
 //!
-//! §5 of `docs/architecture.md`: the volume is the only thing that persists, and everything else is
+//! §2.1 of `docs/architecture.md`: the volume is the only thing that persists, and everything else is
 //! reconstructible. `$SKEIN_HOME` was already a single relocatable root, which is what makes the
 //! move itself close to a mount and an environment variable. This module is the rest of it — the
 //! part that is not the move.
@@ -429,7 +429,7 @@ pub(crate) fn nearest_existing(path: &Path) -> PathBuf {
 /// # Why this is an operation and not a function call
 ///
 /// The volume is bind-mounted into the fleet sandbox at create time, and skein runs **inside** that
-/// sandbox. So moving it is the shape architecture §7.5 names: an act that terminates its own
+/// sandbox. So moving it is the shape docs/decisions/the-warden-is-a-separate-host-service.md §7.5 names: an act that terminates its own
 /// reconciler. `migrate` refuses whenever a fleet sandbox is named — and one always is
 /// (`config::load_config` gives an empty name the default, SKEIN-484) — so the honest surface is
 /// not a call that returns an error, it is an operation that reports and prints what to run.
@@ -619,7 +619,7 @@ pub fn migrate(target: &str) -> Result<String, String> {
 ///
 /// Nothing in skein reaches this today, and that is the decision rather than an oversight
 /// (SKEIN-574). [`migrate`]'s guard above always fires — skein runs inside the sandbox whose
-/// boxes are reading this volume, so the fleet is always up — and a move is architecture §7.5's
+/// boxes are reading this volume, so the fleet is always up — and a move is docs/decisions/the-warden-is-a-separate-host-service.md §7.5's
 /// shape one level down, an act that ends the process performing it.
 ///
 /// It is kept, and kept exercised, for two reasons: it is what a person's `mv` is checked
@@ -1321,7 +1321,7 @@ mod tests {
     /// **Moving the volume is an operation skein reports and never performs** (SKEIN-574).
     ///
     /// The volume is bind-mounted at sandbox create and skein runs inside that sandbox, so a move
-    /// is architecture §7.5's shape one level down: the act ends the process performing it. What is
+    /// is docs/decisions/the-warden-is-a-separate-host-service.md §7.5's shape one level down: the act ends the process performing it. What is
     /// asserted here is that the refusal is not a dead end — it carries the recipe, the recipe's
     /// `sbx` lines are the warden's own rendering, and the operation says out loud that skein will
     /// not run it.

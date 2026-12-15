@@ -42,7 +42,7 @@ impl Approver for Unattended {
     fn approve(&self, request: &Request, what: &str) -> Result<(), String> {
         Err(format!(
             "{what} for {} was not run: this warden has no approval surface, and a privileged host \
-             command needs a human at the host to confirm it (architecture §8.1). Operation {}. \
+             command needs a human at the host to confirm it (architecture §6). Operation {}. \
              Start skein-warden again from a terminal a person can answer at.",
             request.sandbox, request.operation
         ))

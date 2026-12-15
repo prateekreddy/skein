@@ -284,7 +284,7 @@ fn the_volume_mount_is_the_volume_root_plus_the_strays_outside_it() {
 // Two things the doorway did not do when it landed, and each is a way the port stands empty with
 // boxes already running. It opened at `skein fleet-serve` — so a box created before that could
 // take the port, become the cockpit, and be handed the fleet token on the browser's first request
-// (architecture §9.4). And it did not survive its own restart: an upgrade was a stop and a start,
+// (architecture §3). And it did not survive its own restart: an upgrade was a stop and a start,
 // which closes the socket and re-binds it, running the race from the process that exists to close
 // it.
 
@@ -449,7 +449,7 @@ fn the_door_opens_before_there_is_a_server_to_put_behind_it() {
     assert!(
         wait_for_door(port),
         "the cockpit's port is free on a fleet that exists — the first box to bind :{port} \
-         becomes the cockpit (architecture §9.4)"
+         becomes the cockpit (architecture §3)"
     );
     assert!(
         !Path::new(&server_path()).exists(),
@@ -562,7 +562,7 @@ fn the_door_is_open_before_the_launcher_that_makes_boxes_possible() {
     assert!(
         door < launcher,
         "the launcher was installed before the cockpit's port was held: a box started in that \
-         window binds :{port} and becomes the cockpit (architecture §9.4)\n{seq}"
+         window binds :{port} and becomes the cockpit (architecture §3)\n{seq}"
     );
     // Nothing reached for `sbx` at all — which subsumes the `create` this used to look for, and
     // catches the rest of the host tool with it. `sbx` is host-only and skein is not on the host.
@@ -630,7 +630,7 @@ fn a_reload_upgrades_the_server_without_ever_closing_the_door() {
         door_pid(),
         Some(pid),
         "the doorway was replaced rather than reloaded — a new process means a new bind, and the \
-         gap between the old close and it is architecture §9.4's window"
+         gap between the old close and it is architecture §3's window"
     );
     assert_eq!(
         door_socket(pid),
@@ -781,7 +781,7 @@ fn a_doorway_that_dies_takes_the_server_with_it_and_is_replaced_at_once() {
     assert!(
         took < Duration::from_millis(1500),
         "the cockpit's port stood empty for {took:?} after the doorway died — every millisecond \
-         of that is a box's chance to bind it (architecture §9.4)"
+         of that is a box's chance to bind it (architecture §3)"
     );
 }
 
@@ -955,7 +955,7 @@ fn a_test_that_panics_still_takes_its_supervisor_down() {
 /// wrong one: skein never withdraws the host mapping (`fleet::stop_serving` carries the argument),
 /// so it outlives whatever holds the port —
 /// let go of it and the next box to bind :port inherits the browser and the fleet token with it
-/// (architecture §9.4). A stop that costs you that is not a stop anybody would run twice.
+/// (architecture §3). A stop that costs you that is not a stop anybody would run twice.
 ///
 /// So this asserts three things in the order they can each be false: the server stopped and stayed
 /// stopped, the doorway is the *same process* it was (not a replacement that re-bound, which would
@@ -1006,7 +1006,7 @@ fn stopping_the_server_leaves_the_door_open_behind_it() {
         Some(before),
         "the doorway was replaced rather than kept — whatever re-bound the port, there was an \
          interval in which it was free, and skein never unpublishes the mapping that points at \
-         it (`fleet::stop_serving`; architecture §9.4)"
+         it (`fleet::stop_serving`; architecture §3)"
     );
     assert!(
         connects(port),
@@ -1067,7 +1067,7 @@ fn a_squatter_on_the_cockpits_port_is_not_mistaken_for_the_door() {
     assert!(
         !door_holds_port(FLEET, port),
         "a squatter on :{port} was judged to be the doorway, and the warden would be asked to \
-         publish to it (architecture §9.4)"
+         publish to it (architecture §3)"
     );
     // The stamp is what decided it, and the stamp is absent: nothing may report this door as held.
     assert_eq!(

@@ -90,7 +90,7 @@ fn a_box_on_a_mounted_volume_cannot_read_the_fleets_credentials() {
 /// The sandbox builds its own server now, which means the compiler and the source live inside the
 /// fleet — and a compiler every box can overwrite is a worse position than the host build it
 /// replaces, because the thing it compiles holds `credentials/`, `github-pats/` and the API token.
-/// Architecture §9.2 states the rule: **no shared writable path may contain anything another box
+/// docs/decisions/a-box-is-covered-not-enumerated.md §9.2 states the rule: **no shared writable path may contain anything another box
 /// executes.**
 ///
 /// Asserted against real bwrap rather than against the placement, because "it is under `.skein`"
@@ -120,7 +120,7 @@ fn a_box_can_read_what_skein_was_built_from_and_cannot_write_it() {
             verdict(&report, &path),
             "see",
             "a box can WRITE {} — it can choose what the fleet's own server is built from, and \
-             the server holds every credential the fleet has (architecture §9.2):\n{report}",
+             the server holds every credential the fleet has (docs/decisions/a-box-is-covered-not-enumerated.md §9.2):\n{report}",
             path.display()
         );
     }

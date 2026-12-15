@@ -115,7 +115,7 @@ jobs:
       # that lints one of two crates says less than it appears to.
       - run: tools/gates.sh run clippy
       # The module graph. Rust cannot express "this module may not depend on that one", so the rule
-      # architecture.md §14 is built on has no compiler behind it — this is the compiler.
+      # architecture.md §10 is built on has no compiler behind it — this is the compiler.
       - run: tools/gates.sh run module-check
       # The Source law (§2.3): nothing reaches anything except through a declared Source. Same
       # reason and same shape — a law nothing checks is a paragraph.

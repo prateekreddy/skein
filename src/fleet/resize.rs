@@ -80,7 +80,7 @@ pub(super) fn archive_script(name: &Name, archive: &str) -> String {
 ///
 /// **Nothing calls it since the resize stopped rebuilding** (SKEIN-679), and since SKEIN-1811 there
 /// is no resize in skein at all — `skein resize` refuses and prints the host lines. It is `pub`
-/// rather than deleted. Two things pin it. `docs/architecture.md` §7.3 and `docs/inventory.md` name [`restore_script`]
+/// rather than deleted. Two things pin it. `docs/decisions/the-warden-is-a-separate-host-service.md` §7.3 and `docs/inventory.md` name [`restore_script`]
 /// as the mechanism resize keeps, and the inventory's §2 says whatever resize becomes starts from
 /// the byte copy; and the escaping-archive test in this file is what establishes that `tar` refuses a member trying to
 /// leave the directory it extracts into, which is a property nobody should have to re-derive.

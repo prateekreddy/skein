@@ -1016,7 +1016,7 @@ impl From<String> for NotRun {
 /// beside the inbox locks and out of every box's reach for the same reason
 /// (`mailbox::inbox_lock_path`).
 ///
-/// **An flock, not a lease file with a deadline** (architecture §2.4 describes the second). The
+/// **An flock, not a lease file with a deadline** (docs/decisions/five-nouns-replace-the-primitives.md §2.4 describes the second). The
 /// kernel lets go of an flock when the process holding it dies, so a server that stops mid-install
 /// leaves nothing held, and the next pass takes the lease over at once. A deadline would have to
 /// outlast apt's own fifteen minutes before a stopped install could be taken over, and could

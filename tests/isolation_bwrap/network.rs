@@ -182,7 +182,7 @@ pub(super) fn answer<'a>(report: &'a str, key: &str) -> &'a str {
 }
 
 /// **A box is never discoverable on a socket it cannot reach, and every box is on the network**
-/// (SKEIN-572, SKEIN-1618, architecture §9.5 R11).
+/// (SKEIN-572, SKEIN-1618, docs/decisions/a-box-is-covered-not-enumerated.md, R11).
 ///
 /// The invariant first: whichever side of the privileged switch a box is on, the registry that
 /// advertises it and the socket that serves it are reachable together or not at all. Half-open is
@@ -229,7 +229,7 @@ fn a_box_is_never_discoverable_on_a_socket_it_cannot_reach() {
     }
 }
 
-/// **The cover that remains: one hole, the size of one directory** (architecture §9.5 R11).
+/// **The cover that remains: one hole, the size of one directory** (docs/decisions/a-box-is-covered-not-enumerated.md, R11).
 ///
 /// Opening `cc-socks` is only safe if the next path under `/run/user/<uid>` cannot be opened by
 /// accident, and until now that cover had no test at all — `isolation_block` stops at the mount

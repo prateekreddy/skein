@@ -46,7 +46,7 @@
 //! it by accident.
 //!
 //! It is still a second copy on purpose. The warden is a separate crate with an empty depends-on
-//! column (architecture §14, and the warden's own §8): it is the process a compromised skein has
+//! column (architecture §6 and §10): it is the process a compromised skein has
 //! to get past, so a shared library between the two would be a shared blast radius, and the
 //! warden's short dependency list is an argument it makes about itself. Sharing this code would
 //! spend that argument to save sixty lines. **Do not "fix" the duplication** — change both, and

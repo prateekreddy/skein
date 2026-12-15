@@ -88,7 +88,7 @@ lock_ready() {
 # box could have written — including one that filled in `from: "skein"`, which needs no script and
 # no trickery, just a file. `$own` is under this box's state directory, which the launcher binds
 # READ-ONLY into this namespace: nothing in here can put a message there, so anything found there
-# was put there by skein (architecture §9.5 R10).
+# was put there by skein (docs/decisions/a-box-is-covered-not-enumerated.md, R10).
 #
 # So provenance is not a field. It is which directory the message was read out of.
 own="${SKEIN_STATE:-}/inbox"

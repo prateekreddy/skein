@@ -30,7 +30,7 @@
 //! The announcement is a note. It carries [`crate::health::HealthCheck::fix`] — which is a command
 //! somebody can copy — and it carries [`crate::health::HealthCheck::destructive`] as a sentence
 //! saying so when the recipe deletes. Nothing here runs a recipe, and nothing here removes a byte.
-//! That is architecture §2.4's rule for a destructive recipe, and it is the owner's stated rule for
+//! That is architecture §2.5's rule for a destructive recipe, and it is the owner's stated rule for
 //! this kind of UX: say what it costs, offer the safe step, keep the dangerous command copyable.
 //!
 //! # What is still the owner's to choose

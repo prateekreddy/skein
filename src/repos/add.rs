@@ -779,7 +779,7 @@ mod tests {
     /// were wrong with it and only one is obvious: the token rode in on argv, readable from the
     /// host's process table (`github`'s `--config -` document exists to close exactly that), and the
     /// store it wrote to belonged to the machine rather than to the fleet — so two fleets on one
-    /// host shared one credential, which architecture §13a is the decision to stop.
+    /// host shared one credential, which docs/decisions/five-nouns-replace-the-primitives.md §13a is the decision to stop.
     ///
     /// Asserted over the source because the property is an ABSENCE, and an absence has no call to
     /// observe. Same instrument, and the same reason, as `deployment`'s "decided by one variable and
@@ -847,7 +847,7 @@ mod tests {
         assert!(
             offenders.is_empty(),
             "the machine-global secret store is back, and with it two fleets on one host sharing \
-             one token (architecture §13a): {}",
+             one token (docs/decisions/five-nouns-replace-the-primitives.md §13a): {}",
             offenders.join("; ")
         );
     }

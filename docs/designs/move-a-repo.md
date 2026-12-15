@@ -150,7 +150,7 @@ where things land:
 
 - each unit is staged on the disk it lands on, so placing it is a rename: a repo's directory on
   the volume, a box's checkout on the sandbox's own disk, which is a different filesystem
-  (`docs/architecture.md` §5);
+  (`docs/decisions/the-volume-is-the-only-thing-that-persists.md` §5);
 - the repo's row is written **last**, and written archived, so nothing of it can start while it is
   half there;
 - an import that fails once it has begun takes back the units it placed, its stages and its

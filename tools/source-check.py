@@ -59,7 +59,7 @@ import rustcut  # noqa: E402 — the one cutter every gate shares, self-checked 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
-# The warden is a separate crate (architecture §14, "separate binary"), and it is the ONE component
+# The warden is a separate crate (architecture §6, "separate binary"), and it is the ONE component
 # whose reaches matter most: it is the process on the host that runs `sbx create` and `sbx rm`. A
 # checker that stopped at `src/` would go quiet exactly there, which is the condition it exists to
 # end. Its units are prefixed so `warden/doer` and `doer` can never be confused for each other.

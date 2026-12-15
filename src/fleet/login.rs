@@ -406,7 +406,7 @@ for key, path in ranked:
     # logged out. A second way was evidence of skein's OWN that the copy did not work — a model call
     # skein made with it, refused — and it went with skein's own model calls (SKEIN-1802).
     #
-    # Box to box is untouched. Those are one trust domain (architecture §9.2) and a box that has
+    # Box to box is untouched. Those are one trust domain (architecture §7) and a box that has
     # just refreshed is how the others learn a rotation happened before they try to spend a token
     # that is gone — which is SKEIN-488 and must keep working.
     if path == home_path and key is not None:

@@ -825,7 +825,7 @@ async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>,
     // The socket, and who opened it. `skein::doorway` says why this is not simply a bind: one
     // network namespace plus a port mapping that outlives skein means a box that binds the
     // cockpit's port *first* becomes the cockpit, and the browser hands it the fleet's token on the
-    // first request (architecture §9.4). A socket opened before any box exists and inherited across
+    // first request (architecture §3). A socket opened before any box exists and inherited across
     // restarts is the only thing that closes it, since the token cannot.
     let listener = match skein::doorway::inherited(handed) {
         Ok(Some(handed)) => {
@@ -854,7 +854,7 @@ async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>,
             std::process::exit(1);
         }
     };
-    // **architecture §9.4's "the switch is refused" happens here** (SKEIN-962). The document had
+    // **architecture §7's "the switch is refused" happens here** (SKEIN-962). The document had
     // said it since it was written and no code did it: `apiauth::disabled` returned a bool, the
     // `true` arm below printed a warning, and the server then served the whole API — git grants
     // included — to every box in the namespace. `apiauth::off_switch_refused` says where the
@@ -1918,7 +1918,7 @@ mod cockpit_routes {
                 "/api/fleet/resize",
                 "POST",
                 "nothing asks it and nothing may: a resize is a destroy followed by a create, and \
-                 skein is inside the sandbox it would destroy (architecture §7.5, SKEIN-467). The \
+                 skein is inside the sandbox it would destroy (architecture §5, SKEIN-467). The \
                  button that used to post here is gone from the page and does not come back. The \
                  route stays because the post can still ARRIVE — a tab left open on an older \
                  build, a script, somebody's curl — and what should meet it is the refusal with \

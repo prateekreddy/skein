@@ -443,7 +443,7 @@ impl Warden {
         format!(
             "the host warden is not answering on {}:{} ({why}). It keeps the SSH tunnels to your \
              other machines and records what skein reports — start it with `skein-warden`, \
-             somewhere a person can approve what it asks (architecture §8).",
+             somewhere a person can approve what it asks (architecture §6).",
             self.host, self.port
         )
     }
@@ -708,7 +708,7 @@ impl Act {
         match self {
             Act::Create { sandbox, .. } => format!(
                 "skein cannot make the sandbox it runs inside: create terminates skein, because \
-                 there is no skein until the fleet exists (architecture §8). {sandbox} is where \
+                 there is no skein until the fleet exists (architecture §5). {sandbox} is where \
                  every box, the cockpit and skein itself live, so this is the first command and \
                  nothing else can happen before it."
             ),

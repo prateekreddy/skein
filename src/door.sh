@@ -58,7 +58,7 @@ skein_supervised_door() {
 # skein_door_reload STAMP PORT DOORWAY SOCKET...
 #
 # Send the doorway SIGUSR1, which ends the server behind it and re-execs the doorway across the
-# SAME listening socket, so the port is never free (architecture §9.4). Print the pid signalled,
+# SAME listening socket, so the port is never free (architecture §3). Print the pid signalled,
 # or fail when there was no doorway to signal, which tells the caller to start one.
 #
 # The stamp's doorway first. When the stamp says nothing, the supervisor's: a doorway that is alive
@@ -134,7 +134,7 @@ _door_q() {
 # before the condition was added. The doorway is renamed into place, so the file is never absent
 # while it is being replaced. The `sleep` is conditional, so a doorway that cannot start backs off,
 # while one that had been up is restarted in the time python takes to start: that gap is the port
-# standing empty (architecture §9.4). bootstrap.sh's upgrade check and the leak harness find a
+# standing empty (architecture §3). bootstrap.sh's upgrade check and the leak harness find a
 # supervisor by its `while [ -f '<doorway>' ]`, so the loop's first words are kept as they are.
 skein_door_pane() {
   case "$2" in '' | *[!0-9]*) return 1 ;; esac

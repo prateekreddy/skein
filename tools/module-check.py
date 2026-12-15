@@ -198,7 +198,7 @@ def load_spec():
 
 
 def check_destination(spec, complain):
-    """architecture.md §14 against itself: names resolve, and the design is acyclic."""
+    """The old architecture.md §14 against itself: names resolve, and the design is acyclic."""
     table = spec.get("destination", {})
     for module, row in sorted(table.items()):
         for provider in row.get("depends_on", []):
@@ -730,7 +730,7 @@ def check_warden_is_separate(complain):
         if name in ("skein", "skein-warden"):
             complain(
                 "`warden/Cargo.toml` depends on `%s`" % name,
-                "architecture §14 gives the warden an empty depends-on column: it is what a "
+                "architecture §10 gives the warden an empty depends-on column: it is what a "
                 "compromised skein has to get past, and a shared library is a shared blast radius",
             )
     src = os.path.join(ROOT, "warden", "src")

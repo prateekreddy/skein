@@ -172,8 +172,8 @@ pub(crate) fn stop_script(name: &str, rec: &crate::place::PlaceRecord) -> String
 /// replace: tmux's own client honours MSG_SHELL and MSG_EXEC from the server unconditionally — its
 /// dispatch loop execs what it is sent, in tmux's client.c — so a rogue server runs a command **in
 /// the client**, at fleet scope, on the owner's next stop, start or readiness check. (Those are
-/// tmux's names, not skein's, which is why they are not spelled as symbols here.) Architecture
-/// §9.5.1 treats the
+/// tmux's names, not skein's, which is why they are not spelled as symbols here.) docs/decisions/skein-and-its-boxes-share-one-uid.md
+/// treats the
 /// socket as a crossing already, but reasons about reading it rather than about what a client does
 /// when the server is hostile.
 ///

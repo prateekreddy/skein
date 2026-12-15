@@ -141,7 +141,7 @@ pub struct Repo {
     /// is what a new box is cloned from and what skein reads the repo's files out of. Two
     /// repositories and not one because the repo's boxes can write the master copy, its config
     /// included, and skein runs git only in a repository no box can write: the master copy is
-    /// only ever fetched from, never run in (`docs/architecture.md` §9.1).
+    /// only ever fetched from, never run in (`docs/decisions/a-box-is-covered-not-enumerated.md` §9.1).
     ///
     /// Not the local-path repo skein once had. That one's `source` named a checkout on the
     /// person's own disk, which skein read at every box start and which is not reachable from

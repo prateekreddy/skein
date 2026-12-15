@@ -1,6 +1,6 @@
 //! Which socket the cockpit is served on, and whether skein is the one that opened it.
 //!
-//! architecture §9.5 R3 was decided against — the port stays, because a browser cannot open a
+//! R3 of docs/decisions/the-cockpit-port-is-never-free.md was decided against — the port stays, because a browser cannot open a
 //! filesystem socket and every alternative cost either a proxy the page then depends on or a tunnel
 //! before the first load. §9.4 records what that leaves open, and two of the three residues are
 //! accepted deliberately: the HTTP surface is reachable from every box, and connecting costs
@@ -245,7 +245,7 @@ pub fn missing() -> String {
     format!(
         "skein-server: {INHERITED_ONLY}=1 and no listening socket was passed in. In the fleet the \
          cockpit's socket is opened before any box exists, precisely so no box can bind that port \
-         first (architecture §9.4) — binding here would run the race it exists to close. Whatever \
+         first (architecture §3) — binding here would run the race it exists to close. Whatever \
          starts skein-server must pass the socket as descriptor {FIRST} with LISTEN_FDS=1 and \
          LISTEN_PID set to this process, or unset {INHERITED_ONLY} to bind (host-driven mode)."
     )
@@ -420,6 +420,6 @@ mod tests {
         let why = missing();
         assert!(why.contains("LISTEN_FDS=1"), "{why}");
         assert!(why.contains(INHERITED_ONLY), "{why}");
-        assert!(why.contains("§9.4"), "{why}");
+        assert!(why.contains("architecture §3"), "{why}");
     }
 }

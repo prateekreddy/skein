@@ -1,4 +1,4 @@
-//! Signal — what an observation costs, and in which budget (architecture §2.2 and §10).
+//! Signal — what an observation costs, and in which budget (architecture §2.3 and §8).
 //!
 //! **This is not `signals.rs`.** That module *computes* observations — it reads what the plugin
 //! wrote and decides a box's turn state from it. This one is the primitive's **declaration**: §2.2 says every

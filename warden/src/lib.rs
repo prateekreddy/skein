@@ -24,7 +24,7 @@ pub mod wire;
 /// `~/.skein`.
 ///
 /// **Derived from the volume root rather than fixed at `~/.skein/warden`, because of the secret
-/// in it.** Architecture §9.5 R5 puts the secret "under the cover of requirement 2", and that
+/// in it.** docs/decisions/the-warden-is-a-separate-host-service.md R5 puts the secret "under the cover of requirement 2", and that
 /// cover is derived over `$SKEIN_HOME` — so a fixed home held R5 only while the volume sat at its
 /// default. Point the volume elsewhere (the documented backup flow does: `SKEIN_HOME=…
 /// skein repoint`) and the cover moved while the secret stayed behind, uncovered. Deriving the

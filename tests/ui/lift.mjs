@@ -417,7 +417,7 @@ Rebuild it: cargo build --bin skein-server --bin skein`);
 // and *inherited* by the server rather than re-bound by it, so the port passes from this process to
 // the child without ever being unbound — there is no instant at which a second lane could be given
 // it. `skein-server` already takes a socket it was handed, because in the fleet a box that binds
-// the cockpit's port before skein does BECOMES the cockpit (architecture §9.4):
+// the cockpit's port before skein does BECOMES the cockpit (architecture §3):
 // `doorway::inherited` in src/doorway.rs. `src/server-doorway.py` is the other producer of the
 // same handover.
 //
