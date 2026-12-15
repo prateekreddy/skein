@@ -100,8 +100,8 @@ fn crashed_report(error: &dyn std::fmt::Display) -> skein::health::HealthReport 
 /// old" at forty minutes would still be telling the truth about the reading it is showing, so the
 /// two are free to differ and neither is a copy of the other.
 ///
-/// It is also the period of [`warm_usage`], which reads the fleet once an hour with nobody asking,
-/// so each box's own spend is never older than this (SKEIN-1384).
+/// It is also the period of [`Usage`], the reconciler that reads the fleet once an hour with nobody
+/// asking, so each box's own spend is never older than this (SKEIN-1384).
 const USAGE_MAX_AGE: Duration = Duration::from_secs(3600);
 
 /// One fleet scan at a time, across every caller.
