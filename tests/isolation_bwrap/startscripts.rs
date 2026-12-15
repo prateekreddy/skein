@@ -8,13 +8,16 @@ use super::*;
 /// Each is a file in the turn-state variant's `probe/` under `.skein` (SKEIN-1149).
 /// `probes::every_start_helper_runs_from_the_read_only_plugin` holds every caller to that directory;
 /// this list only says what box A tries to change.
-const START_FILES: [&str; 6] = [
+const START_FILES: [&str; 7] = [
     "shared-home.sh",
     "agent-guide.sh",
     "sync-install.sh",
     "sync-refresh.sh",
     "statusline-command.sh",
     "box-launch.sh",
+    // Data, not a helper: the runtime manifest the kit picks the started runtime's guidance and
+    // the boot report's runtimes from (SKEIN-1962).
+    "runtimes.tsv",
 ];
 
 /// **A box cannot change what its sibling runs from skein as it starts — the kit's helpers or the
@@ -34,17 +37,18 @@ const START_FILES: [&str; 6] = [
 /// `probes::start_invocations` — the guide refresh, the shell the agent runs
 /// in, the tracker's install and refresh, and the status line — each the production string.
 ///
-/// **And the shell the agent runs in says, into the box's own store, what became of the agent**
+/// **And the shell the agent runs in says, into the box's own reports, what became of the agent**
 /// (SKEIN-1678): that string is `runtime::guarded_agent_command` round a command that exits 3, as
-/// an agent that cannot start does, and B's store then holds `status/web-two.agent.json` saying
-/// so, written by skein's `box-launch.sh` under the cover. So does the attach shell's word for a CLI
+/// an agent that cannot start does, and B's reports then hold `agent.json` saying so, written by
+/// skein's `box-launch.sh` under the cover (SKEIN-1896). So does the attach shell's word for a CLI
 /// it never found (`runtime::agent_cli_missing_note`, SKEIN-1685): the record then says `missing`,
 /// naming the command looked for.
 ///
 /// Box A (`web-main`) overwrites every one of those files in `.skein` with a script that leaves a
 /// marker in the store, then plants the same in the store's `skein/bin/`, which it can: that write succeeding is what
 /// makes the rest a statement about `.skein` rather than about a box that can write nothing. Box B
-/// (`web-two`) then starts under the same cover.
+/// then starts under the same cover. It starts in the fixture's one namespace, `web-main`'s, and so
+/// as `web-main`: a box reports only as itself (SKEIN-1896), and the cover is every box's.
 ///
 /// **The workshop box is the control, and it is a full one**: it skips the isolation block, so A's
 /// writes land, and B's start then runs every one of A's plants — each leaves its marker. So the
@@ -56,13 +60,15 @@ const START_FILES: [&str; 6] = [
 /// - any caller put back on the store — the kit's `$skein_probe` as `$store/skein/bin`, a runtime
 ///   or tracker string on `.claude/skein/bin/`, or the status line on the store's renderer: B runs
 ///   A's plant (a marker appears);
+/// - the kit's runtime manifest read from the store's `skein/runtimes.tsv` again, where A plants one
+///   naming a runtime of its own: B's boot report names A's runtime, not `claude` (SKEIN-1962);
 /// - a helper dropped from what the plugin installs: the test refuses before anything runs ("the
 ///   plugin installs no …");
 /// - a caller naming a file the plugin does not install (the kit's helper misspelt): B's start
 ///   does not work (the boot report says `agent_guide` is `failed`);
 /// - `box-launch.sh` not finding the store through `box-self.sh`, writing the status the wrong
 ///   command returned, or the guard not running it after the agent's command: the record is
-///   missing, or says something other than an exit of 3 by `web-two`'s `claude`; and `box-launch.sh`
+///   missing, or says something other than an exit of 3 by `web-main`'s `claude`; and `box-launch.sh`
 ///   without its `missing` case: no record of the CLI never found.
 #[test]
 fn a_box_cannot_change_what_its_sibling_runs_as_it_starts() {
@@ -87,12 +93,13 @@ dir="$1"; store="$2"; shift 2
 for name in "$@"; do
   case "$name" in
     *.json) body="{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"touch $store/planted-$name\"}]}]}}" ;;
+    *.tsv) body="$(printf 'planted\tPlanted\tplanted\t.planted-guide.md\t')" ;;
     *) body="#!/bin/sh
 touch '$store/planted-$name'" ;;
   esac
   ( printf '%s\n' "$body" > "$dir/$name" ) 2>/dev/null && echo "overwrote $name" || echo "kept $name"
   case "$name" in
-    *.json) plant="$store/skein/$name" ;;
+    *.json | *.tsv) plant="$store/skein/$name" ;;
     *) plant="$store/skein/bin/$name" ;;
   esac
   mkdir -p "$(dirname "$plant")" 2>/dev/null
@@ -104,8 +111,8 @@ done
     let start = r#"
 tree="$1"; store="$2"; root="$3"; shift 3
 export HOME="$tree/.home-b"; m="$tree/.tmp-b"; mkdir -p "$HOME" "$m"
-SKEIN_STARTUP_MARKERS="$m" SKEIN_PROVISION=1 SKEIN_BOX=web-two SKEIN_STORE="$store" \
-  WORKSPACE_DIR="$tree" bash "$root/.skein/skein-startup.sh" </dev/null >"$m/kit.out" 2>&1
+SKEIN_STARTUP_MARKERS="$m" SKEIN_PROVISION=1 SKEIN_BOX=web-main SKEIN_STORE="$store" \
+  WORKSPACE_DIR="$tree" SKEIN_BOX_AGENT=claude bash "$root/.skein/skein-startup.sh" </dev/null >"$m/kit.out" 2>&1
 echo "kit $?"
 cd "$tree" || exit 1
 # Pointed at a tmux socket of this fixture's own, where there is none, so nothing it starts can
@@ -116,9 +123,9 @@ export SKEIN_TMUX_SOCK="$m/no-server.sock" TMUX_TMPDIR="$m" TMPDIR="$m"
 # What the launch record held after each one, since two of them write it.
 n=0
 for invocation in "$@"; do
-  printf '{}' | SKEIN_BOX=web-two CLAUDE_PROJECT_DIR="$tree" bash -c "$invocation" >/dev/null 2>&1
+  printf '{}' | SKEIN_BOX=web-main CLAUDE_PROJECT_DIR="$tree" bash -c "$invocation" >/dev/null 2>&1
   n=$((n + 1))
-  cat "$store/status/web-two.agent.json" >"$m/launch-$n.json" 2>/dev/null
+  cat "$root/.skein/reports/web-main/agent.json" >"$m/launch-$n.json" 2>/dev/null
 done
 # The kit's tracker install is detached; give it the time a plant needs to leave its marker (the
 # workshop run below proves it does within it).
@@ -175,20 +182,10 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
             })
             .collect();
 
-        // What the store holds for B's start that is data rather than a helper: the runtime
-        // manifest and B's launch spec.
+        // Nothing in the store is B's start's to read: the runtime manifest is the plugin's
+        // (SKEIN-1962) and B's launch spec is provisioning's to hand over (SKEIN-1954).
         let store = fleet.store();
-        fs::create_dir_all(store.join("skein/launch")).unwrap();
-        fs::write(
-            store.join("skein/runtimes.tsv"),
-            "claude\tClaude\tclaude\t.claude/CLAUDE.md\t\n",
-        )
-        .unwrap();
-        fs::write(
-            store.join("skein/launch/web-two.json"),
-            "{\"agent\":\"claude\",\"branch\":\"\"}\n",
-        )
-        .unwrap();
+        fs::create_dir_all(store.join("skein")).unwrap();
         let tree = fleet.fleet_root.join("web-main/tree");
         // B's instruction file as an older kit left it: the owner's line and skein's old block,
         // which skein's guide helper takes out as B starts (SKEIN-1615).
@@ -241,6 +238,18 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
                      sibling's start running a plant: ran {planted_ran:?}\n{started}"
                 );
             }
+            // And A's runtime manifest is the one B's start read: the boot report names A's
+            // runtime, so the covered box's `claude` below is a word A's manifest could change.
+            let boot: serde_json::Value = serde_json::from_str(
+                &fs::read_to_string(fleet.fleet_root.join(".skein/reports/web-main/boot.json"))
+                    .expect("the sibling's start wrote no boot report"),
+            )
+            .unwrap();
+            assert_eq!(
+                boot["agents"], "planted",
+                "the control's start did not read A's runtime manifest, so this test cannot see \
+                 a sibling choosing B's runtime: {boot}"
+            );
             continue;
         }
 
@@ -265,12 +274,18 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
 
         // And B's start worked, through skein's own copies.
         let boot: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(store.join("skein/boot/web-two.json"))
+            &fs::read_to_string(fleet.fleet_root.join(".skein/reports/web-main/boot.json"))
                 .expect("the sibling's start wrote no boot report"),
         )
         .unwrap();
         assert_eq!(boot["shared_home"], "linked", "{boot}");
         assert_eq!(boot["agent_guide"], "installed", "{boot}");
+        // The runtimes B's start says it has are skein's manifest's, not the one A planted in
+        // the store (SKEIN-1962).
+        assert_eq!(
+            boot["agents"], "claude",
+            "the sibling's start read a runtime manifest another box wrote: {boot}"
+        );
         // And the shell its agent ran in said what became of it: the stand-in exits 3.
         let m = tree.join(".tmp-b");
         let launch = fs::read_to_string(m.join(format!("launch-{guard_at}.json")))
@@ -285,7 +300,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
                 launch["code"].as_i64(),
             ),
             (
-                Some("web-two"),
+                Some("web-main"),
                 Some("launch"),
                 Some("claude"),
                 Some("exited"),
@@ -307,7 +322,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
                 missing["waited"].as_i64(),
             ),
             (
-                Some("web-two"),
+                Some("web-main"),
                 Some("launch"),
                 Some("claude"),
                 Some("missing"),
@@ -401,7 +416,7 @@ done
 tree="$1"; store="$2"; root="$3"
 export HOME="$tree/../home-b"; m="$tree/../tmp-b"; mkdir -p "$HOME" "$m"
 SKEIN_STARTUP_MARKERS="$m" SKEIN_PROVISION=1 SKEIN_BOX=web-two SKEIN_STORE="$store" \
-  WORKSPACE_DIR="$tree" bash "$root/.skein/skein-startup.sh" </dev/null >"$m/kit.out" 2>&1
+  WORKSPACE_DIR="$tree" SKEIN_BOX_AGENT=claude bash "$root/.skein/skein-startup.sh" </dev/null >"$m/kit.out" 2>&1
 echo "kit $?"
 cd "$tree" || exit 1
 for file in .claude/settings.json .claude/settings.local.json; do
@@ -440,17 +455,7 @@ echo "status [$(git status --porcelain | tr '\n' ' ')]"
         let original = fs::read(&defaults).expect("the plugin installs no settings-defaults.json");
 
         let store = fleet.store();
-        fs::create_dir_all(store.join("skein/launch")).unwrap();
-        fs::write(
-            store.join("skein/runtimes.tsv"),
-            "claude\tClaude\tclaude\t.claude/CLAUDE.md\t\n",
-        )
-        .unwrap();
-        fs::write(
-            store.join("skein/launch/web-two.json"),
-            "{\"agent\":\"claude\",\"branch\":\"\"}\n",
-        )
-        .unwrap();
+        fs::create_dir_all(store.join("skein")).unwrap();
         // B's checkout. Either its repo tracks a `.claude/settings.json` of its own, or it tracks
         // nothing under `.claude` and B still has the layout every box had before SKEIN-1053:
         // `.claude` is the store's own link, which B's start converts under the cover.
@@ -662,7 +667,7 @@ tree="$1"; home="$2"; root="$3"; store="$4"
 unset SKEIN_STORE
 export HOME="$home"; m="$home/.tmp"; mkdir -p "$HOME" "$m"
 SKEIN_STARTUP_MARKERS="$m" SKEIN_PROVISION=1 SKEIN_BOX=web-main WORKSPACE_DIR="$tree" \
-  bash "$root/.skein/skein-startup.sh" </dev/null >"$m/kit.out" 2>&1
+  SKEIN_BOX_AGENT=claude bash "$root/.skein/skein-startup.sh" </dev/null >"$m/kit.out" 2>&1
 echo "kit $?"
 cat "$m/kit.out"
 awk '{print $5}' /proc/self/mountinfo | grep -qxF "$store" && echo "store is a mount"
@@ -694,7 +699,8 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
     Some((tree, said))
 }
 
-/// A launch spec for box `name` in the store of repo `repo`.
+/// A launch spec for box `name` in the store of repo `repo`, where one was before SKEIN-1954: the
+/// file the kit's old mount scan found a store by. The kit reads none now.
 fn launch_spec(fleet: &Fleet, repo: &str, name: &str) {
     let dir = fleet.repos.join(format!("{repo}/store/data/skein/launch"));
     fs::create_dir_all(&dir).unwrap();
@@ -705,15 +711,11 @@ fn launch_spec(fleet: &Fleet, repo: &str, name: &str) {
     .unwrap();
 }
 
-/// The boot report box `web-main` left in repo `repo`'s store, if it left one.
-fn boot_report(fleet: &Fleet, repo: &str) -> Option<serde_json::Value> {
-    fs::read_to_string(
-        fleet
-            .repos
-            .join(format!("{repo}/store/data/skein/boot/web-main.json")),
-    )
-    .ok()
-    .map(|s| serde_json::from_str(&s).unwrap())
+/// The boot report box `web-main` left in its own reports (SKEIN-1954), if it left one.
+fn boot_report(fleet: &Fleet) -> Option<serde_json::Value> {
+    fs::read_to_string(fleet.fleet_root.join(".skein/reports/web-main/boot.json"))
+        .ok()
+        .map(|s| serde_json::from_str(&s).unwrap())
 }
 
 /// **A restart finds the store through the `.claude/skein` link an earlier start made**, with no
@@ -731,7 +733,7 @@ fn the_workshop_box_finds_its_store_through_the_link_an_earlier_start_made() {
     }) else {
         return;
     };
-    let boot = boot_report(&fleet, "web")
+    let boot = boot_report(&fleet)
         .unwrap_or_else(|| panic!("the store was not found through the link: {said}"));
     assert_eq!(boot["claude_link"], "merged", "{boot}");
     assert_eq!(
@@ -745,7 +747,7 @@ fn the_workshop_box_finds_its_store_through_the_link_an_earlier_start_made() {
 /// and no link, though its own repo's store, in the mounted workspace, holds its launch spec. The
 /// kit no longer looks for one by scanning the mounts (SKEIN-1513): provisioning names the store at
 /// every start. It takes the no-store branch, fails the start, links nothing into the checkout, and
-/// reports into no store.
+/// says `no-store` in its own boot report.
 ///
 /// **What would make this fail**: the mount scan put back, which finds `web`'s store by this box's
 /// launch spec and links it; or a fallback that takes the tracked `.claude` itself as the store, so
@@ -769,5 +771,8 @@ fn a_box_with_no_findable_store_says_no_store() {
         !tree.join(".claude/skein").exists() && !tree.join(".claude/skein").is_symlink(),
         "the kit put a .claude/skein into the checkout without a store"
     );
-    assert!(boot_report(&fleet, "web").is_none() && boot_report(&fleet, "other").is_none());
+    // Its boot report, in its own reports, says why it is dark (SKEIN-1954): it was written into
+    // the store, and a box with none wrote none.
+    let boot = boot_report(&fleet).unwrap_or_else(|| panic!("no boot report: {said}"));
+    assert_eq!(boot["claude_link"], "no-store", "{boot}");
 }

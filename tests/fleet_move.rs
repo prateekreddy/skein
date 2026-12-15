@@ -1142,8 +1142,8 @@ server.serve_forever()
 ///
 /// **Its port is held for the fixture's whole life** ([`common::fixture_port`], SKEIN-1959):
 /// `retire` reads "nothing answers on the port" as "this fleet's servers are gone", which is only
-/// so while no other test can be listening there. The kernel's pick, released, was free between this fixture's
-/// servers for any other test's server to take.
+/// so while no other test can be listening there. The kernel's pick, released, was free between
+/// this fixture's servers for any other test's server to take.
 struct Install {
     root: PathBuf,
     fleet_root: PathBuf,

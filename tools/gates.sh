@@ -230,6 +230,7 @@ gates() {
     "body-check|yes|python3 tools/body-check.py" \
     "route-check|yes|python3 tools/route-check.py" \
     "poll-check|yes|python3 tools/poll-check.py" \
+    "spawn-check|yes|python3 tools/spawn-check.py" \
     "secret-check|yes|python3 tools/secret-check.py" \
     "claude-md-check|yes|python3 tools/claude-md-check.py" \
     "cockpit-tests|yes|node --test \"cockpit/test/*.test.mjs\"" \

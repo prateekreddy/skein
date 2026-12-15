@@ -19,17 +19,15 @@ use super::*;
 /// reason as the status: it is the old session's last word, and the new one writes its own.
 ///
 /// Absent files are the normal case (a box being created for the first time), so this is silent.
-fn forget_turn_state(repo: &Repo, name: &str) {
-    let status = std::path::Path::new(&repo.store).join("status");
+fn forget_turn_state(name: &str) {
+    use crate::reports::{report, ENGINE, LAUNCH, PRECOMPACT, SUBAGENTS, TURN};
     for file in [
-        format!("{name}.json"),
-        format!("{name}.mod.json"),
+        TURN, ENGINE,
         // What the last session's shell said of its agent process (SKEIN-1678): an old exit would
         // read `ended` on the new box until its own agent session is made.
-        format!("{name}.agent.json"),
-        format!("{name}.agents"),
+        LAUNCH, SUBAGENTS, PRECOMPACT,
     ] {
-        let _ = std::fs::remove_file(status.join(file));
+        let _ = std::fs::remove_file(report(name, file));
     }
 }
 
@@ -292,21 +290,26 @@ fn setup_wait_script(markers: &str, wait_secs: u64) -> String {
 /// most of them fail *quietly*: a box whose store never got linked looks perfectly healthy and
 /// simply never reports.
 ///
-/// Four env vars carry what the script cannot work out for itself in a shared sandbox, because
+/// Six env vars carry what the script cannot work out for itself in a shared sandbox, because
 /// every signal it could read there belongs to the sandbox rather than to the box:
 ///   * `SKEIN_PROVISION` — that this is skein's provisioning, the only thing that runs the kit;
-///   * `SKEIN_BOX`       — the identity, or every box reads one launch spec and one boot report;
+///   * `SKEIN_BOX`       — the identity, or every box writes one boot report;
 ///   * `SKEIN_STORE`     — the repo's store, a directory inside the mounted workspace rather than
 ///     a mount of its own;
-///   * `WORKSPACE_DIR`   — the box's checkout, which is not this process's cwd.
+///   * `WORKSPACE_DIR`   — the box's checkout, which is not this process's cwd;
+///   * `SKEIN_BRANCH` and `SKEIN_BOX_AGENT` — the branch and the runtime of the box's launch spec
+///     (`repos::launch_spec`), which skein keeps where no box can write it (SKEIN-1954). The kit
+///     read them from the store's `skein/launch/<box>.json`, which every box of the repo can.
 ///
 /// **Must run inside the box's namespace**, not the sandbox: it writes `~/.claude` and
 /// `~/shared`, and outside the namespace those are the sandbox's, shared by every box.
 pub fn provision_script(name: &Name, store: &str) -> String {
     format!(
         "SKEIN_PROVISION=1 SKEIN_BOX={name_q} SKEIN_STORE={store_q} WORKSPACE_DIR={tree_q} \
-         bash {script_q}",
+         SKEIN_BRANCH={branch_q} SKEIN_BOX_AGENT={agent_q} bash {script_q}",
         name_q = sh_quote(name),
+        branch_q = sh_quote(&crate::repos::launch_spec_branch(name).unwrap_or_default()),
+        agent_q = sh_quote(&crate::repos::launch_spec_agent(name).unwrap_or_default()),
         store_q = sh_quote(store),
         tree_q = sh_quote(&format!("{}/tree", box_root(name))),
         script_q = sh_quote(&box_provision_path()),
@@ -1321,7 +1324,7 @@ fn start_box_inner(
     if has_session {
         eprintln!("skein: {name} already has a live session; keeping it");
     } else {
-        forget_turn_state(repo, name);
+        forget_turn_state(name);
         // Two minutes' budget, and the same silence problem as the provisioning below: the launcher
         // covers the mounts, makes the cgroup and starts tmux before it reports, so there is nothing
         // to see until it is done.
@@ -1402,8 +1405,8 @@ fn start_box_inner(
     // the clone put it. The legacy path writes it while building the `sbx create` line; this path had no
     // equivalent. A spec already there is kept.
     starting.reached(name, StartStep::Provision);
-    if launch_spec(repo, name).is_none() {
-        write_launch_spec_for_agent(name, branch, repo, &agent_for_box(name))?;
+    if launch_spec(name).is_none() {
+        write_launch_spec_for_agent(name, branch, &agent_for_box(name))?;
     }
 
     provision_box(name, &repo.store, &mut say_on_stderr, &|words| {
@@ -2782,64 +2785,58 @@ mod tests {
     // while sitting there alive. What the box did stays; what it is doing right now does not.
     #[test]
     fn a_new_session_does_not_inherit_the_previous_ones_turn_state() {
+        use crate::reports::{box_reports_dir, report, ENGINE, LAUNCH, SESSION, SUBAGENTS, TURN};
         use std::fs;
-        let store_tmp = tempdir();
-        let store = store_tmp.join("store").join(".claude");
-        for dir in ["status", "sessions", "hook-log", "telemetry"] {
-            fs::create_dir_all(store.join(dir)).unwrap();
+        let _g = env_lock();
+        let tmp = tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", tmp.join("home"));
+        pins.set("SKEIN_FLEET_ROOT", tmp.join("fleet"));
+        for name in ["bridge-main", "other-box"] {
+            fs::create_dir_all(box_reports_dir(name)).unwrap();
         }
-        let repo = Repo {
-            id: "bridge".into(),
-            source: String::new(),
-            store: store.to_string_lossy().into_owned(),
-            plane_project: String::new(),
-            sync_connection: String::new(),
-            ..Default::default()
-        };
-        let write = |rel: &str, body: &str| fs::write(store.join(rel), body).unwrap();
+        let write =
+            |name: &str, file: &str, body: &str| fs::write(report(name, file), body).unwrap();
         write(
-            "status/bridge-main.json",
+            "bridge-main",
+            TURN,
             r#"{"status":"ended","detail":"session ended: other"}"#,
         );
-        write("status/bridge-main.agents", "2");
+        write("bridge-main", SUBAGENTS, "2");
+        write("bridge-main", ENGINE, r#"{"from":"mod","state":"ended"}"#);
         write(
-            "status/bridge-main.agent.json",
+            "bridge-main",
+            LAUNCH,
             r#"{"box":"bridge-main","from":"launch","agent":"claude","event":"exited","code":1}"#,
         );
-        write(
-            "sessions/bridge-main.json",
-            r#"{"lastMessage":"shipped it"}"#,
-        );
-        write("hook-log/bridge-main.jsonl", "{\"event\":\"ended\"}\n");
-        write("telemetry/bridge-main.jsonl", "{\"total\":1}\n");
-        // Another box's state must be untouched: these all live in one shared directory.
-        write("status/other-box.json", r#"{"status":"working"}"#);
+        write("bridge-main", SESSION, r#"{"lastMessage":"shipped it"}"#);
+        // Another box's state must be untouched.
+        write("other-box", TURN, r#"{"status":"working"}"#);
 
-        forget_turn_state(&repo, "bridge-main");
+        forget_turn_state("bridge-main");
 
         assert!(
-            !store.join("status/bridge-main.json").exists(),
+            !report("bridge-main", TURN).exists(),
             "a dead session's last word must not greet the new one"
         );
         assert!(
-            !store.join("status/bridge-main.agents").exists(),
+            !report("bridge-main", SUBAGENTS).exists(),
             "the counter counts processes that died with the old session"
         );
         assert!(
-            !store.join("status/bridge-main.agent.json").exists(),
+            !report("bridge-main", ENGINE).exists(),
+            "the old session's engine said its last word, and the new one writes its own"
+        );
+        assert!(
+            !report("bridge-main", LAUNCH).exists(),
             "the last session's agent exited, and the new box would read `ended` from that"
         );
-        for kept in [
-            "sessions/bridge-main.json",
-            "hook-log/bridge-main.jsonl",
-            "telemetry/bridge-main.jsonl",
-            "status/other-box.json",
-        ] {
-            assert!(store.join(kept).exists(), "{kept} is history, not a claim");
+        for kept in [report("bridge-main", SESSION), report("other-box", TURN)] {
+            assert!(kept.exists(), "{} is history, not a claim", kept.display());
         }
 
         // A box being created for the first time has none of this, and that is not an error.
-        forget_turn_state(&repo, "brand-new");
+        forget_turn_state("brand-new");
     }
 
     // Every argument is quoted: a branch like `feat/auth` or a name with a space must reach the

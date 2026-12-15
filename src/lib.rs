@@ -62,6 +62,7 @@ pub mod reconcile;
 pub mod registry;
 pub mod remotejob;
 pub mod reply;
+pub mod reports;
 pub mod repos;
 pub mod resource_signal;
 pub mod runtime;

@@ -2,7 +2,8 @@
 //!
 //! The three signals the *hooks* write, as the screen observation's attribution test was for the
 //! screen until SKEIN-1523 removed both. The board
-//! reads `<store>/status/<box>.json`, `<store>/sessions/<box>.json` and `<store>/tasks/<box>.json`
+//! reads a box's `turn.json`, `session.json` and `task.json` reports (`skein::reports`, which
+//! only that box can write since SKEIN-1896, but a box's probe can still name the wrong box in one)
 //! and renders each as that box's turn state, its headline and what it is doing. The filename was
 //! the only thing asserting whose they were, and every probe that wrote them resolved that name
 //! through `${SKEIN_BOX:-${SANDBOX_VM_ID:-$(hostname)}}` — a chain that falls through to the
@@ -20,7 +21,6 @@ mod common;
 
 use common::{env_pins, Scratch};
 use std::fs;
-use std::path::Path;
 
 const FLEET: &str = "sigattrib-fleet";
 /// The box the signals are really about, and one they are not.
@@ -33,19 +33,15 @@ const LEGACY: &str = "sigattrib-legacy";
 const SILENT: &str = "sigattrib-silent";
 
 /// Write one signal file exactly as the probe writes it — `box` included, or omitted for a probe
-/// that predates the field.
-fn signal(dir: &Path, kind: &str, filed_as: &str, claims: Option<&str>, body: serde_json::Value) {
-    let d = dir.join(kind);
-    fs::create_dir_all(&d).unwrap();
+/// that predates the field — into the reports of the box it is filed as.
+fn signal(file: &str, filed_as: &str, claims: Option<&str>, body: serde_json::Value) {
+    let path = skein::reports::report(filed_as, file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut v = body;
     if let Some(b) = claims {
         v["box"] = serde_json::Value::String(b.to_string());
     }
-    fs::write(
-        d.join(format!("{filed_as}.json")),
-        serde_json::to_string(&v).unwrap(),
-    )
-    .unwrap();
+    fs::write(path, serde_json::to_string(&v).unwrap()).unwrap();
 }
 
 #[test]
@@ -53,7 +49,8 @@ fn the_board_will_not_show_one_boxs_hook_signals_as_another_boxs_row() {
     let root = Scratch::boxes("skein-sigattrib");
 
     // The fixture recipe: the registry names the boxes, the placements make them the fleet's, and
-    // one repo, `sigattrib`, owns them all, so its store is where their signals are read from.
+    // one repo, `sigattrib`, owns them all, so its store is where their registry rows are read
+    // from. Their signals are in each box's own reports (SKEIN-1896).
     // Bound after `root`, so every variable stops naming it before the directory goes.
     let mut pins = env_pins();
     pins.set("SKEIN_HOME", root.join("skein"))
@@ -67,7 +64,7 @@ fn the_board_will_not_show_one_boxs_hook_signals_as_another_boxs_row() {
     // rather than as a state that happens to match.
     let rows: Vec<String> = [OWNER, OTHER, LEGACY, SILENT]
         .iter()
-        .map(|n| format!(r#""{n}":{{"branch":"main","dir":"/nowhere","lastSeen":"1"}}"#))
+        .map(|n| format!(r#""{n}":{{"branch":"main","lastSeen":"1"}}"#))
         .collect();
     fs::write(&reg, format!("{{{}}}", rows.join(","))).unwrap();
     common::register_store(&root, &["sigattrib"]);
@@ -103,22 +100,19 @@ fn the_board_will_not_show_one_boxs_hook_signals_as_another_boxs_row() {
         (LEGACY, None),       // a probe that cannot say
     ] {
         signal(
-            &root,
-            "status",
+            skein::reports::TURN,
             filed_as,
             claims,
             serde_json::json!({"status": "working", "detail": "API error: rate limit", "ts": now}),
         );
         signal(
-            &root,
-            "sessions",
+            skein::reports::SESSION,
             filed_as,
             claims,
             serde_json::json!({"ts": now, "kind": "stop", "lastMessage": head, "prompt": ""}),
         );
         signal(
-            &root,
-            "tasks",
+            skein::reports::TASK,
             filed_as,
             claims,
             serde_json::json!({"task": doing}),

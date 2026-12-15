@@ -392,24 +392,23 @@ jq_will_run() {
 }
 
 # **The agent session this box's engine names now**, or nothing (SKEIN-1951): the `session` of the
-# box's engine signal, `<store>/status/<box>.mod.json`, which the plugin's attention module writes
-# and moves to the new session at a `/clear` or a resume (`keep`). What an envelope's `session`
-# is stamped from, by both shims below and by skein-mcp (`--live-session`), because it is what the
-# host judges an answer late against (`transcript::session_ended`): stamped from anything else, the
-# two can disagree. `CLAUDE_CODE_SESSION_ID` was that source, and it is fixed when a process
-# starts, so skein-mcp, started once with the CLI, went on naming the session a `/clear` had ended.
-# The store and the box are box-self.sh's answer, as they are for the module that writes the file;
-# nothing is printed where either is unknown, or the file is not the mod's for this box, and then
-# the envelope names no session, and no answer to it is late for its session's sake.
+# box's engine signal, `mod.json` in its own reports (SKEIN-1896), which the plugin's attention
+# module writes and moves to the new session at a `/clear` or a resume (`keep`). What an envelope's
+# `session` is stamped from, by both shims below and by skein-mcp (`--live-session`), because it is
+# what the host judges an answer late against (`transcript::session_ended`): stamped from anything
+# else, the two can disagree. `CLAUDE_CODE_SESSION_ID` was that source, and it is fixed when a
+# process starts, so skein-mcp, started once with the CLI, went on naming the session a `/clear` had
+# ended. The reports and the box are box-self.sh's answer, as they are for the module that writes
+# the file; nothing is printed where either is unknown, or the file is not the mod's for this box,
+# and then the envelope names no session, and no answer to it is late for its session's sake.
 live_session() (
   self="${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/box-self.sh"
   [ -r "$self" ] && . "$self" 2>/dev/null || exit 0
-  root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-  store="$(skein_box_store "$root")" && name="$(skein_box_name)" || exit 0
+  reports="$(skein_box_reports)" && name="$(skein_box_name)" || exit 0
   jq -r --arg box "$name" \
     'select(.from == "mod" and .box == $box) | .session // empty
       | select(type == "string" and test("^[A-Za-z0-9_-]{1,128}$"))' \
-    "$store/status/$name.mod.json" 2>/dev/null || true
+    "$reports/mod.json" 2>/dev/null || true
 )
 
 if [ "${1-}" = "--live-session" ]; then
@@ -2356,6 +2355,16 @@ unset asking drop
 outbox="${SKEIN_FLEET_ROOT:-/boxes}/.skein/outbox/$box"
 mkdir -p "$outbox" 2>/dev/null || true
 
+# --- This box's reports (SKEIN-1896) -------------------------------------------------------------
+#
+# `<fleet root>/.skein/reports/<box>/` is where the box writes what it says about itself: its turn
+# state, its engine's word, what became of its agent's process, its last words and its task
+# (`src/reports.rs`). They were in the repo's store, which every box of the repo can write, so any
+# box could set another's row on the board. Made here, for every box, for the outbox's reasons, and
+# covered and bound back below the same way.
+reports="${SKEIN_FLEET_ROOT:-/boxes}/.skein/reports/$box"
+mkdir -p "$reports" 2>/dev/null || true
+
 # --- One box cannot see another's files ----------------------------------------------------------
 #
 # Measured on this fleet, from inside a box, before any of this existed:
@@ -2519,7 +2528,7 @@ SKEIN_ANCESTOR_MOUNTS
   done
   unset drop
 
-  # --- the outbox: every box's hidden, this box's own bound back writable (SKEIN-1517) ----------
+  # --- the outbox and the reports: every box's hidden, this box's own bound back writable --------
   #
   # Unlike the drop-boxes above, whose queue roots every box can READ, no box sees another box's
   # outbox at all: a tmpfs covers `.skein/outbox`, this box's own directory is bound back over it,
@@ -2530,13 +2539,18 @@ SKEIN_ANCESTOR_MOUNTS
   # The box's own directory is bound only when it is a directory and not a link. bwrap follows a
   # link in a bind's source, so a link planted at `outbox/<box>` would bind its target, which could
   # be anything under `.skein`, writable into the box.
-  outbox_root="$fleet_root_dir/.skein/outbox"
-  if [ -d "$outbox_root" ]; then
-    binds+=(--tmpfs "$outbox_root")
-    [ -d "$outbox" ] && [ ! -L "$outbox" ] && binds+=(--bind "$outbox" "$outbox")
-    binds+=(--remount-ro "$outbox_root")
-  fi
-  unset outbox_root
+  #
+  # The box's reports are kept apart the same way, and for the same reason the other way round:
+  # what a box writes there is what the board shows of it (SKEIN-1896).
+  for own in "$outbox" "$reports"; do
+    own_root="${own%/*}"
+    if [ -d "$own_root" ]; then
+      binds+=(--tmpfs "$own_root")
+      [ -d "$own" ] && [ ! -L "$own" ] && binds+=(--bind "$own" "$own")
+      binds+=(--remount-ro "$own_root")
+    fi
+  done
+  unset own own_root
 
   binds+=(--bind "$root" "$root")
   # The state parent is a separate mount (the host's `~/.skein/boxes`), so it needs its own cover.
@@ -2656,7 +2670,7 @@ SKEIN_MOUNTS
   fi
   unset fleet_root_dir state_parent fleet_mount owned skip
 fi
-unset drop_boxes outbox
+unset drop_boxes outbox reports
 # Which store is this box's, recorded where every script skein ships into the box looks first
 # (`skein_box_store` in box-self.sh, SKEIN-1174): the checkout's git directory, beside the kit's
 # own markers there. Every one of them used to work it out from `.claude/skein` instead, and a repo
@@ -2716,8 +2730,8 @@ unset repo_cache_at repo_cache
 # **Where: `<fleet root>/.repo-tools/<repo id>`.** On the fleet's disk, the file system the box
 # roots and their checkouts are on (measured: one device number), so a toolchain unpacks at local
 # disk speed. Under the fleet root and not under `.skein`: `.skein` is skein's own, read-only in
-# every box but for the drop-boxes and the outbox above, and a box-writable directory inside it
-# would be a hole in that rule. A name that begins with a dot, because nothing that lists the fleet
+# every box but for the drop-boxes, the outbox and the reports above, and a box-writable directory
+# inside it would be a hole in that rule. A name that begins with a dot, because nothing that lists the fleet
 # root takes one for a box (`util::valid_name` refuses a box named so). A covered box sees none of
 # it, since the fleet root is under a tmpfs above; this one area is bound back. An uncovered box
 # sees the fleet root whole, every repo's area with it, as it already sees every other box.

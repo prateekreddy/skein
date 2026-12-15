@@ -11,7 +11,6 @@
 //! inbox no box can write.
 
 use crate::registry::all_stores;
-use crate::registry::parse_registry;
 use crate::registry::Sandbox;
 use crate::util::Name;
 use chrono::Utc;
@@ -287,10 +286,13 @@ pub fn attribution(m: &Message) -> String {
 /// own repo's `<store>/mailbox/`, so a single store would miss other repos' messages).
 pub fn load_mailbox() -> Vec<Message> {
     let mut out = Vec::new();
+    // Every box's own registry entry, never a store's `sandboxes.json`, which any box of the repo
+    // can write (SKEIN-1948).
+    let registry = crate::registry::all_sandboxes();
     for store in all_stores() {
         let mut found = Vec::new();
         read_into(&store.join("mailbox"), "box", &mut found);
-        mark_recipients_gone(&mut found, &sandboxes_in(&store));
+        mark_recipients_gone(&mut found, &registry);
         out.extend(found);
     }
     // And what skein wrote, which lives per box under a directory no box can write. Read second and
@@ -313,7 +315,9 @@ pub fn load_mailbox() -> Vec<Message> {
 /// modification time, in every repo's shared mailbox and every box's inbox — taken without reading
 /// a message (SKEIN-1523). It moves when a message arrives, goes, or is written again (a box's
 /// "seen by" mark), so the event stream can tell a page with the mailbox open to read it again,
-/// in place of the page reading every message every five seconds.
+/// in place of the page reading every message every five seconds. And the boxes the registry has,
+/// by name: a box that goes marks the messages to it as to a box that no longer exists, with no
+/// message file changing ([`Message::recipient_gone`]).
 ///
 /// `symlink_metadata`, so a link a box planted is fingerprinted as the link and never followed.
 pub fn mark() -> u64 {
@@ -350,17 +354,29 @@ pub fn mark() -> u64 {
     seen.sort();
     let mut h = std::collections::hash_map::DefaultHasher::new();
     seen.hash(&mut h);
+    // The boxes `registry::all_sandboxes` lists, by their reports directories' names, without
+    // reading the entry each holds.
+    let mut boxes: Vec<std::ffi::OsString> = fs::read_dir(crate::reports::reports_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    boxes.sort();
+    boxes.hash(&mut h);
     h.finish()
 }
 
-/// Flag each message addressed to one box the store's registry no longer has ([`Message::recipient_gone`]).
+/// Flag each message addressed to one box the registry no longer has ([`Message::recipient_gone`]):
+/// every box with reports of its own (`registry::all_sandboxes`), so one the launcher started and
+/// nothing has destroyed.
 ///
 /// The addresses a box could once write and no reader delivers now (`broadcast`, `all-projects`,
 /// `project:<id>`, SKEIN-1618) name no box, so they are not flagged: `mailbox.sh prune` removes
 /// such a message with age, which is the opposite of what this flag says.
 ///
-/// Says nothing when the registry is empty: [`sandboxes_in`] reads an unreadable registry as empty,
-/// and "every box is gone" read off a file that could not be read would flag every message there.
+/// Says nothing when the registry is empty: an unreadable reports directory reads as no boxes,
+/// and "every box is gone" read off a directory that could not be read would flag every message.
 /// The same rule as `mailbox.sh`'s `recipient_gone`.
 fn mark_recipients_gone(messages: &mut [Message], registry: &BTreeMap<String, Sandbox>) {
     for m in messages {
@@ -1214,24 +1230,6 @@ pub fn send_message(to: &str, kind: &str, body: &str) -> Result<(), String> {
     }
 }
 
-/// Read one store's box registry (`sandboxes.json`) as a map, ignoring any read/parse error
-/// (fail-soft — a store with no registry, or a stale one, just yields no matches).
-///
-/// **Read-only, and checked against SKEIN-359's rule rather than assumed.** Reading unreadable as
-/// empty is only a loss when what it hands back is written to the same file, and this map cannot
-/// be: [`Sandbox`] derives `Deserialize` and not `Serialize`, so the compiler holds that property
-/// rather than this comment. `sandboxes.json` is written by `sandbox-bootstrap.sh` from inside the
-/// box; skein only ever reads it. Its callers — [`load_mailbox`], and `registry::all_sandboxes` /
-/// `registry::registry_entry_for_box` — ask it which boxes a store registers and nothing else.
-pub(crate) fn sandboxes_in(store: &Path) -> BTreeMap<String, Sandbox> {
-    // Box-written, so read as one (SKEIN-1318): a link here would otherwise be followed.
-    crate::boxfile::read_text(&store.join("sandboxes.json"), MESSAGE_CAP)
-        .ok()
-        .and_then(|data| parse_registry(&data).ok())
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -1251,11 +1249,10 @@ mod tests {
         // refuses a broadcast on its own and this test could not fail.
         let store = home.join("store");
         std::fs::create_dir_all(&store).unwrap();
-        std::fs::write(
-            store.join("sandboxes.json"),
-            r#"{"web-main":{"at":"x"},"other-box":{"at":"x"}}"#,
-        )
-        .unwrap();
+        std::fs::write(store.join("sandboxes.json"), "{}").unwrap();
+        for name in ["web-main", "other-box"] {
+            std::fs::create_dir_all(crate::reports::box_reports_dir(name)).unwrap();
+        }
         crate::testutil::register_store(&store, &["web", "other"]);
         // The control: a broadcast here does reach both boxes.
         super::send_message("broadcast", "note", "control").unwrap();
@@ -1280,8 +1277,9 @@ mod tests {
     ///
     /// Made to fail by: the shared mailbox left out (a box's message arrives unseen), the box
     /// inboxes left out (skein's own message arrives unseen), the size or the time left out of
-    /// the fingerprint (a "seen by" mark rewritten at the same name is unseen), and a mark that
-    /// moves on every look (the same mailbox twice is news).
+    /// the fingerprint (a "seen by" mark rewritten at the same name is unseen), the registry's
+    /// boxes left out (a recipient going is unseen), and a mark that moves on every look (the same
+    /// mailbox twice is news).
     #[test]
     fn the_mailbox_mark_moves_when_a_message_arrives_changes_or_goes() {
         let _g = crate::testutil::env_lock();
@@ -1322,7 +1320,23 @@ mod tests {
             "skein's own message arrived and the mark did not move"
         );
         std::fs::remove_file(&msg).unwrap();
-        assert_ne!(mark(), yours, "a message went and the mark did not move");
+        let gone = mark();
+        assert_ne!(gone, yours, "a message went and the mark did not move");
+        // A box the registry has comes and goes: the messages to it are marked as to a box that
+        // no longer exists, or no longer so, with no message file changing.
+        let reports = std::path::PathBuf::from(crate::reports::reports_dir()).join("web-other");
+        std::fs::create_dir_all(&reports).unwrap();
+        let there = mark();
+        assert_ne!(
+            there, gone,
+            "a box arrived in the registry and the mark did not move"
+        );
+        std::fs::remove_dir_all(&reports).unwrap();
+        assert_eq!(
+            mark(),
+            gone,
+            "a box went from the registry and the mark did not move back"
+        );
     }
 
     /// **A name that would climb out of the state directory is refused where it enters**
@@ -1369,6 +1383,9 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &home);
+        // The registry is each box's reports, under the fleet root (SKEIN-1948).
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         crate::testutil::placed("web-main");
 
         // What a box can write, claiming to be skein.
@@ -1437,6 +1454,8 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
+        // The registry is each box's reports, under the fleet root (SKEIN-1948).
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         let store = home.join("store");
         std::fs::create_dir_all(store.join("mailbox")).unwrap();
         let _ = save_repos(&[Repo {
@@ -2246,8 +2265,10 @@ mod tests {
             serde_json::from_str(r#"{"from":"boxA","to":"boxB","body":"x"}"#).unwrap(),
             serde_json::from_str(r#"{"from":"boxA","to":"broadcast","body":"x"}"#).unwrap(),
         ];
-        let registry = sandboxes_in(&store);
-        assert_eq!(registry.len(), 2, "the fixture registry reads");
+        let registry: BTreeMap<String, Sandbox> = ["boxA", "boxB"]
+            .into_iter()
+            .map(|name| (name.to_string(), Sandbox::default()))
+            .collect();
         mark_recipients_gone(&mut msgs, &registry);
         assert_eq!(
             msgs.iter().map(|m| m.recipient_gone).collect::<Vec<_>>(),
@@ -2558,9 +2579,9 @@ mod tests {
 
     /// **The box registry is only ever read, so reading an unreadable one as empty loses nothing.**
     ///
-    /// SKEIN-359 lists [`sandboxes_in`] for completeness, and this is the check behind that
+    /// SKEIN-359 lists the registry's read for completeness, and this is the check behind that
     /// listing rather than a promise about it. The loss the item is about needs a *write* of what
-    /// the lossy read handed back, and there is no such write: `sandboxes.json` is written by
+    /// the lossy read handed back, and there is no such write: each entry is written by
     /// `sandbox-bootstrap.sh` from inside the box, and [`Sandbox`] cannot be serialized, so this
     /// map cannot be turned back into that file at all. Asked of the compiler: an inherent
     /// constant that exists only where `Sandbox: Serialize` is chosen over the trait's `false`
@@ -2581,18 +2602,22 @@ mod tests {
         assert!(
             !Probe::<crate::registry::Sandbox>::SERIALIZES,
             "`Sandbox` can now be serialized. Something may write the box registry back, and the \
-             lossy read in `sandboxes_in` — which answers `no boxes` for a file it merely could \
-             not parse — becomes a way to destroy it"
+             lossy read in `registry::all_sandboxes` — which answers an empty entry for a file it \
+             merely could not parse — becomes a way to destroy it"
         );
 
+        let _g = env_lock();
         let home = tempdir();
-        let store = home.join("store");
-        fs::create_dir_all(&store).unwrap();
-        let registry = store.join("sandboxes.json");
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        fs::create_dir_all(crate::reports::box_reports_dir("web-main")).unwrap();
+        let registry = crate::reports::report("web-main", crate::reports::REGISTRY);
         fs::write(&registry, b"").unwrap();
+        let read = crate::registry::all_sandboxes();
         assert!(
-            sandboxes_in(&store).is_empty(),
-            "an unreadable registry has to yield no matches rather than an error on the sweep"
+            read.get("web-main").is_some_and(|entry| entry.branch.is_empty()),
+            "an unreadable entry has to yield an empty one rather than an error on the sweep: {read:?}"
         );
         assert_eq!(
             fs::read(&registry).unwrap(),

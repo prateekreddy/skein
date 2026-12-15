@@ -9,6 +9,11 @@
 # nothing, every time. Same root cause box-diff.sh solves for the diff shortstat: only an
 # in-box hook can see the box's own private state, so it has to copy it OUT to the mount the host can
 # read. Wired from the Stop hook, alongside box-diff.sh. Fail-soft; prints nothing to stdout.
+#
+# Two copies (SKEIN-1948). The one skein reads is in the box's own reports, which no other box can
+# write: the repo's store is writable by every box of the repo, so a journal read from there was one
+# any of them could have put words in. The store keeps its copy as the repo's record of past runs,
+# for the agents of the repo to read; skein reads nothing from it.
 set -uo pipefail
 
 cwd="${CLAUDE_PROJECT_DIR:-$PWD}"
@@ -35,5 +40,10 @@ mkdir -p "$dir" 2>/dev/null || exit 0
 # delist_box/destroy_box's per-box cleanup (status/launch files only) — keep it that way.
 cp -f "$journal" "$dir/$vmid.md.tmp" 2>/dev/null && mv "$dir/$vmid.md.tmp" "$dir/$vmid.md" \
   || rm -f "$dir/$vmid.md.tmp" 2>/dev/null
+
+# The copy skein reads: only the tail, since the board shows no more than the last forty lines.
+own="$(skein_box_reports)" || exit 0
+tail -n 200 "$journal" >"$own/.journal.tmp" 2>/dev/null && mv "$own/.journal.tmp" "$own/journal.md" 2>/dev/null \
+  || rm -f "$own/.journal.tmp" 2>/dev/null
 
 exit 0
