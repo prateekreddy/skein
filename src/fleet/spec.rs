@@ -203,6 +203,7 @@ impl BoxSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::*;
 
     fn spec(privileged: bool, mounts: &str) -> BoxSpec {
         BoxSpec {
@@ -250,6 +251,12 @@ mod tests {
     /// passing a privileged flag the spec did not compute its exposure from.
     #[test]
     fn the_rendered_start_carries_the_notice_and_the_inputs_it_came_from() {
+        // `render` names the launcher under the fleet root, which a test must pin.
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
         let name = Name::new("web-main").unwrap();
         let loose = spec(false, "").render(&name, "skein-shell", "exec bash -l");
         assert!(loose.contains("SKEIN_BOX_PRIVILEGED='0' "), "{loose}");
