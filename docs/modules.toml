@@ -345,6 +345,11 @@ depends_on = []
 # `github` to ask; `config` and `util` for the file it keeps what it read in.
 depends_on = ["config", "gitgate", "github", "repos", "util"]
 
+[current.claims]
+# Where a box's claims on shared files are kept (SKEIN-1873). `util` alone, for the fleet root, as
+# for `ports`: nothing here reads a claim, so there is nothing else to depend on.
+depends_on = ["util"]
+
 [current.config]
 # `fence` for one name: the machine a switch's refusal names (`holds_refusal`) is the one the
 # take-over page shows. `fence` reaches only `util`, so no cycle forms.
@@ -429,6 +434,9 @@ depends_on = [
   # `boxfile` for `realign_transcript`, which copies out of a box's `claude-projects/` and must not
   # follow a link the box put there (SKEIN-1253).
   "boxfile",
+  # `claims` for one path, as for `ports`: the box's shared-file claim drop-box, removed with the
+  # box (`disk::box_side_state`), and `.skein/claims` known as skein's own (SKEIN-1873).
+  "claims",
   "config",
   "dockerd",
   # `fence` for one call: `start_box` refuses on a fleet that does not own the volume (SKEIN-1539).

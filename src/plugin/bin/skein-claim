@@ -8,13 +8,13 @@
 # wins, so two boxes editing one file each lose the other's work without a word. The claim is
 # advisory: it stops nothing, it lets a box that asks first find out.
 #
-# **A claim is a file in this box's own jobs drop-box**, `<fleet root>/.skein/jobs/requests/<box>/
-# claims/<key>`, the shape `skein-port` uses for ports (SKEIN-1872). The launcher binds that directory
+# **A claim is a file in this box's own claims drop-box**, `<fleet root>/.skein/claims/requests/<box>/
+# <key>` (`src/claims.rs`), the shape `skein-port` uses for ports. The launcher binds that directory
 # read-write into this box alone and every other box sees it read-only, so the holder named is the
-# directory the claim is in, which no box can write in another's name. `~/shared` itself would not
-# do: every box can write there, so a claim file beside the target could be written, removed or
-# renamed by any box under any name. skein-server reads only `<id>.json` files in a drop-box
-# (`jobs::read_requests`), so a `claims/` directory beside them is not a job.
+# directory the claim is in, which no box can write in another's name. A destroy removes the box's
+# claims with it (`fleet::disk`'s `box_side_state`). `~/shared` itself would not do: every box can
+# write there, so a claim file beside the target could be written, removed or renamed by any box
+# under any name.
 #
 # The key is a hash of the path with every link resolved, so `~/shared/notes.md` and the same file
 # by its host path are one claim; the file holds that path, to say which file a claim is on.
@@ -29,8 +29,8 @@
 # lock is one kernel's and every box of the fleet sees it; the claim never depends on whether a
 # lock taken on `~/shared` reaches another box.
 #
-# With no drop-box (outside a box, or a box whose launcher made none), it still names any box that
-# holds the path, and says on stderr that it kept no claim.
+# With no drop-box it can write (outside a box, or a box whose launcher made none), it still names
+# any box that holds the path, and says on stderr that it kept no claim.
 import fcntl
 import hashlib
 import json
@@ -62,7 +62,7 @@ def holders(requests, name, now):
         return out
     for box in boxes:
         try:
-            age = now - os.lstat(os.path.join(requests, box, "claims", name)).st_mtime
+            age = now - os.lstat(os.path.join(requests, box, name)).st_mtime
         except OSError:
             continue
         if age < HOLD_SECONDS:
@@ -80,14 +80,11 @@ def main(argv):
     path = os.path.realpath(argv[0])
     name = key(path)
     me = os.environ.get("SKEIN_BOX", "")
-    requests = os.path.join(os.environ.get("SKEIN_FLEET_ROOT") or "/boxes", ".skein", "jobs", "requests")
-    mine = os.path.join(requests, me, "claims") if me else ""
-    if mine and os.path.isdir(os.path.dirname(mine)):
-        try:
-            os.makedirs(mine, exist_ok=True)
-        except OSError:
-            mine = ""
-    else:
+    requests = os.path.join(os.environ.get("SKEIN_FLEET_ROOT") or "/boxes", ".skein", "claims", "requests")
+    # Only the launcher makes the drop-box, outside the box: one made here would be under the
+    # read-only queue root, so it could only fail, or, outside a box, be in nobody's name.
+    mine = os.path.join(requests, me) if me else ""
+    if not (mine and os.path.isdir(mine)):
         mine = ""
 
     if release:
@@ -96,6 +93,10 @@ def main(argv):
                 os.unlink(os.path.join(mine, name))
             except FileNotFoundError:
                 pass
+            except OSError:
+                # Another box's drop-box, named through `$SKEIN_BOX`: the mount refuses.
+                say(f"this box cannot release a claim it does not hold on {path}.")
+                return 1
         print(f"released {path}")
         return 0
 
@@ -116,11 +117,16 @@ def main(argv):
         )
         return 1
 
+    if mine:
+        try:
+            with open(os.path.join(mine, name), "w") as f:
+                json.dump({"path": path, "box": me, "pid": os.getppid()}, f)
+        except OSError:
+            # Another box's drop-box, named through `$SKEIN_BOX`: the mount refuses the write.
+            mine = ""
     if not mine:
-        say(f"this box has no jobs drop-box, so no claim on {path} is kept: other boxes will not see one.")
+        say(f"this box has no claims drop-box it can write, so no claim on {path} is kept: other boxes will not see one.")
         return 0
-    with open(os.path.join(mine, name), "w") as f:
-        json.dump({"path": path, "box": me, "pid": os.getppid()}, f)
     # This box's own claims that have run out go, so the drop-box does not grow.
     for other in os.listdir(mine):
         p = os.path.join(mine, other)

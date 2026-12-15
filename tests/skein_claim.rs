@@ -1,5 +1,5 @@
 //! The shared-file claim, `skein-claim` (SKEIN-1873), run as a box runs it: the shipped bytes, by
-//! `python3`, against a scratch fleet's jobs drop-boxes.
+//! `python3`, against a scratch fleet's claims drop-boxes (`src/claims.rs`).
 //!
 //! `~/shared` is one directory for every box of a repo and the last write wins, so two boxes
 //! editing one file lose each other's work. These tests hold the claim to the item's bar: two boxes
@@ -17,14 +17,16 @@ use std::process::{Command, Output};
 use std::time::{Duration, SystemTime};
 
 const HELPER: &str = include_str!("../src/plugin/bin/skein-claim");
+/// The claims queue under the scratch fleet root, as `claims::box_requests_dir` spells it.
+const QUEUE: &str = "fleet/.skein/claims/requests";
 
-/// A fleet whose boxes each have the jobs drop-box the launcher makes for every box, and a shared
+/// A fleet whose boxes each have the claims drop-box the launcher makes for every box, and a shared
 /// file for them to edit.
 fn fleet(prefix: &str, boxes: &[&str]) -> Scratch {
     let dir = Scratch::temp(prefix);
     fs::write(dir.path().join("skein-claim"), HELPER).unwrap();
     for b in boxes {
-        fs::create_dir_all(dir.path().join("fleet/.skein/jobs/requests").join(b)).unwrap();
+        fs::create_dir_all(dir.path().join(QUEUE).join(b)).unwrap();
     }
     fs::create_dir_all(dir.path().join("shared")).unwrap();
     fs::write(dir.path().join("shared/notes.md"), "notes\n").unwrap();
@@ -134,7 +136,7 @@ fn a_claim_an_hour_old_holds_nothing() {
     let file = file.to_str().unwrap();
 
     assert!(claim(dir.path(), "a", &[file]).status.success());
-    let claims = dir.path().join("fleet/.skein/jobs/requests/a/claims");
+    let claims = dir.path().join(QUEUE).join("a");
     let entries: Vec<_> = fs::read_dir(&claims).unwrap().collect();
     assert_eq!(
         entries.len(),

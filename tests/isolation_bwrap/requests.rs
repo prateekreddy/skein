@@ -507,7 +507,7 @@ SKEIN_BOX=other-main python3 "$2" "$4" 2>&1"#,
 /// from inside the namespace, writes a file into each and runs the shipped `skein-job`, then reads
 /// what landed back from outside.
 ///
-/// What it proves: the launcher makes the five drop-boxes for a privileged box, and with the
+/// What it proves: the launcher makes the six drop-boxes for a privileged box, and with the
 /// privileged box's mounts as that block builds them each is writable from inside. What it does not:
 /// the binds the launcher adds after the block (the depot, the toolchain and the browsers, each
 /// read-only and none under `requests/`), and the real sandbox's own mounts under the fleet root.
@@ -524,7 +524,7 @@ fn the_workshop_box_gets_its_drop_boxes_and_can_file_into_them() {
         );
     }
     let fleet = Fleet::make("workshop-drops");
-    let queues = ["substrate", "gitgate", "asks", "jobs", "ports"];
+    let queues = ["substrate", "gitgate", "asks", "jobs", "ports", "claims"];
     let drop = |queue: &str| {
         fleet
             .fleet_root
