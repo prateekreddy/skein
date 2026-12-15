@@ -468,22 +468,19 @@ pub fn question(box_name: &str, id: &str) -> Option<Ask> {
     copied_questions(box_name).into_iter().find(|a| a.id == id)
 }
 
-/// **Copy what is new in one box's outbox**, first moving any question it filed the old way, and
-/// judging each envelope as a question: refused with its reason when it is not one, or when the box
-/// already has [`CAP`] waiting. Returns how many envelopes were new.
+/// **Copy what is new in one box's outbox, questions alone**: first moving any question it filed
+/// the old way, then judging each question envelope, and each withdrawal of a question: refused
+/// with its reason when it is not one, or when the box already has [`CAP`] waiting. Every other
+/// envelope is left for the pass that judges every kind (`inbox::copy_box`), which runs on the
+/// outbox tick; this one is for a reader that wants a question filed since that tick now. Returns
+/// how many envelopes were new.
 pub fn copy_box(box_name: &crate::util::Name) -> Result<usize, String> {
     carry_old_questions(box_name);
     let name = box_name.as_str();
-    let mut waiting = None;
-    let pass = crate::outbox::copy_box(box_name, |env| {
-        // Counted once, inside the copy lock, and then kept as this pass takes more.
-        let n = waiting.get_or_insert_with(|| {
-            copied_questions(name)
-                .iter()
-                .filter(|a| !decided(name, &a.id) && crate::outbox::ended(name, &a.id).is_none())
-                .count()
-        });
-        judge(name, env, n)
+    let mut judge = Judge::default();
+    let pass = crate::outbox::copy_box(box_name, |env| match reads(name, env) {
+        true => judge.judge(name, env),
+        false => Ok(crate::outbox::Take::NotMine),
     })?;
     for id in pass.rewritten {
         tell_rewrite(box_name, &id);
@@ -498,11 +495,50 @@ pub fn copy_box(box_name: &crate::util::Name) -> Result<usize, String> {
     Ok(pass.copied)
 }
 
+/// Whether this module judges `env`: a question, or a withdrawal of a question skein holds.
+pub fn reads(name: &str, env: &crate::outbox::Envelope) -> bool {
+    match env.kind.as_str() {
+        "question" => true,
+        "withdraw" => env
+            .withdraws
+            .as_deref()
+            .and_then(|t| crate::outbox::kind_of(name, t))
+            .is_some_and(|k| k == "question"),
+        _ => false,
+    }
+}
+
+/// The judge of one box's question envelopes over one pass, which counts the questions that wait
+/// (the cap) once, inside the copy lock, and keeps the count as the pass takes more and ends some.
+#[derive(Default)]
+pub struct Judge {
+    waiting: Option<usize>,
+}
+
+impl Judge {
+    /// Judge one envelope of box `name`'s: a question, or a withdrawal of anything that is not
+    /// another kind's, which is refused when it names nothing skein holds.
+    pub fn judge(
+        &mut self,
+        name: &str,
+        env: &crate::outbox::Envelope,
+    ) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
+        let n = self.waiting.get_or_insert_with(|| {
+            copied_questions(name)
+                .iter()
+                .filter(|a| !decided(name, &a.id) && crate::outbox::ended(name, &a.id).is_none())
+                .count()
+        });
+        judge(name, env, n)
+    }
+}
+
 /// When the request an envelope of this box's asked has its final answer, or `None` while one may
 /// still come: a question when the owner answered or dismissed it, or when the box withdrew or
-/// replaced it; a withdrawal skein took when it took it. A question merely `received` is not
-/// settled. An envelope skein refused is settled by `crate::outbox` itself.
-fn settled(name: &str, env: &crate::outbox::Envelope) -> Option<String> {
+/// replaced it; a withdrawal skein took, of a request of any kind, when it took it. A question
+/// merely `received` is not settled. An envelope skein refused is settled by `crate::outbox`
+/// itself.
+pub fn settled(name: &str, env: &crate::outbox::Envelope) -> Option<String> {
     match env.kind.as_str() {
         "question" => decision(name, &env.id)
             .map(|d| d.decided)
@@ -616,7 +652,7 @@ fn judge_withdrawal(
 /// replace the request's own answer, and the box would lose `received` or the owner's words.
 /// Marked told only once the note is written, so a note that could not be written is tried again
 /// on the next pass.
-fn tell_rewrite(box_name: &crate::util::Name, id: &str) {
+pub fn tell_rewrite(box_name: &crate::util::Name, id: &str) {
     let said = crate::mailbox::send_message(box_name.as_str(), REWRITTEN_KIND, &rewrite_note(id))
         .and_then(|()| crate::outbox::told_rewrite(box_name, id));
     if let Err(e) = said {
@@ -639,6 +675,17 @@ pub fn rewrite_note(id: &str) -> String {
 /// [`copy_box`] for every box with an outbox, or a question still in its old drop-box. Each with how
 /// many envelopes were new, or why it could not be read.
 pub fn copy_every_box() -> Vec<(crate::util::Name, Result<usize, String>)> {
+    asking_boxes()
+        .into_iter()
+        .map(|name| {
+            let copied = copy_box(&name);
+            (name, copied)
+        })
+        .collect()
+}
+
+/// Every box with an outbox, or with an old drop-box a running box may still file into.
+pub fn asking_boxes() -> Vec<crate::util::Name> {
     let mut boxes = crate::outbox::outbox_boxes();
     boxes.extend(crate::outbox::box_dirs(std::path::Path::new(
         &requests_dir(),
@@ -646,12 +693,6 @@ pub fn copy_every_box() -> Vec<(crate::util::Name, Result<usize, String>)> {
     boxes.sort();
     boxes.dedup();
     boxes
-        .into_iter()
-        .map(|name| {
-            let copied = copy_box(&name);
-            (name, copied)
-        })
-        .collect()
 }
 
 /// **The one-time move of a box's questions from its old drop-box into its outbox** (SKEIN-1517).
@@ -661,8 +702,9 @@ pub fn copy_every_box() -> Vec<(crate::util::Name, Result<usize, String>)> {
 /// Each question found there is written into the box's outbox as the envelope the tool would now
 /// write, and the old file is removed, so the copy reads it like any other. Answered ones move too:
 /// the owner's answer is kept on the host by id and still answers it. The `permission/` and `rule/`
-/// directories beside them are not this slice's and stay.
-fn carry_old_questions(box_name: &crate::util::Name) {
+/// directories beside them are carried by their own kinds (`permask::carry_old_prompts`,
+/// `box_rules::carry_old_asks`).
+pub fn carry_old_questions(box_name: &crate::util::Name) {
     let old = std::path::PathBuf::from(box_requests_dir(box_name.as_str()));
     let (read, _) = crate::boxfile::drop_box_dir(&old, crate::boxfile::DROP_BOX_CAP);
     for (file, text) in read {

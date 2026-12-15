@@ -23,8 +23,9 @@
 //! is deleted, and skein's copy kept ([`delete_settled`], §5 of the design).
 //!
 //! This module knows envelopes and nothing of any kind: what a question must hold, and what it is
-//! answered, is `asks`'s ([`copy_box`] takes the judge), which keeps this one out of the modules
-//! that kinds depend on.
+//! answered, is `asks`'s, a permission prompt `permask`'s and a rule ask `box_rules`'s
+//! ([`copy_box`] takes the judge, and `inbox::copy_box` is the one that judges every kind), which
+//! keeps this one out of the modules that kinds depend on.
 
 use crate::util::Name;
 use std::path::{Path, PathBuf};
@@ -264,6 +265,20 @@ pub fn copied(box_name: &str) -> Vec<Copied> {
         .collect()
 }
 
+/// The kind of the request `id` skein copied from this box and took, or `None` when it holds none
+/// by that id: what a withdrawal of it is judged as.
+pub fn kind_of(box_name: &str, id: &str) -> Option<String> {
+    if !crate::util::valid_name(box_name) || !id_is_nameable(id) {
+        return None;
+    }
+    let dir = copies_dir(box_name);
+    if dir.join(format!("{id}.refused")).exists() {
+        return None;
+    }
+    let text = std::fs::read_to_string(dir.join(format!("{id}.json"))).ok()?;
+    read_envelope(id, &text).ok().map(|e| e.kind)
+}
+
 /// Every envelope skein refused from this box: its id, why, and when.
 pub fn refused(box_name: &str) -> Vec<(String, Refusal, String)> {
     held(box_name)
@@ -307,6 +322,11 @@ pub enum Take {
     /// waiting, or a withdrawal. skein records the end beside its copy of that request
     /// ([`ended`]), as `superseded` or `withdrawn`, before it keeps the copy of this one.
     EndsWhatItNames,
+    /// Not this judge's to read: another kind's, which a pass that has that kind's judge takes. It
+    /// is left uncopied, so it is read again on the next pass, and nothing about it is written.
+    /// Only a pass for one kind says it (`asks::copy_box`, `permask::copy_every_box`); the pass
+    /// that judges every kind (`inbox::copy_box`) refuses what no kind reads.
+    NotMine,
 }
 
 /// How one of a box's requests ended without a decision: `withdrawn` or `superseded`, `by` the
@@ -366,8 +386,9 @@ pub fn told_rewrite(box_name: &Name, id: &str) -> Result<(), String> {
 /// **Copy what is new in one box's outbox**, oldest first by the box's own clock, under the box's
 /// copy lock ([`with_requests_lock`]).
 ///
-/// `judge` is the kind's reader: it takes an envelope that read as one, or refuses it. It is called
-/// once per new envelope, in order, so it can count (the question cap). An envelope that names
+/// `judge` is the kinds' reader: it takes an envelope that read as one, refuses it, or leaves it
+/// for a pass that reads its kind ([`Take::NotMine`]). It is called once per new envelope, in
+/// order, so it can count (the question cap). An envelope that names
 /// another request (a supersede or a withdrawal) comes after every envelope with the same time
 /// that names none, so a request and its replacement filed in one second are copied in the order
 /// they were meant. When the judge says the envelope ends what it names, the end is written
@@ -465,6 +486,7 @@ pub fn copy_box(
                     }
                 }
                 Ok((Take::New, _)) => {}
+                Ok((Take::NotMine, _)) => continue,
             }
             if let Some(text) = &text {
                 crate::util::write_atomic(&dir.join(format!("{id}.json")), &dir, text.as_bytes())?;

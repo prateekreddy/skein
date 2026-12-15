@@ -6,30 +6,46 @@
 //! while the dialog stays open in the terminal. This module is the other half: the asks the cockpit
 //! offers, and the answer route's writer.
 //!
-//! * **The ask is the box's, and its directory says which box.** The plugin writes
-//!   `<fleet root>/.skein/asks/requests/<box>/permission/<id>.json`, inside the asks queue's
-//!   drop-box that the launcher binds read-write into that box alone (`crate::asks`), so the box is
-//!   the directory, never the file's own word. Every other byte is the box's: the tool, the input
-//!   and the rules are shown escaped, as what the box says it is asking.
+//! * **The ask is the box's, and its directory says which box.** The plugin files a `permission`
+//!   envelope, `<fleet root>/.skein/outbox/<box>/<id>.json`, in the outbox the launcher binds
+//!   read-write into that box alone (`crate::outbox`, SKEIN-1517, slice 5 of
+//!   `docs/designs/one-outbox.md`), so the box is the directory, never the file's own word. skein
+//!   copies it once and offers the copy. Every other byte is the box's: the tool, the input and the
+//!   rules are shown escaped, as what the box says it is asking.
+//! * **Settled by a withdrawal, never by a deletion.** When the call returns or the turn ends with
+//!   the prompt unanswered here, the plugin files a `withdraw` naming it, which takes the card out
+//!   of the Inbox; a deleted file looks exactly like one lost by accident, and skein's copy is the
+//!   prompt anyway. The withdrawal and the owner's answer are written under one lock
+//!   (`outbox::with_requests_lock`), so the first of them wins and the other is refused.
 //! * **Offered only while the session that filed it is beating.** An ask is shown only when the
 //!   box's engine signal is fresh and names the session the ask names, so a dead session's ask,
 //!   which nothing would read the answer to, is not offered.
 //! * **The answer is the host's, where no box writes.** [`answer_path`] is under the box's state
-//!   directory, which is bound read-only into the box (`mailbox::owner_inbox`'s reason). It is also
-//!   the record: an ask is answered once.
+//!   directory, which is bound read-only into the box (`mailbox::owner_inbox`'s reason), and the
+//!   plugin waits on it there. It is also the record: an ask is answered once, and the box's inbox
+//!   is told it as well, `received`, `granted`, `denied` or `withdrawn` ([`recorded_answers`]).
 //! * **The answer names what the owner was shown.** It echoes the tool, input and rules the page
-//!   drew, and is refused unless they are what the ask says now; the plugin then applies it only
+//!   drew, and is refused unless they are what skein's copy says; the plugin then applies it only
 //!   when they are what the engine is asking about. So an ask the agent rewrote in its own
-//!   drop-box, before or after the owner looked, never answers the call that is waiting.
+//!   outbox, before or after the owner looked, never answers the call that is waiting.
+//!
+//! A box started before slice 5 still files into its old drop-box, `asks/requests/<box>/permission/`,
+//! and settles by deleting there. [`carry_old_prompts`] files each of those into its outbox as the
+//! plugin now would, and files the withdrawal when the old file goes.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The shape tag the plugin writes (`SHAPE` in `permask.ts`). Another shape is not offered.
+/// The shape tag the plugin wrote into its old drop-box (`SHAPE` in `permask.ts`). Another shape is
+/// not carried. A prompt read from an envelope is of this shape by its kind.
 pub const SHAPE: &str = "permask-1";
 
-/// The subdirectory of a box's asks drop-box the plugin files permission prompts in.
+/// The subdirectory of the old asks drop-box a box started before slice 5 files its prompts in, and
+/// of a box's state directory skein writes the answers to.
 pub const SUBDIR: &str = "permission";
+
+/// The kind of the envelope a permission prompt is filed as (`crate::outbox`).
+pub const KIND: &str = "permission";
 
 /// How many asks one box may have offered at once, the oldest: `asks::CAP`'s reason. The engine
 /// opens one dialog at a time, so a real box has one, or a few from parallel calls.
@@ -210,26 +226,286 @@ pub fn answer_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
     )
 }
 
-fn requests_root() -> std::path::PathBuf {
-    std::path::PathBuf::from(format!("{}/requests", crate::asks::asks_dir()))
+/// The owner's answer to prompt `id` of this box, when there is one.
+fn answered(box_name: &str, id: &str) -> Option<Answer> {
+    let bytes = std::fs::read(answer_path(box_name, id)?).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
-/// Every ask filed, each stamped with the box whose drop-box it is in, read by `boxfile`'s rules.
-fn filed() -> Vec<Prompt> {
-    crate::boxfile::drop_box_in(&requests_root(), SUBDIR, crate::boxfile::DROP_BOX_CAP)
-        .into_iter()
-        .filter_map(|d| {
-            let mut p: Prompt = serde_json::from_str(&d.text).ok()?;
-            p.box_name = d.box_name;
-            Some(p)
+// ───────────────────────────── the outbox ─────────────────────────────
+
+/// What a `permission` envelope's body holds: the prompt, less what the envelope says itself.
+#[derive(Deserialize)]
+struct Body {
+    #[serde(default)]
+    session: String,
+    tool: String,
+    #[serde(default)]
+    input: Value,
+    #[serde(default)]
+    rules: Vec<Value>,
+    #[serde(default)]
+    agent: String,
+}
+
+/// The prompt a box's `permission` envelope asks, or why skein will not offer it.
+pub fn prompt_of(
+    box_name: &str,
+    env: &crate::outbox::Envelope,
+) -> Result<Prompt, crate::outbox::Refusal> {
+    let refused = |why: String| crate::outbox::Refusal {
+        queue: KIND.into(),
+        why,
+    };
+    if env.kind != KIND {
+        return Err(refused(format!(
+            "a {} is not a permission prompt",
+            env.kind
+        )));
+    }
+    if env.supersedes.is_some() {
+        return Err(refused(
+            "a permission prompt supersedes nothing: the engine asks about each call once".into(),
+        ));
+    }
+    let body: Body = serde_json::from_value(env.body.clone())
+        .map_err(|e| refused(format!("its body is not a permission prompt ({e})")))?;
+    let p = Prompt {
+        id: env.id.clone(),
+        box_name: box_name.to_string(),
+        tool: body.tool,
+        input: body.input,
+        rules: body.rules,
+        agent: body.agent,
+        asked: env.at.clone(),
+        session: body.session,
+        shape: SHAPE.into(),
+    };
+    match p.problem() {
+        Some(why) => Err(refused(why)),
+        None => Ok(p),
+    }
+}
+
+/// Whether this module judges `env`: a permission prompt, or a withdrawal of one skein holds.
+pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
+    match env.kind.as_str() {
+        KIND => true,
+        "withdraw" => env
+            .withdraws
+            .as_deref()
+            .and_then(|t| crate::outbox::kind_of(box_name, t))
+            .is_some_and(|k| k == KIND),
+        _ => false,
+    }
+}
+
+/// **The judge of a permission envelope, or of a withdrawal of one** (SKEIN-1517, slice 5).
+///
+/// A prompt is taken when it reads as one. A withdrawal is how the plugin settles a prompt the
+/// owner did not answer here (§4 of the design): taken while the prompt still waits, and refused,
+/// naming the answer, once the owner has answered it.
+pub fn judge(
+    box_name: &str,
+    env: &crate::outbox::Envelope,
+) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
+    use crate::outbox::{Refusal, Take};
+    if env.kind != "withdraw" {
+        return prompt_of(box_name, env).map(|_| Take::New);
+    }
+    let target = env.withdraws.as_deref().unwrap_or_default();
+    let refused = |why: String| {
+        Err(Refusal {
+            queue: "withdraw".into(),
+            why,
         })
+    };
+    if let Some(a) = answered(box_name, target) {
+        return refused(format!(
+            "permission prompt {target} was already {} from the Inbox at {}, before skein read \
+             your withdrawal",
+            match a.decision {
+                Decision::Allow => "allowed",
+                Decision::Always => "always allowed",
+                Decision::Deny => "denied",
+            },
+            crate::mailbox::stamp_of(&a.decided)
+        ));
+    }
+    match crate::outbox::ended(box_name, target) {
+        Some(e) if e.by != env.id => refused(format!(
+            "permission prompt {target} was already withdrawn by {} at {}",
+            e.by,
+            crate::mailbox::stamp_of(&e.at)
+        )),
+        _ => Ok(Take::EndsWhatItNames),
+    }
+}
+
+/// When a permission envelope's prompt has its final answer: when the owner answered it, or when
+/// the box withdrew it. `None` while it may still be answered.
+pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> {
+    (env.kind == KIND).then_some(())?;
+    answered(box_name, &env.id)
+        .map(|a| a.decided)
+        .or_else(|| crate::outbox::ended(box_name, &env.id).map(|e| e.at))
+}
+
+/// The answer this box's inbox should hold for each permission prompt skein copied from it, each
+/// with when (SKEIN-1517, slice 5): `granted` or `denied` once the owner answered it, `withdrawn`
+/// once the box settled it, and `received` until then. The owner's answer is still written where
+/// the plugin waits on it ([`answer_path`]); this is the same answer, told where every other one is.
+pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::Answers, String)> {
+    let name = box_name.as_str();
+    crate::outbox::copied(name)
+        .into_iter()
+        .filter(|c| prompt_of(name, &c.envelope).is_ok())
+        .map(|c| {
+            let id = c.envelope.id;
+            let (fields, at) = match (answered(name, &id), crate::outbox::ended(name, &id)) {
+                (Some(a), _) => (
+                    crate::mailbox::answers_to(
+                        KIND,
+                        &id,
+                        match a.decision {
+                            Decision::Deny => "denied",
+                            _ => "granted",
+                        },
+                    ),
+                    a.decided,
+                ),
+                (None, Some(e)) => (
+                    crate::mailbox::Answers {
+                        by: Some(e.by),
+                        ..crate::mailbox::answers_to(KIND, &id, "withdrawn")
+                    },
+                    e.at,
+                ),
+                (None, None) => (crate::mailbox::answers_to(KIND, &id, "received"), c.copied),
+            };
+            (fields, crate::mailbox::stamp_of(&at))
+        })
+        .collect()
+}
+
+/// Copy what is new in every outbox, permission prompts and their withdrawals alone, first carrying
+/// what a box started before slice 5 filed the old way. Every other envelope is left for the pass
+/// that judges every kind (`inbox::copy_box`); this one is for the Inbox, which a person at a
+/// waiting dialog wants current.
+pub fn copy_every_box() {
+    for name in crate::asks::asking_boxes() {
+        if let Err(e) = copy_box(&name) {
+            eprintln!("skein: {name}'s permission prompts were not read: {e}");
+        }
+    }
+}
+
+fn copy_box(name: &crate::util::Name) -> Result<usize, String> {
+    carry_old_prompts(name);
+    let n = name.as_str();
+    crate::outbox::copy_box(name, |env| match reads(n, env) {
+        true => judge(n, env),
+        false => Ok(crate::outbox::Take::NotMine),
+    })
+    .map(|p| p.copied)
+}
+
+/// The id of the withdrawal that settles prompt `id`: `x-` and the id, cut to an id's 64
+/// characters. The plugin's `withdrawalOf` spells it the same, so a prompt is settled once.
+pub fn withdrawal_of(id: &str) -> String {
+    format!("x-{id}").chars().take(64).collect()
+}
+
+/// **The one-time move of a running box's permission prompts from its old drop-box into its
+/// outbox** (SKEIN-1517, slice 5).
+///
+/// A box started before slice 5 runs the plugin it started with, which files each prompt as
+/// `asks/requests/<box>/permission/<id>.json`, waits while that file is there, and settles the
+/// prompt by deleting it. Each such prompt is filed into the box's outbox as the envelope the
+/// plugin now writes, marked `carried`, and the old file is left where it is, because the old
+/// plugin reads its going as the prompt settled. When a carried prompt's old file is gone and the
+/// owner has not answered it, its withdrawal is filed, as the plugin now does itself.
+pub fn carry_old_prompts(box_name: &crate::util::Name) {
+    let old =
+        std::path::PathBuf::from(crate::asks::box_requests_dir(box_name.as_str())).join(SUBDIR);
+    if !std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let (read, _) = crate::boxfile::drop_box_dir(&old, crate::boxfile::DROP_BOX_CAP);
+    let mut there = std::collections::HashSet::new();
+    for (file, text) in read {
+        let Ok(p) = serde_json::from_str::<Prompt>(&text) else {
+            continue;
+        };
+        if p.shape != SHAPE || file != format!("{}.json", p.id) || !id_is_nameable(&p.id) {
+            continue;
+        }
+        there.insert(p.id.clone());
+        let envelope = serde_json::json!({
+            "schema": crate::outbox::SCHEMA, "id": p.id, "kind": KIND, "at": p.asked,
+            "body": {"session": p.session, "tool": p.tool, "input": p.input, "rules": p.rules,
+                     "agent": p.agent, "carried": true},
+        });
+        let filed = serde_json::to_vec(&envelope)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| crate::outbox::file_for(box_name, &p.id, &bytes));
+        if let Err(e) = filed {
+            eprintln!(
+                "skein: permission prompt {} of {box_name} was not carried: {e}",
+                p.id
+            );
+        }
+    }
+    let name = box_name.as_str();
+    for c in crate::outbox::copied(name) {
+        let env = c.envelope;
+        let carried = env.body.get("carried") == Some(&Value::Bool(true));
+        if env.kind != KIND
+            || !carried
+            || there.contains(&env.id)
+            || answered(name, &env.id).is_some()
+            || crate::outbox::ended(name, &env.id).is_some()
+        {
+            continue;
+        }
+        let wid = withdrawal_of(&env.id);
+        let withdrawal = serde_json::json!({
+            "schema": crate::outbox::SCHEMA, "id": wid, "kind": "withdraw",
+            "at": chrono::Utc::now().to_rfc3339(), "withdraws": env.id,
+        });
+        let filed = serde_json::to_vec(&withdrawal)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| crate::outbox::file_for(box_name, &wid, &bytes));
+        if let Err(e) = filed {
+            eprintln!(
+                "skein: permission prompt {} of {box_name} was not settled: {e}",
+                env.id
+            );
+        }
+    }
+}
+
+/// Every prompt skein copied from this box that it took and the box has not withdrawn.
+fn prompts_of(box_name: &str) -> Vec<Prompt> {
+    crate::outbox::copied(box_name)
+        .into_iter()
+        .filter(|c| crate::outbox::ended(box_name, &c.envelope.id).is_none())
+        .filter_map(|c| prompt_of(box_name, &c.envelope).ok())
+        .collect()
+}
+
+/// Every prompt filed, from skein's copies, each stamped with the box whose outbox it came from.
+fn filed() -> Vec<Prompt> {
+    crate::outbox::copied_boxes()
+        .iter()
+        .flat_map(|name| prompts_of(name.as_str()))
         .collect()
 }
 
 // ───────────────────────────── the queue ─────────────────────────────
 
-/// The asks the Inbox offers: well formed, not yet answered, filed by the session the box's engine
-/// says is beating, at most [`CAP`] per box, oldest first.
+/// The asks the Inbox offers: well formed, not yet answered or withdrawn, filed by the session the
+/// box's engine says is beating, at most [`CAP`] per box, oldest first.
 pub fn offered(filed: Vec<Prompt>, beating: impl Fn(&str) -> Option<String>) -> Vec<Prompt> {
     let mut out: Vec<Prompt> = filed
         .into_iter()
@@ -255,23 +531,33 @@ fn beating(box_name: &str) -> Option<String> {
     }
 }
 
-/// Every permission prompt in the fleet the Inbox can answer now.
+/// Every permission prompt in the fleet the Inbox can answer now. The outboxes are copied first,
+/// so a prompt filed since skein's last pass is offered now.
 pub fn fleet_prompts() -> Vec<Prompt> {
+    copy_every_box();
     offered(filed(), beating)
 }
 
 /// Answer **the ask the owner was looking at**, once.
 ///
-/// `rendered` rather than an id, for `asks::answer`'s reason: the file is the box's and can change
-/// between the render and the press. It is read again now and must still say what the page drew.
+/// `rendered` rather than an id, for `asks::answer`'s reason: what the page drew must still be what
+/// skein's copy says. The box's outbox is copied first, so a withdrawal it filed is read, and the
+/// check and the answer are written under the lock a withdrawal is copied under, so of the two the
+/// first wins and the other is refused (§4 of `docs/designs/one-outbox.md`).
 pub fn answer(rendered: &Prompt, decision: Decision) -> Result<Answer, String> {
     if !id_is_nameable(&rendered.id) || !crate::util::valid_name(&rendered.box_name) {
         return Err("refusing to act on this permission prompt: unusable box or id".into());
     }
-    let now = fleet_prompts()
-        .into_iter()
-        .find(|p| p.box_name == rendered.box_name && p.id == rendered.id);
-    answer_against(rendered, now.as_ref(), decision)
+    let name = crate::util::Name::new(&rendered.box_name).ok_or("unusable box name")?;
+    if let Err(e) = copy_box(&name) {
+        eprintln!("skein: {name}'s permission prompts were not read: {e}");
+    }
+    crate::outbox::with_requests_lock(&name, || {
+        let now = offered(prompts_of(name.as_str()), beating)
+            .into_iter()
+            .find(|p| p.id == rendered.id);
+        answer_against(rendered, now.as_ref(), decision)
+    })
 }
 
 /// [`answer`] against what the ask says now (`None`: no longer offered), so the rule can be tested
@@ -438,28 +724,198 @@ mod tests {
         );
     }
 
-    /// **The box is its directory, and an ask in another shape, or a link, is not read.**
+    /// The envelope the plugin files for `p` (`permask.ts`).
+    fn envelope(p: &Prompt) -> String {
+        serde_json::json!({"schema": 1, "id": p.id, "kind": KIND, "at": p.asked,
+            "body": {"session": p.session, "tool": p.tool, "input": p.input, "rules": p.rules,
+                     "agent": p.agent, "box": p.box_name}})
+        .to_string()
+    }
+
+    /// A fleet with `web-main`'s outbox made, as the launcher makes it.
+    fn fleet() -> (
+        crate::testutil::EnvGuard,
+        crate::testutil::EnvPins,
+        crate::testutil::TempDir,
+    ) {
+        let g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*dir);
+        env.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        std::fs::create_dir_all(crate::outbox::box_outbox_dir("web-main")).unwrap();
+        (g, env, dir)
+    }
+
+    /// The box files one envelope in its outbox.
+    fn file(id: &str, text: &str) {
+        std::fs::write(
+            std::path::Path::new(&crate::outbox::box_outbox_dir("web-main"))
+                .join(format!("{id}.json")),
+            text,
+        )
+        .unwrap();
+    }
+
+    /// **The box is its outbox's directory, and a link at an outbox's name is not read**
+    /// (SKEIN-1517, slice 5: `an_ask_is_the_boxs_whose_directory_it_is_in`, pointed at the outbox).
     ///
-    /// What would make it fail: `filed` keeping the file's own `box`, or `drop_box_in` following a
-    /// `permission` the box replaced with a link to another box's directory.
+    /// What would make it fail: `prompt_of` keeping a `box` the envelope names, or the pass
+    /// following an outbox the box replaced with a link to another box's directory.
     #[test]
     fn an_ask_is_the_boxs_whose_directory_it_is_in() {
-        let _g = crate::testutil::env_lock();
-        let fleet = crate::testutil::tempdir();
-        let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_FLEET_ROOT", &*fleet);
-        let root = requests_root();
-        let mine = root.join("web-main").join(SUBDIR);
-        std::fs::create_dir_all(&mine).unwrap();
-        let mut p = prompt("api", "toolu_1", "2026-12-10T12:00:00Z");
-        p.box_name = "api".into();
-        std::fs::write(mine.join("toolu_1.json"), serde_json::to_vec(&p).unwrap()).unwrap();
-        std::fs::create_dir_all(root.join("evil")).unwrap();
-        std::os::unix::fs::symlink(&mine, root.join("evil").join(SUBDIR)).unwrap();
+        let (_g, _env, dir) = fleet();
+        let p = prompt("api", "toolu_1", "2026-12-10T12:00:00Z");
+        file("toolu_1", &envelope(&p));
+        let outboxes = dir.join("fleet/.skein/outbox");
+        std::os::unix::fs::symlink(outboxes.join("web-main"), outboxes.join("evil")).unwrap();
 
+        assert!(crate::inbox::read_outboxes().is_empty());
         let got = filed();
         assert_eq!(got.len(), 1, "the link was walked into: {got:?}");
         assert_eq!(got[0].box_name, "web-main");
+        assert_eq!(got[0].tool, "Bash");
+    }
+
+    /// The state `web-main`'s inbox answers request `id` with after a pass of the inbox, and the
+    /// envelope that ended it; ("", None) when it holds no answer to it.
+    fn told(id: &str) -> (String, Option<String>) {
+        let name = crate::util::Name::new("web-main").unwrap();
+        assert_eq!(crate::inbox::keep(&name).1, Vec::<String>::new());
+        std::fs::read_dir(crate::mailbox::owner_inbox(&name))
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                let m: Value = serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()?;
+                if m["kind"] != "answer" {
+                    return None;
+                }
+                crate::mailbox::told(&m);
+                serde_json::from_value::<crate::mailbox::Answers>(m["answers"].clone()).ok()
+            })
+            .find(|a| a.request == id)
+            .map(|a| (a.state, a.by))
+            .unwrap_or_default()
+    }
+
+    /// **A prompt the box settles leaves the Inbox through a withdrawal, and its inbox answer reads
+    /// `withdrawn`; a press on it afterwards is refused, and a withdrawal after the owner's answer is
+    /// refused and the answer stands** (SKEIN-1517, slice 5).
+    ///
+    /// What would make it fail: the pass not reading `permission` envelopes (nothing offered);
+    /// `offered` not leaving out a withdrawn prompt, or the judge not taking the withdrawal (the
+    /// card stays); a prompt the box only deletes leaving the Inbox (a deletion would settle it,
+    /// and a file lost by accident would end a waiting prompt); the press not checking for the
+    /// withdrawal; the owner's answer not projected into the inbox, or replaced by a late
+    /// withdrawal.
+    #[test]
+    fn a_settled_prompt_leaves_the_inbox_through_a_withdraw() {
+        let (_g, _env, dir) = fleet();
+        let state = dir.join("boxes/web-main");
+        std::fs::create_dir_all(state.join("inbox")).unwrap();
+        let shown = || -> Vec<String> {
+            offered(filed(), |_| Some("s1".into()))
+                .into_iter()
+                .map(|p| p.id)
+                .collect()
+        };
+        let one = prompt("web-main", "toolu_1", "2026-12-10T12:00:00Z");
+        let two = prompt("web-main", "toolu_2", "2026-12-10T12:01:00Z");
+        file("toolu_1", &envelope(&one));
+        file("toolu_2", &envelope(&two));
+        assert!(crate::inbox::read_outboxes().is_empty());
+        assert_eq!(shown(), ["toolu_1", "toolu_2"]);
+        assert_eq!(told("toolu_1").0, "received");
+
+        // Deleting the box's file settles nothing: skein's copy is the prompt.
+        std::fs::remove_file(
+            std::path::Path::new(&crate::outbox::box_outbox_dir("web-main")).join("toolu_1.json"),
+        )
+        .unwrap();
+        assert!(crate::inbox::read_outboxes().is_empty());
+        assert_eq!(shown(), ["toolu_1", "toolu_2"], "a deletion settled it");
+
+        let wid = withdrawal_of("toolu_1");
+        let withdraw = |id: &str, of: &str| {
+            file(
+                id,
+                &serde_json::json!({"schema": 1, "id": id, "kind": "withdraw",
+                    "at": "2026-12-10T12:02:00Z", "withdraws": of})
+                .to_string(),
+            )
+        };
+        withdraw(&wid, "toolu_1");
+        assert!(crate::inbox::read_outboxes().is_empty());
+        assert_eq!(shown(), ["toolu_2"], "the card stayed");
+        assert_eq!(told("toolu_1"), ("withdrawn".into(), Some(wid.clone())));
+        let rows = crate::queue::permission_decisions(
+            offered(filed(), |_| Some("s1".into())),
+            &Default::default(),
+        );
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let pressed = answer_against(&one, None, Decision::Allow);
+        assert!(pressed.is_err(), "{pressed:?}");
+        assert!(!answer_path("web-main", "toolu_1").unwrap().exists());
+
+        // Answered first, withdrawn after: the answer stands and the withdrawal is refused.
+        answer_against(&two, Some(&two), Decision::Deny).expect("answered");
+        assert_eq!(told("toolu_2").0, "denied");
+        withdraw(&withdrawal_of("toolu_2"), "toolu_2");
+        assert!(crate::inbox::read_outboxes().is_empty());
+        assert_eq!(told("toolu_2").0, "denied");
+        assert_eq!(told(&withdrawal_of("toolu_2")).0, "refused");
+        assert_eq!(crate::outbox::ended("web-main", "toolu_2"), None);
+    }
+
+    /// **A running box started before slice 5 keeps working: a prompt in its old drop-box reaches
+    /// the Inbox, the old file is left for the old plugin to wait on, and the old file's going
+    /// settles the prompt through a withdrawal** (SKEIN-1517, slice 5).
+    ///
+    /// What would make it fail: the carry not reading the old drop-box (nothing offered), removing
+    /// the old file (the old plugin reads that as settled and stops waiting), or not filing the
+    /// withdrawal once the old file goes (the card stays); a withdrawal filed for a prompt the
+    /// owner answered (its going is the old plugin reading the answer).
+    #[test]
+    fn a_prompt_in_the_old_drop_box_is_carried_and_settled_when_it_goes() {
+        let (_g, _env, _dir) = fleet();
+        let old = std::path::PathBuf::from(crate::asks::box_requests_dir("web-main")).join(SUBDIR);
+        std::fs::create_dir_all(&old).unwrap();
+        for p in [
+            prompt("web-main", "toolu_1", "2026-12-10T12:00:00Z"),
+            prompt("web-main", "toolu_2", "2026-12-10T12:01:00Z"),
+        ] {
+            std::fs::write(
+                old.join(format!("{}.json", p.id)),
+                serde_json::to_vec(&p).unwrap(),
+            )
+            .unwrap();
+        }
+        assert!(crate::inbox::read_outboxes().is_empty());
+        let shown = || -> Vec<String> {
+            offered(filed(), |_| Some("s1".into()))
+                .into_iter()
+                .map(|p| p.id)
+                .collect()
+        };
+        assert_eq!(shown(), ["toolu_1", "toolu_2"]);
+        assert!(old.join("toolu_1.json").exists(), "the old file was moved");
+
+        let two = prompt("web-main", "toolu_2", "2026-12-10T12:01:00Z");
+        answer_against(&two, Some(&two), Decision::Allow).expect("answered");
+        std::fs::remove_file(old.join("toolu_1.json")).unwrap();
+        std::fs::remove_file(old.join("toolu_2.json")).unwrap();
+        assert!(crate::inbox::read_outboxes().is_empty());
+        assert_eq!(shown(), Vec::<String>::new());
+        assert_eq!(
+            crate::outbox::ended("web-main", "toolu_1").map(|e| e.by),
+            Some(withdrawal_of("toolu_1"))
+        );
+        assert!(
+            !std::path::Path::new(&crate::outbox::box_outbox_dir("web-main"))
+                .join(format!("{}.json", withdrawal_of("toolu_2")))
+                .exists(),
+            "an answered prompt was withdrawn"
+        );
     }
 
     /// **The headline is the part a person decides on**, and the rules read as settings spell them.

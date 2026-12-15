@@ -28,6 +28,8 @@ pub const KEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 /// is stamped with.
 pub fn recorded(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
     let mut all = crate::asks::recorded_answers(box_name);
+    all.extend(crate::permask::recorded_answers(box_name));
+    all.extend(crate::box_rules::recorded_answers(box_name));
     all.extend(crate::substrate::recorded_answers(box_name));
     all.extend(crate::gitgate::recorded_answers(box_name));
     all.extend(crate::diskask::recorded_answers(box_name));
@@ -52,12 +54,54 @@ fn refused_envelopes(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> 
         .collect()
 }
 
-/// One pass over the outboxes (SKEIN-1517): copy every box's new envelopes, and tell each box that
-/// had any at once rather than at this module's own next pass. Returns what could not be done.
+/// **Copy what is new in one box's outbox, judging every kind skein reads there** (SKEIN-1517):
+/// a question and its withdrawal by `asks`, a permission prompt and its withdrawal by `permask`, a
+/// rule ask by `box_rules`, and anything else refused, since no kind reads it. What a box started
+/// before the outbox filed in its old drop-box is carried first, by each kind. A withdrawal is
+/// judged by the kind of the request it names; one that names nothing skein holds goes to `asks`,
+/// which refuses it. Then each rewrite is told once, and each settled envelope's file goes seven
+/// days after its final answer. Returns how many envelopes were new.
+pub fn copy_box(box_name: &Name) -> Result<usize, String> {
+    crate::asks::carry_old_questions(box_name);
+    crate::permask::carry_old_prompts(box_name);
+    crate::box_rules::carry_old_asks(box_name);
+    let name = box_name.as_str();
+    let mut questions = crate::asks::Judge::default();
+    let pass = crate::outbox::copy_box(box_name, |env| {
+        if crate::permask::reads(name, env) {
+            crate::permask::judge(name, env)
+        } else if crate::box_rules::reads(name, env) {
+            crate::box_rules::judge(name, env)
+        } else if env.kind == "question" || env.kind == "withdraw" {
+            questions.judge(name, env)
+        } else {
+            Err(crate::outbox::Refusal::envelope(format!(
+                "skein does not read a {} from the outbox yet; ask for it with its own tool",
+                env.kind
+            )))
+        }
+    })?;
+    for id in pass.rewritten {
+        crate::asks::tell_rewrite(box_name, &id);
+    }
+    let settled = |env: &crate::outbox::Envelope| match env.kind.as_str() {
+        crate::permask::KIND => crate::permask::settled(name, env),
+        crate::box_rules::KIND => crate::box_rules::settled(name, env),
+        _ => crate::asks::settled(name, env),
+    };
+    if let Err(e) = crate::outbox::delete_settled(box_name, chrono::Utc::now(), settled) {
+        eprintln!("skein: {name}'s settled envelopes were not deleted: {e}");
+    }
+    Ok(pass.copied)
+}
+
+/// One pass over the outboxes (SKEIN-1517): copy every box's new envelopes ([`copy_box`]), and
+/// tell each box that had any at once rather than at this module's own next pass. Returns what
+/// could not be done.
 pub fn read_outboxes() -> Vec<String> {
     let mut failed = Vec::new();
-    for (name, copied) in crate::asks::copy_every_box() {
-        match copied {
+    for name in crate::asks::asking_boxes() {
+        match copy_box(&name) {
             Ok(0) => {}
             Ok(_) => failed.extend(keep(&name).1),
             Err(e) => failed.push(format!("{name}: {e}")),

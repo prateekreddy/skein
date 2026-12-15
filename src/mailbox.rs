@@ -177,6 +177,16 @@ pub const STATES: &[(&str, &[&str])] = &[
             "superseded",
         ],
     ),
+    // A permission prompt the plugin filed in the box's outbox (`crate::permask`, SKEIN-1517
+    // slice 5): `granted` for the owner's allow, once or always, and `withdrawn` when the box
+    // settled it first, in the terminal or by the call ending.
+    (
+        "permission",
+        &["received", "granted", "denied", "withdrawn", "refused"],
+    ),
+    // A box's ask to change a standing rule (`crate::box_rules`, SKEIN-1517 slice 5): `approved`
+    // when the owner accepted it and `denied` when they declined it.
+    ("rule", &["received", "approved", "denied", "refused"]),
     // An envelope in a box's outbox that skein refused before it could tell what it asked
     // (`crate::outbox`, SKEIN-1517): it could not be read, or names no kind skein reads there yet.
     ("envelope", &["refused"]),
@@ -441,6 +451,36 @@ pub fn answer_body(a: &Answers) -> String {
             }
             ("answered", Some(l)) => format!("question {id} {quoted}, answered \"{l}\""),
             _ => format!("question {id} {quoted} was dismissed without an answer"),
+        };
+    }
+    if a.queue == "permission" {
+        return match a.state.as_str() {
+            "received" => format!(
+                "permission prompt {id}, received: the owner can answer it from the Inbox while the \
+                 dialog stays open"
+            ),
+            "granted" => format!("permission prompt {id}, allowed by the owner from the Inbox"),
+            "denied" => format!("permission prompt {id}, denied by the owner from the Inbox"),
+            "withdrawn" => format!(
+                "permission prompt {id}, withdrawn: it was settled here before the owner answered it"
+            ),
+            _ => format!(
+                "permission prompt {id}, refused: {}",
+                a.why.as_deref().unwrap_or("no reason given")
+            ),
+        };
+    }
+    if a.queue == "rule" {
+        return match a.state.as_str() {
+            "received" => {
+                format!("rule ask {id}, received: it waits for the owner in the Rules tab")
+            }
+            "approved" => format!("rule ask {id}, accepted by the owner"),
+            "denied" => format!("rule ask {id}, declined by the owner"),
+            _ => format!(
+                "rule ask {id}, refused: {}",
+                a.why.as_deref().unwrap_or("no reason given")
+            ),
         };
     }
     let outcome = match (a.state.as_str(), a.why.as_deref()) {

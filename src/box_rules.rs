@@ -14,8 +14,8 @@
 //!   `change_rule` tools and for `/skein-rule` typed at the box's terminal. skein cannot tell the
 //!   agent from a person at that terminal, so these are said to be set **in the box**, never
 //!   by the owner. The host reads it inside the box, through the crossing the Files tab uses.
-//!   Each ask in it is also filed in the box's own drop-box, which the host reads without entering
-//!   the box, for the Inbox ([`fleet_rule_asks`], SKEIN-1664).
+//!   Each ask in it is also filed in the box's own outbox as a `rule` envelope, which the host
+//!   copies without entering the box, for the Inbox ([`fleet_rule_asks`], SKEIN-1664, SKEIN-1517).
 //!
 //! Both are replayed by [`fold`] and by the keeper's copy of it, box first and owner last, so the
 //! owner's word on a rule is always the last one: a rule the owner has touched is the owner's, and
@@ -29,7 +29,7 @@
 
 use crate::place::located;
 use crate::sbx::{box_liveness, Liveness};
-use crate::util::{valid_name, Name};
+use crate::util::Name;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -551,25 +551,33 @@ pub fn read_box_rules(name: &Name) -> Result<BoxRules, String> {
 // ───────────────────────────── the asks, filed for the Inbox ─────────────────────────────
 //
 // **Each ask is filed where the host reads it without entering the box** (SKEIN-1664). The keeper
-// writes it to `<fleet root>/.skein/asks/requests/<box>/rule/<id>.json`, in the box's own drop-box,
-// which the launcher binds read-write into that box alone, as a permission prompt is filed
-// (`crate::permask`): the directory says which box asked, never the file. Whether an ask still
-// waits is the owner's record's word, which only the host writes, so a box cannot file an ask as
-// answered or keep an answered one waiting. Everything else in the file is the box's, as the ask
-// in its own log is.
+// files it as a `rule` envelope, `<fleet root>/.skein/outbox/<box>/<id>.json`, in the outbox the
+// launcher binds read-write into that box alone, as a permission prompt is filed (`crate::permask`,
+// SKEIN-1517 slice 5): the directory says which box asked, never the file. skein copies it once
+// (`crate::outbox`) and reads only the copy. Whether an ask still waits is the owner's record's
+// word, which only the host writes, so a box cannot file an ask as answered or keep an answered one
+// waiting; the box's inbox is told the same ([`recorded_answers`]). Everything else in the envelope
+// is the box's, as the ask in its own log is.
+//
+// A box started before slice 5 still files into its old drop-box, `asks/requests/<box>/rule/`, and
+// [`carry_old_asks`] moves what it finds there into the outbox.
 
-/// The shape tag the keeper files an ask in (keeper.ts writes the same). Another is not read.
+/// The shape tag the keeper filed an ask in, in its old drop-box (keeper.ts writes the same).
+/// Another is not carried. An ask read from an envelope is of this shape by its kind.
 pub const ASK_SHAPE: &str = "rule-ask-1";
 
-/// The subdirectory of a box's asks drop-box the keeper files its rule asks in.
+/// The subdirectory of a box's old asks drop-box the keeper filed its rule asks in.
 pub const ASK_SUBDIR: &str = "rule";
+
+/// The kind of the envelope a rule ask is filed as (`crate::outbox`).
+pub const KIND: &str = "rule";
 
 /// How many of one box's waiting asks are offered at once, the oldest: a box cannot fill the
 /// Inbox by asking.
 pub const ASK_CAP: usize = 10;
 
 /// An ask as the keeper files it.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub(crate) struct Filed {
     #[serde(default)]
     pub shape: String,
@@ -593,7 +601,7 @@ pub(crate) struct Filed {
     pub before: Vec<Seen>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub(crate) struct Seen {
     #[serde(default)]
     pub id: String,
@@ -714,26 +722,177 @@ pub(crate) fn rule_asks(box_name: &str, filed: Vec<Filed>, owner: &[Record]) -> 
     out
 }
 
-/// Every usable ask filed, by the box whose drop-box it is in.
-fn filed_asks() -> BTreeMap<String, Vec<Filed>> {
-    let root = PathBuf::from(format!("{}/requests", crate::asks::asks_dir()));
-    let mut out: BTreeMap<String, Vec<Filed>> = BTreeMap::new();
-    for d in crate::boxfile::drop_box_in(&root, ASK_SUBDIR, crate::boxfile::DROP_BOX_CAP) {
-        let Ok(f) = serde_json::from_str::<Filed>(&d.text) else {
+/// The ask a box's `rule` envelope makes, or why skein will not show it.
+pub(crate) fn ask_of(env: &crate::outbox::Envelope) -> Result<Filed, crate::outbox::Refusal> {
+    let refused = |why: String| crate::outbox::Refusal {
+        queue: KIND.into(),
+        why,
+    };
+    if env.kind != KIND {
+        return Err(refused(format!("a {} is not a rule ask", env.kind)));
+    }
+    if env.supersedes.is_some() {
+        return Err(refused(
+            "a rule ask supersedes nothing: ask again with change_rule".into(),
+        ));
+    }
+    let mut f: Filed = serde_json::from_value(env.body.clone())
+        .map_err(|e| refused(format!("its body is not a rule ask ({e})")))?;
+    f.shape = ASK_SHAPE.into();
+    f.id = env.id.clone();
+    f.at = env.at.clone();
+    if !f.usable(&format!("{}.json", env.id)) {
+        return Err(refused(format!(
+            "it is not a rule ask skein can show: its id starts with p-, its change is add, edit, \
+             retract or merge, it names at most 32 rules, and its text and reason are at most \
+             {RULE_MAX} characters each"
+        )));
+    }
+    Ok(f)
+}
+
+/// Whether this module judges `env`: a rule ask, or a withdrawal of one skein holds.
+pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
+    match env.kind.as_str() {
+        KIND => true,
+        "withdraw" => env
+            .withdraws
+            .as_deref()
+            .and_then(|t| crate::outbox::kind_of(box_name, t))
+            .is_some_and(|k| k == KIND),
+        _ => false,
+    }
+}
+
+/// **The judge of a rule envelope** (SKEIN-1517, slice 5): taken when it reads as an ask. A
+/// withdrawal of a rule ask is refused: an ask is the box's `propose` record, which the owner
+/// answers, and nothing in a box's log takes one back.
+pub fn judge(
+    _box_name: &str,
+    env: &crate::outbox::Envelope,
+) -> Result<crate::outbox::Take, crate::outbox::Refusal> {
+    if env.kind == "withdraw" {
+        return Err(crate::outbox::Refusal {
+            queue: "withdraw".into(),
+            why: format!(
+                "a rule ask cannot be taken back: {} waits for the owner, who accepts or declines \
+                 it in the Rules tab",
+                env.withdraws.as_deref().unwrap_or_default()
+            ),
+        });
+    }
+    ask_of(env).map(|_| crate::outbox::Take::New)
+}
+
+/// The owner's record that answers ask `id`, when there is one: its accept or its decline.
+fn answer_in(owner: &[Record], id: &str) -> Option<Record> {
+    owner.iter().find(|r| r.proposal == id).cloned()
+}
+
+/// When a rule envelope's ask has its final answer: when the owner accepted or declined it.
+pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> {
+    (env.kind == KIND).then_some(())?;
+    let name = Name::new(box_name)?;
+    answer_in(&read_owner(&name), &env.id).map(|r| r.at)
+}
+
+/// The answer this box's inbox should hold for each rule ask skein copied from it, each with when
+/// (SKEIN-1517, slice 5): `approved` or `denied` once the owner accepted or declined it, as the
+/// owner's record says, and `received` until then.
+pub fn recorded_answers(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
+    let owner = read_owner(box_name);
+    crate::outbox::copied(box_name.as_str())
+        .into_iter()
+        .filter(|c| ask_of(&c.envelope).is_ok())
+        .map(|c| {
+            let id = c.envelope.id;
+            let (state, at) = match answer_in(&owner, &id) {
+                Some(r) if r.op == "decline" => ("denied", r.at),
+                Some(r) => ("approved", r.at),
+                None => ("received", c.copied),
+            };
+            (
+                crate::mailbox::answers_to(KIND, &id, state),
+                crate::mailbox::stamp_of(&at),
+            )
+        })
+        .collect()
+}
+
+/// Copy what is new in every outbox, rule asks alone, first moving what a box started before
+/// slice 5 filed the old way; every other envelope is left for the pass that judges every kind
+/// (`inbox::copy_box`). For the Inbox, so an ask filed since skein's last pass is shown now.
+fn copy_every_box() {
+    for name in crate::asks::asking_boxes() {
+        carry_old_asks(&name);
+        let n = name.as_str();
+        let copied = crate::outbox::copy_box(&name, |env| match reads(n, env) {
+            true => judge(n, env),
+            false => Ok(crate::outbox::Take::NotMine),
+        });
+        if let Err(e) = copied {
+            eprintln!("skein: {name}'s rule asks were not read: {e}");
+        }
+    }
+}
+
+/// **The one-time move of a running box's rule asks from its old drop-box into its outbox**
+/// (SKEIN-1517, slice 5). A box started before slice 5 runs the keeper it started with, which
+/// files each ask as `asks/requests/<box>/rule/<id>.json` and never reads it back. Each is filed
+/// into the box's outbox as the envelope the keeper now writes, and the old file is removed. One
+/// already in the outbox under its id stays as it is: the keeper files its asks again at every
+/// start, and skein reads an envelope once.
+pub fn carry_old_asks(box_name: &Name) {
+    let old = PathBuf::from(crate::asks::box_requests_dir(box_name.as_str())).join(ASK_SUBDIR);
+    if !std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let (read, _) = crate::boxfile::drop_box_dir(&old, crate::boxfile::DROP_BOX_CAP);
+    for (file, text) in read {
+        let Ok(f) = serde_json::from_str::<Filed>(&text) else {
             continue;
         };
-        if f.usable(&d.name) && valid_name(&d.box_name) {
-            out.entry(d.box_name).or_default().push(f);
+        if f.usable(&file) {
+            let envelope = serde_json::json!({
+                "schema": crate::outbox::SCHEMA, "id": f.id, "kind": KIND, "at": f.at,
+                "body": {"change": f.change, "ids": f.ids, "text": f.text, "scope": f.scope,
+                         "reason": f.reason, "before": f.before},
+            });
+            let filed = serde_json::to_vec(&envelope)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| crate::outbox::file_for(box_name, &f.id, &bytes));
+            if let Err(e) = filed {
+                eprintln!(
+                    "skein: rule ask {} of {box_name} stays in its old queue: {e}",
+                    f.id
+                );
+                continue;
+            }
+        }
+        let _ = std::fs::remove_file(old.join(&file));
+    }
+}
+
+/// Every usable ask skein copied, by the box whose outbox it came from.
+fn filed_asks() -> BTreeMap<String, Vec<Filed>> {
+    let mut out: BTreeMap<String, Vec<Filed>> = BTreeMap::new();
+    for name in crate::outbox::copied_boxes() {
+        for c in crate::outbox::copied(name.as_str()) {
+            if let Ok(f) = ask_of(&c.envelope) {
+                out.entry(name.as_str().to_string()).or_default().push(f);
+            }
         }
     }
     out
 }
 
-/// Every box's filed asks, waiting and answered, read off the host with no box entered.
+/// Every box's filed asks, waiting and answered, read off the host with no box entered. The
+/// outboxes are copied first, so an ask filed since skein's last pass is shown now.
 ///
 /// Each box with an ask is caught up with its repo's rules first ([`catch_up`]), so an ask about a
 /// repo-wide rule shows that rule's text before it. A box skein keeps no state for is skipped.
 pub fn fleet_rule_asks() -> Vec<RuleAsk> {
+    copy_every_box();
     filed_asks()
         .into_iter()
         .filter_map(|(name, filed)| Some((Name::new(&name)?, filed)))
@@ -1342,15 +1501,18 @@ mod tests {
         assert!(!odd(|x| x.text = "x".repeat(RULE_MAX + 1)));
     }
 
-    /// **The Inbox reads a box's asks off the host, with the box's repo-wide rules caught up, and
-    /// a stopped box's ask is answered as it was filed** (SKEIN-1664).
+    /// **The Inbox reads a box's asks off the host, from the `rule` envelopes skein copied out of
+    /// its outbox, with the box's repo-wide rules caught up; a stopped box's ask is answered as it
+    /// was filed, and its inbox is told** (SKEIN-1664, SKEIN-1517 slice 5).
     ///
-    /// The fixture's boxes are not running, so nothing here could have been read inside one.
+    /// The fixture's boxes are not running, so nothing here could have been read inside one. One
+    /// ask is filed the old way, in the drop-box of a box started before slice 5.
     ///
     /// What would make it fail: [`fleet_rule_asks`] not catching a box up before reading (the ask
-    /// about the repo-wide rule has nothing before it), the directory's box not being the one the
-    /// ask is listed under, an ask of a box skein keeps no state for read, or an accept refused for
-    /// a stopped box (`change_box_rules` reading asks only from inside it).
+    /// about the repo-wide rule has nothing before it), the outbox's box not being the one the ask
+    /// is listed under, an ask of a box skein keeps no state for read, the old drop-box not
+    /// carried (`p-3` is missing), an accept refused for a stopped box (`change_box_rules` reading
+    /// asks only from inside it), or the owner's answer not projected into the box's inbox.
     #[test]
     fn the_inbox_reads_the_filed_asks_off_the_host_and_a_stopped_boxs_is_answered() {
         let _lock = crate::testutil::env_lock();
@@ -1391,25 +1553,35 @@ mod tests {
         // A repo-wide rule set before web-two had a record: only catching it up gives it one.
         std::fs::remove_file(owner_record(&crate::util::Name::new("web-two").unwrap())).unwrap();
         let file = |b: &str, id: &str| {
-            let dir = fleet.join(".skein/asks/requests").join(b).join(ASK_SUBDIR);
+            let dir = std::path::PathBuf::from(crate::outbox::box_outbox_dir(b));
             std::fs::create_dir_all(&dir).unwrap();
             let body = serde_json::json!({
-                "shape": ASK_SHAPE, "id": id, "change": "retract", "ids": [rule],
-                "reason": "clippy runs in CI now", "at": "2026-12-10T12:00:00Z",
-                "before": [{"id": rule, "text": "made up by the box"}],
+                "schema": 1, "id": id, "kind": KIND, "at": "2026-12-10T12:00:00Z",
+                "body": {"change": "retract", "ids": [rule], "reason": "clippy runs in CI now",
+                         "before": [{"id": rule, "text": "made up by the box"}]},
             });
             std::fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
         };
         file("web-two", "p-1");
         file("gone-box", "p-2");
+        let old = fleet.join(".skein/asks/requests/web-two").join(ASK_SUBDIR);
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(
+            old.join("p-3.json"),
+            serde_json::json!({"shape": ASK_SHAPE, "id": "p-3", "change": "add", "text": "lint first",
+                "scope": "box", "at": "2026-12-10T12:05:00Z"})
+            .to_string(),
+        )
+        .unwrap();
 
         let got = fleet_rule_asks();
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(
-            (got[0].box_name.as_str(), got[0].proposal.id.as_str()),
-            ("web-two", "p-1")
-        );
+        let listed: Vec<(&str, &str)> = got
+            .iter()
+            .map(|a| (a.box_name.as_str(), a.proposal.id.as_str()))
+            .collect();
+        assert_eq!(listed, [("web-two", "p-1"), ("web-two", "p-3")], "{got:?}");
         assert_eq!(got[0].before, vec!["run clippy before pushing"]);
+        assert!(!old.join("p-3.json").exists(), "the old file stayed");
 
         let accept = Change {
             action: "accept".into(),
@@ -1422,6 +1594,18 @@ mod tests {
         let answered = fleet_rule_asks();
         assert_eq!(answered[0].proposal.state, "accepted");
         assert!(!answered[0].decided.is_empty());
+        let web_two = crate::util::Name::new("web-two").unwrap();
+        let states: Vec<(String, String)> = recorded_answers(&web_two)
+            .into_iter()
+            .map(|(a, _)| (a.request, a.state))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("p-1".to_string(), "approved".to_string()),
+                ("p-3".into(), "received".into())
+            ]
+        );
         assert!(
             change_box_rules(&crate::util::Name::new("web-two").unwrap(), &accept).is_err(),
             "answered twice"
