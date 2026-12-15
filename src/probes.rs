@@ -3175,8 +3175,8 @@ mod tests {
                 seen += 1;
             }
         }
-        // 24 in the turn-state variant, 24 and the plugin's own 3 in the full one.
-        assert_eq!(seen, 24 + 24 + 3, "the hooks read are not the whole set");
+        // 24 in the turn-state variant, 24 and the plugin's own 4 in the full one.
+        assert_eq!(seen, 24 + 24 + 4, "the hooks read are not the whole set");
     }
 
     /// **A script the plugin installs runs nothing out of the store**, and every sibling it runs
