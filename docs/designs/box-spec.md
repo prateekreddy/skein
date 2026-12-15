@@ -283,11 +283,24 @@ drift with every edit; the landmark in the third column is what to search for.
    2. (done, above) the repo tools area and `~/.skein-bin` the same way, with the descriptors
       passed to bwrap as `--bind-fd`;
    3. the walls applied from the typed `Vec<Wall>` directly, with the checks run in the verb,
-      which retires their line format and `SKEIN_BOX_WALLS`. Not started: the walls are bound
-      among the launcher's other binds, in an order bwrap obeys, so the verb can apply them only
-      once it builds the whole argument list, which is step 4. Done alone it would split one list
-      across two programs;
-   4. bwrap exec'd by the verb with the rendered argv, the anchor pid read from its own child, so
+      which retires their line format and `SKEIN_BOX_WALLS`. *Built and proved, not switched.*
+      `fleet::walls::apply` asks each wall's checks as the launcher's walls block does (making
+      what `made:` and `mkdir:` make) and returns the mounts that hold, in `cover`'s order.
+      `applied_walls_are_the_launchers_mount_for_mount` runs it and the launcher's own block,
+      lifted, over one fixture sandbox where the checks go both ways (half the paths there, a
+      link where a real directory is wanted), for a covered and a visiting box, and requires the
+      two argument lists equal item for item; a sabotage swapping two applied walls fails it.
+      The switch waits for step 4: the walls are bound among the launcher's other binds, in an
+      order bwrap obeys, so the verb can apply them only once it builds the whole argument list.
+      Switched alone, one list would be split across two programs;
+   4. bwrap exec'd by the verb with the rendered argv (*not started*; what it needs, in the
+      launcher's order: the home bind and the `~/.local` overlay, whose overlay-or-read-only choice
+      is a bwrap probe at the start; the state, npm-prefix, project-history and `/var/tmp` binds;
+      the sudo shim; the walls (step 3, ready); the tools area and `~/.skein-bin`; the depot's
+      agent CLI, Rust toolchain and browser entries; the `gh`, `git` and `docker` shims and the
+      ssh-agent cover, each a file the launcher writes and binds by descriptor. Each section can
+      be built in Rust and proved equal the way step 3 was, by lifting its block, before the
+      verb execs bwrap with the whole list), the anchor pid read from its own child, so
       `SKEIN_LAUNCHER`, `SKEIN_ANCHOR` and `box-session.sh` go. Then `PlaceRecord` stores the
       spec, and "restart to apply" becomes the one comparison described next.
 
