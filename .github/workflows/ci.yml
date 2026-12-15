@@ -193,6 +193,11 @@ jobs:
       # It is also the gate whose failure is unfixable after the fact — a push cannot be unseen —
       # which is precisely the kind that must not depend on memory (SKEIN-492).
       - run: tools/gates.sh run residue-check
+      # Every backticked `skein <verb>` under src/ is a verb the CLI's dispatch has: a fix line,
+      # refusal or comment that names one it lacks sends a person to `unknown command`. The faults
+      # `health` builds are also run against `skein help` by a lib test; this is the rest of the
+      # text, which no test can reach without a fleet (SKEIN-1529).
+      - run: tools/gates.sh run verb-check
       # The four secrets rules of SKEIN-516: one writer for a 0600 credential, nothing on argv,
       # every header built from a `Secret`, a credential file under `private/`, and every test
       # credential visibly not one. The allow-lists, with their reasons, are in the tool.

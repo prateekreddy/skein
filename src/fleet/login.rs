@@ -493,8 +493,8 @@ pub fn heal_logins() -> Result<Vec<String>, String> {
 /// box earn (ISO-5): a box's credential becoming the fleet's is a thing done with the owner's login,
 /// so it is in the host's log with the box it came from.
 ///
-/// Its own function, and not three lines in [`heal_logins`], because `heal_logins` cannot be driven
-/// — its output comes back from inside a sandbox — and this is the half that can be.
+/// Its own function so the reading can be tested on output written by hand, as well as on what the
+/// heal script prints when [`heal_logins`] is driven against a fixture.
 pub(super) fn heal_told(told: &str, root: &str) -> Vec<String> {
     let mut written = Vec::new();
     for line in told.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -647,7 +647,6 @@ done
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fleet::testkit::*;
     use crate::testutil::*;
 
     /// Run the launcher's own credential sync over two fixture homes, handing back what each holds
@@ -1022,63 +1021,141 @@ mod tests {
         );
     }
 
-    /// **The heal's last leg may save and must not restore** (SKEIN-349).
+    /// One credential file's text, whose refresh token lives until `refresh_ms` and was last
+    /// refreshed at `access_ms`, under `token`.
+    fn a_login(token: &str, refresh_ms: i64, access_ms: i64) -> String {
+        format!(
+            r#"{{"claudeAiOauth":{{"accessToken":"{token}","refreshToken":"r","expiresAt":{access_ms},"refreshTokenExpiresAt":{refresh_ms}}}}}"#
+        )
+    }
+
+    /// [`heal_logins`] run against a fixture: the sandbox's `$HOME` is `home`, the boxes are under
+    /// `$SKEIN_FLEET_ROOT`, and every script that names a login file runs for real under that
+    /// `$HOME`; every other crossing does nothing. What the sandbox's `$HOME` and `fleet-home`
+    /// hold afterwards is what the tick did.
+    fn a_tick(home: &std::path::Path) {
+        let home = home.to_path_buf();
+        let _stood_in = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            let script = argv.last().cloned().unwrap_or_default();
+            if !script.contains(LOGIN_FILES[0]) {
+                return Some(vec!["true".to_string()]);
+            }
+            Some(vec![
+                "env".to_string(),
+                format!("HOME={}", home.display()),
+                "bash".into(),
+                "-c".into(),
+                script,
+            ])
+        }));
+        heal_logins().expect("the tick could not run");
+    }
+
+    /// **The tick keeps the login its heal elected, and says which box it came from**
+    /// (SKEIN-294, SKEIN-516).
     ///
-    /// `heal_logins` elects a login across every box into the sandbox's `$HOME` and THEN calls this.
-    /// A `Restore` there would put the host's older copy back over the credential the election just
-    /// chose — undoing the heal it was called to finish. Source-shaped for the same reason as the
-    /// test below it: the exec boundary cannot be crossed from here.
+    /// The sandbox holds a dead login and one box a live one. The heal promotes the box's into the
+    /// sandbox's `$HOME`, and then the save-only leg keeps that copy in `fleet-home`, the file every
+    /// surface that reports a login reads; the promotion is in the audit log with the box's name.
+    /// Driven through [`heal_logins`], with the heal script run for real under a fixture `$HOME`.
+    ///
+    /// **What would make this fail**: the save leg dropped, or run before the heal (it would keep
+    /// the dead copy the heal was about to replace, which is no login, so `fleet-home` stays
+    /// empty); the heal's output no longer handed to [`heal_told`], so the promotion goes
+    /// unreported.
     #[test]
-    fn the_heals_last_leg_cannot_undo_the_election_it_follows() {
-        let body = fn_body(include_str!("login.rs"), "pub fn heal_logins()");
-        assert!(
-            body.contains("sync_fleet_login_saving_only("),
-            "heal_logins must finish with the save-only leg; the two-direction one can restore the \
-             host's older copy over the login the election above just wrote"
+    fn the_tick_keeps_the_login_it_elected_and_reports_the_box_it_came_from() {
+        let _g = env_lock();
+        let (_warden, _warden_home, heard) = audit_sink();
+        let volume = tempdir();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &volume)
+            .set("SKEIN_FLEET_ROOT", volume.join("fleet"));
+        std::fs::write(
+            volume.join("config.json"),
+            r#"{"fleet_sandbox":"skein-fleet"}"#,
+        )
+        .unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let put = |at: std::path::PathBuf, body: &str| {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, body).unwrap();
+        };
+        let live = a_login("skein-test-sk-the-box", now + 86_400_000, now + 3_600_000);
+        put(
+            home.join(LOGIN_FILES[0]),
+            &a_login("skein-test-sk-dead", now - 1, now - 1),
         );
+        put(volume.join("fleet/thing/home").join(LOGIN_FILES[0]), &live);
+
+        a_tick(&home);
+
+        // The heal writes the credential back through its own merge, so it is compared as the
+        // token it carries, not as bytes.
+        let elected = std::fs::read_to_string(home.join(LOGIN_FILES[0])).unwrap();
         assert!(
-            !body.contains("sync_fleet_login("),
-            "heal_logins is calling the two-direction leg again (SKEIN-349)"
+            elected.contains("skein-test-sk-the-box"),
+            "the heal did not promote the box's live login into the sandbox, so this proves nothing \
+             about what the tick kept: {elected}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(fleet_home_dir().join(LOGIN_FILES[0])).ok(),
+            Some(elected),
+            "`fleet-home` does not hold the login the heal elected, so every surface that reports \
+             a login would say the fleet is signed out (SKEIN-294)"
+        );
+        let entries = audit_entries(&heard, Duration::from_secs(3));
+        assert!(
+            entries.iter().any(|e| e["operation"] == "login-promoted"
+                && e["detail"] == format!("thing: {}", LOGIN_FILES[0])),
+            "the promotion of thing's login is not in the audit log: {entries:?}"
         );
     }
 
-    /// The tick runs BOTH legs, and in the order that makes the second one mean anything.
+    /// **The tick never puts the host's copy back over the sandbox's** (SKEIN-349).
     ///
-    /// **Source-shaped, and it says so.** The boundary between the two legs is
-    /// `own_sandbox(..).exec(..)` — a command inside a running sandbox — which no test on this
-    /// machine can cross, so `heal_logins` itself cannot be driven. That leaves the wiring as the
-    /// only thing left to check, and the wiring is exactly what was missing: both halves of
-    /// SKEIN-294 were individually correct and individually tested, and the bug was that nothing
-    /// called the second one. `a_login_typed_inside_a_box_reaches_the_file_the_banner_reads` drives
-    /// the real script and the real decision and still passes with the call deleted — which is how
-    /// the gap stayed invisible, and why this test exists beside it.
+    /// The heal has just elected into the sandbox's `$HOME`, so the leg after it may save and must
+    /// not restore. Here the host's kept copy works and the sandbox's does not, the one pairing on
+    /// which the two-direction leg restores; after the tick, the sandbox's `$HOME` holds what the
+    /// heal left in it.
     ///
-    /// What it does not prove: that either leg works. Those are that test's job and
-    /// `an_invalidated_sandbox_login_cannot_destroy_the_fleets_kept_one_either`'s. This proves only
-    /// that the two are joined, which is the one thing they can never prove about each other.
-    ///
-    /// The precedent is `the_host_and_the_launcher_agree_on_what_a_login_is`, which reads the very
-    /// string `heal_logins` executes for the same reason: the alternative to reading the source is
-    /// not a better test, it is no test.
+    /// **What would make this fail**: [`heal_logins`] calling the two-direction
+    /// [`super::sync_fleet_login`] again.
     #[test]
-    fn the_login_tick_saves_the_fleets_copy_after_healing_it() {
-        let body = fn_body(include_str!("login.rs"), "pub fn heal_logins()");
-        let exec = body.find(".exec(").expect(
-            "heal_logins no longer runs the heal script; this test is reading the wrong fn",
-        );
-        let save = body
-            .find("sync_fleet_login_saving_only(")
-            .unwrap_or_else(|| {
-                panic!(
-                "the login tick heals the sandbox and never writes `fleet-home`, so a login typed \
-                 inside a box reaches the sandbox and stops there — every surface that reports a \
-                 login reads `fleet-home` and would still say the fleet is signed out (SKEIN-294)"
-            )
-            });
-        assert!(
-            save > exec,
-            "`fleet-home` is written BEFORE the heal, so it keeps the copy the heal is about to \
-             replace — the sandbox's, not the one the election settles on"
+    fn the_tick_never_puts_the_hosts_copy_back_over_the_sandboxs() {
+        let _g = env_lock();
+        let _warden = no_warden();
+        let volume = tempdir();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &volume)
+            .set("SKEIN_FLEET_ROOT", volume.join("fleet"));
+        std::fs::create_dir_all(volume.join("fleet")).unwrap();
+        std::fs::write(
+            volume.join("config.json"),
+            r#"{"fleet_sandbox":"skein-fleet"}"#,
+        )
+        .unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let dead = a_login("skein-test-sk-dead", now - 1, now - 1);
+        let sandbox = home.join(LOGIN_FILES[0]);
+        std::fs::create_dir_all(sandbox.parent().unwrap()).unwrap();
+        std::fs::write(&sandbox, &dead).unwrap();
+        let kept = fleet_home_dir().join(LOGIN_FILES[0]);
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(
+            &kept,
+            a_login("skein-test-sk-kept", now + 86_400_000, now + 3_600_000),
+        )
+        .unwrap();
+
+        a_tick(&home);
+
+        assert_eq!(
+            std::fs::read_to_string(&sandbox).unwrap(),
+            dead,
+            "the tick put the host's copy back over the login the heal left in the sandbox"
         );
     }
 
@@ -2064,10 +2141,10 @@ for a in sys.argv[2:]:
     /// **A box's login promoted over the fleet's copy is in the audit log, naming the box**
     /// (SKEIN-516) — and a heal between boxes, which is SKEIN-488's ordinary traffic, is not.
     ///
-    /// `heal_logins` itself cannot be driven (its output comes back from inside a sandbox), so this
-    /// drives the function it hands that output to, and `the_login_tick_reports_what_it_promoted`
-    /// holds the two together. The concrete change that fails it: delete the `reported` call in
-    /// [`heal_told`], and the sink hears nothing.
+    /// Driven on output written by hand, so both kinds of line are read;
+    /// `the_tick_keeps_the_login_it_elected_and_reports_the_box_it_came_from` drives the tick
+    /// itself. The concrete change that fails it: delete the `reported` call in [`heal_told`], and
+    /// the sink hears nothing.
     #[test]
     fn a_boxs_login_promoted_over_the_fleets_copy_is_reported_with_the_box() {
         let _env = crate::testutil::env_lock();
@@ -2100,18 +2177,6 @@ for a in sys.argv[2:]:
         assert!(
             quiet.is_empty(),
             "a heal between boxes was reported: {quiet:?}"
-        );
-    }
-
-    /// The tick hands what the script said to [`heal_told`], which is where a promotion is
-    /// reported — source-shaped, for the reason the two tests above this one's neighbours give.
-    #[test]
-    fn the_login_tick_reports_what_it_promoted() {
-        let body = fn_body(include_str!("login.rs"), "pub fn heal_logins()");
-        assert!(
-            body.contains("heal_told(&told"),
-            "heal_logins no longer passes the script's output through heal_told, so a box's login \
-             can replace the fleet's copy with nothing in the audit log"
         );
     }
 }

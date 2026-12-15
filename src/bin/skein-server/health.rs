@@ -21,12 +21,9 @@ pub(super) async fn api_health() -> Json<serde_json::Value> {
     // `ok: false` and nothing else, for the reason the arm above gives: a report the page cannot
     // read is a broken report, not a healthy fleet, and the banner is how it says so.
     let body = serde_json::to_value(&report).unwrap_or_else(|_| serde_json::json!({"ok": false}));
-    // A `deployment` object used to be merged on here — `label`, `implies`, and the `in_fleet`
-    // boolean the page branched on to decide whether to offer the rebuild button. There is one
-    // deployment (SKEIN-576), so there is nothing to report and nothing to branch on: the page
-    // hides that button permanently, because `docs/architecture.md` §7.5 puts fleet lifecycle
-    // outside the fleet, not because a flag says so. What a person loses with `implies` is the
-    // sentence saying where their skein runs and what is reachable from there.
+    // The report goes as it is. There is one deployment (SKEIN-576), so nothing about where skein
+    // runs is added for the page to branch on: fleet lifecycle is outside the fleet
+    // (`docs/architecture.md` §7.5), and the page offers no rebuild.
     Json(body)
 }
 

@@ -804,17 +804,24 @@ mod tests {
     }
 
     /// **The add dialog's two limits are the server's**: it refuses a folder before sending any
-    /// of it, in the server's numbers.
+    /// of it, in the server's numbers. The bundle's `addRepoFolderProblem` is run in node at each
+    /// limit and one past it: silent at the limit, refusing past it.
     ///
-    /// Planted and watched to fail it: `FOLDER_MAX_FILES` one higher.
+    /// What would make it fail: `FOLDER_MAX_FILES` or `FOLDER_MAX_BYTES` changed without the page.
     #[test]
     fn the_add_dialog_states_the_limits_the_server_enforces() {
-        let page = include_str!("../../cockpit/src/addrepo.mjs");
-        for line in [
-            format!("export const ADD_REPO_FOLDER_MAX_FILES = {FOLDER_MAX_FILES};"),
-            format!("export const ADD_REPO_FOLDER_MAX_BYTES = {FOLDER_MAX_BYTES};"),
-        ] {
-            assert!(page.contains(&line), "addrepo.mjs has no line {line:?}");
-        }
+        let (files, bytes) = (FOLDER_MAX_FILES, FOLDER_MAX_BYTES);
+        let Some(refused) = crate::cockpit::bundle_says(&format!(
+            "JSON.stringify([[{files}, 0], [{files} + 1, 0], [0, {bytes}], [0, {bytes} + 1]]\
+             .map(([n, b]) => addRepoFolderProblem({{ files: {{ length: n }}, bytes: b }}) !== \"\"))"
+        )) else {
+            crate::testutil::skip("no node on this machine to run the cockpit bundle");
+            return;
+        };
+        assert_eq!(
+            refused, "[false,true,false,true]",
+            "the add dialog refuses a folder at a size the server takes, or takes one it refuses \
+             (files at the limit, one past it; bytes at the limit, one past it)"
+        );
     }
 }

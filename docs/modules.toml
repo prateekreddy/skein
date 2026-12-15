@@ -134,7 +134,8 @@ depends_on = []
 # put a box in its Landlock signal domain, and it is checked before anything else in `main` runs.
 # `ci` for `doctor`'s one line counting the repositories whose CI is not watched (SKEIN-1920): read
 # off `ci.json`, which the server's tick writes, so it asks GitHub nothing.
-depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", "gitgate", "health", "place", "registry", "repos", "runtime", "sandbox", "sbx", "scope", "sharedhome", "usage", "util", "volume"]
+# `help` for what `skein help` prints, kept in the library where `health`'s tests can read it.
+depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", "gitgate", "health", "help", "place", "registry", "repos", "runtime", "sandbox", "sbx", "scope", "sharedhome", "usage", "util", "volume"]
 
 [current."bin/skein-server"]
 # `dockerd` because this is the process that runs the Docker watchdog. `dockerd` is pid-1-parented
@@ -492,6 +493,12 @@ depends_on = ["secret", "util"]
 # Nothing in `signals` depends on `health`.
 depends_on = ["board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "registry", "repos", "resource_signal", "runtime", "sbx", "signals", "util", "warden_client"]
 
+[current.help]
+# What `skein help` prints, and nothing else: a constant, so no edges. In the library rather than
+# beside the CLI's dispatch so that `health`'s tests can check every command a fault tells somebody
+# to run against the verbs it lists (SKEIN-1529).
+depends_on = []
+
 [current.kit]
 # `repos` and `util` went with local-path repos. `kit` reached for `Repo` to read a checkout
 # (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout
@@ -743,7 +750,7 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "util"
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
 # different one from `assets`, `knock` or `doorway` above, and it is worth saying which.
 #
-# **This whole unit is test code.** `src/lib.rs:77` is `mod testutil;` under the `#[cfg(test)]` on
+# **This whole unit is test code.** `src/lib.rs:78` is `mod testutil;` under the `#[cfg(test)]` on
 # the line above it, so
 # not one byte of `src/testutil.rs` is in a release build. The other empty rows say "this module
 # reaches nothing"; this one says "this module is not in the architecture", which is the same rule
@@ -761,7 +768,7 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "util"
 # `#[cfg(test)] mod tests` block.
 #
 # Empty rather than deleted, so the argument stays where the module is and the failure stays loud:
-# take the `#[cfg(test)]` off `src/lib.rs:77`'s declaration and `place` and `registry` come back,
+# take the `#[cfg(test)]` off `src/lib.rs:78`'s declaration and `place` and `registry` come back,
 # with nothing here allowing them.
 depends_on = []
 

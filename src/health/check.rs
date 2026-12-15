@@ -62,8 +62,9 @@ pub struct HealthCheck {
     ///
     /// Empty exactly when `fix` is: a satisfied or unknown check proposes nothing, so there is
     /// nothing to decline. **Never empty for an unsatisfied one** — [`HealthCheck::unsatisfied`]
-    /// and [`HealthCheck::fails_also`] take it as an argument, and `tests/fix_lines.rs` reads every
-    /// call for it.
+    /// and [`HealthCheck::fails_also`] take it as an argument, and
+    /// `every_fault_names_only_listed_commands_and_says_what_leaving_it_costs` builds every fault
+    /// and reads what it says.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub if_declined: String,
     /// Would running the fix destroy something? §2.4's `destructive` class.

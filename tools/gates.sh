@@ -223,6 +223,7 @@ gates() {
     "line-cite-check|yes|python3 tools/line-cite-check.py" \
     "continuation-check|yes|python3 tools/continuation-check.py" \
     "residue-check|yes|python3 tools/residue-check.py" \
+    "verb-check|yes|python3 tools/verb-check.py" \
     "secret-check|yes|python3 tools/secret-check.py" \
     "claude-md-check|yes|python3 tools/claude-md-check.py" \
     "cockpit-tests|yes|node --test \"cockpit/test/*.test.mjs\"" \

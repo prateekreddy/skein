@@ -268,8 +268,8 @@ holds one more that CI deliberately does not run. Both numbers below are checked
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 35
-tools/gates.sh --list | wc -l                        # → 25
+grep -c '^      - run:' .github/workflows/ci.yml     # → 36
+tools/gates.sh --list | wc -l                        # → 26
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -291,6 +291,7 @@ tools/gates.sh --list | wc -l                        # → 25
 | `line-cite-check` | every `file:line` cited in `docs/` still says what it said when it was cited | `docs/line-cites.toml`, and `historical = "<why>"` in it |
 | `continuation-check` | no `\`-continuation collapsed into a run of spaces | a `// continuation-ok:` marker, with its reason |
 | `residue-check` | no identifier from before this repository | `docs/residue.toml`, `docs/residue-banned.txt` |
+| `verb-check` | every backticked `skein <verb>` under `src/` names a verb the CLI's dispatch has | — |
 | `secret-check` | the four secrets rules: one writer for a 0600 credential, no credential on argv, every credential header built from a `Secret`, credential files under `private/`, and every test credential starting `skein-test-` | `WRITERS`, `EXPOSED`, `NOT_CREDENTIALS` and `PLACEMENT` in `tools/secret-check.py` |
 | `claude-md-check` | `CLAUDE.md` and every tracked Markdown file under `.claude/skills/` name no tracker id, project id, registered name or path under the fleet root, and it refuses when git lists no skill; `AGENTS.md` is a symlink to `CLAUDE.md`, and `sync`'s installer leaves it byte-identical | — |
 | `cockpit-tests` | the cockpit's pure functions | — |
@@ -640,6 +641,22 @@ argue with — a prohibition on its own is just something to route around.
      run rather than pass when it derives no files or reads no string literals, and it tells prose
      from the deliberate column alignment in `src/bin/skein.rs` and `src/signals.rs` by measuring
      how much of a sentence stands in front of the gap — `--show` prints the margin.
+
+## Comments and tests
+
+Two rules from the owner's checkpoint decision 13 (SKEIN-1490), applied area by area as each is
+touched (SKEIN-1529):
+
+1. **A comment says what is true now.** How the code came to be this way, what it replaced and the
+   incident that bought it go in the commit message or a file under `docs/decisions/`, and the
+   comment may point there. A comment that narrates history is read as a description of the code
+   and goes stale with the next change.
+2. **A test runs the code; it does not read its source.** A test that opens a `.rs`, `.mjs`, `.js`
+   or `.html` file and asserts that a string is or is not in it passes while the behaviour is broken
+   and fails when it is only reworded. Write a behaviour test in its place: call the module, run the
+   bundle in node, or drive the page in a browser suite. The gates in `tools/` that guard the
+   repository's own invariants (`prose-check`, `line-cite-check` and the rest) are tools, not tests
+   of behaviour, and stay.
 
 ## Commit messages
 

@@ -381,16 +381,21 @@ mod tests {
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home);
-        let page = include_str!("../../cockpit/src/boxview.mjs");
-        assert!(
-            page.contains(r#"label: "Start uncovered""#),
-            "the box settings pane has no row labelled \"Start uncovered\""
+        let Some(label) = crate::cockpit::bundle_says(
+            r#"boxSettingRows({ exposure: "uncovered" }).find(r => r.key === "uncovered").label"#,
+        ) else {
+            crate::testutil::skip("no node on this machine to run the cockpit bundle");
+            return;
+        };
+        assert_eq!(
+            label, "Start uncovered",
+            "the box settings pane draws the switch under another label"
         );
 
         let refusal = refuse_if_uncovered(&crate::util::Name::new("adrift-main").unwrap())
             .expect_err("a box that matches no repository was not refused");
         assert!(
-            refusal.contains(r#""Start uncovered""#),
+            refusal.contains(&format!("\"{label}\"")),
             "the refusal does not name the cockpit's switch: {refusal}"
         );
         let (repo, flag, switch) = (

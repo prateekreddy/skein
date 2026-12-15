@@ -4002,13 +4002,20 @@ mod tests {
         );
     }
 
-    /// **The add dialog's field stops where the server does.**
+    /// **The add dialog's field stops where the server does**: the length the page's bundle
+    /// gives the first-task field is `FIRST_TASK_MAX_CHARS`, asked of the bundle in node.
     ///
-    /// Planted and watched to fail it: `FIRST_TASK_MAX_CHARS` one higher.
+    /// What would make it fail: `FIRST_TASK_MAX_CHARS` or `ADD_REPO_FIRST_TASK_MAX` changed alone.
     #[test]
     fn the_add_dialog_states_the_first_task_limit_the_server_enforces() {
-        let page = include_str!("../cockpit/src/addrepo.mjs");
-        let line = format!("export const ADD_REPO_FIRST_TASK_MAX = {FIRST_TASK_MAX_CHARS};");
-        assert!(page.contains(&line), "addrepo.mjs has no line {line:?}");
+        let Some(page) = crate::cockpit::bundle_says("ADD_REPO_FIRST_TASK_MAX") else {
+            crate::testutil::skip("no node on this machine to run the cockpit bundle");
+            return;
+        };
+        assert_eq!(
+            page,
+            FIRST_TASK_MAX_CHARS.to_string(),
+            "the add dialog's first-task field stops at a length the server does not"
+        );
     }
 }

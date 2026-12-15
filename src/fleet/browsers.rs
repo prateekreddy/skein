@@ -1168,10 +1168,34 @@ mod tests {
             !kit.contains("ln -s \"$skein_entry\""),
             "the kit carries a second copy of the link loop"
         );
-        let launcher = include_str!("launcher.rs");
-        assert!(
-            launcher.contains("(box_link_browsers_path(), KIT_LINK_BROWSERS_SH)"),
-            "install_launcher does not install the linking script"
+        // And the file the crossing runs is one `install_launcher` puts there, with the script's
+        // bytes: each write it makes is kept by the path it names.
+        let kept = dir.join("kept");
+        std::fs::create_dir_all(&kept).unwrap();
+        let into = kept.clone();
+        let _stood_in = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            let n = std::fs::read_dir(&into).map(|d| d.count()).unwrap_or(0) / 2;
+            std::fs::write(into.join(format!("{n}.argv")), argv.join("\n")).unwrap();
+            Some(vec![
+                "sh".to_string(),
+                "-c".into(),
+                format!("cat > {}/{n}.body", into.display()),
+            ])
+        }));
+        crate::fleet::install_launcher("skein-fleet").expect("install into the stood-in sandbox");
+        let linker = format!("{}/fleet/.skein/skein-link-browsers.sh", dir.display());
+        let landed = (0..)
+            .map_while(|n| {
+                Some((
+                    std::fs::read_to_string(kept.join(format!("{n}.argv"))).ok()?,
+                    std::fs::read_to_string(kept.join(format!("{n}.body"))).ok()?,
+                ))
+            })
+            .find(|(argv, _)| argv.contains(&format!("cat > {}", sh_quote(&linker))));
+        assert_eq!(
+            landed.map(|(_, body)| body).as_deref(),
+            Some(crate::kit::KIT_LINK_BROWSERS_SH),
+            "install_launcher does not install the linking script where the crossing runs it"
         );
         assert_eq!(crate::kit::KIT_LINK_BROWSERS_SH.matches("ln -s").count(), 1);
     }
