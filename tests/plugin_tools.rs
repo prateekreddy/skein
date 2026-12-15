@@ -1407,7 +1407,8 @@ fn an_outbox_question_reads_received_as_waiting_and_refused_with_its_reason() {
 ///
 /// What would make it fail: `skein_requests` not listing such files (no `unreadable` rows); a name
 /// skein does read listed as unreadable (the question or the dot-named file the tools write first);
-/// the row without its reason.
+/// the row without its reason, or without when skein deletes it, seven days after it was written
+/// (SKEIN-1908).
 #[test]
 fn a_file_in_the_outbox_skein_cannot_name_is_listed_as_unreadable() {
     let b = Box_::new("skein-tools-it-unreadable");
@@ -1437,8 +1438,21 @@ fn a_file_in_the_outbox_skein_cannot_name_is_listed_as_unreadable() {
                 r["why"],
                 "skein never read it, because its file name is not <id>.json with an id of 1 to \
                  64 letters, digits, dots, dashes and underscores, not starting with a dash and \
-                 without \"..\". Nothing will answer it. To ask it, file it again with its tool, \
-                 such as skein_ask_person, which names the file for you.",
+                 without \"..\". Nothing will answer it, and skein deletes it seven days after \
+                 it was last written. To ask it, file it again with its tool, such as \
+                 skein_ask_person, which names the file for you.",
+                "{r}"
+            );
+            let at = |field: &str| {
+                chrono::NaiveDateTime::parse_from_str(
+                    r[field].as_str().unwrap(),
+                    "%Y-%m-%dT%H:%M:%SZ",
+                )
+                .unwrap_or_else(|e| panic!("{field}: {e}: {r}"))
+            };
+            assert_eq!(
+                at("deleted_at") - at("asked"),
+                chrono::Duration::days(7),
                 "{r}"
             );
             r["id"].as_str().unwrap().to_string()
@@ -1459,6 +1473,164 @@ fn a_file_in_the_outbox_skein_cannot_name_is_listed_as_unreadable() {
         rest,
         [(&json!("q-1"), &json!("waiting"))],
         "a file skein never reads is listed as a waiting question: {got}"
+    );
+}
+
+/// **An envelope skein refused before it could read its kind is listed as refused, with why, for a
+/// day after skein refused it, and never as a request of the kind its text claims** (SKEIN-1908).
+/// Only the inbox's answer and the wake told the box before.
+///
+/// Planted: `q-1.json`, not JSON, refused an hour ago; `q-2.json`, a question whose schema skein
+/// does not read, refused a minute ago; `q-3.json`, not JSON, refused two days ago; and `q-4.json`,
+/// a question skein received.
+///
+/// What would make it fail: refusals in the `envelope` queue not listed (no `q-1` or `q-2` row);
+/// listed with no reason; listed past a day (a `q-3` row); `q-2` listed as a waiting question,
+/// or counted against the limit of five.
+#[test]
+fn an_envelope_skein_refused_unread_is_listed_for_a_day_with_why() {
+    let b = Box_::new("skein-tools-it-refused-unread");
+    let outbox = "fleet/.skein/outbox/example";
+    b.put(&format!("{outbox}/q-1.json"), "{not json");
+    b.put(
+        &format!("{outbox}/q-2.json"),
+        &json!({"schema": 2, "id": "q-2", "kind": "question", "at": "2026-12-15T10:02:00Z",
+                "body": {"question": "keep it?", "options": ["Keep it"]}})
+        .to_string(),
+    );
+    b.put(&format!("{outbox}/q-3.json"), "{not json");
+    b.put(
+        &format!("{outbox}/q-4.json"),
+        &json!({"schema": 1, "id": "q-4", "kind": "question", "at": "2026-12-15T10:04:00Z",
+                "body": {"question": "keep it?", "options": ["Keep it"]}})
+        .to_string(),
+    );
+    let not_json = "it is not one JSON object";
+    let schema = "its schema is not 1";
+    b.answered(
+        1,
+        &answer_json(
+            "envelope",
+            "q-1",
+            "refused",
+            Some(not_json),
+            &stamp_ago(3600),
+        ),
+    );
+    b.answered(
+        2,
+        &answer_json("envelope", "q-2", "refused", Some(schema), &stamp_ago(60)),
+    );
+    b.answered(
+        3,
+        &answer_json(
+            "envelope",
+            "q-3",
+            "refused",
+            Some(not_json),
+            &stamp_ago(2 * 86400),
+        ),
+    );
+    b.answered(
+        4,
+        &answer_json("question", "q-4", "received", None, &stamp_ago(30)),
+    );
+
+    let got = b.call("example", "skein_requests", json!({}));
+    let rows: Vec<Value> = got["requests"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{got}"))
+        .iter()
+        .map(|r| json!([r["id"], r["queue"], r["state"], r["why"]]))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            json!(["q-1", "envelope", "refused", not_json]),
+            json!(["q-2", "envelope", "refused", schema]),
+            json!(["q-4", "question", "waiting", null]),
+        ],
+        "{got}"
+    );
+
+    // Four more questions make five waiting with q-4, which q-2 does not join: the sixth is refused.
+    for i in 5..=8 {
+        let got = b.call(
+            "example",
+            "skein_ask_person",
+            json!({"question": format!("q{i}?")}),
+        );
+        assert!(got["id"].is_string(), "question {i} was refused: {got}");
+    }
+    let sixth = b.call("example", "skein_ask_person", json!({"question": "sixth?"}));
+    assert_eq!(sixth["error"], "at-cap", "{sixth}");
+    let mut waiting: Vec<String> = sixth["waiting"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_str().unwrap().to_string())
+        .collect();
+    waiting.retain(|w| w.len() == 3);
+    assert_eq!(waiting, ["q-4"], "{sixth}");
+}
+
+/// **`skein_withdraw` refuses, up front, an id that names no request skein reads: one taken from a
+/// file skein never reads, naming that file, and one skein refused unread** (SKEIN-1908). skein
+/// would refuse either withdrawal, so writing it only made the box wait to be told.
+///
+/// What would make it fail: either withdrawal written into the outbox (an `id` comes back, and a
+/// `withdraw` envelope is there); the refusal not naming the unreadable file.
+#[test]
+fn a_withdrawal_of_a_file_skein_never_reads_is_refused_naming_the_file() {
+    let b = Box_::new("skein-tools-it-withdraw-unread");
+    let outbox = "fleet/.skein/outbox/example";
+    let question = |id: &str| {
+        json!({"schema": 1, "id": id, "kind": "question", "at": "2026-12-15T10:00:00Z",
+               "body": {"question": "keep it?", "options": ["Keep it"]}})
+        .to_string()
+    };
+    b.put(&format!("{outbox}/my question.json"), &question("q-1"));
+    b.put(&format!("{outbox}/q-2.json"), "{not json");
+    b.answered(
+        1,
+        &answer_json(
+            "envelope",
+            "q-2",
+            "refused",
+            Some("it is not one JSON object"),
+            &stamp_ago(60),
+        ),
+    );
+
+    let (got, said) = b.call_said("example", "skein_withdraw", json!({"id": "q-1"}));
+    assert_eq!(
+        (&got["error"], &got["file"]),
+        (&json!("unreadable"), &json!("my question.json")),
+        "{got}"
+    );
+    assert_eq!(
+        said,
+        "skein: q-1 is in your outbox as my question.json, a file skein never reads, because its \
+         name is not q-1.json. It was never a request, so there is nothing to withdraw; skein \
+         deletes it seven days after it was last written. skein_requests lists it as unreadable."
+    );
+    let (got, said) = b.call_said("example", "skein_withdraw", json!({"id": "q-2"}));
+    assert_eq!(got["error"], "refused-unread", "{got}");
+    assert_eq!(
+        said,
+        "skein: q-2 was refused when skein read it (it is not one JSON object), so it was never a \
+         request and there is nothing to withdraw."
+    );
+    let mut left: Vec<String> = fs::read_dir(b.at(outbox))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        ["my question.json", "q-2.json"],
+        "a withdrawal was written"
     );
 }
 

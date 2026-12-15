@@ -27,8 +27,8 @@
 #                     wrote it. Never another repo's boxes: skein writes into each box the view of
 #                     its own repo only (`resource_signal::repo_view`).
 #   skein_requests    the box's own package, git-write and disk requests and questions, and the
-#                     owner's answers, and each file in its outbox whose name skein cannot read as an
-#                     id (SKEIN-1907). `skein-mcp requests` answers the same on the command line, which is
+#                     owner's answers, each file in its outbox whose name skein cannot read as an
+#                     id (SKEIN-1907), and for a day each envelope skein refused unread (SKEIN-1908). `skein-mcp requests` answers the same on the command line, which is
 #                     how the hooks module's band and compaction keeper read it (SKEIN-1362,
 #                     SKEIN-1364).
 #
@@ -1615,11 +1615,17 @@ STATES = {
     "disk": ("approved", "denied"),
     "question": ("received", "answered", "dismissed", "refused", "withdrawn", "superseded"),
     "withdraw": ("refused",),
+    "envelope": ("refused",),
 }
 
-# How long `skein_requests` keeps listing a question this box withdrew or replaced: a day after
-# skein took the withdrawal or the replacement, then it is left out (SKEIN-1517).
+# How long `skein_requests` keeps listing a request that ended with no decision, a day after skein
+# ended it, then it is left out: a question this box withdrew or replaced (SKEIN-1517), and an
+# envelope skein refused before it read its kind (SKEIN-1908).
 ENDED_LISTED_SECS = 24 * 3600
+
+# How long a file in the outbox whose name cannot be an id stays, after the box last wrote it:
+# `outbox::KEEP_SETTLED`, after which skein deletes it (SKEIN-1908).
+UNREADABLE_KEPT_SECS = 7 * 24 * 3600
 
 
 def answer_for(queue, request_id, answers):
@@ -1700,23 +1706,25 @@ def read_dir_json(d):
     return out
 
 
-def own_requests(kind, queue):
+def own_requests(kind, queue, refused=()):
     """This box's requests of one kind, as (id, request), each request carrying `asked`.
 
     A question is an envelope in the box's outbox, read here in the old drop-box's shape, and also
     any question still in the old drop-box: a box started before the outbox existed files there,
-    and skein moves those into the outbox within seconds.
+    and skein moves those into the outbox within seconds. An envelope's id is its file's name, as
+    skein reads it. `refused` is the ids skein refused before it read their kind
+    (`envelope_refusals`), which are not requests of any kind.
     """
     rows = []
     seen = set()
     if kind == "question":
         for name, env in read_dir_json(own_outbox()):
+            rid = name[: -len(".json")]
             # A file skein cannot read by its name is never a request: `unreadable_envelopes`
-            # lists it, and it waits for nothing.
-            if env.get("kind") != "question" or not REQUEST_ID.fullmatch(name[: -len(".json")]):
+            # lists it, and it waits for nothing. Nor is an envelope skein refused unread.
+            if env.get("kind") != "question" or not REQUEST_ID.fullmatch(rid) or rid in refused:
                 continue
             body = env.get("body") if isinstance(env.get("body"), dict) else {}
-            rid = str(env.get("id") or name[: -len(".json")])
             seen.add(rid)
             rows.append((rid, dict(body, id=rid, asked=str(env.get("at", "")))))
     for name, r in read_dir_json(own_queue(queue)):
@@ -1733,7 +1741,7 @@ def waiting_in(kind, queue, answers):
     `received` still waits; one it `refused` holds no slot.
     """
     rows = []
-    for rid, r in own_requests(kind, queue):
+    for rid, r in own_requests(kind, queue, envelope_refusals(answers)):
         if answer_for(kind, rid, answers)[1] in (None, "received"):
             rows.append((str(r.get("asked", "")), rid))
     return [rid for _, rid in sorted(rows)]
@@ -1786,21 +1794,27 @@ def own_withdrawals(answers):
     return out
 
 
-def unreadable_envelopes():
-    """This box's files in its outbox that skein never reads, as rows `skein_requests` lists
-    (SKEIN-1907).
-
-    skein reads `<id>.json` alone, where the id is one `outbox::id_is_nameable` takes, and answers
-    by id. A file under any other name is never read and never answered, so nothing but this list
-    tells the box it was lost. A name starting with a dot is skipped, as skein skips it: it is
-    where the tools write an envelope before naming it.
+def envelope_refusals(answers):
+    """The envelopes skein refused before it read their kind, such as one that is not JSON, by id:
+    {id: (the answer, why)} (SKEIN-1908). Only the inbox says so: the box's file may say anything.
     """
-    d = own_outbox()
+    out = {}
+    for a in answers:
+        f = a["answers"]
+        if f.get("queue") == "envelope" and f.get("state") == "refused" and f["request"] not in out:
+            out[f["request"]] = (a, f.get("why") if isinstance(f.get("why"), str) else "")
+    return out
+
+
+def unreadable_files(d):
+    """The names in the outbox `d` that skein never reads, with each one's lstat: every name but a
+    `<id>.json`, a name starting with a dot (where the tools write an envelope before naming it, and
+    which skein skips too), and a directory."""
     try:
         names = sorted(os.listdir(d)) if d else []
     except OSError:
         return []
-    rows = []
+    out = []
     for name in names:
         if name.startswith("."):
             continue
@@ -1810,19 +1824,51 @@ def unreadable_envelopes():
             st = os.lstat(os.path.join(d, name))
         except OSError:
             continue
-        if stat.S_ISDIR(st.st_mode):
+        if not stat.S_ISDIR(st.st_mode):
+            out.append((name, st))
+    return out
+
+
+def unreadable_envelopes():
+    """This box's files in its outbox that skein never reads, as rows `skein_requests` lists
+    (SKEIN-1907).
+
+    skein reads `<id>.json` alone, where the id is one `outbox::id_is_nameable` takes, and answers
+    by id. A file under any other name is never read and never answered, so nothing but this list
+    tells the box it was lost. skein deletes it seven days after the box last wrote it
+    (`outbox::delete_settled`), which `deleted_at` says.
+    """
+    def stamp(t):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+    return [
+        {
+            "queue": "envelope",
+            "id": name,
+            "asked": stamp(st.st_mtime),
+            "state": "unreadable",
+            "deleted_at": stamp(st.st_mtime + UNREADABLE_KEPT_SECS),
+            "why": "skein never read it, because its file name is not <id>.json with an id of 1 to 64 "
+            "letters, digits, dots, dashes and underscores, not starting with a dash and without "
+            "\"..\". Nothing will answer it, and skein deletes it seven days after it was last "
+            "written. To ask it, file it again with its tool, such as skein_ask_person, which names "
+            "the file for you.",
+        }
+        for name, st in unreadable_files(own_outbox())
+    ]
+
+
+def refused_envelopes(refusals):
+    """A row for each envelope skein refused before it read its kind, for a day after it refused it
+    (SKEIN-1908): the inbox's answer and the wake are otherwise all that tells the box."""
+    rows = []
+    for rid, (answer, why) in refusals.items():
+        age = age_of_stamp(answer.get("ts"))
+        if age is None or age > ENDED_LISTED_SECS:
             continue
         rows.append(
-            {
-                "queue": "envelope",
-                "id": name,
-                "asked": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(st.st_mtime)),
-                "state": "unreadable",
-                "why": "skein never read it, because its file name is not <id>.json with an id of 1 to 64 "
-                "letters, digits, dots, dashes and underscores, not starting with a dash and without "
-                "\"..\". Nothing will answer it. To ask it, file it again with its tool, such as "
-                "skein_ask_person, which names the file for you.",
-            }
+            {"queue": "envelope", "id": rid, "asked": str(answer.get("ts", "")), "state": "refused",
+             "why": why, "answer": answer}
         )
     return rows
 
@@ -1834,9 +1880,10 @@ def requests(_args):
     fleet = os.environ.get("SKEIN_FLEET_ROOT") or "/boxes"
     answers = inbox_answers()
     too_late = own_withdrawals(answers)
+    refusals = envelope_refusals(answers)
     out = []
     for kind, queue, fields in QUEUES:
-        for rid, r in own_requests(kind, queue):
+        for rid, r in own_requests(kind, queue, refusals):
             row = {"queue": kind, "id": rid, "asked": str(r.get("asked", ""))}
             for field in fields:
                 if field in r:
@@ -1893,6 +1940,7 @@ def requests(_args):
         row["state"] = decision or "waiting"
         row["answer"] = answer
         out.append(row)
+    out.extend(refused_envelopes(refusals))
     out.extend(unreadable_envelopes())
     out.sort(key=lambda r: r["asked"])
     return {"box": box, "requests": out}
@@ -2296,8 +2344,31 @@ def withdraw(args):
             {"error": "no-outbox"},
             "skein: this box started before it had an outbox, so nothing can be withdrawn from it.",
         )
-    filed = {str(env.get("id") or name[: -len(".json")]): env for name, env in read_dir_json(outbox)}
+    # An envelope's id is its file's name, as skein reads it.
+    files = read_dir_json(outbox)
+    filed = {
+        name[: -len(".json")]: env for name, env in files if REQUEST_ID.fullmatch(name[: -len(".json")])
+    }
     target = filed.get(rid)
+    refusal = envelope_refusals(inbox_answers()).get(rid)
+    if refusal is not None:
+        return reply(
+            {"error": "refused-unread", "id": rid, "why": refusal[1]},
+            "skein: %s was refused when skein read it (%s), so it was never a request and there is "
+            "nothing to withdraw." % (rid, refusal[1] or "no reason given"),
+        )
+    if target is None:
+        # A file skein never reads, whose text names this id: a withdrawal of it would be refused.
+        unread = {name for name, _st in unreadable_files(outbox)}
+        for name, env in files:
+            if name in unread and env.get("id") == rid:
+                return reply(
+                    {"error": "unreadable", "id": rid, "file": name},
+                    "skein: %s is in your outbox as %s, a file skein never reads, because its name is "
+                    "not %s.json. It was never a request, so there is nothing to withdraw; skein "
+                    "deletes it seven days after it was last written. skein_requests lists it as "
+                    "unreadable." % (rid, name, rid),
+                )
     if target is None or target.get("kind") == "withdraw":
         return reply(
             {"error": "no-such-request", "id": rid},
@@ -2715,7 +2786,10 @@ TOOLS = [
         "and the owner's answer to each, from the inbox only the owner can write. A filled browser "
         "request says how to link the browser into this box now. A question you withdrew or "
         "replaced is listed for a day, and one withdrawn too late says what it was decided as. A "
-        "file in your outbox that skein cannot read by its name is listed as unreadable, with why.",
+        "file in your outbox that skein cannot read by its name is listed as unreadable, with why, "
+        "until skein deletes it seven days after it was last written. An envelope skein refused "
+        "before it could read what it asks, such as one that is not JSON, is listed for a day as "
+        "refused, with why.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
