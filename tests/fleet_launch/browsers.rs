@@ -771,8 +771,12 @@ fn an_ordinary_box_runs_webkit_from_the_fleet_s_store() {
                     console.log('says ' + await p.textContent('#x')); \
                     await b.close(); \
                   })().catch(e => { console.log('error ' + String(e).split('\\n').slice(0, 8).join(' | ')); process.exit(1); });";
+    // The kit links the store into the box's browsers directory, as every start runs it.
+    let kit = skein::fleet::box_provision_path();
     let agent = format!(
-        "cd {ui} && node -e {script} > /tmp/wk.tmp 2>&1; mv /tmp/wk.tmp /tmp/wk.report; exec sleep 300",
+        "mkdir -p /tmp/m && SKEIN_STARTUP_MARKERS=/tmp/m bash {kit} >/tmp/kit.out 2>&1; \
+         cd {ui} && node -e {script} > /tmp/wk.tmp 2>&1; mv /tmp/wk.tmp /tmp/wk.report; exec sleep 300",
+        kit = skein::util::sh_quote(&kit),
         ui = skein::util::sh_quote(&ui.display().to_string()),
         script = skein::util::sh_quote(script),
     );
