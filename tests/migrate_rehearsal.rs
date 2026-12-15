@@ -1491,6 +1491,121 @@ mod linux {
         }
     }
 
+    /// The first counted change, of a clean run's list, whose file `pick` names; `last` for the
+    /// last. Panics with the list when there is none, since then the verb's steps have moved.
+    fn change_at(changed: &str, pick: &dyn Fn(&str) -> bool, last: bool) -> u64 {
+        let lines: Vec<&str> = changed.lines().collect();
+        let found = if last {
+            lines.iter().rposition(|l| pick(l))
+        } else {
+            lines.iter().position(|l| pick(l))
+        };
+        1 + found.unwrap_or_else(|| panic!("no such change in:\n{changed}")) as u64
+    }
+
+    /// SKEIN-1936: the rollback stops the new fleet before it reads it, and a write that lands
+    /// after the reading is set aside or refused, never lost between the bundle and the flip.
+    ///
+    /// Killed once just after starts are held, which is the stop: the rerun finishes. Killed once
+    /// at the flip's first change, so the bundle and its reading are written and the volume is
+    /// not yet given back: a commit then made in the box that had not changed is in the bundle the
+    /// rerun leaves.
+    ///
+    /// Fails if the rollback does not hold starts before it sets the work aside; if a rerun after
+    /// a kill in the stop does not finish, or leaves starts held; or if a rerun keeps a bundle read
+    /// before the last write, which is the work that was in neither place.
+    #[test]
+    fn a_rollback_stops_the_new_fleet_and_a_write_before_the_flip_is_not_lost() {
+        let Some(rig) = rig("rollback-stop") else {
+            return;
+        };
+        rig.arrive();
+        let old_id = rig.id_of(&rig.old);
+        let activate = || {
+            let out = rig.claim_from(NEW, &old_id);
+            assert!(out.status.success(), "{}", said(&out));
+            rig.id_of(&rig.new)
+        };
+        let roll_back: Vec<String> = ["migrate", "rollback", &old_id]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let held = rig.new.join(".skein/rolling-back");
+        let redo = || {
+            remove(&rig.volume.join("rollback"));
+            rig.reset_ownership();
+            activate()
+        };
+        activate();
+        let tree = rig.new.join("box-one/tree");
+        write(&tree.join("after-cutover.txt"), "new work\n");
+        git_in(&tree, &["add", "after-cutover.txt"]);
+        git_in(&tree, &["commit", "-qm", "after cutover"]);
+
+        // Where the steps fall, from one clean run: starts held, then the bundle, then the flip.
+        let clean = rig.traced(NEW, &refs(&roll_back), None);
+        assert_eq!(clean.code, 0, "{}", clean.said);
+        let bundled = change_at(&clean.changed, &|f| f.contains("/rollback/"), false);
+        // The hold is written into the new fleet's `.skein` beside its name and renamed in, so its
+        // last change there before the bundle is the one that puts it in place.
+        let before: Vec<&str> = clean.changed.lines().take(bundled as usize - 1).collect();
+        let hold = change_at(&before.join("\n"), &|f| f.contains("/fleet/.skein"), true);
+        let flip = change_at(&clean.changed, &|f| f.contains("fleet-owner"), false);
+        assert!(
+            hold < bundled && bundled < flip,
+            "starts held at {hold}, the bundle begun at {bundled}, the flip at {flip}:\n{}",
+            clean.changed
+        );
+        assert!(!held.exists(), "a finished rollback left starts held");
+
+        // A kill in the stop: starts are held, nothing is given back, and the rerun finishes.
+        let new_id = redo();
+        let when = format!(
+            "rollback killed at change {} of {}",
+            hold + 1,
+            clean.mutations
+        );
+        rig.traced(NEW, &refs(&roll_back), Some(hold + 1));
+        assert!(held.exists(), "{when}: starts were not held");
+        assert_eq!(rig.one_fleet(&when), NEW, "{when}");
+        rig.must(NEW, &roll_back);
+        assert_eq!(rig.owner().fleet_id, old_id, "{when}: after the rerun");
+        assert!(!held.exists(), "{when}: the rerun left starts held");
+        let _ = new_id;
+
+        // A kill at the flip: the bundle is written, then the box that had not changed gets a
+        // commit before the volume goes back.
+        let new_id = redo();
+        let epoch = rig.owner().epoch;
+        let bundle = rig
+            .volume
+            .join(format!("rollback/{new_id}-epoch-{epoch}.bundle"));
+        let when = format!("rollback killed at change {flip} of {}", clean.mutations);
+        rig.traced(NEW, &refs(&roll_back), Some(flip));
+        assert!(bundle.exists(), "{when}: the bundle was not written yet");
+        assert_eq!(rig.one_fleet(&when), NEW, "{when}");
+        let late = rig.new.join("box-two/tree");
+        write(&late.join("late.txt"), "written after the bundle\n");
+        git_in(&late, &["add", "late.txt"]);
+        git_in(&late, &["commit", "-qm", "after the bundle"]);
+
+        let rerun = rig.must(NEW, &roll_back);
+        assert_eq!(rig.owner().fleet_id, old_id, "{when}: after the rerun");
+        assert!(
+            rerun.contains("boxes box-one and box-two"),
+            "{when}: the rerun did not set the late commit aside: {rerun}"
+        );
+        let back = rig.base.join("brought-back-late");
+        rig.must(OLD, &Rig::receive_args(&bundle, &back));
+        let refs_of =
+            |dir: &Path| git_in(dir, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+        assert_eq!(
+            refs_of(&back.join("fleet/box-two/tree")),
+            refs_of(&late),
+            "{when}: the late commit is not in the bundle"
+        );
+    }
+
     /// Every box's refs and stashes, and the store, as `fleet` and the volume at `home` hold them.
     fn work_of(fleet: &Path, home: &Path) -> Vec<String> {
         let mut work = Vec::new();

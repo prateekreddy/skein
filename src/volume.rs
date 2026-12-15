@@ -44,7 +44,7 @@ pub use receive::migrate_receive;
 pub use repo::{
     import_refusal, receive_repo, receive_repo_once, repo_boxes, send_repo, RepoSendOptions,
 };
-pub use rollback::migrate_rollback;
+pub use rollback::{migrate_rollback, Boxes as RollbackBoxes};
 pub use seal::{
     migrate_seal, migrate_seal_command, migrate_unseal, migrate_unseal_command, PassphraseFrom,
 };

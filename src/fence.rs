@@ -578,6 +578,44 @@ pub fn fleet_id_here() -> Option<String> {
     fleet_id_in(&fleet_dir()?)
 }
 
+/// Refuse a box start: on a fleet that is not the volume's owner ([`ensure_owner`]), and on one
+/// that is giving the volume back ([`hold_starts`]), so a box started during a rollback cannot
+/// write after its work was set aside.
+pub fn ensure_may_start(home: &Path) -> Result<(), String> {
+    ensure_owner(home, false)?;
+    let Some(dot) = fleet_dir() else {
+        return Ok(());
+    };
+    let path = dot.join(ROLLING_BACK);
+    match fs::read_to_string(&path) {
+        Ok(to) => Err(format!(
+            "this fleet is giving its volume back to fleet {to}, so no box starts here. Run \
+             `skein migrate rollback {to}` again to finish that, or delete {} to call it off.",
+            path.display(),
+            to = to.trim()
+        )),
+        Err(_) => Ok(()),
+    }
+}
+
+/// VM-local, in `.skein`: this fleet is giving the volume back to the fleet it names, so no box
+/// starts here (`skein migrate rollback`).
+const ROLLING_BACK: &str = "rolling-back";
+
+/// Refuse box starts on this fleet from now on, because the volume is going back to `to`.
+pub fn hold_starts(to: &str) -> Result<(), String> {
+    let dot = fleet_dir().ok_or("this fleet has no root, so its starts cannot be held")?;
+    fs::create_dir_all(&dot).map_err(|e| format!("creating {}: {e}", dot.display()))?;
+    write_atomic(&dot.join(ROLLING_BACK), &dot, to.as_bytes())
+}
+
+/// Let box starts through again: the volume has gone back, so the fence refuses them now.
+pub fn release_starts() {
+    if let Some(dot) = fleet_dir() {
+        let _ = fs::remove_file(dot.join(ROLLING_BACK));
+    }
+}
+
 /// The CLI line that does what the cockpit's button does.
 pub fn claim_command(owner: &Owner) -> Option<String> {
     Some(format!(

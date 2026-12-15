@@ -121,17 +121,7 @@ fn main() {
                 ),
                 Some("send") => cmd_migrate_send(&rest[1..]),
                 Some("receive") => cmd_migrate_receive(&rest[1..]),
-                Some("rollback") => match &rest[1..] {
-                    [fleet] => {
-                        skein::volume::migrate_rollback(fleet).map(|report| println!("{report}"))
-                    }
-                    _ => Err(
-                        "usage: skein migrate rollback <fleet-id>   (run on the fleet a move \
-                         arrived at; to move the volume into a directory named rollback, write \
-                         ./rollback)"
-                            .into(),
-                    ),
-                },
+                Some("rollback") => cmd_migrate_rollback(&rest[1..]),
                 Some("seal") => skein::volume::migrate_seal_command(&rest[1..])
                     .map(|report| println!("{report}")),
                 Some("unseal") => skein::volume::migrate_unseal_command(&rest[1..])
@@ -265,9 +255,10 @@ usage:
                         back up this whole skein to one new file (only reads the fleet)
   skein migrate receive <file> --into <empty-dir>
                         restore a backup into an empty directory; rerun to resume
-  skein migrate rollback <fleet-id>
-                        on the fleet a move arrived at: set aside the work done here since, as
-                        a backup on the volume, and give the volume back to that fleet
+  skein migrate rollback <fleet-id> [--now]
+                        on the fleet a move arrived at: stop its boxes once idle (--now: without
+                        waiting), set aside the work done here since, as a backup on the volume,
+                        and give the volume back to that fleet
   skein send-repo <repo-id> <file> [--with-caches] [--leave-out-build-output] [--skip-unreadable]
                   [--seal [--passphrase-fd <n>] | --for-machine <name>]
                         stop one repo for a move and pack it, with its boxes, rules and
@@ -660,6 +651,58 @@ fn cmd_migrate_send(args: &[String]) -> Result<(), String> {
     }
     let file = file.ok_or(USAGE)?;
     skein::volume::migrate_send(file, &options).map(|report| println!("{report}"))
+}
+
+/// `skein migrate rollback <fleet-id> [--now]`: `--now` is the owner's Stop now, the boxes stopped
+/// without waiting for their turns to end.
+fn cmd_migrate_rollback(args: &[String]) -> Result<(), String> {
+    let now = args.iter().any(|a| a == "--now");
+    match args.iter().filter(|a| *a != "--now").collect::<Vec<_>>()[..] {
+        [fleet] if args.len() == 1 + usize::from(now) => {
+            skein::volume::migrate_rollback(fleet, &FleetBoxes, now)
+                .map(|report| println!("{report}"))
+        }
+        _ => Err(
+            "usage: skein migrate rollback <fleet-id> [--now]   (run on the fleet a move \
+             arrived at; to move the volume into a directory named rollback, write \
+             ./rollback)"
+                .into(),
+        ),
+    }
+}
+
+/// This fleet's boxes, as a rollback stops them: running by the fleet's liveness, idle by
+/// `fleet::idle`, and stopped by `sandbox::stop_box`, the stop `send-repo` stops a repo's boxes with.
+struct FleetBoxes;
+
+impl skein::volume::RollbackBoxes for FleetBoxes {
+    fn running(&self) -> Vec<String> {
+        let mut up: Vec<String> = skein::fleet::fleet_liveness()
+            .into_iter()
+            .filter_map(|(name, running)| running.then_some(name))
+            .collect();
+        up.sort();
+        up
+    }
+    fn idle(&self, name: &str) -> skein::fleet::idle::Idle {
+        skein::fleet::idle::idle(
+            skein::board::engine_exact(name).as_ref(),
+            &skein::board::engine_state(name),
+        )
+    }
+    fn stop(&self, name: &str) -> Result<(), String> {
+        eprintln!("{DIM}skein:{RESET} stopping {name}…");
+        skein::sandbox::stop_box(&skein::util::Name::checked(name)?)
+    }
+    fn hold_starts(&self, to: &str) -> Result<(), String> {
+        skein::fence::hold_starts(to)
+    }
+    fn pause(&self) {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    fn say(&self, line: &str) {
+        eprintln!("{DIM}skein:{RESET} {line}");
+    }
 }
 
 /// `skein send-repo <repo> <file>`: archive the repo with its move recorded, stop its boxes, then

@@ -152,6 +152,63 @@ fn only_the_owner_can_start_a_box() {
     );
 }
 
+/// Fails if `start_box` starts a box on a fleet that is giving its volume back (SKEIN-1936), or
+/// if starts stay held once the rollback has released them.
+#[test]
+fn a_fleet_giving_its_volume_back_starts_no_box() {
+    let _guard = env_lock();
+    let v = volume("rolling-back");
+    let a = v.fleet("fleet-a");
+    assert!(passes(&v, &a), "the fleet adopts");
+
+    let crossings = v.base.join("crossings");
+    let log = crossings.clone();
+    let _seam = skein::place::seam::install(Box::new(move |argv: &[String]| {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .unwrap();
+        writeln!(f, "{}", argv.join(" ")).unwrap();
+        Some(vec!["false".to_string()])
+    }));
+    let mut env = env_pins();
+    env.set("SKEIN_HOME", &v.home);
+    env.set("SKEIN_FLEET_ROOT", &a);
+    env.unset("SKEIN_BOX");
+    let start = || {
+        skein::fleet::start_box(
+            &skein::util::Name::new("thing-x").unwrap(),
+            &repo(&v.home),
+            "main",
+            "true",
+            skein::place::Purpose::Manual,
+        )
+    };
+
+    fence::hold_starts("fleet-old").unwrap();
+    let why = start().expect_err("a fleet giving its volume back starts nothing");
+    assert!(
+        why.contains("giving its volume back to fleet fleet-old")
+            && why.contains("skein migrate rollback fleet-old"),
+        "{why}"
+    );
+    assert!(!crossings.exists(), "the held start reached the fleet");
+    assert!(
+        !v.home.join("starts").exists(),
+        "the held start wrote to the volume"
+    );
+
+    fence::release_starts();
+    let why = start().expect_err("the stand-in fails every command");
+    assert!(!why.contains("giving its volume back"), "{why}");
+    assert!(
+        v.home.join("starts/thing-x.err").exists(),
+        "a released start did not get past the hold: {why}"
+    );
+}
+
 /// Fails if the CLI's gate is removed: the second fleet would list the first fleet's volume.
 #[test]
 fn a_cli_on_a_fenced_fleet_refuses_and_says_what_to_do() {
