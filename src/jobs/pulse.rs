@@ -2,7 +2,7 @@
 //! ([`super::watch_jobs`]), and said on the Fleet page.
 //!
 //! skein runs inside the sandbox, so it cannot ask anything outside whether the sandbox is paused:
-//! `sbx ls` is a question about the host (`health::sandbox::sbx_health`). What it can observe from
+//! `sbx ls` is a question about the host, which only the warden can put. What it can observe from
 //! inside is its own look, which should start every [`super::LOOK_EVERY`] and take milliseconds:
 //!
 //! - **Paused**: the sandbox did not run at all for a while. Seen two ways, because a guest kernel

@@ -20,9 +20,9 @@ ruled out above: every identity is an account of the person's own, assigned by t
   and reused for every repository ticked on it, never pasted again per repository.
 
 The record exists, and the credentials kept before it were moved into it once, keeping every
-secret file where it was. That move's reader of the older file is gone (SKEIN-1513); what is left
-of it, `migrate_identities`, files the read token and the App into the first identities at server
-start.
+secret file where it was. That move is gone (SKEIN-1513), with its reader of the older file: every
+install has the record, and one that does not yet is given the read token and the App in one
+identity by its first write.
 
 There is no such setting today. The one that existed chose the identity of the AI review engine,
 and it left with that engine ([`review-engine-removed.md`](review-engine-removed.md)).
@@ -189,12 +189,12 @@ since 2026-10-15, SKEIN-1241).
   `src/gitgate/mint.rs:138` — `token_blocker`, which refuses a grant the same choice could not
   serve; and `src/gitgate/mint.rs:249` — `grant_identity`, which keeps a grant, and the token the
   refresher places for it, within the box's own identity.
-- `src/gitgate/identities.rs:676` — `choose_identity`, which gives a repository added with no token
+- `src/gitgate/identities.rs:561` — `choose_identity`, which gives a repository added with no token
   the one identity that reaches it, and leaves it to the owner when several do.
-- `src/gitgate/identities.rs:543` — `box_reads`, which gives a box only the read credentials its
+- `src/gitgate/identities.rs:428` — `box_reads`, which gives a box only the read credentials its
   own repository's identity holds, and none when it has no identity; `refresh_tokens` places and
   prunes by it. `src/gitgate/mint.rs:249` — `grant_identity`, which refuses every token to a box
-  whose own repository has no identity. `src/gitgate/identities.rs:841` — `identity_questions`,
+  whose own repository has no identity. `src/gitgate/identities.rs:726` — `identity_questions`,
   which puts every GitHub repository with no identity to the owner.
 - `src/box-session.sh:2243` — the launcher's GitHub block, a group every box runs.
 - `src/gitgate/credentials.rs:1866` — `credential_for_repo`, the one per-repository resolver. The

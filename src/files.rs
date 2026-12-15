@@ -676,7 +676,6 @@ mod tests {
         pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         crate::testutil::placed_with_tree("bx", &ws.to_string_lossy());
         register_store(&home, &["bx"]);
-        pins.set("SKEIN_LS_CMD", "false");
         assert!(
             list_box_files("bx", "").is_ok(),
             "the checkout still falls back to the host clone"
@@ -750,12 +749,11 @@ mod tests {
         pins.set("SKEIN_FLEET_ROOT", dir_tmp.join("fleet"));
         crate::testutil::placed_with_tree("bx", &dir.to_string_lossy());
         register_store(&dir_tmp, &["bx"]);
-        env::set_var("SKEIN_LS_CMD", "false"); // no sbx here — the placement is the lookup path
 
         let l = list_box_files("bx", "").unwrap();
         assert!(
             l.note.contains("host clone"),
-            "no sbx here, so this is the host clone and has to say so: {:?}",
+            "the box is not running, so this is the host clone and has to say so: {:?}",
             l.note
         );
         let names: Vec<&str> = l.value.entries.iter().map(|e| e.name.as_str()).collect();
@@ -778,7 +776,6 @@ mod tests {
         assert!(list_box_files("bx", "esc").is_err());
         assert!(read_box_file("../bx", "README.md").is_err());
 
-        env::remove_var("SKEIN_LS_CMD");
         std::env::remove_var("SKEIN_HOME");
     }
 
@@ -798,8 +795,7 @@ mod tests {
         let home = tempdir();
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
-            .set("SKEIN_LS_CMD", "false");
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
         let tree = home.join("tree");
         fs::create_dir_all(&tree).unwrap();
         fs::write(tree.join("README.md"), "# mine").unwrap();

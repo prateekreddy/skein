@@ -1707,8 +1707,8 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
     // failing, so this can be reading a stale list. Safe in the direction that matters — a box created
     // since the snapshot has a placement record, which is checked first.
     // **In-fleet there is no second register to consult, and `None` was the wrong answer.**
-    // `fleet_boxes` returns `None` in here by design, `?` turned that into "cannot tell", and the
-    // caller reads that as "go ahead and try" — so a box whose start FAILED got no refusal at all
+    // The `sbx ls` listing returned `None` in here by design, `?` turned that into "cannot tell",
+    // and the caller reads that as "go ahead and try" — so a box whose start FAILED got no refusal at all
     // and its terminal reconnected for ever behind the real error. That is the exact case this
     // function was written for.
     //
@@ -2311,8 +2311,6 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
-        // sbx answers, and has no sandbox by that name: the "box does not exist" branch.
-        std::env::set_var("SKEIN_LS_CMD", "echo '[]'");
 
         let bare = absent_box_reason("web-main").expect("an unplaced box has a reason");
         assert!(
@@ -2335,7 +2333,6 @@ mod tests {
         forget_start_failure("web-main");
         assert_eq!(last_start_failure("web-main"), None);
 
-        std::env::remove_var("SKEIN_LS_CMD");
         std::env::remove_var("SKEIN_HOME");
     }
 
@@ -3178,8 +3175,8 @@ mod tests {
 
     /// The repairs that asked `sbx ls` about the host stop skipping themselves inside (SKEIN-469).
     ///
-    /// `sbx::fleet_boxes` answers `None` in-fleet on purpose — `sbx ls` is a question about the
-    /// HOST's machine, which nothing in here can reach. Five callers read that `None` as "I could
+    /// The `sbx ls` listing answered `None` in-fleet on purpose — it is a question about the HOST's
+    /// machine, which nothing in here can reach — and it is gone now (SKEIN-1513). Five callers read that `None` as "I could
     /// not see the fleet" and declined to act, which is the right reflex for a wedged daemon and
     /// exactly wrong for a deployment where the answer is knowable without asking: **this process is
     /// running inside the sandbox it is asking about.**
@@ -3198,8 +3195,6 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
-        // An `sbx ls` that answers nothing, so anything still consulting it cannot pass by luck.
-        std::env::set_var("SKEIN_LS_CMD", "exit 1");
 
         let mine = fleet_sandbox();
         assert!(
@@ -3227,7 +3222,6 @@ mod tests {
         // protected is now the answer for every name but this fleet's, which the second assertion
         // above holds shut.
 
-        std::env::remove_var("SKEIN_LS_CMD");
         std::env::remove_var("SKEIN_HOME");
     }
 

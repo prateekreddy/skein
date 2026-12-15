@@ -33,7 +33,6 @@ use crate::state::box_status;
 use crate::util::{first_line, shorten, Name};
 use serde::Serialize;
 use std::collections::BTreeSet;
-use std::env;
 
 /// The fleet, enriched and sorted "who needs me first" (tier asc, then name).
 ///
@@ -45,12 +44,6 @@ pub fn load_views() -> Vec<BoxView> {
     // `placed_boxes` unconditional here rather than one arm of a fork.
     let fleet = fleet_sandbox();
     let reg = all_sandboxes();
-    // skein-server may run *inside* one box; that box is provably up, so keep it live even when sbx
-    // can't confirm it. Set $SKEIN_SELF to override the detected vmid.
-    let self_box = env::var("SKEIN_SELF")
-        .or_else(|_| env::var("SANDBOX_VM_ID"))
-        .ok()
-        .filter(|s| !s.is_empty());
 
     // Whichever register applies. In the fleet the placement records ARE it — a box exists because
     // skein placed it — and a registry entry for a destroyed box must not resurrect one, which is
@@ -92,13 +85,8 @@ pub fn load_views() -> Vec<BoxView> {
     // start, and one whose create failed never gets one, so without these the board said nothing
     // about either — a box that was asked for and is not there (SKEIN-1580).
     names.extend(crate::fleet::boxes_with_start_records());
-    // skein-server may run inside one box, which is provably up whatever any register says.
-    if let Some(self_name) = &self_box {
-        names.insert(self_name.clone());
-    }
-    // Last, and after the self-box: the sandbox that hosts the boxes is not one of them, and it
-    // would otherwise appear as a box that is permanently stale with no repo and no branch. skein
-    // running *in* the fleet sandbox is the case that reaches this by the other route.
+    // Last: the sandbox that hosts the boxes is not one of them, and it would otherwise appear as a
+    // box that is permanently stale with no repo and no branch.
     names.remove(&fleet);
     // One measurement for the whole board, not one per row: it is a single `du` in the sandbox, and
     // asking per box would be one round trip each for a number they all read from the same walk.
@@ -155,18 +143,8 @@ pub fn load_views() -> Vec<BoxView> {
                 branch: branch.clone(),
                 last_seen: r.map(|x| x.last_seen.clone()).unwrap_or_default(),
             };
-            // Liveness through `box_liveness`, never straight off the `sbx ls` row — for a box in
-            // the fleet the two disagree, and the row wins in the worst possible way.
-            //
-            // A migrated box's old sandbox is STOPPED, not destroyed (that is deliberate: it is the
-            // undo). It keeps the box's name, so `sbx ls` still lists it, `s` is `Some`, and its
-            // `live` is `Stopped` — which reads as `stale`, discarding a perfectly fresh `waiting`
-            // the box's own hooks just wrote. Every migrated box read `stale` on the board while
-            // working, and the per-box session view — which already went through `box_liveness` —
-            // disagreed with the board about the same box at the same moment.
-            //
-            // `box_liveness` knows a placed box's liveness is its tmux server in the shared sandbox,
-            // and falls back to exactly this row for a box that is still its own VM.
+            // Liveness through `box_liveness`, the one reading the board and the per-box session
+            // view share: a placed box's tmux server in the shared sandbox.
             let live = box_liveness(&name);
             // The row's status is the box status noun's (`state::box_status`): what is observed
             // about the box, gathered here, and one derivation. A start's records are read as
@@ -182,7 +160,6 @@ pub fn load_views() -> Vec<BoxView> {
                     None => box_status::Live::Unknown,
                 },
                 last_seen_secs: sb.age_secs(),
-                self_box: self_box.as_deref() == Some(name.as_str()),
                 starting,
                 start_failure: if starting {
                     None
@@ -289,16 +266,15 @@ pub fn load_views() -> Vec<BoxView> {
             // it is running, and that is not a shortcut: a stopped box has no namespace to be
             // uncovered in, and starting it runs the current launcher. Saying "older" of one would
             // be asking somebody to restart a box that is already going to get the current cover
-            // the moment it exists. No record at all is an older launcher — nothing said otherwise.
+            // the moment it exists. A running box always has a record: its liveness is read off it
+            // (`box_liveness`), so a box with none, or with one that will not parse, is never
+            // running here.
             let stale: Vec<String> = match (live == Some(Liveness::Running), record.as_ref()) {
-                (false, _) => Vec::new(),
                 (true, Some(rec)) => crate::fleet::why_cover_is_stale(&name, rec)
                     .into_iter()
                     .map(str::to_string)
                     .collect(),
-                // An unreadable record is not an older launcher; the headline says what it is.
-                (true, None) if unreadable.is_some() => Vec::new(),
-                (true, None) => vec!["launcher".to_string()],
+                _ => Vec::new(),
             };
             // A new conversation where `--continue` failed (SKEIN-1892): this runtime's record only.
             let resume_failed = launch
@@ -327,13 +303,6 @@ pub fn load_views() -> Vec<BoxView> {
                 engine_seen,
                 failure,
                 start,
-                // The placement record is the whole test: writing one is what makes a sandbox a box
-                // skein owns. This used to be conditional on a fleet being configured, because an
-                // unconfigured host gave every box its own VM and labelling all of them would have
-                // marked the normal case as the odd one. There is no such host now.
-                // A record that is there and unreadable is still skein's: not foreign, so the
-                // row is not hidden behind the `foreign:` filter.
-                foreign: record.is_none() && unreadable.is_none(),
                 // Same record, same tick. `uncapped …` is the launcher's own word for it and the
                 // rest of the line is the reason; empty means no launcher answered, which is not
                 // the same as capped and must not read as it.
@@ -356,14 +325,11 @@ pub fn load_views() -> Vec<BoxView> {
                     .filter(|_| live == Some(Liveness::Running))
                     .and_then(|rec| rec.scoped),
                 // Same record, same tick. Empty for a stopped box, which has no session to be
-                // walled, and for an unreadable record, whose headline says what it is; a running
-                // box no launcher answered for is `unrecorded`, not empty (SKEIN-1915), as `stale`
-                // reads no record at all as an older launcher.
+                // walled; a running box always has a record, since its liveness is read off it,
+                // and one whose launcher did not say is `unrecorded` (SKEIN-1915).
                 signals: match (live == Some(Liveness::Running), record.as_ref()) {
-                    (false, _) => String::new(),
                     (true, Some(rec)) => crate::fleet::signals_on_row(rec),
-                    (true, None) if unreadable.is_some() => String::new(),
-                    (true, None) => crate::fleet::SIGNALS_UNRECORDED.to_string(),
+                    _ => String::new(),
                 },
                 disk_mb: usage.get(&name).copied(),
                 disk_limit_mb: usage
@@ -525,18 +491,6 @@ pub struct BoxView {
     /// start refused before it had one, and otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<crate::fleet::StartView>,
-    /// This sandbox is not a box skein placed — so skein can see it, and can do nothing with it.
-    ///
-    /// Two kinds land here and they need no telling apart: a sandbox someone created with `sbx`
-    /// directly, and a box from a skein old enough to give every box its own microVM. Neither has a
-    /// placement record, a store skein provisioned, or the tmux contract the cockpit attaches through.
-    ///
-    /// The board *hides* these by default and reveals them on the `foreign:` filter, because they are
-    /// on the list only as an artefact of how the list is built: `sbx ls` is authoritative for which
-    /// sandboxes exist, and it does not know which of them are skein's. Showing them made a first run
-    /// on a machine with other sandboxes look like a fleet full of broken boxes.
-    #[serde(default)]
-    pub foreign: bool,
     /// `"older"` when this box was started by a launcher that is not the one skein installs now,
     /// and empty when it was started by the current one.
     ///
@@ -640,9 +594,10 @@ pub(crate) fn unattended_job(
 mod tests {
     use super::*;
     use crate::config::{load_config, save_config};
-    use crate::place::{forget_place, record_place, PlaceRecord};
+    use crate::place::{record_place, PlaceRecord};
     use crate::repos::REPOS_CACHE;
     use crate::testutil::*;
+    use std::env;
     use std::fs;
 
     // A fleet box is not a sandbox, so `sbx ls` never mentions it. Until the placement records were
@@ -653,7 +608,6 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_LS_CMD", "echo '[{\"name\":\"skein-fleet\"}]'");
         // **A fleet root of this test's own.** `load_views` measures every box's disk through
         // `fleet::fleet_disk_usage`, which unpinned walks `/boxes` — the owner's live fleet,
         // measured at 383,606 files — so every run of this test recursively stats somebody's
@@ -689,7 +643,6 @@ mod tests {
         );
 
         env::remove_var("SKEIN_FLEET_ROOT");
-        env::remove_var("SKEIN_LS_CMD");
         env::remove_var("SKEIN_HOME");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -703,8 +656,7 @@ mod tests {
     /// what a crash between `write_atomic`'s write and its rename leaves; `places` as a plain file
     /// is a listing that fails the same way for root and for anyone else.
     ///
-    /// What would make it fail: not putting the unreadable names on the board (no row); leaving
-    /// `foreign` as `record.is_none()` (the row is hidden behind the `foreign:` filter); not
+    /// What would make it fail: not putting the unreadable names on the board (no row); not
     /// standing the checkouts in for an unlistable `places` (no row in the second half).
     #[test]
     fn a_box_skein_cannot_read_the_placement_of_has_a_row_that_says_so() {
@@ -712,7 +664,6 @@ mod tests {
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_LS_CMD", "echo '[]'")
             .set("SKEIN_FLEET_ROOT", home.join("boxes"));
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
@@ -730,10 +681,6 @@ mod tests {
             headline.contains("cannot read this box's placement record")
                 && headline.contains("demo-torn.json"),
             "the row does not say its record could not be read, or which file: {headline:?}"
-        );
-        assert!(
-            !torn.foreign,
-            "a box skein placed and cannot read was filed as foreign, which hides it"
         );
         assert!(
             views.iter().any(|v| v.name == "demo-fine"),
@@ -774,7 +721,6 @@ mod tests {
         let home = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_LS_CMD", "echo '[]'")
             .set("SKEIN_FLEET_ROOT", home.join("boxes"));
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
@@ -868,65 +814,6 @@ mod tests {
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    // The board has to say which boxes still cost a whole VM, because nothing else on the row does:
-    // a legacy box and a fleet box look and behave identically right up until the host runs out of
-    // memory to reserve. It marks the exception, not the norm — the shared sandbox is the default.
-    #[test]
-    fn the_board_marks_a_box_that_still_owns_a_whole_vm() {
-        let _g = env_lock();
-        let home = tempdir();
-        env::set_var("SKEIN_HOME", &home);
-        env::set_var(
-            "SKEIN_LS_CMD",
-            r#"echo '[{"name":"skein-fleet"},{"name":"old-box"}]'"#,
-        );
-        // The same walk, the same fixture: see
-        // `the_board_shows_boxes_in_the_shared_sandbox_and_not_the_sandbox_itself`.
-        env::set_var("SKEIN_FLEET_ROOT", home.join("boxes"));
-        let mut config = load_config();
-        config.fleet_sandbox = "skein-fleet".into();
-        save_config(&config).unwrap();
-        record_place(
-            "demo-task",
-            &PlaceRecord {
-                sandbox: "skein-fleet".into(),
-                ns_pid: 1,
-                home: "/boxes/demo-task/home".into(),
-                tree: "/boxes/demo-task/tree".into(),
-                sock: "/boxes/demo-task/session.sock".into(),
-                generation: "test-boot".into(),
-                ns_start: 1,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-
-        let tagged = || -> Vec<(String, bool)> {
-            load_views()
-                .into_iter()
-                .map(|v| (v.name, v.foreign))
-                .collect()
-        };
-        let rows = tagged();
-        // **The board tick no longer carries them**, which is the point: they cost one `sbx ls`
-        // every two seconds per open tab, for the one part of the board that is not about skein's
-        // own boxes.
-        assert!(
-            !rows.iter().any(|(name, _)| name == "old-box"),
-            "a sandbox skein did not place rode in on the tick: {rows:?}"
-        );
-        assert!(
-            rows.contains(&("demo-task".into(), false)),
-            "a box skein placed is the ordinary case and carries no tag: {rows:?}"
-        );
-
-        forget_place("demo-task");
-        env::remove_var("SKEIN_FLEET_ROOT");
-        env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_HOME");
-        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-
     /// The gap SKEIN-88 was filed from, closed at the layer a person reads.
     ///
     /// A box gets its cover from `box-session.sh` at start and keeps the namespace it was born
@@ -939,7 +826,6 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_LS_CMD", "echo '[{\"name\":\"skein-fleet\"}]'");
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
@@ -1072,36 +958,7 @@ mod tests {
              with them, which asks for a restart that would tell nobody anything new"
         );
 
-        // **A running box with no placement record at all** — every box started before records
-        // existed. Nothing said which launcher made it, so it reads older, for the launcher, and
-        // the cockpit's Restart restarts it whole (SKEIN-1326). It reaches the board as the box
-        // this server runs in (`$SKEIN_SELF`), and with no record its liveness is `sbx ls`'s
-        // answer (`sbx::box_liveness`), which says running.
-        // What would make this fail: the `(true, None)` arm in `load_views` answering no reasons —
-        // the row then reads current and Restart restarts only the agent.
-        forget_place("demo-task");
-        env::set_var("SKEIN_SELF", "demo-task");
-        env::set_var(
-            "SKEIN_LS_CMD",
-            "echo '[{\"name\":\"skein-fleet\"},{\"name\":\"demo-task\",\"status\":\"running\"}]'",
-        );
-        crate::sbx::forget_fleet_boxes();
-        let unrecorded = {
-            crate::fleet::forget_fleet_liveness();
-            load_views()
-                .into_iter()
-                .find(|v| v.name == "demo-task")
-                .expect("the box this server runs in is on the board")
-        };
-        env::remove_var("SKEIN_SELF");
-        assert_eq!(
-            (unrecorded.cover.as_str(), unrecorded.stale.clone()),
-            ("older", vec!["launcher".to_string()]),
-            "a running box with no placement record was read as started under the current launcher"
-        );
-
         env::remove_var("SKEIN_FLEET_ROOT");
-        env::remove_var("SKEIN_LS_CMD");
         env::remove_var("SKEIN_HOME");
     }
 
@@ -1122,9 +979,7 @@ mod tests {
         let home = tempdir();
         let root = home.join("boxes");
         let mut pins = env_pins();
-        pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_LS_CMD", "echo '[{\"name\":\"skein-fleet\"}]'")
-            .set("SKEIN_FLEET_ROOT", &root);
+        pins.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &root);
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
@@ -1233,7 +1088,6 @@ mod tests {
         let root = home.join("boxes");
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_LS_CMD", "echo '[]'")
             .set("SKEIN_FLEET_ROOT", &root)
             .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
             .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
@@ -1366,7 +1220,6 @@ mod tests {
         let root = home.join("boxes");
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
-            .set("SKEIN_LS_CMD", "echo '[]'")
             .set("SKEIN_FLEET_ROOT", &root)
             .set("SKEIN_TEST_DOCKER", "/dev/null/docker")
             .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");

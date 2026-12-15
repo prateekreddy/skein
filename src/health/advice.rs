@@ -113,14 +113,15 @@ fn no_health_fault_tells_the_person_to_run_a_skein_command() {
             login_health(&[("web-main".into(), LoginPrompt::Expired)], live),
         ));
     }
-    let ssh = Ok(vec![crate::repos::SshLeft {
-        id: "tools".into(),
-        source: "git@gitlab.example:acme/tools.git".into(),
-        url: "git@gitlab.example:acme/tools.git".into(),
-    }]);
     faults.push((
         "repairs",
-        crate::health::repair::repairs_from(None, None, Some(&ssh), &serde_json::Value::Null),
+        crate::health::repair::repairs_from(
+            Some(&Err(
+                "reapplying the shared ceilings in fleet: exit 1".into()
+            )),
+            None,
+            &serde_json::Value::Null,
+        ),
     ));
     for (disk, images) in [(57_000, 0), (0, 48_000)] {
         let full = crate::fleet::FleetResources {

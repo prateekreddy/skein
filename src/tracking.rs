@@ -1385,9 +1385,9 @@ mod tests {
         // Bound after `dir`, and from `Drop` rather than the last line: the `remove_var` that
         // used to sit at the end of this test was unwound past whenever an assertion above it
         // failed — which is the case its own comment described as recreating the tree as a leak
-        // nobody owns. `$SKEIN_LS_CMD` was never put back at all.
+        // nobody owns.
         let mut env = env_pins();
-        env.set("SKEIN_HOME", &dir).set("SKEIN_LS_CMD", "false");
+        env.set("SKEIN_HOME", &dir);
         upsert_connection(
             Some("team"),
             "team",
@@ -1479,7 +1479,6 @@ mod tests {
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         upsert_connection(
             Some("shared"),
             "shared",
@@ -1540,7 +1539,6 @@ mod tests {
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         assert!(
             connection_for_box("stray-main").is_none(),
             "none configured"
@@ -1594,7 +1592,6 @@ mod tests {
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         upsert_connection(
             Some("shared"),
             "shared",
@@ -1681,7 +1678,6 @@ mod tests {
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         assert!(!sync_status().ready, "nothing configured ⇒ not ready");
 
         upsert_connection(Some("shared"), "shared", "https://plane.example.com", None).unwrap();
@@ -1958,7 +1954,6 @@ mod tests {
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         // Nothing configured: the error has to name which half is missing, because "not configured"
         // sends someone to re-check the field they already filled in.
         let e = sync_provision_box(&crate::util::Name::new("web-main").unwrap()).unwrap_err();
@@ -2045,7 +2040,6 @@ mod tests {
         let dir = tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         // Not configured at all ⇒ a silent no-op, so a destroy stays quiet for anyone not tracking.
         assert!(sync_revoke_token("web-main").is_ok(), "nothing to revoke");
         upsert_connection(Some("shared"), "shared", "https://plane.example.com", None).unwrap();
@@ -3909,7 +3903,6 @@ exit 0
         let dir = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_LS_CMD", "false");
         let (a_port, at_a) = one_revocation();
         upsert_connection(
             Some("a"),
