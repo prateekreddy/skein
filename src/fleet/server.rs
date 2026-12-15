@@ -4,7 +4,7 @@
 use super::*;
 
 /// How large the server's log grows before it is moved aside to `server.log.1`, in bytes.
-const SERVER_LOG_MAX: u64 = 10 << 20;
+pub(super) const SERVER_LOG_MAX: u64 = 10 << 20;
 
 /// The server's own log: everything the doorway and the server print, on the volume, so it can be
 /// read after the fact (SKEIN-1286). Until this, that output went only to a detached tmux pane,
@@ -989,17 +989,16 @@ mod tests {
     /// **The cockpit's supervisor is started one way, and stopped one way** (SKEIN-1202, and
     /// SKEIN-1317 for its log).
     ///
-    /// `start_server` built the supervisor loop in Rust while start-door.sh typed it again in
-    /// shell, and a test compared the two; both call `src/door.sh`'s `skein_door_start` now, and
+    /// `start_server` and `start-door.sh` both call `src/door.sh`'s `skein_door_start`, and
     /// `stop_server` calls its `skein_door_stop`. What each assertion catches:
     /// - `start_server` or `stop_server` not running door.sh — a start or a stop typed beside it;
-    /// - either supervisor started with another log file or another cap, so one path is unlogged;
-    /// - a second copy of the loop anywhere under `src/`, `warden/src/`, `tools/` or in
-    ///   `bootstrap.sh` outside its copy of door.sh: a line that runs the doorway with `python3`, or
-    ///   that carries the loop's back-off.
+    /// - `start_server`'s supervisor started with another log file or another cap.
     ///
-    /// That the loop it starts does run, log and stop is
-    /// `a_supervisor_stops_when_the_script_it_restarts_is_gone` and `tests/fleet_move.rs`, for real.
+    /// `start-door.sh`'s side, its log and cap, is read off the supervisor a first install hands
+    /// tmux (`fleet::install`'s `the_door_is_a_file_the_install_runs_rather_than_a_passage_of_the_install`).
+    /// That no second copy of the loop is written anywhere is `tools/door-check.py`. That the loop
+    /// it starts does run, log and stop is `a_supervisor_stops_when_the_script_it_restarts_is_gone`
+    /// and `tests/fleet_move.rs`, for real.
     #[test]
     fn the_supervisor_is_started_and_stopped_one_way() {
         let _g = crate::testutil::env_lock();
@@ -1029,150 +1028,16 @@ mod tests {
             stop.starts_with(DOOR_SH) && stop.contains("\nskein_door_stop "),
             "stop_server does not end the cockpit through src/door.sh:\n{stop}"
         );
-
-        let bootstrap = include_str!("../../bootstrap.sh");
-        assert!(
-            bootstrap.contains(&format!("\nlog_max={SERVER_LOG_MAX}\n")),
-            "start-door.sh's cap is not fleet::SERVER_LOG_MAX"
-        );
-        assert!(
-            bootstrap.contains(
-                "skein_door_start \"$sock\" \"$doorway\" \"$port\" \"$server\" \"$stamp\" \
-                 \"$skein_home\" \"$private/fenced\" \\\n    \"$skein_home/server.log\" \"$log_max\""
-            ),
-            "start-door.sh does not start door.sh's supervisor logging into the volume's server.log"
-        );
-
-        // Spelled in pieces so these lines are not themselves ones the scan finds.
-        let backoff = format!("-lt 5 ] && {} 2", "sleep");
-        let mut copies = Vec::new();
-        for (rel, line) in script_lines_outside_door_sh() {
-            if line.contains(&backoff) || runs_a_doorway(&line) {
-                copies.push(format!("{rel}: {}", line.trim()));
-            }
-        }
-        assert!(
-            copies.is_empty(),
-            "the cockpit's supervisor loop is written outside src/door.sh — call skein_door_start \
-             instead:\n{}",
-            copies.join("\n")
-        );
     }
 
-    /// Whether `line` runs a doorway with python: `python3`, then a word naming a doorway.
-    fn runs_a_doorway(line: &str) -> bool {
-        let mut words = line.split_whitespace();
-        while let Some(w) = words.next() {
-            if w.ends_with("python3") {
-                if let Some(next) = words.clone().next() {
-                    if next.to_ascii_lowercase().contains("doorway") {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
-
-    /// Every line of every script skein ships or runs — `bootstrap.sh`, and the `.rs`, `.sh` and
-    /// `.py` files under `src/`, `warden/src/` and `tools/` — except `src/door.sh`, bootstrap.sh's
-    /// copy of it, and comment lines, as `(path, line)`.
-    fn script_lines_outside_door_sh() -> Vec<(String, String)> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut files = vec![root.join("bootstrap.sh")];
-        let mut dirs = vec![
-            root.join("src"),
-            root.join("warden/src"),
-            root.join("tools"),
-        ];
-        while let Some(d) = dirs.pop() {
-            for e in std::fs::read_dir(&d).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    dirs.push(p);
-                } else if p
-                    .extension()
-                    .is_some_and(|x| x == "rs" || x == "sh" || x == "py")
-                {
-                    files.push(p);
-                }
-            }
-        }
-        assert!(files.len() > 100, "the walk found {} files", files.len());
-        let mut lines = Vec::new();
-        for f in &files {
-            let rel = f.strip_prefix(root).unwrap().to_string_lossy().into_owned();
-            if rel == "src/door.sh" {
-                continue;
-            }
-            let text = std::fs::read_to_string(f).unwrap();
-            let outside = match (text.find(DOOR_COPY_BEGIN), text.find(DOOR_COPY_END)) {
-                (Some(b), Some(e)) => format!("{}{}", &text[..b], &text[e..]),
-                _ => text,
-            };
-            for line in outside.lines() {
-                let l = line.trim_start();
-                if l.starts_with('#') || l.starts_with("//") {
-                    continue;
-                }
-                lines.push((rel.clone(), line.to_string()));
-            }
-        }
-        lines
-    }
-
-    const DOOR_COPY_BEGIN: &str = "# >>> door.sh";
-    const DOOR_COPY_END: &str = "# <<< door.sh\n";
-
-    /// **No process skein ends is found by its command line** (SKEIN-1202).
+    /// **The doorway is found, and reloaded, one way** (SKEIN-1199): every Rust script that finds
+    /// or reloads it runs `src/door.sh`, as `start-door.sh` does.
     ///
-    /// `pkill` matches a pattern against a process's name or, with `-f`, its whole command line, so
-    /// it ends whatever else matches: `stop_server` ended any process that mentioned the doorway's
-    /// or the server's path, and a box's shell or editor can. skein ends a process by the pid it
-    /// recorded or the group it made (`util::end_group`, `src/door.sh`'s `skein_door_stop`).
-    ///
-    /// The one `pkill` left is a line skein hands a person rather than runs:
-    /// `warden_client::Act::Untunnel`'s, which ends an `ssh` the person started themselves, so
-    /// there is no pid skein could know. It is anchored at the command's first word, `ssh`, so a
-    /// process that merely mentions the forward does not match it
-    /// (`machine::tunnel`'s `the_line_that_ends_a_forgotten_tunnel_ends_its_ssh_and_no_other`).
-    ///
-    /// **What would make this fail:** a `pkill` on any non-comment line in a scanned file other
-    /// than those two, `pgrep` included, since its pids are a pattern's answer too.
-    #[test]
-    fn no_process_is_ended_by_a_pattern_over_its_command_line() {
-        // The Untunnel line, and the test that runs it.
-        const PERMITTED: &[&str] = &["src/warden_client.rs", "src/machine/tunnel.rs"];
-        let mut found = Vec::new();
-        for (rel, line) in script_lines_outside_door_sh() {
-            if PERMITTED.contains(&rel.as_str()) {
-                continue;
-            }
-            if line
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .any(|w| w == concat!("pk", "ill") || w == concat!("pg", "rep"))
-            {
-                found.push(format!("{rel}: {}", line.trim()));
-            }
-        }
-        assert!(
-            found.is_empty(),
-            "a process is ended by a pattern over its command line — record its pid instead:\n{}",
-            found.join("\n")
-        );
-    }
-
-    /// **The doorway is found, and reloaded, one way** (SKEIN-1199).
-    ///
-    /// Rust reloaded it with `pkill -USR1 -f` on a command-line pattern while `start-door.sh` sent
-    /// `kill -USR1` to the stamp's pid: two answers to "which process is the doorway". Both now run
-    /// `src/door.sh`. What each assertion catches:
-    /// - a Rust script that stops starting with `door.sh` — a reload re-typed beside it;
-    /// - `start-door.sh`'s copy edited, or `door.sh` edited and not pasted into it;
-    /// - a `SIGUSR1` sent from anywhere else under `src/` or in `bootstrap.sh`, `pkill` included.
-    ///
-    /// That the reload reaches the doorway at all, with and without its stamp, is
-    /// `tests/fleet_move.rs`, against a real doorway.
+    /// What would make it fail: a Rust script that stops starting with `door.sh` — a reload
+    /// re-typed beside it. That `start-door.sh` carries door.sh byte for byte, and that no
+    /// `SIGUSR1` is sent from anywhere else, is `tools/door-check.py`. That the reload reaches the
+    /// doorway at all, with and without its stamp, is `tests/fleet_move.rs`, against a real
+    /// doorway.
     #[test]
     fn the_doorway_is_found_one_way() {
         // The scripts name fleet paths, which refuse to resolve in an unpinned test; nothing is
@@ -1191,39 +1056,6 @@ mod tests {
                 "{who} does not run src/door.sh, so it can pick a different process from start-door.sh"
             );
         }
-
-        const BEGIN: &str = DOOR_COPY_BEGIN;
-        const END: &str = DOOR_COPY_END;
-        let bootstrap = include_str!("../../bootstrap.sh");
-        assert_eq!(
-            bootstrap.matches(BEGIN).count(),
-            1,
-            "bootstrap.sh must carry exactly one copy of src/door.sh, inside start-door.sh"
-        );
-        let begin = bootstrap.find(BEGIN).unwrap();
-        let body = begin + bootstrap[begin..].find('\n').unwrap() + 1;
-        let end = body
-            + bootstrap[body..]
-                .find(END)
-                .expect("start-door.sh opens its copy of src/door.sh and never closes it");
-        assert!(
-            bootstrap[body..end] == *DOOR_SH,
-            "start-door.sh's copy of src/door.sh differs from the file. Edit src/door.sh and paste \
-             it between the markers, whole."
-        );
-
-        // Spelled in two pieces so this line is not itself one the scan finds.
-        let signal = format!("kill -{}", "USR1");
-        let senders: Vec<String> = script_lines_outside_door_sh()
-            .into_iter()
-            .filter(|(_, line)| line.contains(&signal))
-            .map(|(rel, line)| format!("{rel}: {}", line.trim()))
-            .collect();
-        assert!(
-            senders.is_empty(),
-            "the doorway is signalled outside src/door.sh — call skein_door_reload instead:\n{}",
-            senders.join("\n")
-        );
     }
 
     /// **A stop ends the doorway and its children by pid, and nothing else that looks like it**
