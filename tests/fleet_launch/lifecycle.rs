@@ -616,13 +616,9 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     // asserted from the inside, on the artefacts the script actually leaves.
     let store = root.join("skein/repos/web/store/data");
     ensure_store(&store).expect("a store to provision against");
-    // Written by the ordinary launch path (`write_launch_spec_for_agent`), which the fleet shares —
-    // keyed on the box name, which is exactly the identity `SKEIN_BOX` supplies inside the box.
-    fs::write(
-        store.join(format!("skein/launch/{BOX}.json")),
-        r#"{"branch":"feat/auth","agent":"claude"}"#,
-    )
-    .unwrap();
+    // Written by the ordinary launch path, which the fleet shares — keyed on the box name, and
+    // handed to the kit by `provision_script` (SKEIN-1954).
+    skein::repos::write_launch_spec_for_agent(BOX, "feat/auth", "claude").unwrap();
     boxed
         .exec(
             &provision_script(
@@ -668,7 +664,8 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     // The boot report is per BOX, not per sandbox. Every box here once reported the sandbox's
     // SANDBOX_VM_ID, so without an explicit identity they would overwrite each other — one box's
     // diagnosis standing in for all of them, which is worse than none.
-    let boot = store.join(format!("skein/boot/{BOX}.json"));
+    // In the box's own reports (SKEIN-1954).
+    let boot = skein::reports::report(BOX, skein::reports::BOOT);
     let report = fs::read_to_string(&boot).expect("boot report at the box's own name");
     assert!(
         report.contains("\"claude_link\":\"linked\"")

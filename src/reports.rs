@@ -16,8 +16,8 @@
 //!
 //! The same holds since SKEIN-1948 for the rest of what the board reads about a box out of a store
 //! any box of the repo could write: its hook heartbeat, its diff badge, its journal and its
-//! registry entry. What a store still takes from a box, skein shows the person none of
-//! (`docs/threat-model.md`, the row for `.skein/reports/<box>/`).
+//! registry entry; and since SKEIN-1954 for its boot report. What a store still takes from a box,
+//! skein shows the person none of (`docs/threat-model.md`, the row for `.skein/reports/<box>/`).
 //!
 //! Every file here is still *requested* state (architecture §2.1): the box says it about itself,
 //! and it decides only what the board shows. The readers are in `signals`.
@@ -56,6 +56,12 @@ pub const JOURNAL: &str = "journal.md";
 /// turn): the box's entry in the registry, `registry::all_sandboxes` (SKEIN-1948). It was the box's
 /// key in the store's `sandboxes.json`, which any box of the repo could rewrite.
 pub const REGISTRY: &str = "registry.json";
+/// The box's boot report: what its kit found as it started (its store link, shared home, tools,
+/// the prompts its agent will ask) and the hook revision its session loaded, `probe_revision`
+/// (`kit/skein-startup.sh`, `store/sandbox-bootstrap.sh`). Read by `signals::probe_is_stale` for
+/// a row's `stale` hook health and by the health page's boot lines (SKEIN-1954). It was the
+/// store's `skein/boot/<box>.json`, which any box of the repo could rewrite.
+pub const BOOT: &str = "boot.json";
 /// The lock `REGISTRY`'s two writers merge under.
 pub const REGISTRY_LOCK: &str = "registry.lock";
 
@@ -89,13 +95,15 @@ const OLD_PLACES: &[(&str, &str, &str)] = &[
     // `registry::all_sandboxes`.
     ("hook-log", ".jsonl", HOOK_LOG),
     ("diffs", ".json", DIFF),
+    // SKEIN-1954.
+    ("skein/boot", ".json", BOOT),
 ];
 
 /// **Once, at start: move each report a box filed in one of `stores` into its own directory**
-/// (SKEIN-1896, SKEIN-1948); `probes::carry_old_reports` hands it every store skein knows. Each file named in
-/// [`OLD_PLACES`] whose name is a box's moves to that box's directory, made here if the box has not
-/// started since, unless the box has already written one there, which is newer; either way the
-/// store's copy is removed. Returns how many moved. A no-op once no store holds one.
+/// (SKEIN-1896, SKEIN-1948, SKEIN-1954); `probes::carry_old_reports` hands it every store skein
+/// knows. Each file named in [`OLD_PLACES`] whose name is a box's moves to that box's directory,
+/// made here if the box has not started since, unless the box has already written one there,
+/// which is newer; either way the store's copy is removed. Returns how many moved. A no-op once no store holds one.
 ///
 /// A box started before this keeps writing its reports into the store until it starts again,
 /// and nothing reads them there: its row reads `not-reporting` until then.

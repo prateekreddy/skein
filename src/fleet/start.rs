@@ -291,21 +291,26 @@ fn setup_wait_script(markers: &str, wait_secs: u64) -> String {
 /// most of them fail *quietly*: a box whose store never got linked looks perfectly healthy and
 /// simply never reports.
 ///
-/// Four env vars carry what the script cannot work out for itself in a shared sandbox, because
+/// Six env vars carry what the script cannot work out for itself in a shared sandbox, because
 /// every signal it could read there belongs to the sandbox rather than to the box:
 ///   * `SKEIN_PROVISION` — that this is skein's provisioning, the only thing that runs the kit;
-///   * `SKEIN_BOX`       — the identity, or every box reads one launch spec and one boot report;
+///   * `SKEIN_BOX`       — the identity, or every box writes one boot report;
 ///   * `SKEIN_STORE`     — the repo's store, a directory inside the mounted workspace rather than
 ///     a mount of its own;
-///   * `WORKSPACE_DIR`   — the box's checkout, which is not this process's cwd.
+///   * `WORKSPACE_DIR`   — the box's checkout, which is not this process's cwd;
+///   * `SKEIN_BRANCH` and `SKEIN_AGENT` — the branch and the runtime of the box's launch spec
+///     (`repos::launch_spec`), which skein keeps where no box can write it (SKEIN-1954). The kit
+///     read them from the store's `skein/launch/<box>.json`, which every box of the repo can.
 ///
 /// **Must run inside the box's namespace**, not the sandbox: it writes `~/.claude` and
 /// `~/shared`, and outside the namespace those are the sandbox's, shared by every box.
 pub fn provision_script(name: &Name, store: &str) -> String {
     format!(
         "SKEIN_PROVISION=1 SKEIN_BOX={name_q} SKEIN_STORE={store_q} WORKSPACE_DIR={tree_q} \
-         bash {script_q}",
+         SKEIN_BRANCH={branch_q} SKEIN_AGENT={agent_q} bash {script_q}",
         name_q = sh_quote(name),
+        branch_q = sh_quote(&crate::repos::launch_spec_branch(name).unwrap_or_default()),
+        agent_q = sh_quote(&crate::repos::launch_spec_agent(name).unwrap_or_default()),
         store_q = sh_quote(store),
         tree_q = sh_quote(&format!("{}/tree", box_root(name))),
         script_q = sh_quote(&box_provision_path()),
@@ -1396,8 +1401,8 @@ fn start_box_inner(
     // the clone put it. The legacy path writes it while building the `sbx create` line; this path had no
     // equivalent. A spec already there is kept.
     starting.reached(name, StartStep::Provision);
-    if launch_spec(repo, name).is_none() {
-        write_launch_spec_for_agent(name, branch, repo, &agent_for_box(name))?;
+    if launch_spec(name).is_none() {
+        write_launch_spec_for_agent(name, branch, &agent_for_box(name))?;
     }
 
     provision_box(name, &repo.store, &mut say_on_stderr, &|words| {

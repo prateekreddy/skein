@@ -21,17 +21,25 @@ fn read_signal(path: &Path) -> std::io::Result<String> {
     crate::boxfile::read_text(path, crate::boxfile::SIGNAL_CAP)
 }
 
-pub(crate) fn probe_is_stale(store: &Path, name: &str) -> bool {
-    let current = read_signal(&store.join("skein/probe-revision"))
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let booted = read_signal(&store.join("skein/boot").join(format!("{name}.json")))
+/// **Did this box's session load hook wiring older than this build's?** — the revision this build
+/// installs ([`crate::probes::probe_revision`]) against the one the box's start recorded in its own
+/// boot report ([`crate::reports::BOOT`]).
+///
+/// Neither half is anything a sibling can write (SKEIN-1954). Both were in the repo's store, which
+/// every box of the repo can write: one rewrite of `skein/probe-revision` made every row of the repo
+/// read `stale`, and a box's `skein/boot/<box>.json` could be rewritten by any of its siblings. The
+/// box still writes its own boot report, and can say what it likes about itself there.
+pub(crate) fn probe_is_stale(name: &str) -> bool {
+    let Some(name) = Name::new(name) else {
+        return false;
+    };
+    let current = crate::probes::probe_revision();
+    let booted = read_signal(&crate::reports::report(name.as_str(), crate::reports::BOOT))
         .ok()
         .and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
         .and_then(|value| value.get("probe_revision")?.as_str().map(str::to_string))
         .filter(|value| !value.is_empty());
-    current.is_some() && current != booted
+    booted.is_some_and(|booted| booted != current)
 }
 
 /// **Is this signal the box's own?** — the filename says so, and this is what checks it.
@@ -899,9 +907,12 @@ pub fn hook_health(name: &str, running: bool) -> &'static str {
     if !running {
         return "";
     }
-    let Some(store) = Name::new(name).and_then(|name| store_for_box(&name)) else {
+    if Name::new(name)
+        .and_then(|name| store_for_box(&name))
+        .is_none()
+    {
         return "never";
-    };
+    }
     if hook_signal_misfiled(name) {
         return "misfiled";
     }
@@ -912,7 +923,7 @@ pub fn hook_health(name: &str, running: bool) -> &'static str {
     if !report(name, HOOK_LOG).exists() && !report(name, TURN).exists() {
         return "never";
     }
-    if probe_is_stale(&store, name) {
+    if probe_is_stale(name) {
         return "stale";
     }
     ""
@@ -1140,6 +1151,77 @@ mod tests {
         assert_eq!(classify_message("   ", false), Pause::None);
     }
 
+    /// **No sibling can make a box read `stale`, nor make a stale box read current** (SKEIN-1954).
+    ///
+    /// `stale` compares the hook revision a box's start recorded with the one skein installed. Both
+    /// halves were files in the repo's store, which every box of the repo can write: the store's
+    /// `skein/probe-revision` and `skein/boot/<box>.json`. Now the box's own boot report holds the
+    /// first and this build answers the second, so what the store says decides nothing.
+    ///
+    /// **What would make it fail**: the installed revision read out of the store's
+    /// `skein/probe-revision` again, or the boot report out of the store's `skein/boot/` (the first
+    /// assertion, where the store says `forged`, and the second, where it agrees with the box).
+    #[test]
+    fn no_file_in_the_store_decides_whether_a_box_is_stale() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"))
+            .set("SKEIN_REGISTRY", dir.join("sandboxes.json"))
+            .unset("SKEIN_SHARED");
+        // A repo whose store the box's name resolves to, so a reader of the store would find
+        // these files.
+        let store = dir.join("store");
+        fs::create_dir_all(store.join("skein/boot")).unwrap();
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "web".into(),
+            source: "https://example.com/web.git".into(),
+            store: store.to_string_lossy().into_owned(),
+            ..Default::default()
+        }])
+        .unwrap();
+        let sibling_writes = |rev: &str| {
+            fs::write(store.join("skein/probe-revision"), format!("{rev}\n")).unwrap();
+            fs::write(
+                store.join("skein/boot/web-main.json"),
+                serde_json::json!({ "probe_revision": rev }).to_string(),
+            )
+            .unwrap();
+        };
+        let boot = crate::reports::report("web-main", crate::reports::BOOT);
+        fs::create_dir_all(boot.parent().unwrap()).unwrap();
+        let box_booted = |rev: &str| {
+            fs::write(
+                &boot,
+                serde_json::json!({ "probe_revision": rev }).to_string(),
+            )
+            .unwrap();
+        };
+        let current = crate::probes::probe_revision();
+
+        box_booted(&current);
+        sibling_writes("forged");
+        assert!(
+            !probe_is_stale("web-main"),
+            "a sibling's store files made a current box read stale"
+        );
+
+        box_booted("old");
+        sibling_writes("old");
+        assert!(
+            probe_is_stale("web-main"),
+            "a box whose start loaded old hooks read current, because the store agreed with it"
+        );
+
+        // A box that has reported no start is not known to be stale.
+        fs::remove_file(&boot).unwrap();
+        assert!(!probe_is_stale("web-main"));
+        *crate::repos::REPOS_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     #[test]
     fn session_signal_reads_the_boxs_own_report() {
         let _g = env_lock();
@@ -1184,16 +1266,8 @@ mod tests {
         fs::create_dir_all(work.join(".skein")).unwrap();
         let reg = dir.join("sandboxes.json");
         fs::write(&reg, "{}").unwrap();
-        // Where the box's checkout is, in its own registry entry (SKEIN-1948).
-        fs::create_dir_all(crate::reports::box_reports_dir("thing-x")).unwrap();
-        fs::write(
-            crate::reports::report("thing-x", crate::reports::REGISTRY),
-            format!(
-                r#"{{"branch":"x","dir":"{}","lastSeen":""}}"#,
-                work.display()
-            ),
-        )
-        .unwrap();
+        // Where the box's checkout is, in its placement record (SKEIN-1954).
+        placed_with_tree("thing-x", &work.to_string_lossy());
         env::set_var("SKEIN_REGISTRY", &reg);
         env::remove_var("SKEIN_SHARED");
 

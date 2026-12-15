@@ -1301,7 +1301,7 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
 
 /// **Claude Code's trust and login prompts are failed health checks, from the box's boot record
 /// and with no screen at all** (SKEIN-1628). The kit writes `agent_trust` and `agent_login` into
-/// `<store>/skein/boot/<box>.json` at every start, read off the files Claude Code decides both
+/// the box's own reports' `boot.json` (SKEIN-1954) at every start, read off the files Claude Code decides both
 /// prompts from; there is no `<store>/status/<box>.pane.json` anywhere in this fleet. Each check
 /// is a fault naming the box with a fix naming it, the shape the work queue's setup rows are made
 /// from; and once the box's mod has reported after the record, its session is past both prompts
@@ -1328,7 +1328,8 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
     // The box's repo, so its boot record and its mod's signal are read from this store.
     let store = root.join("store");
     let status = store.join("status");
-    fs::create_dir_all(store.join("skein/boot")).unwrap();
+    let boot = skein::reports::report(NAME, skein::reports::BOOT);
+    fs::create_dir_all(boot.parent().unwrap()).unwrap();
     fs::create_dir_all(&status).unwrap();
     skein::repos::save_repos(&[skein::repos::Repo {
         id: "thing".into(),
@@ -1339,7 +1340,7 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
     .unwrap();
     let booted = chrono::Utc::now() - chrono::Duration::seconds(60);
     fs::write(
-        store.join(format!("skein/boot/{NAME}.json")),
+        &boot,
         serde_json::json!({
             "ts": booted.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             "jq": true,

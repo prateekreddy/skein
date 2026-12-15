@@ -16,7 +16,6 @@
 
 use crate::fleet::fleet_liveness;
 use crate::place::shared_record;
-use crate::registry::registry_entry_for_box;
 use crate::util::valid_name;
 use crate::util::{clip, output_with_timeout_why, Gate};
 use std::env;
@@ -421,18 +420,14 @@ fn collect_ls_entries_checked(v: serde_json::Value) -> Option<Vec<serde_json::Va
     }
 }
 
-/// Look up a box's clone root (the `dir` it registered) by name.
+/// Look up a box's checkout by name: what skein recorded, never what the box says.
+///
+/// A placed box's checkout is its placement record's `tree`, which skein writes when it starts the
+/// box. Its registry entry's `dir` came first until SKEIN-1954, and the box writes that entry: a box
+/// could name any directory skein can read, and the Files tab's host fallback listed it, and
+/// `digest::read_journal` read a journal out of it. A box the fleet never placed answers from
+/// `sbx ls`, which is the sandbox runtime's word.
 pub fn lookup_dir(name: &str) -> Option<String> {
-    // registry first (no subprocess); else the box's workspace from sbx, for boxes the registry
-    // doesn't know about (sbx-only / not-yet-registered).
-    if let Some(dir) = registry_entry_for_box(name)
-        .map(|box_| box_.dir)
-        .filter(|dir| !dir.is_empty())
-    {
-        return Some(dir);
-    }
-    // A box in the fleet is not a sandbox, so `sbx ls` has never heard of it — but its placement
-    // record names its checkout, which is the very thing being asked for.
     if let Some(tree) = shared_record(name)
         .map(|r| r.tree)
         .filter(|t| !t.is_empty())

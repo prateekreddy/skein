@@ -675,14 +675,9 @@ mod tests {
         let reg = home.join("sandboxes.json");
         fs::write(&reg, "{}").unwrap();
         pins.set("SKEIN_REGISTRY", &reg);
-        // The checkout the box registered, in its own reports (SKEIN-1948).
+        // The box's checkout, as its placement record names it (SKEIN-1954).
         pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        fs::create_dir_all(crate::reports::box_reports_dir("bx")).unwrap();
-        fs::write(
-            crate::reports::report("bx", crate::reports::REGISTRY),
-            format!(r#"{{"branch":"b","dir":"{}","lastSeen":""}}"#, ws.display()),
-        )
-        .unwrap();
+        crate::testutil::placed_with_tree("bx", &ws.to_string_lossy());
         pins.set("SKEIN_LS_CMD", "false");
         assert!(
             list_box_files("bx", "").is_ok(),
@@ -752,20 +747,12 @@ mod tests {
         let _ = std::os::unix::fs::symlink(dir.join("docs"), dir.join("linked"));
         let reg = dir.parent().unwrap().join("sandboxes.json");
         fs::write(&reg, "{}").unwrap();
-        // The checkout the box registered, in its own reports (SKEIN-1948).
+        // The box's checkout, as its placement record names it (SKEIN-1954).
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir_tmp.join("fleet"));
-        fs::create_dir_all(crate::reports::box_reports_dir("bx")).unwrap();
-        fs::write(
-            crate::reports::report("bx", crate::reports::REGISTRY),
-            format!(
-                r#"{{"branch":"b","dir":"{}","lastSeen":"2026-01-01T00:00:00Z"}}"#,
-                dir.display()
-            ),
-        )
-        .unwrap();
+        crate::testutil::placed_with_tree("bx", &dir.to_string_lossy());
         env::set_var("SKEIN_REGISTRY", &reg);
-        env::set_var("SKEIN_LS_CMD", "false"); // no sbx here — registry is the lookup path
+        env::set_var("SKEIN_LS_CMD", "false"); // no sbx here — the placement is the lookup path
 
         let l = list_box_files("bx", "").unwrap();
         assert!(
@@ -796,5 +783,73 @@ mod tests {
         env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_LS_CMD");
         std::env::remove_var("SKEIN_HOME");
+    }
+
+    /// **A box's word about where its checkout is does not move its Files tab** (SKEIN-1954).
+    ///
+    /// The box writes its own registry entry, and its `dir` once decided which host directory the
+    /// Files tab listed when the box could not be asked, and which `.skein/journal.md` the row's
+    /// `next` clause was read from. So a box could point its own tab, and the person reading it,
+    /// at any directory skein can read. The placement record, which skein writes, says where it is.
+    ///
+    /// **What would make it fail**: `sbx::lookup_dir` reading the registry entry's `dir` first
+    /// again (the listing is `elsewhere`'s, `secret.txt` reads, and the journal is the claimed
+    /// one); or the placement not read at all (no listing: `no workspace known`).
+    #[test]
+    fn a_boxs_claim_about_its_checkout_does_not_move_its_files_tab() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
+            .set("SKEIN_LS_CMD", "false")
+            .unset("SKEIN_SHARED");
+        fs::write(home.join("sandboxes.json"), "{}").unwrap();
+        let tree = home.join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("README.md"), "# mine").unwrap();
+        let elsewhere = home.join("elsewhere");
+        fs::create_dir_all(elsewhere.join(".skein")).unwrap();
+        fs::write(elsewhere.join("secret.txt"), "not this box's").unwrap();
+        fs::write(
+            elsewhere.join(".skein/journal.md"),
+            "did: x / next: claimed / blocked-on: nothing\n",
+        )
+        .unwrap();
+        crate::testutil::placed_with_tree("bx", &tree.to_string_lossy());
+        // What the box says about itself, in its own registry entry.
+        fs::create_dir_all(crate::reports::box_reports_dir("bx")).unwrap();
+        fs::write(
+            crate::reports::report("bx", crate::reports::REGISTRY),
+            format!(
+                r#"{{"branch":"b","dir":"{}","lastSeen":""}}"#,
+                elsewhere.display()
+            ),
+        )
+        .unwrap();
+
+        let listing = list_box_files("bx", "").expect("the placed checkout lists");
+        let names: Vec<&str> = listing
+            .value
+            .entries
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["README.md"],
+            "the Files tab listed what the box claimed"
+        );
+        assert!(
+            read_box_file("bx", "secret.txt").is_err(),
+            "the Files tab read a file out of the directory the box claimed"
+        );
+        assert_eq!(
+            crate::digest::read_journal("bx"),
+            None,
+            "the row's journal was read out of the directory the box claimed"
+        );
+        crate::place::forget_place("bx");
     }
 }

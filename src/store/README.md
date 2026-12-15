@@ -20,8 +20,8 @@ five minutes sets `"subagentPromptCacheTtl": "5m"` in its own `.claude/settings.
 then leaves the key out of every box's local file.
 
 Skein installs `jq` during box setup as the single JSON dependency. It does not install Python or a
-second agent CLI. A failed `jq` install is recorded in `skein/boot/<vmid>.json` and shown by the
-cockpit health banner instead of silently pretending signals work.
+second agent CLI. A failed `jq` install is recorded in the box's boot report, `boot.json` in its own
+reports (`<fleet root>/.skein/reports/<box>/`), and shown by the cockpit health banner instead of silently pretending signals work.
 
 **Box-to-box: talk directly, and fall back to the mailbox.** Claude Code's own
 session messaging works across this fleet — `ListAgents` names every live box,
@@ -117,17 +117,18 @@ Managed by skein (don't edit):
     skein/handoff-snapshots/ no longer written or read: what wrote it is deleted (SKEIN-1289),
                    and a takeover's snapshot goes into the replacement box's host-only state
                    directory instead (SKEIN-1258). One left on disk is old data, safe to inspect.
-    skein/boot/    skein/boot/<vmid>.json — the kit's boot report: whether the store was found,
-                   how .claude was linked (linked | merged | no-store | failed), what that start
-                   changed in .claude if anything (claude_note), whether shared-home
-                   and durable agent guidance were installed, jq/tmux presence, and branch.
+    skein/boot/, skein/launch/, skein/probe-revision   no longer written or read (SKEIN-1954).
+                   The kit's boot report is in the box's own reports, which no other box can
+                   write; the hook revision is skein's read-only plugin's; the launch spec is in
+                   skein's own home and handed to the kit by provisioning. skein moves what is
+                   left here once, at its start.
     shared-paths.txt, shared-rw/   no longer read or made (SKEIN-1619). They once put
                    gitignored files into every checkout. Ones left in an old store are yours:
                    move what you still want from shared-rw/ to ../shared-home/.
 
 Everything under `journals/` and `telemetry/` deliberately **outlives** the box that wrote it —
-skein's box-teardown path only ever cleans up *live* state (launch spec, boot report, and the box's
-own reports), never these per-box histories. That's what makes them useful for reviewing past runs,
+skein's box-teardown path only ever cleans up *live* state (the launch spec in skein's home, and the
+box's own reports, its boot report among them), never these per-box histories. That's what makes them useful for reviewing past runs,
 not just the live one.
 
 `sandboxes.json` is each box's entry as it started, kept for `mailbox.sh` inside a box to know who

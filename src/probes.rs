@@ -273,12 +273,19 @@ fn plugin_probe_scripts() -> [(&'static str, &'static str); 12] {
     ]
 }
 
+/// The file under the plugin's `probe/` that holds [`probe_revision`].
+pub(crate) const PROBE_REVISION: &str = "probe-revision";
+
 /// Content-derived revision for lifecycle *wiring* loaded when an agent starts. Probe scripts live
 /// on the shared mount and update in place, so hashing their bodies made harmless docs/implementation
 /// edits demand agent restarts. Only generated hook configuration belongs here — the store's
 /// settings and the plugin's turn-state hooks, since a box loads each of them only when its agent
 /// starts.
-fn probe_revision() -> String {
+///
+/// Installed in the plugin as [`PROBE_REVISION`], where a box's start reads it, and asked of this
+/// build directly by `signals::probe_is_stale`. It was the store's `skein/probe-revision`, which
+/// every box of the repo could rewrite to make every sibling's row read `stale` (SKEIN-1954).
+pub(crate) fn probe_revision() -> String {
     let mut hash = 0xcbf29ce484222325u64;
     let claude = serde_json::to_vec(&store_settings(&serde_json::json!({}))).unwrap_or_default();
     let plugin = serde_json::to_vec(&turn_state_hooks()).unwrap_or_default();
@@ -293,9 +300,12 @@ fn probe_revision() -> String {
 
 /// **Once, at start: each box's reports out of every store skein reads** (SKEIN-1896): what these
 /// scripts and the plugin wrote into a store's `status/`, `sessions/` and `tasks/` before each box
-/// had a directory of its own ([`crate::reports::carry_old_reports_from`]). How many moved.
+/// had a directory of its own ([`crate::reports::carry_old_reports_from`]); and each launch spec a
+/// store still holds, into skein's own home (SKEIN-1954, [`crate::repos::carry_launch_specs_from`]).
+/// How many moved.
 pub fn carry_old_reports() -> usize {
-    crate::reports::carry_old_reports_from(&all_stores())
+    let stores = all_stores();
+    crate::reports::carry_old_reports_from(&stores) + crate::repos::carry_launch_specs_from(&stores)
 }
 
 /// Install skein's turn-state probe into the shared store: write the hook scripts to
@@ -396,11 +406,9 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
     // The shared-folder rules said a third time, until the box guide became their one source
     // (`src/plugin/guide/box-guide.md`, SKEIN-1615). Nothing reads a store's old copy; it goes.
     let _ = fs::remove_file(skein_dir.join("SHARED-HOME.md"));
-    write_atomic(
-        &skein_dir.join("probe-revision"),
-        &skein_dir,
-        format!("{}\n", probe_revision()).as_bytes(),
-    )?;
+    // The hook revision is the plugin's now ([`PROBE_REVISION`], SKEIN-1954), and nothing reads a
+    // store's old copy, which every box of the repo could rewrite; it goes.
+    let _ = fs::remove_file(skein_dir.join("probe-revision"));
     let runtime_manifest = RUNTIME_ADAPTERS
         .iter()
         .map(|runtime| {
@@ -688,6 +696,12 @@ pub fn plugin_install_under(fleet_root: &str) -> Vec<(String, String)> {
         for (file, body) in plugin_probe_scripts() {
             out.push((format!("{dir}/{PLUGIN_PROBE_DIR}/{file}"), body.to_string()));
         }
+        // Beside `sandbox-bootstrap.sh`, and for the kit in the narrow variant: the revision a
+        // start records in its boot report, from where no box can rewrite it (SKEIN-1954).
+        out.push((
+            format!("{dir}/{PLUGIN_PROBE_DIR}/{PROBE_REVISION}"),
+            format!("{}\n", probe_revision()),
+        ));
     }
     // What a box runs as it starts (SKEIN-1149): the turn-state variant only,
     // because that is the one [`box_probe_dir`] names.

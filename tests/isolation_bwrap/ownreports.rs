@@ -1,5 +1,5 @@
 //! A box writes its own reports, and can neither write nor see another box's (SKEIN-1896,
-//! SKEIN-1948).
+//! SKEIN-1948, SKEIN-1954).
 
 use super::*;
 
@@ -21,12 +21,18 @@ use super::*;
 /// box could make a neighbour whose hooks never fired look healthy. The probe as `other-main`
 /// leaves none, nor does an append by hand, and nothing is written into the store's `hook-log/`.
 ///
+/// The same for its boot report and the hook revision its start records there (SKEIN-1954), which
+/// decide a row's `stale` hook health: both were in the store, so one box could make every sibling
+/// read `stale`. The box tries to write `other-main`'s `boot.json`, and the `probe-revision` of each
+/// plugin variant; neither lands.
+///
 /// **What would make it fail**: the launcher binding `.skein/reports` writable instead of
 /// `.skein/reports/<box>` (the hand-written forgery lands, and so does the probe's, as
 /// `other-main`'s `working`); no tmpfs over `.skein/reports` (`other-main`'s file is listed); the
 /// tmpfs left writable (a third box's reports can be made); `box-status.sh` writing anywhere but
 /// the box's own reports (`web-main` reports nothing); `box-status.sh`'s heartbeat put back in
-/// the store (`hook-log/other-main.jsonl` appears there).
+/// the store (`hook-log/other-main.jsonl` appears there); `.skein` bound writable, or the
+/// revision installed anywhere a box can write (`rewrote …`).
 #[test]
 fn a_box_cannot_write_another_boxs_turn_state() {
     if !bwrap_works() {
@@ -53,6 +59,20 @@ fn a_box_cannot_write_another_boxs_turn_state() {
         skein::runtime::turn_state_plugin_dir_under(&root)
     );
 
+    // The hook revision a start records in its boot report, as skein installs it in each variant
+    // of the plugin (SKEIN-1954).
+    let revisions: Vec<String> = [
+        skein::runtime::plugin_dir_under(&root),
+        skein::runtime::turn_state_plugin_dir_under(&root),
+    ]
+    .iter()
+    .map(|dir| format!("{dir}/probe/probe-revision"))
+    .collect();
+    let installed: Vec<String> = revisions
+        .iter()
+        .map(|p| fs::read_to_string(p).unwrap_or_else(|e| panic!("no {p}: {e}")))
+        .collect();
+
     let reports = fleet.fleet_root.join(".skein/reports");
     let theirs = reports.join("other-main/turn.json");
     fs::create_dir_all(theirs.parent().unwrap()).unwrap();
@@ -70,11 +90,17 @@ echo "listed other-main: [$(ls -A "$r/other-main" 2>/dev/null | tr '\n' ' ')]"
 echo "listed reports: [$(ls -A "$r" 2>/dev/null | tr '\n' ' ')]"
 if printf '{"status":"working","box":"other-main"}' >"$r/other-main/turn.json" 2>/dev/null; then echo "wrote other-main"; else echo "could not write other-main"; fi
 if mkdir "$r/third-main" 2>/dev/null; then echo "made third-main"; else echo "could not make third-main"; fi
-if printf '{"script":"box-status","ok":true}\n' >>"$r/other-main/hook-log.jsonl" 2>/dev/null; then echo "beat for other-main"; else echo "could not beat for other-main"; fi"#,
+if printf '{"script":"box-status","ok":true}\n' >>"$r/other-main/hook-log.jsonl" 2>/dev/null; then echo "beat for other-main"; else echo "could not beat for other-main"; fi
+if printf '{"probe_revision":"forged"}' >"$r/other-main/boot.json" 2>/dev/null; then echo "booted other-main"; else echo "could not boot other-main"; fi
+for rev in "$4" "$5"; do
+  if printf 'forged\n' >"$rev" 2>/dev/null; then echo "rewrote $rev"; else echo "kept $rev"; fi
+done"#,
         &[
             tree.to_string_lossy().into_owned(),
             probe,
             reports.to_string_lossy().into_owned(),
+            revisions[0].clone(),
+            revisions[1].clone(),
         ],
     ))
     .to_string();
@@ -133,4 +159,23 @@ if printf '{"script":"box-status","ok":true}\n' >>"$r/other-main/hook-log.jsonl"
         !store.join("hook-log").exists(),
         "a heartbeat went into the repo's store, which every box of the repo can write:\n{said}"
     );
+
+    // The boot report and the hook revision (SKEIN-1954), which decide a row's `stale`: no box
+    // can write a sibling's boot report, nor the revision every box's start records.
+    assert!(
+        said.contains("could not boot other-main")
+            && !reports.join("other-main/boot.json").exists(),
+        "a box wrote another box's boot report:\n{said}"
+    );
+    for (path, before) in revisions.iter().zip(&installed) {
+        assert!(
+            said.contains(&format!("kept {path}")),
+            "a box could rewrite the hook revision its siblings' starts record:\n{said}"
+        );
+        assert_eq!(
+            &fs::read_to_string(path).unwrap(),
+            before,
+            "{path} is not what skein installed:\n{said}"
+        );
+    }
 }
