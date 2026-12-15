@@ -209,6 +209,10 @@ jobs:
       # Every sudo the launcher runs passes -n, so none waits for a password nobody can type; most
       # sit in branches only a real fleet reaches (SKEIN-555).
       - run: tools/gates.sh run sudo-check
+      # The execution seam reads nothing a box can set and a release build has none, and
+      # write_atomic flushes before it renames: what a body may contain, which no test can run
+      # (ISO-1, SKEIN-347).
+      - run: tools/gates.sh run body-check
       # The four secrets rules of SKEIN-516: one writer for a 0600 credential, nothing on argv,
       # every header built from a `Secret`, a credential file under `private/`, and every test
       # credential visibly not one. The allow-lists, with their reasons, are in the tool.
