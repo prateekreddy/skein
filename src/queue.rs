@@ -228,11 +228,9 @@ pub fn standing(rows: &[Row]) -> Standing {
     if faults > 0 {
         return Standing::SetupIncomplete { faults };
     }
-    match rows
-        .iter()
-        .filter(|r| matches!(r.need, Need::You | Need::YourAttention))
-        .count()
-    {
+    // `Need::You` alone. A box that ended its turn (`YourAttention`) asks nothing: the owner's
+    // answer Q4a makes it one quiet row, never sent on (SKEIN-1569), so a fleet of them is calm.
+    match rows.iter().filter(|r| r.need == Need::You).count() {
         0 => Standing::Calm,
         rows => Standing::NeedsYou { rows },
     }
@@ -1015,6 +1013,24 @@ mod tests {
             standing(&[boxed("asking", 0, Some(1)), boxed("working", 3, Some(1))]),
             Standing::NeedsYou { rows: 1 }
         );
+    }
+
+    /// **A turn-end alone is not "needs you"** (SKEIN-1943). The owner's answer Q4a: a box that
+    /// ended its turn is one quiet row and never reaches the phone, so a fleet of them is calm; an
+    /// ask beside them still raises the standing, and is the only row counted.
+    ///
+    /// What would make it fail: `standing` counting `Need::YourAttention` again.
+    #[test]
+    fn a_fleet_of_turn_ends_is_calm_and_an_ask_still_needs_you() {
+        let turn_ends = [boxed("ended-a", 1, Some(5)), boxed("ended-b", 1, Some(9))];
+        assert_eq!(
+            standing(&turn_ends),
+            Standing::Calm,
+            "a box that ended its turn raised the standing to needs-you"
+        );
+        let mut asked = turn_ends.to_vec();
+        asked.push(boxed("asking", 0, Some(1)));
+        assert_eq!(standing(&asked), Standing::NeedsYou { rows: 1 });
     }
 
     /// Setup outranks everything, because everything below it is downstream of it being wrong.
