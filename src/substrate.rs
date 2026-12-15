@@ -737,7 +737,162 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
 /// Install an approved request, then record the outcome on it.
 ///
 /// Slow by nature — apt on a cold index is minutes — so callers run it off the request thread.
+///
+/// Under the request's install lease ([`install_lease_path`]), so the owner's press, a browser
+/// pass and [`install_granted`] never run the same request's install at the same time. A request
+/// whose lease is held is refused rather than waited for: the holder is installing it now, and its
+/// outcome is what the box will be told.
+///
+/// An install the crossing never ran is not recorded as failed ([`NotRun::Unreached`]): the
+/// request stays `approved`, and [`install_granted`] installs it once the crossing runs again.
 pub fn install(sandbox: &str, box_name: &str, id: &str) -> Result<Request, String> {
+    match under_install_lease(box_name, id, || Ok(install_leased(sandbox, box_name, id)))? {
+        None => Err(format!("request {id} is being installed already")),
+        Some(Ok(done)) => Ok(done),
+        Some(Err(NotRun::Answered(e))) => Err(e),
+        Some(Err(NotRun::Unreached(why))) => Err(format!(
+            "request {id} is not installed yet, and is still granted: the install could not be \
+             run ({why})"
+        )),
+    }
+}
+
+/// Why [`install_leased`] did not install a request.
+enum NotRun {
+    /// It was refused, or it ran and failed. Whatever ran has been recorded and told to the box.
+    Answered(String),
+    /// **The crossing never ran the install**: it could not be started, the sandbox is not the one
+    /// this skein stands in, or skein was stopping. Nothing about the package is known, so nothing
+    /// is recorded and the grant stands. Recording `failed` here turned a sandbox restart into a
+    /// `not installed` answer for every box with a grant waiting, and nothing tried any of them
+    /// again.
+    Unreached(String),
+}
+
+impl From<String> for NotRun {
+    fn from(why: String) -> Self {
+        NotRun::Answered(why)
+    }
+}
+
+/// **Where one request's install lease is**: `locks/install/<box>/<id>.lock` under skein's home,
+/// beside the inbox locks and out of every box's reach for the same reason
+/// (`mailbox::inbox_lock_path`).
+///
+/// **An flock, not a lease file with a deadline** (architecture §2.4 describes the second). The
+/// kernel lets go of an flock when the process holding it dies, so a server that stops mid-install
+/// leaves nothing held, and the next pass takes the lease over at once. A deadline would have to
+/// outlast apt's own fifteen minutes before a stopped install could be taken over, and could
+/// still expire under a slow install that was alive. What an flock does not give is a record of
+/// who holds it and since when; nothing reads that today.
+fn install_lease_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
+    (crate::util::valid_name(box_name) && id_is_nameable(id)).then(|| {
+        crate::config::skein_home()
+            .join("locks")
+            .join("install")
+            .join(box_name)
+            .join(format!("{id}.lock"))
+    })
+}
+
+/// `f` under the request's install lease, or `Ok(None)` without running it when the lease is held.
+fn under_install_lease<T>(
+    box_name: &str,
+    id: &str,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    let lease =
+        install_lease_path(box_name, id).ok_or_else(|| format!("unusable request id {id:?}"))?;
+    crate::util::with_lock_within(&lease, Duration::ZERO, f)
+}
+
+/// **Every granted package that has no install outcome, installed** (SKEIN-1894).
+///
+/// The owner's press starts the install, and nothing else did: a grant recorded just before the
+/// server stopped stayed `approved` for ever, and its box was told `granted` and never more. This
+/// pass is the Operation `docs/designs/one-outbox.md` §2.6 names: desired "installed", checked
+/// against the decision record, done by [`install`]'s own steps. A record whose lease is held is
+/// being installed now and is passed over. One whose record no longer says `approved` once the
+/// lease is taken was installed, or failed, while the pass was getting to it, and is passed over
+/// too. The answer the box is told is [`install`]'s: `installed` or `not installed: <why>`.
+///
+/// Returns a line for each install it ran, for the server's log.
+pub fn install_granted(sandbox: &str) -> Vec<String> {
+    let mut said = Vec::new();
+    let root = crate::config::skein_home().join("substrate");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return said;
+    };
+    let mut boxes: Vec<crate::util::Name> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().to_str().and_then(crate::util::Name::new))
+        .collect();
+    boxes.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    'boxes: for name in boxes {
+        let granted = crate::mailbox::records::<Request>("substrate", &name)
+            .into_iter()
+            .filter(|r| r.state == "approved" && r.box_name == name.as_str());
+        for r in granted {
+            let ran = under_install_lease(name.as_str(), &r.id, || {
+                Ok(match decision(name.as_str(), &r.id) {
+                    Some(now) if now.state == "approved" => {
+                        Some(install_leased(sandbox, name.as_str(), &r.id))
+                    }
+                    _ => None,
+                })
+            })
+            .map(Option::flatten);
+            let what = r.packages.join(" ");
+            match ran {
+                Ok(None) => {}
+                // One line for the pass, and no more tries in it: what stopped this install stops
+                // every other one behind it, and each is tried again on the next pass.
+                Ok(Some(Err(NotRun::Unreached(why)))) => {
+                    said.push(format!(
+                        "granted packages are left for the next pass: the install could not be \
+                         run ({})",
+                        why.lines().next().unwrap_or("")
+                    ));
+                    break 'boxes;
+                }
+                Ok(Some(Ok(_))) => said.push(format!(
+                    "installed {what} for {name}, granted in package request {} and not \
+                     installed until now",
+                    r.id
+                )),
+                Ok(Some(Err(NotRun::Answered(e)))) | Err(e) => said.push(format!(
+                    "{name}'s package request {} was granted and is not installed: {}",
+                    r.id,
+                    e.lines().next().unwrap_or("")
+                )),
+            }
+        }
+    }
+    said
+}
+
+/// How long [`watch_grants`] waits after one pass ends before it starts the next.
+pub const INSTALL_GRANTED_EVERY: Duration = Duration::from_secs(10);
+
+/// The loop skein-server runs for [`install_granted`]. Never returns.
+///
+/// Its own loop rather than a step of `crate::inbox`'s pass: an install can take apt's fifteen
+/// minutes, and that pass is what puts a lost answer back in every box within ten seconds. The
+/// wait is after a pass ends, so a long install never makes passes pile up behind it.
+pub async fn watch_grants() {
+    loop {
+        tokio::time::sleep(INSTALL_GRANTED_EVERY).await;
+        let pass =
+            tokio::task::spawn_blocking(|| install_granted(&crate::place::fleet_sandbox())).await;
+        for what in pass.unwrap_or_default() {
+            eprintln!("skein: {what}");
+        }
+    }
+}
+
+/// [`install`], with the request's install lease held.
+fn install_leased(sandbox: &str, box_name: &str, id: &str) -> Result<Request, NotRun> {
     // The artifact, never the queue. This was the third id-keyed read of a box-writable file, and
     // closing render-to-click while leaving click-to-install open would have moved the window
     // rather than shut it: a box whose request was approved could still swap the package list
@@ -752,10 +907,10 @@ pub fn install(sandbox: &str, box_name: &str, id: &str) -> Result<Request, Strin
     // Checked again even though `decide` checked it: this is the last thing between a name and a
     // root command line, and a decision file on the host can be hand-edited.
     if let Some(why) = req.problem() {
-        return Err(format!("refusing to install: {why}"));
+        return Err(format!("refusing to install: {why}").into());
     }
     if req.state != "approved" {
-        return Err(format!("request {id} is {}, not approved", req.state));
+        return Err(format!("request {id} is {}, not approved", req.state).into());
     }
 
     // `attempt`, not `exec`: `install_script` prints its diagnosis — apt's or npm's own last
@@ -777,11 +932,21 @@ pub fn install(sandbox: &str, box_name: &str, id: &str) -> Result<Request, Strin
             err: String::new(),
         })
     } else {
-        own_sandbox(sandbox).attempt(
-            &install_script(&req.kind, &req.packages),
-            &[],
-            Duration::from_secs(900),
-        )
+        // **Never run is not failed.** A sandbox this skein is not standing in is refused before
+        // anything runs, and so is the crossing's `Err` before its deadline: it could not be
+        // started, or skein was stopping. Neither touched apt. Only the deadline's `Err` comes
+        // after apt started, and that one is recorded as `failed`, as it always was.
+        crate::place::standing_in(sandbox).map_err(NotRun::Unreached)?;
+        let deadline = Duration::from_secs(900);
+        let started = std::time::Instant::now();
+        let ran =
+            own_sandbox(sandbox).attempt(&install_script(&req.kind, &req.packages), &[], deadline);
+        if let Err(why) = &ran {
+            if started.elapsed() < deadline {
+                return Err(NotRun::Unreached(why.clone()));
+            }
+        }
+        ran
     };
     let (state, log) = match &outcome {
         Ok(ran) if ran.code == 0 => ("installed", String::from_utf8_lossy(&ran.out).into_owned()),
@@ -838,8 +1003,9 @@ pub fn install(sandbox: &str, box_name: &str, id: &str) -> Result<Request, Strin
             "not installed: {}\n{}",
             install_outcome(state, &tail).1.unwrap_or_default(),
             done.log
-        )),
-        Err(e) => Err(format!("{e}\n{}", done.log)),
+        )
+        .into()),
+        Err(e) => Err(format!("{e}\n{}", done.log).into()),
     }
 }
 
@@ -1057,6 +1223,188 @@ mod tests {
             vec![web(format!(
                 "package request {bad}, not installed: E: Unable to locate package libnss3"
             ))]
+        );
+    }
+
+    /// A fixture for the install pass: skein's home with the sandbox this skein stands in, and an
+    /// install crossing that appends a line to `installs` each time it runs, after `pause` seconds,
+    /// and succeeds. Every other crossing does nothing.
+    fn counting_installs(
+        pause: &str,
+    ) -> (
+        crate::testutil::EnvGuard,
+        crate::testutil::TempDir,
+        crate::testutil::EnvPins,
+        crate::place::seam::Installed,
+        std::path::PathBuf,
+    ) {
+        let g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        std::fs::write(
+            home.join("config.json"),
+            r#"{"fleet_sandbox":"skein-fleet"}"#,
+        )
+        .unwrap();
+        let installs = home.join("installs");
+        let crossing = crate::place::seam::install(counting_crossing(&installs, pause));
+        (g, home, env, crossing, installs)
+    }
+
+    /// The install crossing [`counting_installs`] stands in: a line appended to `installs` after
+    /// `pause` seconds, and success. Every other crossing does nothing.
+    fn counting_crossing(
+        installs: &std::path::Path,
+        pause: &str,
+    ) -> crate::place::seam::Substitute {
+        let script = format!(
+            "sleep {pause}; echo once >> {}; echo 'Setting up libnss3'",
+            sh_quote(&installs.to_string_lossy())
+        );
+        Box::new(move |argv: &[String]| {
+            Some(match argv.iter().any(|a| a.contains("skein_apt_install")) {
+                true => vec!["sh".into(), "-c".into(), script.clone()],
+                false => vec!["true".into()],
+            })
+        })
+    }
+
+    fn installs_run(installs: &std::path::Path) -> usize {
+        std::fs::read_to_string(installs)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
+    /// **A grant the server stopped before installing is installed by the next pass, once, and
+    /// the box is told `installed`** (SKEIN-1894).
+    ///
+    /// The owner approves, and the install the press would have started never runs, as when the
+    /// server stops between the two. One pass installs it and the box's answer reads `installed`,
+    /// and a second pass installs nothing, because the record now says `installed`.
+    ///
+    /// What would make it fail: `install_granted` not looking at the records (nothing installed,
+    /// the box left at `granted`); it installing what is no longer `approved` (two installs); or
+    /// the pass telling the box anything but `install`'s own answer.
+    #[test]
+    fn a_grant_the_server_stopped_before_installing_is_installed_by_the_next_pass() {
+        let (_g, home, _env, _crossing, installs) = counting_installs("0");
+        let id = "20261215-090000-1";
+        let rendered = Request {
+            id: id.into(),
+            ..req("apt", &["libnss3"])
+        };
+        decide("no-such-sandbox", &rendered, true, false).expect("decided");
+        assert_eq!(installs_run(&installs), 0, "deciding installs nothing");
+
+        let said = install_granted("skein-fleet");
+        assert_eq!(installs_run(&installs), 1, "one pass installs it: {said:?}");
+        assert_eq!(decision("web-main", id).unwrap().state, "installed");
+        assert_eq!(
+            answers_for(&home, id),
+            vec![(
+                "web-main".to_string(),
+                format!("package request {id}, installed")
+            )]
+        );
+
+        install_granted("skein-fleet");
+        assert_eq!(installs_run(&installs), 1, "a second pass installs nothing");
+    }
+
+    /// **A pass whose install cannot be run leaves the grant standing, and the next pass that can
+    /// run it installs it** (SKEIN-1894).
+    ///
+    /// The install crossing cannot be started, as when the sandbox is being restarted. After one
+    /// pass the record still says `approved` and the box still has only its `granted` answer,
+    /// because apt never ran and there is nothing to tell it. Once the crossing starts again, the
+    /// next pass installs it once and the box is told `installed`.
+    ///
+    /// What would make it fail: recording a crossing that never started as `failed`, which tells
+    /// the box `not installed` and leaves nothing for any pass to try again.
+    #[test]
+    fn a_pass_that_cannot_run_the_install_leaves_the_grant_for_the_next_one() {
+        let (_g, home, _env, _crossing, installs) = counting_installs("0");
+        let id = "20261215-090000-3";
+        let rendered = Request {
+            id: id.into(),
+            ..req("apt", &["libnss3"])
+        };
+        decide("no-such-sandbox", &rendered, true, false).expect("decided");
+        let granted = vec![(
+            "web-main".to_string(),
+            format!("package request {id}, granted"),
+        )];
+
+        let unstartable = crate::place::seam::install(Box::new(|argv: &[String]| {
+            Some(match argv.iter().any(|a| a.contains("skein_apt_install")) {
+                true => vec!["/nonexistent/skein-no-such-crossing".into()],
+                false => vec!["true".into()],
+            })
+        }));
+        let said = install_granted("skein-fleet");
+        drop(unstartable);
+        assert_eq!(said.len(), 1, "one line for the pass: {said:?}");
+        assert_eq!(decision("web-main", id).unwrap().state, "approved");
+        assert_eq!(
+            answers_for(&home, id),
+            granted,
+            "the box is told nothing new"
+        );
+
+        let _recovered = crate::place::seam::install(counting_crossing(&installs, "0"));
+        install_granted("skein-fleet");
+        assert_eq!(installs_run(&installs), 1);
+        assert_eq!(decision("web-main", id).unwrap().state, "installed");
+        assert_eq!(
+            answers_for(&home, id),
+            vec![(
+                "web-main".to_string(),
+                format!("package request {id}, installed")
+            )]
+        );
+    }
+
+    /// **The owner's press and a pass at the same moment install a request once** (SKEIN-1894).
+    ///
+    /// The install takes half a second, so both start while the other is in it. The request's
+    /// install lease lets one of them run it; the other finds the lease held, or the record already
+    /// `installed`, and does nothing.
+    ///
+    /// What would make it fail: either side installing without the lease, so both read `approved`
+    /// and both run apt.
+    #[test]
+    fn a_press_and_a_pass_at_the_same_moment_install_once() {
+        let (_g, home, _env, _crossing, installs) = counting_installs("0.5");
+        let id = "20261215-090000-2";
+        let rendered = Request {
+            id: id.into(),
+            ..req("apt", &["libnss3"])
+        };
+        decide("no-such-sandbox", &rendered, true, false).expect("decided");
+
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let press = {
+            let start = start.clone();
+            std::thread::spawn(move || {
+                start.wait();
+                let _ = install("skein-fleet", "web-main", id);
+            })
+        };
+        start.wait();
+        install_granted("skein-fleet");
+        press.join().unwrap();
+
+        assert_eq!(installs_run(&installs), 1, "installed once, not by both");
+        assert_eq!(decision("web-main", id).unwrap().state, "installed");
+        assert_eq!(
+            answers_for(&home, id),
+            vec![(
+                "web-main".to_string(),
+                format!("package request {id}, installed")
+            )]
         );
     }
 

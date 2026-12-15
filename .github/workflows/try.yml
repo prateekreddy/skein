@@ -1,0 +1,89 @@
+name: try
+
+# **One test, run N times, on the runner the suite is judged on (SKEIN-1904).** A lane proves its
+# sabotage here (`expect = "fail"`: every run must fail on the test) and loops a flake here (`repeats`
+# up to 200), instead of on the owner's machine. Push a branch named `try/<anything>` whose root holds
+# a `.ci-try.toml`; `.github/try.py` says what goes in it, and CONTRIBUTING.md, "Trying one test on
+# CI", says how a lane uses it. `ci.yml` does not run on `try/**`, and refuses `.ci-try.toml`
+# everywhere it does run, so a try file cannot reach master.
+#
+# A `workflow_dispatch` takes the same five fields as inputs, on any branch, with no file.
+on:
+  push:
+    branches: ["try/**"]
+  workflow_dispatch:
+    inputs:
+      binary:
+        description: '"lib", or a tests/ binary by name, e.g. "cli_add_local"'
+        required: true
+      filter:
+        description: "The test filter given to the binary after `--`"
+        required: true
+      exact:
+        description: "Pass --exact, so the filter must be one test's full name"
+        type: boolean
+        default: false
+      repeats:
+        description: "How many runs, 1 to 200"
+        required: true
+        default: "1"
+      expect:
+        description: "pass: every run must pass. fail: every run must fail on the test, not on a build or a skip"
+        type: choice
+        options: [pass, fail]
+        default: pass
+
+# A second push to the same try branch supersedes the first: the answer wanted is about the newer one.
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  try:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    # Set for the build and the listing too, not only the runs, so nothing that reads it at build
+    # time makes the first run rebuild — a build inside a run would be read as that run failing.
+    env:
+      SKEIN_TESTS_NO_SKIP: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The `test` job's checkout, for its reason: two drift tests read the `upstream/sync`
+          # submodule and skip without it.
+          submodules: true
+      # First, so a skip below has its explanation above it: the kernel, and whether it speaks
+      # Landlock and at which ABI, are what the isolation tests' guards ask about.
+      - run: python3 .github/try.py platform
+      # Checked before anything is built, so a typo costs seconds rather than a compile.
+      - run: python3 .github/try.py plan
+        env:
+          TRY_BINARY: ${{ inputs.binary }}
+          TRY_FILTER: ${{ inputs.filter }}
+          TRY_EXACT: ${{ inputs.exact }}
+          TRY_REPEATS: ${{ inputs.repeats }}
+          TRY_EXPECT: ${{ inputs.expect }}
+      - uses: dtolnay/rust-toolchain@stable
+      # The `test` job's cache key, so a try starts from master's build of the same targets. Never
+      # saved from here: a try branch is short-lived, and a cache per try branch would crowd the
+      # repository's quota out from under the caches `ci.yml` keeps.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: suite
+          save-if: false
+      # The same machine `ci.yml`'s `test` and `coverage` jobs run the suite on, from the one action
+      # all three use, so a test that passes or skips here does so for the reasons it would there.
+      - uses: ./.github/actions/suite-machine
+      # Built once, as its own step, so a build error is a red step named for the build and never
+      # counted as a run — least of all as the failure an `expect = "fail"` is waiting for.
+      - run: |
+          set -euo pipefail
+          read -ra target < <(python3 -c 'import json,os; print(" ".join(json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "try-plan.json")))["cargo"]))')
+          cargo test --locked --no-run "${target[@]}"
+      - run: python3 .github/try.py run
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() }}
+        with:
+          name: try-logs
+          path: ${{ runner.temp }}/try-logs
+          if-no-files-found: ignore

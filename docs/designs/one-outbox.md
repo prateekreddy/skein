@@ -411,7 +411,10 @@ What I decided myself, which the owner has not overturned:
 ## 6. Found on the way, for the tracker
 
 * A package granted while the server stopped before installing is never installed, and nothing
-  retries it (`src/bin/skein-server/fleet.rs:88` is the only production caller). Slice 7 fixes it.
+  retries it. The owner's press (`src/bin/skein-server/fleet.rs`) and the browser pass
+  (`fleet::browsers::serve`) were its only callers. Fixed ahead of slice 7 (SKEIN-1894):
+  `substrate::install_granted` installs every grant with no outcome on its own ten-second loop,
+  under a per-request flock that a stopped server lets go of.
 * With the courtesy write-back lost, the package and write shims say "already asked" for ever
   (`src/box-session.sh:588`). Slices 7 and 8 fix it.
 * Five lost question answers leave a box unable to ask. Slice 2 fixes it.
