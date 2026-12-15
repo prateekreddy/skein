@@ -314,7 +314,7 @@ Every answer is in the level. Two rules choose the rest (SKEIN-1914, SKEIN-1918)
   skein has what it filed, and `withdrawn` and `superseded` are what its own withdrawal or newer
   ask made. As mail, each held up the agent's next stop for words that ask nothing of it.
   `mailbox.sh` leaves those three states out of `owner_for_me`, which `inbox`, `stop-check` and
-  `unread` all read.
+  `unread` all read, and a write's `revoked` that names the box's own withdrawal in `by`.
 * **An answer wakes an idle agent only when the agent may be waiting on it with nothing else to
   do.** Mail that does not wake reaches the agent at its next prompt or stop. The wake marks what
   it tells delivered in the hooks' record, `~/.skein-mail-seen`, so the two never tell one answer
@@ -327,7 +327,7 @@ Every answer is in the level. Two rules choose the rest (SKEIN-1914, SKEIN-1918)
 | `rule` | `approved`, `denied`, `refused` | none | `received` |
 | `permission` | none | none | every state, and only the plugin reads it |
 | `package` | every state | `installed`, `not-installed`, `denied` | none |
-| `write` | every state | `granted`, `denied` | none |
+| `write` | `granted`, `denied`, `refused`, the owner's `revoked` | `granted`, `denied`, `refused` | `received`, `withdrawn`, `superseded`, a `revoked` the box's withdrawal made |
 | `withdraw`, `envelope` | `refused` | `refused` | none |
 
 Why each kind is where it is:
@@ -401,12 +401,22 @@ Why each kind is where it is:
   waiting to push. `granted` is written only after the grant is recorded, and only for a repository
   a token can be minted for (`gitgate::decide`, which refuses the press otherwise), so it is the
   agent's cue to push again; `denied` ends the wait. Both wake.
-  `revoked` ends a grant, by the owner's **Revoke** or, after slice 8, the box's own withdrawal
-  (§4), and nothing waits on that, so it is mail only. Built in `wake.ts` (`toldWrite`), which reads
-  only the answer's fields and is none of slice 8's files. Slice 8 adds `received`, `withdrawn`,
-  `superseded` and `refused` to the `write` queue; the two rules above place them as for a disk
-  ask: the first three left to the level, `refused` mail that wakes. `toldRefusal` names no
-  `write` queue yet, so slice 8 must add its arm there, or a refused write would wake nothing.
+  Built in `wake.ts` (`toldWrite`). Slice 8 added `received`, `withdrawn`, `superseded` and
+  `refused` to the `write` queue, and the two rules above place them as for a disk ask: the first
+  three are left to the level, and `refused` is mail that wakes (`toldRefusal`'s `write` arm), since
+  the agent waiting to push would otherwise wait on an answer the owner will never give.
+* **A revoke is mail when the owner made it, and left to the level when the box did** (slice 8).
+  `revoked` ends a grant, and nothing waits on that, so it wakes nothing either way. The owner's
+  **Revoke** is news to the agent, so it is mail. Since slice 8 the box can end the grant itself,
+  by withdrawing the request it was granted on (§4), and then `revoked` tells the agent only what
+  it did, as `withdrawn` does. The two were one word in the inbox, so the box's answer now names its
+  withdrawal in `by`, as a `withdrawn` answer does: `gitgate::revoke_as` passes it to
+  `record_revoked`, which keeps it on skein's record as `revoked_by`, and `recorded_answers` reads
+  it back, so an answer put back after it was lost still says who ended the grant. The owner's
+  revoke carries no `by`. The answer's words say it too: "write request <id>, revoked by
+  <withdrawal>: your withdrawal gave its grant back". A box's withdrawal ends every grant it holds
+  for that repository, so a second granted request for the same one reads `revoked` by the same
+  withdrawal.
 
 ## 3. Migration, in slices
 
