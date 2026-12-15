@@ -498,6 +498,70 @@ fn a_job_skein_never_answered_is_still_told_its_cores() {
     );
 }
 
+/// This process's niceness, as the kernel keeps it: field 19 of `/proc/self/stat`, read after the
+/// command name's closing parenthesis, since a name may hold spaces.
+#[cfg(target_os = "linux")]
+fn own_niceness() -> i32 {
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    let after = &stat[stat.rfind(')').unwrap() + 1..];
+    after.split_whitespace().nth(16).unwrap().parse().unwrap()
+}
+
+/// **A job skein never scheduled runs at its caller's niceness, not below it (SKEIN-1928).**
+///
+/// With no drop-box the job has no cgroup of its own: it runs in the box's leaf, beside the agent's
+/// shells, and niceness is what orders it against them there. The wrapper ran every command at
+/// `nice -n 19`, so this was the one place the nice acted, and it made the job lose to an ordinary
+/// shell, where SKEIN-1522 promised it would outweigh one. The command here is `nice` itself, which
+/// prints the niceness it runs at; the wrapper is started three above this test, so a command that
+/// came back to zero would not pass for its caller's either.
+///
+/// What would make it fail: `preexec_fn=lambda: os.nice(19)` put back on the `Popen` that starts
+/// the command, so the command prints 19 where its caller ran at 3 (the sabotage that was run, on
+/// CI and here).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_skein_never_scheduled_is_not_niced_below_its_caller() {
+    let caller = (own_niceness() + 3).min(19);
+    // Nothing above 19 exists, so a caller already there cannot be told from a niced command. The
+    // old wrapper ran every job there, so this suite run inside one cannot prove anything here.
+    assert!(
+        caller < 19,
+        "this test runs at niceness {}, too near 19 for a niced command to show: run it outside a \
+         `skein-job` from before SKEIN-1928, which ran every job at nice 19",
+        caller - 3
+    );
+    let fleet = Fleet::new(
+        "skein-job-nice",
+        "web-main",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        4,
+    );
+    let mut c = fleet.wrapper();
+    c.env("SKEIN_FLEET_ROOT", fleet.dir.path().join("no-fleet-here"))
+        .env("SKEIN_HOME", fleet.dir.path().join("home"))
+        .args(["run", "--", "nice"])
+        .process_group(0);
+    // SAFETY: `nice(2)` is async-signal-safe, and it is all that runs between fork and exec. Its
+    // answer is not read: -1 is both a niceness and its error, and the command's output says it.
+    unsafe {
+        c.pre_exec(|| {
+            libc::nice(3);
+            Ok(())
+        });
+    }
+    let (out, err) = finish_within(c.spawn().unwrap(), Duration::from_secs(20)).unwrap();
+    assert!(
+        err.contains("not waiting for a fleet slot"),
+        "it was not the unscheduled path:\n{err}"
+    );
+    assert_eq!(
+        out.trim(),
+        caller.to_string(),
+        "the job's command ran at another niceness than its caller's {caller}:\n{err}"
+    );
+}
+
 // ─────────── a job the queue never saw says so (SKEIN-1459) ───────────
 
 /// What the wrapper says before a job it runs without the fleet's queue.

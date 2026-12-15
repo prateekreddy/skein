@@ -6,12 +6,12 @@
 #                 [--first] -- <argv>
 #   skein-job bump [ID]
 #
-# It blocks until skein grants it cores, then runs <argv> as its own child, at `nice -n 19`, with
-# the child's output passed through to stdout, and exits with the child's status. `--cores` is how
-# many it asks for (skein holds it to the fleet's per-job cap, and picks for a job that names
-# none); `--min` lets it start with fewer, never below M, rather than wait. The child is told its
-# grant: CARGO_BUILD_JOBS, MAKEFLAGS=-jN, RUST_TEST_THREADS and NEXTEST_TEST_THREADS are set to the
-# granted cores, except where the caller already set one lower.
+# It blocks until skein grants it cores, then runs <argv> as its own child, not niced (`run_child`
+# says why), with the child's output passed through to stdout, and exits with the child's status.
+# `--cores` is how many it asks for (skein holds it to the fleet's per-job cap, and picks for a job
+# that names none); `--min` lets it start with fewer, never below M, rather than wait. The child is
+# told its grant: CARGO_BUILD_JOBS, MAKEFLAGS=-jN, RUST_TEST_THREADS and NEXTEST_TEST_THREADS are
+# set to the granted cores, except where the caller already set one lower.
 #
 # **The child runs in this box's cgroup**, under the box's memory ceiling and floor, because it is
 # this process's child and this process is a child of the box's shell: a process cannot leave its
@@ -719,10 +719,18 @@ def grant_env(env, job_id, cores):
 
 
 def run_child(argv, job_id, cores=None):
+    """Run `argv` with the grant's environment, at this process's niceness.
+
+    It is not niced (SKEIN-1928). It ran at `nice -n 19` from SKEIN-1388, when every job shared the
+    box's cgroup, and no reason was ever written down. Niceness only orders processes that share a
+    cgroup: a job in its own cgroup is weighed against the box's shells by cgroup weight, where it
+    outweighs them (SKEIN-1522), and its own processes are all niced alike, so there it did nothing.
+    Where it did act was where a job has no cgroup of its own (no delegation, skein not answering):
+    there it shares the box's leaf with the agent's shells, and nice 19 gave it about 1/70th of a
+    shell's share, the opposite of what a job is promised."""
     env = grant_env(os.environ, job_id, cores)
     try:
-        child = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 preexec_fn=lambda: os.nice(19))
+        child = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except OSError as e:
         say("cannot run %s: %s" % (argv[0], e.strerror))
         return 127
