@@ -542,18 +542,20 @@ mod tests {
         );
     }
 
-    /// **The plugin the build carries is the one its argv names**: a manifest, the three resource
+    /// **The plugin the build carries is the one its argv names**: a manifest, the four resource
     /// hooks the design gives it and no others, a monitor, and the in-box tools' MCP server. These
     /// are its own files in `src/plugin/`; the turn-state hooks join them at install
     /// (`probes::plugin_install`, tested by `turn_state_hooks_load_whichever_way_the_switch_is_set`).
     ///
     /// What would make it fail: a plugin file missing from `PLUGIN_FILES` (the install would put a
     /// plugin with no hooks under `.skein`), a resource hook event added or dropped, or the
-    /// `PreToolUse` matcher losing `Bash`. It also keeps the resource hooks away from `Stop`, where
-    /// the turn-state set's `mailbox.sh stop-check` runs. And it fails if `.mcp.json` names a
-    /// server other than the shipped `bin/skein-mcp`.
+    /// `PreToolUse` matcher losing `Bash`. The resource hook on `Stop` only marks the turn over for
+    /// the monitor and prints nothing, so it never blocks a stop beside the turn-state set's
+    /// `mailbox.sh stop-check` (`resource_signal`'s
+    /// `the_monitor_keeps_quiet_while_the_turn_is_over_and_says_each_change_once` reads its output).
+    /// And it fails if `.mcp.json` names a server other than the shipped `bin/skein-mcp`.
     #[test]
-    fn the_plugin_carries_its_three_hooks_and_its_monitor() {
+    fn the_plugin_carries_its_four_hooks_and_its_monitor() {
         let file = |rel: &str| {
             PLUGIN_FILES
                 .iter()
@@ -574,7 +576,7 @@ mod tests {
             .collect();
         assert_eq!(
             events,
-            vec!["PreToolUse", "SessionStart", "UserPromptSubmit"],
+            vec!["PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"],
             "the plugin's hook events moved"
         );
         let matcher = hooks["hooks"]["PreToolUse"][0]["matcher"].as_str().unwrap();
