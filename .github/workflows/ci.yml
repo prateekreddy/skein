@@ -221,6 +221,13 @@ jobs:
       # and the browser harness pins the server it starts too: rules about a test or a harness edit
       # nobody has written yet (SKEIN-1130).
       - run: tools/gates.sh run spawn-check
+      # No script skein's read-only plugin installs runs anything out of the store, every sibling
+      # one runs beside itself is installed with it, and the kit runs them only from the plugin:
+      # rules about a script line nobody has written yet (SKEIN-1144, SKEIN-1149).
+      - run: tools/gates.sh run plugin-script-check
+      # bootstrap.sh and the kit carry src/package-install.sh byte for byte, and nothing else under
+      # src/ installs a package another way: a copy edited by hand or a sixth copy (SKEIN-1198).
+      - run: tools/gates.sh run package-install-check
       # The four secrets rules of SKEIN-516: one writer for a 0600 credential, nothing on argv,
       # every header built from a `Secret`, a credential file under `private/`, and every test
       # credential visibly not one. The allow-lists, with their reasons, are in the tool.

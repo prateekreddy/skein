@@ -142,22 +142,16 @@ mod tests {
         assert_eq!(sh_quote("a'; rm -rf /; '"), r#"'a'\''; rm -rf /; '\'''"#);
     }
 
-    /// **Every package install skein runs is one set of bytes** (SKEIN-1198).
+    /// **Every package install skein runs from Rust starts with `src/package-install.sh`**
+    /// (SKEIN-1198), whose functions are the one package install: there were five, and they had
+    /// drifted (lock waits, timeouts, retries, logs, npm run as root). The scripts each caller
+    /// actually sends are built and read.
     ///
-    /// There were five, and they had drifted: two ways of waiting out the dpkg lock, install
-    /// timeouts of 120, 240 and 600 seconds, a retry in one, output kept, deleted or thrown away,
-    /// and npm run as root — into a prefix no box runs from (SKEIN-968) — in all but one. So an
-    /// approved package could fail on its request and succeed at the next launch, or the reverse.
-    ///
-    /// Three claims, each broken by a different edit:
-    /// - a Rust caller that stops starting with the shared file — re-typing its own apt line —
-    ///   fails the first loop;
-    /// - an edit to `src/package-install.sh` not pasted into `bootstrap.sh` or the kit, or an edit
-    ///   made inside one of those copies, fails the second;
-    /// - a sixth copy written anywhere else under `src/` or in `bootstrap.sh` fails the third,
-    ///   which is how the five came about.
+    /// What would make it fail: a Rust caller that stops starting with the shared file, re-typing
+    /// its own apt line. The shell callers' pasted copies, and an install typed anywhere else, are
+    /// rules about lines, which `tools/package-install-check.py` holds.
     #[test]
-    fn every_package_install_runs_the_same_bytes() {
+    fn every_rust_package_install_starts_with_the_shared_file() {
         let shared = crate::substrate::PACKAGE_INSTALL_SH;
         let rust: [(&str, String); 3] = [
             (
@@ -179,104 +173,6 @@ mod tests {
                 "{who} does not run src/package-install.sh, so it installs by rules of its own"
             );
         }
-
-        const BEGIN: &str = "# >>> package-install.sh";
-        const END: &str = "# <<< package-install.sh\n";
-        let bootstrap = include_str!("../../bootstrap.sh");
-        for (file, text) in [
-            ("bootstrap.sh", bootstrap),
-            ("src/kit/skein-startup.sh", crate::kit::KIT_STARTUP_SH),
-        ] {
-            assert_eq!(
-                text.matches(BEGIN).count(),
-                1,
-                "{file} must carry exactly one copy of src/package-install.sh"
-            );
-            let begin = text.find(BEGIN).unwrap();
-            let body = begin + text[begin..].find('\n').unwrap() + 1;
-            let end = text[body..]
-                .find(END)
-                .map(|e| body + e)
-                .unwrap_or_else(|| panic!("{file} opens its copy and never closes it"));
-            assert!(
-                text[body..end] == *shared,
-                "{file}'s copy of src/package-install.sh differs from the file. Edit \
-                 src/package-install.sh and paste it between the markers, whole."
-            );
-        }
-
-        // Anything else under src/ (and bootstrap.sh) that runs an install is a sixth copy.
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut files = vec![root.join("bootstrap.sh")];
-        let mut dirs = vec![root.join("src")];
-        while let Some(d) = dirs.pop() {
-            for e in std::fs::read_dir(&d).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    dirs.push(p);
-                } else if p.extension().is_some_and(|x| x == "rs" || x == "sh") {
-                    files.push(p);
-                }
-            }
-        }
-        assert!(files.len() > 100, "the walk found {} files", files.len());
-        let runs_an_install = |line: &str| {
-            let l = line.trim_start();
-            // A comment, or advice printed to a person, runs nothing.
-            if ["#", "//", "say ", "echo "]
-                .iter()
-                .any(|c| l.starts_with(c))
-            {
-                return false;
-            }
-            ["sudo ", "sudo -n ", "timeout ", "_skein_bounded "]
-                .iter()
-                .any(|lead| {
-                    l.match_indices(lead).any(|(i, _)| {
-                        let after =
-                            l[i + lead.len()..].trim_start_matches(|c: char| c.is_ascii_digit());
-                        let after = after
-                            .trim_start()
-                            .trim_start_matches("sudo -n ")
-                            .trim_start_matches("sudo ");
-                        after.starts_with("apt-get install -y")
-                            || (after.starts_with("npm install -g ")
-                                && !after["npm install -g ".len()..].starts_with('<'))
-                    })
-                })
-        };
-        let mut copies = Vec::new();
-        for f in &files {
-            let rel = f.strip_prefix(root).unwrap().to_string_lossy().into_owned();
-            if rel == "src/package-install.sh" {
-                continue;
-            }
-            let text = std::fs::read_to_string(f).unwrap();
-            // The marked copy is checked above; everything outside it counts.
-            let outside = match (text.find(BEGIN), text.find(END)) {
-                (Some(b), Some(e)) => format!("{}{}", &text[..b], &text[e..]),
-                _ => text,
-            };
-            for line in outside.lines() {
-                if runs_an_install(line) {
-                    copies.push(format!("{rel}: {}", line.trim()));
-                }
-            }
-        }
-        assert!(
-            // Spelled in two pieces so this line is not itself a line the scan finds.
-            runs_an_install(&format!(
-                "  timeout 600 sudo -n apt-get {} -y -qq tmux",
-                "install"
-            )),
-            "the scan cannot see the line it is looking for"
-        );
-        assert!(
-            copies.is_empty(),
-            "a package install outside src/package-install.sh — call skein_apt_install or \
-             skein_npm_install instead:\n{}",
-            copies.join("\n")
-        );
     }
 
     /// Write `body` as an executable script at `dir/name`.

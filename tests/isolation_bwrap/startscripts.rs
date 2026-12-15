@@ -6,8 +6,9 @@ use super::*;
 /// The helpers a box runs from skein as it starts or is attached to — the kit's, the attach
 /// shell's, the tracker's and the status line's.
 /// Each is a file in the turn-state variant's `probe/` under `.skein` (SKEIN-1149).
-/// `probes::every_start_helper_runs_from_the_read_only_plugin` holds every caller to that directory;
-/// this list only says what box A tries to change.
+/// `probes::every_start_helper_runs_from_the_read_only_plugin` holds every caller skein builds to
+/// that directory, and `tools/plugin-script-check.py` the kit; this list only says what box A tries
+/// to change.
 const START_FILES: [&str; 7] = [
     "shared-home.sh",
     "agent-guide.sh",
