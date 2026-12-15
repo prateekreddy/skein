@@ -401,6 +401,10 @@ depends_on = [
   # cadence and its Gate contract). The gates themselves stay here. Split that way so an Act can
   # declare what it disturbs without depending on the module that owns them.
   "signal",
+  # `state` for the versions noun (SKEIN-1516): the entry new boxes start on is derived there, from
+  # the rollout record and what the depot holds, and `wanted_versions` and the Update pane's view
+  # both read that one derive. `state` depends on nothing of `fleet`'s.
+  "state",
   "substrate",
   "util",
   "warden_client",
