@@ -126,6 +126,28 @@ test("a box outside the signal wall says so on its hint line, and the workshop b
   assert.match(both.hint, /^New conversation: .*\. Outside the signal wall: /);
 });
 
+// SKEIN-1923. What would make it fail: the hint not read from a running row's `failure` and
+// `start`, a failed or starting box given it as well as its own step (it says its start its own
+// way), a hint that was there already replaced rather than followed, or the state changed by it.
+test("a running box whose last start did not finish says so on its hint line", () => {
+  const rowOf = b => fleetRows([b], [], res, { groupOf, labelOf, engineState: boxEngineState, now: 0 })[0];
+  const bare = { name: "plain", repo: "web", state: "waiting", task: "", age: "3m" };
+  const start = { step: "provision", doing: "Installing the kit, the hooks and approved packages", number: 6, of: 7 };
+  const failure = "the kit could not be installed\n       plain IS running — its session and namespace came up";
+  const unfinished = rowOf({ ...bare, failure, start });
+  assert.equal(unfinished.hint, "Unfinished start: its last start stopped at step 6 of 7 (Installing the kit, "
+    + "the hooks and approved packages), so its hooks may not report what it is doing. Restart the whole box "
+    + "to run that step again.");
+  assert.equal(unfinished.label, rowOf(bare).label, "the state's word is the box's own");
+  assert.equal(unfinished.group, rowOf(bare).group);
+  assert.equal(rowOf(bare).hint, "");
+  assert.equal(rowOf({ ...bare, start }).hint, "", "a step with no failure is not an unfinished start");
+  const failed = rowOf({ ...bare, state: "failed", failure, start });
+  assert.doesNotMatch(failed.hint, /Unfinished start/, "a failed box says its start its own way");
+  const both = rowOf({ ...bare, failure, start, resume_failed: 1 });
+  assert.match(both.hint, /^Unfinished start: .*again\. New conversation: /);
+});
+
 // Rows spelled as `jobs::FleetView` serialises them.
 const view = {
   at: "2026-12-09T12:00:00Z", cores: 11, granted: 5, free: 0, lent: 1, running: true,
