@@ -526,7 +526,12 @@ argue with — a prohibition on its own is just something to route around.
      lane's had removed it, and `/tmp` on a fleet box is shared by every lane and the fleet itself.
      The restore is `cat snapshot > file`, so a missing or recreated snapshot truncates the working
      file (SKEIN-948). Snapshot into your own session scratchpad, with `cat src > dst` rather than
-     `cp`, which has produced all-NUL copies of the right size on this fleet's shared mounts.
+     `cp`, which has produced all-NUL copies of the right size on this fleet's shared mounts. That
+     has not been reproduced since 2026-12-14 (SKEIN-1528, SKEIN-1875). The likely mechanism was a
+     just-written file on the virtiofs share reporting `st_blocks=0` and no data at `SEEK_DATA`, so
+     cp 9.x copied it as one hole. `~/shared/skein-notes/probes/virtiofs-cp.sh` checks for it in one
+     pass, and [`no-cp-wrapper-in-boxes.md`](docs/decisions/no-cp-wrapper-in-boxes.md) says why
+     boxes still run the plain `cp`.
    * **A changed md5 proves the file changed, not that the change you named applied.** A two-part
      plant computed its first span with `s.index(…)`, which matched an earlier handler, so the span
      came back empty and the replacement was a no-op; the second part applied, the md5 moved, the
