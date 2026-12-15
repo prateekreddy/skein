@@ -282,31 +282,31 @@ line = "eprintln!(\"skein-server: {e}\");"
 window = "if let Err(e) = skein::volume::ensure_volume() {\u000beprintln!(\"skein-server: {e}\");\u000bstd::process::exit(1);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:362"]
+["src/bin/skein-server/main.rs:368"]
 line = "match tokio::task::spawn_blocking(skein::fleet::heal_logins).await {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:367"]
+["src/bin/skein-server/main.rs:373"]
 line = "\"skein: a working login reached {} place(s) that had none\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:453"]
+["src/bin/skein-server/main.rs:459"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:843"]
+["src/bin/skein-server/main.rs:849"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:953"]
+["src/bin/skein-server/main.rs:959"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:959"]
+["src/bin/skein-server/main.rs:965"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1196"]
+["src/bin/skein-server/main.rs:1202"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -314,15 +314,15 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this message as it read it in 2026-12. SKEIN-1513 deleted the line with what it reported on, the sbx kit spec that only a box running as its own sandbox read, so there is no line left to re-point it at. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1204"]
+["src/bin/skein-server/main.rs:1210"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1214"]
+["src/bin/skein-server/main.rs:1220"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1224"]
+["src/bin/skein-server/main.rs:1230"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -938,24 +938,24 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "pub fn skein_home() -> PathBuf {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/config.rs:532"]
+["src/config.rs:531"]
 line = "if cfg.fleet_sandbox.trim().is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:604"]
+["src/config.rs:603"]
 line = "let mut current = read_config()"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:607"]
+["src/config.rs:606"]
 line = "\"not saving over settings skein cannot read ({why}). Saving now would replace \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:626"]
+["src/config.rs:625"]
 line = "if current.fleet_sandbox.trim().is_empty() {"
 window = "// closure has already answered.\u000bif current.fleet_sandbox.trim().is_empty() {\u000bcurrent.fleet_sandbox = default_fleet_sandbox();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:641"]
+["src/config.rs:640"]
 line = "if current.fleet_sandbox.trim().is_empty() {"
 window = "// an empty fleet name, and it is that nobody chose it.\u000bif current.fleet_sandbox.trim().is_empty() {\u000bcurrent.fleet_sandbox = default_fleet_sandbox();"
 cited_by = ["docs/recovery-survey.md"]
@@ -1474,23 +1474,23 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn credential_for_repo(slug: &str, need: Need) -> (GhToken, Option<Secret>) {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/identities.rs:197"]
+["src/gitgate/identities.rs:190"]
 line = "\"there is no identity {id:?} any more: Settings → GitHub identities lists the ones skein \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/identities.rs:639"]
+["src/gitgate/identities.rs:543"]
 line = "pub fn box_reads(box_name: &str) -> BoxReads {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/identities.rs:772"]
+["src/gitgate/identities.rs:676"]
 line = "pub fn choose_identity(slug: &str) -> IdentityChoice {"
 cited_by = ["docs/decisions/one-identity.md", "docs/designs/move-a-repo.md"]
 
-["src/gitgate/identities.rs:937"]
+["src/gitgate/identities.rs:841"]
 line = "pub fn identity_questions() -> Vec<String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/identities.rs:1014"]
+["src/gitgate/identities.rs:918"]
 line = "\"{identity:?} is not one of your GitHub identities, so {repo_id} keeps the one it had. \\"
 cited_by = ["docs/recovery-survey.md"]
 

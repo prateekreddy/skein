@@ -240,18 +240,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the move to GitHub identities stopped: {e}"),
     }
-    // **The fleet's committer onto the identities**, after the move above has written them: a
-    // config.json from before SKEIN-1735 still names `git_name`/`git_email`, which go to every
-    // identity with no committer and then out of the file. A no-op once they are gone.
-    match tokio::task::spawn_blocking(skein::gitgate::migrate_committer).await {
-        Ok(Ok(Some(said))) => eprintln!("skein: {said}"),
-        Ok(Ok(None)) => {}
-        Ok(Err(e)) => eprintln!(
-            "skein: the fleet-wide committer was not moved onto the identities ({e}); it is \
-             tried again at the next start"
-        ),
-        Err(e) => eprintln!("skein: the move of the fleet-wide committer stopped: {e}"),
-    }
     // **Every inbox's answers to fields** (SKEIN-1517): a box's tools read an answer's fields and
     // never its sentence, so an answer written before the fields existed is given them here, once.
     // A no-op once every answer has them.
@@ -314,6 +302,24 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             }
         }
         Err(e) => eprintln!("skein: the sweep of stale start records stopped: {e}"),
+    }
+    // **Package decisions from before they were filed per box, moved under their box**, and old
+    // token-usage counts nobody can place, dropped (SKEIN-1513). Both a no-op once none is left.
+    match tokio::task::spawn_blocking(|| {
+        let mut said = skein::substrate::file_old_decisions();
+        said.extend(skein::probes::drop_old_usage_offsets());
+        said
+    })
+    .await
+    {
+        Ok(said) => {
+            for line in said {
+                eprintln!("skein: {line}");
+            }
+        }
+        Err(e) => {
+            eprintln!("skein: the move of old package decisions and usage counts stopped: {e}")
+        }
     }
     // Bring an existing fleet sandbox into line with this binary: it keeps the launcher and the
     // ceilings it was last given, and an upgrade that changes what skein passes the launcher stops

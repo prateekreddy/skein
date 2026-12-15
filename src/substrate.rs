@@ -624,18 +624,77 @@ fn decision_path(box_name: &str, id: &str) -> Option<std::path::PathBuf> {
     })
 }
 
-/// Where a decision was written before decisions were filed per box: keyed by the id alone.
+/// **Decisions from before they were filed per box, moved under their box** (SKEIN-1513): a
+/// one-time move at server start, a no-op once none is left.
 ///
-/// Read and never written. Those files are on hosts already, and a denial in one is an answer that
-/// was given — ignoring them would let the same request be approved a second time. So
-/// [`decision_or_why`] still reads one, and only for the box the decision itself names, which is
-/// what stops an old id answering a request some other box filed under it.
-fn legacy_decision_path(id: &str) -> Option<std::path::PathBuf> {
-    id_is_nameable(id).then(|| {
-        crate::config::skein_home()
-            .join("substrate")
-            .join(format!("{id}.json"))
-    })
+/// Those were written to `$SKEIN_HOME/substrate/<id>.json`, keyed by the id alone, and a denial in
+/// one is an answer that was given, so it has to keep answering. Each file goes to
+/// [`decision_path`] for the box it names itself, which is the only box it ever answered. One
+/// whose box already has a decision for that id is taken away instead: [`decision_or_why`] read
+/// the per-box file first, so the old one was answering nothing. One that will not parse, or names
+/// no box skein can file it under, stays where it is and is named, because moving it would be a
+/// guess.
+///
+/// Returns a line for each file it moved, removed or left.
+pub fn file_old_decisions() -> Vec<String> {
+    let root = crate::config::skein_home().join("substrate");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut said = Vec::new();
+    for entry in entries.flatten() {
+        let old = entry.path();
+        let Some(id) = old
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        if !old.is_file() {
+            continue;
+        }
+        let found = match crate::util::read_json_or_why::<Request>(&old) {
+            Ok(Some(found)) => found,
+            Ok(None) => continue,
+            Err(e) => {
+                said.push(format!(
+                    "the old package decision {} was left where it is: {e}",
+                    old.display()
+                ));
+                continue;
+            }
+        };
+        let Some(new) = decision_path(&found.box_name, id) else {
+            said.push(format!(
+                "the old package decision {} was left where it is: it names no box skein can file \
+                 it under ({:?})",
+                old.display(),
+                found.box_name
+            ));
+            continue;
+        };
+        let done = if new.exists() {
+            std::fs::remove_file(&old).map(|()| "removed, since its box has a newer one")
+        } else {
+            std::fs::create_dir_all(new.parent().expect("a decision path has a parent"))
+                .and_then(|()| std::fs::rename(&old, &new))
+                .map(|()| "moved under its box")
+        };
+        said.push(match done {
+            Ok(what) => format!(
+                "the old package decision {id} for {} was {what}",
+                found.box_name
+            ),
+            Err(e) => format!(
+                "the old package decision {} was not moved ({e}); the move is tried again at the \
+                 next start",
+                old.display()
+            ),
+        });
+    }
+    said.sort();
+    said
 }
 
 /// The decision skein recorded for `id` — with **"nobody has answered this" kept apart from
@@ -649,25 +708,14 @@ fn legacy_decision_path(id: &str) -> Option<std::path::PathBuf> {
 /// that was already answered.
 ///
 /// The answer carries the path it was read from, so an install records its outcome on the same
-/// file rather than starting a second record beside a [`legacy_decision_path`] one.
-///
-/// A request with **no** box — a file found loose in the queue root, from before the queue was
-/// split — is given the legacy decision for its id whatever box that names. Such a request is
-/// shown and never acted on ([`Request::problem`]), and nothing but a pre-split launcher or the
-/// workshop box can write the queue root, so this only keeps an old answer on screen.
+/// file.
 fn decision_or_why(
     box_name: &str,
     id: &str,
 ) -> Result<Option<(std::path::PathBuf, Request)>, String> {
-    if let Some(path) = decision_path(box_name, id) {
-        if let Some(found) = crate::util::read_json_or_why::<Request>(&path)? {
-            return Ok(Some((path, found)));
-        }
-    }
-    let legacy = legacy_decision_path(id).ok_or_else(|| format!("unusable request id {id:?}"))?;
-    Ok(crate::util::read_json_or_why::<Request>(&legacy)?
-        .filter(|found| box_name.is_empty() || found.box_name == box_name)
-        .map(|found| (legacy, found)))
+    let path = decision_path(box_name, id)
+        .ok_or_else(|| format!("unusable request id {id:?} or box {box_name:?}"))?;
+    Ok(crate::util::read_json_or_why::<Request>(&path)?.map(|found| (path, found)))
 }
 
 /// The decision skein recorded for `id`, if it has made one — an unreadable file reading as none.
@@ -2269,59 +2317,98 @@ mod tests {
         );
     }
 
-    /// **A decision recorded before decisions were per box still stands — for its own box only.**
+    /// **A decision recorded before decisions were per box is moved under its box, and still
+    /// stands there — for its own box only** (SKEIN-1513).
     ///
-    /// Those files are on hosts already, at `$SKEIN_HOME/substrate/<id>.json`, and a denial there
-    /// is an answer that was given. Not reading them would let the same request be approved a
-    /// second time, which is SKEIN-418's failure reached another way; reading them for any box
-    /// would keep the id collision above alive for every id already answered.
+    /// Three old files are planted at `$SKEIN_HOME/substrate/<id>.json`, the shape a past skein
+    /// wrote: web-main's denial, a decision api has since been answered again for, and one that
+    /// will not parse.
     ///
-    /// **What would make this fail**: dropping the legacy read (web-main's denied request is
-    /// approved over), reading it without comparing the box it names (api's is refused as already
-    /// denied), or requiring that comparison of a request with no box (a loose pre-split row loses
-    /// the answer it was given and reads as pending).
+    /// **What would make this fail**: the move not running or filing by the id alone (the denial is
+    /// approved over, or answers api's request under the same id); a shadowed file kept or moved
+    /// over the newer one (api's own answer is replaced); an unparseable file moved or deleted; or
+    /// a second pass doing anything.
     #[test]
-    fn a_decision_from_before_the_per_box_layout_answers_its_own_box_and_no_other() {
+    fn a_decision_from_before_the_per_box_layout_is_moved_under_its_box_at_start() {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let root = home.join("substrate");
+        std::fs::create_dir_all(&root).unwrap();
+        let plant = |name: &str, body: &[u8]| std::fs::write(root.join(name), body).unwrap();
 
         let mine = req("apt", &["libnss3"]);
         let old = Request {
             state: "denied".into(),
             ..mine.clone()
         };
-        let legacy = legacy_decision_path(&mine.id).expect("the id names a file");
-        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-        std::fs::write(&legacy, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
+        plant(
+            &format!("{}.json", mine.id),
+            &serde_json::to_vec_pretty(&old).unwrap(),
+        );
+        let answered_again = Request {
+            id: "20260812-101010-2".into(),
+            box_name: "api".into(),
+            state: "approved".into(),
+            ..mine.clone()
+        };
+        let newer = decision_path("api", &answered_again.id).unwrap();
+        std::fs::create_dir_all(newer.parent().unwrap()).unwrap();
+        std::fs::write(&newer, serde_json::to_vec_pretty(&answered_again).unwrap()).unwrap();
+        plant(
+            &format!("{}.json", answered_again.id),
+            &serde_json::to_vec_pretty(&Request {
+                state: "denied".into(),
+                ..answered_again.clone()
+            })
+            .unwrap(),
+        );
+        plant("20260812-101010-3.json", b"");
+
+        let said = file_old_decisions();
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(
+            !root.join(format!("{}.json", mine.id)).exists(),
+            "the old decision is still at the substrate root: {said:?}"
+        );
+        assert!(
+            decision_path("web-main", &mine.id).unwrap().is_file(),
+            "the old decision was not moved under its box: {said:?}"
+        );
+        assert!(
+            !root.join(format!("{}.json", answered_again.id)).exists(),
+            "a decision its box has a newer one for was kept: {said:?}"
+        );
+        assert_eq!(
+            decision("api", &answered_again.id).map(|d| d.state),
+            Some("approved".to_string()),
+            "a stale old decision was moved over the box's own answer"
+        );
+        assert!(
+            root.join("20260812-101010-3.json").is_file(),
+            "a decision skein cannot read was moved or deleted"
+        );
+        assert_eq!(
+            file_old_decisions().len(),
+            1,
+            "a second pass did more than name the unreadable file again"
+        );
 
         let again = decided(&mine, true, true);
         assert!(
             again.as_ref().is_err_and(|e| e.contains("already denied")),
-            "a denial recorded before the per-box layout was approved over: {again:?}"
+            "the moved denial was approved over: {again:?}"
         );
-
         let theirs = Request {
             box_name: "api".into(),
             ..mine.clone()
         };
-        let answered = decided(&theirs, true, true);
         assert_eq!(
-            answered.map(|d| d.state),
+            decided(&theirs, true, true).map(|d| d.state),
             Ok("approved".to_string()),
             "web-main's old decision answered api's request because the two share an id"
-        );
-
-        let loose = Request {
-            box_name: String::new(),
-            ..mine.clone()
-        };
-        assert_eq!(
-            decided_over(vec![loose])[0].state,
-            "denied",
-            "a request from before the split lost the answer it was given"
         );
     }
 

@@ -100,7 +100,7 @@ pub(super) struct FleetGit {
 /// **The credential is chosen by the repository it covers, not by being first in the file** — and
 /// by the same resolver every GitHub API call about this repository uses,
 /// [`crate::gitgate::credential_for_repo`] (SKEIN-953), so the mirror, the queue and the verdict of
-/// one repository cannot disagree about which token reaches it. `github-pats.json` records the
+/// one repository cannot disagree about which token reaches it. `identities.json` records the
 /// `owner/name` each stored token is good for, and that one comes first; then `$GH_TOKEN`, then the
 /// read-only PAT, then the host's `gh` login. A fetch is a read, so the read token may answer it.
 /// It is a fallback and not the preference: it is broad by design, so it may well not have been
@@ -503,11 +503,11 @@ mod tests {
 
         fs::create_dir_all(home.join("private/github-pats")).unwrap();
         fs::write(
-            home.join("github-pats.json"),
-            serde_json::json!([
+            home.join("identities.json"),
+            serde_json::json!({"identities": [{"id": "me", "credentials": [
                 {"id": "first", "label": "some other repo", "repos": ["acme/other"]},
                 {"id": "second", "label": "this repo", "repos": ["acme/thing"]},
-            ])
+            ]}]})
             .to_string(),
         )
         .unwrap();
