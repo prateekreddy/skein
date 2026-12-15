@@ -56,9 +56,12 @@ State comes in four kinds, and each has its own rule:
 - **artifact**: what skein writes for a box to read and not change, such as its git tokens.
 
 `src/state/` is where facts about a box are being gathered one noun at a time, with paths passed in
-rather than read from the environment. It holds one noun so far, a box's git write access
-(`src/state/access.rs`). "Granted" is never stored: `access::derive` (`src/state/access.rs:168`)
-says it only for a token that is in the box and unexpired, so a stale "granted" cannot be shown.
+rather than read from the environment. Each noun keeps what was decided, what should hold and what
+is observed, and derives the one status people see from the three. It holds two so far. A box's git
+write access (`src/state/access.rs`): "granted" is never stored, and `access::derive`
+(`src/state/access.rs:168`) says it only for a token that is in the box and unexpired. A box's disk
+allowance (`src/state/disk.rs`): an ask reads "approved" only while the allowance in force covers
+what was asked.
 
 ### 2.2 Request
 
