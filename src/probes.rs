@@ -1813,6 +1813,12 @@ mod tests {
         ensure_store(&store).unwrap();
         let script = store.join("skein").join("bin").join("box-status.sh");
         let project_dir = checkout_linked_to(&store);
+        // Each box's own reports, made as the launcher makes them (SKEIN-1896), under the fleet
+        // root `box_shell` hands the script; none for the sandbox, which is no box.
+        let reports = store_tmp.join(".box-script/fleet/.skein/reports");
+        for name in ["alpha", "beta"] {
+            fs::create_dir_all(reports.join(name)).unwrap();
+        }
 
         let report = |box_name: &str, mode: &str| {
             let out = box_shell(&store_tmp)
@@ -1833,7 +1839,7 @@ mod tests {
         report("beta", "waiting");
 
         let status = |name: &str| -> serde_json::Value {
-            let p = store.join("status").join(format!("{name}.json"));
+            let p = reports.join(name).join("turn.json");
             serde_json::from_str(
                 &fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
             )
@@ -1842,7 +1848,8 @@ mod tests {
         assert_eq!(status("alpha")["status"], "working");
         assert_eq!(status("beta")["status"], "waiting");
         assert!(
-            !store.join("status").join("skein-fleet.json").exists(),
+            !store.join("status").join("skein-fleet.json").exists()
+                && !reports.join("skein-fleet").exists(),
             "a box must never report under the name of the sandbox holding it"
         );
         // The heartbeat is per box too: hook health that pools every box into one log cannot say
@@ -1876,7 +1883,8 @@ mod tests {
             .expect("run box-status.sh");
         assert!(out.status.success());
         assert!(
-            !store.join("status").join("old-style-box.json").exists(),
+            !store.join("status").join("old-style-box.json").exists()
+                && !elsewhere.join(".skein/reports/old-style-box").exists(),
             "a process with no SKEIN_BOX reported under the sandbox's name"
         );
         std::env::remove_var("SKEIN_HOME");
@@ -1934,6 +1942,10 @@ mod tests {
         std::env::set_var("SKEIN_FLEET_ROOT", &fleet_root);
         let vm_root = home.join("no-fleet-here");
         fs::create_dir_all(&vm_root).unwrap();
+        // `alpha`'s own reports, which the launcher makes (SKEIN-1896): the turn-state, session
+        // and task probes write there and not in the store, so it is watched beside the store.
+        let reports = fleet_root.join(".skein").join("reports");
+        fs::create_dir_all(reports.join("alpha")).unwrap();
 
         // What each script needs in order to have something to say. A probe that exits early
         // because its input was missing would pass every assertion below without ever reaching the
@@ -2011,6 +2023,13 @@ mod tests {
             out
         }
 
+        // The store and every box's reports, which together are everything a probe writes.
+        let snapshot = || {
+            let mut all = files(&store);
+            all.extend(files(&reports));
+            all
+        };
+
         let run = |script: &str,
                    args: &[&str],
                    stdin: &str,
@@ -2073,7 +2092,11 @@ mod tests {
                 if seeded.contains(p) {
                     continue;
                 }
-                let rel = p.strip_prefix(&store).unwrap_or(p).to_string_lossy();
+                let rel = p
+                    .strip_prefix(&store)
+                    .or_else(|_| p.strip_prefix(&reports))
+                    .unwrap_or(p)
+                    .to_string_lossy();
                 assert!(
                     !rel.contains(vm),
                     "{script} filed a signal under the sandbox's name: {rel}"
@@ -2110,7 +2133,7 @@ mod tests {
                 fs::write(p, "brief\n").unwrap();
             }
             // 1. The box says who it is. It writes, and under its own name.
-            let before = files(&store);
+            let before = snapshot();
             let out = run(
                 script,
                 args,
@@ -2120,7 +2143,7 @@ mod tests {
                 &fleet_root,
             );
             assert!(out.status.success(), "{script}: {out:?}");
-            let after = files(&store);
+            let after = snapshot();
             assert!(
                 after != before,
                 "{script} wrote nothing at all, so this test is not exercising it"
@@ -2129,10 +2152,10 @@ mod tests {
 
             // 2. A shared sandbox with no SKEIN_BOX: the old chain wrote `skein-fleet.*` here, on
             //    top of whatever already owned that name. Nothing at all is written now.
-            let before = files(&store);
+            let before = snapshot();
             let out = run(script, args, stdin, None, "skein-fleet", &fleet_root);
             assert!(out.status.success(), "{script}: {out:?}");
-            let after = files(&store);
+            let after = snapshot();
             no_sandbox_named(&after, script, "skein-fleet");
             if *script != "sandbox-bootstrap.sh" {
                 // sandbox-bootstrap.sh is the exception and says so in its own comment: most of
@@ -2148,10 +2171,10 @@ mod tests {
 
             // 3. No SKEIN_BOX and no launcher in this sandbox. Fails if box-self.sh's per-VM arm
             //    is put back: the script files under `old-style-box`, the sandbox's name.
-            let before = files(&store);
+            let before = snapshot();
             let out = run(script, args, stdin, None, "old-style-box", &vm_root);
             assert!(out.status.success(), "{script}: {out:?}");
-            let after = files(&store);
+            let after = snapshot();
             no_sandbox_named(&after, script, "old-style-box");
             if *script != "sandbox-bootstrap.sh" {
                 assert_eq!(
@@ -2203,8 +2226,8 @@ mod tests {
         // The signals whose reader can CHECK the filename rather than believe it say so inside the
         // file. Not every probe can: a journal `.md` is opaque bytes with nowhere to put a name,
         // and for it the refusal above is the whole fix.
-        let claims = |kind: &str, name: &str| -> String {
-            let p = store.join(kind).join(format!("{name}.json"));
+        let claims = |file: &str, name: &str| -> String {
+            let p = reports.join(name).join(file);
             let v: serde_json::Value = serde_json::from_str(
                 &fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
             )
@@ -2214,11 +2237,11 @@ mod tests {
                 .unwrap_or_default()
                 .to_string()
         };
-        for kind in ["status", "sessions", "tasks"] {
+        for file in ["turn.json", "session.json", "task.json"] {
             assert_eq!(
-                claims(kind, "alpha"),
+                claims(file, "alpha"),
                 "alpha",
-                "{kind}/alpha.json does not say whose it is, so the filename is a claim nothing \
+                "alpha's {file} does not say whose it is, so the directory is a claim nothing \
                  can check"
             );
         }
@@ -2226,7 +2249,7 @@ mod tests {
         // The reader's half, on the file the probe actually wrote. Read under any other name it is
         // refused rather than believed.
         let status: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(store.join("status").join("alpha.json")).unwrap(),
+            &fs::read_to_string(reports.join("alpha").join("turn.json")).unwrap(),
         )
         .unwrap();
         assert!(crate::signals::signal_is_ours(&status, "alpha"));
@@ -2532,6 +2555,9 @@ mod tests {
         let store = root.join(".claude");
         ensure_probe_in(&store).expect("scaffold the store");
         let tree = checkout_linked_to(&store);
+        // The box's own reports, made as the launcher makes them (SKEIN-1896).
+        let turn = crate::reports::report("example", crate::reports::TURN);
+        fs::create_dir_all(turn.parent().unwrap()).unwrap();
         let installed = plugin_install_under(&fleet_root);
         for (path, body) in &installed {
             let path = Path::new(path);
@@ -2580,7 +2606,7 @@ mod tests {
                 assert!(out.status.success(), "{command}: {out:?}");
             };
             let status = || {
-                let text = fs::read_to_string(store.join("status/example.json"))
+                let text = fs::read_to_string(&turn)
                     .unwrap_or_else(|e| panic!("{path}'s hook wrote no state: {e}"));
                 let v: serde_json::Value = serde_json::from_str(&text).expect(&text);
                 v["status"].as_str().unwrap_or_default().to_string()
@@ -2589,7 +2615,7 @@ mod tests {
             assert_eq!(status(), "working", "through {path}");
             run("Stop", r#"box-status.sh" waiting"#);
             assert_eq!(status(), "waiting", "through {path}");
-            fs::remove_file(store.join("status/example.json")).unwrap();
+            fs::remove_file(&turn).unwrap();
         }
     }
 
