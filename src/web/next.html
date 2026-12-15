@@ -6420,6 +6420,8 @@ const UPD = {
   again: 0,         // the re-read while the remote is still in flight
   starting: false, cancelling: false,
   restart: null,    // what Restart on new build last said: { tone, text, cmd, busy }
+  rollAsk: false,   // the Roll back confirmation is open (SKEIN-1877)
+  roll: null,       // what Roll back or forward last said: { tone, text, cmd, declined, busy }
   versions: null,   // the last `/api/fleet/versions`
   ask: null,        // the confirmation open in a version row: { act, c, k, e }
   busy: "",         // the version row whose press is in flight
@@ -6472,6 +6474,7 @@ function drawUpdate() {
   const s = UPD.state, u = s.skein || {};
   const v = updVerdict(u);
   const fell = updFellBack(u.release);
+  const back = updRolledBack(u.release);
   const rev = r => { const c = updRev(r); return c ? `<code>${esc(c)}</code>` : `<span class="dim">${esc(UPD_WORDS.unknown)}</span>`; };
   const row = (key, label, r, says) => `<tr data-rev="${key}"><th>${label}</th><td>${rev(r)}</td><td class="dim">${says}</td></tr>`;
   const running = !!s.running;
@@ -6488,6 +6491,8 @@ function drawUpdate() {
     + `<div class="updnote ${esc(v.tone)}" id="updverdict">${esc(v.text)}</div>`
     + (fell ? `<div class="updnote warn" id="updfellback"><span id="updfellbackline">${esc(fell.text)}</span>`
       + (fell.why ? `<span class="dim">${esc(fell.why)}</span>` : "") + `</div>` : "")
+    + (back ? `<div class="updnote warn" id="updrolledback"><span id="updrolledbackline">${esc(back.text)}</span>`
+      + `<span class="dim">${esc(back.why)}</span></div>` : "")
     + (u.token_refused ? `<div class="updnote warn" id="updtoken">${esc(UPD_WORDS.tokenRefused(s.token_source))}</div>` : "")
     + `<table class="updrevs"><tbody>`
     + row("running", "running", u.running, esc(UPD_WORDS.rows.running) + (u.dirty ? `, ${esc(UPD_WORDS.rows.dirty)}` : ""))
@@ -6496,6 +6501,7 @@ function drawUpdate() {
     + (u.installed ? row("installed", "installed", u.installed, esc(UPD_WORDS.rows.installed)) : "")
     + `</tbody></table>`
     + restart
+    + updRollHtml(u)
     + `<div class="updrow"><button type="button" class="btn" id="updgo"${running || UPD.starting ? " disabled" : ""}>`
     + `${esc(UPD.starting ? UPD_WORDS.starting : running ? UPD_WORDS.updating : UPD_WORDS.update)}</button>`
     + `<span class="dim">${esc(UPD_WORDS.updateSays)}</span></div>`
@@ -6506,6 +6512,26 @@ function drawUpdate() {
   // Back at the end unless the reader had scrolled up: the stall notice points at the last lines.
   const now = updEl.querySelector("#updlog");
   if (now) now.scrollTop = keepScroll === null ? now.scrollHeight : keepScroll;
+}
+
+// Roll back, or Roll forward after one (SKEIN-1877): a button, its confirmation drawn in its place,
+// and what the press said. Offered from `updRoll`, which decides which, if either.
+function updRollHtml(u) {
+  const o = updRoll(u), r = UPD.roll;
+  let html = "";
+  if (o && UPD.rollAsk) {
+    html += `<div class="updask" role="group" aria-label="Confirm" id="updrollask"><span>${esc(o.ask)}</span>`
+      + `<span class="updacts"><button type="button" class="btn" id="updrollkeep">${esc(UPD_WORDS.keep)}</button>`
+      + `<button type="button" class="btn primary" id="updrollgo"${r && r.busy ? " disabled" : ""}>${esc(o.label)}</button></span></div>`;
+  } else if (o) {
+    html += `<div class="updrow"><button type="button" class="btn" id="updroll"${r && r.busy ? " disabled" : ""}>${esc(r && r.busy ? UPD_WORDS.restarting : o.label)}</button></div>`;
+  }
+  if (r) {
+    html += `<div class="updnote ${esc(r.tone || "")}" id="updrollsaid">${esc(r.text)}`
+      + (r.cmd ? `<pre class="updlog" id="updrollcmd">${esc(r.cmd)}</pre>` : "")
+      + (r.declined ? `<div class="dim">${esc(r.declined)}</div>` : "") + `</div>`;
+  }
+  return html;
 }
 
 function updStallHtml() {
@@ -6688,8 +6714,37 @@ async function pressRestartBuild() {
   loadUpdate(false);
 }
 
+// The confirmed press: the links change places and the doorway reloads, so this server goes; then
+// `/api/health` is watched until another build answers, as a restart is watched.
+const UPD_ROLL_WAIT_MS = 60000;
+async function pressRoll() {
+  const o = updRoll((UPD.state && UPD.state.skein) || {});
+  if (!o) return;
+  const was = (UPD.state && UPD.state.skein || {}).running || "";
+  UPD.roll = { tone: "", text: UPD_WORDS.restarting, busy: true };
+  drawUpdate();
+  let r;
+  try { r = await updSend("/api/update/rollback", { method: "POST", body: { to: o.to } }); } catch (e) { r = { ok: false, error: e.message }; }
+  UPD.rollAsk = false;
+  if (!r.ok) { UPD.roll = updRollRefused(r); loadUpdate(false); return; }
+  const began = Date.now();
+  while (Date.now() - began < UPD_ROLL_WAIT_MS) {
+    await new Promise(res => setTimeout(res, 1000));
+    let build = "";
+    try { build = (await fetch("/api/health", { signal: AbortSignal.timeout(5000) }).then(x => x.json())).build || ""; } catch { /* the swap */ }
+    if (build && build !== was) { UPD.roll = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); return; }
+  }
+  let holder = null;
+  try { holder = await fetch("/api/update/restart", { signal: AbortSignal.timeout(5000) }).then(x => x.json()); } catch { /* nothing answered */ }
+  UPD.roll = { tone: "warn", text: UPD_WORDS.didNotTake(holder, o.to, Math.round(UPD_ROLL_WAIT_MS / 1000)), cmd: (holder || {}).look || "" };
+  loadUpdate(false);
+}
+
 updEl.addEventListener("click", e => {
   if (e.target.closest("#updgo")) { pressUpdateSkein(); return; }
+  if (e.target.closest("#updroll")) { UPD.rollAsk = true; UPD.roll = null; drawUpdate(); return; }
+  if (e.target.closest("#updrollkeep")) { UPD.rollAsk = false; drawUpdate(); return; }
+  if (e.target.closest("#updrollgo")) { pressRoll(); return; }
   if (e.target.closest("#updcancel")) { pressCancelUpdate(); return; }
   if (e.target.closest("#updrestart")) { pressRestartBuild(); return; }
   const copy = e.target.closest("#updcopy");

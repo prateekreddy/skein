@@ -958,9 +958,22 @@ fi
 
 # The doorway comes out of the checkout that was just made, so there is no bootstrapping problem to
 # solve: the file skein installs into a sandbox and the file this installs are the same file.
-cp "$src/src/server-doorway.py" "$doorway.new"
-chmod 755 "$doorway.new"
-mv "$doorway.new" "$doorway"
+#
+# **Staged, not installed, when there is a doorway already** (SKEIN-1877, choice b). The doorway is
+# what falls back when a new build never answers (src/server-doorway.py, "The fallback"), so the
+# reload that starts the new build is handled by the doorway that has already worked here. The new
+# one is put in place by a second reload, once the new build has answered ("the doorway, after the
+# build answered", below), and the one it replaces is kept as `$doorway.previous`. A first install
+# has no doorway to keep, and nothing running, so it installs this one directly.
+if [ -f "$doorway" ]; then
+  cp "$src/src/server-doorway.py" "$doorway.staged.new"
+  chmod 755 "$doorway.staged.new"
+  mv "$doorway.staged.new" "$doorway.staged"
+else
+  cp "$src/src/server-doorway.py" "$doorway.new"
+  chmod 755 "$doorway.new"
+  mv "$doorway.new" "$doorway"
+fi
 
 # Starting the cockpit is a **file in the sandbox**, not a passage of this script.
 #
@@ -1627,10 +1640,41 @@ if [ "$awaited" = 1 ]; then
 
     n=0
     while ! port_free && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    # The doorway just stopped is the one on disk, and it did not take the reload, so it is not
+    # the one to start again: the staged doorway goes in first, and the stopped one is kept as
+    # `$doorway.previous`, as the second reload below keeps it (SKEIN-1877).
+    if [ -f "$doorway.staged" ]; then
+      cat "$doorway" > "$doorway.previous.new"
+      chmod 755 "$doorway.previous.new"
+      mv "$doorway.previous.new" "$doorway.previous"
+      mv "$doorway.staged" "$doorway"
+    fi
     # Stopping the loop above ends that session. If it was the one on `$sock`, nothing supervises
     # the port any more, and the door has to be put back; if another is there, its doorway is
     # already retrying the bind and needs nothing.
     tmux -S "$sock" has-session -t skein-server 2>/dev/null || "$skein_dir/start-door.sh"
+    await_expected || true
+  fi
+fi
+
+# ---- the doorway, after the build answered ------------------------------------------------------
+#
+# The second reload (SKEIN-1877): the new build has answered behind the doorway that was already
+# here, so now the staged doorway replaces it, and a reload re-execs into it across the same socket.
+# The one it replaces is kept as `$doorway.previous`, copied rather than moved so that the path the
+# supervisor loop tests is never absent. The same doorway as before needs no second reload. If the
+# new doorway does not bring the build back, the check below reports it like any build that does
+# not answer.
+if [ -n "$expected" ] && [ "$answering" = "$expected" ] && [ -f "$doorway.staged" ]; then
+  if [ "$(cat "$doorway.staged")" = "$(cat "$doorway")" ]; then
+    rm -f "$doorway.staged"
+  else
+    cat "$doorway" > "$doorway.previous.new"
+    chmod 755 "$doorway.previous.new"
+    mv "$doorway.previous.new" "$doorway.previous"
+    mv "$doorway.staged" "$doorway"
+    say "the new build answers; reloading the cockpit once more to put the new doorway in place"
+    "$skein_dir/start-door.sh"
     await_expected || true
   fi
 fi

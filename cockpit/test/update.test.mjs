@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  UPD_WORDS, updFellBack, updQuiet, updRestartRefused, updRev, updSettled, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
+  UPD_WORDS, updFellBack, updQuiet, updRestartRefused, updRev, updRoll, updRollRefused, updRolledBack, updSettled, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
 } from "../src/update.mjs";
 
 test("not knowing the remote is never being behind", () => {
@@ -117,7 +117,7 @@ test("an update whose build never answered is said until an install succeeds (SK
   const fell = { state: "rolled-back", failed: "b2c3d4e", failed_build: "b2c3d4e-dirty", failed_why: "it exited with status 1 before answering", serving: "a1b2c3d", serving_build: "a1b2c3d" };
   assert.deepEqual(updFellBack(fell), {
     text: "The last update's build, b2c3d4e-dirty, did not start, so the cockpit is on the build before it, a1b2c3d.",
-    why: "The doorway gave up on it because it exited with status 1 before answering. What it printed is in skein's server.log. Update skein tries the update again.",
+    why: "The doorway gave up on it because it exited with status 1 before answering. What it printed is in skein's server.log. Press Update skein to try it again.",
   });
   assert.equal(updFellBack(null), null);
   assert.equal(updFellBack(undefined), null);
@@ -127,4 +127,58 @@ test("an update whose build never answered is said until an install succeeds (SK
     updFellBack({ ...fell, serving: "before-releases", serving_build: "the build installed before this update" }).text,
     "The last update's build, b2c3d4e-dirty, did not start, so the cockpit is on the build that was installed before it.",
   );
+});
+
+test("the Roll back button offers the build before, and Roll forward once a person rolled back (SKEIN-1877)", () => {
+  // Fails if the button is offered with no `previous`; if it is offered while the doorway's own
+  // fall-back stands (then `previous` is the build that did not start, and Update is the way back);
+  // if the label does not turn into Roll forward after a person's roll back; or if `to` is not the
+  // release the server checks the press against.
+  const prev = { name: "a1b2c3d", build: "a1b2c3d-dirty" };
+  assert.equal(updRoll({}), null);
+  assert.equal(updRoll({ previous: null }), null);
+  assert.deepEqual(updRoll({ previous: prev }), {
+    to: "a1b2c3d",
+    label: "Roll back",
+    ask: "Roll back to a1b2c3d-dirty? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.",
+  });
+  assert.equal(updRoll({ previous: prev, release: { state: "rolled-back" } }), null);
+  assert.equal(updRoll({ previous: prev, release: { state: "stopped" } }), null);
+  assert.deepEqual(updRoll({ previous: { name: "b2c3d4e", build: "b2c3d4e" }, release: { state: "rolled-back-by-person" } }), {
+    to: "b2c3d4e",
+    label: "Roll forward",
+    ask: "Roll forward to b2c3d4e? The cockpit restarts on it behind the same port, and this page reconnects by itself.",
+  });
+  // The build from before releases were kept is offered too, in a sentence without a revision slot.
+  assert.equal(
+    updRoll({ previous: { name: "before-releases", build: "the build installed before this update" } }).ask,
+    "Roll back to the build that was installed before this one? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.",
+  );
+});
+
+test("a person's roll back is said as theirs, not as the doorway's fall-back (SKEIN-1877)", () => {
+  // Fails if the line keys on anything but `rolled-back-by-person`: drawn for the doorway's
+  // `rolled-back`, the pane would say twice that the cockpit went back, once as the person's doing;
+  // and if `serving` and `previous` are swapped in the sentence.
+  const mine = { state: "rolled-back-by-person", serving: "a1b2c3d", serving_build: "a1b2c3d", previous: "b2c3d4e", previous_build: "b2c3d4e-dirty" };
+  assert.deepEqual(updRolledBack(mine), {
+    text: "Rolled back by you: the cockpit is on a1b2c3d, the build before b2c3d4e-dirty.",
+    why: "Roll forward runs the newer build again. Update skein installs the newest from GitHub.",
+  });
+  assert.equal(updRolledBack(null), null);
+  assert.equal(updRolledBack({ ...mine, state: "rolled-back" }), null);
+  assert.equal(updFellBack(mine), null);
+  assert.equal(
+    updRolledBack({ ...mine, serving: "before-releases", serving_build: "the build installed before this update" }).text,
+    "Rolled back by you: the cockpit is on the build that was installed before b2c3d4e-dirty.",
+  );
+  // After a roll back the checkout is the newer build, which is not "a build that did not finish".
+  assert.equal(updVerdict({ source: "b2c3d4e", remote: "b2c3d4e", unbuilt: true, release: mine }).text, UPD_WORDS.onEarlier);
+  assert.equal(updVerdict({ source: "b2c3d4e", remote: "b2c3d4e", unbuilt: true }).text, UPD_WORDS.unbuilt);
+});
+
+test("a refused roll says why in the pane's words (SKEIN-1877)", () => {
+  assert.equal(updRollRefused({ why: "moved" }).text, UPD_WORDS.rollMoved);
+  assert.equal(updRollRefused({ why: "nothing-to-roll-to" }).text, UPD_WORDS.rollNothing);
+  assert.equal(updRollRefused({ why: "no-doorway", holder: { port: 7878, server: 12 } }).cmd, "kill 12");
 });

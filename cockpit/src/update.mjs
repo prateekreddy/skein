@@ -6,7 +6,8 @@
 // version rows offer a press. The page (src/web/next/update.js) fetches, polls and draws.
 //
 // The routes: GET `/api/update` (`update::Reading`), POST `/api/update/start`, GET
-// `/api/update/log?from=`, POST `/api/update/cancel {run}`, GET and POST `/api/update/restart`, GET
+// `/api/update/log?from=`, POST `/api/update/cancel {run}`, GET and POST `/api/update/restart`, POST
+// `/api/update/rollback {to}`, GET
 // `/api/fleet/versions`, POST `/api/fleet/versions/rollout {component, entry}` and
 // `/api/fleet/versions/clean {kind, names}`.
 
@@ -18,12 +19,26 @@ export const UPD_WORDS = {
   restartable: "A newer build is installed than the one answering this page. Restart to run it.",
   unbuilt: "The running binary is not the checkout beside it: a build that did not finish, or one from an edited tree.",
   newest: "This is the newest skein.",
+  onEarlier: "The cockpit is on an earlier build than the checkout beside it, as the line below says.",
   // The last update's build never answered and the doorway started the one before it (SKEIN-1869).
   // Said until an install succeeds, which removes `release-state`. The build from before releases
   // were kept has no revision to name it by, so it gets a sentence without the slot.
   fellBack: (failed, serving) => `The last update's build, ${failed}, did not start, so the cockpit is on the build before it, ${serving}.`,
   fellBackToBefore: failed => `The last update's build, ${failed}, did not start, so the cockpit is on the build that was installed before it.`,
-  fellBackWhy: why => `The doorway gave up on it because ${why}. What it printed is in skein's server.log. Update skein tries the update again.`,
+  fellBackWhy: why => `The doorway gave up on it because ${why}. What it printed is in skein's server.log. Press Update skein to try it again.`,
+  // A person's Roll back (SKEIN-1877): said until they roll forward or an install succeeds, both of
+  // which remove `release-state`. Distinct from the fall-back above, which the doorway did by itself.
+  rolledBack: (serving, left) => `Rolled back by you: the cockpit is on ${serving}, the build before ${left}.`,
+  rolledBackToBefore: left => `Rolled back by you: the cockpit is on the build that was installed before ${left}.`,
+  rolledBackWhy: "Roll forward runs the newer build again. Update skein installs the newest from GitHub.",
+  rollBack: "Roll back",
+  rollForward: "Roll forward",
+  askRollBack: b => `Roll back to ${b}? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.`,
+  askRollBackToBefore: "Roll back to the build that was installed before this one? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.",
+  askRollForward: b => `Roll forward to ${b}? The cockpit restarts on it behind the same port, and this page reconnects by itself.`,
+  rollMoved: "Not rolled: the builds changed after this page read them, so nothing was done. The pane now shows them as they are.",
+  rollNothing: "Not rolled: there is no other build to go to.",
+  rollFailed: why => `Could not roll: ${why}`,
   rows: {
     running: "the binary answering this page",
     dirty: "built from an edited tree",
@@ -105,6 +120,9 @@ export function updVerdict(u) {
   if (!u.remote) return { tone: "", text: UPD_WORDS.noRemote(u.why) };
   if (u.behind) return { tone: "behind", text: UPD_WORDS.behind };
   if (u.restartable) return { tone: "warn", text: UPD_WORDS.restartable };
+  // On the build before, by a fall-back or a person's roll back: the checkout is the newer build,
+  // so "a build that did not finish" would be a wrong guess at why they differ (SKEIN-1877).
+  if (u.unbuilt && u.release && /^rolled-back/.test(u.release.state || "")) return { tone: "warn", text: UPD_WORDS.onEarlier };
   if (u.unbuilt) return { tone: "warn", text: UPD_WORDS.unbuilt };
   return { tone: "ok", text: UPD_WORDS.newest };
 }
@@ -121,6 +139,45 @@ export function updFellBack(r) {
     ? UPD_WORDS.fellBackToBefore(failed)
     : UPD_WORDS.fellBack(failed, r.serving_build || r.serving || UPD_WORDS.unknown);
   return { text, why: r.failed_why ? UPD_WORDS.fellBackWhy(r.failed_why) : "" };
+}
+
+// The lasting line for a person's Roll back, from `/api/update`'s `release` (`fleet::ReleaseState`
+// with `state` `rolled-back-by-person`): `{ text, why }`, or null when they did not roll back.
+// `serving` is the build they went back to and `previous` the newer one they left.
+export function updRolledBack(r) {
+  if (!r || r.state !== "rolled-back-by-person") return null;
+  const left = r.previous_build || r.previous || UPD_WORDS.unknown;
+  const text = r.serving === "before-releases"
+    ? UPD_WORDS.rolledBackToBefore(left)
+    : UPD_WORDS.rolledBack(r.serving_build || r.serving || UPD_WORDS.unknown, left);
+  return { text, why: UPD_WORDS.rolledBackWhy };
+}
+
+// The Roll back button, from `/api/update`'s `skein`: `{ to, label, ask }` — `to` the release the
+// press names to the server, `label` the button, `ask` its confirmation — or null when none is
+// offered. None without a `previous` release, and none while the doorway's own fall-back stands:
+// `previous` is then the build that did not start, and the line above it says to press Update.
+// After a person's roll back, `previous` is the newer build, so the same button rolls forward.
+export function updRoll(u) {
+  const p = u && u.previous;
+  if (!p) return null;
+  const state = u.release && u.release.state;
+  if (state === "rolled-back" || state === "stopped") return null;
+  if (state === "rolled-back-by-person") {
+    return { to: p.name, label: UPD_WORDS.rollForward, ask: UPD_WORDS.askRollForward(p.build || p.name) };
+  }
+  const ask = p.name === "before-releases" ? UPD_WORDS.askRollBackToBefore : UPD_WORDS.askRollBack(p.build || p.name);
+  return { to: p.name, label: UPD_WORDS.rollBack, ask };
+}
+
+// What a refused roll says, as `updRestartRefused` does for a restart: `{ tone, text, cmd, declined }`.
+// A refusal for want of a doorway is the restart's, for the restart's reason.
+export function updRollRefused(r) {
+  r = r || {};
+  if (r.why === "no-doorway") return updRestartRefused(r);
+  if (r.why === "moved") return { tone: "warn", text: UPD_WORDS.rollMoved, cmd: "", declined: "" };
+  if (r.why === "nothing-to-roll-to") return { tone: "", text: UPD_WORDS.rollNothing, cmd: "", declined: "" };
+  return { tone: "warn", text: UPD_WORDS.rollFailed(r.error || r.why || "no reason given"), cmd: "", declined: "" };
 }
 
 // Whether the remote is settled either way. The check runs on skein's clock and behind the
