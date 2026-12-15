@@ -180,10 +180,10 @@ the dropped features' tests on `INDEX` for step 4; SKEIN-1732 does the same for 
 
 **Pointers.** Server text names old Settings panes: `grep -rn "Settings → " src --include=*.rs
 --include=*.sh` (Git, Repositories, Boxes, Fleet, Diagnostics, Work, Usage, Developer), and
-`cockpit/test/pointers.test.mjs` checks them against the old nav. `/next` itself pointed back at
+a node test checked them against the old nav. `/next` itself pointed back at
 "the current cockpit" from its shell, its repo and add-repo pages and the identities page; SKEIN-1733,
-SKEIN-1712 and SKEIN-1717 made every pointer name a /next place, and the pointer test now reads
-/next's pages.
+SKEIN-1712 and SKEIN-1717 made every pointer name a /next place, and `tools/pointer-check.py` now
+reads /next's pages.
 
 **Documents.** `docs/recovery-survey.md` and `docs/line-cites.toml` cite `src/web/app/` lines
 (`grep -c 'web/app/'` on each). Those citations become unfollowable when the folder goes, so the
@@ -210,7 +210,7 @@ lane merges them rather than keeping two.
    not moved until its test reads `/next`"). Parallel; the old page untouched.
 2. *Repoint the Rust text tests of kept features* from `INDEX` to `NEXT`, as each feature lands.
    A test whose feature is (c) is left for step 4.
-3. *Pointers*: server text and `/next` name `/next` places; `pointers.test.mjs` reads `/next`'s
+3. *Pointers*: server text and `/next` name `/next` places; the pointer check reads `/next`'s
    nav. Lands immediately before the swap, since between them a pointer names a page that is not
    `/`.
 4. *The swap*, one commit, serial: `/` serves `NEXT`; delete `src/web/app/`, `index.html`,
@@ -275,7 +275,7 @@ lanes (`rebuild/firstrun`, `rebuild/firstrun2`), which `onboarding.mjs` needs.
     addtoken, addlocal, smoke, fence, termkeys, tabs, stream, ptystall; merged with the `next-*`
     suite they overlap.
 15. **Every "Settings → X" skein writes names a place on `/next`.** The strings found by the grep
-    in §2, `cockpit/test/pointers.test.mjs`, the four "current cockpit" notes; closes SKEIN-1712
+    in §2, the pointer check (`tools/pointer-check.py`), the four "current cockpit" notes; closes SKEIN-1712
     and SKEIN-1717.
 
 **Step 4 (serial, after 1-15)**

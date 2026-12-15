@@ -1,0 +1,139 @@
+//! The terminal sockets, opened on a server whose `$PATH` holds nothing: what the person is shown
+//! when the program behind a terminal cannot be started.
+
+use super::*;
+
+/// Everything a terminal socket at `route` sends as text, and the code and reason of the close
+/// frame the server ends it with (`None` when it ended without one).
+fn terminal_says(addr: &str, route: &str) -> (String, Option<(u16, String)>) {
+    let mut ws = TcpStream::connect(addr).expect("connect to skein-server");
+    ws.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    ws.write_all(
+        format!(
+            "GET {route} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {API_TOKEN}\r\n\
+             Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        ws.read_exact(&mut byte).expect("the upgrade's response");
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head).to_string();
+    assert!(
+        head.starts_with("HTTP/1.1 101"),
+        "{route}: no upgrade: {head}"
+    );
+    // Server frames are unmasked (RFC 6455 §5.1).
+    let mut said = String::new();
+    loop {
+        let mut b = [0u8; 2];
+        if ws.read_exact(&mut b).is_err() {
+            return (said, None);
+        }
+        let mut len = u64::from(b[1] & 0x7f);
+        if len == 126 {
+            let mut l = [0u8; 2];
+            ws.read_exact(&mut l).unwrap();
+            len = u64::from(u16::from_be_bytes(l));
+        } else if len == 127 {
+            let mut l = [0u8; 8];
+            ws.read_exact(&mut l).unwrap();
+            len = u64::from_be_bytes(l);
+        }
+        let mut payload = vec![0u8; len as usize];
+        ws.read_exact(&mut payload).unwrap();
+        match b[0] & 0x0f {
+            1 => said.push_str(&String::from_utf8_lossy(&payload)),
+            8 => {
+                let code =
+                    (payload.len() >= 2).then(|| u16::from_be_bytes([payload[0], payload[1]]));
+                let reason =
+                    String::from_utf8_lossy(payload.get(2..).unwrap_or_default()).to_string();
+                // The close is answered, as a browser answers it, so the server's wait for it ends.
+                let _ = ws.write_all(&[0x88, 0x80, 0, 0, 0, 0]);
+                return (said, code.map(|c| (c, reason)));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// **A terminal whose program cannot be started says so, names the program and the `$PATH` the
+/// server was started with, and says what the pane does next: the box terminal tries again, the
+/// login modal sends the person back to the sign-in** (SKEIN-673, SKEIN-883, SKEIN-752).
+///
+/// The server runs with a `$PATH` of one empty directory, so the login's `bash` and the launch's
+/// `sh` are found nowhere. The login modal has no Try again of its own (`src/web/next/login.js`
+/// closes with its socket), so its close says `no-watch`; a box pane retries by itself, so its
+/// close says `retry`. Both close with 4001, nothing to reconnect to.
+///
+/// **What would make this fail:** `login_session` handing `pump_pty` `AFTER_RETRY` (or the box
+/// terminal `AFTER_NO_WATCH`); `skeins_own_fault` saying the same thing to both; `pump_pty`'s spawn
+/// arm passing portable-pty's error on as it is, which names neither the program's PATH nor whose
+/// it is; or `spawn_refused` reading portable-pty's not-found as some other failure.
+#[test]
+fn a_terminal_whose_program_is_not_on_the_servers_path_says_so_and_what_the_pane_does_next() {
+    let home = token_home("terminal-path");
+    let empty = home.join("empty-path");
+    std::fs::create_dir_all(&empty).unwrap();
+    // Not `serving`: its readiness is a fleet repair that worked, and a repair needs programs this
+    // server is deliberately given no way to find.
+    let (mut child, addr) = handed(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_REGISTRY", "")
+            .env("PATH", &empty)
+            .env_remove("SKEIN_SHARED")
+            .env_remove("SKEIN_LAUNCH_CMD")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    until_it_answers(&mut child, &addr);
+    let _kid = Kid(child);
+    let path_named = format!("is not on this process's PATH ({})", empty.display());
+
+    let (said, close) = terminal_says(&addr, "/api/login/claude/terminal");
+    assert!(
+        said.contains(&format!(
+            "skein: could not start the program behind this terminal: `bash` {path_named}"
+        )),
+        "the login terminal does not name `bash` and the server's PATH: {said}"
+    );
+    assert!(
+        said.contains(
+            "nothing will reopen this terminal by itself: start the sign-in again from where you \
+             started it."
+        ) && !said.contains("tries again by itself"),
+        "the login terminal does not send the person back to the sign-in: {said}"
+    );
+    assert_eq!(
+        close,
+        Some((4001, "no-watch".to_string())),
+        "the login terminal's close: {said}"
+    );
+
+    let (said, close) = terminal_says(&addr, "/api/boxes/acme-fox/terminal?launch=main");
+    assert!(
+        said.contains(&format!(
+            "skein: could not start the program behind this terminal: `sh` {path_named}"
+        )),
+        "the box terminal does not name `sh` and the server's PATH: {said}"
+    );
+    assert!(
+        said.contains(
+            "nothing in your box is wrong. This pane tries again by itself for a few minutes."
+        ),
+        "the box terminal does not say it tries again: {said}"
+    );
+    assert_eq!(
+        close,
+        Some((4001, "retry".to_string())),
+        "the box terminal's close: {said}"
+    );
+}
