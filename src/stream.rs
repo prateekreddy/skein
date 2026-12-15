@@ -300,10 +300,7 @@ fn queue_substance(rows: &[Row]) -> String {
 pub fn publish_queue(rows: Vec<Row>) -> bool {
     let producer = producer();
     let mut held = producer.queue.lock().unwrap_or_else(|e| e.into_inner());
-    if held
-        .as_deref()
-        .is_some_and(|was| queue_substance(was) == queue_substance(&rows))
-    {
+    if !queue_differs(held.as_deref(), &rows) {
         return false;
     }
     let tick = Tick::Queue {
@@ -313,6 +310,54 @@ pub fn publish_queue(rows: Vec<Row>) -> bool {
     *held = Some(rows);
     let _ = producer.say.send(tick);
     true
+}
+
+/// Whether `rows` would be sent: nothing held yet, or rows that differ in substance.
+fn queue_differs(held: Option<&[Row]>, rows: &[Row]) -> bool {
+    held.is_none_or(|was| queue_substance(was) != queue_substance(rows))
+}
+
+/// **The rest of one producer turn once the board is read, in the order a page must hear it**
+/// (SKEIN-1523): the board first, then the Inbox, and only then what can be slow, the mailbox look
+/// and the reconcilers' read. A page that has just subscribed is waiting for the picture, and
+/// nothing slow is allowed ahead of it: with the board published last, a cold producer's first turn
+/// spent the mailbox's walk of every box's files before the page heard anything, and
+/// `routes::server_serves_ui_vendor_and_guards_routes` saw no snapshot in its six seconds under
+/// coverage.
+///
+/// `mailbox` and `reconcilers` are `None` on a turn they are not due. The caller decides that
+/// before this publishes, because [`publish`] moves the count [`mailbox_due`] and
+/// [`reconcilers_due`] read: decided after, the first turn would never look at the mailbox.
+///
+/// The mailbox look is before the reconcilers, so a page that has heard this turn's reconcilers
+/// has its baseline too (`tests/ui/next-mailbox.mjs` waits on them before a box writes).
+pub async fn finish_turn<M, R>(
+    views: Vec<BoxView>,
+    rows: Option<Vec<Row>>,
+    mailbox: Option<M>,
+    reconcilers: Option<R>,
+) where
+    M: FnOnce() -> u64 + Send + 'static,
+    R: FnOnce() -> Vec<Status> + Send + 'static,
+{
+    let queue_moves = rows.as_deref().is_some_and(|rows| {
+        let held = producer().queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue_differs(held.as_deref(), rows)
+    });
+    publish(views, queue_moves);
+    if let Some(rows) = rows {
+        publish_queue(rows);
+    }
+    if let Some(mark) = mailbox {
+        if let Ok(mark) = tokio::task::spawn_blocking(mark).await {
+            stale_when_moved("/api/mailbox", mark);
+        }
+    }
+    if let Some(read) = reconcilers {
+        if let Ok(view) = tokio::task::spawn_blocking(read).await {
+            publish_reconcilers(view);
+        }
+    }
 }
 
 /// What the rail draws beside the board (SKEIN-1523): the fleet sandbox's memory, disk and cores
@@ -701,6 +746,71 @@ mod tests {
             heard.iter().any(|t| matches!(t, Tick::PtyFreed)),
             "a terminal slot was released and the board heard nothing, so a pane waiting for one \
              waits for ever: {heard:?}"
+        );
+    }
+
+    /// **A turn's board is the first thing a page hears from it, however slow the mailbox look and
+    /// the reconcilers' read are** (SKEIN-1523). Held as a cold producer's is, with no board yet,
+    /// so the board goes as a snapshot; the two slow parts are fakes that do not return until the
+    /// test lets them, and the snapshot must arrive while they are still held. Only this turn's own
+    /// events are counted (its box, its Inbox row, its loop, the mailbox route), because tests that
+    /// send on the shared channel without [`board_lock`] can be heard in between.
+    ///
+    /// What would make it fail: [`finish_turn`] publishing the board after the mailbox look or the
+    /// reconcilers' read (no snapshot while they are held), or after the Inbox (the queue heard
+    /// first).
+    #[test]
+    fn a_turn_says_its_board_first_however_slow_the_mailbox_and_the_reconcilers_are() {
+        let _board = board_lock();
+        *producer().latest.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let (_opening, mut rest) = subscribe();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (let_mailbox, mailbox_held) = std::sync::mpsc::channel::<()>();
+        let (let_loops, loops_held) = std::sync::mpsc::channel::<()>();
+        let row = crate::queue::box_row(&view("first-turn-inbox", "waiting"));
+        let turn = rt.spawn(finish_turn(
+            vec![view("first-turn", "working")],
+            Some(vec![row]),
+            Some(move || {
+                let _ = mailbox_held.recv();
+                7
+            }),
+            Some(move || {
+                let _ = loops_held.recv();
+                vec![loop_status("first-turn-loop", 1)]
+            }),
+        ));
+        let ours = |tick: &Tick| match tick {
+            Tick::Snapshot { boxes } | Tick::Changed { boxes, .. } => {
+                boxes.iter().any(|b| b.name == "first-turn")
+            }
+            Tick::Queue { waiting, .. } => waiting.iter().any(|r| r.name == "first-turn-inbox"),
+            Tick::Reconcilers { reconcilers } => {
+                reconcilers.iter().any(|r| r.name == "first-turn-loop")
+            }
+            Tick::Stale { route } => route == "/api/mailbox",
+            _ => false,
+        };
+        let first = rt.block_on(async {
+            loop {
+                match tokio::time::timeout(std::time::Duration::from_secs(5), rest.recv()).await {
+                    Ok(Ok(tick)) if ours(&tick) => return Some(tick),
+                    Ok(Ok(_)) => continue,
+                    _ => return None,
+                }
+            }
+        });
+        let _ = let_mailbox.send(());
+        let _ = let_loops.send(());
+        rt.block_on(turn).unwrap();
+        assert!(
+            matches!(&first, Some(Tick::Snapshot { boxes }) if boxes.iter().any(|b| b.name == "first-turn")),
+            "the first thing this turn said, with the mailbox look and the reconcilers' read held, \
+             was not its board's snapshot: {first:?}"
         );
     }
 

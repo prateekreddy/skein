@@ -121,14 +121,24 @@ fn start_producing() {
             else {
                 continue;
             };
-            let queue_sent = rows.is_some_and(skein::stream::publish_queue);
+            // What is due this turn, decided before the board is published, which moves the count
+            // each of these reads.
+            let gauges = skein::stream::gauges_due();
+            // The boxes' mailbox, which the boxes write themselves: a fingerprint of its files,
+            // stat only, and `stale /api/mailbox` when it moved, for a page whose reader is open.
+            let mailbox = skein::stream::mailbox_due().then_some(skein::mailbox::mark);
+            // The reconcilers' last runs, read from the registry in memory (SKEIN-1523).
+            let reconcilers =
+                skein::stream::reconcilers_due().then_some(|| skein::reconcile::registry().view());
+            // The board, then the Inbox, then the mailbox look and the reconcilers: nothing slow
+            // goes ahead of the picture a page that just opened is waiting for.
+            skein::stream::finish_turn(views, rows, mailbox, reconcilers).await;
             // The rail's gauges, off this turn rather than in it: the machine's figures are an
             // `sbx exec` behind a gate, and the first, cold one waits on it (up to twenty seconds
             // on an unwell sandbox), which the board must not. One reading at a time; a turn that
-            // finds one still out skips its own.
-            if skein::stream::gauges_due()
-                && !GAUGING.swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
+            // finds one still out skips its own. Started after the board, so a reading that comes
+            // back at once is never heard before it.
+            if gauges && !GAUGING.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 tokio::task::spawn_blocking(|| {
                     skein::stream::publish_gauges(skein::stream::Gauges {
                         resources: skein::fleet::fleet_resources(),
@@ -137,19 +147,6 @@ fn start_producing() {
                     GAUGING.store(false, std::sync::atomic::Ordering::SeqCst);
                 });
             }
-            // The boxes' mailbox, which the boxes write themselves: a fingerprint of its files,
-            // stat only, and `stale /api/mailbox` when it moved, for a page whose reader is open.
-            // Before the reconcilers, so a page that has heard this turn's has its baseline too.
-            if skein::stream::mailbox_due() {
-                if let Ok(mark) = tokio::task::spawn_blocking(skein::mailbox::mark).await {
-                    skein::stream::stale_when_moved("/api/mailbox", mark);
-                }
-            }
-            // The reconcilers' last runs, read from the registry in memory (SKEIN-1523).
-            if skein::stream::reconcilers_due() {
-                skein::stream::publish_reconcilers(skein::reconcile::registry().view());
-            }
-            skein::stream::publish(views, queue_sent);
         }
     });
 }
