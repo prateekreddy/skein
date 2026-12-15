@@ -9,9 +9,13 @@
 //!
 //! The PTY was not incidental. Creating a box is minutes of clone, substrate and provisioning, and a
 //! person watching wants to see it; when it fails, that terminal is where the error is. So the fix is
-//! not "make it a POST that returns 201" — an Act has no `desired` and no `check`, it is
-//! **streaming and unacknowledged**, and what a caller needs is to start it, watch it, and still be
+//! not "make it a POST that returns 201": what a caller needs is to start it, watch it, and still be
 //! able to read what happened after the stream has closed.
+//!
+//! **The registry was built for box creation; it does not make creation an Act** (SKEIN-1893).
+//! Starting a box is an Operation (§3, `operation::BoxLifecycle`): it adopts what it finds, so
+//! starting twice is not doing it twice. What [`begin`] keeps is the transcript of its doer, which
+//! is how a surface watches an Operation being performed. The Acts proper are the [`Act`] enum below.
 //!
 //! # Three properties, and each is a bug somebody has had
 //!
@@ -77,19 +81,10 @@ pub enum Act {
     Upload,
     /// Attaching a terminal to a box's session.
     Attach,
-    /// Bringing a box up. The one Act that is also a long-running command, which is why
-    /// [`begin`] exists.
-    StartBox,
 }
 
 impl Act {
-    pub const ALL: [Act; 5] = [
-        Act::Say,
-        Act::Interrupt,
-        Act::Upload,
-        Act::Attach,
-        Act::StartBox,
-    ];
+    pub const ALL: [Act; 4] = [Act::Say, Act::Interrupt, Act::Upload, Act::Attach];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -97,45 +92,6 @@ impl Act {
             Act::Interrupt => "interrupt",
             Act::Upload => "upload",
             Act::Attach => "attach",
-            Act::StartBox => "start-box",
-        }
-    }
-
-    /// What this Act makes wrong, so the board never serves the value from before it.
-    ///
-    /// **An Act must settle the gate**, and that is not a nicety: a `Gate` serves its last good
-    /// answer while refreshing behind the caller, so an Act whose effect nobody announced leaves the
-    /// person who just did it looking at the state from before they did. Three box acts had exactly
-    /// this bug and nothing caught it.
-    ///
-    /// Answering an agent changes what it is doing, which is a box's liveness-adjacent turn state —
-    /// but that arrives as an *edge* from the box's own hooks rather than from a gate, which is why
-    /// `Say` and `Interrupt` disturb nothing here. Saying so is the point: "nothing" is a
-    /// declaration, and an Act that quietly declared nothing because nobody thought about it is the
-    /// case this list exists to make visible.
-    ///
-    /// **This list is what settles them**, not a description of something else that does:
-    /// `fleet::performing` and `fleet::settle` read it, so a gate dropped from a row is a gate that
-    /// act stops settling (SKEIN-1887).
-    pub fn disturbs(self) -> &'static [crate::signal::Remembered] {
-        use crate::signal::Remembered::*;
-        match self {
-            // The turn state comes back as an edge from the box, not from a gate skein holds.
-            Act::Say | Act::Interrupt => &[],
-            // A file in the box is bytes on the shared disk — the box's `/tmp` is under the fleet
-            // root the disk walk measures — and still nothing is settled, on purpose. The disk
-            // figure is a five-minute signal because nobody watches it move (`fleet_disk_measured`),
-            // and settling it here would make the next board read wait on a walk of the whole
-            // fleet once per file of a folder drop. Production never settled it; the row used to
-            // say `BoxDisk` while nothing read it (SKEIN-1887).
-            Act::Upload => &[],
-            // Attaching reads; it changes nothing anybody has remembered. A box whose session is
-            // gone is started again on the way in, and that start settles liveness itself, at the
-            // two points inside `ensure_box_session_telling` where it changes it.
-            Act::Attach => &[],
-            // A box that was not there is there now: the sweep has not seen it, and its tree is new
-            // on the disk.
-            Act::StartBox => &[BoxLiveness, BoxDisk],
         }
     }
 
@@ -151,7 +107,44 @@ impl Act {
     /// true: a new Act whose result is dropped would have to return `false` here and fail its test.
     pub fn reports_outcome(self) -> bool {
         match self {
-            Act::Say | Act::Interrupt | Act::Upload | Act::Attach | Act::StartBox => true,
+            Act::Say | Act::Interrupt | Act::Upload | Act::Attach => true,
+        }
+    }
+}
+
+impl crate::signal::Disturbs for Act {
+    /// What this Act makes wrong, so the board never serves the value from before it.
+    ///
+    /// **An Act must settle the gate**, and that is not a nicety: a `Gate` serves its last good
+    /// answer while refreshing behind the caller, so an Act whose effect nobody announced leaves the
+    /// person who just did it looking at the state from before they did. Three box acts had exactly
+    /// this bug and nothing caught it.
+    ///
+    /// Answering an agent changes what it is doing, which is a box's liveness-adjacent turn state —
+    /// but that arrives as an *edge* from the box's own hooks rather than from a gate, which is why
+    /// `Say` and `Interrupt` disturb nothing here. Saying so is the point: "nothing" is a
+    /// declaration, and an Act that quietly declared nothing because nobody thought about it is the
+    /// case this list exists to make visible.
+    ///
+    /// **This list is what settles them**, not a description of something else that does:
+    /// `fleet::performing` and `fleet::settle` read it, so a gate dropped from a row is a gate that
+    /// act stops settling (SKEIN-1887). Starting, stopping and destroying a box are Operations, and
+    /// declare theirs on `operation::BoxLifecycle` the same way (SKEIN-1893).
+    fn disturbs(self) -> &'static [crate::signal::Remembered] {
+        match self {
+            // The turn state comes back as an edge from the box, not from a gate skein holds.
+            Act::Say | Act::Interrupt => &[],
+            // A file in the box is bytes on the shared disk — the box's `/tmp` is under the fleet
+            // root the disk walk measures — and still nothing is settled, on purpose. The disk
+            // figure is a five-minute signal because nobody watches it move (`fleet_disk_measured`),
+            // and settling it here would make the next board read wait on a walk of the whole
+            // fleet once per file of a folder drop. Production never settled it; the row used to
+            // say `BoxDisk` while nothing read it (SKEIN-1887).
+            Act::Upload => &[],
+            // Attaching reads; it changes nothing anybody has remembered. A box whose session is
+            // gone is relaunched on the way in, and the relaunch is an Operation that settles what
+            // it declares itself (`operation::BoxLifecycle::Relaunch`).
+            Act::Attach => &[],
         }
     }
 }
@@ -754,16 +747,10 @@ mod tests {
             );
             assert!(!act.name().is_empty());
         }
-        // The ones that change something a gate remembers say so, and the ones that do not say that
-        // — `&[]` is a declaration here, not an oversight, and the doc on `disturbs` says which is
-        // which and why.
-        assert_eq!(
-            Act::StartBox.disturbs(),
-            &[
-                crate::signal::Remembered::BoxLiveness,
-                crate::signal::Remembered::BoxDisk
-            ]
-        );
+        // None of the Acts left changes something a gate remembers, and each says so — `&[]` is a
+        // declaration here, not an oversight, and the doc on `disturbs` says why. The box acts that
+        // do change something are Operations (`operation::BoxLifecycle`).
+        use crate::signal::Disturbs;
         assert!(
             Act::Upload.disturbs().is_empty(),
             "an upload settles no gate: the disk figure is a five-minute signal"
@@ -780,7 +767,16 @@ mod tests {
     #[test]
     fn merge_is_not_an_act() {
         let named: Vec<&str> = Act::ALL.iter().map(|a| a.name()).collect();
-        for operation in ["merge", "merge-pr", "resize", "destroy"] {
+        // Starting a box was an Act until SKEIN-1893: it adopts what it finds, so it is an
+        // Operation (§3), and its transcript being kept by `begin` does not change that.
+        for operation in [
+            "merge",
+            "merge-pr",
+            "resize",
+            "destroy",
+            "start-box",
+            "stop",
+        ] {
             assert!(
                 !named.contains(&operation),
                 "`{operation}` is an Operation — it has a check, or a class, or both, and an Act \

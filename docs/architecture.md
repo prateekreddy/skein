@@ -312,11 +312,15 @@ unnamed makes them grow *beside* the primitives, which is the debt §12.8 exists
 **An Act emits an edge signal as a side effect** — skein knows it delivered the keystroke, and that
 knowledge is what makes an optimistic state clear correct.
 
-**An Act outlives its watchers, and that is what makes it a primitive rather than a stream.** Box
-creation was the case that proved it: it lived inside the terminal WebSocket that watched it, so a
-surface that never opened a terminal could not create a box at all, and a browser that reloaded
-mid-create reconnected to a closed terminal and found nothing. (`fleet::remember_start_failure`
-exists because of exactly that, and keeps the *reason*; an Act keeps the transcript.)
+**An Act outlives its watchers, and that is what makes it a primitive rather than a stream.** The
+registry that keeps an act's transcript (`act::begin`) was built for box creation, which lived
+inside the terminal WebSocket that watched it: a surface that never opened a terminal could not
+create a box at all, and a browser that reloaded mid-create reconnected to a closed terminal and
+found nothing. (`fleet::remember_start_failure` exists because of exactly that, and keeps the
+*reason*; the registry keeps the transcript.) Creating a box is an Operation all the same (§3): a
+start adopts the checkout and the session it finds, so starting twice is not doing it twice. The
+registry is how a surface watches that Operation's doer, and today that is its only use
+(SKEIN-1893).
 
 So: begin it, watch it, poll it, or come back after its stream has closed. Many watchers, one run —
 §10.1's "one producer, fanned out", and the same lesson as check-then-act giving every browser tab

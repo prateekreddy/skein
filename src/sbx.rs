@@ -53,16 +53,15 @@ pub struct SbxBox {
 /// struggling daemon recover instead of being re-asked every 1.5s forever.
 static FLEET_GATE: Gate<Vec<SbxBox>> = Gate::new();
 
-/// Forget the remembered listing, so the next caller waits for the truth.
+/// Forget the remembered listing, so the next caller waits for the truth. **A test hook**: nothing
+/// in production calls it (SKEIN-1893).
 ///
-/// The same property [`crate::fleet::forget_fleet_liveness`] exists for, on the other gate: a `Gate`
-/// serves its last good answer while it refreshes behind the caller, which is what stops a slow
-/// `sbx` blanking the board — and is exactly why an act that changes the answer has to say so.
-///
-/// It matters *more* since the listing left the board tick. A remembered answer that was two seconds
-/// old and about to be refreshed anyway is now one that nothing refreshes: `sbx ls` is asked when a
-/// person asks, and a person asking what sandboxes are on this machine right after destroying one is
-/// the case this is for.
+/// It was written for an act that changes the listing, a sandbox created or destroyed, and skein
+/// performs neither any more: fleet lifecycle is on the host (§7.5), and the create and resize that
+/// once settled this gate are deleted (SKEIN-1826, SKEIN-1811). What still needs it is a test that
+/// pins `$SKEIN_LS_CMD` to a listing of its own. The gate is process-global, and from `tests/` it is
+/// live (`cfg!(test)` is false for the library they link), so without this the listing such a test
+/// reads is the previous test's.
 pub fn forget_fleet_boxes() {
     FLEET_GATE.invalidate();
 }
@@ -950,7 +949,7 @@ mod tests {
     fn in_the_fleet_the_machine_listing_is_a_question_skein_cannot_put() {
         let _g = crate::testutil::env_lock();
         env::remove_var("SKEIN_LS_CMD");
-        crate::fleet::disturbing_liveness(|| ());
+        crate::fleet::forget_fleet_liveness();
         FLEET_GATE.invalidate();
 
         assert!(

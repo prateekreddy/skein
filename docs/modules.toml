@@ -307,7 +307,9 @@ depends_on = ["agentpath", "announce", "apiauth", "board", "config", "fence", "f
 # `remotejob` for the machine port's job routes (SKEIN-1743) and the queue's loop's dispatcher,
 # which sends each job a box asked onto another machine.
 # `ci` for the twenty-minute GitHub tick, which reads CI on each repo's default branch (SKEIN-1554).
-depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "memories", "permask", "place", "probes", "queue", "remotejob", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+# `operation` for one name: the create follower settles `BoxLifecycle::Start` in this server when
+# the child `skein start` ends, because a gate is one process's memory (SKEIN-1887, SKEIN-1893).
+depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "memories", "operation", "permask", "place", "probes", "queue", "remotejob", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -421,14 +423,9 @@ depends_on = ["util"]
 # moves inside (§8). No `sbx` edge since SKEIN-1835: the last reference was the sandbox listing's
 # forget, which went when no act declared that listing any more.
 #
-# No `operation` edge since SKEIN-1835. It was for the cockpit's port, printed as an Operation whose
-# recipe a person ran; a publish is a repair the warden is asked for once per server start
-# (SKEIN-1140), and the Operation went with the fleet-create route that was its last caller.
+# The `operation` edge went with SKEIN-1835, when the cockpit's port stopped being an Operation, and
+# came back with SKEIN-1893 for another reason (see the entry below).
 depends_on = [
-  # `act` for one accessor: `performing` and `settle` read `Act::disturbs`, so what an Act declares
-  # is what `start_box` and the server's create settle, rather than a second list beside it
-  # (SKEIN-1887). One direction only: `act` names the gates through `signal` and knows no fleet.
-  "act",
   # `asks` for one path: the box's ask drop-box, removed with the box as the other two queues' are
   # (`disk::box_side_state`, SKEIN-1061).
   "asks",
@@ -450,6 +447,12 @@ depends_on = [
   # (`disk::box_side_state`), and `.skein/jobs` known as skein's own (SKEIN-1388).
   "jobs",
   "kit",
+  # `operation` for the box lifecycle: starting a box is an Operation (§3), and `start_box`, the
+  # relaunch in `ensure_box_session` and its orphan stop settle what `BoxLifecycle` declares through
+  # `performing`, rather than a list written at each call (SKEIN-1893). One direction only:
+  # `operation` names the gates through `signal` and knows no fleet. The `act` edge this replaced
+  # went when starting a box stopped being an Act.
+  "operation",
   "place",
   # `ports` for one path, as for `jobs`: the box's port-claim drop-box, removed with the box
   # (`disk::box_side_state`), and `.skein/ports` known as skein's own (SKEIN-1880).
@@ -732,7 +735,9 @@ depends_on = ["config", "repos", "util"]
 # skein's own so none of the box's git config runs.
 # `config` for `skein_home`, where a box's first task waits on the host until its first agent
 # session takes it (`first_task_path`, SKEIN-1675): a place no box can read.
-depends_on = ["config", "diff", "fleet", "kit", "place", "registry", "repos", "runtime", "sbx", "tracking", "util", "warden_client"]
+# `operation` for `BoxLifecycle`: `stop_box` and `destroy_box` settle what a stop and a destroy
+# declare, through `fleet::performing`, rather than each naming its own list (SKEIN-1893).
+depends_on = ["config", "diff", "fleet", "kit", "operation", "place", "registry", "repos", "runtime", "sbx", "tracking", "util", "warden_client"]
 
 [current.sbx]
 # `boxfile` for `branch_at`, which reads `.git` and `HEAD` out of a box's tree, a directory the box
@@ -834,10 +839,15 @@ depends_on = ["boxfile", "fleet", "place", "repos", "util"]
 depends_on = ["apiauth", "config", "fence", "fleet", "gitgate", "kit", "operation", "place", "repos", "secret", "tracking", "util", "warden_client"]
 
 [current.operation]
-# Nothing. The primitive is a shape — desired, a tri-state check, a printable recipe, a class — and
-# every edge out of it would be a way for one of those to depend on something. `may_drive`'s two
-# refusals (`unknown` never drives; destructive is never auto-driven) are the whole of §2.4 that is
+# The primitive is a shape — desired, a tri-state check, a printable recipe, a class — and every
+# edge out of it would be a way for one of those to depend on something. `may_drive`'s two refusals
+# (`unknown` never drives; destructive is never auto-driven) are the whole of §2.4 that is
 # load-bearing, and they must be decidable from the value alone.
+#
+# `signal`, and only for names: `BoxLifecycle` declares which remembered answers a box's start,
+# stop, destroy and relaunch make wrong, as `act` does for an Act (SKEIN-1893). §14 gives
+# `operation` this edge. The gates stay in `fleet`, which `operation` does not know.
+depends_on = ["signal"]
 
 [current.answer]
 # `source` only. An answer carries two axes — which copy of the fact it is, and how it was reached —

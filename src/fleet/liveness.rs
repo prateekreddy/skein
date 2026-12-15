@@ -12,9 +12,9 @@ pub(super) static LIVENESS_GATE: crate::util::Gate<std::collections::HashMap<Str
 /// Forget the remembered sweep, so the next caller waits for the truth instead of being handed the
 /// last picture.
 ///
-/// Every act that changes what the sweep would see goes through [`disturbing_liveness`] rather than
-/// calling this at the end of its own body — see the note there for why the end of an act turned out
-/// not to be one place.
+/// Every act that changes what the sweep would see goes through [`performing`] rather than calling
+/// this at the end of its own body — see the note there for why the end of an act turned out not to
+/// be one place.
 ///
 /// That serve-stale behaviour is deliberate and worth keeping — it is what stops the board blanking
 /// on a slow tick — which is exactly why the caller who knows better has to say so. It is also the
@@ -46,10 +46,11 @@ impl Remembered {
 
 /// Run an act, and settle everything it makes wrong however it ends.
 ///
-/// The general form of [`disturbing_liveness`], and the reason it is general: two wrappers is the
-/// shape that lets a third gate be forgotten. An act says what it disturbs, in one place, and the
-/// guard settles all of it on `Drop` — so early return, `?` and a panic are all covered, and adding
-/// a branch to an act cannot reintroduce the bug.
+/// General over the gates, and the reason it is general: a wrapper per gate is the shape that lets
+/// a third gate be forgotten. An act says what it disturbs, in one place, and the guard settles all
+/// of it on `Drop` — so early return, `?` and a panic are all covered, and adding a branch to an act
+/// cannot reintroduce the bug. Production reaches it through [`performing`], which takes the list
+/// from a declaration rather than the call site.
 pub fn disturbing<T>(what: &[Remembered], act: impl FnOnce() -> T) -> T {
     struct Settle<'a>(&'a [Remembered]);
     impl Drop for Settle<'_> {
@@ -65,15 +66,24 @@ pub fn disturbing<T>(what: &[Remembered], act: impl FnOnce() -> T) -> T {
 
 /// Run what performs `act`, and settle what it declares it disturbs however it ends (SKEIN-1887).
 ///
-/// [`disturbing`] with the list taken from [`crate::act::Act::disturbs`] rather than written at the
-/// call site, so the declaration is the mechanism: drop a gate from an Act's list and the act stops
-/// settling it, which `tests/fleet_launch/start.rs` reads back. Before this, nothing in production
-/// read that list, and two of its five rows had drifted from what the code settled.
+/// [`disturbing`] with the list taken from the declaration rather than written at the call site, so
+/// the declaration is the mechanism: drop a gate from a row and that act stops settling it, which
+/// `tests/gate_settling.rs` reads back for each box path. `act` is an Act (`act::Act`) or an
+/// Operation's doer (`operation::BoxLifecycle`), because settling belongs to acting in general
+/// (SKEIN-1893): before this, a start read its declaration while a stop, a destroy and a relaunch
+/// each wrote their own list here, and the relaunch's was two bare invalidates.
 ///
-/// Stop and destroy do not come through here, because they are not Acts: §3 makes launching a box
-/// an Operation, and stopping and destroying one are its lifecycle, so each names its list to
-/// [`disturbing`] itself.
-pub fn performing<T>(act: crate::act::Act, run: impl FnOnce() -> T) -> T {
+/// A wrapper rather than a line at the end of each act, because **the end of an act is not one
+/// place**. Every box path had a return the invalidation sat after: `stop_box` left by two branches
+/// and only the shared one said anything, `destroy_box` by three, `start_box` carries a `?` on
+/// nearly every line of its inner half, and the relaunch one on each step between its launch and
+/// its settle. A guard that settles on `Drop` is passed through by all of them — early return, `?`,
+/// and a panic alike.
+///
+/// Deliberately settles on failure too. A half-run act is the case where the remembered answer is
+/// *most* likely wrong: a start that died after its session came up leaves a box the sweep has never
+/// seen, and the gate would keep saying so.
+pub fn performing<T>(act: impl crate::signal::Disturbs, run: impl FnOnce() -> T) -> T {
     disturbing(act.disturbs(), run)
 }
 
@@ -82,24 +92,8 @@ pub fn performing<T>(act: crate::act::Act, run: impl FnOnce() -> T) -> T {
 /// A gate is one process's memory. The cockpit's create runs `skein start` as a child (`act::begin`),
 /// and the child's own [`performing`] settles the child's gates and not the server's, so the server
 /// says this when the child has ended.
-pub fn settle(act: crate::act::Act) {
+pub fn settle(act: impl crate::signal::Disturbs) {
     performing(act, || ())
-}
-
-/// Run an act that changes a box's liveness, and settle the gate however the act ends.
-///
-/// A wrapper rather than a line at the end of each act, because **the end of an act is not one
-/// place**. Every one of the three sites had a return the invalidation sat after: `stop_box` left by
-/// two branches and only the shared one said anything, `destroy_box` by three, and `start_box`
-/// carries a `?` on nearly every line of its inner half. A guard that settles on `Drop` is passed
-/// through by all of them — early return, `?`, and a panic alike — so there is no path left to
-/// forget, and adding a fourth branch to any of these acts cannot reintroduce the bug.
-///
-/// Deliberately settles on failure too. A half-run act is the case where the remembered answer is
-/// *most* likely wrong: a start that died after its session came up leaves a box the sweep has never
-/// seen, and the gate would keep saying so.
-pub fn disturbing_liveness<T>(act: impl FnOnce() -> T) -> T {
-    disturbing(&[Remembered::BoxLiveness], act)
 }
 
 /// Which boxes in the fleet sandbox have a live session, in one pass over the whole fleet.

@@ -59,6 +59,18 @@ pub enum Remembered {
     FleetResources,
 }
 
+/// Something skein does that declares the remembered answers it makes wrong.
+///
+/// **Settling belongs to acting in general**, not to one of the two acting primitives (SKEIN-1893).
+/// §2.2's Gate contract makes `invalidate` "the one property that couples acting to observing", and
+/// both kinds of acting change what a gate remembers: an Act (`act::Act`), and an Operation's doer
+/// (`operation::BoxLifecycle`). Each declares here, and `fleet::performing` and `fleet::settle`
+/// read the declaration, so the list is the mechanism and not a description beside it.
+pub trait Disturbs: Copy {
+    /// What doing this makes wrong. `&[]` is a declaration too: "nothing", said on purpose.
+    fn disturbs(self) -> &'static [Remembered];
+}
+
 /// §10's budgets, each with its own unit and its own enforcement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Budget {

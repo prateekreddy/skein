@@ -997,7 +997,7 @@ mod tests {
             ..Default::default()
         };
         let cover_of = || -> String {
-            crate::fleet::disturbing_liveness(|| ());
+            crate::fleet::forget_fleet_liveness();
             load_views()
                 .into_iter()
                 .find(|v| v.name == "demo-task")
@@ -1008,7 +1008,7 @@ mod tests {
         // restarts a whole box. What would make the two checks below fail: the row's `stale` not
         // filled from `fleet::why_cover_is_stale`, or one reason standing in for the other.
         let stale_of = || -> Vec<String> {
-            crate::fleet::disturbing_liveness(|| ());
+            crate::fleet::forget_fleet_liveness();
             load_views()
                 .into_iter()
                 .find(|v| v.name == "demo-task")
@@ -1114,7 +1114,7 @@ mod tests {
         );
         crate::sbx::forget_fleet_boxes();
         let unrecorded = {
-            crate::fleet::disturbing_liveness(|| ());
+            crate::fleet::forget_fleet_liveness();
             load_views()
                 .into_iter()
                 .find(|v| v.name == "demo-task")
