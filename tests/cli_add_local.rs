@@ -147,3 +147,39 @@ fn skein_add_local_makes_a_guarded_master_copy_and_refuses_what_such_a_repo_cann
         "a refused add registered something"
     );
 }
+
+/// **`skein start --help`, and any argument that is not a box name, writes no start record**
+/// (SKEIN-1919). The owner's `starts/` held a `--help.err`, from a skein that took `--help` for a
+/// box, failed to start it, and kept the reason where a reconnect would read it. Here for the same
+/// reason as the test above: the real binary, with every path it reads pinned.
+///
+/// What would make it fail: a box name check that lets a leading `-` (or a `/`, or a leading `.`)
+/// through, so the start goes on to fail and `settle_start` records why under that name.
+#[test]
+fn skein_start_with_no_box_name_writes_no_start_record() {
+    let scratch = Scratch::temp("skein-cli-start-args");
+    let home = &scratch.path().join("home");
+    fs::create_dir_all(home).unwrap();
+    for verb in ["start", "restart"] {
+        for arg in ["--help", "-h", "../x", ".hidden"] {
+            let out = skein(home, &[verb, arg]);
+            assert!(
+                !out.status.success(),
+                "`skein {verb} {arg}` succeeded: {}",
+                said(&out)
+            );
+            let left: Vec<String> = fs::read_dir(home.join("starts"))
+                .map(|dir| {
+                    dir.flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert!(
+                left.is_empty(),
+                "`skein {verb} {arg}` left start records {left:?}: {}",
+                said(&out)
+            );
+        }
+    }
+}

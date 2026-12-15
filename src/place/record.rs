@@ -311,6 +311,17 @@ pub fn record_place(name: &str, record: &PlaceRecord) -> Result<(), String> {
     write_atomic(&place_record_path(name), &dir, &bytes)
 }
 
+/// When this box's placement was last written: the moment its last start or relaunch brought it up
+/// (SKEIN-1916). Only those write the record, so its time is that of the last success, and a start
+/// record older than it describes a start that a later one has already answered. `None` for a box
+/// with no record.
+pub fn place_recorded_at(name: &str) -> Option<std::time::SystemTime> {
+    if !valid_name(name) {
+        return None;
+    }
+    fs::metadata(place_record_path(name)).ok()?.modified().ok()
+}
+
 /// Forget a box's placement — its namespace died with it.
 pub fn forget_place(name: &str) {
     if valid_name(name) {

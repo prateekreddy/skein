@@ -305,6 +305,18 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the sweep of departed boxes' git tokens stopped: {e}"),
     }
+    // **Start records the fixes came too late for, carried away** (SKEIN-1919): a destroy clears a
+    // box's start records since SKEIN-760, and a relaunch forgets a failure since SKEIN-1916, but the
+    // records from before each stayed, as failed creates on the board. `sweep_stale_start_records`
+    // says which, and why each is safe to take. A no-op once none is left.
+    match tokio::task::spawn_blocking(skein::fleet::sweep_stale_start_records).await {
+        Ok(said) => {
+            for line in said {
+                eprintln!("skein: {line}");
+            }
+        }
+        Err(e) => eprintln!("skein: the sweep of stale start records stopped: {e}"),
+    }
     // Bring an existing fleet sandbox into line with this binary: it keeps the launcher and the
     // ceilings it was last given, and an upgrade that changes what skein passes the launcher stops
     // every box in that fleet starting until the copy out there is replaced. A restart is the only
