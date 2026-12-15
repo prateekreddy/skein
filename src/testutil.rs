@@ -257,12 +257,31 @@ pub(crate) fn register_store(store: &std::path::Path, ids: &[&str]) {
 
 /// **A fleet that has Claude Code rolled out**, so a start under `$SKEIN_HOME` and
 /// `$SKEIN_FLEET_ROOT` goes past `fleet::versions::ensure_claude` without fetching anything
-/// (SKEIN-1382). The entry is a directory of the depot and nothing in it: a launcher binds no
-/// command from it, which is all a test about something else needs.
+/// (SKEIN-1382). The entry is laid out as npm lays one out, the package under `lib/node_modules`
+/// and `bin/claude` a relative link into it, because a start hands over only an entry a box can be
+/// given (`versions::cli_is_bindable`, SKEIN-1967): an empty directory reads as no rollout, and the
+/// start would go and fetch one. The command answers `--version` as the real one does.
 pub(crate) fn plant_claude_rollout() {
     use crate::fleet::{depot, versions};
-    let entry = format!("claude@{}", versions::CLAUDE_CODE_PIN.trim());
-    std::fs::create_dir_all(depot::kind_dir(&versions::AGENT_CLI).join(&entry)).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let pin = versions::CLAUDE_CODE_PIN.trim();
+    let entry = format!("claude@{pin}");
+    let at = depot::kind_dir(&versions::AGENT_CLI).join(&entry);
+    let (cli, _) = versions::cli_entry_parts(&entry).expect("claude is a CLI skein runs");
+    let program = at
+        .join("lib/node_modules")
+        .join(cli.package)
+        .join("bin/claude.exe");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, format!("#!/bin/sh\necho '{pin} (Claude Code)'\n")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(at.join("bin")).unwrap();
+    std::os::unix::fs::symlink(
+        format!("../lib/node_modules/{}/bin/claude.exe", cli.package),
+        at.join("bin").join(cli.command),
+    )
+    .unwrap();
+    assert!(versions::cli_is_bindable(cli, &entry), "{}", at.display());
     let mut r = versions::rollouts();
     r.current.insert(
         "claude".into(),
@@ -542,11 +561,10 @@ pub(crate) fn secs_ago(s: i64) -> String {
 }
 
 /// A registry entry with only the fields a test cares about set.
-pub(crate) fn sb(status: &str, last_seen: &str) -> Sandbox {
+pub(crate) fn sb(last_seen: &str) -> Sandbox {
     Sandbox {
         branch: "b".into(),
         last_seen: last_seen.into(),
-        status: status.into(),
     }
 }
 

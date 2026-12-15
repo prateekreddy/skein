@@ -153,7 +153,7 @@ command -v tmux >/dev/null 2>&1 || need="$need tmux"
 # The Rust callers embed this file with include_str! and put their own lines after it. The two
 # shell callers run before any skein binary exists, so they carry it byte for byte between the
 # `>>> package-install.sh` and `<<< package-install.sh` marker lines instead, and
-# `fleet::substrate`'s `every_package_install_runs_the_same_bytes` fails when either copy differs.
+# `tools/package-install-check.py` fails when either copy differs.
 # Edit this file, then paste it into both.
 #
 # They used to be five copies, and they had drifted: two lock waits, three install timeouts,

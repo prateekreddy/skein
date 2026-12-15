@@ -232,7 +232,8 @@ depends_on = []
 # `jobs` for the heavy-work queue, read once per board: a row says the jobs of its box that run with
 # no turn of its agent watching them (SKEIN-1523). `jobs` reads nothing of the board, so the edge
 # closes no cycle.
-depends_on = ["diff", "fleet", "jobs", "place", "registry", "repos", "runtime", "sbx", "signals", "util"]
+# `state` for the box status noun (SKEIN-1516): the row's word is `state::box_status::derive`'s.
+depends_on = ["diff", "fleet", "jobs", "place", "registry", "repos", "runtime", "sbx", "signals", "state", "util"]
 
 [current.boxfile]
 # Nothing: it opens a file a box wrote and reads it, and knowing whose file it is belongs to the
@@ -271,10 +272,8 @@ depends_on = ["boxfile", "reports", "sbx", "util"]
 [current.diskask]
 # A box's ask for a bigger disk allowance (SKEIN-1425). `outbox` for the `disk` envelope the tool
 # files in the box's own outbox, so the folder it is in names the box that asked (SKEIN-1517 slice
-# 6); this module is its judge, and `outbox` knows no kind, so the edge runs one way. `substrate`
-# for where a box started before slice 6 still asks, one file in its own package drop-box, and
-# `boxfile` to read it, for `gitgate`'s reason (SKEIN-1406); `asks` for the boxes with an outbox or
-# an old drop-box. `fleet` for the allowance itself: approving is `set_box_disk_limit`, the
+# 6); this module is its judge, and `outbox` knows no kind, so the edge runs one way. `fleet` for
+# the allowance itself: approving is `set_box_disk_limit`, the
 # box-settings field's own path, the answer is kept in the box's declared state, and the inbox row
 # prints the allowance and the disk walk's figure. `place` to read the queue in the sandbox,
 # `mailbox` for the answer in the asking box's read-only inbox. `state` for the disk noun
@@ -282,7 +281,7 @@ depends_on = ["boxfile", "reports", "sbx", "util"]
 # Nothing in the knot depends on it: `asks` does not judge a disk envelope, `inbox` does.
 # `transcript` for `answered_late` (SKEIN-1566): an answer that comes after the turn or the session
 # that asked has ended says so, as a question's does.
-depends_on = ["asks", "boxfile", "fleet", "mailbox", "outbox", "place", "state", "substrate", "transcript", "util"]
+depends_on = ["fleet", "mailbox", "outbox", "place", "state", "transcript", "util"]
 
 [current.files]
 # `source` for the same reason as `diff`: a listing says whether it was read by entering the box or
@@ -298,9 +297,8 @@ depends_on = ["answer", "place", "sbx", "source", "util"]
 # quoting. `outbox` for the `rule` envelopes the keeper files in each box's own outbox, so the Inbox
 # lists them without entering a box (SKEIN-1664, SKEIN-1517 slice 5), the folder naming the box as
 # for `permask`; this module is their judge, and `outbox` knows no kind, so the edge runs one way.
-# `boxfile` and `asks` to carry what a box started before slice 5 still files in its old drop-box.
 # `mailbox` for the inbox answer each ask is projected as. Nothing below it depends on it.
-depends_on = ["asks", "boxfile", "config", "fleet", "mailbox", "outbox", "place", "repos", "sbx", "util"]
+depends_on = ["config", "fleet", "mailbox", "outbox", "place", "repos", "sbx", "util"]
 
 [current.memories]
 # A repo's memory files and the history skein keeps of them (SKEIN-1648). `boxfile` because the
@@ -314,13 +312,12 @@ depends_on = ["boxfile", "config"]
 # A box's permission prompt, offered in the Inbox (SKEIN-1592). `outbox` for the `permission`
 # envelope the plugin files in the box's own outbox, so the folder it is in names the box that asked
 # (SKEIN-1517 slice 5); this module is its judge, and `outbox` knows no kind, so the edge runs one
-# way. `boxfile` and `asks` to carry what a box started before slice 5 still files in its old
-# drop-box, and `asks` for the boxes that have one. `fleet` for the box's state directory, where
+# way. `fleet` for the box's state directory, where
 # the answer is written read-only to the box; `mailbox` for the inbox answer the prompt is also
 # projected as; `signals` for the engine's session, so a prompt from a session that is gone is not
 # offered; `util` for the atomic write. Nothing in the knot depends on it: `asks` does not judge a
 # permission envelope, `inbox` does.
-depends_on = ["asks", "boxfile", "fleet", "mailbox", "outbox", "signals", "util"]
+depends_on = ["fleet", "mailbox", "outbox", "signals", "util"]
 
 [current.fence]
 # Its own module, below `fleet` and `volume`, because both must ask it and `fleet` depending on
@@ -407,6 +404,9 @@ depends_on = [
   # `state` for skein's own release (SKEIN-1516): `release_shown` reads `release-state` and the
   # links into `state::release`, whose derive says what the Update pane is shown. `state` depends
   # on nothing of `fleet`'s.
+  # `state` for the versions noun (SKEIN-1516): the entry new boxes start on is derived there, from
+  # the rollout record and what the depot holds, and `wanted_versions` and the Update pane's view
+  # both read that one derive. `state` depends on nothing of `fleet`'s.
   "state",
   "substrate",
   "util",
@@ -443,9 +443,9 @@ depends_on = ["util"]
 # `outbox` for the `write` envelopes a box files (SKEIN-1517 slice 8): this module is their judge
 # and reads skein's copies, and `outbox` knows no kind, so the edge runs one way.
 #
-# `boxfile` to read the old drop-box a box started before slice 8 still files in (SKEIN-1406):
-# every request is read through a descriptor opened without following a link or waiting on a FIFO,
-# so a link a box plants there cannot make skein read a file the box cannot.
+# `boxfile` to read a file in a box's state directory (`mint`'s, SKEIN-1406): it is read through a
+# descriptor opened without following a link or waiting on a FIFO, so a link a box plants there
+# cannot make skein read a file the box cannot.
 depends_on = [
   "boxfile",
   "config",
@@ -654,7 +654,9 @@ depends_on = []
 [current.registry]
 # `reports` and `boxfile` for each box's entry, in its own reports and written by the box
 # (SKEIN-1948); `mailbox` went with the store's `sandboxes.json`, which skein no longer reads.
-depends_on = ["boxfile", "reports", "repos", "sbx", "util"]
+# `state` for `NOT_REPORTING`, the box status noun's word, kept here for the readers that name it
+# through this module. `sbx` went with the status derivation it was read for (SKEIN-1516).
+depends_on = ["boxfile", "reports", "repos", "state", "util"]
 
 [current.repos]
 # `deployment` and `gitgate` both left with the fleet-wide GitHub secret (docs/decisions/five-nouns-replace-the-primitives.md §13a). The
@@ -793,22 +795,20 @@ depends_on = ["board", "fleet", "queue", "reconcile"]
 # A box's questions for the fleet's owner (SKEIN-1061), shaped as `gitgate`'s write requests are:
 # `fleet` for where the queue is, `place` to read it in the sandbox, `config` for where the answers
 # are kept on the host, and `mailbox` for one call, `send_question_answer`, the answer in the asking
-# box's read-only inbox. `boxfile` to read the queue, for the reason `gitgate` gives for the same
-# edge (SKEIN-1406). `transcript` for whether the box has moved on since it asked, which marks its
+# box's read-only inbox. `transcript` for whether the box has moved on since it asked, which marks its
 # answer late (SKEIN-1634). `outbox` for the envelopes a box files its questions as (SKEIN-1517):
 # `asks` is the judge of a question envelope and reads skein's copies of them; `outbox` knows
 # envelopes and no kind, so the edge runs one way.
-depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "transcript", "util"]
+depends_on = ["config", "fleet", "mailbox", "outbox", "place", "transcript", "util"]
 
 [current.substrate]
 # `mailbox` for one call: `send_answer`, the owner's answer to a package request put in the asking
 # box's read-only inbox (SKEIN-1142), for the reason `gitgate` gives for the same edge. `outbox`
 # for the `package` envelopes a box files (SKEIN-1517 slice 7): this module is their judge and
-# reads skein's copies, and `outbox` knows no kind, so the edge runs one way. `boxfile` to read
-# the old drop-box a box started before slice 7 still files in, for `gitgate`'s reason
-# (SKEIN-1406). `transcript` for `answered_late` (SKEIN-1566): a decision that comes after the turn
-# or the session that asked has ended says so. Both were in the knot already.
-depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "transcript", "util"]
+# reads skein's copies, and `outbox` knows no kind, so the edge runs one way. `transcript` for
+# `answered_late` (SKEIN-1566): a decision that comes after the turn or the session that asked has
+# ended says so. It was in the knot already.
+depends_on = ["config", "fleet", "mailbox", "outbox", "place", "transcript", "util"]
 
 [current.testutil]
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
@@ -952,7 +952,10 @@ depends_on = ["source"]
 # expensive recurring thing skein does. A direct edge here would be an invitation to walk the tree
 # again on a cadence this module chooses, and the announcement is worth nothing if it costs more
 # than the disk it is warning about.
-depends_on = ["config", "health", "mailbox", "util"]
+#
+# `reconcile` because its loop is a reconciler the server registers (SKEIN-1516): `FleetDisk` is
+# built here, where its period can be chosen by a test and by nothing else.
+depends_on = ["config", "health", "mailbox", "reconcile", "util"]
 
 [current.usage]
 # `fleet` for `box_state_root` and `box_state`, and nothing else: where a box's transcripts are is

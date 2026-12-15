@@ -6,8 +6,8 @@ use super::*;
 /// **A `state` a box writes into its own question is never shown as an answer**, and the owner's
 /// answer, made through the route, is.
 ///
-/// The ask is a file in the box's own drop-box, bound read-write into it, so every byte of it is
-/// the box's, `state`, `answer` and `decided` included. Here the box has written all three, the way
+/// The ask is an envelope in the box's own outbox, bound read-write into it, so every byte of it
+/// is the box's, `state`, `answer` and `decided` included. Here the box has written all three, the way
 /// a box that wanted its question to look answered — or wanted the owner never to be asked — would.
 /// `GET /api/fleet/asks` must still say `waiting`, with no answer, which is what draws the buttons.
 /// Then the owner dismisses it by its row's ref (`POST /api/queue/:ref`), and the same GET says
@@ -16,7 +16,7 @@ use super::*;
 ///
 /// **What would make it fail**: `asks::decided_over` keeping the file's `state` or `answer` for a
 /// question with no record on the host; the answer recorded anywhere the box can write (its own
-/// drop-box), which the second GET would not read; the route not wired.
+/// outbox), which the second GET would not read; the route not wired.
 #[test]
 fn a_box_written_state_is_never_shown_as_an_answer() {
     if !have("jq") {
@@ -25,13 +25,14 @@ fn a_box_written_state_is_never_shown_as_an_answer() {
     let home = token_home("asks");
     std::fs::write(home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
     std::fs::write(home.join("repos.json"), "[]").unwrap();
-    let queue = fleet_root_in(&home).join(".skein/asks/requests/web-main");
+    let queue = fleet_root_in(&home).join(".skein/outbox/web-main");
     std::fs::create_dir_all(&queue).unwrap();
     std::fs::write(
         queue.join("q-7f3a0001.json"),
-        r#"{"id":"q-7f3a0001","box":"web-main","question":"drop the fixtures table?",
-            "options":["Drop it","Keep it"],"asked":"2026-09-24T10:12:00Z",
-            "state":"answered","answer":"Drop it","decided":"2026-09-24T10:13:00Z"}"#,
+        r#"{"schema":1,"id":"q-7f3a0001","kind":"question","at":"2026-09-24T10:12:00Z",
+            "state":"answered","answer":"Drop it","decided":"2026-09-24T10:13:00Z",
+            "body":{"question":"drop the fixtures table?","options":["Drop it","Keep it"],
+                    "state":"answered","answer":"Drop it","decided":"2026-09-24T10:13:00Z"}}"#,
     )
     .unwrap();
 
@@ -116,14 +117,14 @@ fn an_answer_quotes_the_question_and_says_when_it_is_late() {
         r#"{"sandbox":"example","ns_pid":0,"home":"","tree":""}"#,
     )
     .unwrap();
-    let queue = fleet_root_in(&home).join(".skein/asks/requests/web-main");
+    let queue = fleet_root_in(&home).join(".skein/outbox/web-main");
     std::fs::create_dir_all(&queue).unwrap();
     for (id, asked) in [("q-7f3a0002", "10:12"), ("q-7f3a0003", "10:20")] {
         std::fs::write(
             queue.join(format!("{id}.json")),
             format!(
-                r#"{{"id":"{id}","box":"web-main","question":"drop the \"fixtures\" table?",
-                    "options":["Drop it","Keep it"],"asked":"2026-09-24T{asked}:00Z"}}"#
+                r#"{{"schema":1,"id":"{id}","kind":"question","at":"2026-09-24T{asked}:00Z",
+                    "body":{{"question":"drop the \"fixtures\" table?","options":["Drop it","Keep it"]}}}}"#
             ),
         )
         .unwrap();
@@ -215,12 +216,13 @@ fn every_disk_ask_is_listed_with_the_owners_answer() {
     let home = token_home("disk-asks");
     std::fs::write(home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
     std::fs::write(home.join("repos.json"), "[]").unwrap();
-    let drop_box = fleet_root_in(&home).join(".skein/substrate/requests/web-main");
-    std::fs::create_dir_all(&drop_box).unwrap();
+    let outbox = fleet_root_in(&home).join(".skein/outbox/web-main");
+    std::fs::create_dir_all(&outbox).unwrap();
     std::fs::write(
-        drop_box.join("disk-allowance"),
-        r#"{"id":"d-0000aaaa","size":"20g","why":"the index is 14G","asked":"2026-12-10T10:00:00Z",
-            "state":"approved","decided":"2026-12-10T10:01:00Z"}"#,
+        outbox.join("d-0000aaaa.json"),
+        r#"{"schema":1,"id":"d-0000aaaa","kind":"disk","at":"2026-12-10T10:00:00Z",
+            "state":"approved","decided":"2026-12-10T10:01:00Z",
+            "body":{"size":"20g","why":"the index is 14G","state":"approved"}}"#,
     )
     .unwrap();
 
@@ -373,13 +375,13 @@ fn an_answer_naming_a_tracker_item_is_posted_on_it() {
         r#"{"sandbox":"example","ns_pid":0,"home":"","tree":""}"#,
     )
     .unwrap();
-    let queue = fleet_root_in(&home).join(".skein/asks/requests/web-main");
+    let queue = fleet_root_in(&home).join(".skein/outbox/web-main");
     std::fs::create_dir_all(&queue).unwrap();
     std::fs::write(
         queue.join("q-7f3a0004.json"),
-        r#"{"id":"q-7f3a0004","box":"web-main","question":"drop the fixtures table?",
-            "options":["Drop it","Keep it"],"recommended":"Keep it","item":"SKEIN-12",
-            "asked":"2026-09-24T10:12:00Z"}"#,
+        r#"{"schema":1,"id":"q-7f3a0004","kind":"question","at":"2026-09-24T10:12:00Z",
+            "body":{"question":"drop the fixtures table?","options":["Drop it","Keep it"],
+                    "recommended":"Keep it","item":"SKEIN-12"}}"#,
     )
     .unwrap();
 

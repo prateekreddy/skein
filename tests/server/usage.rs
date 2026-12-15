@@ -110,8 +110,8 @@ fn usage_server(home: &Scratch) -> (Child, String) {
 
 /// Block until the server's start-up reading of the fleet is stored (SKEIN-795).
 ///
-/// `warm_usage` (in `src/bin/skein-server/health.rs`) ticks once as the server starts and re-reads
-/// whatever is older than a minute. It queues behind a request's read on the same lock, so under
+/// The `usage` reconciler (`Usage` in `src/bin/skein-server/health.rs`) runs once as the server
+/// starts and re-reads whatever is older than a minute. It queues behind a request's read on the same lock, so under
 /// load it can run *after* a test has [`backdate`]d the cache: it then finds a reading half an hour
 /// old, re-reads every transcript and overwrites the cache, and the test's next plain load looks
 /// like the route re-read the fleet. Seen once in 125 loaded runs as "a plain page load re-read the
@@ -333,8 +333,8 @@ fn a_usage_reading_is_re_read_when_the_hour_is_up_and_when_the_caller_asks() {
 /// an empty state. The change that breaks it is exactly the alternative design: return early when
 /// `usage::cached()` is `None`, and scan on a detached task.
 ///
-/// **The route has to be the one that reads** (SKEIN-1905). `warm_usage` is started before the
-/// port is served and ticks at once, storing a reading of its own — so a first request could find
+/// **The route has to be the one that reads** (SKEIN-1905). The `usage` reconciler is started
+/// before the port is served and ticks at once, storing a reading of its own — so a first request could find
 /// one already there and be answered from it, and the test passed with the route's cold path never
 /// run. So the host is made cold again after that tick: its reading and digests are
 /// removed, and a second transcript is added that the tick never saw. The tick's next run is an

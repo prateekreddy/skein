@@ -267,7 +267,7 @@ await check("every loop kept outside the registry is listed, each with why", asy
   const got = await drawn();
   if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`drawn ${JSON.stringify(got)}, the server lists ${JSON.stringify(want)}`);
   const owner = (await page.locator('#fleetlist [data-outside="fleet owner"]').innerText()).replace(/\s+/g, " ");
-  if (!owner.includes("kept outside the registry: it stops this server when another machine takes the volume over"))
+  if (!owner.includes("kept outside the registry: it stops this server the moment another machine takes the volume over"))
     throw new Error(`the fleet owner's line says ${JSON.stringify(owner)}`);
 });
 console.log("\nthe sandbox's pulse (SKEIN-1613)");

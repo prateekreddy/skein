@@ -1,7 +1,14 @@
 //! The reconcilers this server runs on `skein::reconcile`'s registry, and `/api/reconcilers`, which
-//! lists each with its last run and result (SKEIN-1516, SKEIN-1523). The loops not on it are still
-//! started one by one in `main`, and each is named in [`OUTSIDE`], which the Fleet page lists with
-//! why it is not on the registry.
+//! lists each with its last run and result (SKEIN-1516, SKEIN-1523).
+//!
+//! Six loops are not on it, and `main` starts them; each is named in [`OUTSIDE`] with why, and the
+//! Fleet page lists them under the registry's. Three for a reason the trait cannot carry:
+//! `fence::beat`, which must stop the process the moment the volume is taken over, on a thread of
+//! its own so a busy runtime cannot delay it; `dockerd::watch_forever`, whose look blocks for the
+//! grace period and keeps its own backoff, on its own OS thread; and `jobs::watch_jobs`, whose look
+//! is timed while it runs (`jobs::pulse::timed`), so a sandbox that stops answering is said
+//! mid-pass, which a pass that only reports when it ends cannot do. The inbox and outbox watchers
+//! and the look at the paired machines are one pass on a timer, and are not moved yet.
 
 use super::*;
 use skein::reconcile::Reconciler;
@@ -101,6 +108,270 @@ impl Reconciler for Pairs {
     }
 }
 
+/// **A token a tracking change could not revoke, tried again** (SKEIN-1333, the owner's decision
+/// of 2026-10-26: save and warn). The person was told when they made the change; this is the
+/// "skein will try again" half. Five minutes: nothing is waiting on it, and a tracker that was down
+/// is usually back by then.
+struct Revocations;
+
+impl Reconciler for Revocations {
+    fn name(&self) -> &'static str {
+        "revocations"
+    }
+    fn keeps(&self) -> &'static str {
+        "each token a tracking change could not revoke, revoked"
+    }
+    fn every(&self) -> Duration {
+        Duration::from_secs(300)
+    }
+    fn first(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        Ok(skein::tracking::retry_pending_revocations())
+    }
+}
+
+/// A sealed file of a move that arrived, or was called off, from a command run beside this server
+/// or a repo removed since (SKEIN-1806).
+struct Moves;
+
+impl Reconciler for Moves {
+    fn name(&self) -> &'static str {
+        "moves"
+    }
+    fn keeps(&self) -> &'static str {
+        "no sealed file of a move that is over"
+    }
+    fn every(&self) -> Duration {
+        Duration::from_secs(300)
+    }
+    fn first(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        Ok(skein::volume::sweep_moves()
+            .into_iter()
+            .map(|name| format!("removed {name} from the moves folder: its move is over"))
+            .collect())
+    }
+}
+
+/// A folder uploaded for a repo that was never added, removed a day after its last file
+/// (SKEIN-1673). It says what it removed.
+struct Uploads;
+
+impl Reconciler for Uploads {
+    fn name(&self) -> &'static str {
+        "uploads"
+    }
+    fn keeps(&self) -> &'static str {
+        "no uploaded folder a day past its last file for a repo never added"
+    }
+    fn every(&self) -> Duration {
+        Duration::from_secs(300)
+    }
+    fn first(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        Ok(skein::repos::sweep_folder_uploads())
+    }
+}
+
+/// Each box's resource signal file, which the box plugin's hooks read (SKEIN-1054). Its own
+/// reconciler, for the reason `announce::watch_fleet_disk` gives: an ask that only exists while
+/// somebody has the cockpit open is not an ask.
+struct BoxResources;
+
+impl Reconciler for BoxResources {
+    fn name(&self) -> &'static str {
+        "box-resources"
+    }
+    fn keeps(&self) -> &'static str {
+        "each box's resource signal file current"
+    }
+    fn every(&self) -> Duration {
+        skein::resource_signal::LOOK_EVERY
+    }
+    fn first(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        skein::resource_signal::write_every_box().map(|_| Vec::new())
+    }
+}
+
+/// Each granted package that nothing has installed, installed: one granted just before this server
+/// last stopped is otherwise never installed (SKEIN-1894).
+struct Grants;
+
+impl Reconciler for Grants {
+    fn name(&self) -> &'static str {
+        "grants"
+    }
+    fn keeps(&self) -> &'static str {
+        "every granted package installed"
+    }
+    fn every(&self) -> Duration {
+        skein::substrate::INSTALL_GRANTED_EVERY
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        Ok(skein::substrate::install_granted(
+            &skein::place::fleet_sandbox(),
+        ))
+    }
+}
+
+/// Each running box's tools prune their own caches once a day: pnpm's store, uv's (SKEIN-1432).
+/// A pass every hour, so a box is pruned within an hour of the server starting; when each box was
+/// last pruned is kept between passes.
+#[derive(Default)]
+struct ToolCaches(std::sync::Mutex<HashMap<String, std::time::Instant>>);
+
+impl Reconciler for ToolCaches {
+    fn name(&self) -> &'static str {
+        "tool-caches"
+    }
+    fn keeps(&self) -> &'static str {
+        "each running box's tool caches pruned once a day"
+    }
+    fn every(&self) -> Duration {
+        Duration::from_secs(60 * 60)
+    }
+    fn first(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        skein::fleet::prune_tool_caches(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        Ok(Vec::new())
+    }
+}
+
+/// What each box's own git and gh say about its clean items (a branch, merged or not, work not
+/// committed or pushed), asked off the resource tick (SKEIN-1814).
+struct TidyFacts;
+
+impl Reconciler for TidyFacts {
+    fn name(&self) -> &'static str {
+        "tidy-facts"
+    }
+    fn keeps(&self) -> &'static str {
+        "what each box's git says about its clean items, asked again"
+    }
+    fn every(&self) -> Duration {
+        skein::fleet::tidy::ASK_EVERY
+    }
+    fn first(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        skein::fleet::tidy::ask_wanted(&skein::fleet::fleet_liveness());
+        Ok(Vec::new())
+    }
+}
+
+/// Containers and cgroups no box owns: report the containers, remove the empty cgroups.
+struct Unowned;
+
+impl Reconciler for Unowned {
+    fn name(&self) -> &'static str {
+        "unowned"
+    }
+    fn keeps(&self) -> &'static str {
+        "containers no box owns reported, empty cgroups removed"
+    }
+    fn every(&self) -> Duration {
+        skein::fleet::RECONCILE_EVERY
+    }
+    fn first(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        skein::fleet::reconcile_unowned();
+        Ok(Vec::new())
+    }
+}
+
+/// **Every running box's GitHub write token kept ahead of its expiry.**
+///
+/// An App installation token lives one hour, so this refreshes on a wide margin rather than close
+/// to the edge: a token that lapses does not fail loudly, it silently demotes the box to the
+/// read-only credential and the next push comes back 403 with nothing to explain it. Twenty
+/// minutes gives two clear misses before that happens.
+///
+/// It is also the only thing that *withdraws* a token — expiry and revocation both take effect
+/// here — so it runs whether or not a browser has the cockpit open, and does nothing at all until a
+/// GitHub App is configured. The first pass runs at start.
+struct Tokens;
+
+impl Reconciler for Tokens {
+    fn name(&self) -> &'static str {
+        "tokens"
+    }
+    fn keeps(&self) -> &'static str {
+        "each running box's GitHub write token ahead of its expiry, and each stored token's reach \
+         and expiry"
+    }
+    fn every(&self) -> Duration {
+        Duration::from_secs(20 * 60)
+    }
+    fn first(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        // The board's own list, so a destroyed box is not minted for and a box skein cannot
+        // currently see is simply skipped this round rather than losing its token. Skein's boxes
+        // only: a sandbox skein did not place has none of this mounted, so a token minted for it is
+        // written to a host directory nothing will ever read. The same loop a stored or forgotten
+        // token runs (SKEIN-1278).
+        let mut said: Vec<String> = refresh_every_box()
+            .into_iter()
+            .map(|problem| format!("git token for {problem}"))
+            .collect();
+        // A token saved while GitHub could not be asked is asked about here, and its card cleared
+        // or told what GitHub said (SKEIN-1239). Nothing is asked when none is.
+        said.extend(skein::gitgate::recheck_unchecked());
+        // And one GitHub turned down is asked again, one request each and less often the longer
+        // it goes on refusing, so authorising it for an organisation's single sign-on on GitHub
+        // clears its line without the token being pasted again (SKEIN-1688). After the check
+        // above, so a token it has just turned down waits a pass.
+        said.extend(skein::gitgate::recheck_turned_down());
+        // And every stored token is asked what else it can push to, so a token made for "All
+        // repositories", or widened on GitHub since, is shown on its card as one.
+        said.extend(skein::gitgate::recheck_reach());
+        // And when it expires, kept on its entry as GitHub said it, so its line on the identities
+        // page counts the days down without asking (SKEIN-1669).
+        said.extend(skein::gitgate::recheck_expiry());
+        // And CI on each repository's default branch: a red commit becomes one Inbox row naming
+        // its jobs, and a later passing one clears it (SKEIN-1554). This pass rather than a timer
+        // of its own, because it is the one that already asks GitHub.
+        said.extend(skein::ci::watch_pass());
+        Ok(said)
+    }
+}
+
+/// **The disk noun's reconciler** (SKEIN-1516): a box's ask for more disk that its allowance now
+/// covers, because the owner raised it in the box's settings or the fleet's default rather than
+/// pressing the ask's button, is closed `covered` and the box told (`diskask::settle_covered`).
+/// A minute: the box is waiting on the answer, and a pass with no ask waiting reads its copies.
+struct DiskAsks;
+
+impl Reconciler for DiskAsks {
+    fn name(&self) -> &'static str {
+        "disk-asks"
+    }
+    fn keeps(&self) -> &'static str {
+        "no disk ask left waiting once the allowance covers it"
+    }
+    fn every(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+    fn pass(&self) -> Result<Vec<String>, String> {
+        skein::diskask::settle_covered(&skein::place::fleet_sandbox())
+    }
+}
+
 /// Start every reconciler on the server's registry.
 pub(super) fn start_reconcilers() {
     let registry = skein::reconcile::registry();
@@ -108,6 +379,28 @@ pub(super) fn start_reconcilers() {
         skein::reconcile::start(registry, Logins),
         skein::reconcile::start(registry, Browsers),
         skein::reconcile::start(registry, Pairs),
+        skein::reconcile::start(registry, Revocations),
+        skein::reconcile::start(registry, Moves),
+        skein::reconcile::start(registry, Uploads),
+        // The fleet's disk, said out loud rather than waited to be asked about (SKEIN-728,
+        // SKEIN-734); its pass and its period are `announce`'s own, where a test drives them.
+        skein::reconcile::start(registry, skein::announce::watch_fleet_disk()),
+        skein::reconcile::start(registry, BoxResources),
+        skein::reconcile::start(registry, Grants),
+        skein::reconcile::start(registry, ToolCaches::default()),
+        skein::reconcile::start(registry, TidyFacts),
+        // The fleet's usage once an hour, and each box's own spend from it (SKEIN-1384).
+        skein::reconcile::start(registry, health::Usage),
+        // The fleet's agent CLI and Rust toolchain versions (SKEIN-1372): new ones fetched and
+        // tested on skein's own clock, and boxes behind a rollout restarted onto it once idle.
+        skein::reconcile::start(registry, versions::Versions::default()),
+        skein::reconcile::start(registry, versions::Rollouts),
+        // Each repo's memory files, committed to their history as boxes change them, whether or
+        // not a cockpit is open (SKEIN-1672).
+        skein::reconcile::start(registry, memories::Memories::default()),
+        skein::reconcile::start(registry, Unowned),
+        skein::reconcile::start(registry, Tokens),
+        skein::reconcile::start(registry, DiskAsks),
     ] {
         if let Err(why) = started {
             eprintln!("skein: {why}");
@@ -139,57 +432,31 @@ const NOT_MOVED: &str = "not moved onto it yet: one pass on a timer, which the r
 
 /// **Every unattended loop `serve` starts besides the registry's**, for the Fleet page (SKEIN-1523):
 /// so that what runs with nobody watching is listed in one place, the registry's with its last run
-/// and these with why they have none. Four are kept out for a reason of their own; the rest are
-/// [`NOT_MOVED`]. What a person starts (a repo move, a terminal, an upload) is not here: it follows
-/// that person's request and ends with it. The event stream is not either: it runs only while a
-/// page listens.
+/// and these with why they have none. What a person starts (a repo move, a terminal, an upload) is
+/// not here: it follows that person's request and ends with it. The event stream is not either: it
+/// runs only while a page listens.
 pub(super) const OUTSIDE: &[Outside] = &[
     Outside {
         name: "fleet owner",
         keeps: "this machine the owner of the fleet's volume",
-        why:
-            "it stops this server when another machine takes the volume over, which a pass on the \
-              registry cannot do",
+        why: "it stops this server the moment another machine takes the volume over, on a thread \
+              of its own so that nothing busy can delay it",
         site: ".name(\"fleet-owner\".into())",
     },
     Outside {
         name: "docker",
         keeps: "dockerd running for the boxes that use it",
-        why:
-            "its backoff decides when it looks next, up to five minutes, where the registry waits \
-              a fixed time",
+        why: "a look waits out dockerd's grace period, up to five minutes, and keeps its own \
+              backoff, where the registry waits a fixed time between passes",
         site: ".name(\"docker-watchdog\".into())",
     },
     Outside {
         name: "heavy jobs",
         keeps: "the heavy-work queue: each job granted, started and ended",
-        why: "it turns every two seconds on the queue's own clock, and what it did is the jobs \
-              list above",
+        why:
+            "its look is timed while it runs, so a sandbox that stops answering is said before the \
+              pass ends, and a pass on the registry says nothing until it ends",
         site: "skein::jobs::watch_jobs(",
-    },
-    Outside {
-        name: "paired machines",
-        keeps: "each paired machine told this one's status, and its own heard",
-        why: "a look waits on another machine over the network, on a thread of its own",
-        site: "start_machine_look(skein::config::skein_home())",
-    },
-    Outside {
-        name: "retries",
-        keeps: "revocations that failed tried again; ended moves and old folder uploads removed",
-        why: NOT_MOVED,
-        site: "skein::tracking::retry_pending_revocations",
-    },
-    Outside {
-        name: "fleet disk",
-        keeps: "a note to the owner as the fleet's disk fills",
-        why: NOT_MOVED,
-        site: "skein::announce::watch_fleet_disk()",
-    },
-    Outside {
-        name: "box resources",
-        keeps: "each box's resource file, which its plugin reads",
-        why: NOT_MOVED,
-        site: "skein::resource_signal::watch_box_resources()",
     },
     Outside {
         name: "inboxes",
@@ -204,58 +471,10 @@ pub(super) const OUTSIDE: &[Outside] = &[
         site: "skein::inbox::watch_outboxes()",
     },
     Outside {
-        name: "granted packages",
-        keeps: "each granted package installed",
+        name: "paired machines",
+        keeps: "each paired machine told this one's status, and its own heard",
         why: NOT_MOVED,
-        site: "skein::substrate::watch_grants()",
-    },
-    Outside {
-        name: "tool caches",
-        keeps: "each running box's tool caches pruned once a day",
-        why: NOT_MOVED,
-        site: "skein::fleet::watch_tool_caches()",
-    },
-    Outside {
-        name: "clean items",
-        keeps: "what each box's git and gh say about its branches and unpushed work",
-        why: NOT_MOVED,
-        site: "skein::fleet::tidy::watch_facts()",
-    },
-    Outside {
-        name: "usage",
-        keeps: "the fleet's usage, and each box's spend from it",
-        why: NOT_MOVED,
-        site: "health::warm_usage()",
-    },
-    Outside {
-        name: "versions",
-        keeps: "new agent CLI and toolchain versions fetched and tested",
-        why: NOT_MOVED,
-        site: "tokio::spawn(watch_versions())",
-    },
-    Outside {
-        name: "rollouts",
-        keeps: "each box behind a rollout restarted onto it once it is idle",
-        why: NOT_MOVED,
-        site: "tokio::spawn(watch_rollout_restarts())",
-    },
-    Outside {
-        name: "memories",
-        keeps: "each repo's memory files committed to their history",
-        why: NOT_MOVED,
-        site: "tokio::spawn(watch_memories())",
-    },
-    Outside {
-        name: "unowned",
-        keeps: "containers no box owns reported, and empty cgroups removed",
-        why: NOT_MOVED,
-        site: "skein::fleet::watch_unowned()",
-    },
-    Outside {
-        name: "git tokens",
-        keeps: "each running box's GitHub token ahead of its expiry, and CI on default branches",
-        why: NOT_MOVED,
-        site: "for problem in refresh_every_box()",
+        site: "start_machine_look(skein::config::skein_home())",
     },
 ];
 

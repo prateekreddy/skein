@@ -40,8 +40,8 @@
 //!
 //! **Off the resource tick.** A box's answers can take tens of seconds, and the tick that writes
 //! every box's signal file must not wait on them, or a disk ask waits too. So the tick reads only
-//! what plain files tell it, and records what it listed ([`want`]); [`watch_facts`] asks the
-//! running boxes on its own timer, and the tick reads the last answers ([`found`]).
+//! what plain files tell it, and records what it listed ([`want`]); the server's `tidy-facts`
+//! reconciler asks the running boxes on its own timer ([`ask_wanted`]), and the tick reads the last answers ([`found`]).
 
 use crate::util::Name;
 use std::collections::{BTreeMap, HashMap};
@@ -659,7 +659,7 @@ pub fn transcript_at(box_dir: &Path, scratchpad: &Path) -> Option<i64> {
     std::fs::symlink_metadata(path).ok().map(|m| m.mtime())
 }
 
-/// How often [`watch_facts`] asks the running boxes about their worktrees: the clean list's own
+/// How often the server's `tidy-facts` reconciler ([`ask_wanted`]) asks the running boxes about their worktrees: the clean list's own
 /// period, `resource_signal::CLEAN_LIST_EVERY`.
 pub const ASK_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -746,22 +746,6 @@ pub fn ask_wanted(liveness: &HashMap<String, bool>) {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(name.clone(), said);
-    }
-}
-
-/// The loop skein-server runs: [`ask_wanted`] every [`ASK_EVERY`], off the resource tick. Never
-/// returns.
-pub async fn watch_facts() {
-    let mut tick = tokio::time::interval(ASK_EVERY);
-    loop {
-        tick.tick().await;
-        let ran = tokio::task::spawn_blocking(|| {
-            ask_wanted(&crate::fleet::fleet_liveness());
-        })
-        .await;
-        if let Err(e) = ran {
-            eprintln!("skein: asking the boxes about their clean items did not run: {e}");
-        }
     }
 }
 
