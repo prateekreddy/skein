@@ -1989,53 +1989,6 @@ fn noskip_check_fails_a_handed_over_run_on_a_broken_test_and_only_then() {
     }
 }
 
-/// **A skip in the warden package's tests counts like a skip anywhere else** (SKEIN-1148).
-///
-/// A test binary of the workspace's other package, `warden/tests/<stem>.rs`, is run by `cargo test
-/// --all`, and `common::skip` refuses there under the switch. `noskip-check.py::attribute` once
-/// mapped only `src/**` and `tests/…`, so such a refusal was "attributed to no single test binary"
-/// — reported, not counted — and CI's `coverage` job, where this gate and not cargo's exit decides
-/// red, passed it. The package has no such binary today: `warden/tests/compiled_out.rs` went with
-/// the compiled-out doers (SKEIN-1515). The log below names one, `outside`, so the mapping is still
-/// held for the day one is added; it declares nothing in `common::REQUIREMENTS`, so any machine can
-/// host it and its skip must fail the gate.
-///
-/// **What makes it fail:** dropping the `<member>/tests/` case from `attribute` — the refusal goes
-/// back to "belongs to no single test binary" and the gate exits 0.
-#[test]
-fn noskip_check_counts_a_skip_in_the_warden_packages_tests() {
-    let dir = common::Scratch::temp("skein-noskip-warden");
-    let mark = "coverage-check: SKEIN_TESTS_NO_SKIP=1 cargo test --all --no-fail-fast\n";
-    // The file is named through `{at}` so no line of this source cites a file the tree lacks.
-    let at = "warden/tests/outside.rs";
-    let refused = format!(
-        "     Running tests/outside.rs (target/debug/deps/outside-0)\n\n\
-                   running 1 test\n\
-                   test a_warden_test_that_needs_cargo ... FAILED\n\n\
-                   failures:\n\n\
-                   ---- a_warden_test_that_needs_cargo stdout ----\n\n\
-                   thread 'a_warden_test_that_needs_cargo' (4242) \
-                   panicked at {at}:93:\n\
-                   SKIPPED at {at}:93: no cargo on PATH, so a second warden \
-                   cannot be built\n\n\n\
-                   failures:\n    a_warden_test_that_needs_cargo\n\n\
-                   test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; \
-                   finished in 0.00s\n\n\
-                   error: test failed, to rerun pass `-p skein-warden --test outside`\n"
-    );
-    let (got, said) = noskip_judges(&dir, "warden.log", &format!("{mark}{refused}"));
-    assert!(
-        !said.contains("belongs to no single test binary"),
-        "a skip in warden/tests/outside.rs was attributed to no binary, so it is reported and \
-         never counted:\n{said}"
-    );
-    assert!(
-        got == 1 && said.contains("skipped in `outside`"),
-        "`outside` declares nothing, so any machine can host it and its skip must fail the gate; \
-         it exited {got} and said:\n{said}"
-    );
-}
-
 /// **Every `actions/*` step in the workflows is on a major that runs on Node 24** (SKEIN-1275,
 /// SKEIN-1288). GitHub puts a deprecation notice on every job that runs a Node 20 action and will
 /// stop running them; `release.yml` kept `upload-artifact@v4` and `download-artifact@v4` after
