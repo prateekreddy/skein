@@ -73,6 +73,7 @@ function renderAll() {
   if (NX.place === "box") renderBoxHead();
   if (NX.place === "repo") renderRepo();
   if (NX.place === "setup") drawFirstRun();
+  updBoxesMoved();
 }
 let nxAskTimer = 0;
 function askSoon() {

@@ -35,6 +35,12 @@ export const UPD_WORDS = {
   // doorway from before back. Said until an install succeeds or a roll, which replace `release-state`.
   doorwayRestored: build => `The last update's new doorway did not start, so the cockpit kept the doorway from before it. The new build, ${build}, is serving.`,
   doorwayRestoredWhy: "What the new doorway printed is in skein's server.log. Press Update skein to try it again.",
+  // Server new, boxes old (SKEIN-1557): running boxes still on the launcher or setup scripts of the
+  // build before, which only a restart of the whole box replaces. After a roll back the cockpit is
+  // the older build, so the sentence does not call it new.
+  boxesOld: names => `The cockpit is on the new build, but ${updBoxCount(names.length)} still ${names.length === 1 ? "runs" : "run"} as the build before it started ${names.length === 1 ? "it" : "them"}: ${names.join(", ")}.`,
+  boxesOldRolled: names => `${updBoxCount(names.length)} started under a different build from the one the cockpit is on now: ${names.join(", ")}.`,
+  boxesOldWhy: "A box picks up a build's launcher and setup scripts only when the whole box restarts. Open each one and press Restart; until then it keeps working as it is.",
   rollBack: "Roll back",
   rollForward: "Roll forward",
   askRollBack: b => `Roll back to ${b}? The cockpit restarts on it behind the same port, and this page reconnects by itself. Roll forward brings this build back.`,
@@ -163,6 +169,30 @@ export function updRolledBack(r) {
 export function updDoorwayRestored(r) {
   if (!r || r.state !== "doorway-restored") return null;
   return { text: UPD_WORDS.doorwayRestored(r.serving_build || r.serving || UPD_WORDS.unknown), why: UPD_WORDS.doorwayRestoredWhy };
+}
+
+// "1 running box", "3 running boxes"; capitalised, since the roll back's sentence starts with it.
+function updBoxCount(n) {
+  return `${n} running ${n === 1 ? "box" : "boxes"}`;
+}
+
+// Which `stale` keys an update moves (`fleet::why_cover_is_stale`): the launcher and the kit. The
+// others are settings a person changed, which the box's own header says.
+const UPD_BOX_KEYS = ["launcher", "kit"];
+
+// The lasting line for server new, boxes old (SKEIN-1557), from `/api/boxes` and `/api/update`'s
+// `release`: `{ text, why, names }`, or null when every running box is on this build's launcher and
+// kit. A box the board reads `cover: "older"` is running (`board::BoxView::cover`), and an older
+// cover with no keys is an older launcher, as the box header reads it (`boxHeadState`).
+export function updBoxesOld(boxes, release) {
+  const names = (Array.isArray(boxes) ? boxes : [])
+    .filter(b => b && b.cover === "older" && typeof b.name === "string")
+    .filter(b => !(b.stale || []).length || (b.stale || []).some(k => UPD_BOX_KEYS.includes(k)))
+    .map(b => b.name)
+    .sort();
+  if (!names.length) return null;
+  const rolled = /^rolled-back/.test((release && release.state) || "");
+  return { text: rolled ? UPD_WORDS.boxesOldRolled(names) : UPD_WORDS.boxesOld(names), why: UPD_WORDS.boxesOldWhy, names };
 }
 
 // The Roll back button, from `/api/update`'s `skein`: `{ to, label, ask }` — `to` the release the

@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  UPD_WORDS, updFellBack, updQuiet, updRestartRefused, updRev, updRoll, updRollRefused, updRolledBack, updDoorwayRestored, updSettled, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
+  UPD_WORDS, updFellBack, updQuiet, updRestartRefused, updRev, updRoll, updRollRefused, updRolledBack, updDoorwayRestored, updBoxesOld, updSettled, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
 } from "../src/update.mjs";
 
 test("not knowing the remote is never being behind", () => {
@@ -199,4 +199,36 @@ test("an update whose new doorway did not start says the doorway from before was
   assert.equal(updRolledBack(kept), null);
   // A roll back stays on offer: the builds are as an install that succeeded left them.
   assert.equal(updRoll({ previous: { name: "a1b2c3d", build: "a1b2c3d" }, release: kept }).label, "Roll back");
+});
+
+test("server new, boxes old: running boxes on the build before's launcher or kit are named (SKEIN-1557)", () => {
+  // Fails if a box the update did not leave behind is named (one not running, one current, one
+  // older only for a setting a person changed); if a box older for its launcher or its kit, or
+  // older with no key, is left out; or if the sentence calls the cockpit's build new after a roll
+  // back, when it is the older one.
+  const boxes = [
+    { name: "kilo", cover: "older", stale: ["kit"] },
+    { name: "alpha", cover: "older", stale: ["launcher", "scope"] },
+    { name: "bare", cover: "older" },
+    { name: "scoped", cover: "older", stale: ["scope"] },
+    { name: "fresh", cover: "", stale: [] },
+    { name: "stopped", state: "stale" },
+  ];
+  assert.deepEqual(updBoxesOld(boxes, null), {
+    text: "The cockpit is on the new build, but 3 running boxes still run as the build before it started them: alpha, bare, kilo.",
+    why: "A box picks up a build's launcher and setup scripts only when the whole box restarts. Open each one and press Restart; until then it keeps working as it is.",
+    names: ["alpha", "bare", "kilo"],
+  });
+  assert.equal(
+    updBoxesOld([boxes[0]], { state: "doorway-restored" }).text,
+    "The cockpit is on the new build, but 1 running box still runs as the build before it started it: kilo.",
+  );
+  for (const state of ["rolled-back", "rolled-back-by-person"]) {
+    assert.equal(
+      updBoxesOld([boxes[0]], { state }).text,
+      "1 running box started under a different build from the one the cockpit is on now: kilo.",
+    );
+  }
+  assert.equal(updBoxesOld(boxes.slice(3), null), null);
+  assert.equal(updBoxesOld(null, null), null);
 });
