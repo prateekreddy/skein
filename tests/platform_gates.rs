@@ -1803,17 +1803,14 @@ fn run_release_publish(dir: &Path, release_exists: bool) -> Vec<String> {
         std::fs::write(dist.join(f), "example").unwrap();
     }
     let gh = stub.join("gh");
-    std::fs::write(
+    crate::common::write_executable(
         &gh,
         "#!/bin/sh\n\
          printf '%s\\n' \"$*\" >> \"$GH_LOG\"\n\
          if [ \"$1 $2\" = 'release view' ] && [ -z \"$GH_RELEASE_EXISTS\" ]; then\n\
            echo 'release not found' >&2; exit 1\n\
          fi\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let log = dir.join("gh.log");
     let path = format!(
         "{}:{}",

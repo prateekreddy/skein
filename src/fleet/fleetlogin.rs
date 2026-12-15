@@ -749,7 +749,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_login_terminal_brings_the_same_scratch_directory_the_model_call_does() {
-        use std::os::unix::fs::PermissionsExt;
         let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         let dir = dir.as_ref() as &std::path::Path;
@@ -758,12 +757,10 @@ mod tests {
         let bin = home.join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let stub = bin.join("claude");
-        std::fs::write(
+        crate::testutil::write_executable(
             &stub,
             "#!/usr/bin/env bash\nprintf '%s' \"${CLAUDE_CODE_TMPDIR:-the shared /tmp}\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         // In-fleet, because that is the arm whose argv this machine can actually run: the host arm
         // is the same command behind an `sbx exec` hop, which the assertion below pins separately.

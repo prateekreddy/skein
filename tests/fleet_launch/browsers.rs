@@ -8,12 +8,10 @@ use skein::fleet::browsers;
 
 /// A fixture "browser": a directory shaped like the ones Playwright makes, with an executable in it.
 fn fixture_browser(out: &Path, name: &str, says: &str) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = out.join(name).join("chrome-linux");
     fs::create_dir_all(&dir).unwrap();
     fs::write(out.join(name).join("INSTALLATION_COMPLETE"), "").unwrap();
-    fs::write(dir.join("chrome"), format!("#!/bin/sh\necho {says}\n")).unwrap();
-    fs::set_permissions(dir.join("chrome"), fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::write_executable(dir.join("chrome"), format!("#!/bin/sh\necho {says}\n"));
 }
 
 /// Publish fixture browsers into the fleet's store, the way a fill does after its check.

@@ -6,7 +6,6 @@ mod common;
 use common::{env_lock, env_pins, have, skip, Scratch};
 use skein::fence::{self, read_owner, FlipError, Owner, Step};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -485,15 +484,13 @@ fn bootstrap_stubs(v: &Volume, root: &Path) -> (PathBuf, PathBuf) {
     ];
     for (name, body) in stubs {
         let at = bin.join(name);
-        fs::write(
+        crate::common::write_executable(
             &at,
             format!(
                 "#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> {}\n{body}\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
     (bin, log)
 }

@@ -885,7 +885,7 @@ mod tests {
             std::fs::create_dir_all(root.join("gh")).unwrap();
             let stub = root.join("bin/gh");
             std::fs::create_dir_all(stub.parent().unwrap()).unwrap();
-            std::fs::write(
+            crate::testutil::write_executable(
                 &stub,
                 format!(
                     "#!/bin/sh\nd={}\necho \"$*\" >> \"$d/calls\"\n[ -f \"$d/fail\" ] && exit 1\n\
@@ -894,10 +894,7 @@ mod tests {
                      if [ -f \"$f\" ]; then cat \"$f\"; else echo '[]'; fi\n",
                     crate::util::sh_quote(&root.join("gh").display().to_string())
                 ),
-            )
-            .unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
             Box_ {
                 _lock: lock,
                 _pins: pins,

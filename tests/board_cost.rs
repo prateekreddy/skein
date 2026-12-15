@@ -63,7 +63,6 @@ fn which(tool: &str, path: &str) -> String {
 
 /// A `PATH` in which every program skein can spawn writes a line before it runs.
 fn counting_path(dir: &Path, real_path: &str) {
-    use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(dir).unwrap();
     // Absolute, so the wrapper's own interpreter is not looked up through the PATH it is part of.
     let bash = which("bash", real_path);
@@ -78,15 +77,13 @@ fn counting_path(dir: &Path, real_path: &str) {
             _ => format!("exec {found} \"$@\""),
         };
         let p = dir.join(tool);
-        fs::write(
+        crate::common::write_executable(
             &p,
             format!(
                 "#!{bash}\nprintf '%s\\n' \"$(basename \"$0\")\" >> \"$SKEIN_SPAWN_LOG\"\n\
                  export PATH=\"$SKEIN_REAL_PATH\"\n{body}\n"
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 }
 

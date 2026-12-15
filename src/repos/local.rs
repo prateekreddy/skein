@@ -682,15 +682,10 @@ mod tests {
         assert!(real.starts_with('/'), "no git on $PATH: {real:?}");
         let bin = home.join("no-commit");
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(
-            bin.join("git"),
-            format!(
+        crate::testutil::write_executable(bin.join("git"), format!(
                 "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = commit ] && {{ echo 'fatal: the stand-in \
                  refuses commits' >&2; exit 128; }}; done\nexec {real} \"$@\"\n"
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            ));
         env.set(
             "PATH",
             format!(

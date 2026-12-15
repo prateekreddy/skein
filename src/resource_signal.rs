@@ -5408,10 +5408,8 @@ mod tests {
         let old = area.join("rustup/toolchains/1.80.0-x86_64-unknown-linux-gnu/bin/rustc");
         let fresh = area.join("rustup/toolchains/1.92.0-x86_64-unknown-linux-gnu/bin/rustc");
         for (path, days) in [(&old, 60u64), (&fresh, 1)] {
-            use std::os::unix::fs::PermissionsExt;
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, vec![7u8; 64 * 1024]).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testutil::write_executable(path, vec![7u8; 64 * 1024]);
             let then = std::time::SystemTime::now() - Duration::from_secs(days * 86_400);
             std::fs::File::options()
                 .write(true)

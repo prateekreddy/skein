@@ -916,7 +916,6 @@ mod tests {
     /// in a box not chosen for it (`-` records it); or a cache that was never made pruned anyway.
     #[test]
     fn the_prune_script_runs_each_tools_own_prune() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempdir();
         let base: &Path = dir.as_ref();
         let bin = base.join("bin");
@@ -924,12 +923,10 @@ mod tests {
         let log = base.join("log");
         for tool in ["pnpm", "uv"] {
             let stub = bin.join(tool);
-            std::fs::write(
+            crate::testutil::write_executable(
                 &stub,
                 format!("#!/bin/sh\necho {tool} \"$@\" >> {}\n", log.display()),
-            )
-            .unwrap();
-            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
         }
         let store = base.join("pnpm-store");
         let uv = base.join("uv");

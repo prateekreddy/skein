@@ -34,6 +34,11 @@ pub use box_script::{box_shell, moved, PointedWorktree};
 mod github;
 #[allow(unused_imports)]
 pub(crate) use github::{FakeGithub, GithubRoute};
+// The one way a test writes a script that is then run, for the same reason (SKEIN-1933).
+#[path = "../../src/testutil/executable.rs"]
+mod executable;
+#[allow(unused_imports)]
+pub(crate) use executable::write_executable;
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 

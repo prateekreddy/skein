@@ -6,15 +6,13 @@ mod common;
 
 use common::{roomy_disk, Scratch};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
 fn skein(home: &Path, args: &[&str]) -> Output {
     let bin = home.join("no-gh-login");
     fs::create_dir_all(&bin).unwrap();
-    fs::write(bin.join("gh"), "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::write_executable(bin.join("gh"), "#!/bin/sh\nexit 1\n");
     let (disk, figures) = roomy_disk();
     Command::new(env!("CARGO_BIN_EXE_skein"))
         .args(args)

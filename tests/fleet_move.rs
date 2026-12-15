@@ -176,7 +176,7 @@ fn the_server_behind_the_door_inherits_the_doorways_socket() {
     // ---- the handover, checked from the inheriting side ----
     stop_server(FLEET);
     let obs = format!("{}/obs.json", root.join("boxes").join(".skein").display());
-    fs::write(
+    crate::common::write_executable(
         server_path(),
         "#!/usr/bin/env python3\n\
          import json, os, socket, sys, time\n\
@@ -191,12 +191,7 @@ fn the_server_behind_the_door_inherits_the_doorways_socket() {
              'bound': s.getsockname()[1],\n\
          }, open(out, 'w'))\n\
          time.sleep(120)\n",
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(server_path(), fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     start_server(FLEET).expect("start behind the held door");
     let mut open = false;
     for _ in 0..100 {
@@ -310,11 +305,9 @@ fn door_socket(pid: u32) -> String {
 
 /// Put a server at the installed path, the way an install leaves one.
 fn write_server(body: &str) {
-    use std::os::unix::fs::PermissionsExt;
     let path = PathBuf::from(server_path());
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, body).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::write_executable(&path, body);
 }
 
 /// Did a server tagged `tag` run behind the door? The doorway polls for a missing binary, so this
@@ -1191,7 +1184,6 @@ struct Install {
 
 impl Install {
     fn new(root: &Path) -> Install {
-        use std::os::unix::fs::PermissionsExt;
         let fleet_root = root.join("boxes");
         let home = root.join("skein");
         let bin = root.join("bin");
@@ -1219,8 +1211,7 @@ impl Install {
         let src = fleet_root.join(".skein/src");
         let stub = |name: &str, body: String| {
             let at = bin.join(name);
-            fs::write(&at, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+            crate::common::write_executable(&at, format!("#!/bin/sh\n{body}\n"));
         };
         // `git`: any call leaves a checkout carrying the doorway in `doorway.py` (the real one,
         // unless a test changed it), and the two questions the script asks of it are answered
@@ -1618,7 +1609,6 @@ fn an_update_whose_build_will_not_start_leaves_the_cockpit_on_the_build_before_i
 /// links left pointing at the old build, so the retry it names would not try the new one first.
 #[test]
 fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
-    use std::os::unix::fs::PermissionsExt;
     let _env = env_lock();
     if cannot_hold_a_door() {
         return;
@@ -1631,12 +1621,10 @@ fn when_neither_build_answers_the_door_serves_a_page_with_both_errors() {
     // The first build, made unable to start, renamed into place as an install would.
     let first = fs::canonicalize(fleet.fleet_root.join(".skein/current")).unwrap();
     let staged = first.join("skein-server.tmp");
-    fs::write(
+    crate::common::write_executable(
         &staged,
         "#!/bin/sh\necho 'stand-in aaaa111 refusing to start' >&2\nexit 3\n",
-    )
-    .unwrap();
-    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     fs::rename(&staged, first.join("skein-server")).unwrap();
 
     let (ok, said) = fleet.bootstrap("broken2", 30);
@@ -2680,12 +2668,11 @@ impl Install {
     /// [`Install::with_real_git`] without the checkout: the stub `git` swapped for this machine's
     /// own and skein's real credential helper configured, so a run has to CLONE.
     fn use_real_git(&self) {
-        use std::os::unix::fs::PermissionsExt;
         fs::remove_file(self.root.join("bin/git")).expect("the stub git was there to remove");
         let helper_dir = self.root.join("helper");
         fs::create_dir_all(&helper_dir).unwrap();
         let wrapper = helper_dir.join("git-credential-skein");
-        fs::write(
+        crate::common::write_executable(
             &wrapper,
             format!(
                 "#!/bin/sh\n\
@@ -2694,9 +2681,7 @@ impl Install {
                  | sh '{}' \"$@\"\n",
                 concat!(env!("CARGO_MANIFEST_DIR"), "/src/git-credential-skein.sh")
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         fs::write(
             self.root.join("container-home/.gitconfig"),
             format!(
@@ -3053,7 +3038,6 @@ fn the_updates_fetch_from_a_remote_that_never_answers_ends_with_the_reason_in_th
 /// assertion fails.
 #[test]
 fn the_toolchain_download_from_a_server_that_never_answers_ends_with_the_reason_in_the_log() {
-    use std::os::unix::fs::PermissionsExt;
     let _env = env_lock();
     if cannot_hold_a_door() {
         return;
@@ -3074,8 +3058,7 @@ fn the_toolchain_download_from_a_server_that_never_answers_ends_with_the_reason_
     std::os::unix::fs::symlink(&rustup, bin.join("rustup-init")).unwrap();
     let stub = |name: &str, body: &str| {
         let at = bin.join(name);
-        fs::write(&at, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::common::write_executable(&at, format!("#!/bin/sh\n{body}\n"));
     };
     // No cargo that runs, so bootstrap goes to install one; and the installer it downloads is a
     // one-line script that hands bootstrap's own arguments to the real rustup.

@@ -6,7 +6,6 @@
 use super::*;
 use skein::fleet::depot;
 use skein::fleet::versions::{self, AGENT_CLI, RUST_TOOLCHAIN, TYPESCRIPT};
-use std::os::unix::fs::PermissionsExt;
 
 /// Pin a fixture fleet with the launcher installed, and a fixture npm prefix standing for the
 /// sandbox's own: one package of its own (`other`), and a `claude` of the sandbox's.
@@ -49,8 +48,7 @@ fn npm_package(prefix: &Path, package: &str, file: &str, command: &str, says: &s
     let dir = prefix.join("lib/node_modules").join(package);
     let at = dir.join(file);
     fs::create_dir_all(at.parent().unwrap()).unwrap();
-    fs::write(&at, format!("#!/bin/sh\n{says}\n")).unwrap();
-    fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::write_executable(&at, format!("#!/bin/sh\n{says}\n"));
     fs::create_dir_all(prefix.join("bin")).unwrap();
     std::os::unix::fs::symlink(
         format!("../lib/node_modules/{package}/{file}"),
@@ -163,12 +161,10 @@ fn publish_toolchain(root: &Path, name: &str) {
     let out = root.join(format!("staged-{name}"));
     let bin = out.join(name).join("bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::write(
+    crate::common::write_executable(
         bin.join("rustc"),
         format!("#!/bin/sh\necho rustc-from-{name}\n"),
-    )
-    .unwrap();
-    fs::set_permissions(bin.join("rustc"), fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let staged = depot::verify(&out, &RUST_TOOLCHAIN).expect("a fixture toolchain passes");
     depot::publish(&out, &depot::kind_dir(&RUST_TOOLCHAIN), &staged).expect("published");
 }
@@ -491,7 +487,7 @@ fn install_sandbox_tool(root: &Path, prefix: &Path, version: &str) {
     let stubs = root.join("npm-stub");
     fs::create_dir_all(&stubs).unwrap();
     let pkg = "lib/node_modules/@fixture/tool";
-    fs::write(
+    crate::common::write_executable(
         stubs.join("npm"),
         format!(
             r#"#!/bin/sh
@@ -505,9 +501,7 @@ ln -sfn ../{pkg}/bin/tool.exe "$prefix/bin/tool"
 "#,
             live = prefix.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(stubs.join("npm"), fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let out = Command::new("bash")
         .arg("-c")
         .arg(format!(
@@ -859,7 +853,10 @@ fn a_repos_rust_toolchain_file_selects_its_toolchain() {
     let bin = root.join("boxes/.skein/toolchain/cargo/bin");
     fs::create_dir_all(&bin).unwrap();
     // A real file, as bootstrap leaves it: the launcher binds its shim over this name.
-    fs::copy(&rustup, bin.join("rustup")).expect("copy rustup into the fixture toolchain");
+    crate::common::write_executable(
+        bin.join("rustup"),
+        fs::read(&rustup).expect("read rustup for the fixture toolchain"),
+    );
     for proxy in ["rustc", "cargo"] {
         std::os::unix::fs::symlink("rustup", bin.join(proxy)).unwrap();
     }
@@ -951,19 +948,20 @@ fn a_repos_pinned_toolchain_is_bound_without_a_fleet_default_and_a_missing_one_i
     let toolchain = root.join("boxes/.skein/toolchain");
     let bin = toolchain.join("cargo/bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::copy(&rustup, bin.join("rustup")).expect("copy rustup into the fixture toolchain");
+    crate::common::write_executable(
+        bin.join("rustup"),
+        fs::read(&rustup).expect("read rustup for the fixture toolchain"),
+    );
     for proxy in ["rustc", "cargo"] {
         std::os::unix::fs::symlink("rustup", bin.join(proxy)).unwrap();
     }
     let triple = versions::host_triple();
     let stable = toolchain.join(format!("rustup/toolchains/stable-{triple}/bin"));
     fs::create_dir_all(&stable).unwrap();
-    fs::write(
+    crate::common::write_executable(
         stable.join("rustc"),
         "#!/bin/sh\necho rustc-from-bootstrap\n",
-    )
-    .unwrap();
-    fs::set_permissions(stable.join("rustc"), fs::Permissions::from_mode(0o755)).unwrap();
+    );
     fs::create_dir_all(toolchain.join("rustup/update-hashes")).unwrap();
     fs::write(
         toolchain.join("rustup/settings.toml"),
@@ -1164,8 +1162,7 @@ fn bootstrap_toolchain(root: &Path, rustup_bytes: &[u8]) {
     let toolchain = root.join("boxes/.skein/toolchain");
     let bin = toolchain.join("cargo/bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::write(bin.join("rustup"), rustup_bytes).unwrap();
-    fs::set_permissions(bin.join("rustup"), fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::write_executable(bin.join("rustup"), rustup_bytes);
     for proxy in ["rustc", "cargo"] {
         std::os::unix::fs::symlink("rustup", bin.join(proxy)).unwrap();
     }
@@ -1173,12 +1170,10 @@ fn bootstrap_toolchain(root: &Path, rustup_bytes: &[u8]) {
     let stable = toolchain.join(format!("rustup/toolchains/stable-{triple}/bin"));
     fs::create_dir_all(&stable).unwrap();
     for tool in ["rustc", "cargo"] {
-        fs::write(
+        crate::common::write_executable(
             stable.join(tool),
             format!("#!/bin/sh\necho {tool}-from-bootstrap\n"),
-        )
-        .unwrap();
-        fs::set_permissions(stable.join(tool), fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 }
 

@@ -1976,11 +1976,7 @@ mod tests {
         ];
         let stub_bin = home.join("stub-bin");
         fs::create_dir_all(&stub_bin).unwrap();
-        fs::write(stub_bin.join("tmux"), "#!/bin/sh\nexit 1\n").unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(stub_bin.join("tmux"), fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::testutil::write_executable(stub_bin.join("tmux"), "#!/bin/sh\nexit 1\n");
         let path = format!(
             "{}:{}",
             stub_bin.display(),

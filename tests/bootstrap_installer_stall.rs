@@ -28,7 +28,6 @@ mod common;
 
 use common::{have, skip, Scratch};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -53,8 +52,7 @@ fn silent_listener() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
 
 fn stub(bin: &Path, name: &str, body: &str) {
     let at = bin.join(name);
-    fs::write(&at, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::write_executable(&at, format!("#!/bin/sh\n{body}\n"));
 }
 
 /// The installer script as the stub `curl` hands it to bootstrap for sh.rustup.rs: the real

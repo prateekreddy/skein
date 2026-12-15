@@ -16,6 +16,8 @@
 //! a `/proc` that says what the test wants, or a sleep that really sleeps. What is left is the
 //! decision, which is the part worth asserting.
 
+mod common;
+
 use skein::dockerd::{Verdict, Watch, World, BACKOFF_MAX, GRACE, OOM_SCORE, PROCESSES};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -205,13 +207,7 @@ fn a_shield_that_did_not_take_is_reported_as_not_taken() {
     // the branch nothing else reaches: sudo present, and refusing.
     let stub = dir.join("bin");
     std::fs::create_dir_all(&stub).unwrap();
-    std::fs::write(stub.join("sudo"), "#!/bin/sh\nexit 1\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(stub.join("sudo"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-    }
+    crate::common::write_executable(stub.join("sudo"), "#!/bin/sh\nexit 1\n");
     let path = std::env::var("PATH").unwrap_or_default();
     std::env::set_var("PATH", format!("{}:{path}", stub.display()));
 

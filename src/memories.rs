@@ -976,12 +976,10 @@ mod tests {
             std::fs::create_dir_all(&hooks).unwrap();
             for hook in ["pre-commit", "post-commit"] {
                 let path = hooks.join(hook);
-                std::fs::write(&path, format!("#!/bin/sh\ntouch {}\n", mark.display())).unwrap();
-                std::fs::set_permissions(
+                crate::testutil::write_executable(
                     &path,
-                    std::os::unix::fs::PermissionsExt::from_mode(0o755),
-                )
-                .unwrap();
+                    format!("#!/bin/sh\ntouch {}\n", mark.display()),
+                );
             }
         };
         let planted = root.join("store/memory/.git");

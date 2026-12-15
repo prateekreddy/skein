@@ -2006,11 +2006,9 @@ mod tests {
         // A curl that fails and says nothing: the refusal is skein's own words, and names the
         // gateway and where its address is checked (SKEIN-752). A stand-in ahead on `$PATH`, as
         // `repos::testkit::no_host_credential` puts its `gh`.
-        use std::os::unix::fs::PermissionsExt;
         let bin = dir.join("quiet-curl");
         fs::create_dir_all(&bin).unwrap();
-        fs::write(bin.join("curl"), "#!/bin/sh\nexit 7\n").unwrap();
-        fs::set_permissions(bin.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::write_executable(bin.join("curl"), "#!/bin/sh\nexit 7\n");
         env.set(
             "PATH",
             format!(
@@ -2078,7 +2076,6 @@ mod tests {
     // real store, a real project and a fake `claude`, and check what it actually did.
     #[test]
     fn the_store_installer_registers_the_box_then_writes_the_rules() {
-        use std::os::unix::fs::PermissionsExt;
         let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
@@ -2106,15 +2103,13 @@ mod tests {
         let bin = home.join("fakebin");
         fs::create_dir_all(&bin).unwrap();
         let log = home.join("claude.log");
-        fs::write(
+        crate::testutil::write_executable(
             bin.join("claude"),
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexit 0\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let boxhome = home.join("boxhome");
         fs::create_dir_all(&boxhome).unwrap();
@@ -2209,7 +2204,6 @@ mod tests {
     // CLAUDE.md looking exactly like a working one.
     #[test]
     fn a_failed_registration_installs_no_rules_for_tools_that_are_not_there() {
-        use std::os::unix::fs::PermissionsExt;
         let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
@@ -2224,8 +2218,7 @@ mod tests {
         // here, so nothing registers.
         let bin = home.join("fakebin");
         fs::create_dir_all(&bin).unwrap();
-        fs::write(bin.join("claude"), "#!/bin/sh\nexit 1\n").unwrap();
-        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::write_executable(bin.join("claude"), "#!/bin/sh\nexit 1\n");
         let boxhome = home.join("boxhome");
         fs::create_dir_all(&boxhome).unwrap();
 
@@ -2318,7 +2311,6 @@ mod tests {
     /// change exists to remove.
     #[test]
     fn the_url_alone_wires_a_box_up() {
-        use std::os::unix::fs::PermissionsExt;
         let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
@@ -2332,15 +2324,13 @@ mod tests {
         let bin = home.join("fakebin");
         fs::create_dir_all(&bin).unwrap();
         let log = home.join("claude.log");
-        fs::write(
+        crate::testutil::write_executable(
             bin.join("claude"),
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexit 0\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         // The URL arrives the way the host publishes it for the whole repo — a file in the store,
         // no token and no environment override anywhere. This is the chain end to end: the host
@@ -2379,7 +2369,6 @@ mod tests {
     /// Its `claude` records every call and keeps `~/.claude.json` the way `mcp add-json -s user` and
     /// `mcp remove -s user` do, so a second start can see what the first one registered.
     fn token_box(home: &Path, token: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let store = home.join("store").join(".claude");
         ensure_store(&store).unwrap();
         let project = home.join("proj");
@@ -2388,7 +2377,7 @@ mod tests {
         let bin = home.join("fakebin");
         fs::create_dir_all(&bin).unwrap();
         let log = home.join("claude.log");
-        fs::write(
+        crate::testutil::write_executable(
             bin.join("claude"),
             format!(
                 r#"#!/bin/sh
@@ -2404,9 +2393,7 @@ exit 0
                 log = log.display(),
                 unmatched = stub_unmatched(&bin).display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let boxhome = home.join("boxhome");
         fs::create_dir_all(boxhome.join(".config/sync")).unwrap();
         fs::write(
@@ -2650,7 +2637,6 @@ exit 0
     /// here on, which for an established fleet is none of them.
     #[test]
     fn an_already_wired_box_still_picks_up_the_plugin() {
-        use std::os::unix::fs::PermissionsExt;
         let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
@@ -2665,15 +2651,13 @@ exit 0
         let bin = home.join("fakebin");
         fs::create_dir_all(&bin).unwrap();
         let log = home.join("claude.log");
-        fs::write(
+        crate::testutil::write_executable(
             bin.join("claude"),
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexit 0\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         // Wired up on some earlier day: the stamp is there, and so is the skill it installed.
         let boxhome = home.join("boxhome");
@@ -2901,7 +2885,6 @@ exit 0
     /// file test and its `plugin list` both see what the fake installed. Returns the store, the
     /// project, the fake's bin dir, the log of its calls, and the box's home.
     fn plugin_box(home: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let store = home.join("store").join(".claude");
         ensure_store(&store).unwrap();
         let project = home.join("proj");
@@ -2910,9 +2893,7 @@ exit 0
         let bin = home.join("fakebin");
         fs::create_dir_all(&bin).unwrap();
         let log = home.join("claude.log");
-        fs::write(
-            bin.join("claude"),
-            format!(
+        crate::testutil::write_executable(bin.join("claude"), format!(
                 "#!/bin/sh\n\
                  printf '%s\\n' \"$*\" >> {log}\n\
                  rec=\"$HOME/.claude/plugins/installed_plugins.json\"\n\
@@ -2927,10 +2908,7 @@ exit 0
                  exit 0\n",
                 log = log.display(),
                 unmatched = stub_unmatched(&bin).display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+            ));
         let boxhome = home.join("boxhome");
         fs::create_dir_all(&boxhome).unwrap();
         (store, project, bin, log, boxhome)
@@ -3036,7 +3014,6 @@ exit 0
     /// stale copy gives just as confidently.
     #[test]
     fn the_plugins_skill_is_not_shadowed_by_a_vendored_copy() {
-        use std::os::unix::fs::PermissionsExt;
         let _g = env_lock();
         let home = tempdir();
         let mut env = crate::testutil::env_pins();
@@ -3049,8 +3026,7 @@ exit 0
 
         let bin = home.join("fakebin");
         fs::create_dir_all(&bin).unwrap();
-        fs::write(bin.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testutil::write_executable(bin.join("claude"), "#!/bin/sh\nexit 0\n");
 
         let boxhome = home.join("boxhome");
         fs::create_dir_all(&boxhome).unwrap();

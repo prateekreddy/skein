@@ -84,11 +84,7 @@ impl Drop for Anchor {
 fn stand_in_for_fleet_commands(bin: &Path, log: PathBuf) -> skein::place::seam::Installed {
     let sudo = bin.join("sudo");
     std::fs::create_dir_all(bin).unwrap();
-    std::fs::write(&sudo, "#!/bin/sh\nexec \"$@\"\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    crate::common::write_executable(&sudo, "#!/bin/sh\nexec \"$@\"\n");
     let bin = bin.to_path_buf();
     skein::place::seam::install(Box::new(move |argv: &[String]| {
         let script = argv.last().cloned().unwrap_or_default();
@@ -445,16 +441,11 @@ fn saving_one_box_that_fits_is_not_refused_for_the_size_of_the_whole_fleet() {
     )
     .unwrap();
     let df = root.join("bin").join("df");
-    std::fs::write(
+    crate::common::write_executable(
         &df,
         "#!/bin/sh\necho 'Filesystem 1048576-blocks Used Available Capacity Mounted on'\n\
          echo 'fixture 100 96 4 96% /'\n",
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&df, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
 
     let big = skein::fleet::save_boxes(&["big-box".to_string()]);
     let small = skein::fleet::save_boxes(&["small-box".to_string()]);

@@ -142,7 +142,6 @@ fn a_second_ctrl_c_leaves_at_once_and_still_takes_the_work_with_it() {
 /// what it started: the wrapper carries the path in its ARGV and the `sleep` it abandons carries it
 /// only in its ENVIRONMENT, which is the surface SKEIN-687 was about.
 fn start_skein_add(scratch: &Path) -> Child {
-    use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::process::CommandExt as _;
 
     for dir in ["skein", "boxes", "home", "bin"] {
@@ -156,7 +155,7 @@ fn start_skein_add(scratch: &Path) -> Child {
         .find(|g| g.is_file())
         .expect("git on PATH");
     let git = scratch.join("bin").join("git");
-    std::fs::write(
+    crate::common::write_executable(
         &git,
         // The clone backgrounds its work and waits, which is what makes the group the thing that
         // has to end.
@@ -164,10 +163,7 @@ fn start_skein_add(scratch: &Path) -> Child {
             "#!/bin/sh\ncase \" $* \" in\n  *\" clone \"*) {WORK} 300 &\n    wait ;;\n  *) exec {} \"$@\" ;;\nesac\n",
             real_git.display()
         ),
-    )
-    .expect("write the git wrapper");
-    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755))
-        .expect("make it runnable");
+    );
     let mut on_path = std::ffi::OsString::from(scratch.join("bin"));
     on_path.push(":");
     on_path.push(&path);

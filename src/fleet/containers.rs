@@ -433,19 +433,13 @@ mod tests {
         let dir = crate::testutil::tempdir();
         let real = dir.join("docker.real");
         let seen = dir.join("argv");
-        std::fs::write(
+        crate::testutil::write_executable(
             &real,
             format!(
                 "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > {}\n",
                 seen.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(
-            &real,
-            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-        )
-        .unwrap();
+        );
 
         let block = BOX_SESSION_SH
             .split_once("cat <<'DOCKERSHIM'\n")
@@ -453,20 +447,14 @@ mod tests {
             .map(|(body, _)| body.to_string())
             .expect("the docker shim block is still in box-session.sh");
         let shim = dir.join("docker");
-        std::fs::write(
+        crate::testutil::write_executable(
             &shim,
             format!(
                 "#!/bin/sh\nskein_box='{name}'\nskein_docker='{}'\nskein_fleet='{}'\n{block}\n",
                 real.display(),
                 dir.join("fleet").display(),
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(
-            &shim,
-            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-        )
-        .unwrap();
+        );
 
         let ran = std::process::Command::new("sh")
             .arg(&shim)
@@ -741,18 +729,10 @@ exit 0
 
         fn new() -> TwoBoxes {
             let dir = crate::testutil::tempdir();
-            let mode = |p: &std::path::Path| {
-                std::fs::set_permissions(
-                    p,
-                    <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-                )
-                .unwrap()
-            };
             std::fs::create_dir_all(dir.join("state")).unwrap();
             std::fs::write(dir.join("state/containers"), "").unwrap();
             std::fs::write(dir.join("state/log"), "").unwrap();
-            std::fs::write(dir.join("docker.real"), FAKE_DOCKER).unwrap();
-            mode(&dir.join("docker.real"));
+            crate::testutil::write_executable(dir.join("docker.real"), FAKE_DOCKER);
             let block = BOX_SESSION_SH
                 .split_once("cat <<'DOCKERSHIM'\n")
                 .and_then(|(_, rest)| rest.split_once("\nDOCKERSHIM"))
@@ -762,16 +742,14 @@ exit 0
                 std::fs::create_dir_all(dir.join(format!("fleet/{name}/tree"))).unwrap();
                 std::fs::create_dir_all(dir.join(format!("home-{name}"))).unwrap();
                 let shim = dir.join(format!("shim-{name}"));
-                std::fs::write(
+                crate::testutil::write_executable(
                     &shim,
                     format!(
                         "#!/bin/sh\nskein_box='{name}'\nskein_docker='{}'\nskein_fleet='{}'\n{block}\n",
                         dir.join("docker.real").display(),
                         dir.join("fleet").display(),
                     ),
-                )
-                .unwrap();
-                mode(&shim);
+                );
             }
             TwoBoxes { dir }
         }

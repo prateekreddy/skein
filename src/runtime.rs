@@ -480,7 +480,6 @@ mod tests {
     /// `--continue` that worked (`;` for `||`), which starts a second claude.
     #[test]
     fn a_failed_continue_says_so_in_the_pane_and_to_the_new_session() {
-        use std::os::unix::fs::PermissionsExt;
         let claude = runtime_adapter("claude").unwrap();
         let run = |continue_fails: bool| -> (String, Vec<Vec<String>>) {
             let dir = crate::testutil::tempdir();
@@ -489,17 +488,11 @@ mod tests {
             std::fs::create_dir_all(&bin).unwrap();
             let log = dir.join("argv");
             let fail = if continue_fails { 1 } else { 0 };
-            std::fs::write(
-                bin.join("claude"),
-                format!(
+            crate::testutil::write_executable(bin.join("claude"), format!(
                     "#!/bin/sh\n{{ for a in \"$@\"; do printf '%s\\n' \"$a\"; done; echo ---; }} >>'{log}'\n\
                      for a in \"$@\"; do [ \"$a\" = --continue ] && exit {fail}; done\nexit 0\n",
                     log = log.display()
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))
-                .unwrap();
+                ));
             let command = guarded_agent_command(
                 "claude",
                 &claude
@@ -1011,7 +1004,6 @@ mod tests {
     /// watcher notices is `tail`'s to decide).
     #[test]
     fn an_agent_whose_session_is_killed_is_recorded_as_closed() {
-        use std::os::unix::fs::PermissionsExt;
         use std::path::Path;
         use std::process::Command;
         use std::time::{Duration, Instant};
@@ -1025,8 +1017,7 @@ mod tests {
         let project = dir.join(".box-script/project");
         let script = |path: &Path, body: &str| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, body).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testutil::write_executable(path, body);
         };
         let probe = fleet.join(".skein/plugin-turn-state/probe");
         script(&probe.join("box-launch.sh"), crate::probes::PROBE_LAUNCH_SH);
@@ -1216,14 +1207,12 @@ mod tests {
     /// shell before it can say `exited`.
     #[test]
     fn a_failed_resume_is_on_the_launch_record_while_the_new_session_runs() {
-        use std::os::unix::fs::PermissionsExt;
         use std::path::Path;
         let dir = crate::testutil::tempdir();
         let dir: &Path = dir.as_ref();
         let script = |path: &Path, body: &str| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, body).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::testutil::write_executable(path, body);
         };
         let probe = dir.join(".box-script/fleet/.skein/plugin-turn-state/probe");
         script(&probe.join("box-launch.sh"), crate::probes::PROBE_LAUNCH_SH);

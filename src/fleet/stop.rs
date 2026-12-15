@@ -818,23 +818,17 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn an_unstamped_anchor_is_refused_even_where_the_boot_id_cannot_be_read() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = crate::testutil::tempdir();
         let bin = (dir.as_ref() as &std::path::Path).join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         // Empty for everything, and `boot_id` is the only thing the lookup `cat`s.
-        std::fs::write(bin.join("cat"), "#!/bin/sh\nexit 0\n").unwrap();
+        crate::testutil::write_executable(bin.join("cat"), "#!/bin/sh\nexit 0\n");
         // Two different namespaces, so the self-namespace guard cannot be what refuses.
-        std::fs::write(
+        crate::testutil::write_executable(
             bin.join("readlink"),
             "#!/bin/sh\ncase \"$1\" in /proc/self/ns/mnt) echo 'mnt:[1]' ;; *) echo 'mnt:[2]' ;; \
              esac\n",
-        )
-        .unwrap();
-        for stub in ["cat", "readlink"] {
-            std::fs::set_permissions(bin.join(stub), std::fs::Permissions::from_mode(0o755))
-                .unwrap();
-        }
+        );
 
         let me = std::process::id();
         let (_, start) = stamp_of(me);

@@ -200,8 +200,6 @@ fn every_sudo_the_launcher_runs_is_non_interactive() {
 /// the only way a timing assertion like this can be trusted.
 #[test]
 fn the_launchers_sudo_never_waits_for_a_password() {
-    use std::os::unix::fs::PermissionsExt;
-
     let scratch = Scratch::temp("skein-sudo-it");
     let body = shell_function(LAUNCHER, "ensure_container_cgroup");
     // That the function still makes sudo calls — and deliberately NOT that they carry `-n`, which
@@ -217,7 +215,7 @@ fn the_launchers_sudo_never_waits_for_a_password() {
     let stub_dir = scratch.path().join("bin");
     fs::create_dir_all(&stub_dir).unwrap();
     let stub = stub_dir.join("sudo");
-    fs::write(
+    crate::common::write_executable(
         &stub,
         // `printf` and not `echo`, because `echo -n` is the shell eating the very flag under test.
         r#"#!/bin/sh
@@ -232,9 +230,7 @@ fi
 read -r _password
 exit 0
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     // ---- the launcher as it stands: every call refuses at once ----
     let log = scratch.path().join("calls.log");

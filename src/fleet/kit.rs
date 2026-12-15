@@ -242,18 +242,13 @@ mod tests {
         //    `the_door_is_a_file_the_install_runs_rather_than_a_passage_of_the_install`'s job.
         let door = root.join(".skein/start-door.sh");
         std::fs::create_dir_all(door.parent().unwrap()).unwrap();
-        std::fs::write(
+        crate::testutil::write_executable(
             &door,
             format!(
                 "#!/usr/bin/env bash\necho opened > {}\n",
                 root.join("ran").display()
             ),
-        )
-        .unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&door, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        );
         let out = run();
         assert!(out.status.success(), "{out:?}");
         assert_eq!(

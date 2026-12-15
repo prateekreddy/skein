@@ -23,9 +23,7 @@ fn install(fleet: &Fleet) -> String {
     for (path, body) in files {
         let path = Path::new(&path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, body).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::common::write_executable(path, body);
     }
     format!(
         "{}/probe",

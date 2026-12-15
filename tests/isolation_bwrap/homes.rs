@@ -111,7 +111,6 @@ const SHARED_BIN: &str = "skein-test-shared-agent";
 
 impl Homes {
     fn make(tag: &str) -> Homes {
-        use std::os::unix::fs::PermissionsExt;
         // `Scratch::boxes`, not `Scratch::temp`, for the reason `Started::make` gives: a fixture
         // under `/tmp` is unreadable from outside a box that binds its own over it.
         let dir = Scratch::boxes(tag);
@@ -126,8 +125,7 @@ impl Homes {
             fs::create_dir_all(p).unwrap();
         }
         let f = shared.join(".local/bin").join(SHARED_BIN);
-        fs::write(&f, "#!/bin/sh\nprintf %s shared\n").unwrap();
-        fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::common::write_executable(&f, "#!/bin/sh\nprintf %s shared\n");
         // A library rather than a binary, because "the tools are not lost" is about the whole 1.1 GB
         // under `~/.local` and not only about what is on PATH.
         fs::write(shared.join(".local/lib/skein-test-pkg/VERSION"), "1.0\n").unwrap();

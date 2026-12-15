@@ -279,19 +279,10 @@ mod tests {
             Some(login) => format!("echo {login}"),
             None => "exit 1".to_string(),
         };
-        std::fs::write(
-            bin.join("gh"),
-            format!(
+        crate::testutil::write_executable(bin.join("gh"), format!(
                 "#!/bin/sh\n[ \"$1 $2\" = \"auth token\" ] || exit 1\necho asked >> '{}'\n{answer}\n",
                 log.display()
-            ),
-        )
-        .unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755))
-                .unwrap();
-        }
+            ));
         let path = std::env::var("PATH").unwrap_or_default();
         env.set("PATH", format!("{}:{path}", bin.display()));
         crate::gitgate::forget_gh_login();

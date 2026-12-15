@@ -35,19 +35,13 @@ fn a_planted_binary_is_not_what_a_fleet_scope_script_runs() {
     let marker = dir.join("planted-ran");
     // The plant. `id` because it is a real command a fleet-scope script would run and a box cannot
     // be stopped from naming; the file records that it was chosen and then answers plausibly.
-    fs::write(
+    crate::common::write_executable(
         bin.join("id"),
         format!(
             "#!/bin/sh\nprintf planted > {}\nexec /usr/bin/id \"$@\"\n",
             marker.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(
-        bin.join("id"),
-        <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-    )
-    .unwrap();
+    );
     // Debian's own `~/.profile`, which is what puts the shared directory at the head of PATH and
     // is seeded into every box by the launcher. Reproduced rather than assumed: the plant is only
     // reachable through a profile, so a test without one would be measuring nothing.
@@ -170,16 +164,10 @@ fn a_planted_nsenter_is_not_what_a_crossing_runs() {
     // fleet scope, and one a box can name without being stopped. It records that it was chosen and
     // then exits quietly rather than running what follows: this test asks which file was picked,
     // and a stand-in that carried the crossing through would be answering a different question.
-    fs::write(
+    crate::common::write_executable(
         bin.join("nsenter"),
         format!("#!/bin/sh\nprintf planted > {}\nexit 0\n", marker.display()),
-    )
-    .unwrap();
-    fs::set_permissions(
-        bin.join("nsenter"),
-        <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-    )
-    .unwrap();
+    );
 
     let _env = common::env_lock();
     let was_home = std::env::var_os("SKEIN_HOME");
@@ -479,12 +467,7 @@ impl Started {
             ("profile", profile_decoy.clone()),
         ] {
             let f = at.join(PROBE_BIN);
-            fs::write(&f, format!("#!/bin/sh\nprintf %s {tag}\n")).unwrap();
-            fs::set_permissions(
-                &f,
-                <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-            )
-            .unwrap();
+            crate::common::write_executable(&f, format!("#!/bin/sh\nprintf %s {tag}\n"));
         }
         fs::write(
             dir.join("profile-d/zz-skein-test.sh"),

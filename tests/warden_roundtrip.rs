@@ -22,10 +22,9 @@ use std::time::{Duration, Instant};
 
 /// An `sbx` that records the argv and the environment it was given, and succeeds.
 fn recording_sbx(dir: &Path, log: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir).unwrap();
     let p = dir.join("sbx");
-    std::fs::write(
+    crate::common::write_executable(
         &p,
         format!(
             "#!/bin/sh\nprintf 'argv %s\\n' \"$*\" >> {log}\n\
@@ -33,9 +32,7 @@ fn recording_sbx(dir: &Path, log: &Path) {
              echo made\nexit 0\n",
             log = log.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 }
 
 /// What the warden is asked for, and the whole of SKEIN-436 in one constant: a port of the OS's
@@ -457,17 +454,14 @@ fn a_forgotten_tunnel_ends_its_ssh_and_a_killed_wardens_ssh_is_ended_by_the_next
     std::fs::create_dir_all(&bin).unwrap();
     let pids = root.join("ssh-pids");
     {
-        use std::os::unix::fs::PermissionsExt;
         let fake = bin.join("ssh");
-        std::fs::write(
+        crate::common::write_executable(
             &fake,
             format!(
                 "#!/bin/sh\necho $$ >> '{}'\nwhile :; do sleep 1; done\n",
                 pids.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
     let built = Command::new("cargo")
         .args([
