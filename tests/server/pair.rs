@@ -8,6 +8,18 @@ use super::*;
 /// Start a server for `machine` in `home`, answering other machines on `machine_port` when it is
 /// given (`127.0.0.1:0` for a port the kernel picks).
 fn machine(home: &Scratch, name: &str, machine_port: Option<&str>) -> (Kid, String) {
+    machine_asking(home, name, machine_port, "127.0.0.1:1")
+}
+
+/// [`machine`], whose warden is at `warden`: where nothing listens, unless the test put a stand-in
+/// there. The host is also where the tunnels to the machines it reaches through SSH listen
+/// (`Route::reach`), which is why a tunnel test names it ([`the_macs_loopback`]).
+fn machine_asking(
+    home: &Scratch,
+    name: &str,
+    machine_port: Option<&str>,
+    warden: &str,
+) -> (Kid, String) {
     let dot = fleet_root_in(home).join(".skein");
     std::fs::create_dir_all(&dot).unwrap();
     // Two servers in one sandbox share a hostname, so each is given the name a person would.
@@ -15,7 +27,7 @@ fn machine(home: &Scratch, name: &str, machine_port: Option<&str>) -> (Kid, Stri
     let mut cmd = skein_server();
     cmd.env("SKEIN_HOME", home.path())
         .env("SKEIN_FLEET_ROOT", fleet_root_in(home))
-        .env("SKEIN_WARDEN", "127.0.0.1:1")
+        .env("SKEIN_WARDEN", warden)
         // A look at each paired machine every second rather than ten (`machine::look`), so a test
         // sees one without waiting the design's cadence.
         .env("SKEIN_MACHINE_LOOK", "1")
@@ -778,17 +790,18 @@ fn paired_machines_pin_each_others_certificate() {
 // ------------------------------------------------------------------------------------------------
 
 /// The stand-in for `ssh -N -L 127.0.0.1:<local>:<to>`: carries each connection on `local` to
-/// `to`, until the flag it returns is set.
-fn forward(local: u16, to: String) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+/// `to`, until the flag it returns is set. It listens on `host`, the Mac as the sandbox reaches it
+/// ([`the_macs_loopback`]), since that is where skein looks for the near end.
+fn forward(host: &str, local: u16, to: String) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
     use std::sync::atomic::{AtomicBool, Ordering};
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     // A forward just stopped lets go of the port within one turn of its loop.
     let deadline = Instant::now() + Duration::from_secs(3);
     let listener = loop {
-        match std::net::TcpListener::bind(("127.0.0.1", local)) {
+        match std::net::TcpListener::bind((host, local)) {
             Ok(l) => break l,
             Err(e) if Instant::now() > deadline => {
-                panic!("the stand-in tunnel could not hold 127.0.0.1:{local}: {e}")
+                panic!("the stand-in tunnel could not hold {host}:{local}: {e}")
             }
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
@@ -819,6 +832,25 @@ fn forward(local: u16, to: String) -> std::sync::Arc<std::sync::atomic::AtomicBo
     stop
 }
 
+/// Where a stand-in warden, and so the tunnels it keeps, answers: the Mac, as the sandbox reaches it
+/// (`Route::reach` is the warden's host and the tunnel's near end).
+///
+/// **Not 127.0.0.1 where another loopback address is routed** (SKEIN-1878). A near end is picked
+/// from 41000-42999 (`machine::tunnel::FIRST_LOCAL`), which on Linux is inside the ephemeral range
+/// (32768-60999), so on 127.0.0.1 it can already be held by a socket of some other test running
+/// beside this one: a server's port-0 listener, or a connection's own end. The stand-in tunnel then
+/// cannot bind, the stand-in warden closes without answering, and the join is refused 409. That is
+/// a collision only the fixture has: the real near end is on the Mac, which is not the sandbox
+/// every other socket here lives in, and macOS's ephemeral range starts at 49152. Every other
+/// socket in these tests is bound to, or connects from, 127.0.0.1, so 127.0.0.2 is the Mac's own
+/// address as the real one is. Where the kernel routes only 127.0.0.1 (macOS), it falls back.
+fn the_macs_loopback() -> &'static str {
+    match std::net::TcpListener::bind("127.0.0.2:0") {
+        Ok(_) => "127.0.0.2",
+        Err(_) => "127.0.0.1",
+    }
+}
+
 /// The near end a tunnel line forwards from, read off the line.
 fn local_port_in(line: &str) -> u16 {
     line.split(['\'', ' '])
@@ -838,7 +870,10 @@ fn local_port_in(line: &str) -> u16 {
 fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     let (mini_home, max_home) = (token_home("ssh-mini"), token_home("ssh-max"));
     let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
-    let (_max, max) = machine(&max_home, "m3-max", None);
+    // No warden listens there, so the person is given the line; it is also where the tunnel's
+    // near end is looked for.
+    let mac = the_macs_loopback();
+    let (_max, max) = machine_asking(&max_home, "m3-max", None, &format!("{mac}:1"));
     let port = machine_port(&mini_home);
     let far = port.rsplit(':').next().unwrap().to_string();
     let typed = format!("ssh://agent@mini-01.example.net/{far}");
@@ -866,7 +901,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
         said["tunnel"]["warden_said"]
             .as_str()
             .unwrap_or("")
-            .contains("127.0.0.1:1"),
+            .contains(&format!("{mac}:1")),
         "the prompt does not say the warden was asked first: {raw}"
     );
     let up = |addr: &str| {
@@ -880,7 +915,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     assert!(!up(&max), "the tunnel read up before anything listened");
 
     // The person runs the line.
-    let tunnel = forward(local, port.clone());
+    let tunnel = forward(mac, local, port.clone());
     assert!(up(&max), "the tunnel did not read up once it was open");
     let (status, raw) = post_json(&max, "/api/machine/pair/join", &ask);
     assert_eq!(status, 200, "{raw}");
@@ -914,7 +949,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     // certificate of its own. The pin refuses it through the tunnel as it would at an address.
     let fake_mini = impostor_of(&mini_home, "ssh-fake-mini");
     let _fake = machine(&fake_mini, "mini-01", Some("127.0.0.1:0"));
-    let _wrong = forward(local, machine_port(&fake_mini));
+    let _wrong = forward(mac, local, machine_port(&fake_mini));
     let (_, rows) = http_get(&max, "/api/machine/tunnels");
     let rows = json_body(&rows);
     assert_eq!(
@@ -951,7 +986,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
         prompt["warden_said"]
             .as_str()
             .unwrap_or("")
-            .contains("127.0.0.1:1"),
+            .contains(&format!("{mac}:1")),
         "the prompt does not say the warden was asked first: {gone}"
     );
 }
@@ -969,7 +1004,8 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
     let far = port.rsplit(':').next().unwrap().to_string();
 
     let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let warden = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mac = the_macs_loopback();
+    let warden = std::net::TcpListener::bind((mac, 0)).unwrap();
     let warden_port = warden.local_addr().unwrap().port();
     {
         let asked = asked.clone();
@@ -1031,7 +1067,7 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
                                 std::thread::sleep(Duration::from_millis(200));
                             }
                         } else {
-                            kept.insert(local, forward(local, to.clone()));
+                            kept.insert(local, forward(mac, local, to.clone()));
                         }
                     }
                 }
@@ -1051,7 +1087,7 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
     let mut cmd = skein_server();
     cmd.env("SKEIN_HOME", max_home.path())
         .env("SKEIN_FLEET_ROOT", fleet_root_in(&max_home))
-        .env("SKEIN_WARDEN", format!("127.0.0.1:{warden_port}"))
+        .env("SKEIN_WARDEN", format!("{mac}:{warden_port}"))
         .env_remove("SKEIN_SHARED")
         .env_remove("SKEIN_MACHINE_ADDR")
         .stdout(Stdio::null())
@@ -1133,7 +1169,7 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
         "the forget did not say the tunnel was ended: {gone}"
     );
     assert!(
-        TcpStream::connect(("127.0.0.1", local as u16)).is_err(),
+        TcpStream::connect((mac, local as u16)).is_err(),
         "something still listens at the tunnel's near end"
     );
 }
