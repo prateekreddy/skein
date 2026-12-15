@@ -65,13 +65,15 @@ async function makeFixture() {
   fs.symlinkSync(path.join(ws, "docs"), path.join(ws, "linked"));  // a symlink to a directory
   const bare = path.join(root, "bare-clone");
   fs.mkdirSync(bare, { recursive: true });
-  // In the repo's store, the only place a registry row is read from (SKEIN-1950). `STOPPED` is in
-  // no repo, and its row is still found there: the board reads every repo's store for it.
+  // The repo's store (SKEIN-1950), which `repos.json` below names. Each box's registry entry is in
+  // its own reports under the fleet root (SKEIN-1948), `STOPPED`'s included: the board lists every
+  // box that has reports, whichever repo it is in.
   fs.mkdirSync(path.join(root, "store"), { recursive: true });
-  fs.writeFileSync(path.join(root, "store", "sandboxes.json"), JSON.stringify({
-    [BOX]: { branch: "main", dir: ws, lastSeen: new Date().toISOString(), status: "" },
-    [STOPPED]: { branch: "master", dir: bare, lastSeen: new Date().toISOString(), status: "" },
-  }));
+  for (const [name, entry] of [[BOX, { branch: "main", dir: ws }], [STOPPED, { branch: "master", dir: bare }]]) {
+    const reports = path.join(root, "fleet", ".skein", "reports", name);
+    fs.mkdirSync(reports, { recursive: true });
+    fs.writeFileSync(path.join(reports, "registry.json"), JSON.stringify({ ...entry, lastSeen: new Date().toISOString() }));
+  }
   // Stand-in for sbx: the cockpit asks it for the fleet, and must never reach the real one.
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);

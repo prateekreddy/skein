@@ -60,14 +60,12 @@ cfile="$dir/turn.agents"   # in-flight sub-agent counter (parallel Tasks → may
 # Heartbeat before any real work: one appended line proves the hook fired, so a box whose probes
 # are broken (store not linked, jq missing, script failing) is distinguishable from a box that's
 # merely quiet. Rotated at ~256KB (keep the newest half) so a long-lived box can't grow it forever.
-hl="$store/hook-log"
-if mkdir -p "$hl" 2>/dev/null; then
-  hf="$hl/$vmid.jsonl"
-  printf '{"ts":"%s","script":"box-status","event":"%s","ok":true}\n' "$ts" "$mode" >>"$hf" 2>/dev/null || true
-  if [ "$(wc -c <"$hf" 2>/dev/null || echo 0)" -gt 262144 ]; then
-    n="$(wc -l <"$hf" 2>/dev/null || echo 0)"
-    tail -n "$((n / 2))" "$hf" >"$hf.tmp" 2>/dev/null && mv "$hf.tmp" "$hf" 2>/dev/null || rm -f "$hf.tmp" 2>/dev/null
-  fi
+# In the box's own reports, so no other box can make this one's hooks look wired (SKEIN-1948).
+hf="$dir/hook-log.jsonl"
+printf '{"ts":"%s","script":"box-status","event":"%s","ok":true}\n' "$ts" "$mode" >>"$hf" 2>/dev/null || true
+if [ "$(wc -c <"$hf" 2>/dev/null || echo 0)" -gt 262144 ]; then
+  n="$(wc -l <"$hf" 2>/dev/null || echo 0)"
+  tail -n "$((n / 2))" "$hf" >"$hf.tmp" 2>/dev/null && mv "$hf.tmp" "$hf" 2>/dev/null || rm -f "$hf.tmp" 2>/dev/null
 fi
 
 # Adjust the counter under a lock so parallel Task/SubagentStop hooks don't clobber it.
@@ -99,32 +97,32 @@ field() {
   command -v jq >/dev/null 2>&1 && printf '%s' "$payload" | jq -r --arg k "$1" '.[$k] // ""' 2>/dev/null || true
 }
 
-# Refresh this box's branch in the shared registry (sandboxes.json) on every turn boundary. Without
-# this, the board's branch column is whatever sandbox-bootstrap.sh captured once at SessionStart (or
-# the launch spec, captured once at creation) — stale the instant a box does its own `git checkout`
-# mid-session (e.g. branch-per-slice work). Shares sandbox-bootstrap.sh's exact lock file and merge
-# style so a concurrent registration write can't race this update. No stdout; fail-soft.
+# Refresh this box's branch in its registry entry, its own reports' `registry.json` (SKEIN-1948), on
+# every turn boundary. Without this, the board's branch column is whatever sandbox-bootstrap.sh
+# captured once at SessionStart (or the launch spec, captured once at creation) — stale the instant a
+# box does its own `git checkout` mid-session (e.g. branch-per-slice work). Shares
+# sandbox-bootstrap.sh's lock file and merge style so a concurrent registration write can't race
+# this update. No stdout; fail-soft.
 refresh_branch() {
   command -v jq >/dev/null 2>&1 || return 0
   local b reg
   b="$(git -C "$root" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
   [ -n "$b" ] && [ "$b" != "HEAD" ] || return 0
-  reg="$store/sandboxes.json"
+  reg="$dir/registry.json"
   (
     flock -w 5 9 || exit 0
     [ -s "$reg" ] || echo '{}' >"$reg"
-    # mktemp in the registry's OWN directory: a temp under $TMPDIR (in-guest) makes the mv a
-    # cross-device copy-then-unlink — NOT atomic — and the host reads this file every 2s; a reader
-    # mid-copy sees a torn registry. Same-dir rename is atomic (matches write_status below and the
-    # host's write_atomic).
-    tmp="$(mktemp "$store/.sbxreg.XXXXXX")" || exit 0
-    # also stamp lastSeen: without it the registry's timestamp is frozen at SessionStart, so the
+    # mktemp beside the entry: a temp under $TMPDIR (in-guest) makes the mv a cross-device
+    # copy-then-unlink — NOT atomic — and the host reads this file every 2s; a reader mid-copy sees
+    # a torn entry. Same-dir rename is atomic (matches write_status below and the host's
+    # write_atomic).
+    tmp="$(mktemp "$dir/.reg.XXXXXX")" || exit 0
+    # also stamp lastSeen: without it the entry's timestamp is frozen at SessionStart, so the
     # board's age column reads hours-old on an actively working box whenever the status file is
     # missing — exactly when hooks are already in trouble, compounding the confusion.
-    if jq --arg v "$vmid" --arg b "$b" --arg t "$ts" \
-          '.[$v] = ((.[$v] // {}) + {branch:$b, lastSeen:$t})' \
+    if jq --arg b "$b" --arg t "$ts" '. + {branch:$b, lastSeen:$t}' \
           "$reg" >"$tmp" 2>/dev/null; then mv "$tmp" "$reg"; else rm -f "$tmp"; fi
-  ) 9>"$store/.sandboxes.lock" 2>/dev/null || true
+  ) 9>"$dir/registry.lock" 2>/dev/null || true
 }
 
 # Record when this turn started (epoch seconds), so box-token-usage.sh can compute wall-clock turn

@@ -917,12 +917,10 @@ pub fn hook_health(name: &str, running: bool) -> &'static str {
         return "misfiled";
     }
     // Silence alone is normal between lifecycle events; nothing ever having been written is not.
-    if !store
-        .join("hook-log")
-        .join(format!("{name}.jsonl"))
-        .exists()
-        && !crate::reports::report(name, crate::reports::TURN).exists()
-    {
+    // Both in the box's own reports, so no other box can make this one's hooks look wired
+    // (SKEIN-1948): the heartbeat was in the repo's store, which every box of the repo can write.
+    use crate::reports::{report, HOOK_LOG, TURN};
+    if !report(name, HOOK_LOG).exists() && !report(name, TURN).exists() {
         return "never";
     }
     if probe_is_stale(&store, name) {
@@ -1195,10 +1193,13 @@ mod tests {
         let work = dir.join("work");
         fs::create_dir_all(work.join(".skein")).unwrap();
         let reg = dir.join("sandboxes.json");
+        fs::write(&reg, "{}").unwrap();
+        // Where the box's checkout is, in its own registry entry (SKEIN-1948).
+        fs::create_dir_all(crate::reports::box_reports_dir("thing-x")).unwrap();
         fs::write(
-            &reg,
+            crate::reports::report("thing-x", crate::reports::REGISTRY),
             format!(
-                r#"{{"thing-x":{{"branch":"x","dir":"{}","lastSeen":"","status":""}}}}"#,
+                r#"{{"branch":"x","dir":"{}","lastSeen":""}}"#,
                 work.display()
             ),
         )

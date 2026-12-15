@@ -12,7 +12,7 @@
 #                         (the payload's `message` text).
 # Writes <fleet root>/.skein/reports/<box>/session.json = {"ts":..,"kind":"stop"|"notification","lastMessage":..,"prompt":..}
 # (the schema session_signal() in lib.rs deserializes). Fail-soft, never blocks the turn, and prints
-# NOTHING to stdout. Also appends one heartbeat line to <store>/hook-log/<vmid>.jsonl FIRST, so a
+# NOTHING to stdout. Also appends one heartbeat line to its reports' hook-log.jsonl FIRST, so a
 # box whose hooks are broken is distinguishable from a box with nothing to say (see hook_health).
 set -uo pipefail
 
@@ -33,11 +33,11 @@ vmid="$(skein_box_name)" || exit 0
 ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?')"
 
 # Heartbeat before anything can fail: proof the hook fired at all. Rotated crudely at ~256KB so a
-# long-lived box can't grow it unbounded (keep the newest half).
+# long-lived box can't grow it unbounded (keep the newest half). In the box's own reports, so no
+# other box can make this one's hooks look wired (SKEIN-1948).
 beat() {
-  local hl="$store/hook-log" f line
-  mkdir -p "$hl" 2>/dev/null || return 0
-  f="$hl/$vmid.jsonl"
+  local f line
+  f="$(skein_box_reports)/hook-log.jsonl" || return 0
   printf '{"ts":"%s","script":"box-session","event":"%s","ok":%s}\n' "$ts" "$mode" "${1:-true}" >>"$f" 2>/dev/null || true
   if [ "$(wc -c <"$f" 2>/dev/null || echo 0)" -gt 262144 ]; then
     line="$(wc -l <"$f" 2>/dev/null || echo 0)"

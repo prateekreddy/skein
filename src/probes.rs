@@ -1857,12 +1857,6 @@ mod tests {
         ensure_store(&store).unwrap();
         let script = store.join("skein").join("bin").join("box-status.sh");
         let project_dir = checkout_linked_to(&store);
-        // Each box's own reports, made as the launcher makes them (SKEIN-1896), under the fleet
-        // root `box_shell` hands the script; none for the sandbox, which is no box.
-        let reports = store_tmp.join(".box-script/fleet/.skein/reports");
-        for name in ["alpha", "beta"] {
-            fs::create_dir_all(reports.join(name)).unwrap();
-        }
 
         let report = |box_name: &str, mode: &str| {
             let out = box_shell(&store_tmp)
@@ -1879,6 +1873,12 @@ mod tests {
             // A UserPromptSubmit hook's stdout is injected into the prompt, so it must stay empty.
             assert!(out.stdout.is_empty(), "{box_name} {mode} wrote to stdout");
         };
+        // Each box's own reports, which the launcher makes and the probe never does (SKEIN-1896),
+        // under the fleet root `box_shell` gives the script.
+        let reports = store_tmp.join(".box-script/fleet/.skein/reports");
+        for name in ["alpha", "beta"] {
+            fs::create_dir_all(reports.join(name)).unwrap();
+        }
         report("alpha", "working");
         report("beta", "waiting");
 
@@ -1892,18 +1892,15 @@ mod tests {
         assert_eq!(status("alpha")["status"], "working");
         assert_eq!(status("beta")["status"], "waiting");
         assert!(
-            !store.join("status").join("skein-fleet.json").exists()
-                && !reports.join("skein-fleet").exists(),
+            !reports.join("skein-fleet").exists(),
             "a box must never report under the name of the sandbox holding it"
         );
         // The heartbeat is per box too: hook health that pools every box into one log cannot say
-        // WHICH box's probes have gone quiet, which is the only question it is asked.
+        // WHICH box's probes have gone quiet, which is the only question it is asked. In each
+        // box's own reports, where no other box can write it (SKEIN-1948).
         for name in ["alpha", "beta"] {
             assert!(
-                store
-                    .join("hook-log")
-                    .join(format!("{name}.jsonl"))
-                    .exists(),
+                reports.join(name).join("hook-log.jsonl").exists(),
                 "{name} left no heartbeat"
             );
         }
@@ -1927,8 +1924,7 @@ mod tests {
             .expect("run box-status.sh");
         assert!(out.status.success());
         assert!(
-            !store.join("status").join("old-style-box.json").exists()
-                && !elsewhere.join(".skein/reports/old-style-box").exists(),
+            !store.join("status").join("old-style-box.json").exists(),
             "a process with no SKEIN_BOX reported under the sandbox's name"
         );
         std::env::remove_var("SKEIN_HOME");
@@ -1986,10 +1982,6 @@ mod tests {
         std::env::set_var("SKEIN_FLEET_ROOT", &fleet_root);
         let vm_root = home.join("no-fleet-here");
         fs::create_dir_all(&vm_root).unwrap();
-        // `alpha`'s own reports, which the launcher makes (SKEIN-1896): the turn-state, session
-        // and task probes write there and not in the store, so it is watched beside the store.
-        let reports = fleet_root.join(".skein").join("reports");
-        fs::create_dir_all(reports.join("alpha")).unwrap();
 
         // What each script needs in order to have something to say. A probe that exits early
         // because its input was missing would pass every assertion below without ever reaching the
@@ -2067,13 +2059,6 @@ mod tests {
             out
         }
 
-        // The store and every box's reports, which together are everything a probe writes.
-        let snapshot = || {
-            let mut all = files(&store);
-            all.extend(files(&reports));
-            all
-        };
-
         let run = |script: &str,
                    args: &[&str],
                    stdin: &str,
@@ -2138,7 +2123,7 @@ mod tests {
                 }
                 let rel = p
                     .strip_prefix(&store)
-                    .or_else(|_| p.strip_prefix(&reports))
+                    .or_else(|_| p.strip_prefix(&fleet_root))
                     .unwrap_or(p)
                     .to_string_lossy();
                 assert!(
@@ -2171,13 +2156,22 @@ mod tests {
             }
         };
 
+        // What a probe writes: the store, and since SKEIN-1896 and SKEIN-1948 the box's own reports,
+        // which the launcher makes for `alpha` and nobody else.
+        let reports = fleet_root.join(".skein").join("reports");
+        fs::create_dir_all(reports.join("alpha")).unwrap();
+        let written = || {
+            let mut all = files(&store);
+            all.extend(files(&reports));
+            all
+        };
         for (script, args, stdin) in probes {
             // A fresh pending brief per pass, since box-handoff.sh consumes the one it finds.
             for p in &seeded {
                 fs::write(p, "brief\n").unwrap();
             }
             // 1. The box says who it is. It writes, and under its own name.
-            let before = snapshot();
+            let before = written();
             let out = run(
                 script,
                 args,
@@ -2187,7 +2181,7 @@ mod tests {
                 &fleet_root,
             );
             assert!(out.status.success(), "{script}: {out:?}");
-            let after = snapshot();
+            let after = written();
             assert!(
                 after != before,
                 "{script} wrote nothing at all, so this test is not exercising it"
@@ -2196,10 +2190,10 @@ mod tests {
 
             // 2. A shared sandbox with no SKEIN_BOX: the old chain wrote `skein-fleet.*` here, on
             //    top of whatever already owned that name. Nothing at all is written now.
-            let before = snapshot();
+            let before = written();
             let out = run(script, args, stdin, None, "skein-fleet", &fleet_root);
             assert!(out.status.success(), "{script}: {out:?}");
-            let after = snapshot();
+            let after = written();
             no_sandbox_named(&after, script, "skein-fleet");
             if *script != "sandbox-bootstrap.sh" {
                 // sandbox-bootstrap.sh is the exception and says so in its own comment: most of
@@ -2215,10 +2209,10 @@ mod tests {
 
             // 3. No SKEIN_BOX and no launcher in this sandbox. Fails if box-self.sh's per-VM arm
             //    is put back: the script files under `old-style-box`, the sandbox's name.
-            let before = snapshot();
+            let before = written();
             let out = run(script, args, stdin, None, "old-style-box", &vm_root);
             assert!(out.status.success(), "{script}: {out:?}");
-            let after = snapshot();
+            let after = written();
             no_sandbox_named(&after, script, "old-style-box");
             if *script != "sandbox-bootstrap.sh" {
                 assert_eq!(
@@ -2281,11 +2275,11 @@ mod tests {
                 .unwrap_or_default()
                 .to_string()
         };
-        for file in ["turn.json", "session.json", "task.json"] {
+        for kind in ["turn.json", "session.json", "task.json"] {
             assert_eq!(
-                claims(file, "alpha"),
+                claims(kind, "alpha"),
                 "alpha",
-                "alpha's {file} does not say whose it is, so the directory is a claim nothing \
+                "alpha's {kind} does not say whose it is, so the directory is a claim nothing \
                  can check"
             );
         }
@@ -2589,6 +2583,10 @@ mod tests {
         ensure_store(&store).unwrap();
         fs::create_dir_all(tree.join(".claude")).unwrap();
         std::os::unix::fs::symlink(store.join("skein"), tree.join(".claude/skein")).unwrap();
+        // The box's own reports, which the launcher makes, under the fleet root `box_shell` gives
+        // the script: where the badge goes (SKEIN-1948).
+        let reports = home.join(".box-script/fleet/.skein/reports/b1");
+        fs::create_dir_all(&reports).unwrap();
         let out = box_shell(&home)
             .arg(store.join("skein").join("bin").join("box-diff.sh"))
             .env("SKEIN_BOX", "b1")
@@ -2597,17 +2595,16 @@ mod tests {
             .expect("run box-diff.sh");
         assert!(out.status.success());
         let stat: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(store.join("diffs").join("b1.json")).unwrap())
-                .unwrap();
+            serde_json::from_str(&fs::read_to_string(reports.join("diff.json")).unwrap()).unwrap();
         assert_eq!(
             stat["files"], 1,
             "only the box's own file, not develop's two: {stat}"
         );
         // The shortstat is all it writes: the patch and the commit list had no reader (SKEIN-1803).
-        for gone in ["b1.patch", "b1.commits"] {
+        for gone in ["diffs/b1.patch", "diffs/b1.commits", "diffs/b1.json"] {
             assert!(
-                !store.join("diffs").join(gone).exists(),
-                "box-diff.sh still writes {gone}, which nothing reads"
+                !store.join(gone).exists(),
+                "box-diff.sh still writes {gone} into the store, which nothing reads"
             );
         }
     }
@@ -2641,9 +2638,6 @@ mod tests {
         let store = root.join(".claude");
         ensure_probe_in(&store).expect("scaffold the store");
         let tree = checkout_linked_to(&store);
-        // The box's own reports, made as the launcher makes them (SKEIN-1896).
-        let turn = crate::reports::report("example", crate::reports::TURN);
-        fs::create_dir_all(turn.parent().unwrap()).unwrap();
         let installed = plugin_install_under(&fleet_root);
         for (path, body) in &installed {
             let path = Path::new(path);
@@ -2691,6 +2685,9 @@ mod tests {
                     .expect("bash");
                 assert!(out.status.success(), "{command}: {out:?}");
             };
+            // Into the box's own reports, which the launcher makes (SKEIN-1896).
+            let turn = crate::reports::report("example", crate::reports::TURN);
+            fs::create_dir_all(turn.parent().unwrap()).unwrap();
             let status = || {
                 let text = fs::read_to_string(&turn)
                     .unwrap_or_else(|e| panic!("{path}'s hook wrote no state: {e}"));

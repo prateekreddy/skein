@@ -87,20 +87,26 @@ fn counting_path(dir: &Path, real_path: &str) {
     }
 }
 
+/// Every box's registry entry, in its own reports under the fleet root (SKEIN-1948), and an empty
+/// store registry at `path`, which is no longer read for them.
 fn registry(path: &Path, branch_known: bool) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let rows: Vec<String> = (0..BOXES)
-        .map(|i| {
+    fs::write(path, "{}").unwrap();
+    for i in 0..BOXES {
+        let name = format!("cost-{i}");
+        fs::create_dir_all(skein::reports::box_reports_dir(&name)).unwrap();
+        fs::write(
+            skein::reports::report(&name, skein::reports::REGISTRY),
             format!(
-                r#""cost-{i}":{{"branch":"{b}","dir":"/nowhere/{i}","lastSeen":"{now}","status":""}}"#,
+                r#"{{"branch":"{b}","dir":"/nowhere/{i}","lastSeen":"{now}"}}"#,
                 b = if branch_known { "feat/x" } else { "" }
-            )
-        })
-        .collect();
-    fs::write(path, format!("{{{}}}", rows.join(","))).unwrap();
+            ),
+        )
+        .unwrap();
+    }
 }
 
 /// The signals a cold board tick pays for, named so the arithmetic is over a list somebody can

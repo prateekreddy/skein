@@ -257,13 +257,16 @@ depends_on = ["util"]
 depends_on = ["fence", "util"]
 
 [current.diff]
-# `boxfile` for the shortstat the box wrote into the store (SKEIN-1257). `source`, `answer` and
-# `repos` went with the Diff tab (SKEIN-1735): what is left is the unpushed count and the diffstat.
-depends_on = ["boxfile", "place", "registry", "sbx", "util"]
+# `boxfile` for the shortstat the box wrote (SKEIN-1257), and `reports` for where: its own reports,
+# not the store (SKEIN-1948), which is also why `registry` went. `source`, `answer` and `repos`
+# went with the Diff tab (SKEIN-1735): what is left is the unpushed count and the diffstat.
+depends_on = ["boxfile", "place", "reports", "sbx", "util"]
 
 [current.digest]
-# `boxfile` for the journal and commit list, both written by the box (SKEIN-1257).
-depends_on = ["boxfile", "registry", "sbx", "util"]
+# `boxfile` for the journal and commit list, both written by the box (SKEIN-1257). `reports` for
+# the journal's copy, in the box's own reports rather than the store (SKEIN-1948), which is also
+# why `registry` went.
+depends_on = ["boxfile", "reports", "sbx", "util"]
 
 [current.diskask]
 # A box's ask for a bigger disk allowance (SKEIN-1425). `outbox` for the `disk` envelope the tool
@@ -635,7 +638,9 @@ depends_on = ["kit", "registry", "reports", "repos", "runtime", "tracking", "uti
 depends_on = ["asks", "board", "box_rules", "ci", "diskask", "gitgate", "health", "outbox", "permask", "place", "reply", "substrate"]
 
 [current.registry]
-depends_on = ["mailbox", "repos", "sbx", "util"]
+# `reports` and `boxfile` for each box's entry, in its own reports and written by the box
+# (SKEIN-1948); `mailbox` went with the store's `sandboxes.json`, which skein no longer reads.
+depends_on = ["boxfile", "reports", "repos", "sbx", "util"]
 
 [current.repos]
 # `deployment` and `gitgate` both left with the fleet-wide GitHub secret (architecture §13a). The
