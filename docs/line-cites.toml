@@ -1657,11 +1657,11 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "pub fn view_path(state: &Path) -> PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:1106"]
+["src/jobs.rs:1107"]
 line = "pub fn schedule("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:2162"]
+["src/jobs.rs:2163"]
 line = "pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -1951,7 +1951,7 @@ cited_by = ["docs/architecture.md"]
 line = "LaunchEvent::Exited(0) => format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/store/sandbox-bootstrap.sh:170"]
+["src/store/sandbox-bootstrap.sh:177"]
 line = "if [ -n \"$wanted\" ] && [ \"$wanted\" != \"$(cat \"$marker\" 2>/dev/null || true)\" ] \\"
 cited_by = ["docs/decisions/harness-as-a-plugin.md"]
 
@@ -2018,11 +2018,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"the gateway at {base} could not be reached ({})\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/update.rs:496"]
+["src/update.rs:501"]
 line = "if sandbox.is_empty() || !believed_running() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/update.rs:758"]
+["src/update.rs:763"]
 line = "if sandbox.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2046,7 +2046,7 @@ cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 line = "pub(crate) fn invalidate(&self) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/util.rs:1757"]
+["src/util.rs:1764"]
 line = "\"invalid box name {name:?}: a box name is at most 128 letters, digits, `.`, `_` and `-`, \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2206,41 +2206,41 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "\"{} holds a half-finished move, so it is not a whole installation. Nothing was \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:555"]
+["src/warden_client.rs:561"]
 line = "\"ports\".to_string(),"
 window = "let argv = vec![\u000b\"ports\".to_string(),\u000bsandbox.to_string(),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:1161"]
+["src/warden_client.rs:1167"]
 line = "pub struct Prompt {"
 cited_by = ["docs/decisions/install-is-one-sandbox-command.md", "docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1189"]
+["src/warden_client.rs:1195"]
 line = "said.push_str(&format!(\"\\n\\nThe warden was asked first: {warden}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:1207"]
+["src/warden_client.rs:1213"]
 line = "/// **The rule**: for each privileged act, a warden that has that capability performs it; otherwise"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1216"]
+["src/warden_client.rs:1222"]
 line = "/// **Selection is detection, not configuration.** There is no setting and no first-run question: a"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1238"]
+["src/warden_client.rs:1244"]
 line = "pub fn perform(act: &Act) -> Performed {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1256"]
+["src/warden_client.rs:1262"]
 line = "Some(false) => {"
 distant = "the `Some(false)` arm inside `perform_through`, whose `fn` line is at :1243 (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:1320"]
+["src/warden_client.rs:1326"]
 line = "&[(\"DOCKER_SANDBOXES_ROOT_SIZE\".into(), \"200g\".into())]"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/warden_client.rs:1955"]
+["src/warden_client.rs:1960"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 

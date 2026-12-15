@@ -4,7 +4,7 @@
 #
 # It runs INSIDE the box, as the box's uid, and its whole reach is the box's own reach. It holds no
 # token and opens no socket: it reads a handful of files, writes into the box's own request
-# drop-boxes, and answers on stdin/stdout. Three tools read:
+# drop-boxes, and answers on stdin/stdout. Four tools read:
 #
 #   skein_resources   what this box is using and what skein asks it to give back: the box's signal
 #                     file, `$SKEIN_STATE/signals/resources.json`, as skein wrote it. With `by`, also
@@ -20,6 +20,11 @@
 #                     too, after a removal.
 #   skein_top         the old name of `skein_resources` with `by` (SKEIN-1611): the same listing on
 #                     its own, and a line pointing at the new name. It answers for one release.
+#   skein_repo        this box's repo's boxes, each with its worktrees and their branches, lane
+#                     items and state, its jobs and their place in the queue, its CPU and its disk
+#                     against its allowance (SKEIN-1390): `$SKEIN_STATE/signals/repo.json`, as skein
+#                     wrote it. Never another repo's boxes: skein writes into each box the view of
+#                     its own repo only (`resource_signal::repo_view`).
 #   skein_requests    the box's own package, git-write and disk requests and questions, and the
 #                     owner's answers. `skein-mcp requests` answers the same on the command line, which is
 #                     how the hooks module's band and compaction keeper read it (SKEIN-1362,
@@ -146,6 +151,35 @@ def read_signals():
         return {"error": "no-signal-file", "path": path}
     except ValueError:
         return {"error": "unreadable-signal-file", "path": path}
+
+
+# The format `resource_signal::repo_view::SCHEMA` writes. A newer file is refused, not misread.
+REPO_VIEW_SCHEMA = 1
+
+
+def repo_view(_args):
+    """`skein_repo`: the repo view skein wrote into this box's read-only state directory, whole."""
+    state = os.environ.get("SKEIN_STATE", "")
+    if not state:
+        return {"error": "no-state", "state": None}
+    path = os.path.join(state, "signals", "repo.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            view = json.load(f)
+    except FileNotFoundError:
+        return reply({"error": "no-repo-view", "path": path},
+                     "skein: no view of this box's repo yet. skein writes one each minute into "
+                     "every box of a repo it knows; a box in no repo gets none.")
+    except (OSError, ValueError):
+        return {"error": "unreadable-repo-view", "path": path}
+    schema = view.get("schema") if isinstance(view, dict) else None
+    if not isinstance(schema, int) or isinstance(schema, bool) or schema < 1:
+        return {"error": "unreadable-repo-view", "path": path}
+    if schema > REPO_VIEW_SCHEMA:
+        return reply({"error": "newer-schema", "schema": schema},
+                     "skein: the repo view was written by a newer skein (schema %d; this one reads "
+                     "%d). It is read again after this box restarts." % (schema, REPO_VIEW_SCHEMA))
+    return view
 
 
 def resources(args):
@@ -2366,6 +2400,17 @@ TOOLS = [
         "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False},
     },
     {
+        "name": "skein_repo",
+        "description": "Every box of this box's repo, as skein sees them from outside, read-only: "
+        "whether each runs, its CPU and its disk against its allowance, its checkout and worktrees "
+        "with each one's branch, the tracker item of a lane skein_lane made, and its state "
+        "(job-running, job-waiting, in-use, idle, box-stopped), and its skein-jobs with their "
+        "place in the queue. Written each minute; boxes of other repos are never in it. Whether a "
+        "lane is writing, reviewing or waiting for CI is not in it.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
         "name": "skein_requests",
         "description": "This box's own package, repository-write and disk requests and questions, "
         "and the owner's answer to each, from the inbox only the owner can write. A filled browser "
@@ -2468,6 +2513,7 @@ HANDLERS = {
     "skein_resources": resources,
     "skein_top": old_top,
     "skein_clean": clean,
+    "skein_repo": repo_view,
     "skein_requests": requests,
     "skein_request_package": request_package,
     "skein_request_write": request_write,

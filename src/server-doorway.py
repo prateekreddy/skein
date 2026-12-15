@@ -272,6 +272,18 @@ def release(skein_dir: str, link: str):
     return os.path.basename(real), build or os.path.basename(real), os.path.exists(os.path.join(real, "answered"))
 
 
+# The release bootstrap.sh makes of an install from before releases were kept. Its build has no
+# revision, so a sentence that names the build before in a slot names this one in words instead.
+BEFORE_RELEASES = "before-releases"
+
+
+def the_build_before(old) -> str:
+    """How a log line names the build `previous` holds: its revision, or what it is when it has none."""
+    if old[0] == BEFORE_RELEASES:
+        return "the build that was installed before it"
+    return f"the previous build, {old[1]},"
+
+
 def relink(skein_dir: str, link: str, target: str) -> None:
     """Point `link` at `target` in one rename, the way bootstrap.sh's `relink` does."""
     path = os.path.join(skein_dir, link)
@@ -473,7 +485,7 @@ def start_with_fallback(door: socket.socket, server: str, port: int, state: dict
     old = release(skein_dir, "previous")
     if old is not None and old[0] != new[0]:
         swap(skein_dir)
-        sys.stderr.write(f"server-doorway: starting the previous build, {old[1]}, in its place\n")
+        sys.stderr.write(f"server-doorway: starting {the_build_before(old)} in its place\n")
         state["child"] = spawn(door, server)
         why_old = answers(state, port)
         if why_old is None:
@@ -486,7 +498,7 @@ def start_with_fallback(door: socket.socket, server: str, port: int, state: dict
             return True
         if why_old == "reload":
             return False
-        sys.stderr.write(f"server-doorway: the previous build, {old[1]}, did not answer either: {why_old}\n")
+        sys.stderr.write(f"server-doorway: {the_build_before(old)} did not answer either: {why_old}\n")
         failures.append((old[1], why_old))
         # Put back as the install left them, so the retry tries the new build first again.
         swap(skein_dir)

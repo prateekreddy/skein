@@ -764,6 +764,32 @@ fn resources_returns_the_signal_file() {
     assert_eq!(got["error"], "no-signal-file", "{got}");
 }
 
+/// **`skein_repo` is the repo view skein wrote into the box's own state, whole** (SKEIN-1390).
+///
+/// What would make it fail: the tool reading anywhere but `$SKEIN_STATE/signals/repo.json` (the
+/// repo's store, which every box of the repo can write, among them), rewriting what it read, or
+/// answering a view from a newer skein as if it understood it.
+#[test]
+fn repo_returns_the_view_skein_wrote() {
+    let b = Box_::new("skein-tools-it-repo");
+    let got = b.call("example", "skein_repo", json!({}));
+    assert_eq!(got["error"], "no-repo-view", "{got}");
+    let file = json!({"schema":1,"at":"2026-12-15T10:00:00Z","repo":"web","box":"example",
+                      "boxes":[{"name":"example","running":true,"cpu_cores":1.5,
+                                "disk_mb":900,"disk_limit_mb":10240,
+                                "worktrees":[{"path":"/boxes/example/tree","main":true,
+                                              "branch":"master","state":"idle"}],
+                                "jobs":[]}]});
+    b.put("state/signals/repo.json", &file.to_string());
+    assert_eq!(b.call("example", "skein_repo", json!({})), file);
+    b.put(
+        "state/signals/repo.json",
+        &json!({"schema": 2, "boxes": []}).to_string(),
+    );
+    let got = b.call("example", "skein_repo", json!({}));
+    assert_eq!(got["error"], "newer-schema", "{got}");
+}
+
 /// **`skein_resources` with `by` is the signal file and, under `top`, the box's largest users of
 /// it** (SKEIN-1611): one tool says what the box is using and what it is asked to give back.
 ///
@@ -861,6 +887,7 @@ fn it_speaks_mcp_over_stdio() {
             "skein_resources",
             "skein_top",
             "skein_clean",
+            "skein_repo",
             "skein_requests",
             "skein_request_package",
             "skein_request_write",

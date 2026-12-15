@@ -1510,6 +1510,9 @@ fn a_crossing_into_a_box_with_no_model_scratch_set_has_none() {
 #[test]
 fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
     use std::os::unix::fs::PermissionsExt;
+    // Every `git` below reads `$HOME/.gitconfig` and `$XDG_CONFIG_HOME/git/config`, which twenty
+    // tests in this binary pin for as long as they hold this lock (SKEIN-1868).
+    let _env = env_lock();
     let launcher =
         fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh"))
             .unwrap();

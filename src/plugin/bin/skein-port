@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+# skein-port: the port this box should start a server on, so two boxes never share one (SKEIN-1872).
+#
+#   skein-port <port>        prints the port to use: <port> itself, or the next one no box holds
+#
+# **Why it is needed.** Every box runs in the fleet's one network namespace: the launcher's bwrap
+# passes no `--unshare-net` (`exec bwrap` at the foot of `src/box-session.sh`, architecture §9.1).
+# So a fixed default such as Vite's 4173 is one port for the whole fleet, and a test runner that
+# reuses a server it finds there (Playwright's `reuseExistingServer`) tests another box's code
+# without a word.
+#
+# **A claim is a file in this box's own jobs drop-box**, `<fleet root>/.skein/jobs/requests/<box>/
+# ports/<port>`. The launcher binds that directory read-write into this box alone and every other
+# box sees it read-only, so the holder's name is the directory the claim is in, which no box can
+# write into another's name. skein-server reads only `<id>.json` files there (`jobs::read_requests`),
+# so a `ports/` directory beside them is not a job.
+#
+# **A port is held** when another box claimed it within the last hour, or when anything listens on
+# it at all (`/proc/net/tcp` and `tcp6`, the kernel's own table, which every box shares). Boxes
+# cannot see each other's sockets, so a listener no box claimed is reported as that and not named.
+# A box's own claim is its own: asked again, it gets the same port back. The hour errs long on
+# purpose: a claim kept too long costs another box the next port up, one dropped too soon is the
+# silent reuse this exists to stop.
+#
+# The check and the write happen under an flock on the shared `requests/` directory, which every box
+# can open read-only, so two boxes asking at once cannot both be handed the same port.
+#
+# **A test suite has to be told the port**: nothing reads this file for it. Start the server on
+# exactly what this prints and refuse any other, with `vite preview --port "$PORT" --strictPort` (without
+# `--strictPort` Vite moves to the next free port by itself, and the runner then waits on this one),
+# and point the runner at the same port, for example a Playwright config that reads
+# `process.env.PORT`.
+#
+# With no drop-box (outside a box, or a box whose launcher made none), it still skips every port
+# something listens on or another box claimed, and says on stderr that it kept no claim.
+import fcntl
+import json
+import os
+import sys
+import time
+
+HOLD_SECONDS = 3600
+SEARCH = 100
+
+
+def say(line):
+    print(f"skein-port: {line}", file=sys.stderr)
+
+
+def listening():
+    """Every TCP port something listens on, on any address, from the kernel's tables."""
+    ports = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table) as f:
+                rows = f.read().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            cols = row.split()
+            if len(cols) > 3 and cols[3] == "0A":
+                ports.add(int(cols[1].rsplit(":", 1)[1], 16))
+    return ports
+
+
+def claims(requests, now):
+    """{port: [(box, age in seconds)]}, every box's claims, read through the read-only root."""
+    out = {}
+    try:
+        boxes = os.listdir(requests)
+    except OSError:
+        return out
+    for box in boxes:
+        d = os.path.join(requests, box, "ports")
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for name in names:
+            if not name.isdigit():
+                continue
+            try:
+                age = now - os.lstat(os.path.join(d, name)).st_mtime
+            except OSError:
+                continue
+            out.setdefault(int(name), []).append((box, age))
+    return out
+
+
+def ago(seconds):
+    return f"{int(seconds // 60)}m ago" if seconds >= 60 else f"{int(seconds)}s ago"
+
+
+def main(argv):
+    if len(argv) != 1 or not argv[0].isdigit() or not 0 < int(argv[0]) < 65536:
+        say("usage: skein-port <port>   (prints the port this box should use in its place)")
+        return 2
+    asked = int(argv[0])
+    me = os.environ.get("SKEIN_BOX", "")
+    requests = os.path.join(os.environ.get("SKEIN_FLEET_ROOT") or "/boxes", ".skein", "jobs", "requests")
+    mine = os.path.join(requests, me, "ports") if me else ""
+    if mine and os.path.isdir(os.path.dirname(mine)):
+        try:
+            os.makedirs(mine, exist_ok=True)
+        except OSError:
+            mine = ""
+    else:
+        mine = ""
+
+    lock = None
+    try:
+        lock = os.open(requests, os.O_RDONLY | os.O_DIRECTORY)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except OSError:
+        pass
+
+    now = time.time()
+    held = claims(requests, now)
+    bound = listening()
+    first_reason = None
+    chosen = None
+    for port in range(asked, min(asked + SEARCH, 65536)):
+        others = [(b, a) for b, a in held.get(port, []) if b != me and (a < HOLD_SECONDS or port in bound)]
+        if others:
+            box, age = min(others, key=lambda h: h[1])
+            reason = f"held by box {box} (claimed {ago(age)})"
+        elif port in bound and not any(b == me for b, _ in held.get(port, [])):
+            reason = "in use by a server no box claimed"
+        else:
+            chosen = port
+            break
+        if first_reason is None:
+            first_reason = reason
+
+    if chosen is None:
+        say(f"{asked} is {first_reason}, and so is every port up to {min(asked + SEARCH, 65536) - 1}.")
+        return 1
+
+    if mine:
+        path = os.path.join(mine, str(chosen))
+        with open(path, "w") as f:
+            json.dump({"box": me, "asked": asked, "pid": os.getppid()}, f)
+        # This box's own claims that nothing holds any more go, so the drop-box does not grow.
+        for name in os.listdir(mine):
+            p = os.path.join(mine, name)
+            try:
+                stale = now - os.lstat(p).st_mtime >= HOLD_SECONDS and int(name) not in bound
+            except (OSError, ValueError):
+                continue
+            if stale and name != str(chosen):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+    else:
+        say(
+            "this box has no jobs drop-box, so no claim is kept: another box may be handed "
+            f"{chosen} before your server binds it."
+        )
+    if chosen != asked:
+        say(f"{asked} is {first_reason}; this box has {chosen}.")
+    print(chosen)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -12,6 +12,7 @@
 #                   told, as context.
 #   monitor         The `resources` monitor: the same, as a line, within 30 s of the crossing; and
 #                   one line when a crossing this session was told clears.
+#   stop            Stop: marks the session's turn over, so the monitor keeps quiet until the next.
 #
 # Each crossing is told to a session ONCE, by whichever of these speaks first (SKEIN-1610). They
 # share one record per session, `~/.local/state/skein/shown/<session>`, the crossing ids it has
@@ -47,6 +48,16 @@
 # asks (`measure-disk` in its package drop-box, which `skein_clean` and `skein_resources` with
 # `measure: "disk"` write, SKEIN-1870); a removal skein never listed is still counted until then.
 # The file's `disk.measured_at` says when the figure was taken.
+#
+# The monitor says nothing while the session's turn is over (SKEIN-1527). A line it prints to an
+# idle session is a notice about a band the agent is not working against, and one box's transcript
+# held the fleet-disk cleared line 427 times (the SKEIN-1490 interviews). So Stop leaves a mark beside the session's record, `<session>.idle`, and a prompt or
+# a held-for tool call takes it away; while it stands a monitor pass looks at nothing and keeps its
+# last look. What still stands when the session next starts work is told by the prompt hook as
+# before, a crossing that came and went in between is never told, and a crossing it was told that
+# cleared in between is said cleared by the monitor's first pass after. A paused sandbox needs no
+# mark: nothing in it runs, and on waking skein's file is older than `STALE_AFTER`, which is
+# believed by nothing here until skein writes the next.
 #
 # It never stops, kills or slows anything, and a hold never repeats: a deny that repeated would trap
 # an agent that cannot comply, and the kernel's limits hold whether or not the agent acts.
@@ -233,6 +244,32 @@ def record(path, ids):
         return False
 
 
+def idle_file(path):
+    """The mark that this session's turn is over, beside its record."""
+    return path + ".idle" if path else None
+
+
+def mark_idle(path, idle):
+    """Mark the session's turn over, or not. Fail-open: an unwritten mark leaves the monitor speaking."""
+    mark = idle_file(path)
+    if not mark:
+        return
+    try:
+        if idle:
+            os.makedirs(os.path.dirname(mark), exist_ok=True)
+            with open(mark, "w", encoding="utf-8"):
+                pass
+        else:
+            os.remove(mark)
+    except OSError:
+        pass
+
+
+def is_idle(path):
+    mark = idle_file(path)
+    return bool(mark) and os.path.exists(mark)
+
+
 def disk_said(path):
     """{"warned": epoch, "held": epoch}: when this session was last told about disk, and last held
     for it. Empty when never, or when the record cannot be read."""
@@ -321,6 +358,7 @@ def pre_tool_use():
     path = shown_file(hook_input().get("session_id", ""))
     if not path:
         return
+    mark_idle(path, False)
     seen = shown(path)
     s = signals()
     quiet = silent(s, seen)
@@ -358,6 +396,7 @@ def prompt():
     path = shown_file(hook_input().get("session_id", ""))
     if not path:
         return
+    mark_idle(path, False)
     now = time.time()
     said = disk_said(path)
     s = signals()
@@ -375,6 +414,10 @@ def prompt():
     context("UserPromptSubmit", lines)
 
 
+def stop():
+    mark_idle(shown_file(hook_input().get("session_id", "")), True)
+
+
 def monitor_pass(before, s, clock=None, path=None):
     """One look. `before` is {kind: crossing_id} from the last look, or None on the first, with
     "_told" the crossings this monitor told and "_disk_at" when it last told a disk crossing, which
@@ -382,6 +425,10 @@ def monitor_pass(before, s, clock=None, path=None):
     print."""
     if s is None:
         # Nothing to believe: no band has moved.
+        return before, []
+    if before is not None and is_idle(path):
+        # The session's turn is over: nothing is said, and the last look is kept, so what it was
+        # told and what has cleared since are compared when it next works.
         return before, []
     t = time.time() if clock is None else clock
     now = {a["kind"]: a["crossing_id"] for a in asks(s)}
@@ -463,6 +510,8 @@ def main(argv):
             prompt()
         elif what == "monitor":
             monitor(argv[2:])
+        elif what == "stop":
+            stop()
     except Exception:  # noqa: BLE001 - a hook that throws must never be what stops an agent
         return 0
     return 0
