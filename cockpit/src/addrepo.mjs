@@ -109,13 +109,14 @@ export function addRepoBody(pick, identity) {
 // ---------- a repo that lives only on this machine (SKEIN-1660) ----------
 
 // The most one folder may hold, as the server enforces it a file at a time
-// (`repos::FOLDER_MAX_FILES`, `repos::FOLDER_MAX_BYTES`; a Rust test reads these two lines).
+// (`repos::FOLDER_MAX_FILES`, `repos::FOLDER_MAX_BYTES`; a Rust test runs
+// `addRepoFolderProblem` at both and one past them).
 export const ADD_REPO_FOLDER_MAX_FILES = 20000;
 export const ADD_REPO_FOLDER_MAX_BYTES = 2147483648;
 const FOLDER_MAX_MB = ADD_REPO_FOLDER_MAX_BYTES / (1024 * 1024);
 
 // The longest first task the first box's agent can be given, in characters
-// (`sandbox::FIRST_TASK_MAX_CHARS`; a Rust test reads this line). The field stops there.
+// (`sandbox::FIRST_TASK_MAX_CHARS`; a Rust test asks the bundle for it). The field stops there.
 export const ADD_REPO_FIRST_TASK_MAX = 2000;
 
 // The three things such a repo can start from, as the dialog offers them and the server takes them

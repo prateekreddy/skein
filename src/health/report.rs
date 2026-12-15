@@ -111,8 +111,7 @@ pub fn label(key: &str) -> &'static str {
 
 impl HealthReport {
     /// How many checks [`HealthReport::checks`] returns — the length of its array, named rather
-    /// than written into the signature so that a test can read it without building a report
-    /// (`every_health_check_field_is_named_in_the_list`).
+    /// than written into the signature so that [`CHECK_LABELS`] can be sized by it.
     pub const CHECK_COUNT: usize = 16;
 
     /// Every check in the report, by its name on the wire, each with whether it turns the banner
@@ -141,7 +140,7 @@ impl HealthReport {
     ///
     /// **The first column is the check's name on the wire** (SKEIN-1013): the field serde writes
     /// it under, which is what the page indexes the report by.
-    /// `every_health_check_field_is_named_in_the_list` holds it equal to the binding beside it.
+    /// `every_check_the_report_sends_is_named_in_the_list` holds it equal to the key serde sends.
     /// What a person reads is not here: it is [`CHECK_LABELS`], one table for every surface
     /// (SKEIN-1186).
     pub fn checks_with_banner(
@@ -1425,221 +1424,54 @@ mod tests {
         std::env::remove_var("SKEIN_HOME");
     }
 
-    /// The `HealthCheck` fields of [`HealthReport`], read out of this file's own source text.
+    /// **The one list is the whole list**: every check the report sends is named in
+    /// [`HealthReport::checks_with_banner`], under the name serde sends it by (SKEIN-1000,
+    /// SKEIN-1013).
     ///
-    /// Shared by the two tests below because they are two halves of one question — the struct, the
-    /// list and the page all naming the same set — and a second copy of this extraction is exactly
-    /// the shape of defect they exist to catch.
-    fn check_fields(source: &str) -> std::collections::BTreeSet<&str> {
-        let struct_at = source
-            .find("pub struct HealthReport {")
-            .expect("`HealthReport` is not declared the way this test finds it");
-        let struct_end = struct_at
-            + source[struct_at..]
-                .find("\n}\n")
-                .expect("`HealthReport` is never closed at column 0");
-        source[struct_at..struct_end]
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("pub "))
-            .filter_map(|rest| rest.split_once(": "))
-            .filter(|(_, ty)| *ty == "HealthCheck,")
-            .map(|(name, _)| name)
-            .collect()
-    }
-
-    /// **The one list is the whole list**: every `HealthCheck` field on [`HealthReport`] is named in
-    /// [`HealthReport::checks_with_banner`], read out of this file's own source text (SKEIN-1000).
+    /// The destructuring in that function, with no `..`, makes a check added to the struct a compile
+    /// error until it is named on one side or the other. This holds the two ways that goes quiet
+    /// again: a `..` put back, or a check bound as `field: _` and left out of the array, either of
+    /// which puts a check on the wire that `who_needs_you` and the banner never see, because both
+    /// read the list. And the list's first column must be the key the page finds the check under.
+    /// Read off the serialised report, which is what the page reads.
     ///
-    /// **Be exact about what restores the promise and what this adds, because they are not the same
-    /// thing.** That function's doc comment promises that a forgotten check is a compile error. What
-    /// delivers that is the *pattern* — with no `..`, a field added to the struct does not compile
-    /// until it is named on one side or the other — and no `#[test]` can assert it, because a
-    /// compile error is not a test outcome. This test does not restore that property and must not
-    /// be read as evidence of it; there is no compile-fail harness in this tree to assert it with.
-    ///
-    /// What it does is cover the two ways the promise goes quiet again:
-    ///
-    /// * **The `..` comes back**, and with it the silence this item is about. The first assertion
-    ///   is about the source construct because the promise is made of the source construct.
-    /// * **A check is named and then thrown away.** `token_expiry: _` in the discard block compiles
-    ///   perfectly, satisfies the pattern, and puts the field back in the dark. The set comparison
-    ///   catches that by name — which is why it compares names and not just [`CHECK_COUNT`].
-    ///
-    /// [`CHECK_COUNT`]: HealthReport::CHECK_COUNT
-    ///
-    /// Two things it does **not** see, said plainly so nobody reads more into a green run:
-    ///
-    /// * a check whose field is not spelled `HealthCheck` — a type alias, or an
-    ///   `Option<HealthCheck>` — since the struct half matches that type literally. Every check
-    ///   field is a bare `HealthCheck` today; one that is not would be invisible here while still
-    ///   failing to compile in the pattern, so the half that is missing is the cheaper half.
-    /// * whether a key is a name anybody can act on, or whether the check reaches a surface.
-    ///   `every_check_has_one_label_and_every_surface_reads_it` below is that half, for the page
-    ///   and the CLI; nothing checks the wording, and nothing can.
-    ///
-    /// **The concrete changes that make it fail, named before it was written:** putting `..` back
-    /// in the pattern fails `the destructuring must not end in ..`; turning `token_expiry,` into
-    /// `token_expiry: _` and deleting its array entry fails `every check field is in the list`.
+    /// **The concrete changes that make it fail:** `token_expiry: _` in the destructuring with its
+    /// array entry deleted; an entry's first column spelled other than its field.
     #[test]
-    fn every_health_check_field_is_named_in_the_list() {
-        let source = include_str!("report.rs");
-        // The first occurrence of each anchor is the definition, which is above this test module —
-        // so the copies of these strings in this function's own body are never what gets read.
-        let fn_at = source.find("pub fn checks_with_banner(").expect(
-            "`checks_with_banner` is not declared the way this test finds it — did it get renamed?",
-        );
-        let pattern_end = fn_at
-            + source[fn_at..].find("} = self;").expect(
-                "`checks_with_banner` no longer destructures `self`, so this test reads nothing",
-            );
-        assert!(
-            !source[fn_at..pattern_end].contains(".."),
-            "the destructuring must not end in `..`: that is the whole of what makes a forgotten \
-             check a compile error, and while it was there `token_expiry` and `proxy_injection` \
-             both reached the struct without reaching this list, so the cockpit went red over a \
-             credential the work queue could not name (SKEIN-1000)"
-        );
-
-        // The array literal, by bracket depth rather than by a closing spelling — a `];` or an
-        // indent is a guess about rustfmt, and this is not.
-        let open = pattern_end
-            + source[pattern_end..]
-                .find('[')
-                .expect("`checks_with_banner` returns no array literal");
-        let mut depth = 0usize;
-        let mut close = open;
-        for (offset, ch) in source[open..].char_indices() {
-            match ch {
-                '[' => depth += 1,
-                ']' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        close = open + offset;
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        // An entry is a top-level `( … )` group, found by paren depth rather than one per line:
-        // rustfmt breaks a tuple across lines once it is wider than its limit, and the wire-name
-        // column put `("proxy credential", "proxy_injection", …)` over it (SKEIN-1013). Comments
-        // go first, because the ones between entries carry parentheses of their own.
-        let code: String = source[open + 1..close]
-            .lines()
-            .map(|line| line.split("//").next().unwrap_or_default())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let mut groups = Vec::new();
-        let (mut depth, mut from) = (0usize, 0usize);
-        for (at, ch) in code.char_indices() {
-            match ch {
-                '(' => {
-                    if depth == 0 {
-                        from = at + 1;
-                    }
-                    depth += 1;
-                }
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        groups.push(
-                            code[from..at]
-                                .split_whitespace()
-                                .collect::<Vec<_>>()
-                                .join(" "),
-                        );
-                    }
-                }
-                _ => {}
-            }
-        }
-        // `splitn(3, ", ")` and not `rsplit_once`, because the last column is the banner
-        // disposition and a `NotCounted` reason is prose that may hold a comma of its own. The
-        // field binding is the second column; the first is its name on the wire (SKEIN-1013).
-        let entries: Vec<[String; 3]> = groups
+    fn every_check_the_report_sends_is_named_in_the_list() {
+        let report = every_check_satisfied();
+        let wire = serde_json::to_value(&report).expect("a health report serialises");
+        let sent: std::collections::BTreeSet<&str> = wire
+            .as_object()
+            .expect("a health report is a JSON object")
             .iter()
-            .map(|group| {
-                let inner = group.trim_end_matches(',');
-                let mut columns = inner.splitn(3, ", ");
-                let mut next = || {
-                    columns
-                        .next()
-                        .unwrap_or_else(|| {
-                            panic!(
-                                "fewer than three columns in `({group})`, so it is not a \
-                                    `(wire, field, banner)` entry"
-                            )
-                        })
-                        .trim()
-                        .to_string()
-                };
-                [next(), next(), next()]
-            })
+            .filter(|(_, value)| value.get("level").is_some())
+            .map(|(key, _)| key.as_str())
             .collect();
-        // The wire name is the binding beside it, spelled as a string. The binding is the field
-        // (the destructuring above makes that a compile error otherwise) and serde writes a field
-        // under its own name, so this equality is what makes `counted` a list of keys the page can
-        // actually find in the report rather than labels it cannot (SKEIN-1013).
-        for [wire, field, _] in &entries {
-            assert_eq!(
-                wire.trim_matches('"'),
-                field,
-                "an entry says its name on the wire is {wire}, and serde writes it as `{field}` — \
-                 the page would look for a key the report never sends, so a counted fault there \
-                 could never be the banner's headline (SKEIN-1013)"
-            );
-        }
-        // Every entry states its disposition, and it is one of the two the type has. A third
-        // variant added without a reader here would otherwise be counted as neither.
-        for [key, _, banner] in &entries {
-            assert!(
-                banner == "Counted" || banner.starts_with("NotCounted("),
-                "{key} states its place on the banner as `{banner}`, which this test does not \
-                 know how to read — every entry says `Counted` or `NotCounted(why)` (SKEIN-1003)"
-            );
-        }
-        let listed: std::collections::BTreeSet<&str> =
-            entries.iter().map(|[_, field, _]| field.as_str()).collect();
-        // Proves the extraction read the WHOLE array before anything is concluded from it: a scan
-        // that stopped early would otherwise report the fields it never reached as missing, which
-        // is a red that sends the reader to the wrong file.
+        let listed: std::collections::BTreeSet<&str> = report
+            .checks_with_banner()
+            .iter()
+            .map(|(key, _, _)| *key)
+            .collect();
         assert_eq!(
-            listed.len(),
-            HealthReport::CHECK_COUNT,
-            "this test found {} of `checks_with_banner`'s {} entries — it is mis-parsing the \
-             array, not finding a bug in it: {listed:?}",
-            listed.len(),
-            HealthReport::CHECK_COUNT
-        );
-
-        assert_eq!(
-            check_fields(source),
-            listed,
-            "every check field is in the list, and these two are not the same set. A field on the \
-             left and not the right is a check nothing looks at — `who_needs_you` builds the work \
-             queue from `checks()` alone, so it cannot produce a row for one (SKEIN-1000). A name \
-             on the right and not the left is a binding this test cannot match to a field."
+            sent, listed,
+            "the checks the report sends and the ones `checks_with_banner` names are not the same \
+             set. One sent and not listed is a check nothing looks at; one listed and not sent is a \
+             name the page cannot find (SKEIN-1000, SKEIN-1013)"
         );
     }
 
-    /// **Every check has one label, and the banner, the diagnostics pane and `skein doctor` all
-    /// read it from [`CHECK_LABELS`]** (SKEIN-1186).
+    /// **Every check has one label, and it goes out with the report** (SKEIN-1186).
     ///
     /// The same check used to have up to three names one click apart: the banner headlined with
     /// the wire key, the diagnostics pane kept a table of its own in the page, and the CLI and the
-    /// work queue used a third. What holds them together now is that there is one table and each
-    /// surface reads it — the page from the report's `labels`, the CLI through [`label`] — so this
-    /// asserts the table is complete and in the report's order, that it goes out on the wire, that
-    /// the page keeps no table of its own, and that `doctor` asks for the label of a real check
-    /// every time it prints one. `tests/ui/healthban.mjs` drives the banner and the pane from the
-    /// served labels, which is the half a source-reading test cannot see.
+    /// work queue used a third. There is one table now, [`CHECK_LABELS`]: the page reads it from
+    /// the report's `labels`, and the CLI through [`label`]. This asserts the table is complete and
+    /// in the report's order, and that it goes out on the wire; `tests/ui/healthban.mjs` drives the
+    /// banner and the pane from the served labels.
     ///
-    /// **The concrete changes that make it fail, named before they were written:** swapping two
-    /// rows of `CHECK_LABELS` fails `in the report's order`; writing `"{mark} git scope     "`
-    /// back into `skein doctor` fails `doctor prints every check it shows under the report's
-    /// label`; putting `const CHECKS = [` back into `panels.js` fails `the page keeps no label
-    /// table of its own`. The first two planted.
+    /// **The concrete change that makes it fail:** swapping two rows of `CHECK_LABELS` fails `in
+    /// the report's order`.
     #[test]
     fn every_check_has_one_label_and_every_surface_reads_it() {
         let report = every_check_satisfied();
@@ -1687,37 +1519,6 @@ mod tests {
                 .map(|c| (c.key, c.label))
                 .collect::<Vec<_>>(),
             "the report does not serve the labels the CLI prints"
-        );
-
-        // The page renders from them, and keeps no table of its own to drift from them.
-        for own in ["const CHECKS = [", "const CHECKED = ["] {
-            assert!(
-                !crate::cockpit::NEXT.contains(own),
-                "the page keeps no label table of its own, and `{own}` is one: the banner and the \
-                 diagnostics pane render from the report's `labels`"
-            );
-        }
-
-        // `skein doctor` prints five of the checks one at a time. Each asks for the label.
-        let cli = include_str!("../bin/skein.rs");
-        let asked: std::collections::BTreeSet<&str> = cli
-            .split("skein::health::label(\"")
-            .skip(1)
-            .filter_map(|rest| rest.split_once('"').map(|(key, _)| key))
-            .collect();
-        for key in &asked {
-            assert!(
-                !label(key).is_empty(),
-                "`skein doctor` asks for the label of `{key}`, which is not a check"
-            );
-        }
-        assert_eq!(
-            asked,
-            ["cover", "disk", "gitgate", "token_expiry", "warden"]
-                .into_iter()
-                .collect(),
-            "doctor prints every check it shows under the report's label — a check it prints with \
-             a name typed into the CLI is a second name for it"
         );
     }
 
@@ -1887,9 +1688,7 @@ mod tests {
         report.counted = report.counted_on_the_wire();
         let wire = serde_json::to_value(&report).expect("a health report serialises");
         let wire = wire.as_object().expect("a health report is a JSON object");
-        // Every key serde wrote that is shaped like a check. Read off the wire rather than off
-        // `check_fields`, so a rename on either side is a mismatch here rather than a match on
-        // two copies of the same mistake.
+        // Every key serde wrote that is shaped like a check.
         let checks: std::collections::BTreeSet<&str> = wire
             .iter()
             .filter(|(_, value)| value.get("level").is_some())

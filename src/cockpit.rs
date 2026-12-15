@@ -30,6 +30,42 @@ pub const NEXT: &str = include_str!("web/next.html");
 /// assertions for.
 pub const BUNDLE: &str = include_str!("web/vendor/cockpit.js");
 
+/// Run `script` in node, handed over on stdin rather than as `node -e <script>`. The script
+/// carries the whole bundle (150 KB and growing), and Linux refuses any single argument over
+/// 32 pages: 512 KB on this 16 KB-page arm box, but 128 KB on CI's x86 runners. There the
+/// spawn failed with E2BIG, which these tests read as "no node" and skipped, and the no-skip
+/// run in CI's coverage job refused them (runs 48457149490, 48474880676).
+#[cfg(test)]
+pub(crate) fn node_eval(script: &str) -> std::io::Result<std::process::Output> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("node")
+        .arg("-")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(script.as_bytes())?;
+    child.wait_with_output()
+}
+
+/// What `expr` evaluates to in node with the bundle loaded, as a string; `None` where there is no
+/// node. For a test elsewhere that holds a server rule against the page's: the page's side is asked
+/// of the bundle, which is what the page runs, rather than read out of `cockpit/src`.
+#[cfg(test)]
+pub(crate) fn bundle_says(expr: &str) -> Option<String> {
+    let out = node_eval(&format!("{BUNDLE}\nprocess.stdout.write(String({expr}));")).ok()?;
+    assert!(
+        out.status.success(),
+        "the bundle would not run: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some(String::from_utf8(out.stdout).unwrap())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,27 +123,6 @@ mod tests {
             theirs, ours,
             "the browser would create a box under a different name than skein gives it"
         );
-    }
-
-    /// Run `script` in node, handed over on stdin rather than as `node -e <script>`. The script
-    /// carries the whole bundle (150 KB and growing), and Linux refuses any single argument over
-    /// 32 pages: 512 KB on this 16 KB-page arm box, but 128 KB on CI's x86 runners. There the
-    /// spawn failed with E2BIG, which these tests read as "no node" and skipped, and the no-skip
-    /// run in CI's coverage job refused them (runs 48457149490, 48474880676).
-    fn node_eval(script: &str) -> std::io::Result<std::process::Output> {
-        use std::io::Write;
-        let mut child = std::process::Command::new("node")
-            .arg("-")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()?;
-        child
-            .stdin
-            .take()
-            .expect("piped stdin")
-            .write_all(script.as_bytes())?;
-        child.wait_with_output()
     }
 
     /// Run `call` against the served bundle in node, with `rows` bound to the JSON the server

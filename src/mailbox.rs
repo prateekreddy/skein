@@ -2410,27 +2410,26 @@ mod tests {
     /// SKEIN-359 lists [`sandboxes_in`] for completeness, and this is the check behind that
     /// listing rather than a promise about it. The loss the item is about needs a *write* of what
     /// the lossy read handed back, and there is no such write: `sandboxes.json` is written by
-    /// `sandbox-bootstrap.sh` from inside the box, and [`Sandbox`] derives `Deserialize` without
-    /// `Serialize`, so this map cannot be turned back into that file at all. Asserted on the derive
-    /// itself, because that is the thing a later change would quietly reverse.
-    ///
-    /// (`Deserialize` is `De` + `serialize`; a capital `S` appears only in `Serialize`, so the
-    /// second search says what it looks like it says.)
+    /// `sandbox-bootstrap.sh` from inside the box, and [`Sandbox`] cannot be serialized, so this
+    /// map cannot be turned back into that file at all. Asked of the compiler: an inherent
+    /// constant that exists only where `Sandbox: Serialize` is chosen over the trait's `false`
+    /// whenever it does.
     #[test]
     fn the_box_registry_is_only_ever_read_so_an_unreadable_one_loses_nothing() {
-        let src = include_str!("registry.rs");
-        let at = src
-            .find("pub struct Sandbox {")
-            .expect("no `Sandbox` in registry.rs");
-        let opened = src[..at]
-            .rfind("#[derive(")
-            .expect("`Sandbox` has no derive to read");
-        let derives = &src[opened..at];
+        struct Probe<T>(std::marker::PhantomData<T>);
+        trait NotSerialize {
+            const SERIALIZES: bool = false;
+        }
+        impl<T> NotSerialize for Probe<T> {}
+        impl<T: serde::Serialize> Probe<T> {
+            #[allow(dead_code)]
+            const SERIALIZES: bool = true;
+        }
         assert!(
-            derives.contains("Deserialize") && !derives.contains("Serialize"),
+            !Probe::<crate::registry::Sandbox>::SERIALIZES,
             "`Sandbox` can now be serialized. Something may write the box registry back, and the \
              lossy read in `sandboxes_in` — which answers `no boxes` for a file it merely could \
-             not parse — becomes a way to destroy it: {derives}"
+             not parse — becomes a way to destroy it"
         );
 
         let home = tempdir();
