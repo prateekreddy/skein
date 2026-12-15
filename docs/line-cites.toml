@@ -1007,15 +1007,15 @@ cited_by = ["docs/threat-model.md"]
 line = "pub fn hold("
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/boxstart.rs:401"]
+["src/fleet/boxstart.rs:405"]
 line = "pub fn login_life(bytes: &[u8], now_ms: f64) -> Option<i64> {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 
-["src/fleet/boxstart.rs:557"]
+["src/fleet/boxstart.rs:561"]
 line = "merge_login(mine.dir, canon.dir);"
 cited_by = ["docs/threat-model.md"]
 
-["src/fleet/boxstart.rs:715"]
+["src/fleet/boxstart.rs:726"]
 line = "data.insert(\"crossSessionInbound\".into(), \"accept\".into());"
 cited_by = ["docs/threat-model.md"]
 
