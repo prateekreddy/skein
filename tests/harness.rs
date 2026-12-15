@@ -863,9 +863,9 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path, leave_out: &[&str]) {
     }
 }
 
-/// A repository holding this tree's `src/`, `tests/`, `tools/` and `Cargo.toml` — everything
-/// `noskip-check` derives its scope from, the manifest because its `members` line names the other
-/// packages whose `tests/` it attributes skips to (SKEIN-1148) — with no `tests/ui` at all, so Playwright's chromium is absent here
+/// A repository holding this tree's `src/`, `tests/` and `tools/` — everything `noskip-check`
+/// derives its scope from (the manifest went when its `members` line stopped being read,
+/// SKEIN-1935) — with no `tests/ui` at all, so Playwright's chromium is absent here
 /// whatever this machine has: the browser tier is FORCED to be one this machine cannot host. Its
 /// `tools/gates.sh` is this one with the gate list cut down to `noskip-check`, the one gate that
 /// judges a skip, so a FULL run — header, receipt, verdict — takes seconds rather than hours.
@@ -881,7 +881,6 @@ fn one_gate_repo(scratch: &Scratch) -> (std::path::PathBuf, std::path::PathBuf) 
     copy_tree(&here.join("src"), &repo.join("src"), &[]);
     copy_tree(&here.join("tests"), &repo.join("tests"), &["ui"]);
     copy_tree(&here.join("tools"), &repo.join("tools"), &["__pycache__"]);
-    std::fs::copy(here.join("Cargo.toml"), repo.join("Cargo.toml")).unwrap();
 
     let gates = std::fs::read_to_string(here.join("tools/gates.sh")).unwrap();
     let start = gates
