@@ -279,8 +279,14 @@ pub const SCRIPT: Tool = Tool {
 /// was in no list at all until SKEIN-790 — see that constant for why that mattered.
 pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     // `mode-bits` because `fleet::resize`'s census test makes `places/` unreadable and asserts the
-    // refusal, which root never sees (SKEIN-898).
-    (LIB, &[BWRAP, DU, GIT, JQ, NODE, PYTHON3, TMUX, MODE_BITS]),
+    // refusal, which root never sees (SKEIN-898). `curl` and `openssl` because its pins recognise
+    // `NO_CURL` and `NO_OPENSSL` and skip on them (SKEIN-946, SKEIN-1903).
+    (
+        LIB,
+        &[
+            BWRAP, DU, GIT, JQ, NODE, PYTHON3, TMUX, MODE_BITS, CURL, OPENSSL,
+        ],
+    ),
     // The stand-in installer is fetched with the real `curl`, on the machine's own PATH — a
     // machine without one has no download to bound and skips.
     ("bootstrap_installer_stall", &[CURL]),
@@ -1061,6 +1067,12 @@ fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {
 /// (SKEIN-1090): a stand-in would prove only that bootstrap sets a variable, not that rustup reads it.
 pub const RUSTUP: Tool = Tool {
     name: "rustup",
+    probe: None,
+};
+/// Down here for the reason [`RUSTUP`] gives. The library's App tests sign a JWT with it and
+/// recognise its absence as [`NO_OPENSSL`] (SKEIN-1903).
+pub const OPENSSL: Tool = Tool {
+    name: "openssl",
     probe: None,
 };
 

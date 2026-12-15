@@ -1184,17 +1184,18 @@ impl Sha256 {
     }
 }
 
+/// [`output_with_timeout_why`], its failure led by `label`: what the caller was doing.
+///
+/// **Which way it failed is the sentence, not "failed to start or exceeded the Ns timeout"**
+/// (SKEIN-1903). That one sentence answered both a program that is not there and one that hung,
+/// which want opposite things from the reader (install it, or look at what it waits on), so its
+/// thirty-odd callers each reported a cause they had been told and then thrown away.
 pub(crate) fn bounded_output(
     cmd: &mut Command,
     label: &str,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
-    output_with_timeout(cmd, timeout).ok_or_else(|| {
-        format!(
-            "{label} failed to start or exceeded the {}s timeout",
-            timeout.as_secs()
-        )
-    })
+    output_with_timeout_why(cmd, timeout).map_err(|why| format!("{label}: {why}"))
 }
 
 /// Wrap a string for safe single-quoting in a POSIX shell. Used to quote every value substituted
@@ -2146,6 +2147,44 @@ mod tests {
         assert!(
             !why.contains("PATH"),
             "a slow command was reported as a missing one: {why}"
+        );
+    }
+
+    /// **`bounded_output` says which way a command failed, as the runner beneath it does**
+    /// (SKEIN-1903). It said "failed to start or exceeded the Ns timeout" for both, which sends the
+    /// reader after a hang for a program that is not installed, and the other way round.
+    ///
+    /// What fails it: the old `output_with_timeout(..).ok_or_else(..)`, which drops the why.
+    #[test]
+    fn bounded_output_names_a_missing_program_and_a_slow_one_differently() {
+        let mut missing = Command::new("skein-no-such-program-1a2b3c");
+        let why = bounded_output(&mut missing, "checking", Duration::from_secs(5))
+            .expect_err("a program that does not exist cannot have run");
+        // The same EACCES as `a_command_that_could_not_run_says_which_way_it_failed`, for its reason.
+        if crate::testutil::pinned_refusal(
+            &why,
+            &["checking: ", "not on this process's PATH"],
+            &[(
+                "could not be started: Permission denied",
+                "a directory on this process's PATH cannot be searched, so the lookup answered \
+                 EACCES rather than not-found",
+            )],
+            "a missing program is named as missing",
+        ) {
+            assert!(!why.contains("timeout"), "{why}");
+        }
+
+        let mut slow = Command::new("sleep");
+        slow.arg("30");
+        let why = bounded_output(&mut slow, "waiting", Duration::from_millis(200))
+            .expect_err("a 30s sleep cannot finish inside 200ms");
+        assert!(
+            why.starts_with("waiting: ") && why.contains("did not finish within 200ms"),
+            "{why}"
+        );
+        assert!(
+            !why.contains("start"),
+            "a slow command was reported as one that did not start: {why}"
         );
     }
 

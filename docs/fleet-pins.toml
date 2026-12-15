@@ -59,3 +59,7 @@ reason = """Same shape as `tests/git_write_request::ask_as`: it spawns `bash src
 [exempt."tests/substrate_request::the_shim_a_box_gets_can_actually_reach_the_queue"]
 missing = ["SKEIN_HOME"]
 reason = """Same file and same reason as `ask_as` above."""
+
+[exempt."tests/substrate_request::generated_shim"]
+missing = ["SKEIN_HOME"]
+reason = """Same file and same reason as `ask_as` above: it runs the launcher's sudo block with the fleet root pinned, lifted out of `the_shim_a_box_gets_can_actually_reach_the_queue` so a second test can run the shim it writes (SKEIN-1903)."""

@@ -639,6 +639,64 @@ mod tests {
         );
     }
 
+    /// **Nothing here reaches the machine's apt** (SKEIN-1903).
+    ///
+    /// bootstrap.sh installs whichever of `cc`, `git`, `tmux`, `curl`, `python3` and `jq` its PATH
+    /// lacks, with a real `sudo -n apt-get`, and a test's PATH ends in the compile-time one. So on a
+    /// machine missing one of them, a unit test ran apt as root wherever sudo needs no password,
+    /// which a CI runner is. Each is stood in, recording, in `bin` (the test brings its own `git`):
+    /// `curl` refuses, because nothing before the build may download, and the others succeed.
+    /// [`sudo_refuses`] is the other half, for a test that has no `sudo` of its own.
+    fn apt_has_nothing_to_do(bin: &std::path::Path, log: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        for (name, exit) in [
+            ("cc", 0),
+            ("tmux", 0),
+            ("python3", 0),
+            ("jq", 0),
+            ("curl", 1),
+        ] {
+            let at = bin.join(name);
+            std::fs::write(
+                &at,
+                format!(
+                    "#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> {log}\nexit {exit}\n",
+                    log = log.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// A `sudo` that records and refuses, so a test whose fleet root is writable can say it never
+    /// escalated: the line it leaves in `log` is what [`never_escalated`] looks for.
+    fn sudo_refuses(bin: &std::path::Path, log: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let at = bin.join("sudo");
+        std::fs::write(
+            &at,
+            format!(
+                "#!/bin/sh\nprintf 'sudo %s\\n' \"$*\" >> {log}\necho 'sudo: the stand-in \
+                 refuses: a unit test does not escalate' >&2\nexit 1\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Assert that nothing in `ran` (a stub log) is a `sudo`, naming what was asked if one is.
+    #[track_caller]
+    fn never_escalated(ran: &str) {
+        let asked: Vec<&str> = ran.lines().filter(|l| l.starts_with("sudo ")).collect();
+        assert!(
+            asked.is_empty(),
+            "the bootstrap reached for sudo, which outside this test is the real machine's (an \
+             apt-get install as root, wherever sudo needs no password): {asked:?}"
+        );
+    }
+
     /// A size declaration, and the machine it is a declaration *about*, for the bootstrap tests
     /// that are not asking about sizing.
     ///
@@ -708,6 +766,8 @@ mod tests {
                 std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
             };
             stub("nproc", &format!("echo {cpus}"));
+            apt_has_nothing_to_do(&bin, &log);
+            sudo_refuses(&bin, &log);
             stub(
                 "git",
                 "case \"$*\" in *rev-parse*) echo deadbee ;; esac\nexit 0",
@@ -739,6 +799,7 @@ mod tests {
             let out = cmd.output().expect("bootstrap.sh ran");
             let said = String::from_utf8_lossy(&out.stderr).to_string();
             let ran = std::fs::read_to_string(&log).unwrap_or_default();
+            never_escalated(&ran);
             (out.status.success(), said, ran, root)
         };
 
@@ -870,6 +931,8 @@ mod tests {
                 src = root.join(".skein/src").display(),
             ),
         );
+        apt_has_nothing_to_do(&bin, &log);
+        sudo_refuses(&bin, &log);
 
         let out = std::process::Command::new("bash")
             .arg("-c")
@@ -890,6 +953,7 @@ mod tests {
             .expect("bootstrap.sh ran");
         let ran = std::fs::read_to_string(&log).unwrap_or_default();
         let said = String::from_utf8_lossy(&out.stderr).to_string();
+        never_escalated(&ran);
         assert!(
             out.status.success(),
             "the bootstrap failed:\n{said}\nit ran:\n{ran}"
@@ -953,6 +1017,7 @@ mod tests {
             .output()
             .expect("bootstrap.sh ran with no ref");
         let ran2 = std::fs::read_to_string(&log2).unwrap_or_default();
+        never_escalated(&std::fs::read_to_string(&log).unwrap_or_default());
         assert!(
             out2.status.success(),
             "the bootstrap failed with no ref asked for:\n{}\n{ran2}",
@@ -1252,6 +1317,8 @@ mod tests {
                 locked = locked.display(),
             )),
         );
+        // This `sudo` runs what it is given, so the apt step must have nothing to give it.
+        apt_has_nothing_to_do(&bin, &log);
         stub(
             "git",
             "case \"$*\" in *rev-parse*) echo deadbee ;; esac\nexit 0",
@@ -1295,6 +1362,10 @@ mod tests {
             "the bootstrap could not create a fleet root it does not have permission to mkdir, \
              which is every real install: `/boxes` is at the filesystem root.\nit said:\n{said}\n\
              it ran:\n{ran}"
+        );
+        assert!(
+            !ran.contains("apt-get"),
+            "the bootstrap asked the machine's apt for something, through a sudo that runs it:\n{ran}"
         );
         assert!(
             ran.contains(&format!("sudo -n mkdir -p {}", root.display())),

@@ -466,20 +466,9 @@ fn sudos_own_options_are_not_mistaken_for_the_command() {
     assert_eq!(q[0]["packages"], serde_json::json!(["ripgrep"]));
 }
 
-/// The shim a box actually gets, generated and then run.
-///
-/// Everything above drives `--request-package` directly, which proves the parsing and proves
-/// nothing about whether a box can reach it. That gap is this repo's most-repeated bug — a thing
-/// built correctly and then never wired up — and here it would be invisible: the shim falls back to
-/// the old refusal when it cannot find the launcher, so a broken wire looks exactly like the
-/// behaviour that existed before this feature. It was also real, not hypothetical: the launcher path
-/// came from `$0`, which resolves to `bash` when the script is not started as the launcher.
-#[test]
-fn the_shim_a_box_gets_can_actually_reach_the_queue() {
-    if !have("jq") {
-        return skip("jq is not installed");
-    }
-    let f = Fleet::new("wired");
+/// The sudo shim a box gets: the launcher's own block that writes it, lifted out and run as a box
+/// start runs it, with the launcher installed where the shim looks for it.
+fn generated_shim(f: &Fleet) -> PathBuf {
     let launcher = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh");
     let src = fs::read_to_string(&launcher).unwrap();
 
@@ -541,6 +530,24 @@ fn the_shim_a_box_gets_can_actually_reach_the_queue() {
 
     let shim = box_root.join("bin/sudo");
     assert!(shim.is_file(), "no shim was written at all");
+    shim
+}
+
+/// The shim a box actually gets, generated and then run.
+///
+/// Everything above drives `--request-package` directly, which proves the parsing and proves
+/// nothing about whether a box can reach it. That gap is this repo's most-repeated bug — a thing
+/// built correctly and then never wired up — and here it would be invisible: the shim falls back to
+/// the old refusal when it cannot find the launcher, so a broken wire looks exactly like the
+/// behaviour that existed before this feature. It was also real, not hypothetical: the launcher path
+/// came from `$0`, which resolves to `bash` when the script is not started as the launcher.
+#[test]
+fn the_shim_a_box_gets_can_actually_reach_the_queue() {
+    if !have("jq") {
+        return skip("jq is not installed");
+    }
+    let f = Fleet::new("wired");
+    let shim = generated_shim(&f);
 
     // Run it with `sh`, which is what will execute it when an agent types `sudo`.
     let ran = Command::new("sh")
@@ -622,6 +629,58 @@ fn the_shim_a_box_gets_can_actually_reach_the_queue() {
         "an install that could not be filed sends the agent to nobody, or round the loop: {text}"
     );
     assert!(f.queued().is_empty() && f.loose().is_empty(), "{text}");
+}
+
+/// **A `jq` that is found and will not run is named as the cause** (SKEIN-1903).
+///
+/// `command -v jq` succeeded, the write's `jq -n` failed with its stderr sent to /dev/null, and
+/// the launcher returned 4 having said nothing. The shim then told the agent it "could NOT file the
+/// request" and gave no reason, so the one fact that would let somebody fix it was thrown away.
+///
+/// The `jq` here is real in the way that matters: the launcher finds it, and the kernel refuses to
+/// run what it names, a file with no execute bit, which is what a `jq` masked with `/dev/null` does.
+/// It reaches the launcher as a function through `$BASH_ENV`, because the launcher fixes its own
+/// PATH and a test cannot put a file in `/usr/bin`.
+///
+/// What fails it: the launcher as it was, `command -v` alone and the write's stderr sent to
+/// /dev/null. The shim's could-not-file text then arrives with no cause.
+#[test]
+fn a_jq_that_is_found_and_will_not_run_is_named_as_the_cause() {
+    let f = Fleet::new("jq-will-not-run");
+    let shim = generated_shim(&f);
+    let mask = f.root.join("jq-without-an-execute-bit");
+    fs::write(&mask, "#!/bin/sh\nexit 0\n").unwrap();
+    let bash_env = f.root.join("bash-env");
+    fs::write(
+        &bash_env,
+        format!("jq() {{ '{}' \"$@\"; }}\n", mask.display()),
+    )
+    .unwrap();
+
+    let ran = Command::new("sh")
+        .arg(&shim)
+        .args(["apt-get", "install", "-y", "libnss3"])
+        .env("SKEIN_FLEET_ROOT", &f.root)
+        .env("SKEIN_HOME", f.root.join("home"))
+        .env("BASH_ENV", &bash_env)
+        .env_remove("SKEIN_BOX")
+        .output()
+        .expect("sh to run the shim");
+    let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+
+    assert_eq!(ran.status.code(), Some(1), "nothing was installed: {said}");
+    assert!(
+        said.contains("could NOT file"),
+        "a jq that will not run is a request that could not be filed: {said}"
+    );
+    assert!(
+        said.contains("jq is found here")
+            && said.contains("but will not run")
+            && said.contains("Permission denied"),
+        "the shim says it could not file and not why, so the jq that will not run is invisible: \
+         {said}"
+    );
+    assert!(f.queued().is_empty(), "{said}");
 }
 
 /// A request must be readable by the host exactly as `substrate.rs` expects it.

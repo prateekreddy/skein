@@ -2607,6 +2607,23 @@ mod tests {
         .url
     }
 
+    /// Why a save came back unchecked when the test expected GitHub to answer, if the reason is
+    /// that this machine has no `curl` (SKEIN-1903): `None` for any other reason.
+    ///
+    /// Not a different refusal but a missing one. GitHub is never asked, so the save succeeds marked
+    /// unchecked, and an `expect_err` then says "a token GitHub turned down was saved": the code
+    /// blamed for what the machine lacks. `pinned_refusal` cannot help, because there is no refusal
+    /// to read; the cause is in the unchecked mark, and this reads it there.
+    fn unasked_for_want_of_curl(unchecked: &str, covering: &str) -> Option<String> {
+        let (marker, meaning) = crate::testutil::NO_CURL;
+        unchecked.contains(marker).then(|| {
+            format!(
+                "{covering}: GitHub was never asked, because {meaning}, so the save came back \
+                 unchecked rather than refused: {unchecked}"
+            )
+        })
+    }
+
     /// **A token GitHub turns down is never saved, and the one before it keeps working**
     /// (SKEIN-1239, the owner's "refuse to save"). Each way GitHub says no — rejected outright, or
     /// readable but not pushable — is refused in words naming the repository and what GitHub said.
@@ -2636,9 +2653,13 @@ mod tests {
             ),
         ] {
             env.set("SKEIN_GITHUB_API", stub_github(status, body));
-            let why = store_repo_token_checked("a/one", "skein-test-after")
-                .expect_err("a token GitHub turned down was saved")
-                .why;
+            let got = store_repo_token_checked("a/one", "skein-test-after");
+            if let Some(why) = got.as_ref().ok().and_then(|unchecked| {
+                unasked_for_want_of_curl(unchecked, "a token GitHub turns down is never saved")
+            }) {
+                return crate::testutil::skip(&why);
+            }
+            let why = got.expect_err("a token GitHub turned down was saved").why;
             assert!(
                 why.starts_with("This token was not saved: ")
                     && why.contains(says)
@@ -2684,7 +2705,16 @@ mod tests {
                 ("a/two", 200, r#"{"permissions":{"push":false}}"#),
             ]),
         );
-        let why = replace_token_checked(&id, "skein-test-new")
+        let got = replace_token_checked(&id, "skein-test-new");
+        if let Some(why) = got.as_ref().ok().and_then(|unchecked| {
+            unasked_for_want_of_curl(
+                unchecked,
+                "a shared token is replaced only by one that pushes",
+            )
+        }) {
+            return crate::testutil::skip(&why);
+        }
+        let why = got
             .expect_err("a token two of the three cannot push with replaced theirs")
             .why;
         assert!(
@@ -3223,9 +3253,13 @@ mod tests {
                 r#"{"message":"Resource not accessible by personal access token"}"#,
             )]),
         );
-        let why = check_new_ticks(&id, &both)
-            .expect_err("a tick GitHub turned down was saved")
-            .why;
+        let got = check_new_ticks(&id, &both);
+        if let Some(why) = got.as_ref().ok().and_then(|checked| {
+            unasked_for_want_of_curl(&checked.unchecked, "a tick GitHub turns down is refused")
+        }) {
+            return crate::testutil::skip(&why);
+        }
+        let why = got.expect_err("a tick GitHub turned down was saved").why;
         assert!(
             why.starts_with("a/two was not ticked: GitHub rejected it for a/two (403")
                 && why.contains("The token keeps the repositories it was ticked for")

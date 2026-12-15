@@ -1122,7 +1122,7 @@ fn engage_hold(token: &crate::secret::Secret) {
             because: Because::QuotaSpent,
             checked: now,
         },
-        Quota::Free | Quota::Unknown => Hold {
+        Quota::Free | Quota::Unknown(_) => Hold {
             until: now + BLIND_HOLD,
             because: Because::NoQuotaSpent,
             checked: now,
@@ -1199,8 +1199,15 @@ fn refuse_while_held(token: &crate::secret::Secret) -> Option<String> {
             *rate_hold() = Some(hold);
             Some(refusal(&hold, now))
         }
-        // Nothing was learned, so nothing changes: the hold stands as it was engaged.
-        Quota::Unknown => Some(refusal(&hold, now)),
+        // Nothing was learned, so nothing changes: the hold stands as it was engaged. The refusal
+        // still says that it was asked and why it got no answer. It used to repeat the old wait as
+        // if nothing had happened, so a re-check that could not reach GitHub, or a machine with no
+        // `curl` to reach it with, read exactly like a hold GitHub had just confirmed (SKEIN-1903).
+        Quota::Unknown(why) => Some(format!(
+            "{} skein tried to re-check that with GitHub's /rate_limit just now and could not \
+             read it ({why}), so that wait is still the one it was given earlier.",
+            refusal(&hold, now)
+        )),
     }
 }
 
@@ -1244,31 +1251,32 @@ enum Quota {
     /// primary limit, so there is no reset to wait for.
     Free,
     /// `/rate_limit` could not be read — unreachable, non-2xx, unparseable, or an answer naming
-    /// none of the resources skein spends. Nothing was learned.
-    Unknown,
+    /// none of the resources skein spends. Nothing was learned, and this says why.
+    Unknown(String),
 }
 
 /// Ask `/rate_limit`, which is exempt from every quota it reports and therefore the one question
 /// that stays free while everything else is refused.
 fn quota(token: &crate::secret::Secret, now: u64) -> Quota {
-    let Ok((status, body)) = call(
+    let (status, body) = match call(
         "GET",
         &format!("{}/rate_limit", api_base()),
         token,
         None,
         "application/vnd.github+json",
         Duration::from_secs(10),
-    ) else {
-        return Quota::Unknown;
+    ) {
+        Ok(answer) => answer,
+        Err(why) => return Quota::Unknown(why),
     };
     if !(200..=299).contains(&status) {
-        return Quota::Unknown;
+        return Quota::Unknown(format!("it answered {status}"));
     }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
-        return Quota::Unknown;
+        return Quota::Unknown("its answer was not JSON".into());
     };
     let Some(resources) = value.get("resources") else {
-        return Quota::Unknown;
+        return Quota::Unknown("its answer had no `resources`".into());
     };
     // The three skein actually spends. A resource that is not reported is not evidence either way,
     // so an answer carrying none of them is `Unknown` rather than `Free`.
@@ -1277,7 +1285,7 @@ fn quota(token: &crate::secret::Secret, now: u64) -> Quota {
         .filter_map(|name| resources.get(name))
         .collect();
     if named.is_empty() {
-        return Quota::Unknown;
+        return Quota::Unknown("its answer named none of core, search or graphql".into());
     }
     let soonest = named
         .iter()
@@ -2285,10 +2293,16 @@ mod tests {
         std::env::remove_var("SKEIN_GITHUB_API");
 
         let refused = refused.expect_err("a quota that is still spent must still refuse");
-        assert!(
-            refused.contains("resuming in about 15m"),
-            "the refusal names GitHub's own wait: {refused}"
-        );
+        // Without `curl` the re-check cannot be asked, and the refusal now says so (SKEIN-1903):
+        // it used to repeat the old minutes with no trace of why, which no marker could recognise.
+        if !crate::testutil::pinned_refusal(
+            &refused,
+            &["resuming in about 15m"],
+            &[crate::testutil::NO_CURL],
+            "the refusal names GitHub's own wait",
+        ) {
+            return;
+        }
         assert_eq!(
             held().map(|h| (h.until, h.because)),
             Some((reset, Because::QuotaSpent)),
@@ -2303,6 +2317,54 @@ mod tests {
             spent.load(std::sync::atomic::Ordering::SeqCst),
             0,
             "a re-measured hold still refuses before the wire"
+        );
+    }
+
+    /// **A re-check that cannot read `/rate_limit` says that it could not, and why** (SKEIN-1903).
+    ///
+    /// The hold stands, because nothing was learned. It used to refuse in exactly the words of a
+    /// hold that had not been re-checked, so a GitHub answering 502, or a machine with no `curl`,
+    /// was invisible behind a wait that read as freshly confirmed.
+    ///
+    /// What fails it: `Quota::Unknown` answered with the bare `refusal(&hold, now)` again, which is
+    /// what it was. Then neither the attempt nor the 502 is in the words.
+    #[test]
+    fn a_re_check_that_cannot_read_the_quota_says_so_and_why() {
+        let _g = crate::testutil::env_lock();
+        let _hold = HoldClear::new();
+        set_stale_hold(epoch_now() + 600, Because::QuotaSpent);
+        let github = crate::testutil::FakeGithub::start(vec![(
+            "/rate_limit".into(),
+            502,
+            r#"{"message":"Bad Gateway"}"#.into(),
+            String::new(),
+        )]);
+        std::env::set_var("SKEIN_GITHUB_API", &github.url);
+        let refused = get_json("/user", &fixture_token());
+        std::env::remove_var("SKEIN_GITHUB_API");
+
+        let refused = refused.expect_err("a hold that could not be re-measured still refuses");
+        if !crate::testutil::pinned_refusal(
+            &refused,
+            &[
+                "not calling GitHub",
+                "tried to re-check that with GitHub's /rate_limit just now",
+                "could not read it (it answered 502)",
+            ],
+            &[crate::testutil::NO_CURL],
+            "a re-check that failed is named with its cause",
+        ) {
+            return;
+        }
+        assert_eq!(
+            github.asked(),
+            ["/rate_limit"],
+            "the re-check is asked once and the refused call never reaches the wire"
+        );
+        assert_eq!(
+            held().map(|h| h.because),
+            Some(Because::QuotaSpent),
+            "a re-check that learned nothing leaves the hold as it was"
         );
     }
 
