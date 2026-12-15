@@ -1537,12 +1537,13 @@ fn an_envelope_skein_refused_unread_is_listed_for_a_day_with_why() {
     );
 
     let got = b.call("example", "skein_requests", json!({}));
-    let rows: Vec<Value> = got["requests"]
+    let mut rows: Vec<Value> = got["requests"]
         .as_array()
         .unwrap_or_else(|| panic!("{got}"))
         .iter()
         .map(|r| json!([r["id"], r["queue"], r["state"], r["why"]]))
         .collect();
+    rows.sort_by_key(|r| r[0].to_string());
     assert_eq!(
         rows,
         vec![
