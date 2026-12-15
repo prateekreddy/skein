@@ -107,12 +107,12 @@ fn chat_cannot_approve_write_access_and_its_deny_is_taken() {
 #[test]
 fn chat_answers_a_question() {
     let home = chat_home("floor-question");
-    let queue = fleet_root_in(&home).join(".skein/asks/requests/web-main");
+    let queue = fleet_root_in(&home).join(".skein/outbox/web-main");
     std::fs::create_dir_all(&queue).unwrap();
     std::fs::write(
         queue.join("q-7f3a0101.json"),
-        r#"{"id":"q-7f3a0101","box":"web-main","question":"staging or the stub?",
-            "options":["Staging","The stub"],"asked":"2026-12-15T10:12:00Z"}"#,
+        r#"{"schema":1,"id":"q-7f3a0101","kind":"question","at":"2026-12-15T10:12:00Z",
+            "body":{"question":"staging or the stub?","options":["Staging","The stub"]}}"#,
     )
     .unwrap();
     let (_kid, addr) = serve(&home);

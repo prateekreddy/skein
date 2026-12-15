@@ -213,8 +213,7 @@ impl Box_ {
         (out.status.code().unwrap_or(-1), text)
     }
 
-    /// The old queue root, where a box started before its writes moved into its outbox still files
-    /// them (SKEIN-1517, slice 8).
+    /// The old queue root, where the launcher files a write for a box with no outbox.
     fn queue(&self) -> PathBuf {
         self.fleet.join(".skein/gitgate/requests")
     }
