@@ -2075,7 +2075,7 @@ fn cmd_restart(name: &skein::util::Name, opts: &[String]) -> Result<(), String> 
     }
     let uncovered = opts.iter().any(|o| o == "--uncovered");
     let branch = flag(opts, "--branch");
-    let started_on = match skein::fleet::server_for("restart")? {
+    let restarted = match skein::fleet::server_for("restart")? {
         Some(server) => {
             let at = format!("/api/boxes/{}", skein::fleet::path_segment(name));
             if uncovered {
@@ -2094,7 +2094,7 @@ fn cmd_restart(name: &skein::util::Name, opts: &[String]) -> Result<(), String> 
                 None => serde_json::json!({}),
             };
             let answer: serde_json::Value = server.call("POST", &format!("{at}/restart"), body)?;
-            answer["branch"].as_str().unwrap_or_default().to_string()
+            restarted_from(&answer)
         }
         None => {
             if uncovered {
@@ -2104,12 +2104,31 @@ fn cmd_restart(name: &skein::util::Name, opts: &[String]) -> Result<(), String> 
             skein::sandbox::restart_box(name, branch.as_deref())?
         }
     };
-    say_up(name, &started_on);
+    say_up(name, &restarted.branch);
+    // After the line that says the box is up, so the warning is the last thing read before the
+    // attach: through the server it was never printed anywhere this terminal sees (SKEIN-1937).
+    for warning in &restarted.warnings {
+        eprintln!("{warning}");
+    }
     if opts.iter().any(|o| o == "--attach") {
         return run_attach(&skein::sandbox::initial_attach_argv_as(name, &agent))
             .map_err(|why| up_but_not_attached(name, &why));
     }
     Ok(())
+}
+
+/// What the restart route's answer says was started: its branch, and the warnings the start
+/// handed back for the person rather than printing to the server's log (SKEIN-1937).
+fn restarted_from(answer: &serde_json::Value) -> skein::sandbox::Restarted {
+    skein::sandbox::Restarted {
+        branch: answer["branch"].as_str().unwrap_or_default().to_string(),
+        warnings: answer["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|w| w.as_str().map(str::to_string))
+            .collect(),
+    }
 }
 
 /// The line a box brought up ends on, naming the branch it is on.
@@ -2201,7 +2220,7 @@ fn bring_up(name: &skein::util::Name, opts: &[String]) -> Result<String, String>
     if opts.iter().any(|o| o == "--uncovered") {
         skein::fleet::allow_uncovered(name, true)?;
     }
-    skein::fleet::start_box(
+    let warnings = skein::fleet::start_box(
         name,
         &repo,
         &branch,
@@ -2209,6 +2228,9 @@ fn bring_up(name: &skein::util::Name, opts: &[String]) -> Result<String, String>
         skein::place::Purpose::Manual,
     )?;
     say_up(name, &branch);
+    for warning in warnings {
+        eprintln!("{warning}");
+    }
     Ok(agent)
 }
 
@@ -2441,6 +2463,25 @@ mod tests {
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// **`skein restart` through the server takes the start's warnings from the route's answer**
+    /// (SKEIN-1937), so an uncapped box's warning reaches the terminal that asked and not only the
+    /// server's log; an answer from a server older than the field has none.
+    ///
+    /// What would make it fail: the answer's `warnings` not read, or read under another name.
+    #[test]
+    fn a_restart_through_the_server_keeps_the_warnings_its_answer_carries() {
+        let warning = "skein: thing-x is running WITHOUT a memory ceiling (no-limit-computed)";
+        let read = super::restarted_from(&serde_json::json!({
+            "ok": true, "branch": "feat/x", "warnings": [warning]
+        }));
+        assert_eq!(
+            (read.branch.as_str(), read.warnings),
+            ("feat/x", vec![warning.to_string()])
+        );
+        let older = super::restarted_from(&serde_json::json!({ "ok": true, "branch": "" }));
+        assert!(older.warnings.is_empty(), "{:?}", older.warnings);
     }
 
     /// **Every wrapped line of `skein help` starts in the description column** (SKEIN-733), and a

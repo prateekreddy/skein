@@ -661,10 +661,14 @@ pub(super) struct RestartBoxReq {
 /// for every other box. `skein restart` sends it too (SKEIN-1932), and attaches afterwards in its
 /// own terminal.
 ///
-/// Waits for the start, which can be minutes, and answers `{ok, branch}` or `{ok:false, error}`:
+/// Waits for the start, which can be minutes, and answers `{ok, branch, warnings}` or
+/// `{ok:false, error}`:
 /// the person pressed one button and is looking at the row, and a "restarting…" that ends in
 /// silence is what a slow start was once reported as. [`skein::sandbox::restart_box`] is the one
-/// path, and it keeps a failed start's reason and step for the board.
+/// path, and it keeps a failed start's reason and step for the board. `warnings` is what the start
+/// handed back for the person rather than printing to this server's log (SKEIN-1937), an uncapped
+/// box's warning: `skein restart` prints it, and the cockpit's Inbox already lists an uncapped box
+/// as a failed memory check.
 ///
 /// **One restart of a box at a time, from anywhere** ([`Restarting`]): a second press, a terminal's
 /// `skein restart` and the update pane's restart all take the same hold, so none of them stops a
@@ -697,9 +701,11 @@ pub(super) async fn api_restart_box(
 /// What the restart route answers. Its own function so both halves can be asserted without a
 /// fleet: a failure carries its reason whole, because the page shows it as the notice, and a cut
 /// reason is how a person gets the complaint without the cure.
-fn restart_answer(result: Result<String, String>) -> serde_json::Value {
+fn restart_answer(result: Result<skein::sandbox::Restarted, String>) -> serde_json::Value {
     match result {
-        Ok(branch) => serde_json::json!({ "ok": true, "branch": branch }),
+        Ok(skein::sandbox::Restarted { branch, warnings }) => {
+            serde_json::json!({ "ok": true, "branch": branch, "warnings": warnings })
+        }
         Err(error) => serde_json::json!({ "ok": false, "error": error.trim() }),
     }
 }
@@ -815,14 +821,21 @@ pub(super) async fn api_rule_asks() -> Json<Vec<skein::box_rules::RuleAsk>> {
 mod tests {
     use super::*;
 
-    /// The whole-box restart's answer, both halves (SKEIN-1326). What would make this fail: the
-    /// error clipped or wrapped in a phrase of the route's own, so the notice no longer carries
-    /// the reason `restart_box` gave — its last clause is usually what to do.
+    /// The whole-box restart's answer, both halves (SKEIN-1326), and a start's warning carried in
+    /// it whole (SKEIN-1937). What would make this fail: the error clipped or wrapped in a phrase
+    /// of the route's own, so the notice no longer carries the reason `restart_box` gave — its last
+    /// clause is usually what to do; or the warnings left out of the answer, so an uncapped box's
+    /// warning reaches only the server's log.
     #[test]
     fn the_restart_route_answers_ok_or_the_reason_whole() {
+        let warning = "skein: thing-x is running WITHOUT a memory ceiling (no-limit-computed); a \
+                       runaway build in it can take down every other box in the fleet.";
         assert_eq!(
-            restart_answer(Ok("feat/x".into())),
-            serde_json::json!({ "ok": true, "branch": "feat/x" })
+            restart_answer(Ok(skein::sandbox::Restarted {
+                branch: "feat/x".into(),
+                warnings: vec![warning.into()],
+            })),
+            serde_json::json!({ "ok": true, "branch": "feat/x", "warnings": [warning] })
         );
         let why = "thing-x was stopped, and starting it again failed: the launcher did not \
                    report an anchor pid. Run `skein restart thing-x` to try again";

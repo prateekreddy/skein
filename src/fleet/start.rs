@@ -528,13 +528,18 @@ fn record_provisioned_kit(name: &Name, ns_pid: u32, ns_start: u64, tell: &mut dy
 /// Idempotent at the sandbox level and deliberately **not** at the box level: `clone_script` refuses
 /// a tree that already exists and `box-session.sh` refuses a second server, because both are how a
 /// re-run would otherwise hand a box someone else's uncommitted work or strand its namespace.
+///
+/// **Answers what the person must be told that the start does not print**: today an uncapped box's
+/// warning, the one line of a start that nothing else would ever say (SKEIN-1937). Every other
+/// line goes to stderr as the start goes, which through the server is its log; this one is handed
+/// back so the caller puts it in front of whoever asked, a route's answer included.
 pub fn start_box(
     name: &Name,
     repo: &Repo,
     branch: &str,
     agent_command: &str,
     purpose: crate::place::Purpose,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     // First, so a fenced fleet writes nothing to a volume that is not its own.
     crate::fence::ensure_owner(&skein_home(), false)?;
     // Whatever happened, the sweep's picture is now older than the act. On success there is a box
@@ -554,7 +559,7 @@ pub fn start_box(
     // failed, and the error came from that run rather than from this terminal" — an admission that
     // the answer existed and had been thrown away.
     match &out {
-        Ok(()) => forget_start_failure(name),
+        Ok(_) => forget_start_failure(name),
         Err(why) => {
             remember_start_failure(name, why);
             // After the reason, which clears any older step: a failure refused before the first
@@ -1274,7 +1279,7 @@ fn start_box_inner(
     agent_command: &str,
     purpose: crate::place::Purpose,
     starting: &Starting,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     refuse_a_repurpose(name, purpose)?;
     // Before the sandbox, the clone and the launcher: an uncovered box is refused on what skein
     // already knows about its NAME, so the refusal costs nothing and leaves nothing half-made.
@@ -1532,10 +1537,18 @@ fn start_box_inner(
 
     // A box that started without a ceiling started *successfully*, so nothing else would ever say
     // so — and it is the one condition under which one box's runaway build can kill the others.
-    if let Some(why) = uncapped_reason(name) {
-        eprintln!("{}", uncapped_warning(name, &why));
-    }
-    Ok(())
+    // Handed back rather than printed (SKEIN-1937): through the server, a start's stderr is the
+    // server's log, which the person who restarted the box never reads.
+    Ok(for_the_person(name))
+}
+
+/// What a start that brought `name` up hands its caller to put in front of the person
+/// ([`start_box`]'s answer): the uncapped warning, when the launcher left the box with no ceiling.
+fn for_the_person(name: &Name) -> Vec<String> {
+    uncapped_reason(name)
+        .map(|why| uncapped_warning(name, &why))
+        .into_iter()
+        .collect()
 }
 
 /// A box whose name matches no registered repository, so it starts with no mount cover
@@ -2148,6 +2161,37 @@ mod tests {
     use super::*;
     use crate::fleet::testkit::*;
     use crate::testutil::*;
+
+    /// **A start hands an uncapped box's warning back to its caller, and nothing for a capped one**
+    /// (SKEIN-1937): the launcher's `limits.state`, read through the crossing, is what decides.
+    ///
+    /// What would make this fail: the warning printed to the start's stderr again rather than
+    /// handed back, which through the server is its log and reaches nobody; or a capped box given
+    /// one.
+    #[test]
+    fn a_start_hands_an_uncapped_boxs_warning_back_and_nothing_for_a_capped_one() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
+            .set("SKEIN_FLEET_ROOT", fleet.as_ref() as &std::path::Path);
+        let name = crate::util::Name::new("web-main").unwrap();
+        let state = std::sync::Arc::new(std::sync::Mutex::new("uncapped no-limit-computed"));
+        let said = state.clone();
+        let _crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            argv.iter().any(|a| a.contains("limits.state")).then(|| {
+                let line = *said.lock().unwrap();
+                vec!["sh".into(), "-c".into(), format!("echo {line}")]
+            })
+        }));
+        assert_eq!(
+            for_the_person(&name),
+            vec![uncapped_warning("web-main", "no-limit-computed")]
+        );
+        *state.lock().unwrap() = "capped 4G";
+        assert_eq!(for_the_person(&name), Vec::<String>::new());
+    }
 
     /// **What a start says when it goes on without something says what to do next, or that
     /// there is nothing skein can do, in full** (SKEIN-752). A box with no ceiling because skein's
