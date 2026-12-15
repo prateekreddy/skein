@@ -537,6 +537,14 @@ fn an_ask_after_a_clear_names_the_new_session_and_only_the_one_before_is_answere
         format!("{}\n", store.display()),
     )
     .unwrap();
+    // The box's repo and its store. The engine's signal is in the box's own reports (SKEIN-1896).
+    std::fs::write(
+        home.join("repos.json"),
+        serde_json::json!([{"id": "web", "source": "https://example.com/web.git",
+            "store": store}])
+        .to_string(),
+    )
+    .unwrap();
     let beat = |session: &str| {
         let now = chrono::Utc::now().to_rfc3339();
         std::fs::write(

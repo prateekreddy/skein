@@ -200,14 +200,15 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
 /// [`crate::runtime::guarded_agent_command`] before the agent's command and when it returns
 /// (SKEIN-1678).
 ///
-/// The signal's six things (docs/architecture.md §2.2):
+/// The signal's six things (docs/decisions/a-signal-says-where-it-came-from.md §2.2):
 ///
 /// * **subject** — the box, by name, and the runtime whose command it was. A file naming another
 ///   box, or no box, is refused, as the engine's is.
 /// * **kind** — level: the last word only. A new start replaces the last exit, and a start
 ///   (`fleet::start`'s `forget_turn_state`) removes the file.
 /// * **source** — `file`, in the box's own reports, which only that box can write (SKEIN-1896):
-///   still requested state, never authoritative (§2.1). It decides only what the board shows.
+///   still requested state, never authoritative (architecture §2.1). It decides only what the board
+///   shows.
 /// * **observed_at** — `ts`, when the shell wrote it: after the process returned, for an exit.
 /// * **cost** — one file read per box per board tick, no fork.
 /// * **cadence** — written twice per agent process (a start, then an exit or a closed session),
@@ -394,7 +395,7 @@ pub(crate) const ENGINE_FRESH_SECS: i64 = 90;
 /// **The box's engine's own word on whether it needs you** — its `mod.json` report,
 /// written from inside the agent's Claude Code session by skein's mod (`hooks/attention.ts`).
 ///
-/// The signal's six things (docs/architecture.md §2.2):
+/// The signal's six things (docs/decisions/a-signal-says-where-it-came-from.md §2.2):
 ///
 /// * **subject** — the box, by name; the file says which and a file naming another box, or none,
 ///   is refused. One writer: the box's interactive session alone, so no helper `claude -p` in the
@@ -404,7 +405,8 @@ pub(crate) const ENGINE_FRESH_SECS: i64 = 90;
 ///   heartbeat while the session lives, so an observation missed costs one beat and a session that
 ///   died is seen to have stopped. Without the beat it would be one more edge nothing clears.
 /// * **source** — `file`, in the box's own reports, which only that box can write (SKEIN-1896):
-///   still requested state, never authoritative (§2.1). It decides only what the board shows.
+///   still requested state, never authoritative (architecture §2.1). It decides only what the board
+///   shows.
 /// * **observed_at** — `seen`, the last heartbeat; `at` is when the state was entered.
 /// * **cost** — one file read per box per board tick, no fork ([`crate::signal::Signal::BoxEngine`]).
 /// * **cadence** — the mod beats every 30s and the board believes it for [`ENGINE_FRESH_SECS`];

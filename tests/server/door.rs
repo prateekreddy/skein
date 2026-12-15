@@ -19,7 +19,7 @@ fn doorstep(addr: &str) -> serde_json::Value {
 }
 
 /// A box gets a free denial of the control plane if connections cost nothing until they
-/// authenticate — architecture §9.4, "pre-auth connection exhaustion". The port is reachable from
+/// authenticate — docs/decisions/the-cockpit-port-is-never-free.md, "pre-auth connection exhaustion". The port is reachable from
 /// every box (one network namespace) and both existing caps are inside handlers, so they count only
 /// clients that already presented a credential.
 ///
@@ -55,7 +55,7 @@ fn a_flood_that_never_authenticates_cannot_hold_the_door() {
     let base = t_base.elapsed();
 
     // Sockets that connect and say nothing at all — no request line, no credential. This is the
-    // whole of the attack: it needs no token, because §9.4's answer is that connecting is not
+    // whole of the attack: it needs no token, because docs/decisions/the-cockpit-port-is-never-free.md §9.4's answer is that connecting is not
     // authenticating, and that answers reading rather than exhausting.
     let room = skein::knock::ROOM;
     let flood: Vec<TcpStream> = (0..room + 16)
@@ -277,7 +277,7 @@ fn a_flood_that_never_authenticates_cannot_hold_the_door() {
 
 /// The socket is opened before skein and handed to it, and skein serves on **that** one.
 ///
-/// architecture §9.4: one network namespace and a port mapping that outlives skein means a box that
+/// architecture §3: one network namespace and a port mapping that outlives skein means a box that
 /// binds the cockpit's port before skein does becomes the cockpit, and the browser hands it the
 /// fleet's token on the first request. The token cannot answer that — the only answer is that the
 /// port is never free, which means skein takes a socket somebody else opened rather than racing for
@@ -560,7 +560,7 @@ fn told_the_socket_comes_from_outside_and_given_none_the_server_refuses_to_bind(
 }
 
 /// **`$SKEIN_NO_API_AUTH` is refused where the cockpit is the fleet's, and honoured where it is
-/// not** (SKEIN-962; architecture §9.4 said the first half from the day it was written, and until
+/// not** (SKEIN-962; docs/decisions/the-cockpit-port-is-never-free.md said the first half from the day it was written, and until
 /// this test nothing made it true — `apiauth::disabled` returned a bool and the server printed a
 /// warning and served the whole API to every box in the namespace).
 ///
@@ -622,7 +622,7 @@ fn the_auth_off_switch_is_refused_under_the_fleets_doorway_and_honoured_outside_
          $SKEIN_NO_API_AUTH was set: {body}"
     );
     assert!(
-        body.contains("SKEIN_NO_API_AUTH") && body.contains("9.4"),
+        body.contains("SKEIN_NO_API_AUTH") && body.contains("architecture §7"),
         "the refusal does not say what was refused or where that is written down: {body}"
     );
     assert!(

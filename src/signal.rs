@@ -1,19 +1,19 @@
-//! Signal — what an observation costs, and in which budget (architecture §2.2 and §10).
+//! Signal — what an observation costs, and in which budget (architecture §2.3 and §8).
 //!
 //! **This is not `signals.rs`.** That module *computes* observations — it reads what the plugin
-//! wrote and decides a box's turn state from it. This one is the primitive's **declaration**: §2.2 says every
+//! wrote and decides a box's turn state from it. This one is the primitive's **declaration**: docs/decisions/a-signal-says-where-it-came-from.md §2.2 says every
 //! signal declares six things and that "the declaration is part of its definition, not
 //! documentation", and cost is the one of the six that nothing in the code carried at all. The two
-//! will meet when `signals.rs` is rewritten against §14's module; until then a declaration that
+//! will meet when `signals.rs` is rewritten against docs/decisions/five-nouns-replace-the-primitives.md §14's module; until then a declaration that
 //! stands beside the code is worth more than a paragraph that stands beside neither.
 //!
-//! **Cost is not one number.** §10 gives five budgets with five units, and the board refresh is the
+//! **Cost is not one number.** docs/decisions/a-signal-says-where-it-came-from.md §10 gives five budgets with five units, and the board refresh is the
 //! one with teeth: it runs for every open browser tab every two seconds, so *a signal that forks a
 //! process is a different kind of thing from one that reads a file*. This module makes that
 //! difference a number rather than a sentence.
 //!
 //! **What is declared here is what can be counted.** Forks, GitHub API units, model cents — each is
-//! an integer a test can measure. Core-fraction and writes/s are §10's budgets too and they are
+//! an integer a test can measure. Core-fraction and writes/s are docs/decisions/a-signal-says-where-it-came-from.md §10's budgets too and they are
 //! deliberately absent: they are spent inside a box on its own cadence, and
 //! nothing on the board tick spends them. Declaring a number nobody measured is the failure mode
 //! this project has a rule about.
@@ -21,16 +21,16 @@
 //! **Every cost carries its basis**, and an empty one fails a test. A cost with no basis is an
 //! assertion wearing a struct.
 //!
-//! **Which Source produced a signal** (§2.2's third facet) is [`Signal::sources`], and settling it
-//! meant settling whether §2.3 was short a primitive. It was not, and the design already said so:
-//! §13a puts "every `sbx exec` path" and "sandbox listing as the truth about boxes" on the delete
+//! **Which Source produced a signal** (docs/decisions/a-signal-says-where-it-came-from.md §2.2's third facet) is [`Signal::sources`], and settling it
+//! meant settling whether docs/decisions/five-nouns-replace-the-primitives.md §2.3 was short a primitive. It was not, and the design already said so:
+//! docs/decisions/five-nouns-replace-the-primitives.md §13a puts "every `sbx exec` path" and "sandbox listing as the truth about boxes" on the delete
 //! list, and says they survive only until skein moves into the fleet. `sbx exec` is the **transport**
 //! around a reach, not a reach — so the liveness sweep is `file` and `socket` today and will still
 //! be `file` and `socket` when the shell around it is gone.
 //!
 //! It is a **list**, not one Source, and that is not generality for its own sake: the liveness sweep
 //! reads `/proc` for every anchored box and falls back to each undecided box's tmux socket, so which
-//! one answered is per box and per tick. §2.2 says "which Source produced it", singular — right for
+//! one answered is per box and per tick. docs/decisions/a-signal-says-where-it-came-from.md §2.2 says "which Source produced it", singular — right for
 //! an observation, wrong for a declaration. The one that actually answered belongs on the
 //! observation, beside `observed_at`.
 //!
@@ -43,7 +43,7 @@ use std::time::Duration;
 /// A remembered answer that an act can make wrong.
 ///
 /// Named here rather than beside the gates, because *which* remembered answers exist is part of what
-/// a signal is (§2.2's cadence and its Gate contract) — while *where* each one is kept is the
+/// a signal is (docs/decisions/a-signal-says-where-it-came-from.md §2.2's cadence and its Gate contract) — while *where* each one is kept is the
 /// fleet's business. An Act says what it disturbs without having to know a gate exists at all, which
 /// is what keeps `act` out of the module that owns them.
 ///
@@ -62,7 +62,7 @@ pub enum Remembered {
 /// Something skein does that declares the remembered answers it makes wrong.
 ///
 /// **Settling belongs to acting in general**, not to one of the two acting primitives (SKEIN-1893).
-/// §2.2's Gate contract makes `invalidate` "the one property that couples acting to observing", and
+/// docs/decisions/a-signal-says-where-it-came-from.md §2.2's Gate contract makes `invalidate` "the one property that couples acting to observing", and
 /// both kinds of acting change what a gate remembers: an Act (`act::Act`), and an Operation's doer
 /// (`operation::BoxLifecycle`). Each declares here, and `fleet::performing` and `fleet::settle`
 /// read the declaration, so the list is the mechanism and not a description beside it.
@@ -71,11 +71,11 @@ pub trait Disturbs: Copy {
     fn disturbs(self) -> &'static [Remembered];
 }
 
-/// §10's budgets, each with its own unit and its own enforcement.
+/// docs/decisions/a-signal-says-where-it-came-from.md §10's budgets, each with its own unit and its own enforcement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Budget {
     /// Core-fraction spent inside a box. The one measured was the screen observer's, 0.11% of a
-    /// core (§10), and the observer went with SKEIN-1523.
+    /// core (docs/decisions/a-signal-says-where-it-came-from.md §10), and the observer went with SKEIN-1523.
     Cpu,
     /// Milliseconds per board refresh. Gates, single-flight, backoff.
     WallClock,
@@ -85,7 +85,7 @@ pub enum Budget {
     Model,
     /// Writes per second against the mounted volume.
     VolumeIo,
-    /// boxes × transitions × clients — the event stream (§10.1).
+    /// boxes × transitions × clients — the event stream (docs/decisions/a-signal-says-where-it-came-from.md §10.1).
     Delivery,
 }
 
@@ -110,7 +110,7 @@ impl Budget {
         }
     }
 
-    /// §10's second column, kept here so the code and the design can be compared rather than
+    /// docs/decisions/a-signal-says-where-it-came-from.md §10's second column, kept here so the code and the design can be compared rather than
     /// believed. The test below reads the document and fails on either drifting.
     pub fn unit(self) -> &'static str {
         match self {
@@ -134,7 +134,7 @@ impl fmt::Display for Budget {
 ///
 /// Three counters rather than five budgets, because these are the three a test can count. A signal
 /// that spends nothing in all three is not undeclared — it is a file read, and saying so is the
-/// distinction §10 asks for.
+/// distinction docs/decisions/a-signal-says-where-it-came-from.md §10 asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cost {
     /// Processes forked per observation — the wall-clock budget, and the CPU one.
@@ -150,7 +150,7 @@ pub struct Cost {
     pub model_cents: u32,
     /// How the numbers above are known — a file and line, or the measurement.
     ///
-    /// **An empty basis fails a test.** §10 opens with "measured, not asserted", and this field is
+    /// **An empty basis fails a test.** docs/decisions/a-signal-says-where-it-came-from.md §10 opens with "measured, not asserted", and this field is
     /// that sentence made into something that can fail.
     pub basis: &'static str,
 }
@@ -194,7 +194,7 @@ impl Cost {
     }
 }
 
-/// What a signal is about. §2.2's four, and the keying rule is that a signal is keyed by this and
+/// What a signal is about. docs/decisions/a-signal-says-where-it-came-from.md §2.2's four, and the keying rule is that a signal is keyed by this and
 /// never by the observer — turn state keyed by box but written by session let any helper process
 /// overwrite the agent's state, producing seventeen spurious `ended` events in 114 seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,7 +207,7 @@ pub enum Subject {
     ///
     /// **A fifth, and it is not `Fleet` stretched.** "What fleets are on this machine" is a question
     /// somebody running more than one asks, and it cannot be about *a* fleet: the answer includes
-    /// ones this skein does not own and could not reach. §2.2's four are all things skein manages;
+    /// ones this skein does not own and could not reach. docs/decisions/a-signal-says-where-it-came-from.md §2.2's four are all things skein manages;
     /// this one is the ground they stand on.
     ///
     /// Nothing on the board carries it — a machine's other fleets are not the board's business,
@@ -287,7 +287,7 @@ pub enum Signal {
     /// admitted and never authenticated, and how many places were taken back from them.
     ///
     /// **A signal about the machine, not about the fleet**, and the distinction is the whole reason
-    /// it is a signal at all. `knock` bounds a flood so it cannot deny the cockpit (§9.4), which
+    /// it is a signal at all. `knock` bounds a flood so it cannot deny the cockpit (docs/decisions/the-cockpit-port-is-never-free.md §9.4), which
     /// makes the flood *harmless* and leaves it *invisible* — and a steady eviction rate means one
     /// of two opposite things: either something is flooding the port, or [`crate::knock::ROOM`] is
     /// too small for how the cockpit is really used and honest handshakes are being displaced. The
@@ -357,23 +357,23 @@ impl Signal {
         }
     }
 
-    /// The §2.3 Sources this signal may be produced by.
+    /// The docs/decisions/five-nouns-replace-the-primitives.md §2.3 Sources this signal may be produced by.
     ///
     /// **`sbx exec` is not among them and never will be.** It is how the host reaches the *sandbox*
     /// — the outer shell of a reach rather than a reach — which `docs/sources.toml` says outright
-    /// and §13a schedules for deletion. Declaring `Enter` or `File` *for the shell* would put a lie
+    /// and docs/decisions/five-nouns-replace-the-primitives.md §13a schedules for deletion. Declaring `Enter` or `File` *for the shell* would put a lie
     /// in the one place the design is checkable; declaring what the script inside it actually
     /// touches is the truth both today and after the move.
     ///
-    /// [`Signal::FleetListing`] is the exception and returns nothing, because nothing in §2.3
-    /// reaches a sandbox *manager*. That is exactly the signal §13a deletes — and §8.3 has already
+    /// [`Signal::FleetListing`] is the exception and returns nothing, because nothing in docs/decisions/five-nouns-replace-the-primitives.md §2.3
+    /// reaches a sandbox *manager*. That is exactly the signal docs/decisions/five-nouns-replace-the-primitives.md §13a deletes — and docs/decisions/the-warden-is-a-separate-host-service.md §8.3 has already
     /// decided what replaces it: a `Source: http` call to the warden. A test keeps the exception
     /// honest by requiring every signal that IS on the board to name one.
     pub fn sources(self) -> &'static [crate::source::Source] {
         use crate::source::Source::{File, Socket};
         match self {
-            // Asks the sandbox manager. No §2.3 Source reaches that, and none should be invented:
-            // when the observation endpoint replaces it (§8.3) this becomes `http`.
+            // Asks the sandbox manager. No docs/decisions/five-nouns-replace-the-primitives.md §2.3 Source reaches that, and none should be invented:
+            // when the observation endpoint replaces it (docs/decisions/the-warden-is-a-separate-host-service.md §8.3) this becomes `http`.
             Signal::FleetListing => &[],
             // A `du` over the fleet root, or the same walk in-process when skein is in the fleet.
             // The volume either way, so `file` — and the `sbx exec` that used to wrap it was
@@ -534,7 +534,7 @@ impl fmt::Display for Signal {
 
 /// What one board tick spends, summed from what its signals declare.
 ///
-/// The number §10 says nobody had computed. `boxes` is how many rows the board is showing;
+/// The number docs/decisions/a-signal-says-where-it-came-from.md §10 says nobody had computed. `boxes` is how many rows the board is showing;
 /// `unresolved_branches` is how many of them nothing but git can name, because that is the one
 /// per-box fork and pretending it is always paid or never paid would both be wrong.
 ///
@@ -565,7 +565,7 @@ pub fn board_tick(boxes: u32, unresolved_branches: u32, gates: Gates) -> Cost {
 mod tests {
     use super::*;
 
-    /// §10 opens with "measured, not asserted". A cost with no basis is an assertion in a struct,
+    /// docs/decisions/a-signal-says-where-it-came-from.md §10 opens with "measured, not asserted". A cost with no basis is an assertion in a struct,
     /// and this is the line that stops one being added.
     #[test]
     fn every_signal_says_how_its_cost_is_known() {
@@ -647,8 +647,8 @@ mod tests {
 
     /// Every signal the board observes names a Source, and none of them names the transport.
     ///
-    /// §2.2 requires the facet; §13a is why `sbx exec` is not an answer to it. The one signal with
-    /// no Source is the one §13a deletes, and it is not on the board — which is the whole of the
+    /// docs/decisions/a-signal-says-where-it-came-from.md §2.2 requires the facet; docs/decisions/five-nouns-replace-the-primitives.md §13a is why `sbx exec` is not an answer to it. The one signal with
+    /// no Source is the one docs/decisions/five-nouns-replace-the-primitives.md §13a deletes, and it is not on the board — which is the whole of the
     /// exception, and it is checked rather than described.
     #[test]
     fn every_signal_on_the_board_says_which_source_produced_it() {
@@ -656,16 +656,16 @@ mod tests {
             assert!(
                 !signal.sources().is_empty(),
                 "{signal} is on the board and names no Source. If it is reached by `sbx exec`, that \
-                 is the transport — declare what the script inside it touches (§13a)."
+                 is the transport — declare what the script inside it touches (docs/decisions/five-nouns-replace-the-primitives.md §13a)."
             );
             for source in signal.sources() {
                 assert!(
                     crate::source::Source::ALL.contains(source),
-                    "{signal} names a Source §2.3 does not have: {source}"
+                    "{signal} names a Source docs/decisions/five-nouns-replace-the-primitives.md §2.3 does not have: {source}"
                 );
             }
         }
-        // The exception, stated as a fact rather than a comment: nothing in §2.3 reaches a sandbox
+        // The exception, stated as a fact rather than a comment: nothing in docs/decisions/five-nouns-replace-the-primitives.md §2.3 reaches a sandbox
         // manager, and the signal that does is the one the rewrite removes.
         assert!(Signal::FleetListing.sources().is_empty());
         assert!(

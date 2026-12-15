@@ -289,8 +289,8 @@ pub fn skein_source_path() -> String {
 /// Where the Rust toolchain that builds skein lives — and **why it is not the sandbox's own**.
 ///
 /// The sandbox may have its own `~/.cargo` and `~/.rustup`, and using them would be the obvious
-/// thing. But the sandbox's own `$HOME` is shadowed by every box's private home, and architecture
-/// §9.2's rule is that **no shared writable path may contain anything another box executes.** A
+/// thing. But the sandbox's own `$HOME` is shadowed by every box's private home, and
+/// docs/decisions/a-box-is-covered-not-enumerated.md §9.2's rule is that **no shared writable path may contain anything another box executes.** A
 /// server built with a toolchain a box could reach puts the process holding `credentials/`,
 /// `github-pats/` and the API token downstream of a compiler that box can overwrite. The fleet
 /// root's `.skein` is the one place every box gets read-only.
@@ -310,7 +310,7 @@ pub fn server_doorway_path() -> String {
 ///
 /// The distinction this file exists to make is between *something answers on the port* and *the
 /// doorway answers on the port* — a squatter satisfies the first, and publishing the cockpit's
-/// mapping to one is exactly how the browser hands it the fleet token (§9.4). A TCP connect cannot
+/// mapping to one is exactly how the browser hands it the fleet token (docs/decisions/the-cockpit-port-is-never-free.md §9.4). A TCP connect cannot
 /// tell them apart; a pid that is alive and is this doorway can.
 pub fn server_door_stamp_path() -> String {
     format!("{}/.skein/server.door", fleet_root())
@@ -529,7 +529,7 @@ mod tests {
     /// This is SKEIN-448's whole point, and the failure it guards against is quiet: build the
     /// server with the sandbox's own `~/.cargo` and everything works, for ever, while the process
     /// holding `credentials/` and the API token is compiled by a toolchain every box can rewrite
-    /// (architecture §9.2 — "no shared writable path may contain anything another box executes").
+    /// (docs/decisions/a-box-is-covered-not-enumerated.md §9.2 — "no shared writable path may contain anything another box executes").
     /// There is no symptom. There is only the property, so the property is what is asserted.
     ///
     /// What is asserted here is the placement; whether the launcher delivers it, a box seeing
@@ -800,7 +800,7 @@ mod tests {
     ///
     /// The two variables are the whole security property and they fail **silently**: unset, the
     /// build succeeds against the sandbox's own toolchain under its home, which `box-session.sh`
-    /// bound read-write into every box until SKEIN-1350 (architecture §9.2).
+    /// bound read-write into every box until SKEIN-1350 (docs/decisions/a-box-is-covered-not-enumerated.md §9.2).
     #[test]
     fn the_bootstrap_builds_with_the_private_toolchain_and_renames_the_binary_into_place() {
         // The root is pinned in THIS process as well as in the two children below, and the lock is

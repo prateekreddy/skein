@@ -1,6 +1,6 @@
 //! What a board tick actually forks, counted — and compared with what `signal.rs` declares.
 //!
-//! §10 says a signal whose cost is not known is not admissible, and that the board refresh is the
+//! docs/decisions/a-signal-says-where-it-came-from.md §10 says a signal whose cost is not known is not admissible, and that the board refresh is the
 //! budget with teeth: it runs for every open browser tab every two seconds. `signal::board_tick`
 //! sums what the board's signals declare they spend. This is the half that makes the sum true
 //! rather than tidy — every process the tick forks is counted by a `PATH` of wrappers, and the
@@ -191,7 +191,7 @@ fn a_board_tick_forks_exactly_what_its_signals_declare() {
     // **The number itself, summed from the Sources actually in play** — not spelled out, because a
     // literal is a number somebody has to keep in step with `source::Source::forks` by hand.
     //
-    // §2.3: "each [Source] declares its cost". A fork is a property of how a subject is *reached*,
+    // docs/decisions/five-nouns-replace-the-primitives.md §2.3: "each [Source] declares its cost". A fork is a property of how a subject is *reached*,
     // not of what is observed: the liveness sweep reaches by `file` and `socket` and forks nothing,
     // and reached through a process — which is how the host-driven skein reached it — it forked.
     // Same signal, same subject, different Source. Spelling `2` here asserted the host's

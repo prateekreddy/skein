@@ -96,7 +96,7 @@ pub struct Message {
     pub ts: String,
     #[serde(default, rename = "seenBy")]
     pub seen_by: Vec<String>,
-    /// **Where this message was found, not what it says about itself** (§9.5 R10).
+    /// **Where this message was found, not what it says about itself** (docs/decisions/a-box-is-covered-not-enumerated.md, R10).
     ///
     /// `you` for the box's own inbox under its state directory, which is bound read-only into the
     /// box — so nothing inside a box can put a message there. `box` for the shared store mailbox,
@@ -297,7 +297,7 @@ pub fn load_mailbox() -> Vec<Message> {
     }
     // And what skein wrote, which lives per box under a directory no box can write. Read second and
     // marked differently, because these two directories are the whole of how "from you" is told
-    // apart from "from another box" (§9.5 R10).
+    // apart from "from another box" (docs/decisions/a-box-is-covered-not-enumerated.md, R10).
     //
     // Walked from the state root rather than from the registry: an inbox exists only where skein
     // put one, so the directories ARE the list — and a box whose registry entry is stale or missing
@@ -1116,7 +1116,7 @@ pub fn send_message(to: &str, kind: &str, body: &str) -> Result<(), String> {
     // **Not into the shared mailbox.** That directory is writable from inside every box, so a
     // message left there is one any box could have written — including this one, claiming to be
     // skein. The owner's messages go to each box's own inbox under its state directory, which the
-    // launcher binds read-only into the box: it can be read there and not written (§9.5 R10).
+    // launcher binds read-only into the box: it can be read there and not written (docs/decisions/a-box-is-covered-not-enumerated.md, R10).
     //
     // `to` becomes a path component in `owner_inbox`, which takes a checked `Name`, so the
     // allow-list is applied here, where every caller's name enters, rather than at each caller.

@@ -4,7 +4,7 @@
 use super::*;
 
 /// **A box started now writes no ask, package or git-write queue, its own or another's**
-/// (box-plugin §4, SKEIN-1061; SKEIN-1517, slices 5, 7 and 8).
+/// (box-plugin.md §4, SKEIN-1061; SKEIN-1517, slices 5, 7 and 8).
 ///
 /// Its questions, permission prompts and rule asks, its packages, disk asks and restart and
 /// measure asks, and its git writes all go into its outbox (`outbox.rs` beside this file), so

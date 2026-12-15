@@ -23,7 +23,7 @@
 //
 // One writer: the box's interactive session alone. A `claude -p` run inside the box loads the same
 // plugin, and turn state keyed by box but written by every session is the bug that once wrote
-// seventeen spurious `ended`s in 114 seconds (§2.2), so a session that is not interactive writes
+// seventeen spurious `ended`s in 114 seconds (docs/decisions/a-signal-says-where-it-came-from.md §2.2), so a session that is not interactive writes
 // nothing. Where the file goes and under which box's name is decided by `probe/box-self.sh`, the
 // one answer every script skein ships into a box uses (SKEIN-1174), never worked out again here.
 

@@ -221,7 +221,7 @@ function alive(pid) {
 //
 // **Derived, the way `harness/leaks.mjs::fixturePrefixes` derives fixture prefixes, and for the same
 // reason.** A hand-written list of "index.html and cockpit.js" is current only until the next site is
-// added — `web/v2.html` (§11) already is not on that list, and a reader who copied it here would have
+// added — `web/v2.html` (docs/decisions/surfaces-are-designed-from-five-jobs.md §11) already is not on that list, and a reader who copied it here would have
 // left this check blind to the one page the new board actually serves. So this walks every `.rs`
 // file under `src/`, reads each `include_str!("…")` / `include_bytes!("…")` call, resolves the
 // string relative to the file that contains it — exactly how rustc resolves it — and keeps the ones
@@ -417,7 +417,7 @@ Rebuild it: cargo build --bin skein-server --bin skein`);
 // and *inherited* by the server rather than re-bound by it, so the port passes from this process to
 // the child without ever being unbound — there is no instant at which a second lane could be given
 // it. `skein-server` already takes a socket it was handed, because in the fleet a box that binds
-// the cockpit's port before skein does BECOMES the cockpit (architecture §9.4):
+// the cockpit's port before skein does BECOMES the cockpit (architecture §3):
 // `doorway::inherited` in src/doorway.rs. `src/server-doorway.py` is the other producer of the
 // same handover.
 //

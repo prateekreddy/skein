@@ -88,7 +88,7 @@ lock_ready() {
 # box could have written — including one that filled in `from: "skein"`, which needs no script and
 # no trickery, just a file. `$own` is under this box's state directory, which the launcher binds
 # READ-ONLY into this namespace: nothing in here can put a message there, so anything found there
-# was put there by skein (architecture §9.5 R10).
+# was put there by skein (docs/decisions/a-box-is-covered-not-enumerated.md, R10).
 #
 # So provenance is not a field. It is which directory the message was read out of.
 own="${SKEIN_STATE:-}/inbox"
@@ -346,7 +346,7 @@ case "$cmd" in
     # claimed name cut to 64 characters and the body to 2048, `cut` saying whether the body was. At
     # most 10 messages a run, so the output stays well inside what the caller reads: the rest wait
     # for the next run or the turn-boundary hooks. The owner's inbox is not read here; wake.ts reads
-    # it itself, because only some of its answers wake a session (design §2.7).
+    # it itself, because only some of its answers wake a session (`docs/designs/one-outbox.md` §2.7).
     lock_ready || exit 0
     n=0
     for f in "$box"/*.json; do

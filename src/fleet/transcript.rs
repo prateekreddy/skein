@@ -29,7 +29,7 @@ pub fn transcript_slug(dir: &str) -> String {
 /// a link to a credential would be copied in as a conversation, for the box to read on its next
 /// start; a link at the destination slug would be written through. So each level is opened with
 /// [`crate::boxfile`] — real directories and regular files only — and a destination that is a link
-/// is refused, as `gitgate::refresh_tokens` refuses one at a token directory (§9.5 R8).
+/// is refused, as `gitgate::refresh_tokens` refuses one at a token directory (docs/decisions/a-box-is-covered-not-enumerated.md, R8).
 pub fn realign_transcript(name: &Name) -> Result<usize, String> {
     use crate::boxfile::{self, Dir};
     use std::ffi::OsString;

@@ -30,7 +30,7 @@
 //! The announcement is a note. It carries [`crate::health::HealthCheck::fix`] — which is a command
 //! somebody can copy — and it carries [`crate::health::HealthCheck::destructive`] as a sentence
 //! saying so when the recipe deletes. Nothing here runs a recipe, and nothing here removes a byte.
-//! That is architecture §2.4's rule for a destructive recipe, and it is the owner's stated rule for
+//! That is architecture §2.5's rule for a destructive recipe, and it is the owner's stated rule for
 //! this kind of UX: say what it costs, offer the safe step, keep the dangerous command copyable.
 //!
 //! # What is still the owner's to choose
@@ -1076,7 +1076,7 @@ mod tests {
     /// The words carry the diagnosis, the way out, and the promise that skein will not act on it.
     ///
     /// Sabotage: drop `check.fix` from [`compose`]'s format string. The second assertion fails, and
-    /// with it the property that makes this an announcement rather than an alarm — §2.4's rule that
+    /// with it the property that makes this an announcement rather than an alarm — docs/decisions/five-nouns-replace-the-primitives.md §2.4's rule that
     /// a fault is never reported without the recipe that clears it.
     #[test]
     fn what_is_delivered_carries_the_fix_and_says_nothing_will_be_deleted_for_you() {

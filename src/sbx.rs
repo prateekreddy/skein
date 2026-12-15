@@ -56,7 +56,7 @@ static FLEET_GATE: Gate<Vec<SbxBox>> = Gate::new();
 /// in production calls it (SKEIN-1893).
 ///
 /// It was written for an act that changes the listing, a sandbox created or destroyed, and skein
-/// performs neither any more: fleet lifecycle is on the host (§7.5), and the create and resize that
+/// performs neither any more: fleet lifecycle is on the host (architecture §5), and the create and resize that
 /// once settled this gate are deleted (SKEIN-1826, SKEIN-1811). What still needs it is a test that
 /// pins `$SKEIN_LS_CMD` to a listing of its own. The gate is process-global, and from `tests/` it is
 /// live (`cfg!(test)` is false for the library they link), so without this the listing such a test

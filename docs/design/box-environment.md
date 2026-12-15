@@ -100,7 +100,7 @@ splits the layers into two families. They have different lifecycles:
 
 A recorded binding shared between boxes cannot be made safe by checking it, because nothing can say
 what the right bytes are. It can only be made safe by **what is allowed to execute from it**. That
-is architecture §9.2.1's rule ("No shared writable path may contain anything another box
+is `docs/decisions/a-box-is-covered-not-enumerated.md` §9.2.1's rule ("No shared writable path may contain anything another box
 executes"), and the model turns it into a property of the family: **nothing a box executes may
 come from a recorded binding that another box can write.** The rule is broken today in at least two
 places: §5 row 5, where it was believed to hold (§7.1 below), and §5 row 6, where it is a known and
@@ -193,7 +193,7 @@ Where to derive from:
 
 Today one queue serves two kinds. In the model, the queue's `kind` is a provider name (§6.3), and the
 rustup shim's "ask the person who runs the fleet" becomes the same request the sudo shim already
-files. The rules of architecture §8.4 apply unchanged: the request is per box, under
+files. The rules of architecture §2.2 apply unchanged: the request is per box, under
 `requests/<box>/`, the approving side acts on the bytes it rendered, and the approval is written
 where only it can write.
 
@@ -203,7 +203,7 @@ where only it can write.
 |---|---|---|
 | **reclaim**: bytes nothing references are removed | depot entries, private overflow | `destructive`. Offered, never driven automatically in the first version (§11, Q5) |
 | **revoke**: a credential stops working | git tokens, tracking tokens, a login | idempotent and urgent. Driven at once |
-| **remove with its owner**: content goes when the repo or box goes | the repo's store, a box's home | already in architecture §5's reclamation |
+| **remove with its owner**: content goes when the repo or box goes | the repo's store, a box's home | already in `docs/decisions/the-volume-is-the-only-thing-that-persists.md` §5's reclamation |
 
 ---
 
@@ -219,7 +219,7 @@ A layer that does not fit means the model is wrong, so these are listed rather t
 
 2. **The agent login flows upward, and its bytes are copied from a box.** The login is seeded down,
    and a refreshed copy flows back up. `merge_login` and `better_login` choose a winner by the expiry
-   written inside the file (architecture §9.3, and
+   written inside the file (`docs/decisions/a-credential-never-wins-on-its-own-word.md` §9.3, and
    [`login-is-judged-by-its-last-refresh.md`](../decisions/login-is-judged-by-its-last-refresh.md)).
    In this model that is a **promotion with an automatic decider**, the same shape as promoting a
    cache entry (§6.5). It differs in one place: a cache entry is never copied from a box, because it
@@ -246,7 +246,7 @@ A layer that does not fit means the model is wrong, so these are listed rather t
    is "the sandbox's `/usr`, seen through `--dev-bind / /`", it binds at `use`, and its withdrawal is
    `apt-get remove`, which runs scripts again. It is the one provider that §3.1's immutability does
    not reach. The approval card already says that any approved package is root code at fleet scope
-   (architecture §8.4).
+   (`docs/decisions/the-approving-side-keeps-the-bytes.md` §8.4).
 
 6. **One correction to the framing: deriving does not make a want trusted** (§3.2).
 
@@ -303,7 +303,7 @@ box, filled without running any box's code, checked where the ecosystem allows i
 only with the owner's agreement.
 
 The name is **depot** on purpose. "Store" already means a repo's store (`store/data`), and two
-things called the store would be the "one word for two axes" defect that architecture §2.2 records
+things called the store would be the "one word for two axes" defect that `docs/decisions/five-nouns-replace-the-primitives.md` §2.3 records
 for `source`.
 
 ### 6.1 What was measured before designing it
@@ -380,7 +380,7 @@ Four design rules follow directly from these results:
     entry.json                              provider, key, digest, bytes, source URL, filled_at,
                                             decided_by, verification method and result, filler revision
   staging/<fill-id>/                        the filler's only writable directory; never bound into a box
-  leases/<provider>/<key>                   the fill Operation's lease (architecture §2.4)
+  leases/<provider>/<key>                   the fill Operation's lease (`docs/decisions/five-nouns-replace-the-primitives.md` §2.4)
 
 <volume>/depot/                             declared and artifact state that must survive a fleet rebuild
   wants.json                                owner pins and decided requests (declared; one writer, locked)
@@ -389,13 +389,13 @@ Four design rules follow directly from these results:
 
 <fleet root>/.skein/substrate/requests/<box>/   requested: the package queue's existing per-box drop-box,
                                                 its kind generalized to a provider name. NOT under
-                                                depot/: architecture §2.1 says a request is never in
+                                                depot/: `docs/decisions/five-nouns-replace-the-primitives.md` §2.1 says a request is never in
                                                 the same directory as the artifact it produces
 ```
 
 Why each piece lives where it does:
 
-- **Entries are VM-local, under the fleet root's `.skein`.** Architecture §5's test is "if the fleet
+- **Entries are VM-local, under the fleet root's `.skein`.** `docs/decisions/the-volume-is-the-only-thing-that-persists.md` §5's test is "if the fleet
   were destroyed right now, would losing this hurt?", and for cached bytes the answer is a
   re-download. The bytes are the same class as "caches and build output", which §5 keeps off the
   volume. Being under `.skein` puts them under a cover that already exists: `.skein` is read-only in
@@ -422,7 +422,7 @@ against those fields:
 | **key** | the upstream identity, and how to parse it |
 | **derive** | which repo files name wants, and how they are read **as data**: TOML, JSON or text, never by running the ecosystem's tool against the repo |
 | **trust class** | A, B, C or D, defined in §6.5. It decides which deciders may approve a want |
-| **fetch** | the recipe: URLs from the key, or a pinned upstream tool run in the filler namespace. Always printable (architecture §2.4) |
+| **fetch** | the recipe: URLs from the key, or a pinned upstream tool run in the filler namespace. Always printable (`docs/decisions/five-nouns-replace-the-primitives.md` §2.4) |
 | **runs code** | `none`, `upstream, unprivileged` or `upstream, as root`. Never `box` |
 | **verify** | how the staged bytes are checked: an upstream digest, a signature, first-seen, or the owner's decision |
 | **layout** | how the entry's `content/` is laid out, and what the publish step produces from the staged bytes, such as extracting a crate |
@@ -568,7 +568,7 @@ The fill is one Operation per `(provider, key)`:
 | | |
 |---|---|
 | desired | an entry for the key exists, with a digest the provider accepts |
-| check | `satisfied` when the entry exists and its `entry.json` verified. `unsatisfied` when it is absent. `unknown` when the depot cannot be read, and `unknown` drives nothing (architecture §2.4) |
+| check | `satisfied` when the entry exists and its `entry.json` verified. `unsatisfied` when it is absent. `unknown` when the depot cannot be read, and `unknown` drives nothing (architecture §2.5) |
 | recipe | the provider's fetch, printed in full |
 | doer | skein, running the recipe in a filler namespace |
 | class | idempotent |
@@ -607,7 +607,7 @@ PID namespace is gone:
 4. `rename(2)` `staging/<fill-id>/` to `entries/<provider>/<key>/<digest>/`. The rename is atomic and
    stays on one filesystem, so a box sees the entry either whole or not at all.
 5. Append the outcome to the fill's record. For an owner decision, also append to the warden's audit
-   sink (architecture §5).
+   sink (`docs/decisions/the-volume-is-the-only-thing-that-persists.md` §5).
 
 The filler cannot change what was verified, because it no longer exists. Boxes cannot change it,
 because staging is under `.skein` and is never bound into a box. That closes the verify-to-publish
@@ -715,7 +715,7 @@ The `oci` provider fills images by digest and verifies every blob. Two projectio
 - **skein runs `docker load`** from the entry into the sandbox's daemon, as the fill's last step. A
   box then runs `image@sha256:…` and gets exactly the published bytes.
 - **a pull-through mirror** over `http`. Rejected for the first version: it is a port in the shared
-  network namespace, so a box can bind it first (architecture §9.5's port-squatting point). That is
+  network namespace, so a box can bind it first (architecture §3's port-squatting point). That is
   harmless for a pull by digest and poisonous for a pull by tag.
 
 What no provider can do is make the daemon read-only. Any box can `docker tag` over a name, and any
@@ -726,14 +726,14 @@ threat model's Docker row stays exactly as true as it is today.
 
 **Budget.** The depot has one declared budget, as a share of the sandbox disk (Q4 asks what it
 should be). A fill whose result would exceed the budget, or leave the disk below its free-space
-floor, is not started. Architecture §5 requires a free-space precondition on every operation that
+floor, is not started. `docs/decisions/the-volume-is-the-only-thing-that-persists.md` §5 requires a free-space precondition on every operation that
 writes. Above the budget, automatic fills stop and wants wait for the owner, with the reason shown.
 
 **References come from reading, not from what a box reports.** An entry is referenced when some
 box's farm links to it. skein finds that by walking each box's farm directories from outside with
 `readlink` and `lstat`, never following a link, which is the same rule the per-box clean keeps.
 The walk is a level signal whose subject is the entry (§4), and it has a cadence and a budget
-(architecture §2.2). A box can make its farm enormous, so the walk is bounded per box, and a box
+(`docs/decisions/a-signal-says-where-it-came-from.md` §2.2). A box can make its farm enormous, so the walk is bounded per box, and a box
 whose farm exceeds the bound is reported, and its references are read as "unknown". By §2.4 an
 unknown blocks GC of anything that box might link. The list the box writes (§6.6 step 4) is used only to report a difference. A
 box that lies in it can make the depot keep something, which is bounded by the budget. It cannot
@@ -777,7 +777,7 @@ close.
 
 ### 7.1 A finding first: the `share_paths` caches are executed
 
-Architecture §9.2.1 keeps `~/.cargo`, `~/.rustup` and `~/.npm` read-write and shared, on the grounds
+`docs/decisions/a-box-is-covered-not-enumerated.md` §9.2.1 keeps `~/.cargo`, `~/.rustup` and `~/.npm` read-write and shared, on the grounds
 that "No entry of `box_path` points into them, so they are not a path another box executes from".
 The threat model's row repeats this.
 
@@ -817,7 +817,7 @@ Rows the threat model would gain or change when the depot lands:
 The Docker row does not change, and its sentence ("Every 'no' above holds only for a box that does
 not use it") now covers the depot too. A box using the Docker socket can write the depot. That is
 why §6.8 has a scrub, and why the depot's entries should be owned by skein's own uid as soon as
-architecture §9.5 R1's uid split exists. With `fs.protected_hardlinks` at 0, ownership by another uid
+`docs/decisions/skein-and-its-boxes-share-one-uid.md` R1's uid split exists. With `fs.protected_hardlinks` at 0, ownership by another uid
 is what would make the depot safe even through a path the mount misses. Until then, the mount is
 the boundary and the scrub is the alarm.
 
@@ -838,7 +838,7 @@ the boundary and the scrub is the alarm.
 
 ### 7.4 TOCTOU, by window
 
-1. **render → click**, on requests: architecture §8.4's rule, unchanged. The decision acts on the
+1. **render → click**, on requests: architecture §2.2's rule, unchanged. The decision acts on the
    bytes it rendered and never re-reads by id.
 2. **click → fill**: the fill reads the *decision*, written by the approving side, and never the
    request.
@@ -858,7 +858,7 @@ Each entry carries, in `entry.json`: the provider, key and digest; the URL the b
 verification method (upstream digest, lock hash, first-seen, owner) and its result; which decider
 approved it and from which want (owner pin, request id with box, derived from repo and commit,
 promotion); when it was filled; and skein's revision. The cockpit shows it per entry. Owner decisions
-go to the warden's audit sink, as every approval does (architecture §5).
+go to the warden's audit sink, as every approval does (`docs/decisions/the-volume-is-the-only-thing-that-persists.md` §5).
 
 ---
 
@@ -875,7 +875,7 @@ the reason a person reads.
 - *A1.1* The table, as one declaration the launcher's reporting and the stale diff both read.
   Done when a test fails for a binding the launcher reports that is not in the table, and for one in
   the table the launcher never reports.
-- *A1.2* Architecture §3 gains a row: "a box's environment = bindings; its staleness = a diff".
+- *A1.2* Architecture §2 gains a row: "a box's environment = bindings; its staleness = a diff".
   Done when `tools/prose-check.py` and `tools/line-cite-check.py` are green.
 
 **A2. One stale diff.** The launcher reports a digest per `start` binding. The placement record
@@ -995,7 +995,7 @@ is recorded in its commit.
 - **F2. Retire `share_paths`** (SKEIN-1350). Done when a bwrap test shows that a file one box writes
   in `~/.cargo/registry/src` is absent in another, and sabotaging the change by restoring the entry
   fails that test.
-- **F3. Correct architecture §9.2.1 and the threat model's caches row** with the §7.1 finding. Done
+- **F3. Correct `docs/decisions/a-box-is-covered-not-enumerated.md` §9.2.1 and the threat model's caches row** with the §7.1 finding. Done
   in the commit that does F2.
 - **F4. The `~/.local` lower layer becomes declared** (§5 row 3): its contents listed, each one
   either pinned as a depot want or dropped by the owner. Done when the list is on the tracker item
@@ -1033,7 +1033,7 @@ projection. The rustup shim stays, and its message gains "a request has been fil
 
 ## 10. What this deliberately does not do
 
-- **It does not make boxes a security boundary from each other's control.** Architecture §9.2's
+- **It does not make boxes a security boundary from each other's control.** `docs/decisions/a-box-is-covered-not-enumerated.md` §9.2's
   sentence stands: boxes are separated by files, not by control. The depot hardens durability and
   blast radius, which is what R4 says of itself.
 - **It does not close the Docker socket.** It detects the depot being changed through it (the scrub).
@@ -1054,7 +1054,7 @@ Each one is a specific question, with a recommended answer.
 
 1. **Does the depot survive a fleet rebuild?** *Recommended: no.* The bytes are VM-local and are
    refilled from `wants.json` and `first-seen.json`, which are on the volume. That keeps them off
-   the host-mounted volume and out of architecture §5's "if the fleet were destroyed right now,
+   the host-mounted volume and out of `docs/decisions/the-volume-is-the-only-thing-that-persists.md` §5's "if the fleet were destroyed right now,
    would losing this hurt?" test.
 2. **Does the automatic decider fill class A wants with no owner action, by default?** *Recommended:
    yes, within the budget, with every automatic fill listed in the cockpit, and a switch per provider
@@ -1091,5 +1091,5 @@ Each one is a specific question, with a recommended answer.
 13. **Should the `~/.local` lower layer stay writable from the sandbox at all, once its contents are
     declared?** *Recommended: no.* After F4, installs every box should have become pins, and the
     sandbox's `~/.local` is refilled from them.
-14. **Is "artifact" added to architecture §2.2's subject list (§4)?** *Recommended: yes*, as a use of
+14. **Is "artifact" added to `docs/decisions/a-signal-says-where-it-came-from.md` §2.2's subject list (§4)?** *Recommended: yes*, as a use of
     the list's stated openness, recorded in the same commit as the first signal about an entry.

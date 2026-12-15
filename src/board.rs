@@ -572,7 +572,7 @@ pub struct BoxView {
     /// half the boxes predate it is the state the mechanism was meant to make impossible to be in
     /// unknowingly. This is the part that makes it *known*, and no more: skein must not restart a
     /// box for it. A restart loses whatever the agent had half-finished, and the board's job is to
-    /// surface what needs a person (architecture §11), not to act on their behalf.
+    /// surface what needs a person (architecture §9), not to act on their behalf.
     ///
     /// Empty means checked and current, not unchecked — a box with no placement record at all
     /// reads `"older"`, since nothing said otherwise and this is not a direction to guess in.

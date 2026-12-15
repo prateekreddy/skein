@@ -119,7 +119,7 @@ pub(super) async fn api_box_settings(Path(name): Path<String>) -> Response {
         // Whether somebody has allowed this box to start uncovered anyway (SKEIN-863): the switch
         // under the Mount cover row, and what `fleet::refuse_if_uncovered` reads.
         "uncovered_allowed": skein::fleet::uncovered_is_allowed(&name),
-        // **Through `declared_read`, not out of the box's own directory** (§9.5 R8). This was read
+        // **Through `declared_read`, not out of the box's own directory** (docs/decisions/a-box-is-covered-not-enumerated.md, R8). This was read
         // straight from `box_state`, which a box writes — so a box could not change what was
         // *enforced* but could change what this panel told you its setting was, and the next thing
         // a person does with a settings panel is press Save.
@@ -744,7 +744,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// No security-deciding setting is read out of the directory a box writes (§9.5 R8).
+    /// No security-deciding setting is read out of the directory a box writes (docs/decisions/a-box-is-covered-not-enumerated.md, R8).
     ///
     /// A source assertion, because that is what this is about: the failure is not a wrong value, it
     /// is a *path*, and a path is a string somebody types. Two of these were reading `git-scope` (a

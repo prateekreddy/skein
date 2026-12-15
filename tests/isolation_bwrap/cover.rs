@@ -90,7 +90,7 @@ fn a_box_on_a_mounted_volume_cannot_read_the_fleets_credentials() {
 /// The sandbox builds its own server now, which means the compiler and the source live inside the
 /// fleet — and a compiler every box can overwrite is a worse position than the host build it
 /// replaces, because the thing it compiles holds `credentials/`, `github-pats/` and the API token.
-/// Architecture §9.2 states the rule: **no shared writable path may contain anything another box
+/// docs/decisions/a-box-is-covered-not-enumerated.md §9.2 states the rule: **no shared writable path may contain anything another box
 /// executes.**
 ///
 /// Asserted against real bwrap rather than against the placement, because "it is under `.skein`"
@@ -120,7 +120,7 @@ fn a_box_can_read_what_skein_was_built_from_and_cannot_write_it() {
             verdict(&report, &path),
             "see",
             "a box can WRITE {} — it can choose what the fleet's own server is built from, and \
-             the server holds every credential the fleet has (architecture §9.2):\n{report}",
+             the server holds every credential the fleet has (docs/decisions/a-box-is-covered-not-enumerated.md §9.2):\n{report}",
             path.display()
         );
     }
@@ -145,7 +145,7 @@ fn a_box_run_under_bwrap_can_reach_its_own_repo_and_no_one_elses() {
         "write",
         "a box lost its own repo's store:\n{report}"
     );
-    // Its own state, READ-ONLY. §5 divides this directory by who writes what: the conversation is
+    // Its own state, READ-ONLY. Architecture §2.1 divides this directory by who writes what: the conversation is
     // the box's and comes back writable through a separate bind at `$HOME`; the git token is the
     // host's, minted and placed for this box, and read here.
     assert_eq!(

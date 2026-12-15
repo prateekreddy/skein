@@ -23,7 +23,7 @@ commands:
     # `start-door.sh` is the same file the install runs and the same file a person
     # runs by hand. It is safe to run when the door is already open: it reloads
     # across the existing socket rather than rebinding, so the port is never free
-    # (architecture §9.4). That is what makes it correct to run unconditionally at
+    # (architecture §3). That is what makes it correct to run unconditionally at
     # every start rather than only when something looks wrong.
     - command:
         - bash

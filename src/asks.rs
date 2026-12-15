@@ -1,4 +1,4 @@
-//! A box's questions for the person who owns the fleet, and the person's answers (box-plugin §2.3
+//! A box's questions for the person who owns the fleet, and the person's answers (box-plugin.md §2.3
 //! and §4, SKEIN-1061).
 //!
 //! An agent asks with the `skein_ask_person` tool (`src/plugin/bin/skein-mcp`), which writes one
@@ -490,7 +490,7 @@ pub fn copy_box(box_name: &crate::util::Name) -> Result<usize, String> {
     for id in pass.rewritten {
         tell_rewrite(box_name, &id);
     }
-    // Seven days after its final answer, the box's own file goes (§5 of the design); skein's copy
+    // Seven days after its final answer, the box's own file goes (§5 of `docs/designs/one-outbox.md`); skein's copy
     // stays as the record.
     if let Err(e) =
         crate::outbox::delete_settled(box_name, chrono::Utc::now(), |env| settled(name, env))
@@ -594,7 +594,7 @@ fn judge(
                     "it supersedes {old}, which is not a question skein has from you"
                 )))
             }
-            // A supersede holds the old one's slot, so it never adds to the limit (§4, flooding).
+            // A supersede holds the old one's slot, so it never adds to the limit (`docs/designs/one-outbox.md` §4, flooding).
             Standing::Waiting => return Ok(Take::EndsWhatItNames),
             Standing::Ended(e) if e.state == "superseded" && e.by == ask.id => {
                 return Ok(Take::EndsWhatItNames)
@@ -613,7 +613,7 @@ fn judge(
 }
 
 /// A withdrawal of one of the box's questions: taken while the question still waits, and refused
-/// with what became of it otherwise (§4 of the design).
+/// with what became of it otherwise (§4 of `docs/designs/one-outbox.md`).
 fn judge_withdrawal(
     name: &str,
     env: &crate::outbox::Envelope,
@@ -650,7 +650,7 @@ fn judge_withdrawal(
 
 /// **Tell a box, once, that its rewrite of request `id` changes nothing** (SKEIN-1907).
 ///
-/// skein reads an envelope once, and the copy is the request (§2.2 of the design), so a box that
+/// skein reads an envelope once, and the copy is the request (§2.2 of `docs/designs/one-outbox.md`), so a box that
 /// writes the file again has changed nothing and must be told so, or it believes the owner sees its
 /// new words. It is told by a note in its inbox, kind [`REWRITTEN_KIND`], and not by an answer:
 /// the inbox holds one answer per request, so a refusal of the rewrite under the same id would
@@ -899,7 +899,7 @@ pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
         eprintln!("skein: {name}'s outbox was not read: {e}");
     }
     // Whether it still stands, and the record of what was decided, under the lock a withdrawal or
-    // a replacement is copied under (§4 of the design): of the two, whichever is written first
+    // a replacement is copied under (§4 of `docs/designs/one-outbox.md`): of the two, whichever is written first
     // wins, and the other reads it.
     crate::outbox::with_requests_lock(&name, || decide_locked(rendered, &label, &path))
 }

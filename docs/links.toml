@@ -23,7 +23,7 @@
 "src/fleet.rs" = "past tense, twice: the third comment cutter that reported nothing for this file, and the SKEIN-810 snapshot incident. Both happened to the single file SKEIN-934 later split into `src/fleet/`."
 
 ["docs/delivery.md"]
-"docs/parity.md" = "past tense: §7 of the old cockpit page's capability inventory, which recorded what a person stops being told; retired with that page at the swap (SKEIN-1734) and read at `53e4d198`."
+"docs/parity.md" = "past tense: §7 of `docs/parity.md`, the old cockpit page's capability inventory, which recorded what a person stops being told; retired with that page at the swap (SKEIN-1734) and read at `53e4d198`."
 ".claude/hooks/slice-gate.sh" = "somebody else's: the paragraph says in as many words that this hook is in another repository's store, not in this one. It only looks like one of this tree's paths since this repository started tracking `.claude/` (SKEIN-1053)."
 ".claude/hooks/wf-journal.sh" = "somebody else's: the same sentence, the other of that repository's two hooks."
 "src/deployment.rs" = "past tense: the module that carried `SKEIN_IN_FLEET` and its enumerated list, deleted by SKEIN-521 and SKEIN-576. The paragraph is the record of how the migration arrived."
@@ -60,8 +60,8 @@
 "tests/away_digest.rs" = "past tense: deleted with the away digest's server half (SKEIN-1735), which step 5 item 17 lists as the thing to cut."
 "tests/review_queue.rs" = "past tense: step 18's file list, deleted by SKEIN-1735."
 ["docs/recovery-survey.md"]
-"src/web/index.html" = "past tense: the old cockpit page §0's two counts and §7's rows were measured in; deleted at the swap (SKEIN-1734), and both places say to read it at `53e4d198`."
-"src/web/v2.html" = "past tense: the `/v2` board §7 surveyed two rows of, deleted at the swap (SKEIN-1734)."
+"src/web/index.html" = "past tense: the old cockpit page `docs/recovery-survey.md` §0's two counts and `docs/recovery-survey.md` §7's rows were measured in; deleted at the swap (SKEIN-1734), and both places say to read it at `53e4d198`."
+"src/web/v2.html" = "past tense: the `/v2` board `docs/recovery-survey.md` §7 surveyed two rows of, deleted at the swap (SKEIN-1734)."
 "src/reviewbox.rs" = "past tense: one of the files a guard was removed from, before the review box itself was deleted."
 "src/bin/skein-server.rs" = "past tense: the survey (2026-09-09) names the six refusal paths it found in this file as Offender 1, before SKEIN-1103 split it into `src/bin/skein-server/`. Its `path:line` citations of the same file are declared historical in `docs/line-cites.toml`; this is the plain mention beside them."
 "src/fleet.rs" = "past tense: rows and notes the survey measured in this file before SKEIN-934 split it, one sentence saying so in as many words, and the SKEIN-756 guards that were gone before the pass. Its line citations are historical in `docs/line-cites.toml`."

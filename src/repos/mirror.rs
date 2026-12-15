@@ -439,7 +439,7 @@ impl Tree {
     /// Deliberately not "call sites", and the difference is the whole honesty of the number: `git
     /// grep` cannot tell a call from a comment, a string, an unrelated field of the same name, or
     /// the declaration itself. What it can say is how widely the word appears, which is a real
-    /// measure of how far a change reaches and is not a claim about calls. §11.1's mock-up says
+    /// measure of how far a change reaches and is not a claim about calls. docs/decisions/surfaces-are-designed-from-five-jobs.md §11.1's mock-up says
     /// "call sites"; this says mentions, because that is what can be derived rather than asserted.
     ///
     /// Whole words only (`-w`) and a fixed string (`-F`), so `check` does not match `checked` and a

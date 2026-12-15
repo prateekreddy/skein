@@ -13,7 +13,7 @@
 // Modules are public and there are no re-exports at the root. There used to be sixteen
 // `pub use <mod>::*` lines here, and they cost more than they looked: every cross-module reference
 // resolved through a flat namespace, so `crate::signals::` matched nothing from anywhere and the
-// declared `mod` graph carried no information at all — none of `docs/architecture.md` §14's
+// declared `mod` graph carried no information at all — none of `docs/architecture.md` §10's
 // dependency rules could be checked against it. A reference now says where it comes from, and the
 // price is paid at the import rather than hidden in the façade.
 //

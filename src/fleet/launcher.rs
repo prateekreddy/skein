@@ -385,7 +385,7 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
         install_file(sandbox, &path, body)?;
     }
     // skein's box plugin, beside the launcher and under the same read-only `.skein`, so the plugin
-    // every box loads is always this build's (box-plugin §2.1, SKEIN-1056). Both of its variants,
+    // every box loads is always this build's (box-plugin.md §2.1, SKEIN-1056). Both of its variants,
     // the full one and the turn-state one a fleet with the switch off loads (SKEIN-1062).
     for (path, body) in crate::probes::plugin_install() {
         install_file(sandbox, &path, &body)?;

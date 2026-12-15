@@ -1,7 +1,7 @@
 //! Each box's resource signal file: what skein reads of one box's disk, memory, throttle rate and
 //! process count, and whether anything is asked of it.
 //!
-//! Design: box-plugin §1 (signals S2–S6 and the compositions over them) and §2.2, slice S1
+//! Design: box-plugin.md §1 (signals S2–S6 and the compositions over them) and box-plugin.md §2.2, slice S1
 //! (SKEIN-1054). skein-server writes `<box_state>/signals/resources.json` for every box once a
 //! minute. The box reads it and cannot write it: the whole state directory is bound read-only into
 //! the box by `box-session.sh` (`--ro-bind "$state" "$state"`), the same bind that makes `inbox/`

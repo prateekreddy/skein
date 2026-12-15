@@ -1,4 +1,4 @@
-//! One queue, many sources: everything that stopped and is waiting on you (§11).
+//! One queue, many sources: everything that stopped and is waiting on you (docs/decisions/surfaces-are-designed-from-five-jobs.md §11.2).
 //!
 //! # Why one list
 //!
@@ -54,7 +54,7 @@ pub enum Source {
     ///
     /// In the **same** queue rather than a panel of its own, because a fleet whose substrate will
     /// not install is not a quiet fleet — it is a fleet that needs you, and putting that somewhere
-    /// else is how a first run looks like nothing happening. §11.6 makes the same point about the
+    /// else is how a first run looks like nothing happening. docs/decisions/surfaces-are-designed-from-five-jobs.md §11.6 makes the same point about the
     /// first-run surface: the blocked state is the board, not a different page.
     Setup,
     /// A box's question for you, asked with `skein_ask_person` (`crate::asks`).
@@ -205,7 +205,7 @@ pub struct DiskRef {
 
 /// What the board is, as one value.
 ///
-/// **Three states most tools botch** (§11.3), and they are three because they need different words,
+/// **Three states most tools botch** (docs/decisions/surfaces-are-designed-from-five-jobs.md §11.3), and they are three because they need different words,
 /// not because a count happens to be zero. A dashboard that looks the same whether or not anything
 /// is wrong has failed at its only job — so "nothing needs you" is a state to render, not an empty
 /// list to fall through to.

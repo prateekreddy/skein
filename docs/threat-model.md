@@ -3,7 +3,7 @@
 A box runs a coding agent that can make mistakes. skein treats it as **accident-prone, not hostile**
 (decision in [`repos-are-the-trust-boundary.md`](decisions/repos-are-the-trust-boundary.md)). This
 page says what skein guards against, what it does not, and what one ordinary box can reach. It
-covers the code as it stands. The mechanisms are in [`architecture.md`](architecture.md) §9. How to
+covers the code as it stands. The mechanisms are in [`architecture.md`](architecture.md) §7. How to
 report a problem is in [`SECURITY.md`](../SECURITY.md).
 
 ## What skein guards against
@@ -61,7 +61,7 @@ covers applied, run by `bwrap` as the same uid as every other box. It gets its o
 mount namespace and its own user namespace, and it shares the network, PID and IPC namespaces with
 the whole sandbox: `exec bwrap` asks for no `--unshare-*` flag
 (`sed -n '/^exec bwrap/,/^  --$/p' src/box-session.sh`), and `src/box-session.sh:4295` says why
-the PID namespace stays shared. **So the boundary is files, not control**, as architecture §9.2
+the PID namespace stays shared. **So the boundary is files, not control**, as `docs/decisions/a-box-is-covered-not-enumerated.md` §9.2
 says, and the rows below are mostly about files for that reason.
 
 ## The table
@@ -105,7 +105,7 @@ says, and the rows below are mostly about files for that reason.
 | the cockpit, through a link carrying `?t=` that it has been shown — pasted into its terminal, left in a log it can read | **yes, the whole cockpit, until `api-token` is changed.** A known risk the owner chose to keep (SKEIN-516): the link carries the long-lived `api-token` itself, and the cookie it is swapped for is that same token for a year, so seeing the link is holding the token. Changing it means minting a new `api-token`, which signs out every browser that holds the old one | code: `src/bin/skein-server/door.rs:151-191` |
 | the chat bridge's credential, `private/chat-token` (SKEIN-1565), and the API through it if shown it | **no for the file**, which is under `private/` with the rows above; **shown it, only chat's floor.** A second credential beside `api-token`, minted on the host by `apiauth::chat_token` and by no route. Held by the chat bridge, it reaches three routes: the queue, an answer by ref, and stopping a box. Every other route refuses it before any handler runs. Through the reply route it may answer a question and deny anything, and every approval is refused as the cockpit's. It is honoured as a `Bearer` only: the `?t=` exchange and the cookie take the API token alone, so it never becomes a browser session. A request that carries both credentials is held to chat's floor. The API token itself, held by both the cockpit and the host's command line, is unchanged, and the API cannot tell those two apart, so the host terminal's floor is not yet enforced above the cockpit's | tests `the_chat_credential_is_its_own_and_reaches_only_chats_routes` (`src/apiauth.rs`) and `chat_answers_and_denies_and_the_cockpit_approves` (`src/reply.rs`); tests `chat_cannot_approve_write_access_and_its_deny_is_taken`, `chat_answers_a_question`, `chat_reaches_no_route_above_its_floor` and `the_cockpit_credential_is_unchanged` (`tests/server/floors.rs`) |
 | the host's `ssh-agent` through `$SSH_AUTH_SOCK` | **no**, a regular file is bound over the socket, in every box: there is no scope that skips it since SKEIN-1643 | code: `src/box-session.sh:3621`, under `src/box-session.sh:3424`; bwrap test `no_box_can_reach_the_forwarded_ssh_agent` |
-| the host's `ssh-agent` through the gateway on TCP 3129 | **yes**, left reachable by owner decision (SKEIN-929); usable if the host agent holds a key | architecture §9.6 |
+| the host's `ssh-agent` through the gateway on TCP 3129 | **yes**, left reachable by owner decision (SKEIN-929); usable if the host agent holds a key | `docs/decisions/a-credential-never-wins-on-its-own-word.md` §9.6 |
 | the sandbox's MCP gateway, `mcp-gateway.docker.internal`, through the proxy | **yes, with no credential at all** (SKEIN-1797). Measured 2026-12-12: an `initialize` carrying no token was answered, and `tools/list` named `mcp-add`, `mcp-config-set`, `mcp-exec`, `mcp-find` and `code-mode`, so a box can change what the gateway serves every box. `MCP_GATEWAY_URL` is only how a box is told the address: a visiting box is not told it, which stops an accident and nothing else | measured; the command is under [Checking this page](#checking-this-page) |
 | the model providers' keys, through the credential proxy | **whatever the host has given the proxy, to any box that asks** (SKEIN-1797). The placeholder the proxy swaps for a real key is `proxy-managed`, the same fixed string in every box, so a box that is not handed it can write it. Since SKEIN-1813 no box is handed the Anthropic one: the launcher removes `ANTHROPIC_API_KEY` from every box when it holds that value, and a key that is anything else is left alone (`src/box-session.sh`, "No box is handed the sandbox's placeholder Anthropic key"; test `no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives`). A visiting box is handed none of the placeholders. Measured 2026-12-12: with no key, a garbage key and the placeholder, Anthropic, OpenAI and Google all refused, so the proxy held no key to swap | measured; the command is under [Checking this page](#checking-this-page) |
 | GitHub, from a box's `git` and `gh` | only with the box's own token: the GitHub hosts go into `NO_PROXY`, so those two tools never reach the proxy and are bounded by the token they present. **This routes the normal path around the proxy; it does not contain anything** — `NO_PROXY` is a variable anything in the box can set again, which the launcher says of itself — so what the proxy would do to a request that *is* on it is the row below | test `every_box_routes_github_direct_whatever_scope_an_old_host_passes` (`tests/git_write_request.rs`); live test `tests/github_reach_live.rs`, ignored unless `SKEIN_LIVE_FLEET=1` |
@@ -119,7 +119,7 @@ says, and the rows below are mostly about files for that reason.
 
 * **The workshop box** (`SKEIN_BOX_PRIVILEGED=1`) skips the whole isolation block
   (`src/box-session.sh:2400`), so every "no" in the file rows becomes "yes", including the fleet
-  agent's token. It is the one deliberate escape hatch; architecture §9.2 path 3 states its terms.
+  agent's token. It is the one deliberate escape hatch; `docs/decisions/a-box-is-covered-not-enumerated.md` §9.2 path 3 states its terms.
   bwrap test `the_workshop_box_sees_what_an_ordinary_box_cannot`.
 * **A box with no mount manifest**, because skein matched it to no repository or its launcher
   predates the manifest, can read other repos' stores and the fleet's credentials on the volume.

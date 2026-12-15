@@ -27,7 +27,7 @@ counted.
 **And this table is host *privilege*, not host *dependency*.** `sbx exec` — the entire transport —
 plus `sbx ls --json`, `sbx ports` (read), and the interactive attach paths are all host-only too. They
 need no privilege, so they are not in this table, but omitting them is what makes "four" look tidy.
-The rewrite deletes them (architecture §13a) rather than delegating them.
+The rewrite deletes them (`docs/decisions/five-nouns-replace-the-primitives.md` §13a) rather than delegating them.
 
 Four, and two of them dissolve: the credential seed becomes a file write once credentials live on the
 volume, and port publishing folds into create **only if the cockpit is the sole port**. That is what
@@ -81,7 +81,7 @@ mechanism — the launcher's ceilings path, not the per-box writes above.
 
 **skein performs this domain with `sudo`, as it does today.** An earlier note here said skein would
 run as *root* and so supply the domain directly; root turned out to destroy the box user namespace
-entirely (architecture §9.5.1), and the claim went with it. The asymmetry that matters is already
+entirely (`docs/decisions/skein-and-its-boxes-share-one-uid.md`), and the claim went with it. The asymmetry that matters is already
 built: **skein can escalate, a box cannot** — inside its user namespace a box's `sudo` has nothing to
 escalate to, which is why the in-box shim is a message rather than a boundary.
 
@@ -161,7 +161,7 @@ spliced into a root `apt-get`.
 **The read-only bind was what masked the TOCTOU**, which is why they had to be fixed together and in
 one order: unmasking the queue first would have made the TOCTOU live. The rule that fixed both:
 **the approving side writes the approved artifact, and the installer reads only that** — never the
-requester's file. Architecture §8.4 has the derivation and the three steps.
+requester's file. `docs/decisions/the-approving-side-keeps-the-bytes.md` §8.4 has the derivation and the three steps.
 
 Both halves are readable in the code now, and neither is a line number:
 
@@ -181,7 +181,7 @@ Both halves are readable in the code now, and neither is a line number:
 
 `fuse_status` combined a screen observation with the hook edge in four rules, three of which
 displayed an edge with no level signal behind it, and that is what turned the architecture's "no
-displayed state may rest on an edge alone" into the form `docs/architecture.md` §2.2 states now:
+displayed state may rest on an edge alone" into the form `docs/architecture.md` §2.3 states now:
 
 > **No displayed state may rest on an edge alone *without saying so*.**
 
@@ -268,7 +268,7 @@ transport watcher; it went with the in-sandbox agent — SKEIN-521.) skein is al
 idempotent ensures; the Operation primitive names something the codebase does rather than importing
 a pattern.
 
-Sorted by which privilege domain they need (§1) — this is the table the architecture's §7 should have
+Sorted by which privilege domain they need (§1) — this is the table the architecture's §5 should have
 been derived from:
 
 | operation | domain |
@@ -440,7 +440,7 @@ what the codebase joins onto the root by name; treat it as a floor, not a census
 
 Three of these must **not** move to a durable volume unchanged:
 
-- **`places/`** holds the box anchors. These **are** volume state (architecture §5, §9.5.1) — but as
+- **`places/`** holds the box anchors. These **are** volume state (architecture §2.1; `docs/decisions/skein-and-its-boxes-share-one-uid.md`) — but as
   *declared* state under the cover, stamped with the sandbox generation, so a fleet rebuild discards
   them wholesale rather than re-entering a recycled pid.
 - **`fleet-agent.token` / `fleet-agent.port`** are instance-scoped. The migration must re-mint them,
