@@ -292,9 +292,6 @@ vars = ["FAKE_BOX_HOME", "FAKE_BOX_WORK", "SKEIN_HOME"]
 [leaks."src/signals::current_task_prefers_live_then_journal"]
 vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
 
-[leaks."src/signals::session_signal_reads_store_file"]
-vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
-
 [leaks."src/substrate::a_decision_file_skein_cannot_read_does_not_let_a_request_be_approved_a_second_time"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
