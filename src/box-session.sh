@@ -411,7 +411,7 @@ jq_will_run() {
 
 # **The agent session this box's engine names now**, or nothing (SKEIN-1951): the `session` of the
 # box's engine signal, `<store>/status/<box>.mod.json`, which the plugin's attention module writes
-# and moves to the new session at a `/clear` or a resume (`onLoad`). What an envelope's `session`
+# and moves to the new session at a `/clear` or a resume (`keep`). What an envelope's `session`
 # is stamped from, by both shims below and by skein-mcp (`--live-session`), because it is what the
 # host judges an answer late against (`transcript::session_ended`): stamped from anything else, the
 # two can disagree. `CLAUDE_CODE_SESSION_ID` was that source, and it is fixed when a process

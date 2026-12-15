@@ -178,8 +178,10 @@ async function beat($: EngineInterface): Promise<void> {
 // session with no `session.start` (the types' `SessionEndInput`), so a file that kept the id the
 // start read named the session the swap had ended. Every ask the box files is stamped with the
 // session this file names (`live_session` in box-session.sh), and the host marks an answer late
-// when the file names another (`transcript::session_ended`), so the file must follow the swap:
-// at the swap itself (`onLoad`), and at the next event of the session if that was missed.
+// when the file names another (`transcript::session_ended`), so the file must follow the swap.
+// It does at the swap's own `session.end` when the engine has bound the new id by then, and at the
+// session's next event otherwise: an ask is filed in a turn, whose start comes first. Not by a
+// `session.load` hook: the Claude Code skein pins (`src/claude-code.version`) has no such event.
 async function keep($: EngineInterface, by: string): Promise<void> {
   const was = await read($, attention)
   if (was === null || was.state === 'ended') return
@@ -317,11 +319,6 @@ export async function onEnd($: EngineInterface, e: SessionEndInput): Promise<voi
   await change($, was => moved(was, 'ended', { detail: e.reason, stop: '', asking: '', agent: '' }))
   heartbeat?.cancel()
   heartbeat = null
-}
-
-/** The conversation was swapped (a /clear, a resume, a branch, a rewind): see `keep`. */
-export async function onLoad($: EngineInterface): Promise<void> {
-  await keep($, 'session.load')
 }
 
 // The hooks that are this feature's alone, each under a matcher of its own.

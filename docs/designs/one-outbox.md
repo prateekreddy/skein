@@ -139,7 +139,7 @@ One file per envelope, `<id>.json`, written to a temporary name and renamed into
   or a resume moves the conversation to a new session id in the same process with no
   `session.start` (the engine's `SessionEndInput`), and skein-mcp, started once with the CLI, is not
   started again, so its asks went on naming the ended session. The plugin's attention module moves
-  the signal to the session bound at the swap and at every later event (`keep`), and permask names
+  the signal to the session bound at every event of the session (`keep`), and permask names
   the bound session in a permission ask, since the cockpit offers only the signal's session's asks.
 
 skein reads each envelope **once**, through the same reader the drop-boxes use today
