@@ -253,7 +253,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"too many live boards open — close one and retry\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/events.rs:62"]
+["src/bin/skein-server/events.rs:65"]
 line = "skein::stream::Tick::PtyFreed => \"pty-freed\","
 cited_by = ["docs/recovery-survey.md"]
 
@@ -294,35 +294,35 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:840"]
+["src/bin/skein-server/main.rs:844"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:950"]
+["src/bin/skein-server/main.rs:954"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:956"]
+["src/bin/skein-server/main.rs:960"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1193"]
+["src/bin/skein-server/main.rs:1197"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/main.rs:1201"]
-line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/main.rs:1203"]
 historical = "the survey records this message as it read it in 2026-12. SKEIN-1513 deleted the line with what it reported on, the sbx kit spec that only a box running as its own sandbox read, so there is no line left to re-point it at. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1211"]
+["src/bin/skein-server/main.rs:1205"]
+line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1215"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1221"]
+["src/bin/skein-server/main.rs:1225"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1658,7 +1658,7 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "pub fn schedule("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:2423"]
+["src/jobs.rs:2436"]
 line = "pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -1735,12 +1735,12 @@ line = "if !out.status.success() {"
 window = "let out = bounded_output(&mut command, \"the crossing\", timeout)?;\u000bif !out.status.success() {\u000blet detail = String::from_utf8_lossy(&out.stderr).trim().to_string();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/queue.rs:296"]
+["src/queue.rs:302"]
 line = "let lists = lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, || {"
 cited_by = ["docs/designs/one-outbox.md"]
 
-["src/queue.rs:629"]
-line = "fn box_row(view: &BoxView) -> Row {"
+["src/queue.rs:647"]
+line = "pub(crate) fn box_row(view: &BoxView) -> Row {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/repos.rs:1035"]
@@ -1992,7 +1992,7 @@ cited_by = ["docs/citations.toml"]
 line = "Since `6e3f703` the sync repo is its own single-plugin marketplace (`plugin marketplace add"
 cited_by = ["docs/citations.toml"]
 
-["src/stream.rs:215"]
+["src/stream.rs:324"]
 line = "pub fn pty_freed() {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2047,11 +2047,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"the gateway at {base} could not be reached ({})\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/update.rs:542"]
+["src/update.rs:545"]
 line = "if sandbox.is_empty() || !believed_running() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/update.rs:804"]
+["src/update.rs:807"]
 line = "if sandbox.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2267,11 +2267,11 @@ cited_by = ["docs/decisions/warden-or-prompt.md"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-audits-and-observes.md", "docs/decisions/warden-or-prompt.md"]
 
-["src/web/next/boot.js:28"]
+["src/web/next/boot.js:36"]
 line = "termsWaiting(\"wait-box\"); // a terminal refused for a box that was not there (box.js)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/next/boot.js:88"]
+["src/web/next/boot.js:130"]
 line = "events.addEventListener(\"pty-freed\", () => termsWaiting(\"wait-pty\"));"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2291,7 +2291,7 @@ cited_by = ["docs/env-lock.toml"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/ui/updatepane.mjs:186"]
+["tests/ui/updatepane.mjs:189"]
 line = "// `89cf36b`, so the bug fails this on a clean checkout and a dirty one alike."
 cited_by = ["docs/citations.toml"]
 

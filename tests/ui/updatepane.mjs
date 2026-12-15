@@ -122,7 +122,10 @@ await page.click('.setnav [data-setting="update"]');
 //
 // `update::available` answers from a remembered reading and refreshes behind the caller, so the
 // first read of a cold server says "not asked yet". A pane that drew that once said `github
-// unknown` for as long as it stayed open, while the API had the sha the whole time.
+// unknown` for as long as it stayed open, while the API had the sha the whole time. The pane does
+// not poll for it: the server names `/api/update` on the event stream when the reading lands
+// (SKEIN-1523), so this fails if that event is not sent or the page does not act on it. The
+// `fetch` below is the test's own reading of the API, never the pane's.
 {
   let cell = "", api = null;
   for (let i = 0; i < 40; i++) {

@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  UPD_WORDS, updFellBack, updQuiet, updRestartRefused, updRev, updRoll, updRollRefused, updRolledBack, updSeal, updSealSaid, updDoorwayRestored, updBoxesOld, updSettled, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
+  UPD_WORDS, updFellBack, updQuiet, updRestartRefused, updRev, updRoll, updRollRefused, updRolledBack, updSeal, updSealSaid, updDoorwayRestored, updBoxesOld, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
 } from "../src/update.mjs";
 
 test("not knowing the remote is never being behind", () => {
@@ -22,14 +22,6 @@ test("an installed build waiting for a restart, and a binary that is not its che
   assert.equal(updVerdict({ source: "a", remote: "b", behind: true, restartable: true }).text, UPD_WORDS.behind);
 });
 
-test("the remote is settled once GitHub answered or a reason other than not asking was given", () => {
-  // Fails if the first cold reading ("not asked yet") counts as settled: the pane then stops asking
-  // and shows the remote as unknown for as long as it stays open.
-  assert.equal(updSettled({ why: "not asked yet" }), false);
-  assert.equal(updSettled({}), false);
-  assert.equal(updSettled({ remote: "abc" }), true);
-  assert.equal(updSettled({ why: "timed out" }), true);
-});
 
 test("a revision is cut by cutting the sha, never the marker", () => {
   assert.equal(updRev("89cf36b-dirty"), "89cf36b");

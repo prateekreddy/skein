@@ -240,11 +240,9 @@ function repoMovePoll() {
   tick();
 }
 // While waiting: the move starts once nothing of the repo is in flight, read off the box list and
-// the jobs, asked again on each tick rather than left to the page's own refreshes (the jobs are
-// asked every 30 s otherwise).
-async function repoMoveWaitTick() {
-  if (MV.phase !== "waiting") return;
-  await Promise.all([loadBoxes(), readJson("/api/fleet/jobs").then(j => { if (j) NX.jobs = j; }).catch(() => {})]);
+// the jobs. Called when either arrives from the event stream (takeBoxes, loadJobs), and once when
+// the wait begins; the stream sends both as they change, so nothing here asks again (SKEIN-1523).
+function repoMoveWaitTick() {
   if (MV.phase !== "waiting") return;
   if (moveInFlight(NX.boxes, NX.jobs, MV.id, groupOf).says) { renderRepoMove(); return; }
   repoMoveStart();
@@ -282,8 +280,9 @@ document.addEventListener("click", e => {
   if (e.target.closest("#mvwait")) {
     MV.phase = "waiting";
     clearInterval(MV.poll);
-    MV.poll = setInterval(repoMoveWaitTick, 2000);
+    MV.poll = 0;
     renderRepoMove();
+    repoMoveWaitTick();
     return;
   }
   if (e.target.closest("#mvcancel")) repoMoveCancel();

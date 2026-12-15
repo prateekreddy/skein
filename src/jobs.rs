@@ -1996,10 +1996,19 @@ pub fn repo_of_box(name: &str) -> String {
 /// The loop skein-server runs, handing each job asked onto another machine to `send`
 /// (`remotejob::dispatcher`, SKEIN-1743). Never returns. An error is printed once each time it changes, so a
 /// fleet with a broken drop-box does not print a line every two seconds.
-pub async fn watch_jobs(send: impl Fn(Vec<remote::ToSend>) + Send + Sync + 'static) {
+///
+/// `moved` is called when a tick leaves the queue different from the last: the server names
+/// `/api/fleet/jobs` on the cockpit's event stream with it (SKEIN-1523).
+pub async fn watch_jobs(
+    send: impl Fn(Vec<remote::ToSend>) + Send + Sync + 'static,
+    moved: impl Fn() + Send + Sync + 'static,
+) {
     let mut tick_every = tokio::time::interval(LOOK_EVERY);
     tick_every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last = String::new();
+    // The queue as the last tick left it, so the page is told `/api/fleet/jobs` moved only when it
+    // did (SKEIN-1523).
+    let mut last_queue: Option<Queue> = None;
     // Each running job's cgroup readings, and the whole machine's `/proc/stat` readings, carried
     // from one tick to the next: the tick keeps no state of its own, a rate needs two readings,
     // and the cockpit's averages need the last 15 minutes of them.
@@ -2025,7 +2034,7 @@ pub async fn watch_jobs(send: impl Fn(Vec<remote::ToSend>) + Send + Sync + 'stat
                 &mut rates,
                 &busy,
             );
-            (rates, machine, r.map(|q| remote::to_send(&q)))
+            (rates, machine, r.map(|q| (remote::to_send(&q), q)))
         });
         let ran = pulse::timed(&pulse::PULSE, look, &mut say).await;
         let said = match ran {
@@ -2033,8 +2042,12 @@ pub async fn watch_jobs(send: impl Fn(Vec<remote::ToSend>) + Send + Sync + 'stat
                 rates = kept;
                 machine = read;
                 match r {
-                    Ok(sending) => {
+                    Ok((sending, queue)) => {
                         send(sending);
+                        if last_queue.as_ref() != Some(&queue) {
+                            moved();
+                            last_queue = Some(queue);
+                        }
                         String::new()
                     }
                     Err(e) => format!("skein: the heavy-work queue: {e}"),

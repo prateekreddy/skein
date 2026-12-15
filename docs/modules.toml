@@ -562,8 +562,10 @@ depends_on = ["boxfile", "config", "fleet", "registry", "util"]
 # tick, which runs here because it ends in this module's `keep` (SKEIN-1517). `permask` and
 # `box_rules` for their `recorded_answers` and for their judges: the outbox pass that judges every
 # kind is here, a leaf above every kind, because no kind may depend on another to dispatch to it
-# (`asks` joining `permask` would pull `permask` into the knot).
-depends_on = ["asks", "box_rules", "diskask", "fleet", "gitgate", "mailbox", "outbox", "permask", "substrate", "util"]
+# (`asks` joining `permask` would pull `permask` into the knot). `queue` for `forget_decisions`
+# when the outbox pass copied a box's ask: the request lists are read again and the cockpit's
+# Inbox is sent anew at the event stream's next turn (SKEIN-1523).
+depends_on = ["asks", "box_rules", "diskask", "fleet", "gitgate", "mailbox", "outbox", "permask", "queue", "substrate", "util"]
 
 [current.outbox]
 # Each box's outbox (SKEIN-1517): envelopes read once, copied onto the host and refused with a
@@ -733,7 +735,10 @@ depends_on = ["boxfile", "digest", "registry", "util"]
 # snapshot comes from — belongs to whoever is producing. A stream module that fetched its own would
 # be a second producer, which is the thing it exists to end.
 # `config` and `util` went with the "since you were away" mark (SKEIN-1735).
-depends_on = ["board"]
+# `queue` for the Inbox it carries beside the board (SKEIN-1523): `Row` and `standing`, the shape
+# `/api/queue` answers, and `take_moved`, the flag `forget_decisions` sets so the producer knows to
+# recompute it. Not the other way round: `queue` naming `stream` pulled `stream` into the knot.
+depends_on = ["board", "queue"]
 
 [current.asks]
 # A box's questions for the fleet's owner (SKEIN-1061), shaped as `gitgate`'s write requests are:
@@ -850,7 +855,9 @@ depends_on = ["source"]
 # `secret` is the type that parameter now has. It changes nothing about the argument above and is
 # the reason the argument stays true: a `String` parameter would be a credential this module could
 # print without saying so.
-depends_on = ["config", "fleet", "github", "health", "secret", "util"]
+# `stream` for one call, `stale("/api/update")`, when the remote check lands behind the caller: the
+# cockpit's Update pane re-reads then instead of asking every second until it has (SKEIN-1523).
+depends_on = ["config", "fleet", "github", "health", "secret", "stream", "util"]
 
 [current.warden_client]
 # §14 calls this `warden-client` and gives it `operation`. `util` for `sh_quote`, which is the

@@ -41,7 +41,7 @@
 import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
-import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
+import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
 import { ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
@@ -121,6 +121,8 @@ await page.route("**/api/fleet/asks", r => r.fulfill({ json: [{ id: "q-1", box: 
 await page.route("**/api/fleet/substrate", r => r.request().method() === "GET"
   ? r.fulfill({ json: [{ id: "p-1", box: BOX, kind: "apt", packages: ["libnss3"], asked, state: "pending" }] }) : r.fallback());
 
+// The routes this suite stubs, through the event stream the page draws them from (lift.mjs).
+await streamFromRoutes(page);
 await page.goto(`${origin}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await page.waitForFunction(() => typeof go === "function" && typeof NX !== "undefined" && NX.boxes.length === 1);
 

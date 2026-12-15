@@ -29,7 +29,7 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
-import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
+import { fixtureRoot, freshFixture, openDoor, streamFromRoutes } from "./lift.mjs";
 import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
@@ -157,6 +157,8 @@ const mail = () => {
   return fs.existsSync(dir) ? fs.readdirSync(dir).map(f => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")).body) : [];
 };
 
+// The routes this suite stubs, through the event stream the page draws them from (lift.mjs).
+await streamFromRoutes(page);
 await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 
 console.log("\nthe list");

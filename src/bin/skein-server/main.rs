@@ -483,7 +483,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // committed or pushed), asked off the resource tick (SKEIN-1814).
     tokio::spawn(skein::fleet::tidy::watch_facts());
     // The fleet's heavy-work queue (SKEIN-1388): every 2 s, apart from the minute above.
-    tokio::spawn(skein::jobs::watch_jobs(skein::remotejob::dispatcher()));
+    tokio::spawn(skein::jobs::watch_jobs(
+        skein::remotejob::dispatcher(),
+        // The cockpit asks the jobs list again when the queue moved, rather than every 30 s.
+        || skein::stream::stale("/api/fleet/jobs"),
+    ));
     // The machine port, when `$SKEIN_MACHINE_ADDR` asks for one (SKEIN-1740): pairing with another
     // machine, on a listener of its own that serves none of the cockpit's routes.
     start_machine_port(skein::config::skein_home());

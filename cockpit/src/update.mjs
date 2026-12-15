@@ -250,14 +250,6 @@ export function updSealSaid(r) {
   return { tone: "warn", text: UPD_WORDS.sealFailed(r.error || r.why || "no reason given") };
 }
 
-// Whether the remote is settled either way. The check runs on skein's clock and behind the
-// caller, so the first read of a cold server answers "not asked yet"; the page asks again until
-// this is true, and only while the pane is open.
-export function updSettled(u) {
-  u = u || {};
-  return !!u.remote || (!!u.why && u.why !== "not asked yet");
-}
-
 // A revision cut to twelve characters by cutting the sha, never the string: `git describe --dirty`
 // appends a marker, and a blind cut turned `89cf36b-dirty` into `89cf36b-dirt`. The marker is said in
 // words by the row, so it is dropped here. "" for no revision.

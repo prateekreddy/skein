@@ -249,6 +249,13 @@ fn need_of_box(view: &BoxView) -> Need {
 /// which is the point: two rows that need you equally sort by how long they have been ignored, not
 /// by which half of skein produced them.
 pub fn who_needs_you() -> Vec<Row> {
+    who_needs_you_from(&crate::board::load_views())
+}
+
+/// [`who_needs_you`] over a board already read: the event stream's producer has just computed one
+/// for the board rows it sends, and reading the fleet twice a tick to build the Inbox beside them
+/// would double the most expensive thing skein does.
+pub fn who_needs_you_from(views: &[BoxView]) -> Vec<Row> {
     // Setup first, and in the same list. A failing check is not a footnote beside the work — it is
     // the reason there is no work, and it carries the line that clears it.
     let mut rows: Vec<Row> = crate::health::health_report()
@@ -283,7 +290,6 @@ pub fn who_needs_you() -> Vec<Row> {
         })
         .collect();
 
-    let views = crate::board::load_views();
     let repo_of: HashMap<String, String> = views
         .iter()
         .map(|v| (v.name.clone(), v.repo.clone()))
@@ -590,8 +596,20 @@ fn lock_decision_lists() -> std::sync::MutexGuard<'static, Fresh<DecisionLists>>
 /// Drop the cached request queues, so the next `/api/queue` reads them again. Called by each route
 /// that records a decision on one of them, and by each when it refuses one: a refusal is most often
 /// "already answered", which says the cache is stale (SKEIN-1769).
+///
+/// And it marks the Inbox moved ([`take_moved`]), so the event stream's producer sends the page the
+/// new list at its next turn: whatever made these lists stale changed the Inbox too (SKEIN-1523).
 pub fn forget_decisions() {
     lock_decision_lists().forget();
+    MOVED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Set by [`forget_decisions`], taken by the event stream's producer (`stream::queue_due`).
+static MOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether something the Inbox lists has moved since this was last asked; asking clears it.
+pub fn take_moved() -> bool {
+    MOVED.swap(false, std::sync::atomic::Ordering::SeqCst)
 }
 
 /// CI's rows (`crate::ci`, SKEIN-1554): a red default branch, and nothing else. It is
@@ -626,7 +644,7 @@ pub(crate) fn ci_rows(alerts: Vec<crate::ci::Alert>) -> Vec<Row> {
 ///
 /// `blocked` travels so a surface can tell a box asking a question on its own screen from one that
 /// merely stopped: the first is a decision, and only its terminal can take the answer.
-fn box_row(view: &BoxView) -> Row {
+pub(crate) fn box_row(view: &BoxView) -> Row {
     Row {
         source: Source::Box,
         need: need_of_box(view),
