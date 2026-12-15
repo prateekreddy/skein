@@ -852,7 +852,7 @@ cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 line = "if cfg.fleet_sandbox.trim().is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:531"]
+["src/config.rs:529"]
 line = "if cfg.fleet_sandbox.trim().is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
