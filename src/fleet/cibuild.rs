@@ -18,10 +18,14 @@
 //!     either (`announce::cover` folds over what each box is charged), so something has to bound
 //!     it. The repo's cap, or by default one box's default allowance (`box_disk_max`): a repo's CI
 //!     may keep as much as one box may. With neither a size, nothing is exempt.
-//!   * **Over the cap, everything is the box's again**, exactly as an undeclared directory is: it
-//!     is charged in full and listed as the build output it is, so the box is asked as it is today.
-//!     Not the excess alone: a target directory cannot be trimmed to a size, so an ask for the part
-//!     over the cap could only be met by removing the whole of it anyway.
+//!   * **Over the cap, each box is charged what it holds beyond its part** (owner, 2026-12-15,
+//!     SKEIN-1884). The cap is split among the boxes that hold the repo's CI output, in proportion
+//!     to what each holds, so a repo with one CI box gives that box all of it. Charging every box
+//!     its whole directory once the total crossed the cap read as synapse-Three holding "16G of
+//!     10G" when 10G of it was the repo's. The directory is still listed as the box's build output
+//!     over the cap, as an undeclared one is: an ask counts only the box's own kinds as room
+//!     (`resource_signal::removable_now`), and a target directory cannot be trimmed to a size, so
+//!     the ask for the excess is met by removing the whole of it.
 
 use super::*;
 use std::path::{Path, PathBuf};
@@ -152,8 +156,12 @@ pub struct CiDir {
     pub path: String,
     /// `~/…`, as the box's agent sees it.
     pub shown: String,
-    /// What removing it frees (`freed_bytes`), the figure taken off the box's charge.
+    /// What removing it frees (`freed_bytes`).
     pub bytes: u64,
+    /// The part of `bytes` the repo's cap covers, the figure taken off the box's charge: all of
+    /// it while the repo is under its cap, its share of the cap by what it holds once over, and
+    /// none with no cap.
+    pub covered: u64,
 }
 
 /// A repo's CI build output across its boxes, measured, and whether its cap covers it.
@@ -169,7 +177,8 @@ pub struct RepoCiOutput {
     pub dirs: Vec<CiDir>,
     /// What they hold together, in bytes.
     pub bytes: u64,
-    /// The cap covers them, so they are charged to no box. Otherwise each is its box's again.
+    /// The cap covers all of them, so they are charged to no box and listed as the repo's.
+    /// Otherwise each box is charged what it holds beyond [`CiDir::covered`].
     pub exempt: bool,
 }
 
@@ -203,6 +212,7 @@ pub fn repo_ci_output(id: &str) -> RepoCiOutput {
                     box_name: name.clone(),
                     shown: format!("~/{rel}"),
                     bytes: freed_bytes(&path, Some(dev)),
+                    covered: 0,
                     path: path.display().to_string(),
                 });
             }
@@ -210,7 +220,11 @@ pub fn repo_ci_output(id: &str) -> RepoCiOutput {
     }
     dirs.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
     let bytes = dirs.iter().map(|d| d.bytes).sum();
-    let exempt = !dirs.is_empty() && cap_mib.is_some_and(|cap| bytes <= cap * 1024 * 1024);
+    let cap_bytes = cap_mib.map(|cap| cap.saturating_mul(1024 * 1024));
+    for d in &mut dirs {
+        d.covered = covered_part(d.bytes, bytes, cap_bytes);
+    }
+    let exempt = !dirs.is_empty() && cap_bytes.is_some_and(|cap| bytes <= cap);
     RepoCiOutput {
         repo: id.to_string(),
         declared,
@@ -221,8 +235,20 @@ pub fn repo_ci_output(id: &str) -> RepoCiOutput {
     }
 }
 
-/// The declared directories in box `name` that its repo's cap covers, so the box is not charged
-/// for them. Empty when the box has no repo, declares nothing, or is over the cap.
+/// What of `holds` bytes of CI output the repo's cap covers, when its boxes hold `total` between
+/// them: all of it under the cap, and over it the cap's share in proportion to `holds`, so the
+/// parts add up to no more than the cap. No cap covers nothing.
+fn covered_part(holds: u64, total: u64, cap: Option<u64>) -> u64 {
+    match cap {
+        None => 0,
+        Some(cap) if total <= cap => holds,
+        Some(cap) => (u128::from(holds) * u128::from(cap) / u128::from(total)) as u64,
+    }
+}
+
+/// The declared directories in box `name` that its repo's cap covers whole, so the box is not
+/// charged for them and they are listed as the repo's. Empty when the box has no repo, declares
+/// nothing, or the repo is over its cap: then each is listed as the box's build output.
 pub fn exempt_ci_dirs(name: &str) -> Vec<CiDir> {
     let Some(repo) = repo_for_box(name) else {
         return Vec::new();
@@ -237,23 +263,24 @@ pub fn exempt_ci_dirs(name: &str) -> Vec<CiDir> {
         .collect()
 }
 
-/// Take each box's exempt CI output off what it is charged (`usage`, MiB per box, as
-/// `local_disk_usage` walks it). Every consumer of the per-box figure, the box's allowance, the
+/// Take the part of each box's CI output its repo's cap covers ([`CiDir::covered`]) off what it
+/// is charged (`usage`, MiB per box, as `local_disk_usage` walks it), so a box is charged only
+/// what it holds beyond its part. Every consumer of the per-box figure, the box's allowance, the
 /// fleet's share, the board and the box's own signal file, reads it after this, so a box is
 /// charged one figure everywhere.
 ///
-/// Rounded so that the box is never charged less than it holds outside the exempt directories:
-/// the box's figure is rounded up, so what comes off it is rounded down.
+/// Rounded so that the box is never charged less than it holds beyond its part: the box's figure
+/// is rounded up, so what comes off it is rounded down.
 pub(super) fn charge_ci_builds(usage: &mut std::collections::HashMap<String, u64>) {
     const MIB: u64 = 1024 * 1024;
     for repo in load_repos() {
-        let out = repo_ci_output(&repo.id);
-        if !out.exempt {
-            continue;
+        let mut covered: std::collections::HashMap<String, u64> = Default::default();
+        for d in repo_ci_output(&repo.id).dirs {
+            *covered.entry(d.box_name).or_default() += d.covered;
         }
-        for d in out.dirs {
-            if let Some(mb) = usage.get_mut(&d.box_name) {
-                *mb = mb.saturating_sub(d.bytes / MIB);
+        for (name, bytes) in covered {
+            if let Some(mb) = usage.get_mut(&name) {
+                *mb = mb.saturating_sub(bytes / MIB);
             }
         }
     }
@@ -348,24 +375,26 @@ mod tests {
         assert_eq!(kind_of("synapse-target-ci"), Some("build output"));
     }
 
-    /// **Over the cap, the directory is the box's again and the box is asked as it is today.** The
-    /// box's allowance is 4 MiB: with the cap covering the CI build it holds 1 MiB and is asked
-    /// nothing; with the cap below it, it is charged everything and the allowance's ask is made.
+    /// **Over the cap, the box is charged the excess, listed as its build output, and asked for
+    /// it.** The box holds 1 MiB of its own and 3 MiB of CI build, and its allowance is 3 MiB: with
+    /// the cap covering the build it is asked nothing; with a 1m cap it is charged the 2 MiB beyond
+    /// it, which takes it over, and the directory is listed as build output, the kind an ask counts.
     ///
     /// What would make it fail: ignoring the cap (`exempt` true whatever the size: the box is then
-    /// never asked), or charging only the excess (the box then holds about 1 + 1 MiB, under its
-    /// allowance, and is not asked). Watched: with `exempt` computed as `!dirs.is_empty()` alone,
-    /// the over-cap `asks` came back empty ("2 MiB of 4"); with `charge_ci_builds` taking off up to
-    /// the cap from a box over it, the same ("3 MiB of 4").
+    /// never asked), charging the whole directory over the cap (the box is then charged `before`),
+    /// or listing it as the repo's over the cap (its kind is then `repo CI output`, which no ask
+    /// counts as room). Watched: with `exempt` computed as `!dirs.is_empty()` alone, the kind
+    /// assertion failed with `Some("repo CI output")`; with `covered_part` returning 0 over the
+    /// cap, the `over + 1 == before` assertion failed with 5 against 5.
     #[test]
-    fn over_its_cap_ci_output_is_the_boxs_again_and_the_box_is_asked() {
+    fn over_its_cap_the_box_is_charged_the_excess_and_asked_for_it() {
         let _lock = env_lock();
         let dir = tempdir();
         let (_root, _pins) = planted(&dir);
         let reading = |mb: u64| crate::resource_signal::Reading {
             at: chrono::Utc::now(),
             disk_mb: Some(mb),
-            disk_limit_mb: Some(4),
+            disk_limit_mb: Some(3),
             fleet: crate::resource_signal::FleetDisk::NotAsked { over_by: 0 },
             cgroup: None,
             clean: None,
@@ -376,6 +405,7 @@ mod tests {
                 .iter()
                 .any(|a| a.kind == "disk")
         };
+        let before = charged();
 
         set_ci_builds("synapse", &[".cache/synapse-target-ci".into()], Some("8m")).unwrap();
         let covered = charged();
@@ -384,18 +414,118 @@ mod tests {
             "under the cap the box is asked nothing ({covered} MiB)"
         );
 
-        set_ci_builds("synapse", &[".cache/synapse-target-ci".into()], Some("2m")).unwrap();
+        set_ci_builds("synapse", &[".cache/synapse-target-ci".into()], Some("1m")).unwrap();
         let over = charged();
-        assert!(
-            asked(over),
-            "over the cap the box is asked ({over} MiB of 4)"
+        assert_eq!(
+            over + 1,
+            before,
+            "over the cap it is charged all but the 1 MiB the cap covers"
         );
         assert!(
-            over >= covered + 3,
-            "over the cap it is charged in full: {over}"
+            asked(over),
+            "over the cap the box is asked ({over} MiB of 3)"
         );
         assert!(!repo_ci_output("synapse").exempt);
         assert_eq!(kind_of("synapse-target-ci"), Some("build output"));
+    }
+
+    /// `mib` MiB of CI build in box `name`'s `~/.cache/synapse-target-ci`, in a file of its own
+    /// called `file`, so a box's CI output can grow by planting another.
+    fn ci_build(root: &std::path::Path, name: &str, file: &str, mib: u64) {
+        let ci = root.join(name).join("home/.cache/synapse-target-ci");
+        std::fs::create_dir_all(ci.join("debug/deps")).unwrap();
+        std::fs::write(ci.join(".rustc_info.json"), "{}").unwrap();
+        std::fs::write(
+            ci.join("debug/deps").join(file),
+            vec![1u8; (mib * MIB) as usize],
+        )
+        .unwrap();
+    }
+
+    /// **The cap is shared among the boxes that hold the CI output, by what each holds, and each
+    /// is charged only what it holds beyond its part** (SKEIN-1884). Three boxes of one repo, an
+    /// 8 MiB cap. synapse-master holds 3 MiB of CI build, then 10; synapse-two and synapse-three
+    /// hold 1 MiB of their own work and no CI build, until synapse-two builds 5 MiB of CI too.
+    ///
+    /// What would make it fail, by assertion: giving the box less than all of it under the cap
+    /// (`master under the cap`); charging the whole directory over the cap, or taking all of it
+    /// off (`master over the cap`); letting the others' figures move with master's build
+    /// (`not charged for master's growth`); a split that is not by what each holds, an even one or
+    /// the whole cap to each box (`the split`). Watched: with `covered_part` returning 0 over the
+    /// cap, `master over the cap` failed with 1 against 9; with `charge_ci_builds` taking off
+    /// `d.bytes`, the same with 11 against 9; with each box's part the whole cap up to what it
+    /// holds, `the split` failed on master's part 6 MiB, and with an even split on 3 MiB.
+    #[test]
+    fn the_cap_is_shared_by_what_each_box_holds_and_each_is_charged_only_beyond_its_part() {
+        let _lock = env_lock();
+        let dir = tempdir();
+        let (root, _pins) = planted(&dir);
+        for b in ["synapse-two", "synapse-three"] {
+            std::fs::create_dir_all(root.join(b).join("tree")).unwrap();
+            std::fs::write(root.join(b).join("tree/work.bin"), vec![2u8; MIB as usize]).unwrap();
+        }
+        let ci = ".cache/synapse-target-ci";
+        // What each box is charged with nothing declared, which is everything it holds; then with
+        // the CI directory declared under an 8 MiB cap.
+        let undeclared = || {
+            set_ci_builds("synapse", &[], None).unwrap();
+            fleet_disk_usage()
+        };
+        let declared = || {
+            set_ci_builds("synapse", &[ci.into()], Some("8m")).unwrap();
+            fleet_disk_usage()
+        };
+        let part = |name: &str| -> u64 {
+            repo_ci_output("synapse")
+                .dirs
+                .iter()
+                .filter(|d| d.box_name == name)
+                .map(|d| d.covered)
+                .sum()
+        };
+        let others = undeclared();
+
+        // Under the cap: master is charged none of its 3 MiB, and the others what they hold.
+        let full = undeclared();
+        let now = declared();
+        assert_eq!(
+            now["synapse-master"] + 3,
+            full["synapse-master"],
+            "master under the cap: {now:?} against {full:?}"
+        );
+        for b in ["synapse-two", "synapse-three"] {
+            assert_eq!(now[b], others[b], "{b} not charged for master's growth");
+        }
+
+        // master's build grows to 10 MiB, past the cap: the cap is all master's, and it is charged
+        // the 2 MiB beyond it.
+        ci_build(&root, "synapse-master", "more", 7);
+        let full = undeclared();
+        let now = declared();
+        assert_eq!(
+            now["synapse-master"] + 8,
+            full["synapse-master"],
+            "master over the cap: {now:?} against {full:?}"
+        );
+        for b in ["synapse-two", "synapse-three"] {
+            assert_eq!(now[b], others[b], "{b} not charged for master's growth");
+        }
+
+        // synapse-two builds 5 MiB too: 15 between them, so master's part of the 8 MiB is two
+        // thirds and synapse-two's one third, and each is charged the rest of what it holds.
+        ci_build(&root, "synapse-two", "enclave", 5);
+        let full = undeclared();
+        let now = declared();
+        let (m, t) = (part("synapse-master"), part("synapse-two"));
+        let near = |got: u64, want: u64| got.abs_diff(want) < 64 * 1024;
+        assert!(
+            near(m, 8 * MIB * 2 / 3) && near(t, 8 * MIB / 3),
+            "the split: master {m}, synapse-two {t}"
+        );
+        assert!(m + t <= 8 * MIB, "the parts add up to more than the cap");
+        assert_eq!(now["synapse-master"] + m / MIB, full["synapse-master"]);
+        assert_eq!(now["synapse-two"] + t / MIB, full["synapse-two"]);
+        assert_eq!(now["synapse-three"], others["synapse-three"]);
     }
 
     /// **The default cap is the fleet's default box allowance, and no allowance is no exemption.**
