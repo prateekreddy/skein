@@ -212,12 +212,16 @@ pub fn hold(
     Ok(held)
 }
 
+/// Something other than a regular file is at a name, or it could not be read.
+#[derive(Debug)]
+pub struct NotRegular;
+
 /// The contents of the regular file `name` in `dir`: `Ok(None)` when there is none, `Err` when
 /// something other than a regular file is at the name (a link is not followed, and a FIFO is not
 /// waited on), or it cannot be read. A file a box writes is read only if it is what it claims to
 /// be at that name (SKEIN-1303).
-pub fn read_regular(dir: &Held, name: &str) -> Result<Option<Vec<u8>>, ()> {
-    let c = name_c(name).map_err(|_| ())?;
+pub fn read_regular(dir: &Held, name: &str) -> Result<Option<Vec<u8>>, NotRegular> {
+    let c = name_c(name).map_err(|_| NotRegular)?;
     // SAFETY: a valid descriptor and NUL-terminated name; checked before it is owned.
     let fd = unsafe {
         libc::openat(
@@ -229,17 +233,17 @@ pub fn read_regular(dir: &Held, name: &str) -> Result<Option<Vec<u8>>, ()> {
     if fd < 0 {
         return match std::io::Error::last_os_error().kind() {
             std::io::ErrorKind::NotFound => Ok(None),
-            _ => Err(()),
+            _ => Err(NotRegular),
         };
     }
     // SAFETY: just opened, owned by nothing else.
     let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-    let st = fstat(file.as_raw_fd()).map_err(|_| ())?;
+    let st = fstat(file.as_raw_fd()).map_err(|_| NotRegular)?;
     if !is(&st, libc::S_IFREG) {
-        return Err(());
+        return Err(NotRegular);
     }
     let mut out = Vec::new();
-    file.read_to_end(&mut out).map_err(|_| ())?;
+    file.read_to_end(&mut out).map_err(|_| NotRegular)?;
     Ok(Some(out))
 }
 
@@ -575,6 +579,13 @@ pub enum Edited {
     LeftAlone,
 }
 
+/// A JSON file's top-level object, as an edit is handed it.
+pub type JsonObject = serde_json::Map<String, serde_json::Value>;
+
+/// An edit's refusal: the file holds a shape it cannot extend, and is left as it is.
+#[derive(Debug)]
+pub struct LeftAsIs;
+
 /// The edit's answer: whether to write, and whether it has something to say.
 pub enum Change {
     Keep,
@@ -594,12 +605,12 @@ pub fn edit_json(
     dir: &Held,
     name: &str,
     settings: bool,
-    edit: &mut dyn FnMut(&mut serde_json::Map<String, serde_json::Value>) -> Result<Change, ()>,
+    edit: &mut dyn FnMut(&mut JsonObject) -> Result<Change, LeftAsIs>,
 ) -> Edited {
     let raw = match read_regular(dir, name) {
         Ok(Some(raw)) => raw,
         Ok(None) => Vec::new(),
-        Err(()) => return Edited::LeftAlone,
+        Err(NotRegular) => return Edited::LeftAlone,
     };
     let absent = !there(dir, name);
     let mut data = if (absent || !settings) && String::from_utf8_lossy(&raw).trim().is_empty() {
@@ -611,7 +622,7 @@ pub fn edit_json(
         }
     };
     let said = match edit(&mut data) {
-        Err(()) => return Edited::LeftAlone,
+        Err(LeftAsIs) => return Edited::LeftAlone,
         Ok(Change::Keep) => return Edited::Done,
         Ok(Change::Write) => false,
         Ok(Change::WriteAndSay) => true,
@@ -669,13 +680,13 @@ fn trust_tree(home: &Held, tree: &str) -> Edited {
         if projects.is_null() {
             *projects = serde_json::json!({});
         }
-        let projects = projects.as_object_mut().ok_or(())?;
+        let projects = projects.as_object_mut().ok_or(LeftAsIs)?;
         match projects.get(tree) {
             None | Some(serde_json::Value::Null) => {
                 projects.insert(tree.into(), serde_json::json!({}));
             }
             Some(serde_json::Value::Object(_)) => {}
-            Some(_) => return Err(()),
+            Some(_) => return Err(LeftAsIs),
         }
         let mut untrusted_root = false;
         if tree != "/" {
@@ -689,7 +700,7 @@ fn trust_tree(home: &Held, tree: &str) -> Edited {
         let entry = projects
             .get_mut(tree)
             .and_then(|e| e.as_object_mut())
-            .ok_or(())?;
+            .ok_or(LeftAsIs)?;
         if entry.get("hasTrustDialogAccepted") == Some(&serde_json::Value::Bool(true))
             && !untrusted_root
         {
@@ -727,7 +738,7 @@ fn telemetry(claude: &Held, allowed: bool) -> Edited {
         let mut plugins = match data.get("enabledPlugins") {
             None | Some(serde_json::Value::Null) => serde_json::Map::new(),
             Some(serde_json::Value::Object(p)) => p.clone(),
-            Some(_) => return Err(()),
+            Some(_) => return Err(LeftAsIs),
         };
         if allowed {
             if plugins.get(KEY) != Some(&serde_json::Value::Bool(false)) {

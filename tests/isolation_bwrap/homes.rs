@@ -15,24 +15,21 @@ use super::*;
 fn path_lists_block() -> String {
     let src = fs::read_to_string(script("box-session.sh")).unwrap();
     let lines: Vec<&str> = src.lines().collect();
-    let mut picked: Vec<&str> = Vec::new();
-    for want in ["overlay_paths=("] {
-        let found: Vec<&str> = lines
-            .iter()
-            .filter(|l| l.starts_with(want))
-            .copied()
-            .collect();
-        assert_eq!(
-            found.len(),
-            1,
-            "box-session.sh has {} assignments beginning `{want}` at column 0 and this harness \
-             needs exactly one: none means the launcher no longer classifies those paths here, \
-             and two would make the second silently win. Found: {found:?}",
-            found.len()
-        );
-        picked.push(found[0]);
-    }
-    picked.join("\n")
+    let want = "overlay_paths=(";
+    let found: Vec<&str> = lines
+        .iter()
+        .filter(|l| l.starts_with(want))
+        .copied()
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "box-session.sh has {} assignments beginning `{want}` at column 0 and this harness \
+         needs exactly one: none means the launcher no longer classifies those paths here, \
+         and two would make the second silently win. Found: {found:?}",
+        found.len()
+    );
+    found[0].to_string()
 }
 
 /// The launcher's `$HOME` bind construction, lifted out of the script it lives in.
