@@ -122,9 +122,10 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?'; }
 # every box's inbox (`mailbox::send_message`), and nothing in a box can write that directory.
 #
 # An answer to a permission prompt is not mail (SKEIN-1517, slice 5): the plugin that filed the
-# prompt reads the owner's answer where it waits on it, and the inbox's copy is the level
-# `skein_requests` reads. Told here, every prompt would be a hand-off the agent must read before it
-# stops, and one it did not file.
+# prompt reads the owner's answer where it waits on it, `$SKEIN_STATE/permission/<id>.json`
+# (permask.ts). Nothing in the box reads the inbox's copy: `skein_requests` lists no permission
+# prompts (skein-mcp's QUEUES and STATES have no `permission` entry). Told here, every prompt would
+# be a hand-off the agent must read before it stops, and one it did not file.
 for_me_unseen='
   (.from // "") != $v
   and (.to // "") == $v
