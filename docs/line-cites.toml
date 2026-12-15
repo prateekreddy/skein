@@ -65,7 +65,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "exposure: \"its repository was added or removed\","
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/inbox.mjs:228"]
+["cockpit/src/inbox.mjs:247"]
 line = "return { ...none, choices: [{ label: \"Open its terminal\", note: \"Only its terminal can take this answer\", open: item.box }] };"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1723,11 +1723,11 @@ line = "if !out.status.success() {"
 window = "let out = bounded_output(&mut command, \"the crossing\", timeout)?;\u000bif !out.status.success() {\u000blet detail = String::from_utf8_lossy(&out.stderr).trim().to_string();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/queue.rs:316"]
+["src/queue.rs:355"]
 line = "let lists = lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, || {"
 cited_by = ["docs/designs/one-outbox.md"]
 
-["src/queue.rs:821"]
+["src/queue.rs:886"]
 line = "pub(crate) fn box_row(view: &BoxView) -> Row {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2259,7 +2259,7 @@ cited_by = ["docs/decisions/warden-audits-and-observes.md", "docs/decisions/ward
 line = "termsWaiting(\"wait-box\"); // a terminal refused for a box that was not there (box.js)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/next/boot.js:160"]
+["src/web/next/boot.js:162"]
 line = "events.addEventListener(\"pty-freed\", () => termsWaiting(\"wait-pty\"));"
 cited_by = ["docs/recovery-survey.md"]
 
