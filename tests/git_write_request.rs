@@ -31,6 +31,16 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+/// The `launcher_dir` the top of the launcher sets, which a block lifted out of it needs: the GitHub
+/// block reads its shims' bodies from there (SKEIN-1518, slice 7). The repo's `src`, where they
+/// sit beside `box-session.sh` as they sit beside the installed copy.
+fn launcher_dir_line() -> String {
+    format!(
+        "launcher_dir={}",
+        skein::util::sh_quote(script("").to_string_lossy().trim_end_matches('/'))
+    )
+}
+
 fn script(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("src")
@@ -781,7 +791,8 @@ fn build_git_shim_for(
     // `to` is the last line of the block, so the slice stops just short of it — and short of the
     // `fi` that closes the whole thing. Both are restored, exactly as the sudo shim's test does.
     let block = format!(
-        "{}\n{}\nfi",
+        "{}\n{}\n{}\nfi",
+        launcher_dir_line(),
         lines[from..to].join("\n"),
         r#"    binds+=(--ro-bind-fd "$new_fd" "$git_real")"#
     );
@@ -925,7 +936,7 @@ fn github_block() -> String {
         .iter()
         .position(|l| *l == "# The docker shim: whose container is this?")
         .expect("the docker shim marker moved");
-    lines[from..to].join("\n")
+    format!("{}\n{}", launcher_dir_line(), lines[from..to].join("\n"))
 }
 
 /// **Making the per-repo boundary real is a routing choice, and this is where it is decided

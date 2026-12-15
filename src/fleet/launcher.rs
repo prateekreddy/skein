@@ -193,18 +193,25 @@ const LAUNCHER_REVISION_MARK: &str = "@SKEIN_LAUNCHER_REVISION@";
 /// they are most of this file — the same argument [`crate::probes`]'s `probe_revision` makes for
 /// hashing generated hook wiring rather than the probe scripts' bodies.
 ///
-/// **The docker shim's body is hashed with it** (SKEIN-1518, slice 7): it was a heredoc in the
-/// launcher until it moved to `docker-shim.sh` beside it, and what a box's `docker` stamps and
-/// refuses is part of what the box was started with, so a change there asks for a restart as it
-/// did before the move.
+/// **The shims' bodies are hashed with it** ([`launcher_parts`], SKEIN-1518, slice 7): each was a
+/// heredoc in the launcher until it moved to a file beside it, and what a box's `gh`, `git` and
+/// `docker` do is part of what the box was started with, so a change there asks for a restart as
+/// it did before the move.
 ///
 /// Computed once. It is a hash of compile-time constants, so it cannot change while the process
 /// runs — and the caller is the board, which asks it once per box per tick.
 pub fn launcher_revision() -> String {
     static REVISION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     REVISION
-        .get_or_init(|| revision_of_all([BOX_SESSION_SH, DOCKER_SHIM_SH]))
+        .get_or_init(|| revision_of_all(launcher_parts()))
         .clone()
+}
+
+/// Everything [`launcher_revision`] hashes: the launcher, then the static bodies it writes into
+/// every box's shims, each read from beside it at start (`launcher_dir`). A body left out of this
+/// is one a box can be started on a different copy of with nothing asking for a restart.
+fn launcher_parts() -> [&'static str; 4] {
+    [BOX_SESSION_SH, DOCKER_SHIM_SH, GH_SHIM_SH, GIT_SHIM_SH]
 }
 
 /// Would this text behave differently from that one — the hash behind [`launcher_revision`], over
@@ -213,7 +220,7 @@ pub fn launcher_revision() -> String {
 /// Private to the module on purpose: the production answers are about the two embedded scripts,
 /// and a public version taking any script would invite a caller to ask about the copy on disk —
 /// which is the question this whole mechanism exists because nobody can answer. Only the tests ask
-/// it of one script now; [`launcher_revision`] hashes the launcher and the docker shim's body.
+/// it of one script now; [`launcher_revision`] hashes all of [`launcher_parts`].
 #[cfg(test)]
 fn revision_of(script: &str) -> String {
     revision_of_all([script])
@@ -378,6 +385,8 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
         (box_link_browsers_path(), KIT_LINK_BROWSERS_SH),
         (git_credential_helper_path(), GIT_CREDENTIAL_SH),
         (docker_shim_path(), DOCKER_SHIM_SH),
+        (gh_shim_path(), GH_SHIM_SH),
+        (git_shim_path(), GIT_SHIM_SH),
     ] {
         install_file(sandbox, &path, body)?;
     }
@@ -393,7 +402,7 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
 /// Put one of [`install_launcher`]'s files in place, unless the sandbox already has exactly it.
 ///
 /// **A file already holding these bytes at mode 755 is left alone** (SKEIN-1322). Each write is a
-/// shell of its own, and the install is 62 files today (five scripts and both plugin variants), run
+/// shell of its own, and the install is 64 files today (seven scripts and both plugin variants), run
 /// at server start and again at every box start, heal and relaunch. Timed in
 /// `tests/ui/onboarding.mjs`'s first box start on a dev box, that was 3.5 s of a 4.8 s start, about
 /// 57 ms a file, spent rewriting bytes the server's own start had just written. It is
@@ -514,6 +523,40 @@ mod tests {
             before,
             "the cover changed for a whole class of boxes and the revision did not notice"
         );
+    }
+
+    /// **A change to what a box's `gh`, `git` or `docker` runs asks for a restart, as it did when
+    /// their bodies were heredocs in the launcher** (SKEIN-1518, slice 7). Each body is a file
+    /// beside the launcher now, so the revision has to hash it as well as `box-session.sh`; a body
+    /// left out would let a box run one copy of its shim while the board called it current.
+    ///
+    /// Each body is found in what [`launcher_revision`] hashes, given one more line that runs, and
+    /// the hash compared. What would make it fail: a body dropped from [`launcher_parts`] (the
+    /// lookup panics, naming it), or a body that no longer moves the revision.
+    #[test]
+    fn a_change_to_a_shim_body_moves_the_launcher_revision() {
+        let now = launcher_revision();
+        assert_eq!(
+            now,
+            revision_of_all(launcher_parts()),
+            "the revision is not the hash of the parts this test edits"
+        );
+        for (shim, body) in [
+            ("docker", DOCKER_SHIM_SH),
+            ("gh", GH_SHIM_SH),
+            ("git", GIT_SHIM_SH),
+        ] {
+            let mut parts = launcher_parts().map(str::to_string);
+            let at = parts.iter().position(|p| p == body).unwrap_or_else(|| {
+                panic!("launcher_revision does not hash the {shim} shim's body")
+            });
+            parts[at].push_str("\nexit 3\n");
+            assert_ne!(
+                revision_of_all(parts.iter().map(String::as_str)),
+                now,
+                "the {shim} shim's body changed and the launcher revision did not notice"
+            );
+        }
     }
 
     /// What goes into the sandbox carries the revision of what went into the sandbox.
@@ -657,7 +700,7 @@ mod tests {
 
         install_launcher("skein-fleet").expect("the first install");
         let all = writes();
-        let files = 5 + crate::probes::plugin_install().len();
+        let files = 7 + crate::probes::plugin_install().len();
         assert_eq!(
             all, files,
             "the first install did not write every file once"

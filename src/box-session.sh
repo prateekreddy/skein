@@ -178,7 +178,7 @@ box_path="$HOME/.local/bin:/usr/local/share/npm-global/bin:$HOME/.repo-tools/too
 launcher_revision="@SKEIN_LAUNCHER_REVISION@"
 
 # The directory this file is in, which holds the static parts of a box it reads at start: the
-# docker shim's body (`docker-shim.sh`). Installed beside it by `fleet::install_launcher`, and
+# bodies of the gh, git and docker shims (`gh-shim.sh`, `git-shim.sh`, `docker-shim.sh`). Installed beside it by `fleet::install_launcher`, and
 # beside it in the repo, where tests run it from. Absolute, so nothing below that changes the
 # working directory can move it.
 launcher_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -3492,6 +3492,9 @@ unset browsers
     unset gh_inner
   fi
   if [ -n "$gh_real" ] && [ -f "$gh_real" ]; then
+    # The shim's body is static, `gh-shim.sh` beside this file; only the values that are this box's
+    # own are written in front of it here.
+    #
     # Same overlap trick as git's: the real binary is bound to a second path FIRST, because
     # binding the shim over it shadows the very thing the shim has to exec.
     # Both written beside their targets and renamed over them (SKEIN-1255).
@@ -3502,89 +3505,7 @@ unset browsers
       printf 'skein_gh=%q\n' "$root/bin/gh.real"
       printf 'skein_gh_helper=%q\n' "${SKEIN_FLEET_ROOT:-/boxes}/.skein/git-credential-skein"
       printf 'skein_gh_own=%q\n' "${SKEIN_BOX_REPO-}"
-      cat <<'GHSHIM'
-# A GH_TOKEN set on purpose (skein exports none in a scoped box): use it unchanged.
-[ -n "${GH_TOKEN-}" ] && exec "$skein_gh" "$@"
-# The repository this call is about, as gh would choose it; the box's own when nothing says.
-skein_gh_repo="${GH_REPO-}"
-if [ -z "$skein_gh_repo" ]; then
-  skein_gh_prev=''
-  for skein_gh_arg in "$@"; do
-    case "$skein_gh_prev" in -R | --repo) skein_gh_repo="$skein_gh_arg"; break ;; esac
-    case "$skein_gh_arg" in
-      --) break ;;
-      --repo=*) skein_gh_repo="${skein_gh_arg#--repo=}"; break ;;
-      -R?*) skein_gh_repo="${skein_gh_arg#-R}"; break ;;
-    esac
-    skein_gh_prev="$skein_gh_arg"
-  done
-fi
-if [ -z "$skein_gh_repo" ] && [ "${1-}" = api ]; then
-  for skein_gh_arg in "$@"; do
-    case "$skein_gh_arg" in
-      # `{owner}/{repo}` is gh's own placeholder for the current directory's repository.
-      repos/\{* | /repos/\{*) break ;;
-      repos/*/* | /repos/*/*)
-        skein_gh_arg="${skein_gh_arg#/}"; skein_gh_arg="${skein_gh_arg#repos/}"
-        skein_gh_repo="${skein_gh_arg%%[/?#]*}/$(printf '%s' "${skein_gh_arg#*/}" | sed 's#[/?#].*##')"
-        break ;;
-    esac
-  done
-fi
-# Nothing named one: the call is about this directory's repository, or about none (`gh api user`).
-skein_gh_unnamed=''
-[ -z "$skein_gh_repo" ] && skein_gh_unnamed=1
-# Then the checkout, as gh itself picks among its remotes: the one `gh repo set-default` marked
-# (`remote.<name>.gh-resolved` is `base`), then `upstream`, then `origin`.
-if [ -z "$skein_gh_repo" ]; then
-  skein_gh_arg=$(git config --get-regexp '^remote\..*\.gh-resolved$' 2>/dev/null \
-    | sed -n 's/^remote\.\(.*\)\.gh-resolved base$/\1/p' | head -n 1)
-  [ -n "$skein_gh_arg" ] && skein_gh_repo=$(git remote get-url "$skein_gh_arg" 2>/dev/null)
-fi
-[ -z "$skein_gh_repo" ] && skein_gh_repo=$(git remote get-url upstream 2>/dev/null)
-[ -z "$skein_gh_repo" ] && skein_gh_repo=$(git remote get-url origin 2>/dev/null)
-[ -z "$skein_gh_repo" ] && skein_gh_repo="$skein_gh_own"
-# Down to owner/name: a URL, an scp-style remote, or HOST/OWNER/REPO. Another host has no token.
-case "$skein_gh_repo" in
-  https://github.com/* | http://github.com/*) skein_gh_repo="${skein_gh_repo#*://github.com/}" ;;
-  ssh://git@github.com/*) skein_gh_repo="${skein_gh_repo#ssh://git@github.com/}" ;;
-  git@github.com:*) skein_gh_repo="${skein_gh_repo#git@github.com:}" ;;
-  github.com/*) skein_gh_repo="${skein_gh_repo#github.com/}" ;;
-  *://* | *@*:* | */*/*) skein_gh_repo='' ;;
-esac
-skein_gh_repo="${skein_gh_repo%.git}"
-GH_TOKEN=''
-case "$skein_gh_repo" in
-  */*)
-    [ -x "$skein_gh_helper" ] && GH_TOKEN=$(printf 'protocol=https\nhost=github.com\npath=%s.git\n\n' \
-      "$skein_gh_repo" | "$skein_gh_helper" get 2>/dev/null | sed -n 's/^password=//p') ;;
-esac
-# A call that named no repository, in a box whose own repository is not on GitHub (a machine-only
-# one) and a directory with no GitHub remote, is about no repository, so there is nothing to look
-# up by. Its token is what this box's identity reads with (SKEIN-1737): the read-only token, else
-# the App's read token when it is installed for one owner only. A box given no identity holds
-# neither, so it still has none.
-if [ -z "$GH_TOKEN" ] && [ -n "$skein_gh_unnamed" ] && [ -z "$skein_gh_repo" ] \
-  && [ -z "$skein_gh_own" ] && [ -n "${SKEIN_GIT_TOKENS-}" ]; then
-  GH_TOKEN=$(cat "$SKEIN_GIT_TOKENS/read/_any" 2>/dev/null)
-  if [ -z "$GH_TOKEN" ]; then
-    skein_gh_one=''
-    for skein_gh_arg in "$SKEIN_GIT_TOKENS"/read/*; do
-      [ -f "$skein_gh_arg" ] || continue
-      [ -n "$skein_gh_one" ] && { skein_gh_one=''; break; }
-      skein_gh_one="$skein_gh_arg"
-    done
-    [ -n "$skein_gh_one" ] && GH_TOKEN=$(cat "$skein_gh_one" 2>/dev/null)
-  fi
-fi
-unset skein_gh_repo skein_gh_prev skein_gh_arg skein_gh_unnamed skein_gh_one
-if [ -n "$GH_TOKEN" ]; then
-  export GH_TOKEN
-else
-  unset GH_TOKEN
-fi
-exec "$skein_gh" "$@"
-GHSHIM
+      cat -- "$launcher_dir/gh-shim.sh"
     } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
     binds+=(--ro-bind "$gh_exec" "$root/bin/gh.real")
     binds+=(--ro-bind-fd "$new_fd" "$gh_real")
@@ -3706,6 +3627,9 @@ GHSHIM
   git_real=$(command -v git 2>/dev/null || true)
   [ -n "$git_real" ] && git_real=$(readlink -e "$git_real" 2>/dev/null || true)
   if [ -n "$git_real" ] && [ -f "$git_real" ]; then
+    # The shim's body is static, `git-shim.sh` beside this file; only the values that are this
+    # box's own are written in front of it here.
+    #
     # Binding the shim over git shadows the very binary the shim has to exec, so the real one is
     # bound to a second path FIRST. bwrap resolves every source against the ORIGINAL filesystem, so
     # both land correctly however they overlap — the same property `--bind "$home" "$HOME"` relies on
@@ -3723,156 +3647,7 @@ GHSHIM
       # below prints a command a person pastes unedited. Empty when an OLDER launcher started this
       # box — baked in anyway, because the hint tells "not told the name" apart from having one.
       printf 'skein_fleet=%q\n' "${SKEIN_FLEET_NAME-}"
-      cat <<'GITSHIM'
-# Not a push, or nothing scoped: be git, immediately and with no further thought.
-[ -n "${SKEIN_GIT_TOKENS-}" ] || exec "$skein_git" "$@"
-
-# Blocked egress vs an auth answer (SKEIN-548, SKEIN-926). A scoped box reaches GitHub DIRECT (the
-# launcher put the GitHub hosts in NO_PROXY), so if the host's deny-by-default network policy blocks
-# GitHub the connection never lands and git fails with a bare transport error — which an agent reads
-# as "retry", not "ask the person to change a policy". `skein_reach_hint` says the one thing that
-# fixes it, and ONLY on a real block: a DIRECT probe that comes back with any HTTP status means
-# GitHub answered (a 401/403 is an auth answer, not a block), so `curl` without `-f` exits 0 and no
-# hint prints; it exits non-zero only when the transport itself failed to connect. The probe target
-# is overridable for tests via `$SKEIN_GITHUB_REACH_URL`, the same seam shape as `$SKEIN_GITHUB_API`.
-skein_reach_hint() {
-  command -v curl >/dev/null 2>&1 || return 0
-  if curl -sS --noproxy '*' -o /dev/null -m 5 --connect-timeout 3 \
-      "${SKEIN_GITHUB_REACH_URL:-https://api.github.com/}" >/dev/null 2>&1; then
-    return 0
-  fi
-  # The name is baked in at box start (`skein_fleet`, from $SKEIN_FLEET_NAME) so this command can be
-  # pasted unedited. A box started by an OLDER launcher carries no name — then say that plainly. An
-  # empty `--sandbox ` would be worse than the placeholder this replaced: it reads as a finished
-  # command and is not one.
-  if [ -n "${skein_fleet-}" ]; then
-    printf '%s\n' "skein: GitHub is blocked by the sandbox's network policy. This is a wall, not a fault, and nothing in this box can lift it: ask the owner with skein_ask_person to run on their host:  sbx policy allow network --sandbox $skein_fleet github.com,api.github.com" >&2
-  else
-    printf '%s\n' "skein: GitHub is blocked by the sandbox's network policy, and this box was never told its sandbox's name, so skein cannot finish the command. This is a wall, not a fault, and nothing in this box can lift it: ask the owner with skein_ask_person to run 'sbx ls' on their host for the name, then: sbx policy allow network --sandbox THAT-NAME github.com,api.github.com" >&2
-  fi
-}
-
-# Run the real git, then — only if it failed — add the blocked-egress hint. Used on the paths that
-# actually reach GitHub, so a passthrough (`status`, `log`) still execs immediately below and pays
-# nothing. Exits with git's own code, so nothing downstream sees a difference on success.
-skein_git_run() {
-  "$skein_git" "$@"
-  rc=$?
-  [ "$rc" -ne 0 ] && skein_reach_hint
-  exit "$rc"
-}
-
-# Find the verb. It is not always $1 — `git -C dir push` and `git -c k=v push` are ordinary, and
-# both of those options take a separate argument that must not be mistaken for the verb.
-verb=''
-skip=0
-for arg in "$@"; do
-  if [ "$skip" = 1 ]; then skip=0; continue; fi
-  case "$arg" in
-    -C | -c) skip=1 ;;
-    -*) ;;
-    *) verb="$arg"; break ;;
-  esac
-done
-# Push falls through to the write-request logic below. The other GitHub-reaching verbs run through
-# `skein_git_run`, so a box blocked from GitHub gets the policy hint on a fetch or clone too, not
-# only on a push. Everything else is git, immediately.
-case "$verb" in
-  push) ;;
-  fetch | pull | clone | ls-remote | fetch-pack) skein_git_run "$@" ;;
-  *) exec "$skein_git" "$@" ;;
-esac
-
-# The remote is the first bare word after the verb; absent, whatever this branch pushes to, and
-# `origin` if even that is unset. Every one of these resolutions runs the REAL git.
-remote=''
-seen_verb=0
-skip=0
-for arg in "$@"; do
-  if [ "$skip" = 1 ]; then skip=0; continue; fi
-  case "$arg" in
-    -C | -c | --repo) skip=1 ;;
-    -*) ;;
-    *)
-      if [ "$seen_verb" = 1 ]; then remote="$arg"; break; fi
-      seen_verb=1
-      ;;
-  esac
-done
-if [ -z "$remote" ]; then
-  branch="$("$skein_git" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
-  remote="$("$skein_git" config --get "branch.$branch.remote" 2>/dev/null || true)"
-  [ -n "$remote" ] || remote=origin
-fi
-
-# A name becomes a URL; a URL is already one. `get-url` also applies the insteadOf rewrite, so an
-# `git@github.com:` remote arrives here in the same shape as an HTTPS one.
-case "$remote" in
-  *://* | *@*:* | *:*/*) url="$remote" ;;
-  *) url="$("$skein_git" remote get-url "$remote" 2>/dev/null || true)" ;;
-esac
-[ -n "$url" ] || exec "$skein_git" "$@"
-
-# owner/name, and only for github.com — anything else is not ours to have an opinion about.
-rest="${url#*://}"
-rest="${rest##*@}"
-case "$rest" in
-  github.com[:/]*) ;;
-  *) exec "$skein_git" "$@" ;;
-esac
-path="${rest#github.com}"
-path="${path#:}"
-path="${path#/}"
-owner="${path%%/*}"
-name="${path#*/}"
-name="${name%%/*}"
-name="${name%.git}"
-case "$owner" in '' | *[!A-Za-z0-9._-]* | -*) exec "$skein_git" "$@" ;; esac
-case "$name" in '' | *[!A-Za-z0-9._-]* | -*) exec "$skein_git" "$@" ;; esac
-
-# A token for it means this box may write it: nothing to say, get out of the way (but still add the
-# blocked-egress hint if the direct push cannot reach GitHub at all).
-[ -r "$SKEIN_GIT_TOKENS/${owner}%2F${name}" ] && skein_git_run "$@"
-
-# **One push files one ask, however many shims it passes through** (SKEIN-956). `git_real` is
-# whatever `command -v git` found when this box started, and inside a box that is the box's OWN
-# shim — so a box started from a box, or skein's tests run in one, wrap this shim around another,
-# and each filed an ask under its own box name: two cockpit rows for one push. The shim further out
-# has already asked for this repo and named it below, so the one further in is only git.
-[ "${SKEIN_GIT_ASKED-}" = "$owner/$name" ] && exec "$skein_git" "$@"
-
-# No token. File the ask — `--request-write` collapses repeats, so a retrying agent does not grow
-# the queue — then run the push anyway so GitHub gives its own answer alongside this one. A scoped
-# box now reaches GitHub DIRECT (SKEIN-548 closed for the token's own path), so this push is bounded
-# by the token: with none for this repo GitHub answers 403/404 against whatever credential the box
-# holds, rather than the proxy answering as the account. The message still must NOT promise a
-# particular outcome — a repo the box's read token can see still fetches — only that no WRITE grant
-# for it exists here.
-filed=1
-if [ -x "$skein_launcher" ]; then
-  branch="$("$skein_git" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
-  out=$("$skein_launcher" --request-write "$skein_box" "$owner/$name" "pushing $branch" 2>&1)
-  filed=$?
-  [ -n "$out" ] && printf '%s\n' "$out" >&2
-fi
-cat >&2 <<WHY
-skein: this box's GitHub helper hands its token only to this box's own repository, so
-nothing here grants you $owner/$name. That is deliberate, not a misconfiguration —
-re-authenticating, switching to SSH or editing the remote will not change it.
-WHY
-# "Approve the request above" is only true if there IS a request above. Filing can fail — the queue
-# is read-only from inside a box — and pointing at a request that was never written sends someone
-# to look for it in a cockpit that has nothing to show them.
-if [ "$filed" = 0 ]; then
-  echo "Approve the request above in the cockpit and the access appears within a minute." >&2
-  echo "If this push was a mistake, take the request back with skein_withdraw and its id, and the owner is not asked." >&2
-else
-  echo "skein could not file the request from here, so there is nothing in the cockpit to approve, and skein_request_write files through the same path. This is a wall, not a fault: ask the owner for write access to $owner/$name with skein_ask_person." >&2
-fi
-SKEIN_GIT_ASKED="$owner/$name"
-export SKEIN_GIT_ASKED
-skein_git_run "$@"
-GITSHIM
+      cat -- "$launcher_dir/git-shim.sh"
     } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
     binds+=(--ro-bind "$git_real" "$root/bin/git.real")
     binds+=(--ro-bind-fd "$new_fd" "$git_real")
