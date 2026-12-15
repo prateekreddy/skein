@@ -1,9 +1,13 @@
-//! `sandboxes.json`, and the stores it lives in.
+//! The box registry, and the stores skein reads.
 //!
-//! A box writes its own entry — branch, working directory, last seen, and the turn state the probe
-//! hook reports. skein only reads them, which is why a registry that has gone missing or become
-//! unparseable degrades rather than fails: the board's source of record is [`crate::sbx`], and this
-//! carries the one datum the sandbox cannot.
+//! A box writes its own entry — branch, working directory, last seen — into its own reports'
+//! `registry.json` ([`crate::reports::REGISTRY`], SKEIN-1948), which no other box can write. skein
+//! only reads them, which is why an entry that has gone missing or become unparseable degrades
+//! rather than fails: which boxes exist is the placements' answer, and this carries the datum
+//! only the box knows. Until SKEIN-1948 the entries were keys of one `sandboxes.json` in the
+//! repo's store, which every box of the repo can write, so a box could set another's branch: the
+//! branch a pull request is opened from and merged ([`crate::repos::branch_of`]). The kit still
+//! writes that file, for `mailbox.sh` inside the box to know who it can mail; skein reads none of it.
 //!
 //! **There is more than one store, and that is the whole subtlety.** Each managed repo has its own
 //! store, mounted into that repo's boxes — so a box's signals must be read from ITS repo's
@@ -11,7 +15,6 @@
 //! board show a box's launch branch forever after an in-box checkout. Aggregate views span every
 //! store; per-box reads pick the right one and fall back.
 
-use crate::mailbox::sandboxes_in;
 use crate::repos::{load_repos, repo_for_box};
 use crate::sbx::Liveness;
 use crate::util::{ago, Name};
@@ -189,36 +192,45 @@ pub(crate) fn all_stores() -> Vec<PathBuf> {
     out
 }
 
-/// Aggregate every project registry. Managed boxes report their *current* branch into their own
-/// mounted store; consulting only the legacy global registry made the board fall back to the launch
-/// branch forever after an in-box checkout. For duplicate legacy entries, the newest lastSeen wins.
+/// Every box's registry entry, one per box that has reports ([`crate::reports::box_reports_dir`]):
+/// a box the launcher has started since SKEIN-1896 and nothing has destroyed. A box that has written
+/// no entry yet is listed with an empty one, so it is still a box mail can reach.
+///
+/// Read from each box's own reports and never from a store's `sandboxes.json` (SKEIN-1948): every
+/// box of a repo can write that, so an entry there says only what some box of the repo wanted it to.
 pub(crate) fn all_sandboxes() -> BTreeMap<String, Sandbox> {
-    let mut boxes: BTreeMap<String, Sandbox> = BTreeMap::new();
-    for store in all_stores() {
-        for (name, sandbox) in sandboxes_in(&store) {
-            let replace = boxes
-                .get(&name)
-                .is_none_or(|current| sandbox.last_seen >= current.last_seen);
-            if replace {
-                boxes.insert(name, sandbox);
-            }
-        }
-    }
-    boxes
+    let Ok(entries) = fs::read_dir(crate::reports::reports_dir()) else {
+        return BTreeMap::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| Name::new(e.file_name().to_str()?))
+        .map(|name| {
+            let entry = reported_entry(&name).unwrap_or_default();
+            (name.as_str().to_string(), entry)
+        })
+        .collect()
 }
 
 pub(crate) fn registry_entry_for_box(name: &str) -> Option<Sandbox> {
-    Name::new(name)
-        .and_then(|checked| store_for_box(&checked))
-        .and_then(|store| sandboxes_in(&store).remove(name))
-        .or_else(|| all_sandboxes().remove(name))
+    reported_entry(&Name::new(name)?)
+}
+
+/// One box's entry, as it wrote it into its own reports. Through `boxfile`, since the box writes it
+/// (no link, FIFO or file over the signal cap), and `None` for one that does not parse.
+fn reported_entry(name: &Name) -> Option<Sandbox> {
+    let path = crate::reports::report(name.as_str(), crate::reports::REGISTRY);
+    let text = crate::boxfile::read_text(&path, crate::boxfile::SIGNAL_CAP).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 /// The turn state of a box whose engine stopped beating without its session saying it ended
 /// (`signals::engine_decides`): neither at work nor idle, and said as exactly that.
 pub const NOT_REPORTING: &str = "not-reporting";
 
-/// One entry in the shared `sandboxes.json` registry written by sandbox-bootstrap.sh.
+/// One box's registry entry, its reports' `registry.json`, written by sandbox-bootstrap.sh and
+/// box-status.sh.
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct Sandbox {
     #[serde(default)]
@@ -337,13 +349,22 @@ mod tests {
         }
         fs::create_dir_all(work.join(".git")).unwrap();
         fs::write(legacy.join("sandboxes.json"), "{}").unwrap();
+        env::set_var("SKEIN_HOME", &home);
+        env::set_var("SKEIN_FLEET_ROOT", root.join("fleet"));
+        env::set_var("SKEIN_REGISTRY", legacy.join("sandboxes.json"));
+        // The box's own entry, in its reports (SKEIN-1948). The store's `sandboxes.json` says
+        // otherwise, and is not read: any box of the repo can write it.
         fs::write(
             store.join("sandboxes.json"),
-            r#"{"demo-task":{"branch":"feat/current","dir":"/box/work","lastSeen":"2026-07-13T12:00:00Z"}}"#,
+            r#"{"demo-task":{"branch":"feat/forged","dir":"/elsewhere","lastSeen":"2026-07-13T12:00:00Z"}}"#,
         )
         .unwrap();
-        env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_REGISTRY", legacy.join("sandboxes.json"));
+        fs::create_dir_all(crate::reports::box_reports_dir("demo-task")).unwrap();
+        fs::write(
+            crate::reports::report("demo-task", crate::reports::REGISTRY),
+            r#"{"branch":"feat/current","dir":"/box/work","lastSeen":"2026-07-13T12:00:00Z"}"#,
+        )
+        .unwrap();
         let repo = Repo {
             id: "demo".into(),
             source: work.display().to_string(),
@@ -364,6 +385,7 @@ mod tests {
         );
 
         env::remove_var("SKEIN_HOME");
+        env::remove_var("SKEIN_FLEET_ROOT");
         env::remove_var("SKEIN_REGISTRY");
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }

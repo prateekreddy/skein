@@ -152,19 +152,26 @@ bash -c "$import" >/dev/null 2>>"$HOME/said"; echo "import $?"
 "#;
 
 /// What each script leaves in the store it found, relative to that store.
-const PER_BOX: [&str; 7] = [
-    "diffs/web-main.json",
+const PER_BOX: [&str; 5] = [
     "journals/web-main.md",
     "telemetry/web-main.jsonl",
     "handoffs/web-main.claude.consumed.md",
     "sandboxes.json",
     "../shared-home/imported-thing.md",
-    "hook-log/web-main.jsonl",
 ];
 
-/// What the turn-state, session and task probes leave in the box's own reports instead, once
-/// they have found the store (SKEIN-1896).
-const REPORTS: [&str; 3] = ["turn.json", "session.json", "task.json"];
+/// What the probes and the bootstrap leave in the box's own reports instead, once they have found
+/// the store: the turn state, last words and task (SKEIN-1896), and the heartbeat, the diff badge,
+/// the journal and the registry entry (SKEIN-1948).
+const REPORTS: [&str; 7] = [
+    "turn.json",
+    "session.json",
+    "task.json",
+    "hook-log.jsonl",
+    "diff.json",
+    "journal.md",
+    "registry.json",
+];
 
 /// `web-main`'s own reports, under the fleet root.
 fn reports(fleet: &Fleet) -> PathBuf {

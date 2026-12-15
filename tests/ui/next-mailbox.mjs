@@ -47,9 +47,9 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{
   id: "alpha", source: "https://github.com/acme/alpha.git", work: path.join(root, "work", "alpha"), store,
   check: "", plane_project: "", sync_connection: "", review_queue: false,
 }]));
-// The store's own registry, which is what marks a message to a box it no longer has.
+// Each box's own reports, which is what marks a message to a box skein no longer has (SKEIN-1948).
 fs.mkdirSync(path.join(store, "mailbox"), { recursive: true });
-fs.writeFileSync(path.join(store, "sandboxes.json"), JSON.stringify({ "alpha-1": {}, "alpha-2": {} }));
+for (const name of ["alpha-1", "alpha-2"]) fs.mkdirSync(path.join(fleet, ".skein", "reports", name), { recursive: true });
 const post = (dir, name, m) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(m)); };
 post(path.join(store, "mailbox"), "m1", {
   from: "alpha-1", to: "broadcast", kind: "note", body: "the gates are slow today", ts: "2026-12-10T09:00:00Z", seenBy: ["alpha-2"],
