@@ -620,6 +620,51 @@ fn every_agent_in_a_box_has_skein_lock_and_cannot_change_it() {
     );
 }
 
+/// **Every agent in a box runs `skein-port` by name, and its claim lands in the box's own port
+/// queue** (SKEIN-1880). This probe runs on the box's PATH alone, as a Codex session or the owner's
+/// own shell does, with no Claude plugin `bin` on it, and through the launcher's own drop-box loop.
+///
+/// What would make it fail: the turn-state variant installed without the command (*"port-missing"*),
+/// or `ports` dropped from the launcher's drop-box loop (*"no claim landed"*).
+#[test]
+fn every_agent_in_a_box_has_skein_port_and_claims_land_in_its_port_queue() {
+    if !bwrap_works() {
+        skip(
+            "bwrap cannot make a user namespace here, so whether a box has skein-port is unchecked",
+        );
+        return;
+    }
+    let f = Fleet::make("skeinport1880");
+    let root = f.fleet_root.to_string_lossy().into_owned();
+    for (path, body) in skein::probes::plugin_install_under(&root) {
+        let p = std::path::Path::new(&path);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // The fixture makes every drop-box; this test is about the launcher making this one.
+    let queue = f.fleet_root.join(".skein/ports/requests/web-main");
+    fs::remove_dir_all(&queue).unwrap();
+    assert!(!queue.exists(), "the fixture's port queue is still there");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let probe = format!(
+        "command -v skein-port >/dev/null || {{ echo port-missing; exit 0; }}\n\
+         SKEIN_BOX=web-main skein-port {port} 2>&1"
+    );
+    let web_area = f.fleet_root.join(".repo-tools/web");
+    let said = in_repo_box(&f, "web-main", "web", &probe, &web_area);
+    assert!(!said.contains("port-missing"), "{said}");
+    assert!(
+        queue.join(port.to_string()).is_file(),
+        "no claim landed in the box's port queue:\n{said}"
+    );
+}
+
 /// What a probe says about the cache names a box's session holds: `<name> <value>`, or `none`.
 const CACHE_ENV: &str = r#"for n in CARGO_HOME CARGO_INSTALL_ROOT RUSTC_WRAPPER SCCACHE_DIR SCCACHE_SERVER_UDS SCCACHE_CACHE_SIZE npm_config_cache npm_config_store_dir PIP_CACHE_DIR UV_CACHE_DIR GOPATH GOBIN; do
   printf '%s %s\n' "$n" "${!n-none}"

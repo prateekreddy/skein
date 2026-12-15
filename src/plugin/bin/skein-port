@@ -9,11 +9,12 @@
 # reuses a server it finds there (Playwright's `reuseExistingServer`) tests another box's code
 # without a word.
 #
-# **A claim is a file in this box's own jobs drop-box**, `<fleet root>/.skein/jobs/requests/<box>/
-# ports/<port>`. The launcher binds that directory read-write into this box alone and every other
-# box sees it read-only, so the holder's name is the directory the claim is in, which no box can
-# write into another's name. skein-server reads only `<id>.json` files there (`jobs::read_requests`),
-# so a `ports/` directory beside them is not a job.
+# **A claim is a file in this box's own port drop-box**, `<fleet root>/.skein/ports/requests/<box>/
+# <port>` (SKEIN-1880; `src/ports.rs`). The launcher binds that directory read-write into this box
+# alone and every other box sees it read-only, so the holder's name is the directory the claim is
+# in, which no box can write into another's name. A destroy removes the box's claims with it
+# (`fleet::disk`'s `box_side_state`). Claims an older skein kept in the jobs drop-box are not read:
+# a claim lasts an hour, so they had all lapsed by the time this shipped.
 #
 # **A port is held** when another box claimed it within the last hour, or when anything listens on
 # it at all (`/proc/net/tcp` and `tcp6`, the kernel's own table, which every box shares). Boxes
@@ -31,8 +32,8 @@
 # and point the runner at the same port, for example a Playwright config that reads
 # `process.env.PORT`.
 #
-# With no drop-box (outside a box, or a box whose launcher made none), it still skips every port
-# something listens on or another box claimed, and says on stderr that it kept no claim.
+# With no drop-box it can write (outside a box, or a box whose launcher made none), it still skips
+# every port something listens on or another box claimed, and says on stderr that it kept no claim.
 import fcntl
 import json
 import os
@@ -71,7 +72,7 @@ def claims(requests, now):
     except OSError:
         return out
     for box in boxes:
-        d = os.path.join(requests, box, "ports")
+        d = os.path.join(requests, box)
         try:
             names = os.listdir(d)
         except OSError:
@@ -97,14 +98,11 @@ def main(argv):
         return 2
     asked = int(argv[0])
     me = os.environ.get("SKEIN_BOX", "")
-    requests = os.path.join(os.environ.get("SKEIN_FLEET_ROOT") or "/boxes", ".skein", "jobs", "requests")
-    mine = os.path.join(requests, me, "ports") if me else ""
-    if mine and os.path.isdir(os.path.dirname(mine)):
-        try:
-            os.makedirs(mine, exist_ok=True)
-        except OSError:
-            mine = ""
-    else:
+    requests = os.path.join(os.environ.get("SKEIN_FLEET_ROOT") or "/boxes", ".skein", "ports", "requests")
+    # Only the launcher makes the drop-box, outside the box: one made here would be under the
+    # read-only queue root, so it could only fail, or, outside a box, be in nobody's name.
+    mine = os.path.join(requests, me) if me else ""
+    if not (mine and os.path.isdir(mine)):
         mine = ""
 
     lock = None
@@ -137,9 +135,13 @@ def main(argv):
         return 1
 
     if mine:
-        path = os.path.join(mine, str(chosen))
-        with open(path, "w") as f:
-            json.dump({"box": me, "asked": asked, "pid": os.getppid()}, f)
+        try:
+            with open(os.path.join(mine, str(chosen)), "w") as f:
+                json.dump({"box": me, "asked": asked, "pid": os.getppid()}, f)
+        except OSError:
+            # Another box's drop-box, named through `$SKEIN_BOX`: the mount refuses the write.
+            mine = ""
+    if mine:
         # This box's own claims that nothing holds any more go, so the drop-box does not grow.
         for name in os.listdir(mine):
             p = os.path.join(mine, name)
@@ -154,8 +156,8 @@ def main(argv):
                     pass
     else:
         say(
-            "this box has no jobs drop-box, so no claim is kept: another box may be handed "
-            f"{chosen} before your server binds it."
+            "this box has no port drop-box it can write, so no claim is kept: another box may be "
+            f"handed {chosen} before your server binds it."
         )
     if chosen != asked:
         say(f"{asked} is {first_reason}; this box has {chosen}.")
