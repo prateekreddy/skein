@@ -60,7 +60,6 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
     pins.set("SKEIN_WARDEN", "127.0.0.1:1");
     pins.set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-        .set("SKEIN_RUNTIME_PACKAGES", "")
         // The destroy at the end runs the box's docker teardown (SKEIN-1408).
         .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
         // And skein's own cgroup paths where nothing is (SKEIN-1840).
@@ -109,6 +108,7 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
         "synapse-amber",
     )
     .expect("a visiting record");
+    plant_claude_rollout();
     skein::fleet::start_visiting_box(&v).expect("start the visiting box");
     let name = v.box_name.as_str();
     let placed = shared_record(name).expect("the visiting box is placed");

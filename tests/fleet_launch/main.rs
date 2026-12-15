@@ -53,6 +53,29 @@ fn sh(script: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+/// **A fleet that has Claude Code rolled out**, under the pinned `$SKEIN_HOME` and
+/// `$SKEIN_FLEET_ROOT`, so a start goes past `versions::ensure_claude` without fetching anything
+/// onto this machine (SKEIN-1382; the substrate's npm install it replaced did that once). The entry
+/// is an empty directory of the depot: the launcher binds no command from it, and the box runs the
+/// fixture's agent, which is all a test about something else needs.
+fn plant_claude_rollout() {
+    use skein::fleet::{depot, versions};
+    let entry = format!("claude@{}", versions::CLAUDE_CODE_PIN.trim());
+    fs::create_dir_all(depot::kind_dir(&versions::AGENT_CLI).join(&entry)).unwrap();
+    let mut r = versions::rollouts();
+    r.current.insert(
+        "claude".into(),
+        versions::Rolled {
+            entry,
+            previous: None,
+            at: 0,
+        },
+    );
+    let home = skein::config::skein_home();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("versions.json"), serde_json::to_vec(&r).unwrap()).unwrap();
+}
+
 /// A bare repo with one commit on `main`, standing in for the remote a box clones from.
 fn write_remote(root: &Path) -> String {
     let remote = root.join("remote.git");

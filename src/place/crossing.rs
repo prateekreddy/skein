@@ -22,9 +22,9 @@ pub(crate) const FLEET_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/u
 /// ```
 ///
 /// which is `$HOME/.local/bin`, then this, then `FLEET_PATH` exactly. This is the one that matters:
-/// the substrate npm-installs the agent runtimes into this prefix (`ensure_substrate`,
-/// `src/fleet/substrate.rs`), so the `claude` a box runs is the one here unless something sits in
-/// front of it in `~/.local/bin`. The header of `src/box-session.sh` says which copy and why.
+/// a box's launcher binds the rolled-out Claude Code from the depot at this prefix
+/// (`fleet::versions`), so the `claude` a box runs is the one here unless something sits in front
+/// of it in `~/.local/bin`. The header of `src/box-session.sh` says which copy and why.
 ///
 /// **Neither of the two is writable from inside a box any more** (SKEIN-963, SKEIN-968), and the
 /// name of this constant is why that had to be done twice. `~/.local` was the first entry of

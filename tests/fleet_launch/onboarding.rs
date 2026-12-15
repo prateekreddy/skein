@@ -120,7 +120,6 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     pins.set("SKEIN_WARDEN", "127.0.0.1:1");
     pins.set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-        .set("SKEIN_RUNTIME_PACKAGES", "")
         .set("HOME", &sandbox_home)
         .set("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"))
         // The stop and destroy below run the box's docker teardown (SKEIN-1408).
@@ -152,6 +151,7 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
         fs::create_dir_all(box_state(&skein::util::Name::new(name).unwrap())).unwrap();
     }
 
+    plant_claude_rollout();
     // ---- 1. refused, before anything is built ----
     let refusal = start_box(
         &skein::util::Name::new(adrift).unwrap(),
@@ -247,7 +247,6 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
         .env("SKEIN_HOME", root.join("skein"))
         .env("SKEIN_FLEET_ROOT", root.join("boxes"))
         .env("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
-        .env("SKEIN_RUNTIME_PACKAGES", "")
         .env("SKEIN_WARDEN", "127.0.0.1:1")
         .env("HOME", &sandbox_home)
         .env("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"))

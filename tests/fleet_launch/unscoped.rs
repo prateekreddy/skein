@@ -56,9 +56,9 @@ fn start_and_read(
     pins.set("SKEIN_WARDEN", "127.0.0.1:1");
     pins.set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-        .set("SKEIN_RUNTIME_PACKAGES", "")
         .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
         .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
+    plant_claude_rollout();
     let sandbox_home = sandbox_home_with_agent(&root);
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"));

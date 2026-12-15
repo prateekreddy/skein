@@ -56,9 +56,6 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     pins.set("SKEIN_WARDEN", "127.0.0.1:1");
     pins.set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-        // No runtime installs: a crossing in this harness runs on THIS machine, so the substrate step
-        // would npm-install an agent runtime onto the developer's box. It did exactly that once.
-        .set("SKEIN_RUNTIME_PACKAGES", "")
         // And docker: the stop and destroy below send `docker rm -f` to whatever carries this
         // box's label, which on this machine is the owner's daemon (SKEIN-1408).
         .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
@@ -170,6 +167,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         "nothing is placed under this name yet, so the warm disk answer must not charge it"
     );
 
+    plant_claude_rollout();
     start_box(
         &skein::util::Name::new(name).unwrap(),
         &repo,

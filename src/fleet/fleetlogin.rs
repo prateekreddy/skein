@@ -331,24 +331,46 @@ fn login_move(in_sandbox: &[u8], on_host: Option<&[u8]>, now_ms: i64) -> LoginMo
 /// Prefixed on the front of every arm, including `exec bash -l` — a runtime skein does not know
 /// still gets a shell whose agent, whatever it is, is not standing in the shared `/tmp`.
 ///
-/// **And it runs on the PATH a box runs on**, [`crate::place::box_path`] of the sandbox's own
-/// `$HOME`, so the `claude` that logs in is the one every box will run. The cockpit's login
-/// terminal is spawned with skein-server's environment, and the server runs on the fixed
-/// `FLEET_PATH` (door.sh's `skein_door_start`, SKEIN-840), which has no npm-global `bin`: a bare
-/// `claude` there is the substrate's root-owned `/usr/local/bin/claude` or nothing, the same
-/// lookup `fleet::substrate`'s `runtime_lookup` was written to avoid. `bash -l` rebuilds no PATH
-/// on this substrate (`Place::wrap` carries the measurement), so the PATH has to be handed over.
+/// **And it runs the `claude` every box runs** (SKEIN-1382): the rolled-out depot entry's `bin`
+/// first on the PATH, then [`crate::place::box_path`] of the sandbox's own `$HOME`. The cockpit's
+/// login terminal is spawned with skein-server's environment, and the server runs on the fixed
+/// `FLEET_PATH` (door.sh's `skein_door_start`, SKEIN-840), which has no npm-global `bin`; `bash -l`
+/// rebuilds no PATH on this substrate (`Place::wrap` carries the measurement), so the PATH has to
+/// be handed over. Without the entry first, the login ran whatever the sandbox's own prefix held,
+/// which no box runs any more. On a fleet with nothing rolled out there may be no `claude` at all
+/// until the first box starts ([`super::versions::ensure_claude`]), and the login says so rather
+/// than leaving bash's "command not found".
 pub fn fleet_login_command(runtime: &str) -> String {
     let command = match runtime {
-        "claude" => "claude", // then /login inside it
-        _ => "exec bash -l",
+        // then /login inside it
+        "claude" => format!(
+            "command -v claude >/dev/null 2>&1 || {{ echo {}; exit 1; }}\nclaude",
+            sh_quote(NO_CLAUDE_TO_LOG_IN)
+        ),
+        _ => "exec bash -l".to_string(),
     };
+    let rolled = super::versions::rolled_out_claude()
+        .filter(|_| runtime == "claude")
+        .map(|entry| {
+            format!(
+                "{}:",
+                super::depot::kind_dir(&super::versions::AGENT_CLI)
+                    .join(entry)
+                    .join("bin")
+                    .display()
+            )
+        })
+        .unwrap_or_default();
     format!(
-        "{}\nexport PATH=\"{}\"\n{command}",
+        "{}\nexport PATH=\"{rolled}{}\"\n{command}",
         model_scratch_export(),
         crate::place::box_path("$HOME")
     )
 }
+
+/// What the login says on a fleet that has no Claude Code yet.
+const NO_CLAUDE_TO_LOG_IN: &str = "This fleet has no Claude Code yet. skein fetches and tests it \
+     as the first box starts: start a box, then log in again.";
 
 /// Log in to a runtime once, in the sandbox's own HOME, so every box inherits it.
 ///
@@ -357,6 +379,11 @@ pub fn fleet_login_command(runtime: &str) -> String {
 /// flows prints a URL and waits, so the terminal has to be the user's.
 pub fn fleet_login(runtime: &str) -> Result<(), String> {
     let sandbox = fleet_sandbox();
+    // A terminal can wait for the fleet's first Claude Code, so `skein login` gets it the way a
+    // start does rather than saying there is none (SKEIN-1382).
+    if runtime == "claude" {
+        super::versions::ensure_claude(&sandbox, &|words| eprintln!("skein: {words}…"))?;
+    }
     let (program, argv) = login_argv(&sandbox, runtime);
     let args: Vec<&str> = argv.iter().map(String::as_str).collect();
     match run_attached(program, &args)? {

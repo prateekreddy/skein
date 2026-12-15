@@ -421,11 +421,7 @@ fn unstage() {
     let _ = Command::new("tmux")
         .args(["-S", &server_tmux_sock(), "kill-server"])
         .status();
-    for var in [
-        "SKEIN_SERVER_PORT",
-        "SKEIN_LS_CMD",
-        "SKEIN_RUNTIME_PACKAGES",
-    ] {
+    for var in ["SKEIN_SERVER_PORT", "SKEIN_LS_CMD"] {
         std::env::remove_var(var);
     }
 }
@@ -955,11 +951,7 @@ fn a_test_that_panics_still_takes_its_supervisor_down() {
          brings it back"
     );
 
-    for var in [
-        "SKEIN_SERVER_PORT",
-        "SKEIN_LS_CMD",
-        "SKEIN_RUNTIME_PACKAGES",
-    ] {
+    for var in ["SKEIN_SERVER_PORT", "SKEIN_LS_CMD"] {
         std::env::remove_var(var);
     }
 }

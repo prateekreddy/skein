@@ -959,6 +959,73 @@ pub fn roll_forward() -> Option<String> {
     })
 }
 
+/// The Claude Code entry every box starting now binds: the current rollout, when the depot holds
+/// it. `None` on a fleet that has never rolled one out.
+pub fn rolled_out_claude() -> Option<String> {
+    rollouts()
+        .current
+        .get("claude")
+        .map(|c| c.entry.clone())
+        .filter(|entry| depot::is_published(&AGENT_CLI, entry))
+}
+
+/// **The one way a box gets Claude Code** (SKEIN-1382): a rolled-out depot entry, and on a fleet
+/// with none yet, the one this makes before the first box starts.
+///
+/// The launch used to `npm install` claude-code into the sandbox's own prefix whenever a box could
+/// not find one, so a fresh fleet's first CLI, and every box's on a fleet with nothing rolled out,
+/// was whatever npm had that day, untested and changed in place under running boxes. Now a fleet
+/// with nothing rolled out fetches the floor (`src/claude-code.version`, the version CI checks the
+/// mod against) and the pinned TypeScript into the depot, tests the mod against them, and rolls the
+/// floor out: the same fill, test and [`roll_forward`] the watch runs, minus the registry, since
+/// the watch moves the fleet past the floor on its own clock afterwards. A fleet that has a rollout
+/// does none of it, so every later start costs one read of `versions.json`.
+///
+/// Fails, in a sentence for the person starting the box, when no entry passes: a box started then
+/// would come up without its agent.
+pub fn ensure_claude(sandbox: &str, step: &dyn Fn(&str)) -> Result<String, String> {
+    if let Some(entry) = rolled_out_claude() {
+        return Ok(entry);
+    }
+    let floor = format!("claude@{}", CLAUDE_CODE_PIN.trim());
+    let ts = typescript_entry();
+    let mut said = Vec::new();
+    for (kind, entry, fill) in [
+        (&AGENT_CLI, &floor, cli_fill(&floor)),
+        (&TYPESCRIPT, &ts, typescript_fill(&ts)),
+    ] {
+        if depot::is_published(kind, entry) {
+            continue;
+        }
+        step(&format!("fetching {entry} for the fleet"));
+        if let Err(e) = fill.and_then(|f| fill_entry(sandbox, kind, entry, &f)) {
+            said.push(format!(
+                "could not fetch {entry}: {}",
+                e.lines().last().unwrap_or("")
+            ));
+        }
+    }
+    step("testing Claude Code against skein's mod");
+    said.extend(test_pass(sandbox));
+    said.extend(roll_forward());
+    rolled_out_claude().ok_or_else(|| no_claude_yet(&floor, &said))
+}
+
+/// What a start says when [`ensure_claude`] found no Claude Code it could roll out.
+fn no_claude_yet(floor: &str, said: &[String]) -> String {
+    let what = if said.is_empty() {
+        "nothing was fetched or tested".to_string()
+    } else {
+        said.join("; ")
+    };
+    format!(
+        "this fleet has no Claude Code yet, so a box would start without its agent. skein fetches \
+         {floor} and tests its mod against it before any box runs it, and that did not finish: \
+         {what}. Starting the box again tries again, and Settings → Update shows what was fetched \
+         and tested."
+    )
+}
+
 /// A check run against a CLI entry before it may be rolled out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliCheck {
