@@ -1,0 +1,4 @@
+binary  = "fleet_launch"
+filter  = "crosscg::"
+repeats = 5
+expect  = "pass"
