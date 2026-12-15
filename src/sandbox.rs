@@ -1560,7 +1560,10 @@ mod tests {
         // The fallback is what makes this safe for a cross-runtime takeover, whose target has no
         // native transcript of its own and must not be left with a failed command.
         assert!(
-            restored.contains("|| claude"),
+            restored
+                .split("--continue || ")
+                .nth(1)
+                .is_some_and(|fallback| fallback.contains("claude --name")),
             "a box with nothing to continue must still start: {restored}"
         );
         env::remove_var("SKEIN_HOME");
