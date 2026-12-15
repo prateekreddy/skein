@@ -1547,7 +1547,9 @@ pub fn fixture_port() -> FixturePort {
 /// answer, or a hang, instead (SKEIN-795, SKEIN-1963).
 ///
 /// What is left is a number whose taker does not matter: one the real doorway binds for itself and
-/// retries on `EADDRINUSE`, one a stand-in never binds, or one a port helper is asked about.
+/// retries on `EADDRINUSE`, one a stand-in never binds, or one a port helper is asked about when
+/// any answer it gives will do. A helper test that needs the number to stay free until the helper
+/// reads it holds a [`fixture_port`] instead (SKEIN-1966).
 pub fn free_port() -> u16 {
     std::net::TcpListener::bind(("127.0.0.1", 0))
         .unwrap()
