@@ -1640,6 +1640,15 @@ if [ "$awaited" = 1 ]; then
 
     n=0
     while ! port_free && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    # The doorway just stopped is the one on disk, and it did not take the reload, so it is not
+    # the one to start again: the staged doorway goes in first, and the stopped one is kept as
+    # `$doorway.previous`, as the second reload below keeps it (SKEIN-1877).
+    if [ -f "$doorway.staged" ]; then
+      cat "$doorway" > "$doorway.previous.new"
+      chmod 755 "$doorway.previous.new"
+      mv "$doorway.previous.new" "$doorway.previous"
+      mv "$doorway.staged" "$doorway"
+    fi
     # Stopping the loop above ends that session. If it was the one on `$sock`, nothing supervises
     # the port any more, and the door has to be put back; if another is there, its doorway is
     # already retrying the bind and needs nothing.
