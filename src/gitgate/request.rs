@@ -70,6 +70,15 @@ pub struct Request {
     /// from a file**, which is why it cannot be deserialized.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub access: Option<crate::state::access::Shown>,
+    /// The agent session that asked, from the envelope (`outbox::Envelope::session`). The box's
+    /// word, which only this box's own answer turns on. Empty for one that named none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    /// The owner's decision came after the turn or the session that asked had ended
+    /// (`transcript::answered_late`, SKEIN-1566), and its answer says so. The host's, set by
+    /// `decide`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
 }
 
 impl Request {

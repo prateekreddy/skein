@@ -800,6 +800,19 @@ fn answer_in(owner: &[Record], id: &str) -> Option<Record> {
     owner.iter().find(|r| r.proposal == id).cloned()
 }
 
+/// What a second answer to rule ask `id` is told (`mailbox::answered_first`): `accepted` or
+/// `declined`, and when.
+pub fn first_answer(box_name: &str, id: &str) -> Option<String> {
+    let r = answer_in(&read_owner(&Name::new(box_name)?), id)?;
+    let said = match r.op.as_str() {
+        "decline" => "declined",
+        _ => "accepted",
+    };
+    Some(crate::mailbox::answered_first(
+        box_name, "rule ask", said, &r.at,
+    ))
+}
+
 /// When a rule envelope's ask has its final answer: when the owner accepted or declined it.
 pub fn settled(box_name: &str, env: &crate::outbox::Envelope) -> Option<String> {
     (env.kind == KIND).then_some(())?;
@@ -1080,6 +1093,16 @@ pub(crate) fn plan(
     }
 }
 
+/// For tests: run in [`change_box_rules`] after the change is planned against the rules as read
+/// and before the lock its records are appended under, where a second answer sent at the same
+/// moment would fall.
+///
+/// Cloned out of its own mutex before it runs, so two threads can be inside it at once.
+#[cfg(test)]
+pub(crate) static WHILE_ANSWERING: std::sync::Mutex<
+    Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+> = std::sync::Mutex::new(None);
+
 /// Make one change to a box's rules, as the owner, and answer with the rules after it.
 ///
 /// A change to a rule the box set needs the box's own record, so it needs the box running; a
@@ -1105,16 +1128,34 @@ pub fn change_box_rules(name: &Name, c: &Change) -> Result<BoxRules, String> {
                 _ => e,
             }
         })?;
+    #[cfg(test)]
+    if let Some(hook) = WHILE_ANSWERING.lock().unwrap().clone() {
+        hook();
+    }
     crate::util::with_lock(&lock_path(), || {
+        // **An ask is answered once** (SKEIN-1564). The plan above read the ask as waiting before
+        // this lock was taken, so two answers sent together both read it so, and both appended:
+        // two accepts added the rule twice. The answer is read again here, under the lock every
+        // append is made under, and the second is refused with what the first said. The record
+        // is an append-only log rather than one file per answer, so the lock, not an exclusive
+        // create, is what orders them.
+        if matches!(c.action.as_str(), "accept" | "decline")
+            && answer_in(&read_owner(name), &c.id).is_some()
+        {
+            return Err(first_answer(name.as_str(), &c.id)
+                .unwrap_or_else(|| format!("rule ask {} already has an answer", c.id)));
+        }
         for r in &planned {
             let line = serde_json::to_string(r).map_err(|e| e.to_string())?;
             match (r.scope.as_str(), &repo) {
                 ("repo", Some(repo)) => {
                     append(&repo_record(repo), std::slice::from_ref(&line))?;
-                    let mut boxes = boxes_of(repo);
-                    if !boxes.iter().any(|b| b == name) {
-                        boxes.push(name.clone());
-                    }
+                    // This box's own record last: it is where the answer to its ask is read
+                    // ([`answer_in`]), so a failure on the way leaves the ask unanswered rather
+                    // than answered by a call that said it failed.
+                    let mut boxes: Vec<Name> =
+                        boxes_of(repo).into_iter().filter(|b| b != name).collect();
+                    boxes.push(name.clone());
                     for b in boxes {
                         append(&owner_record(&b), std::slice::from_ref(&line))?;
                     }
@@ -1635,6 +1676,77 @@ mod tests {
         assert!(
             change_box_rules(&crate::util::Name::new("web-two").unwrap(), &accept).is_err(),
             "answered twice"
+        );
+    }
+
+    /// **Two answers to one rule ask sent at once: exactly one counts, and the other is told what
+    /// the first said** (SKEIN-1564).
+    ///
+    /// Two threads accept one ask together, each held after it has planned the change against the
+    /// ask as waiting and before it takes the lock its records are appended under
+    /// ([`WHILE_ANSWERING`]), until the other is there too or a moment has passed.
+    ///
+    /// What would make it fail: the ask's answer read only before the lock, as it was before
+    /// SKEIN-1564: both accepts read it waiting, both append, and the rule is added twice.
+    #[test]
+    fn two_accepts_of_one_rule_ask_sent_at_once_add_the_rule_once() {
+        use std::sync::{Arc, Condvar, Mutex};
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        env.set("SKEIN_FLEET_ROOT", &*fleet);
+        let name = crate::util::Name::new("web-two").unwrap();
+        std::fs::create_dir_all(crate::fleet::box_state(&name)).unwrap();
+        let dir = std::path::PathBuf::from(crate::outbox::box_outbox_dir("web-two"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = serde_json::json!({
+            "schema": 1, "id": "p-9", "kind": KIND, "at": "2026-12-15T12:00:00Z",
+            "body": {"change": "add", "text": "lint before pushing", "scope": "box"},
+        });
+        std::fs::write(dir.join("p-9.json"), body.to_string()).unwrap();
+        assert_eq!(fleet_rule_asks().0.len(), 1, "the ask was not filed");
+
+        let there = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let held = there.clone();
+        *WHILE_ANSWERING.lock().unwrap() = Some(std::sync::Arc::new(move || {
+            let (n, arrived) = &*held;
+            let mut n = n.lock().unwrap();
+            *n += 1;
+            arrived.notify_all();
+            let _ = arrived
+                .wait_timeout_while(n, std::time::Duration::from_secs(1), |n| *n < 2)
+                .unwrap();
+        }));
+        let accept = Change {
+            action: "accept".into(),
+            id: "p-9".into(),
+            ..Default::default()
+        };
+        let sent: Vec<_> = (0..2)
+            .map(|_| {
+                let (name, accept) = (name.clone(), accept.clone());
+                std::thread::spawn(move || change_box_rules(&name, &accept))
+            })
+            .collect();
+        let said: Vec<_> = sent.into_iter().map(|t| t.join().unwrap()).collect();
+        *WHILE_ANSWERING.lock().unwrap() = None;
+
+        let added = read_owner(&name)
+            .iter()
+            .filter(|r| r.op == "add" && r.proposal == "p-9")
+            .count();
+        assert_eq!(added, 1, "the rule was added {added} times: {said:?}");
+        assert_eq!(said.iter().filter(|r| r.is_ok()).count(), 1, "{said:?}");
+        let refused = said
+            .iter()
+            .find_map(|r| r.as_ref().err())
+            .expect("one was refused");
+        assert!(
+            refused.starts_with("web-two's rule ask was already answered, at ")
+                && refused.ends_with(": accepted. Yours came second, so it changed nothing."),
+            "{refused}"
         );
     }
 

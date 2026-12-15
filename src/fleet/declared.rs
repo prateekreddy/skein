@@ -138,6 +138,14 @@ pub(crate) fn declared_write(name: &Name, flag: &str, body: &[u8]) -> Result<(),
     write_atomic(&dir.join(flag), &dir, body)
 }
 
+/// [`declared_write`] that never replaces: `Ok(false)` when `flag` is already there, which is
+/// left as it was (`util::write_once`). For a record that is written once, an owner's decision.
+pub(crate) fn declared_write_once(name: &Name, flag: &str, body: &[u8]) -> Result<bool, String> {
+    let dir = box_declared(name);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    crate::util::write_once(&dir.join(flag), &dir, body)
+}
+
 pub(crate) fn declared_clear(name: &Name, flag: &str) -> Result<(), String> {
     match std::fs::remove_file(box_declared(name).join(flag)) {
         Ok(()) => Ok(()),

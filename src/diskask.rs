@@ -73,6 +73,10 @@ pub struct Ask {
     pub state: String,
     #[serde(default)]
     pub decided: String,
+    /// The agent session that asked, from the envelope (`outbox::Envelope::session`). The box's
+    /// word, which only this box's own answer turns on. Empty for one that named none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
 }
 
 /// The host's record of one answer.
@@ -82,6 +86,10 @@ struct Decision {
     mb: u64,
     state: String,
     decided: String,
+    /// The answer came after the turn or the session that asked had ended
+    /// (`transcript::answered_late`, SKEIN-1566), and the box was told so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    late: bool,
 }
 
 impl Ask {
@@ -168,6 +176,7 @@ pub fn ask_of(
         asked: env.at.clone(),
         state: String::new(),
         decided: String::new(),
+        session: env.session.clone().unwrap_or_default(),
     };
     match ask.problem() {
         Some(why) => Err(refused(why)),
@@ -202,6 +211,22 @@ fn decision(box_name: &Name, id: &str) -> Option<Decision> {
         serde_json::from_str(&crate::fleet::declared_read(box_name, flag)?).ok()
     };
     read(&format!("{DECISION_FLAG}.{id}")).or_else(|| read(DECISION_FLAG).filter(|d| d.id == id))
+}
+
+/// What a second answer to disk ask `id` is told (`mailbox::answered_first`): `approved` or
+/// `denied`, and when.
+pub fn first_answer(box_name: &str, id: &str) -> Option<String> {
+    let d = decision(&Name::new(box_name)?, id)?;
+    Some(crate::mailbox::answered_first(
+        box_name, "disk ask", &d.state, &d.decided,
+    ))
+}
+
+/// The refusal of an answer that came second: what the first said, and when; `state` when skein
+/// has no record of it to read.
+fn answered_first(name: &Name, id: &str, state: &str) -> String {
+    first_answer(name.as_str(), id)
+        .unwrap_or_else(|| format!("this ask is already {state}; an ask is decided once"))
 }
 
 /// The host's answer over an ask, for the one id it names. What the box wrote is never read here.
@@ -343,14 +368,14 @@ pub fn recorded_answers(box_name: &Name) -> Vec<(crate::mailbox::Answers, String
     let mut out = Vec::new();
     let mut ids = std::collections::HashSet::new();
     for c in crate::outbox::copied(name) {
-        if ask_of(name, &c.envelope).is_err() {
+        let Ok(ask) = ask_of(name, &c.envelope) else {
             continue;
-        }
+        };
         let id = c.envelope.id;
         ids.insert(id.clone());
         let (fields, at) = match (decision(box_name, &id), crate::outbox::ended(name, &id)) {
             (Some(d), _) if matches!(d.state.as_str(), "approved" | "denied") => {
-                (crate::mailbox::answers_to(KIND, &id, &d.state), d.decided)
+                (told(&ask, &d.state, d.late), d.decided)
             }
             (_, Some(e)) => (
                 crate::mailbox::Answers {
@@ -374,6 +399,23 @@ pub fn recorded_answers(box_name: &Name) -> Vec<(crate::mailbox::Answers, String
         )
     }));
     out
+}
+
+/// What a disk ask asked for, as its answers quote it (SKEIN-1566): the allowance, as the box wrote
+/// it, so an answer read by a session that never saw the ask still says what it answers.
+pub fn asked_for(ask: &Ask) -> String {
+    crate::mailbox::one_line_cut(&format!("a disk allowance of {}", ask.size))
+}
+
+/// The answer the box is told of the owner's decision on `ask` in `state`: what it asked for,
+/// quoted, and whether the decision came `late`. [`decide`] and [`recorded_answers`] both make it
+/// here, so the pass that keeps an inbox finds the answer a decision sent and never tells it twice.
+fn told(ask: &Ask, state: &str, late: bool) -> crate::mailbox::Answers {
+    crate::mailbox::Answers {
+        question: Some(asked_for(ask)),
+        late,
+        ..crate::mailbox::answers_to(KIND, &ask.id, state)
+    }
 }
 
 /// Copy what is new in every outbox, disk asks and their withdrawals alone, first carrying what a
@@ -548,10 +590,7 @@ fn decide_locked(name: &Name, rendered: &Ask, approve: bool) -> Result<Ask, Stri
     let current = copied_ask(name, &rendered.id)
         .ok_or_else(|| format!("{name} has no disk ask {}", rendered.id))?;
     if current.state != "waiting" {
-        return Err(format!(
-            "this ask is already {}; an ask is decided once",
-            current.state
-        ));
+        return Err(answered_first(name, &current.id, &current.state));
     }
     if let Some(e) = crate::outbox::ended(name.as_str(), &current.id) {
         return Err(match e.state.as_str() {
@@ -593,17 +632,21 @@ fn decide_locked(name: &Name, rendered: &Ask, approve: bool) -> Result<Ask, Stri
         mb: current.mb,
         state: state.into(),
         decided: chrono::Utc::now().to_rfc3339(),
+        late: crate::transcript::answered_late(name.as_str(), &current.asked, &current.session),
     };
     let body = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
     // The record and its answer under the box's inbox lock (`mailbox::with_inbox_lock`).
     crate::mailbox::with_inbox_lock(name.as_str(), || {
-        crate::fleet::declared_write(name, &format!("{DECISION_FLAG}.{}", current.id), &body)?;
-        if let Err(e) = crate::mailbox::send_answer(
+        // **The commit is the exclusive create** (SKEIN-1564). An approval sets the allowance
+        // first, on purpose, and what keeps a second answer from setting it is the read under this
+        // box's requests lock above; the create is what makes a second answer impossible to record.
+        let flag = format!("{DECISION_FLAG}.{}", current.id);
+        if !crate::fleet::declared_write_once(name, &flag, &body)? {
+            return Err(answered_first(name, &current.id, "answered"));
+        }
+        if let Err(e) = crate::mailbox::send_fields(
             name.as_str(),
-            KIND,
-            &current.id,
-            state,
-            None,
+            &told(&current, state, record.late),
             &record.decided,
         ) {
             eprintln!(
@@ -688,7 +731,7 @@ mod tests {
             .collect();
         assert!(
             said.iter()
-                .any(|m| m == "disk request d-0000aaaa, approved"),
+                .any(|m| m == "disk request d-0000aaaa \"a disk allowance of 20g\", approved"),
             "{said:?}"
         );
         assert!(decide(&rendered("web-main", "d-0000aaaa", 20 * 1024), true).is_err());

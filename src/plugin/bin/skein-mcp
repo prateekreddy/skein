@@ -2012,6 +2012,10 @@ def requests(_args):
                 row["withdrawal"] = {"id": wid, "state": "refused", "why": wwhy}
             row["state"] = decision or "waiting"
             row["answer"] = answer
+            # The owner's decision came after the turn or the session that asked had ended
+            # (SKEIN-1566): said for every kind, as the answer's own sentence says it.
+            if isinstance(answer, dict) and answer.get("answers", {}).get("late") is True:
+                row["late"] = True
             if kind == "write" and decision == "granted":
                 row.update(write_access_now(r.get("repo")))
             if kind == "disk" and decision in (None, "approved", "denied") and disk_now.get("id") == rid:
@@ -2442,9 +2446,20 @@ def ask_person(args):
     )
 
 
+# A session id as skein reads one in an envelope (`transcript::valid_session`).
+SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
 def write_envelope(d, rid, envelope):
     """Write one envelope into the outbox `d` as `<rid>.json`, named only once complete: skein reads
-    this directory, and a half-written envelope would be refused. Whether it was written."""
+    this directory, and a half-written envelope would be refused. Whether it was written.
+
+    An envelope names the agent session that filed it, `CLAUDE_CODE_SESSION_ID` as the agent's CLI
+    gives it to this server (SKEIN-1566): an answer that comes once another session runs in this
+    box is told as late, so a restarted session reads it as an answer to a question it never saw."""
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if "schema" in envelope and SESSION_ID.fullmatch(session):
+        envelope = dict(envelope, session=session)
     tmp = os.path.join(d, ".tmp." + rid)
     try:
         with open(tmp, "w", encoding="utf-8") as f:

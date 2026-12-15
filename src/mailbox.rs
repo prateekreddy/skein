@@ -134,8 +134,12 @@ pub struct Message {
 /// `queue` is `package`, `write`, `disk`, `question`, `restart` or `measure`, and `state` is one of
 /// [`STATES`] for that
 /// queue. `why` is the reason a package was denied or did not install. For a question, `said` is
-/// the owner's answer, `question` is the question as the answer quotes it ([`one_line_cut`]), and
-/// `late` says the box had moved on before the answer came.
+/// the owner's answer. `question` is what the request asked, as the answer quotes it
+/// ([`one_line_cut`]): a question's words, and for the owner's decision on a package, write or disk
+/// request what it asked for (`substrate::asked_for`, `gitgate::asked_for`, `diskask::asked_for`),
+/// so an answer read by a session that never saw the ask still says what it answers (SKEIN-1566).
+/// `late` says the turn or the session that asked had ended before the answer came
+/// (`transcript::answered_late`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Answers {
     pub schema: u32,
@@ -404,27 +408,47 @@ pub fn send_answer(
         return Err(format!("unusable reason {why:?}"));
     }
     let answers = Answers {
-        schema: ANSWERS_SCHEMA,
-        request: id.to_string(),
-        queue: queue.to_string(),
-        state: state.to_string(),
         why: why.map(str::to_string),
-        said: None,
-        question: None,
-        late: false,
-        by: None,
+        ..answers_to(queue, id, state)
     };
-    write_answer(box_name, &answers, &stamp_of(when)).map(|_| ())
+    send_fields(box_name, &answers, when)
+}
+
+/// [`send_answer`] for an answer whose fields are made whole by its kind: the owner's decision on
+/// a package, write or disk request, which quotes what was asked and says when it came late
+/// (SKEIN-1566), as that kind's `recorded_answers` makes it again, so the pass that keeps an inbox
+/// finds the same answer there and tells it no second time. Refuses what [`send_answer`] refuses,
+/// and a quote of more than one line.
+pub fn send_fields(box_name: &str, a: &Answers, when: &str) -> Result<(), String> {
+    if !crate::util::valid_name(box_name) || box_name == "broadcast" {
+        return Err(format!("unusable box name {box_name:?}"));
+    }
+    if a.queue == "question" || !state_is_known(&a.queue, &a.state) {
+        return Err(format!(
+            "unusable state {:?} for a {} request",
+            a.state, a.queue
+        ));
+    }
+    let one_line = |w: &String| !w.is_empty() && !w.contains('\n') && !w.contains('\r');
+    if a.why.as_ref().is_some_and(|w| !one_line(w)) {
+        return Err(format!("unusable reason {:?}", a.why));
+    }
+    if a.question.as_ref().is_some_and(|q| !one_line(q)) {
+        return Err(format!("unusable quote {:?}", a.question));
+    }
+    write_answer(box_name, a, &stamp_of(when)).map(|_| ())
 }
 
 /// The owner's answer to one of a box's questions (`crate::asks`), into that box's inbox and no
 /// other (SKEIN-1634). The box reads the [`Answers`] fields: `state` `answered` with the owner's
-/// words in `said`, or `dismissed`; the question as quoted in `question`; and `late` when the box
-/// had started another turn since it asked (`transcript::moved_on_since`), so it can check the
-/// answer still applies before acting on it. The body says the same for a person to read:
+/// words in `said`, or `dismissed`; the question as quoted in `question`; and `late` when the turn
+/// or the session that asked had ended before the answer came (`transcript::answered_late`), so it
+/// can check the answer still applies before acting on it. The body says the same for a person to
+/// read:
 ///
 /// * `question <id> "<question>", answered "<answer>"`;
-/// * `question <id> "<question>", answered late, after you had moved on: "<answer>"`;
+/// * `question <id> "<question>", answered late, after the turn or session that asked it had
+///   ended: "<answer>"`;
 /// * `question <id> "<question>" was dismissed without an answer`.
 ///
 /// The question is quoted because an answer can arrive long after it was asked, to an agent that
@@ -473,11 +497,18 @@ pub fn send_question_answer(
 ///
 /// * `<queue> request <id>, <state>`, with `: <why>` after it when there is a reason, and
 ///   `not-installed` said as `not installed`;
-/// * `question <id> "<question>", answered "<answer>"`, the same with `answered late, after you had
-///   moved on:`, or `question <id> "<question>" was dismissed without an answer`, the question
-///   written as a JSON string so a `"` in the box's words cannot end the quote.
+/// * `question <id> "<question>", answered "<answer>"`, the same with `answered late, ` and
+///   [`LATE`], or `question <id> "<question>" was dismissed without an answer`, the question
+///   written as a JSON string so a `"` in the box's words cannot end the quote;
+/// * the owner's decision on a package, write or disk request with what it asked quoted the same
+///   way after its id, `<queue> request <id> "<asked>", <outcome>`, and `answered late, ` and
+///   [`LATE`] before the outcome when it came late (SKEIN-1566).
 pub fn answer_body(a: &Answers) -> String {
     let id = &a.request;
+    let late = |what: String| match a.late {
+        true => format!("answered late, {LATE}: {what}"),
+        false => what,
+    };
     if a.queue == "question" {
         let quoted = serde_json::to_string(a.question.as_deref().unwrap_or(""))
             .unwrap_or_else(|_| "\"\"".into());
@@ -497,7 +528,7 @@ pub fn answer_body(a: &Answers) -> String {
                 a.by.as_deref().unwrap_or("a newer question")
             ),
             ("answered", Some(l)) if a.late => {
-                format!("question {id} {quoted}, answered late, after you had moved on: \"{l}\"")
+                format!("question {id} {quoted}, {}", late(format!("\"{l}\"")))
             }
             ("answered", Some(l)) => format!("question {id} {quoted}, answered \"{l}\""),
             _ => format!("question {id} {quoted} was dismissed without an answer"),
@@ -670,8 +701,22 @@ pub fn answer_body(a: &Answers) -> String {
         (s, Some(w)) => format!("{s}: {w}"),
         (s, None) => s.to_string(),
     };
-    format!("{} request {id}, {outcome}", a.queue)
+    let asked = a
+        .question
+        .as_deref()
+        .map(|q| {
+            format!(
+                " {}",
+                serde_json::to_string(q).unwrap_or_else(|_| "\"\"".into())
+            )
+        })
+        .unwrap_or_default();
+    format!("{} request {id}{asked}, {}", a.queue, late(outcome))
 }
+
+/// What a late answer says came before it (SKEIN-1566): the turn or the session that asked has
+/// ended, so the agent reading it may not be the one that asked, or may have gone on without it.
+pub const LATE: &str = "after the turn or session that asked it had ended";
 
 /// **For tests: the sentence an inbox answer says, once its fields are checked to say the same.**
 /// A test that compares only the sentence would pass with fields that name another request or
@@ -705,6 +750,21 @@ pub fn stamp_of(when: &str) -> String {
                 .to_string()
         })
         .unwrap_or_else(|_| now_stamp())
+}
+
+/// **What an answer that came second is told** (SKEIN-1564): that `box_name`'s `what` had its
+/// answer already, what that answer `said` and `at` what time, and that this one changed nothing.
+///
+/// Two answers to one request cannot both count: each kind commits its answer once (by an
+/// exclusive create, `util::write_once`, or for a rule ask under the lock its log is appended
+/// under), and the one that comes second is refused with this sentence, built from the record of
+/// the first, so whoever sent it learns what the box was told. Each kind's `first_answer` says it.
+pub fn answered_first(box_name: &str, what: &str, said: &str, at: &str) -> String {
+    format!(
+        "{box_name}'s {what} was already answered, at {}: {said}. Yours came second, so it \
+         changed nothing.",
+        stamp_of(at)
+    )
 }
 
 /// The fields of an answer to request `id` of `queue` in `state`, with nothing else said.

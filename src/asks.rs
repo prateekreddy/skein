@@ -66,10 +66,14 @@ pub struct Ask {
     pub answer: String,
     #[serde(default)]
     pub decided: String,
-    /// The answer reached a box that had started another turn since it asked
-    /// (`transcript::moved_on_since`), and its line said so. The host's, for `state`'s reason.
+    /// The answer reached the box after the turn or the session that asked had ended
+    /// (`transcript::answered_late`), and its line said so. The host's, for `state`'s reason.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
+    /// The agent session that asked, from the envelope (`outbox::Envelope::session`): the box's
+    /// word, which only this box's own answer turns on. Empty for one that named none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
     /// For `withdrawn` and `superseded`: the box's envelope that ended it, its withdrawal or the
     /// question that replaced it (SKEIN-1517). The host's, from `outbox::ended`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -336,6 +340,7 @@ pub fn question_of(
         recommended: body.recommended,
         item: body.item,
         asked: env.at.clone(),
+        session: env.session.clone().unwrap_or_default(),
         ..Default::default()
     };
     if let Some(why) = ask.problem() {
@@ -868,11 +873,13 @@ fn decision(box_name: &str, id: &str) -> Option<Ask> {
 /// The record is written first and the inbox line second, so a lost line leaves the box reading
 /// its question as waiting — the direction that is not a lie.
 ///
-/// The line quotes the question the page drew, and says when the box has moved on since it asked
-/// (SKEIN-1634): when it asked is read from the box's own file, and whether it has started another
-/// turn since from its record ([`crate::transcript::moved_on_since`]). Only the words change:
-/// a late answer is delivered and recorded as any other, and one whose lateness cannot be read is
-/// told as on time. A dismissal asks nothing of the box, so it is never late.
+/// The line quotes the question the page drew, and says when it comes late (SKEIN-1634,
+/// SKEIN-1566): when the turn or the session that asked has ended since
+/// ([`crate::transcript::answered_late`]). When it asked, and from which session, are read from
+/// skein's copy of the box's envelope: the box's word, and only ever the box's own lateness turns
+/// on it. Only the words change: a late answer is delivered and recorded as any other, and one
+/// whose lateness cannot be read is told as on time. A dismissal asks nothing of the box, so it is
+/// never late.
 pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
     if let Some(why) = rendered.problem() {
         return Err(format!("refusing to act on this question: {why}"));
@@ -905,8 +912,10 @@ pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
 
 /// For tests: run inside [`answer`]'s lock, after it has read that the question still stands and
 /// before it writes the answer, where a withdrawal copied at the same moment would fall.
+///
+/// Cloned out of its own mutex before it runs, so two threads can be inside it at once.
 #[cfg(test)]
-pub(crate) static WHILE_DECIDING: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> =
+pub(crate) static WHILE_DECIDING: std::sync::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>> =
     std::sync::Mutex::new(None);
 
 /// Why a press on this question is refused because the box ended it: the sentence for a caller
@@ -939,12 +948,7 @@ fn decide_locked(
 ) -> Result<Ask, String> {
     match decision_or_why(&rendered.box_name, &rendered.id) {
         Ok(None) => {}
-        Ok(Some(already)) => {
-            return Err(format!(
-                "question {} is already {} — a question is answered once",
-                rendered.id, already.state
-            ))
-        }
+        Ok(Some(_)) => return Err(answered_first(rendered)),
         Err(why) => {
             return Err(format!(
                 "refusing to answer {} — skein cannot read the answer it may already have given \
@@ -957,7 +961,7 @@ fn decide_locked(
         return Err(stale_why(&rendered.box_name, &rendered.id, &end));
     }
     #[cfg(test)]
-    if let Some(hook) = WHILE_DECIDING.lock().unwrap().as_ref() {
+    if let Some(hook) = WHILE_DECIDING.lock().unwrap().clone() {
         hook();
     }
     let mut done = rendered.clone();
@@ -969,18 +973,22 @@ fn decide_locked(
     .into();
     done.answer = label.clone().unwrap_or_default();
     done.decided = chrono::Utc::now().to_rfc3339();
-    done.asked = asked_in_file(&rendered.box_name, &rendered.id).unwrap_or_default();
+    let filed = question(&rendered.box_name, &rendered.id);
+    done.asked = filed.as_ref().map(|a| a.asked.clone()).unwrap_or_default();
+    done.session = filed.map(|a| a.session).unwrap_or_default();
     done.late = label.is_some()
-        && chrono::DateTime::parse_from_rfc3339(&done.asked).is_ok_and(|at| {
-            crate::transcript::moved_on_since(&rendered.box_name, at.with_timezone(&chrono::Utc))
-                == Some(true)
-        });
+        && crate::transcript::answered_late(&rendered.box_name, &done.asked, &done.session);
     let dir = path.parent().ok_or("no answers directory")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     let body = serde_json::to_vec_pretty(&done).map_err(|e| e.to_string())?;
     // The record and its answer under the box's inbox lock (`mailbox::with_inbox_lock`).
     crate::mailbox::with_inbox_lock(&rendered.box_name, || {
-        crate::util::write_atomic(path, dir, &body)?;
+        // **The commit is the exclusive create** (SKEIN-1564): of two answers, the one whose record
+        // lands first counts, and the other is told what it said. The read above refuses most
+        // second answers early; this is what makes it impossible for both to count.
+        if !crate::util::write_once(path, dir, &body)? {
+            return Err(answered_first(rendered));
+        }
         if let Err(e) = crate::mailbox::send_question_answer(
             &rendered.box_name,
             &rendered.id,
@@ -999,10 +1007,23 @@ fn decide_locked(
     Ok(done)
 }
 
-/// When the box says it asked question `id`: the `at` of the envelope skein copied. The box's word,
-/// and only ever the box's own lateness turns on it.
-fn asked_in_file(box_name: &str, id: &str) -> Option<String> {
-    question(box_name, id).map(|a| a.asked)
+/// The refusal of an answer that came second: what the first said, and when.
+fn answered_first(rendered: &Ask) -> String {
+    first_answer(&rendered.box_name, &rendered.id)
+        .unwrap_or_else(|| format!("question {} already has an answer", rendered.id))
+}
+
+/// What a second answer to question `id` is told (`mailbox::answered_first`): the owner's words
+/// the first gave, quoted, or `dismissed`, and when.
+pub fn first_answer(box_name: &str, id: &str) -> Option<String> {
+    let d = decision(box_name, id)?;
+    let said = match d.state.as_str() {
+        "answered" => format!("\"{}\"", d.answer),
+        other => other.to_string(),
+    };
+    Some(crate::mailbox::answered_first(
+        box_name, "question", &said, &d.decided,
+    ))
 }
 
 /// Every question in the fleet, for the cockpit. An unreachable sandbox reads as none, as the
@@ -1049,6 +1070,7 @@ mod tests {
             body: serde_json::json!({"question": "keep the table?"}),
             supersedes: None,
             withdraws: None,
+            session: None,
         };
         assert_eq!(
             Judge::default().judge("web-main", &poem),
@@ -1214,6 +1236,77 @@ mod tests {
         );
     }
 
+    /// **Two answers sent at once: exactly one counts, and the other is told what the first said**
+    /// (SKEIN-1564).
+    ///
+    /// Two threads answer one question together. Each is held where a press has read that nobody
+    /// has answered and has not yet written ([`WHILE_DECIDING`]), until the other is there too or
+    /// a moment has passed: so if both can be past the read at once, both are.
+    ///
+    /// What would make it fail: the commit put back as a read followed by a rename that replaces
+    /// (`util::write_atomic`) with nothing else ordering the two: both read "nobody", both write,
+    /// both are told they were recorded, and the box is sent two answers. Or the second refused
+    /// with anything but the first's words.
+    #[test]
+    fn two_answers_sent_at_once_one_counts_and_the_other_is_told_the_first() {
+        use std::sync::{Arc, Condvar, Mutex};
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
+
+        let there = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let held = there.clone();
+        *WHILE_DECIDING.lock().unwrap() = Some(std::sync::Arc::new(move || {
+            let (n, arrived) = &*held;
+            let mut n = n.lock().unwrap();
+            *n += 1;
+            arrived.notify_all();
+            let _ = arrived
+                .wait_timeout_while(n, std::time::Duration::from_secs(1), |n| *n < 2)
+                .unwrap();
+        }));
+        let a = ask("web-main", "q-3ace0000", "2026-12-15T10:00:00Z");
+        let sent: Vec<_> = ["Drop it", "Keep it"]
+            .into_iter()
+            .map(|label| {
+                let a = a.clone();
+                std::thread::spawn(move || (label, answer(&a, &Reply::Answer(label.into()))))
+            })
+            .collect();
+        let said: Vec<_> = sent.into_iter().map(|t| t.join().unwrap()).collect();
+        *WHILE_DECIDING.lock().unwrap() = None;
+
+        let counted: Vec<&str> = said
+            .iter()
+            .filter(|(_, r)| r.is_ok())
+            .map(|(l, _)| *l)
+            .collect();
+        assert_eq!(counted.len(), 1, "both answers counted: {said:?}");
+        let first = counted[0];
+        let refused = said
+            .iter()
+            .find_map(|(_, r)| r.as_ref().err())
+            .expect("one was refused");
+        assert!(
+            refused.starts_with("web-main's question was already answered, at ")
+                && refused.ends_with(&format!(
+                    ": \"{first}\". Yours came second, so it changed nothing."
+                )),
+            "{refused}"
+        );
+        assert_eq!(
+            decision("web-main", "q-3ace0000").map(|d| d.answer),
+            Some(first.to_string())
+        );
+        let sent_to_box = std::fs::read_dir(home.join("boxes/web-main/inbox"))
+            .unwrap()
+            .count();
+        assert_eq!(sent_to_box, 1, "the box was sent {sent_to_box} answers");
+    }
+
     /// **The owner's own words answer a question that offered options**, and an answer is still
     /// one line of at most [`MAX_BYTES`] (SKEIN-1466).
     ///
@@ -1348,7 +1441,7 @@ mod tests {
         assert_eq!(
             bodies,
             [
-                "question q-00000001 \"keep the table?\", answered late, after you had moved on: \"Keep it\"",
+                "question q-00000001 \"keep the table?\", answered late, after the turn or session that asked it had ended: \"Keep it\"",
                 "question q-00000002 \"keep the table?\", answered \"Drop it\"",
                 "question q-00000003 \"keep the table?\" was dismissed without an answer",
             ]

@@ -56,6 +56,7 @@ pub(super) async fn api_queue_answer(
         }
     }
     body.insert("box".into(), entry.box_name.clone().into());
+    let row = entry.clone();
     let answered = match entry.kind.as_str() {
         "question" => match parsed(body) {
             Ok(req) => answer_question(entry.id, req).await,
@@ -109,8 +110,32 @@ pub(super) async fn api_queue_answer(
     if answered.status().is_success() {
         let r = r.clone();
         let _ = tokio::task::spawn_blocking(move || skein::reply::mark_answered(&r)).await;
+        return answered;
     }
-    answered
+    // **Two answers cannot both count** (SKEIN-1564): each kind commits its answer once, so a
+    // refused answer to a row that has one now came second, whatever the judge's own refusal
+    // said. It is told so as a conflict, with what the first said, so whoever sent it learns what
+    // the box was told rather than that something failed.
+    let first = tokio::task::spawn_blocking(move || first_answer(&row)).await;
+    match first {
+        Ok(Some(said)) => (StatusCode::CONFLICT, said).into_response(),
+        _ => answered,
+    }
+}
+
+/// What a second answer to the row `e` names is told: what the first said, and when, from that
+/// kind's record of it (`mailbox::answered_first`). `None` while it has no answer.
+fn first_answer(e: &skein::reply::Entry) -> Option<String> {
+    let (b, id) = (e.box_name.as_str(), e.id.as_str());
+    match e.kind.as_str() {
+        "question" => skein::asks::first_answer(b, id),
+        "package" => skein::substrate::first_answer(b, id),
+        "git-write" => skein::gitgate::first_answer(b, id),
+        "disk" => skein::diskask::first_answer(b, id),
+        "permission" => skein::permask::first_answer(b, id),
+        "rule" => skein::box_rules::first_answer(b, id),
+        _ => None,
+    }
 }
 
 /// The body as the kind's own request, or the refusal that says why it is not one.

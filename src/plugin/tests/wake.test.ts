@@ -249,7 +249,7 @@ test('an answer that quotes its question is told with it, and a late one says so
   expect(b.submitted).toEqual([
     [
       'skein: the owner answered your question q-1, "keep \\"it\\", answered \\"no\\"?": "Keep it".',
-      'skein: the owner answered your question q-2, "which port?", after you had moved on from it: "7979". Check it still applies before acting on it.',
+      'skein: the owner answered your question q-2, "which port?": "7979". It came after the turn or session that asked it had ended: check it still applies before acting on it.',
       'skein: the owner dismissed your question q-3, "still wanted?", without an answer.',
     ].join('\n'),
   ])
@@ -513,6 +513,30 @@ test("a package request's outcome and a write request's answer wake the session 
 
   await b.clock.advance(TICK)
   expect(b.submitted.length).toBe(1)
+})
+
+// What would make it fail: an owner's decision on a package, write or disk request told without
+// what it asked, so a session restarted since reads "granted" for an ask it never saw, or one that
+// came late told as on time (SKEIN-1566). Watched: with `quoted(a.question)` passed as '' to the
+// three, each line lost its quote; with the LATE suffix dropped from `toldAnswer`, the late lines
+// read as on time.
+test("a decision on a package, write or disk request quotes what it asked, and a late one says so", async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  const answer = (queue: string, id: string, state: string, question: string, late = false) =>
+    owner({ request: id, queue, state, question, ...(late ? { late } : {}) })
+  b.files.set(`${INBOX}/answer.package.p-1.installed.json`, answer('package', 'p-1', 'installed', 'apt jq', true))
+  b.files.set(`${INBOX}/answer.write.w-1.granted.json`, answer('write', 'w-1', 'granted', 'write access to acme/web', true))
+  b.files.set(`${INBOX}/answer.disk.d-1.denied.json`, answer('disk', 'd-1', 'denied', 'a disk allowance of 20g'))
+
+  await b.clock.advance(TICK)
+  expect(b.submitted).toEqual([
+    [
+      "skein: the owner denied your disk ask d-1, \"a disk allowance of 20g\", at 2026-11-02T12:00:00Z, which left this box's disk allowance as it was.",
+      'skein: skein installed what your package request p-1 asked for: "apt jq". It came after the turn or session that asked it had ended: check it still applies before acting on it.',
+      'skein: the owner granted your write request w-1, "write access to acme/web". It came after the turn or session that asked it had ended: check it still applies before acting on it.',
+    ].join('\n'),
+  ])
 })
 
 // What would make it fail: a write request skein refused left to the next prompt, while the agent

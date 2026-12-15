@@ -180,7 +180,7 @@ fn an_answer_quotes_the_question_and_says_when_it_is_late() {
     assert_eq!(
         bodies,
         [
-            r#"question q-7f3a0002 "drop the \"fixtures\" table?", answered late, after you had moved on: "Keep it""#,
+            r#"question q-7f3a0002 "drop the \"fixtures\" table?", answered late, after the turn or session that asked it had ended: "Keep it""#,
             r#"question q-7f3a0003 "drop the \"fixtures\" table?", answered "Keep it""#,
         ]
     );

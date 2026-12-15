@@ -644,6 +644,49 @@ pub fn moved_on_since(name: &str, since: chrono::DateTime<chrono::Utc>) -> Optio
     }
 }
 
+/// **Whether the agent session `session` of box `name` has ended** (SKEIN-1566): the box's engine
+/// names another session, or has stopped beating, so the session that asked is not the one
+/// running. A box restarted runs a new session, and so does one whose conversation was cleared or
+/// resumed under another id.
+///
+/// `None` when it cannot be said: no session named, no engine reader set ([`ENGINE_SESSION`]), or
+/// no engine signal that names one (a runtime other than Claude, or a mod that predates the field).
+pub fn session_ended(name: &str, session: &str) -> Option<bool> {
+    if session.is_empty() {
+        return None;
+    }
+    let (running, beating) = ENGINE_SESSION.get()?(name)?;
+    match (running.is_empty(), beating) {
+        (true, _) => None,
+        (false, true) => Some(running != session),
+        (false, false) => Some(true),
+    }
+}
+
+/// **What a box's engine says of its session**: the session it names and whether it is beating,
+/// or `None` with no engine signal. `signals::engine_session`, set once by the server as it starts.
+///
+/// Handed in rather than called, because `signals` reads it and this module is in the knot of
+/// modules docs/modules.toml records: an edge from here to `signals` would pull `signals` and
+/// `digest` back into it, which SKEIN-1735 cut them out of. Unset, as in a process that is not the
+/// server, no session is ever read as ended, and only [`moved_on_since`] marks an answer late.
+pub static ENGINE_SESSION: std::sync::OnceLock<EngineSession> = std::sync::OnceLock::new();
+
+/// [`ENGINE_SESSION`]'s reader: box name in, the session its engine names and whether it beats out.
+pub type EngineSession = fn(&str) -> Option<(String, bool)>;
+
+/// **Whether an answer to what box `name` asked at `asked` (RFC 3339), from agent session
+/// `session`, comes late** (SKEIN-1566, TARGET 2d): the session that asked has ended
+/// ([`session_ended`]), or the box has started another turn since it asked ([`moved_on_since`]).
+/// What a box's answer is marked late on, for every kind the owner answers (`asks::answer`,
+/// `substrate::decide`, `gitgate::decide`, `diskask::decide`). Either one unreadable counts as not
+/// late: only the words of an answer turn on it, and a late answer is delivered as any other.
+pub fn answered_late(name: &str, asked: &str, session: &str) -> bool {
+    session_ended(name, session) == Some(true)
+        || chrono::DateTime::parse_from_rfc3339(asked)
+            .is_ok_and(|at| moved_on_since(name, at.with_timezone(&chrono::Utc)) == Some(true))
+}
+
 /// A main-thread `user` line's time and the turn it is in ([`moved_on_since`]), or `None` for any
 /// other line: the assistant's, a subagent's, bookkeeping, one with no `promptId` or no time.
 fn turn_of(line: &[u8]) -> Option<(chrono::DateTime<chrono::Utc>, String)> {

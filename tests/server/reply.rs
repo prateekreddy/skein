@@ -277,3 +277,193 @@ fn a_ref_is_never_given_twice_across_a_restart() {
         "{raw}"
     );
 }
+
+/// **Two answers to one question sent at once, from two threads: one decision, and the other is
+/// answered 409 with what the first said** (SKEIN-1564), through the real route.
+///
+/// Who wins is the server's to decide; what is asserted is that exactly one does, that the host
+/// records the winner's words and the box is sent one answer, and that the loser's 409 names them.
+/// `asks::tests::two_answers_sent_at_once_one_counts_and_the_other_is_told_the_first` holds the
+/// two inside the gap; this one proves the route says it.
+///
+/// **What would make it fail**: both answers recorded, or the box sent two; the second answered
+/// with the judge's generic refusal (400) instead of a conflict; the 409 not naming the first
+/// answer.
+#[test]
+fn two_answers_to_one_question_sent_at_once_one_counts_and_the_other_hears_the_first() {
+    let home = fresh_home("reply-race");
+    let queue = fleet_root_in(&home).join(".skein/asks/requests/web-main");
+    std::fs::create_dir_all(&queue).unwrap();
+    std::fs::write(
+        queue.join("q-3ace0001.json"),
+        r#"{"id":"q-3ace0001","box":"web-main","question":"staging or the stub?",
+            "options":["Staging","The stub"],"asked":"2026-12-15T10:00:00Z"}"#,
+    )
+    .unwrap();
+    let (_kid, addr) = serve(&home, None);
+    let r = ref_of(&addr, "question", "q-3ace0001");
+
+    let together = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let sent: Vec<_> = ["Staging", "The stub"]
+        .into_iter()
+        .map(|label| {
+            let (addr, r, together) = (addr.clone(), r.clone(), together.clone());
+            std::thread::spawn(move || {
+                let body = serde_json::json!({"question": "staging or the stub?",
+                    "options": ["Staging", "The stub"], "answer": label});
+                together.wait();
+                let (code, raw) = http_post(
+                    &addr,
+                    &format!("/api/queue/{r}"),
+                    "Content-Type: application/json\r\n",
+                    body.to_string().as_bytes(),
+                );
+                (label, code, raw)
+            })
+        })
+        .collect();
+    let said: Vec<_> = sent.into_iter().map(|t| t.join().unwrap()).collect();
+
+    let mut codes: Vec<u16> = said.iter().map(|(_, c, _)| *c).collect();
+    codes.sort();
+    assert_eq!(codes, [200, 409], "{said:?}");
+    let first = said.iter().find(|(_, c, _)| *c == 200).unwrap().0;
+    let (_, _, lost) = said.iter().find(|(_, c, _)| *c == 409).unwrap();
+    let sentence = lost.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    assert!(
+        sentence.starts_with("web-main's question was already answered, at ")
+            && sentence.ends_with(&format!(
+                ": \"{first}\". Yours came second, so it changed nothing."
+            )),
+        "{lost}"
+    );
+    let record: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(home.join("asks/web-main/q-3ace0001.json")).expect("no decision recorded"),
+    )
+    .unwrap();
+    assert_eq!(record["answer"], first, "{record}");
+    let sent_to_box = std::fs::read_dir(home.join("boxes/web-main/inbox"))
+        .unwrap()
+        .count();
+    assert_eq!(sent_to_box, 1, "the box was sent {sent_to_box} answers");
+}
+
+/// **An answer always carries what it answers, and one that comes after the session that asked
+/// has ended is marked late** (SKEIN-1566, TARGET 2d).
+///
+/// The box files two questions, a package request and a write request in its outbox, each naming
+/// the agent session that filed it, as `skein_ask_person` and the shims write them. The box is then
+/// restarted: its engine signal beats under a new session. A question and the package request were
+/// filed by the session before the restart, the other question and the write request by the one
+/// running now. Each is answered through the reply path, and the box's inbox is read as the box
+/// reads it, by its fields: every answer quotes what was asked, so the restarted session is never
+/// handed a bare "Keep it", and the two asked by the ended session say they came late. No
+/// conversation record is on the host, so the late mark here is the session's alone.
+///
+/// **What would make it fail**: the envelope's `session` not read (`outbox::read_envelope`) or not
+/// carried onto the request; `transcript::session_ended` not asked, or not comparing the session
+/// that asked with the one beating; `late` set for the live session; a package or write decision
+/// sent without `question` (`substrate::told`, `gitgate::told`); `answer_body` dropping the quote
+/// or the late mark.
+#[test]
+fn an_answer_quotes_what_it_answers_and_is_late_once_the_session_that_asked_has_ended() {
+    let home = fresh_home("reply-carries");
+    let outbox = fleet_root_in(&home).join(".skein/outbox/web-main");
+    std::fs::create_dir_all(&outbox).unwrap();
+    let now = chrono::Utc::now().to_rfc3339();
+    let file = |id: &str, kind: &str, session: &str, body: serde_json::Value| {
+        std::fs::write(
+            outbox.join(format!("{id}.json")),
+            serde_json::json!({"schema": 1, "id": id, "kind": kind, "at": now,
+                "session": session, "body": body})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let question = serde_json::json!({"question": "keep the table?", "options": ["Keep it"]});
+    file("q-0c000001", "question", "s-before", question.clone());
+    file("q-0c000002", "question", "s-after", question);
+    file(
+        "p-0c000001",
+        "package",
+        "s-before",
+        serde_json::json!({"manager": "apt", "packages": ["jq"], "why": "the tests need it"}),
+    );
+    file(
+        "w-0c000001",
+        "write",
+        "s-after",
+        serde_json::json!({"repo": "acme/docs", "reason": "publish"}),
+    );
+    // The box as restarted: its engine beats under the new session.
+    let store = home.join("store");
+    std::fs::create_dir_all(store.join("status")).unwrap();
+    let beat = || {
+        std::fs::write(
+            store.join("status/web-main.mod.json"),
+            serde_json::json!({"box": "web-main", "from": "mod", "shape": "attention-1",
+                "state": "waiting", "at": chrono::Utc::now().to_rfc3339(),
+                "seen": chrono::Utc::now().to_rfc3339(), "session": "s-after"})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    beat();
+    let (_kid, addr) = serve(&home, Some(&store.join("sandboxes.json")));
+
+    let answers: [(&str, &str, &[u8]); 4] = [
+        (
+            "question",
+            "q-0c000001",
+            br#"{"box":"web-main","question":"keep the table?","options":["Keep it"],"answer":"Keep it"}"#,
+        ),
+        (
+            "question",
+            "q-0c000002",
+            br#"{"box":"web-main","question":"keep the table?","options":["Keep it"],"answer":"Keep it"}"#,
+        ),
+        (
+            "package",
+            "p-0c000001",
+            br#"{"approve":false,"remember":false,"kind":"apt","packages":["jq"]}"#,
+        ),
+        (
+            "git-write",
+            "w-0c000001",
+            br#"{"approve":false,"hours":24,"repo":"acme/docs"}"#,
+        ),
+    ];
+    for (source, id, body) in answers {
+        beat();
+        let (code, raw) = answer_by_ref(&addr, source, id, body);
+        assert_eq!(code, 200, "{id}: {raw}");
+    }
+
+    let mut bodies: Vec<String> = std::fs::read_dir(home.join("boxes/web-main/inbox"))
+        .unwrap()
+        .flatten()
+        .map(|e| {
+            let m: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
+            let fields: skein::mailbox::Answers = serde_json::from_value(m["answers"].clone())
+                .unwrap_or_else(|e| panic!("an answer with no fields ({e}): {m}"));
+            let body = m["body"].as_str().unwrap_or_default().to_string();
+            assert_eq!(
+                skein::mailbox::answer_body(&fields),
+                body,
+                "the fields say something else: {m}"
+            );
+            body
+        })
+        .collect();
+    bodies.sort();
+    assert_eq!(
+        bodies,
+        [
+            r#"package request p-0c000001 "apt jq", answered late, after the turn or session that asked it had ended: denied"#,
+            r#"question q-0c000001 "keep the table?", answered late, after the turn or session that asked it had ended: "Keep it""#,
+            r#"question q-0c000002 "keep the table?", answered "Keep it""#,
+            r#"write request w-0c000001 "write access to acme/docs", denied"#,
+        ]
+    );
+}

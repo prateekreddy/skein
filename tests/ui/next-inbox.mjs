@@ -348,7 +348,7 @@ await check("pressing an offered answer records it and the box's inbox gets it, 
   if (hostAnswer().answer !== "<i>Local</i> stub") throw new Error(`recorded: ${hostAnswer().answer}`);
   if (hostAnswer().late !== true) throw new Error(`recorded: ${JSON.stringify(hostAnswer())}`);
   const want = 'question q-00000001 "Should the enclave tests run against <b>staging</b> or the local stub?", '
-    + 'answered late, after you had moved on: "<i>Local</i> stub"';
+    + 'answered late, after the turn or session that asked it had ended: "<i>Local</i> stub"';
   if (!(await until(() => mail().includes(want)))) throw new Error(`mail: ${JSON.stringify(mail())}`);
 });
 // SKEIN-1375. What would make this fail: the page not sending the item it drew, the server not

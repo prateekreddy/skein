@@ -604,11 +604,12 @@ pub(crate) fn answer_against(
     let path = answer_path(&now.box_name, &now.id).ok_or("unusable box or id")?;
     let dir = path.parent().ok_or("no answers directory")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    let answered_first = || {
+        first_answer(&now.box_name, &now.id)
+            .unwrap_or_else(|| format!("permission prompt {} already has an answer", now.id))
+    };
     if path.exists() {
-        return Err(format!(
-            "permission prompt {} is already answered — it is answered once",
-            now.id
-        ));
+        return Err(answered_first());
     }
     let done = Answer {
         id: now.id.clone(),
@@ -620,8 +621,29 @@ pub(crate) fn answer_against(
         decided: chrono::Utc::now().to_rfc3339(),
     };
     let body = serde_json::to_vec_pretty(&done).map_err(|e| e.to_string())?;
-    crate::util::write_atomic(&path, dir, &body)?;
+    // The commit is the exclusive create (SKEIN-1564): of two answers, the first record to land
+    // counts and the other is refused with what it said.
+    if !crate::util::write_once(&path, dir, &body)? {
+        return Err(answered_first());
+    }
     Ok(done)
+}
+
+/// What a second answer to permission prompt `id` is told (`mailbox::answered_first`): what the
+/// first decided, and when.
+pub fn first_answer(box_name: &str, id: &str) -> Option<String> {
+    let a = answered(box_name, id)?;
+    let said = match a.decision {
+        Decision::Allow => "allowed once",
+        Decision::Always => "always allowed",
+        Decision::Deny => "denied",
+    };
+    Some(crate::mailbox::answered_first(
+        box_name,
+        "permission prompt",
+        said,
+        &a.decided,
+    ))
 }
 
 #[cfg(test)]
