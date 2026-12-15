@@ -13,7 +13,7 @@
 # usage: own-test.sh [--runs N] [--keep] <cargo test target args> [-- <test binary args>]
 #        own-test.sh --from DIR [--runs N] [-- <test binary args>]     # kept copies, no build
 #        own-test.sh --whose FILE    # the checkouts FILE was compiled in, one per line, and exit
-#   e.g. own-test.sh --lib -- util::tests::a_command
+#   e.g. own-test.sh --lib -- apiauth::tests
 #        own-test.sh --runs 50 --keep --test cli_add_local -- skein_add_local
 # With --runs N > 1 it prints a pass/fail count per test binary and the failing test names.
 #
