@@ -30,7 +30,8 @@
 //! under those names is never read. The order is the order skein first saw the jobs in.
 //!
 //! **A box may move its own waiting job ahead of its own others** (`skein-job bump <id>`, which
-//! leaves `<id>.bump` beside the job's file): a bump. Its jobs share out again the places they
+//! leaves `<id>.bump` beside the job's file, or `skein-job run --first`, which leaves it for the
+//! job it files once that job is in the queue): a bump. Its jobs share out again the places they
 //! already held, so no other box's job changes place ([`in_line`]). Moving another box's job,
 //! even one of the same repo, is not a box's to ask.
 //!
@@ -56,8 +57,13 @@
 //! file, and gives them back on the next tick anyway. Every duration is measured on the host's
 //! clock.
 //!
-//! Not yet: a box moving another box's job of its repo, the owner reordering from the cockpit,
-//! MCP tools.
+//! **An agent's way in is the `skein-job` command, and no MCP tool is wanted beside it.** A job
+//! has to run as the wrapper's own child in the agent's shell (above), which a tool answered by
+//! the plugin's server cannot be; what a tool could add is a listing and a bump, and those are
+//! `skein-job bump` and `skein_repo`, which shows every box of the repo with its jobs, their places
+//! and when each waiting one is likely to start.
+//!
+//! Not yet: a box moving another box's job of its repo, the owner reordering from the cockpit.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -1076,8 +1082,9 @@ pub(crate) fn in_line(queue: &Queue) -> Vec<usize> {
 }
 
 /// Take up each box's asks to move one of its waiting jobs ahead of its others: a file named
-/// `<id>.bump` in its own drop-box, written by `skein-job bump <id>`. The file's contents are never
-/// read, only that the entry is there: so neither a link nor a FIFO can make skein read anything.
+/// `<id>.bump` in its own drop-box, written by `skein-job bump <id>` or `run --first`. The file's
+/// contents are never read, only that the entry is there: so neither a link nor a FIFO can make
+/// skein read anything.
 /// Each one is removed once seen, so the same job can be asked for again later, and a job that is
 /// not waiting, or not this box's, is not moved. The directory is the identity, as for the job
 /// files: a box can name only its own jobs, since it can write only its own drop-box.

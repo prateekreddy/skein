@@ -17,7 +17,8 @@
 //!
 //! **What is measured and what is the box's own word.** Measured by skein: whether the box runs
 //! (`fleet_liveness`), its CPU and disk (this tick's `resources.json`, the same figures), each job
-//! and its place in the queue (the queue skein alone writes), and whether a process of the box is
+//! and its place in the queue (the queue skein alone writes), roughly when a waiting one is likely
+//! to start (the guess skein wrote into that box's own `jobs.json`), and whether a process of the box is
 //! in a worktree (`fleet::BoxProcesses::holders`, by device and inode through the process's own
 //! root). The box's own word, read from plain files and never by running git (the box writes its
 //! `.git`): which worktrees there are and their branches (`.git/HEAD`, `.git/worktrees/*/gitdir`
@@ -138,6 +139,11 @@ pub struct JobRow {
     /// Why it has not started, as the queue says it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
+    /// Roughly how many seconds until it starts, while it waits: [`crate::jobs::ViewJob::start_secs`]
+    /// as its own box's `jobs.json` last said it (SKEIN-1608). `None` when that view makes no
+    /// guess, or has no such waiting job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_secs: Option<i64>,
     /// The worktree its working directory is in, as [`Worktree::path`]. Empty when in none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub worktree: String,
@@ -233,6 +239,16 @@ fn box_row(
     let held = procs.holders(name, &fleet);
 
     let place = |i: usize| order.iter().position(|&o| o == i).map(|p| p + 1);
+    // The guess needs the pool as the jobs tick left it, which this tick does not have, so it is
+    // taken from the view that tick wrote into this box, where the wrapper reads it too.
+    let own = crate::jobs::read_view(m.state);
+    let start = |id: &str| {
+        own.as_ref()?
+            .jobs
+            .iter()
+            .find(|v| v.id == id && v.state == "waiting")?
+            .start_secs
+    };
     let jobs: Vec<JobRow> = queue
         .jobs
         .iter()
@@ -247,6 +263,7 @@ fn box_row(
             cores: j.cores,
             granted_cores: j.granted_cores,
             reason: j.reason.clone(),
+            start_secs: (j.state == "waiting").then(|| start(&j.id)).flatten(),
             worktree: deepest(&found, &j.cwd)
                 .map(|f| f.seen.clone())
                 .unwrap_or_default(),
@@ -781,6 +798,73 @@ mod tests {
         assert_eq!(b.disk_mb, Some(100), "a stopped box still holds its disk");
         assert_eq!(b.worktrees[0].state, "box-stopped");
         assert_eq!(b.jobs[0].position, Some(1));
+    }
+
+    /// **A waiting job's row carries when it is likely to start, as its own box's `jobs.json`
+    /// says it** (SKEIN-1891), so a box sees another box's ETA in the repo view and not only its
+    /// own in the wrapper.
+    ///
+    /// `web-a`'s `jobs.json` guesses 540 s for `j1`, and still lists `j2` as waiting with a guess,
+    /// as a view written just before the grant would. Fails if the row does not take the guess
+    /// from the job's own box (`web-b`'s view guesses for an id `j1` too), or if a job the queue
+    /// has granted keeps the guess its old view made. Watched: with the row's `start_secs` set to
+    /// `None`, every job read `None` and this failed; with the waiting test dropped from both the
+    /// row and the lookup, `j2` read `Some(60)` and this failed.
+    #[test]
+    fn a_waiting_jobs_row_says_when_it_is_likely_to_start() {
+        let f = Fleet::new();
+        f.add("web-a");
+        f.add("web-b");
+        let queue = crate::jobs::Queue {
+            schema: 1,
+            jobs: vec![
+                job("web-a", "j1", "waiting", "/elsewhere"),
+                job("web-a", "j2", "granted", "/elsewhere"),
+                job("web-b", "j3", "waiting", "/elsewhere"),
+            ],
+        };
+        let own = |id: &str, secs: i64| crate::jobs::ViewJob {
+            id: id.into(),
+            state: "waiting".into(),
+            start_secs: Some(secs),
+            ..Default::default()
+        };
+        let view = |jobs| crate::jobs::View {
+            schema: 1,
+            jobs,
+            ..Default::default()
+        };
+        crate::jobs::write_json(
+            &crate::jobs::view_path(&f.state("web-a")),
+            &view(vec![own("j1", 540), own("j2", 60)]),
+        )
+        .unwrap();
+        crate::jobs::write_json(
+            &crate::jobs::view_path(&f.state("web-b")),
+            &view(vec![own("j1", 7), own("j3", 120)]),
+        )
+        .unwrap();
+        f.tick(
+            &["web-a", "web-b"],
+            &[("web-a", "web"), ("web-b", "web")],
+            &[("web-a", true), ("web-b", true)],
+            &queue,
+            &[],
+        )
+        .unwrap();
+
+        let v = f.view("web-b").unwrap();
+        let eta: Vec<(&str, Option<i64>)> = v
+            .boxes
+            .iter()
+            .flat_map(|b| &b.jobs)
+            .map(|j| (j.id.as_str(), j.start_secs))
+            .collect();
+        assert_eq!(
+            eta,
+            vec![("j1", Some(540)), ("j2", None), ("j3", Some(120))],
+            "{v:#?}"
+        );
     }
 
     /// **A worktree or `.git` the box made a link to elsewhere is not followed**: the box's

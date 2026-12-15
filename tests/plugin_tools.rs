@@ -98,6 +98,9 @@ impl Box_ {
         }
         cmd.env_remove("SKEIN_GIT_TOKENS");
         cmd.env_remove("SKEIN_TOOLS_FAKE_FREE");
+        // The job lock is read from the environment ahead of the fake root's, and a lane runs this
+        // suite under `skein-job`, which sets it to a lock the lane holds (SKEIN-1889).
+        cmd.env_remove("SKEIN_JOB_LOCK");
         if let Some(free) = self.free.borrow().as_ref() {
             cmd.env("SKEIN_TOOLS_FAKE_FREE", free);
         }
@@ -2847,6 +2850,7 @@ fn the_command_line_clean_is_the_same_tool() {
             .arg(b.at("skein-mcp"))
             .arg("clean")
             .args(paths)
+            .env_remove("SKEIN_JOB_LOCK")
             .env("SKEIN_STATE", b.at("state"))
             .env("HOME", c.root.join("home"))
             .output()
@@ -3240,6 +3244,7 @@ fn both_doors_of_clean_give_the_contracts_answer() {
             .arg(b.at("skein-mcp"))
             .arg("clean")
             .args(&paths)
+            .env_remove("SKEIN_JOB_LOCK")
             .env("SKEIN_STATE", b.at("state"))
             .env("HOME", b.at("fleet/web-main/home"))
             .env("SKEIN_TOOLS_FAKE_FREE", free_readings(case))

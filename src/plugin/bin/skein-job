@@ -2,7 +2,8 @@
 # skein-job: run one piece of heavy work (a build, a test run, CI, a WebKit run) when the fleet has
 # cores for it (SKEIN-1388, SKEIN-1420).
 #
-#   skein-job run [--class build|test|ci|webkit|train] [--cores N [--min M]] [--on MACHINE] -- <argv>
+#   skein-job run [--class build|test|ci|webkit|train] [--cores N [--min M]] [--on MACHINE]
+#                 [--first] -- <argv>
 #   skein-job bump [ID]
 #
 # It blocks until skein grants it cores, then runs <argv> as its own child, at `nice -n 19`, with
@@ -85,7 +86,10 @@
 # (SKEIN-1388): it leaves `ID.bump` in the drop-box, which skein reads and removes on its next tick
 # (`take_bumps` in src/jobs.rs), and then says the job's place. The latest bump goes first. It moves
 # no other box's job: this box's jobs share out the places they already held. `skein-job bump`
-# alone lists this box's waiting jobs, id, place and command, one a line on stdout.
+# alone lists this box's waiting jobs, id, place and command, one a line on stdout. `skein-job run
+# --first` asks the same for the job it files, as soon as its view shows the job waiting: an ask
+# left with the request itself could be read in a tick that has not yet read the request, and be
+# thrown away.
 #
 # `--id ID --keep-output` are skein's own, for the job it starts in a visiting box: the job keeps
 # the sending job's id, and its output and status go to `<id>.out` and `<id>.exit` in this box's
@@ -147,7 +151,7 @@ def say(line):
 
 def usage():
     print("usage: skein-job run [--class build|test|ci|webkit|train] [--cores N [--min M]] "
-          "[--on MACHINE] -- <command> [args...]", file=sys.stderr)
+          "[--on MACHINE] [--first] -- <command> [args...]", file=sys.stderr)
     print("       skein-job bump [ID]", file=sys.stderr)
     return 2
 
@@ -305,10 +309,11 @@ def stopped_by_owner(job_id, look=0.0):
         time.sleep(0.2)
 
 
-def wait_for_grant(path, body):
+def wait_for_grant(path, body, first=False):
     """File the request and wait until skein grants it: the job as the view shows it once granted,
     False when skein is not answering, None when skein ended it first, "stopped" when the owner
-    stopped it."""
+    stopped it. With `first`, ask for it to go ahead of this box's other waiting jobs once the view
+    shows it waiting."""
     try:
         write_request(path, body)
     except OSError as e:
@@ -324,6 +329,11 @@ def wait_for_grant(path, body):
         if isinstance(view, dict):
             job = next((j for j in view.get("jobs") or [] if isinstance(j, dict)
                         and j.get("id") == body["id"]), None)
+        if first and job is not None and job.get("state") == "waiting":
+            first = False
+            why = ask_bump(os.path.dirname(path), body["id"])
+            if why:
+                say("could not ask skein to move this job ahead of this box's others (%s)" % why)
         # Before the grant: a job sent back here is often granted in the tick that sent it back.
         if job is not None and job.get("on_said") and not said_on:
             say("not sent to %s: %s" % (job.get("on") or "the other machine", job["on_said"]))
@@ -730,11 +740,14 @@ def run_child(argv, job_id, cores=None):
 
 def run(args):
     opts = {"--class": "build", "--cores": None, "--min": None, "--on": None, "--id": None}
-    keep_output = False
+    keep_output, first = False, False
     while args and args[0] != "--":
         name, eq, value = args[0].partition("=")
         if name == "--keep-output" and not eq:
             keep_output, args = True, args[1:]
+            continue
+        if name == "--first" and not eq:
+            first, args = True, args[1:]
             continue
         if name not in opts:
             return usage()
@@ -814,7 +827,7 @@ def run(args):
                 "run")
             status = NOT_FOLLOWED
         else:
-            status = run_job(argv, job_class, counts, opts["--on"], job_id, drop, unqueued)
+            status = run_job(argv, job_class, counts, opts["--on"], job_id, drop, unqueued, first)
     finally:
         if exit_path is not None:
             try:
@@ -826,7 +839,7 @@ def run(args):
     return status
 
 
-def run_job(argv, job_class, counts, on, job_id, drop, unqueued):
+def run_job(argv, job_class, counts, on, job_id, drop, unqueued, first=False):
     granted = False
     body = dict({"id": job_id, "class": job_class, "argv": argv, "cwd": os.getcwd(),
                  "pid": os.getpid(), "state": "waiting"}, **counts)
@@ -869,7 +882,7 @@ def run_job(argv, job_class, counts, on, job_id, drop, unqueued):
         say("not waiting for a fleet slot: " + unqueued)
     if drop is not None:
         try:
-            granted = wait_for_grant(request, body)
+            granted = wait_for_grant(request, body, first)
         except KeyboardInterrupt:
             try:
                 write_request(request, dict(body, state="cancelled"))
@@ -966,6 +979,16 @@ def place_said(job):
     return ordinal(pos) if isinstance(pos, int) and not isinstance(pos, bool) else "waiting"
 
 
+def ask_bump(drop, job_id):
+    """Leave `<id>.bump` in this box's drop-box, for skein's next tick to read: None once it is
+    there, or why it could not be left."""
+    try:
+        write_request(os.path.join(drop, job_id + ".bump"), None, raw=b"")
+    except OSError as e:
+        return e.strerror
+    return None
+
+
 def bump(args):
     """`skein-job bump` lists this box's waiting jobs; `skein-job bump ID` asks skein to move that
     one ahead of this box's other waiting jobs, and says its place once skein has read the ask."""
@@ -1000,10 +1023,9 @@ def bump(args):
                 "the ones it has" % job_id)
         return 1
     path = os.path.join(drop, job_id + ".bump")
-    try:
-        write_request(path, None, raw=b"")
-    except OSError as e:
-        say("could not ask skein to move %s (%s)" % (job_id, e.strerror))
+    why = ask_bump(drop, job_id)
+    if why:
+        say("could not ask skein to move %s (%s)" % (job_id, why))
         return 1
     deadline = time.monotonic() + UNANSWERED_SECONDS
     while os.path.lexists(path):

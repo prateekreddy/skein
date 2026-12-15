@@ -1738,6 +1738,88 @@ fn the_wait_line_offers_a_machine_with_the_cores_and_only_then() {
     assert!(!said.contains("--on"), "a stale offer was offered: {said}");
 }
 
+/// **A job waiting behind one whose command has run before says roughly when it is likely to
+/// start: `likely to start in about 10m`** (SKEIN-1608, pinned by SKEIN-1891). Through the real
+/// scheduler and the shipped wrapper, as an agent hears it.
+///
+/// One core. `sleep 60` has run before in this repo, for 600 s by the history the tick reads, and
+/// holds the core; a second job of one core files behind it. Its wait line must be its place and
+/// reason, and end with the guess, said in minutes: 600 s less the second or so the holder has run
+/// rounds to 10. What would make it fail: the wrapper not saying `start_secs` (the sabotage that
+/// was run: no line with the clause is ever written, and the wait for it fails), the tick not
+/// guessing (`rough_start` answering `None`, also run: the same), or the line worded otherwise
+/// (`around 10m` for `about 10m`, and `1st in the queue`, each run and each failed).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_waiting_job_says_when_it_is_likely_to_start() {
+    let fleet = Fleet::new(
+        "skein-job-eta",
+        "web-main",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        1,
+    );
+    // The repo of a box is its own name here (`Fleet::new`'s `repo_of`).
+    let history = serde_json::json!({"schema": 1, "commands": [{
+        "repo": "web-main", "command": "sleep 60",
+        "runs": [{"ended": "2026-12-15T09:00:00Z", "asked": 1, "avg_cores": 1.0, "secs": 600}],
+    }]});
+    fs::create_dir_all(fleet.places.queue.parent().unwrap()).unwrap();
+    fs::write(fleet.places.history(), history.to_string()).unwrap();
+    let holder = fleet
+        .wrapper()
+        .args(["run", "--id", "j-hold", "--cores", "1", "--", "sleep", "60"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let held = job_in(&fleet, "granted");
+    assert_eq!(
+        held.expect_secs,
+        Some(600),
+        "the history was not read for the holder: {held:#?}"
+    );
+    let said = fleet.dir.path().join("waiter.err");
+    let waiter = fleet
+        .wrapper()
+        // A lock of its own, or it waits behind the holder before it reaches the queue.
+        .env("SKEIN_JOB_LOCK", fleet.dir.path().join("j-wait.lock"))
+        .args(["run", "--id", "j-wait", "--cores", "1", "--", "true"])
+        .stderr(fs::File::create(&said).unwrap())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let line = eventually(
+        Duration::from_secs(20),
+        "the waiting job never said when it is likely to start",
+        || {
+            fs::read_to_string(&said)
+                .unwrap_or_default()
+                .lines()
+                .find(|l| l.contains("likely to start"))
+                .map(str::to_string)
+        },
+    );
+    assert!(
+        line.starts_with("skein-job: 1st in the fleet's heavy-work queue: waiting for "),
+        "{line}"
+    );
+    assert!(line.ends_with("; likely to start in about 10m"), "{line}");
+
+    skein::jobs::ask_owner_stop(&fleet.places, "web-main", "j-hold").unwrap();
+    let (code, err) = ended(holder, Duration::from_secs(20));
+    assert_eq!(code, Some(137), "{err}");
+    // Its stderr is the file, not a pipe `ended` could read.
+    let mut waiter = waiter;
+    let status = eventually(Duration::from_secs(20), "the waiting job never ran", || {
+        waiter.try_wait().unwrap()
+    });
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "{}",
+        fs::read_to_string(&said).unwrap_or_default()
+    );
+}
+
 /// **`skein-job bump ID` moves the box's waiting job ahead of its other one, says its new place,
 /// and that job runs first; `skein-job bump` alone lists the waiting jobs in order.**
 ///
@@ -1835,6 +1917,75 @@ fn a_bumped_job_says_its_new_place_and_runs_before_the_boxs_earlier_one() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("this box has no job j-zzz"), "{err}");
+
+    skein::jobs::ask_owner_stop(&fleet.places, "web-main", "j-hold").unwrap();
+    let (code, err) = ended(holder, Duration::from_secs(20));
+    assert_eq!(code, Some(137), "{err}");
+    let (code, err) = ended(c, Duration::from_secs(20));
+    assert_eq!(code, Some(0), "{err}");
+    let (code, err) = ended(b, Duration::from_secs(20));
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(fs::read_to_string(&order).unwrap(), "c\nb\n");
+}
+
+/// **`skein-job run --first` files its job ahead of this box's jobs already waiting, and it runs
+/// before them** (SKEIN-1891): the bump `skein-job bump` asks, left by the wrapper itself.
+///
+/// One core, held by a `sleep`. `j-b` files and waits; `j-c` files with `--first`. The queue must
+/// record `j-c` as bumped, and once the owner stops the holder the order file reads `c` then `b`.
+/// What would make it fail: `--first` not leaving the ask (the sabotage that was run: `j-c` is
+/// never bumped and the wait for it fails), or the flag refused as an unknown option (the wrapper
+/// prints its usage and exits 2 without filing anything).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_run_first_goes_ahead_of_the_boxs_waiting_ones() {
+    let fleet = Fleet::new(
+        "skein-job-first",
+        "web-main",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        1,
+    );
+    let holder = fleet
+        .wrapper()
+        .args(["run", "--id", "j-hold", "--cores", "1", "--", "sleep", "60"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    job_in(&fleet, "granted");
+    let order = fleet.dir.path().join("order");
+    let waiter = |id: &str, word: &str, first: bool| {
+        let script = format!("echo {word} >> {}", order.display());
+        let mut c = fleet.wrapper();
+        // A lock of its own, or it waits behind the holder before it reaches the queue.
+        c.env(
+            "SKEIN_JOB_LOCK",
+            fleet.dir.path().join(format!("{id}.lock")),
+        )
+        .args(["run", "--id", id, "--cores", "1"]);
+        if first {
+            c.arg("--first");
+        }
+        c.args(["--", "sh", "-c", &script])
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    };
+    let b = waiter("j-b", "b", false);
+    eventually(Duration::from_secs(20), "j-b never waited", || {
+        fleet
+            .queue()
+            .jobs
+            .into_iter()
+            .find(|j| j.id == "j-b" && j.state == "waiting")
+    });
+    let c = waiter("j-c", "c", true);
+    eventually(Duration::from_secs(20), "j-c was never bumped", || {
+        fleet
+            .queue()
+            .jobs
+            .into_iter()
+            .find(|j| j.id == "j-c" && j.state == "waiting" && !j.bumped.is_empty())
+    });
 
     skein::jobs::ask_owner_stop(&fleet.places, "web-main", "j-hold").unwrap();
     let (code, err) = ended(holder, Duration::from_secs(20));
