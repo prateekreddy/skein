@@ -1660,12 +1660,17 @@ mod tests {
     /// A write's `revoked` is both (SKEIN-1517, slice 8): the owner's Revoke is mail, and a grant
     /// the box's own withdrawal gave back, whose answer names that withdrawal in `by`, is not.
     ///
+    /// Slice 7's kinds are held to the same rule (SKEIN-1925): a package request's `received`,
+    /// `withdrawn` and `superseded`, and a restart or measure ask's, are no mail; a package's
+    /// outcome and refusal, and what skein did with a restart or measure ask, are.
+    ///
     /// What would make it fail: `owner_for_me` letting a `received`, `withdrawn` or `superseded`
     /// answer through, or a `revoked` that names the box's withdrawal (`stop-check` blocks on it,
     /// the first assertion); or leaving out an answer that is mail, the owner's or a refusal, by
     /// any of the kinds, the owner's `revoked` among them (the second). Watched: with the state
     /// clause removed from `owner_for_me`, `stop-check` blocked on all seven; with the `by` clause
-    /// removed, on the box's own give-back.
+    /// removed, on the box's own give-back; with the `received` test alone removed from it, on
+    /// the package, restart and measure `received` too (SKEIN-1925).
     #[cfg(target_os = "linux")]
     #[test]
     fn an_answer_that_asks_nothing_of_the_agent_is_no_mail_and_holds_up_no_stop() {
@@ -1715,6 +1720,14 @@ mod tests {
             ("write", "w-3", "superseded", Some("w-9")),
             // A grant the box's own withdrawal gave back (`gitgate::revoke_as`).
             ("write", "w-4", "revoked", Some("x-4")),
+            // Slice 7's package states and self-asks, by the same general rule (SKEIN-1925).
+            ("package", "k-2", "received", None),
+            ("package", "k-3", "withdrawn", Some("x-3")),
+            ("package", "k-4", "superseded", Some("k-9")),
+            ("restart", "r-1", "received", None),
+            ("restart", "r-2", "withdrawn", Some("x-r2")),
+            ("restart", "r-3", "superseded", Some("r-9")),
+            ("measure", "m-1", "received", None),
         ];
         for (q, id, st, by) in quiet {
             answer(q, id, st, by);
@@ -1739,6 +1752,14 @@ mod tests {
             ("rule", "p-2", "approved", None),
             ("rule", "p-3", "refused", None),
             ("package", "k-1", "installed", None),
+            ("package", "k-5", "granted", None),
+            ("package", "k-6", "denied", None),
+            ("package", "k-7", "not-installed", None),
+            ("package", "k-8", "refused", None),
+            ("restart", "r-4", "granted", None),
+            ("restart", "r-5", "refused", None),
+            ("measure", "m-2", "granted", None),
+            ("measure", "m-3", "refused", None),
             ("withdraw", "x-1", "refused", None),
             ("write", "w-5", "granted", None),
             ("write", "w-6", "denied", None),
