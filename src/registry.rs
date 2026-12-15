@@ -173,12 +173,14 @@ pub struct Sandbox {
     /// The box's turn state, as the reader worked it out — [`crate::signals::turn_state`], filled in
     /// by the board and the session digest before they ask [`Sandbox::state`].
     ///
-    /// **Never read from `sandboxes.json`** (SKEIN-1201). This used to be the registry's own
-    /// `status` key, and the board and the digest fell back to it when the box had reported nothing.
-    /// Nothing writes that key: the two shell writers of the registry (`box-status.sh` and
-    /// `sandbox-bootstrap.sh`) merge in `branch`, `dir`, `lastSeen` and `started`, and a box's turn
-    /// state lives under `status/`. So the fallback could only ever show a value some older skein
-    /// left behind, and it is skipped when the file is read.
+    /// **Never read from the registry** (SKEIN-1201). This used to be the registry's own `status`
+    /// key, and the board and the digest fell back to it when the box had reported nothing.
+    /// Nothing writes that key: the two shell writers of a box's entry, its reports'
+    /// `registry.json` (`box-status.sh` and `sandbox-bootstrap.sh`), merge in `branch`, `lastSeen`
+    /// and `started`, and a box's turn state lives under `status/`. So the fallback could only ever
+    /// show a value some older skein left behind, and it is skipped when the entry is read. (The
+    /// store's `sandboxes.json`, which `sandbox-bootstrap.sh` also writes, still gets a `dir`, for
+    /// `mailbox.sh`; skein reads nothing from it, and a box's checkout from its placement record.)
     #[serde(skip)]
     pub status: String,
 }
