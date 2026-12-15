@@ -6,7 +6,7 @@
 //! launcher's isolation block. What moved is the deciding. Which mounts are an ancestor of the
 //! box's own directories, which a later tmpfs would throw away, the shape a managed store and a
 //! master copy must have, and the order the covers and the bind-backs go in were shell over
-//! `SKEIN_FLEET_MOUNTS`; they are [`cover`] now, and the launcher is handed the result.
+//! the manifest; they are [`cover`] now, and the launcher is handed the result.
 //!
 //! **What stays the launcher's is what only the sandbox can answer at the start.** skein builds the
 //! spec where it runs and execs the start into the sandbox, so whether a source is there, is a
@@ -543,7 +543,7 @@ mod tests {
             name: "web-main",
             fleet_root: "/boxes",
             root: "/boxes/web-main",
-            state: "/home/u/.skein/boxes/web-main",
+            state: "/host/.skein/boxes/web-main",
             mounts,
             store,
             master,
@@ -551,9 +551,9 @@ mod tests {
         }
     }
 
-    const MOUNTS: &str = "/home/u/.skein\n/home/u/code\n/home/u/.skein/repos\n";
-    const STORE: &str = "/home/u/.skein/repos/web/store/data";
-    const MASTER: &str = "/home/u/.skein/repos/web/master";
+    const MOUNTS: &str = "/host/.skein\n/host/code\n/host/.skein/repos\n";
+    const STORE: &str = "/host/.skein/repos/web/store/data";
+    const MASTER: &str = "/host/.skein/repos/web/master";
 
     /// **Nothing under the fleet's `.skein` is bound writable but this box's own drop-boxes and
     /// outbox** (SKEIN-516 Rule 1, SKEIN-1517). `.skein` holds the launcher, the credential
@@ -622,7 +622,7 @@ mod tests {
         }
         // The store and the master copy are bound back, under the mounts that cover them.
         let at: Vec<&str> = walls.iter().map(|w| w.mount.at()).collect();
-        for want in [STORE, MASTER, "/home/u/.skein/repos/web/store/shared-home"] {
+        for want in [STORE, MASTER, "/host/.skein/repos/web/store/shared-home"] {
             assert!(at.contains(&want), "{want} is not bound back: {at:?}");
         }
     }
@@ -642,7 +642,7 @@ mod tests {
             .any(|w| w.mount == Mount::Tmpfs("/boxes".into())));
         assert!(unmatched
             .iter()
-            .all(|w| !w.mount.at().starts_with("/home/u/.skein/repos")));
+            .all(|w| !w.mount.at().starts_with("/host/.skein/repos")));
     }
 
     /// The shapes the launcher's `case` patterns allowed, and nothing else.
