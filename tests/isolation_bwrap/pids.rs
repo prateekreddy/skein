@@ -137,7 +137,11 @@ fn user_ns(pid: &str) -> String {
 
 /// From a covered box, built by the launcher's own block, send `target` `SIGUSR1`, and return the
 /// box's user namespace and the rest of what it said.
-fn signal_from_a_box(target: &Target) -> (String, Vec<String>) {
+///
+/// `tag` names the sender's fleet, and each test passes its own: a fixture's directory is named
+/// by its tag and the test process's pid, and the tests of this binary are threads of one process,
+/// so two tests sharing a tag build, and tear down, the same directory under each other.
+fn signal_from_a_box(tag: &str, target: &Target) -> (String, Vec<String>) {
     assert_eq!(
         unsafe { libc::kill(target.pid, 0) },
         0,
@@ -145,7 +149,7 @@ fn signal_from_a_box(target: &Target) -> (String, Vec<String>) {
          say anything about the box",
         target.pid
     );
-    let fleet = Fleet::make("pids-sender");
+    let fleet = Fleet::make(tag);
     let out = fleet.in_box(Born::Covered, SENDER, &[target.pid.to_string()]);
     let mut lines = String::from_utf8_lossy(&out)
         .lines()
@@ -200,7 +204,7 @@ fn a_box_can_signal_skeins_own_processes() {
         "the stand-in for skein is in a namespace of its own, so it is not standing in for skein"
     );
 
-    let (_, said) = signal_from_a_box(&skein);
+    let (_, said) = signal_from_a_box("pids-to-skein", &skein);
     assert_eq!(
         said,
         vec!["sees", "may signal", "sent"],
@@ -243,7 +247,7 @@ fn a_box_can_signal_another_boxs_processes() {
         "the other box's process is in the test's own user namespace, so it is not a box's"
     );
 
-    let (sender_ns, said) = signal_from_a_box(&other);
+    let (sender_ns, said) = signal_from_a_box("pids-to-other", &other);
     assert_ne!(
         sender_ns, other_ns,
         "the sender and the other box share a user namespace, so this was not box to box"
