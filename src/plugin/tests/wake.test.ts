@@ -542,6 +542,35 @@ test('a refused write request wakes the session once, and what the box did itsel
   expect(b.submitted.length).toBe(1)
 })
 
+// What would make it fail: a package request skein refused left to the next prompt, while the
+// agent that filed it waits on an answer the owner will never give (one-outbox §2.7, slice 7);
+// told without skein's reason, or twice; its `received`, `withdrawn` or `superseded` waking it,
+// though each tells it only what it did; or any answer to a restart or measure ask waking it,
+// though the agent waits on neither, and a wake would start a turn in the idle box a restart waits
+// for. Watched: with the `package` arm removed from `toldRefusal`, nothing woke it; with a
+// `restart` and a `measure` arm added to it, their refusals woke it too.
+test('a refused package request wakes the session once, and a restart or measure ask wakes nothing', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  const answer = (queue: string, id: string, state: string, more: Record<string, unknown> = {}) =>
+    owner({ request: id, queue, state, ...more })
+  b.files.set(`${INBOX}/answer.package.k-1.received.json`, answer('package', 'k-1', 'received'))
+  b.files.set(`${INBOX}/answer.package.k-2.withdrawn.json`, answer('package', 'k-2', 'withdrawn', { by: 'x-2' }))
+  b.files.set(`${INBOX}/answer.package.k-3.superseded.json`, answer('package', 'k-3', 'superseded', { by: 'k-9' }))
+  b.files.set(`${INBOX}/answer.package.k-4.refused.json`, answer('package', 'k-4', 'refused', { why: 'its why is more than one line' }))
+  b.files.set(`${INBOX}/answer.restart.r-1.granted.json`, answer('restart', 'r-1', 'granted'))
+  b.files.set(`${INBOX}/answer.restart.r-2.refused.json`, answer('restart', 'r-2', 'refused', { why: 'its body is not {"when": "idle"}' }))
+  b.files.set(`${INBOX}/answer.measure.m-1.granted.json`, answer('measure', 'm-1', 'granted'))
+  b.files.set(`${INBOX}/answer.measure.m-2.refused.json`, answer('measure', 'm-2', 'refused', { why: 'its body is not {"what": "disk"}' }))
+
+  await b.clock.advance(TICK)
+  expect(b.submitted).toEqual(['skein: skein refused your package request k-4: its why is more than one line. The owner never saw it.'])
+  expect(b.files.get(SEEN)).toBe('answer.package.k-4.refused.json\n')
+
+  await b.clock.advance(TICK)
+  expect(b.submitted.length).toBe(1)
+})
+
 // What would make it fail: a message in the shared mailbox told as anything but its sender's own
 // unverified words, so that a box which names itself `skein` and writes an answer reads as the
 // owner, or told and then told again at the next tick. Watched: with `(its own words,
