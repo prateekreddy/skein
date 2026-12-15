@@ -25,7 +25,7 @@ pub fn start_visiting_box(v: &crate::repos::visiting::Visiting) -> Result<(), St
         return Err(format!("{raw} is not a visiting box skein made"));
     };
     let name = &name;
-    crate::fence::ensure_owner(&skein_home(), false)?;
+    crate::fence::ensure_may_start(&skein_home())?;
     refuse_a_repurpose(name, crate::place::Purpose::Visiting)?;
     // Settled as `start_box` settles it (SKEIN-1893): the box's liveness and its disk are older than
     // this start however it ends. Without it the board kept the sweep from before the start, so a

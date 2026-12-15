@@ -12,17 +12,26 @@
 //! `skein migrate receive` restores it and there is no second format. It is written on the volume,
 //! under `rollback/`, which is where the fleet the volume goes back to reads.
 //!
+//! **The target is stopped first** (SKEIN-1936), as the design's rollback says: [`quiesce`] waits
+//! for the running boxes to be idle, or with `--now` does not wait, then refuses box starts here
+//! and stops what runs, with the stop a repo's move stops its boxes with. A box still running
+//! could otherwise write after its work was read and before the volume went back, and that work
+//! would be in neither place.
+//!
 //! **Safe to kill and run again.** The bundle is written beside its name and renamed into it, so a
-//! kill leaves nothing under the name and the rerun writes it again; one already under its name is
-//! not written twice. The volume is given back only after that, by the same flip as any claim, so
-//! a fleet that has given it back has set its work aside first, and a rerun after the flip finds
-//! the flip done.
+//! kill leaves nothing under the name and the rerun writes it again. Beside it is the reading it
+//! was written from; a rerun that reads the fleet differently writes it again, and the fleet is
+//! read once more just before the flip, so a write after the reading is set aside or refused,
+//! never lost. The volume is given back only after that, by the same flip as any claim, so a fleet
+//! that has given it back has set its work aside first, and a rerun after the flip finds the flip
+//! done. A kill during the stop leaves starts held, and the rerun stops what is left.
 
 use super::bundle::{set_mtime, DockerNote, LeftOut};
 use super::plan::never_moves;
 use super::send::{box_caches, real_dir, sorted_names, tar_path, write_bundle, Root, Unit};
 use crate::config::skein_home;
 use crate::fence::{self, FlipError, Owner};
+use crate::fleet::idle::Idle;
 use crate::util::{fleet_root, write_atomic, Sha256};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -208,9 +217,197 @@ fn hold_of(home: &Path, mine: &str) -> Result<(Owner, Option<Owner>), String> {
     Ok((claims[first].clone(), before))
 }
 
+/// The new fleet's boxes, as a rollback stops them: the reading and the stop every other surface
+/// uses, behind one seam so the wait and the stop are tested without a running box. The CLI
+/// supplies the fleet's own, as it supplies `send-repo` its stop (`repos::archive_for_move`).
+pub trait Boxes {
+    /// The boxes running now.
+    fn running(&self) -> Vec<String>;
+    /// Whether `name` is between turns with nothing open (`fleet::idle::idle`).
+    fn idle(&self, name: &str) -> Idle;
+    /// End every process in `name`, as a box's own Stop does (`sandbox::stop_box`).
+    fn stop(&self, name: &str) -> Result<(), String>;
+    /// Refuse box starts here from now on (`fence::hold_starts`).
+    fn hold_starts(&self, to: &str) -> Result<(), String>;
+    /// Between two readings while waiting.
+    fn pause(&self);
+    /// A line for the person running it, while it waits.
+    fn say(&self, line: &str);
+}
+
+/// `box a`, `boxes a and b`.
+fn boxes_named(names: &[String]) -> String {
+    match names {
+        [one] => format!("box {one}"),
+        _ => format!("boxes {}", joined(names)),
+    }
+}
+
+/// **Stop the target** (the design's rollback, its quiesce step): wait until every running box is
+/// idle, unless `now`, the owner's Stop now; then refuse starts, and stop what runs with the stop
+/// a repo's move stops its boxes with. Returns what it says it did.
+///
+/// Starts are held before the stop, so a box cannot start between the two; and the running boxes
+/// are read again after it, so one that did not stop is a refusal rather than a box writing after
+/// its work was set aside.
+fn quiesce(boxes: &impl Boxes, back_to: &str, now: bool) -> Result<Vec<String>, String> {
+    if !now {
+        let mut told = Vec::new();
+        loop {
+            let busy: Vec<String> = boxes
+                .running()
+                .into_iter()
+                .filter(|name| boxes.idle(name) != Idle::Idle)
+                .collect();
+            if busy.is_empty() {
+                break;
+            }
+            if busy != told {
+                boxes.say(&format!(
+                    "waiting for {} to finish {} turn before stopping {}. Ctrl-C leaves \
+                     everything as it is; `skein migrate rollback {back_to} --now` stops them \
+                     mid-turn.",
+                    boxes_named(&busy),
+                    if busy.len() == 1 { "its" } else { "their" },
+                    if busy.len() == 1 { "it" } else { "them" },
+                ));
+                told = busy;
+            }
+            boxes.pause();
+        }
+    }
+    boxes.hold_starts(back_to)?;
+    let running = boxes.running();
+    for name in &running {
+        boxes.stop(name).map_err(|why| {
+            format!(
+                "box {name} did not stop ({why}), so the volume was not given back. Stop it, then \
+                 run this again."
+            )
+        })?;
+    }
+    let still = boxes.running();
+    if !still.is_empty() {
+        return Err(format!(
+            "{} still running after being stopped, so the volume was not given back. Stop {}, \
+             then run this again.",
+            boxes_named(&still),
+            if still.len() == 1 { "it" } else { "them" }
+        ));
+    }
+    Ok(match running.len() {
+        0 => Vec::new(),
+        _ => vec![format!(
+            "Stopped {}, so nothing writes here while the work is set aside.",
+            boxes_named(&running)
+        )],
+    })
+}
+
+/// What changed between two readings of a fleet's work, as a sentence names it.
+fn differences(was: &Stock, now: &Stock) -> (Vec<String>, Vec<String>) {
+    let changed = |a: &BTreeMap<String, String>, b: &BTreeMap<String, String>| {
+        let mut names: Vec<String> = b
+            .iter()
+            .filter(|(name, digest)| a.get(*name) != Some(digest))
+            .map(|(name, _)| name.clone())
+            .chain(a.keys().filter(|name| !b.contains_key(*name)).cloned())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    (
+        changed(&was.boxes, &now.boxes),
+        changed(&was.stores, &now.stores),
+    )
+}
+
+/// `box a and the store of repo p`, as one phrase.
+fn what_of(boxes: &[String], stores: &[String]) -> String {
+    let mut what = Vec::new();
+    if !boxes.is_empty() {
+        what.push(boxes_named(boxes));
+    }
+    match stores.len() {
+        0 => {}
+        1 => what.push(format!("the store of repo {}", stores[0])),
+        _ => what.push(format!("the stores of repos {}", joined(stores))),
+    }
+    joined(&what)
+}
+
+/// Write what changed since `arrived` as `now` reads it into `bundle`, or, when nothing did,
+/// remove a bundle an earlier reading wrote. Returns what it says.
+fn set_aside_changes(
+    fleet: &Path,
+    home: &Path,
+    arrived: &Stock,
+    now: &Stock,
+    bundle: &Path,
+    back_to: &str,
+) -> Result<Vec<String>, String> {
+    let (boxes, stores) = differences(arrived, now);
+    let boxes: Vec<String> = boxes
+        .into_iter()
+        .filter(|b| now.boxes.contains_key(b))
+        .collect();
+    let stores: Vec<String> = stores
+        .into_iter()
+        .filter(|s| now.stores.contains_key(s))
+        .collect();
+    if boxes.is_empty() && stores.is_empty() {
+        let _ = fs::remove_file(bundle);
+        return Ok(vec![
+            "No box's refs or stashes and no repo's store changed here since the move, so \
+             nothing was set aside."
+                .to_string(),
+        ]);
+    }
+    let mut units = Vec::new();
+    for name in &boxes {
+        let dir = fleet.join(name);
+        let mut unit = Unit::new(format!("box:{name}"));
+        unit.caches = box_caches(&dir);
+        unit.roots.push(Root {
+            source: dir,
+            tar: tar_path("fleet", OsStr::new(name)),
+        });
+        units.push(unit);
+    }
+    for id in &stores {
+        let mut unit = Unit::new(format!("store:{id}"));
+        let mut tar = tar_path("home/repos", OsStr::new(id));
+        tar.extend_from_slice(b"/store");
+        unit.roots.push(Root {
+            source: home.join("repos").join(id).join("store"),
+            tar,
+        });
+        units.push(unit);
+    }
+    set_aside(bundle, &units)?;
+    Ok(vec![
+        format!(
+            "Set aside what changed on this fleet since the move arrived, in {}, as {}. It is on \
+             the volume, where fleet {back_to} can read it. Credentials were left out, as in any \
+             backup.",
+            what_of(&boxes, &stores),
+            bundle.display()
+        ),
+        how_to_apply(bundle, back_to),
+    ])
+}
+
 /// Set aside the work done on this fleet since a move arrived here, then give the volume back to
 /// `back_to`, the fleet it came from. See the module's own words for how and why.
-pub fn migrate_rollback(back_to: &str) -> Result<String, String> {
+///
+/// `boxes` is this fleet's own, and `stop_now` the owner's Stop now: stop them without waiting for
+/// their turns to end.
+pub fn migrate_rollback(
+    back_to: &str,
+    boxes: &impl Boxes,
+    stop_now: bool,
+) -> Result<String, String> {
     let home = skein_home();
     let fleet = PathBuf::from(fleet_root());
     let mine = fence::fleet_id_here().ok_or_else(|| {
@@ -252,98 +449,86 @@ pub fn migrate_rollback(back_to: &str) -> Result<String, String> {
     let bundle = home
         .join(ROLLBACK_DIR)
         .join(format!("{mine}-epoch-{}.bundle", taken.epoch));
-    let mut said = Vec::new();
-    if bundle.exists() {
+    // What the bundle was read from: its record, beside it. A rerun sets the work aside again
+    // when the fleet no longer reads the same, so work done after a reading is never lost to it.
+    let read_from = bundle.with_file_name(format!(".{mine}-epoch-{}.stock.json", taken.epoch));
+    if !due {
+        fence::release_starts();
+        let mut said = Vec::new();
+        if bundle.exists() {
+            said.push(format!(
+                "The work done here since the move was already set aside in {}.",
+                bundle.display()
+            ));
+            said.push(how_to_apply(&bundle, back_to));
+        }
         said.push(format!(
-            "The work done here since the move was already set aside in {}.",
-            bundle.display()
+            "Fleet {back_to} already owned the volume again, so the owner did not change."
         ));
-        said.push(how_to_apply(&bundle, back_to));
-    } else {
-        let now = take_stock(&fleet, &home);
-        let boxes: Vec<String> = now
-            .boxes
-            .iter()
-            .filter(|(name, digest)| arrived.boxes.get(*name) != Some(digest))
-            .map(|(name, _)| name.clone())
-            .collect();
-        let stores: Vec<String> = now
-            .stores
-            .iter()
-            .filter(|(id, digest)| arrived.stores.get(*id) != Some(digest))
-            .map(|(id, _)| id.clone())
-            .collect();
-        if boxes.is_empty() && stores.is_empty() {
+        return Ok(said.join("\n"));
+    }
+
+    let mut said = quiesce(boxes, back_to, stop_now)?;
+    // From here starts are held, which a refusal must say, or the person meets it at `start`.
+    let held = |why: String| {
+        format!(
+            "{why}\nBoxes do not start on this fleet until the rollback finishes: run `skein \
+             migrate rollback {back_to}` again."
+        )
+    };
+    let read = take_stock(&fleet, &home);
+    let recorded: Option<Stock> = fs::read(&read_from)
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok());
+    if recorded.as_ref() == Some(&read) {
+        if bundle.exists() {
+            said.push(format!(
+                "The work done here since the move was already set aside in {}.",
+                bundle.display()
+            ));
+            said.push(how_to_apply(&bundle, back_to));
+        } else {
             said.push(
                 "No box's refs or stashes and no repo's store changed here since the move, so \
                  nothing was set aside."
                     .to_string(),
             );
-        } else {
-            let mut units = Vec::new();
-            for name in &boxes {
-                let dir = fleet.join(name);
-                let mut unit = Unit::new(format!("box:{name}"));
-                unit.caches = box_caches(&dir);
-                unit.roots.push(Root {
-                    source: dir,
-                    tar: tar_path("fleet", OsStr::new(name)),
-                });
-                units.push(unit);
-            }
-            for id in &stores {
-                let mut unit = Unit::new(format!("store:{id}"));
-                let mut tar = tar_path("home/repos", OsStr::new(id));
-                tar.extend_from_slice(b"/store");
-                unit.roots.push(Root {
-                    source: home.join("repos").join(id).join("store"),
-                    tar,
-                });
-                units.push(unit);
-            }
-            set_aside(&bundle, &units)?;
-            let mut what = Vec::new();
-            match boxes.len() {
-                0 => {}
-                1 => what.push(format!("box {}", boxes[0])),
-                _ => what.push(format!("boxes {}", joined(&boxes))),
-            }
-            match stores.len() {
-                0 => {}
-                1 => what.push(format!("the store of repo {}", stores[0])),
-                _ => what.push(format!("the stores of repos {}", joined(&stores))),
-            }
-            said.push(format!(
-                "Set aside what changed on this fleet since the move arrived, in {}, as {}. It is \
-                 on the volume, where fleet {back_to} can read it. Credentials were left out, as \
-                 in any backup.",
-                joined(&what),
-                bundle.display()
-            ));
-            said.push(how_to_apply(&bundle, back_to));
         }
+    } else {
+        said.extend(
+            set_aside_changes(&fleet, &home, &arrived, &read, &bundle, back_to).map_err(held)?,
+        );
+        let json = serde_json::to_vec(&read).map_err(|e| e.to_string())?;
+        let dir = read_from.parent().unwrap_or(Path::new("/"));
+        write_atomic(&read_from, dir, &json).map_err(held)?;
+    }
+    // The last reading before the flip: a write since the one set aside is refused, and the rerun
+    // the refusal asks for sets it aside.
+    let (boxes_since, stores_since) = differences(&read, &take_stock(&fleet, &home));
+    if !boxes_since.is_empty() || !stores_since.is_empty() {
+        return Err(held(format!(
+            "{} changed here while the work was being set aside, so the volume was not given \
+             back. Run this again: it sets aside what is there now.",
+            what_of(&boxes_since, &stores_since)
+        )));
     }
 
-    if due {
-        let now =
-            fence::flip(&home, Some(&owner), back_to, &from.machine).map_err(|e| match e {
-                FlipError::Lost(Some(held)) => format!(
-                    "fleet {} claimed the volume first, so it was not given back",
-                    held.fleet_id
-                ),
-                FlipError::Lost(None) => "the volume no longer has an owner".to_string(),
-                FlipError::Failed(why) => why,
-            })?;
-        said.push(format!(
-            "Fleet {back_to} owns the volume again, at epoch {}, and this fleet is refused from \
-             here on. Start the boxes on fleet {back_to}.",
-            now.epoch
-        ));
-    } else {
-        said.push(format!(
-            "Fleet {back_to} already owned the volume again, so the owner did not change."
-        ));
-    }
+    let now = fence::flip(&home, Some(&owner), back_to, &from.machine).map_err(|e| {
+        held(match e {
+            FlipError::Lost(Some(held)) => format!(
+                "fleet {} claimed the volume first, so it was not given back",
+                held.fleet_id
+            ),
+            FlipError::Lost(None) => "the volume no longer has an owner".to_string(),
+            FlipError::Failed(why) => why,
+        })
+    })?;
+    fence::release_starts();
+    said.push(format!(
+        "Fleet {back_to} owns the volume again, at epoch {}, and this fleet is refused from \
+         here on. Start the boxes on fleet {back_to}.",
+        now.epoch
+    ));
     Ok(said.join("\n"))
 }
 
@@ -357,4 +542,123 @@ fn how_to_apply(bundle: &Path, back_to: &str) -> String {
          fetch <empty-dir>/fleet/<box>/tree 'refs/*:refs/rollback/*'",
         bundle.display()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// A fleet of named boxes: each busy for a number of readings, and stopping or not.
+    #[derive(Default)]
+    struct Fake {
+        up: RefCell<Vec<String>>,
+        busy_for: RefCell<BTreeMap<String, u32>>,
+        stuck: Vec<String>,
+        log: RefCell<Vec<String>>,
+    }
+
+    impl Fake {
+        fn with(up: &[(&str, u32)]) -> Fake {
+            let fake = Fake::default();
+            for (name, busy) in up {
+                fake.up.borrow_mut().push(name.to_string());
+                fake.busy_for.borrow_mut().insert(name.to_string(), *busy);
+            }
+            fake
+        }
+        fn log(&self) -> Vec<String> {
+            self.log.borrow().clone()
+        }
+    }
+
+    impl Boxes for Fake {
+        fn running(&self) -> Vec<String> {
+            self.up.borrow().clone()
+        }
+        fn idle(&self, name: &str) -> Idle {
+            let mut busy = self.busy_for.borrow_mut();
+            let left = busy.get_mut(name).unwrap();
+            if *left == 0 {
+                Idle::Idle
+            } else {
+                *left -= 1;
+                Idle::Busy("turn".into())
+            }
+        }
+        fn stop(&self, name: &str) -> Result<(), String> {
+            self.log.borrow_mut().push(format!("stop {name}"));
+            if self.stuck.iter().any(|s| s == name) {
+                return Ok(());
+            }
+            self.up.borrow_mut().retain(|n| n != name);
+            Ok(())
+        }
+        fn hold_starts(&self, to: &str) -> Result<(), String> {
+            self.log.borrow_mut().push(format!("hold {to}"));
+            Ok(())
+        }
+        fn pause(&self) {
+            self.log.borrow_mut().push("pause".into());
+        }
+        fn say(&self, line: &str) {
+            self.log.borrow_mut().push(format!("say {line}"));
+        }
+    }
+
+    /// Fails if the rollback stops a box mid-turn when it was not told to, stops before starts are
+    /// held, or leaves a running box unstopped.
+    #[test]
+    fn the_target_waits_for_idle_then_holds_starts_then_stops_every_running_box() {
+        let fake = Fake::with(&[("busy-one", 2), ("calm-one", 0)]);
+        let said = quiesce(&fake, "fleet-old", false).unwrap();
+        let log = fake.log();
+        let waits = log.iter().filter(|l| *l == "pause").count();
+        assert_eq!(waits, 2, "it did not wait out the turn: {log:?}");
+        let told: Vec<&String> = log.iter().filter(|l| l.starts_with("say ")).collect();
+        assert_eq!(
+            told.len(),
+            1,
+            "the wait is said once, not per reading: {log:?}"
+        );
+        assert!(
+            told[0].contains("box busy-one") && told[0].contains("--now"),
+            "{told:?}"
+        );
+        let hold = log.iter().position(|l| l == "hold fleet-old").unwrap();
+        let first_stop = log.iter().position(|l| l.starts_with("stop ")).unwrap();
+        assert!(
+            hold < first_stop,
+            "a box was stopped before starts were held: {log:?}"
+        );
+        assert!(
+            log.contains(&"stop busy-one".to_string())
+                && log.contains(&"stop calm-one".to_string())
+        );
+        assert!(fake.running().is_empty());
+        assert_eq!(
+            said,
+            ["Stopped boxes busy-one and calm-one, so nothing writes here while the work is set aside."]
+        );
+    }
+
+    /// Fails if Stop now still waits for a turn to end.
+    #[test]
+    fn stop_now_does_not_wait() {
+        let fake = Fake::with(&[("busy-one", 5)]);
+        quiesce(&fake, "fleet-old", true).unwrap();
+        assert_eq!(fake.log(), ["hold fleet-old", "stop busy-one"]);
+    }
+
+    /// Fails if a box that is still running after its stop lets the rollback go on.
+    #[test]
+    fn a_box_that_does_not_stop_is_refused() {
+        let mut fake = Fake::with(&[("stuck-one", 0)]);
+        fake.stuck.push("stuck-one".into());
+        let why = quiesce(&fake, "fleet-old", false).unwrap_err();
+        assert!(
+            why.contains("box stuck-one still running") && why.contains("not given back"),
+            "{why}"
+        );
+    }
 }
