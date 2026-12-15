@@ -100,9 +100,7 @@ pub(crate) fn is_git_url(source: &str) -> bool {
 }
 
 /// Is this an SSH git remote (`git@host:…` / `ssh://…`)? skein speaks only HTTPS to git hosts, so
-/// this is asked to refuse one ([`registrable_source`]) and to say what is true of one a repo
-/// still has ([`remote_warning`]); nothing fetches or pushes
-/// over it.
+/// this is asked to refuse one ([`registrable_source`]); nothing fetches or pushes over it.
 pub(crate) fn is_ssh_url(s: &str) -> bool {
     s.starts_with("git@") || s.starts_with("ssh://")
 }
@@ -182,13 +180,10 @@ pub(crate) fn origin_as_configured(dir: &Path) -> Option<String> {
 }
 
 /// A heads-up about a managed repo's push path, surfaced by `skein add` + the cockpit so it's known
-/// up-front (not an error). Two cases warn: a repo with **no `origin` remote** — a box can't push or
-/// open a PR until one exists; and an **SSH `origin`**, which only a repo registered before skein
-/// spoke only HTTPS can still have (SKEIN-1708). A box pushes over HTTPS with the repo's token, and
-/// its own agent socket is covered (SKEIN-1643), so `ssh-add` is never the fix: a GitHub one
-/// is fetched and pushed at its https address all the same, and skein neither fetches any other nor
-/// sets up a way for a box to push it.
-/// `None` for an HTTPS origin (the no-setup happy path; a URL clone always lands here).
+/// up-front (not an error): a repo with **no `origin` remote**, which a box can't push or open a PR
+/// from until one exists. `None` for one with an origin (the no-setup happy path; a URL clone
+/// always lands here). The warning about an SSH origin, which only a repo registered before skein
+/// spoke only HTTPS could have (SKEIN-1708), went once no repo had one (SKEIN-1513).
 pub fn remote_warning(repo: &Repo) -> Option<String> {
     // Where the advice is typed matters, so it names the place a person can actually change: the
     // mirror, which is on the volume and reachable from wherever skein runs.
@@ -204,29 +199,12 @@ pub fn remote_warning(repo: &Repo) -> Option<String> {
     }
     let where_to_fix = mirror_path(&repo.id).to_string_lossy().into_owned();
     let work = &where_to_fix;
-    let Some(url) = repo_origin_url(repo) else {
-        return Some(format!(
+    match repo_origin_url(repo) {
+        Some(_) => None,
+        None => Some(format!(
             "this repo has no `origin` remote — a box can't push or open a PR until one exists. Add it on the host:  git -C {work} remote add origin <url>  (HTTPS needs no setup)."
-        ));
-    };
-    if !is_ssh_url(&url) {
-        return None;
+        )),
     }
-    // The address skein and its boxes use instead: fleet-side git and every box's gitconfig
-    // rewrite a GitHub SSH address to this one, so the repo's token is what reaches it.
-    let id = &repo.id;
-    Some(match github_https_of_ssh(&url) {
-        Some(https) => format!(
-            "origin is an SSH address ({url}). skein speaks only HTTPS to git hosts, so this repo is \
-             fetched and its boxes push at {https}, with the repo's token; there is nothing to set \
-             up, and `ssh-add` changes nothing."
-        ),
-        None => format!(
-            "origin is an SSH address ({url}) on a host that is not GitHub, and skein speaks only \
-             HTTPS to git hosts, so skein does not fetch it and sets up no way for a box to push it. \
-             Add {id} again by its https:// address, pasted as the Git URL in Add a repo."
-        ),
-    })
 }
 
 /// Best-effort `git@github.com:org/repo.git` / `ssh://git@host/org/repo.git` → `https://host/org/repo.git`.
@@ -423,16 +401,13 @@ mod tests {
         );
     }
 
-    /// **What `skein add` and the add dialog say about an SSH origin is what is true since
-    /// SKEIN-1643** (SKEIN-1708): a box's own agent socket is covered, so `ssh-add` is never the
-    /// fix. A GitHub one is fetched and pushed at its https address with the repo's token; skein
-    /// neither fetches any other nor sets up a way to push it, and the way out is to add it again
-    /// by https.
+    /// **A repo with no `origin` is told where to add one, and a repo with one is told nothing.**
     ///
-    /// What would make this fail: the old sentence about the forwarded agent coming back, or the
-    /// two cases being told the same thing.
+    /// What would make this fail: the warning said of a repo that has an origin (`skein add` and
+    /// the add dialog then warn on every URL clone), or not said of one without, or naming a
+    /// place other than the mirror, which is the one place a person can change it.
     #[test]
-    fn an_ssh_origin_is_told_what_is_true_now() {
+    fn only_a_repo_with_no_origin_is_warned() {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
@@ -443,35 +418,16 @@ mod tests {
             }))
             .unwrap()
         };
-        // Each sentence in full, so a word changed in either is a word somebody chose to change.
-        assert_eq!(
-            remote_warning(&repo("thing", "git@github.com:acme/thing.git")).unwrap(),
-            "origin is an SSH address (git@github.com:acme/thing.git). skein speaks only HTTPS to \
-             git hosts, so this repo is fetched and its boxes push at \
-             https://github.com/acme/thing.git, with the repo's token; there is nothing to set up, \
-             and `ssh-add` changes nothing."
-        );
-        let said =
-            remote_warning(&repo("tools", "ssh://git@gitlab.example.com/acme/tools")).unwrap();
-        assert_eq!(
-            said,
-            "origin is an SSH address (ssh://git@gitlab.example.com/acme/tools) on a host that is \
-             not GitHub, and skein speaks only HTTPS to git hosts, so skein does not fetch it and \
-             sets up no way for a box to push it. Add tools again by its https:// address, pasted \
-             as the Git URL in Add a repo."
-        );
-        for said in [
-            remote_warning(&repo("thing", "git@github.com:acme/thing.git")).unwrap(),
-            said,
-        ] {
-            assert!(
-                !said.contains("forwarded SSH agent") && !said.contains("run `ssh-add`"),
-                "{said}"
-            );
-        }
         assert_eq!(
             remote_warning(&repo("web", "https://github.com/acme/web.git")),
             None
+        );
+        let said = remote_warning(&repo("old", "/somewhere/on/the/host"))
+            .expect("a repo with no origin is warned");
+        assert!(
+            said.contains("no `origin` remote")
+                && said.contains(&*mirror_path("old").to_string_lossy()),
+            "{said}"
         );
     }
 

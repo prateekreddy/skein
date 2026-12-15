@@ -31,8 +31,8 @@ compatibility is kept beyond moving the boxes and repos that exist today.
 mirror's stored `origin` was rewritten to `https://github.com/<owner>/<name>.git`, and one on
 another host was left and named by the `repairs` health check, with adding it again by its https
 address as the way out. The move went once no repo on the fleet had an SSH address in its record
-or on its mirror (SKEIN-1513); `remote_warning` still says what is true of one, should a record
-ever hold one. Box checkouts were never re-pointed: their `origin` stays as it was cloned, and the box gitconfig's
+or on its mirror (SKEIN-1513), and with it `remote_warning`'s sentence about an SSH origin and the
+add path's reading of a held SSH address as its https form. Box checkouts were never re-pointed: their `origin` stays as it was cloned, and the box gitconfig's
   `insteadOf` pair, which fleet-side git now sets as well, carries a GitHub SSH origin over HTTPS.
 
 **Rules out.**
@@ -54,7 +54,6 @@ about what `sbx` forwards into the sandbox, not something skein uses.
 - `repos::source::tests::an_ssh_address_is_refused_with_the_https_one_to_use`, and the add paths'
   own assertions in `repos::add` and `repos::local` tests;
 - `repos::fleetgit::tests::fleet_side_git_never_speaks_ssh`;
-- `repos::add::tests::a_repo_left_on_ssh_is_moved_by_adding_it_again_by_https`;
 - the cockpit has no SSH key field and no route for one. A request for a route the server does
   not have fails "everything the page asks for is its own server's, and the server has it" in
   `tests/ui/next.mjs`; no test reads the page for the words "SSH key" (SKEIN-1529).
