@@ -407,6 +407,9 @@ depends_on = [
   # `state` for skein's own release (SKEIN-1516): `release_shown` reads `release-state` and the
   # links into `state::release`, whose derive says what the Update pane is shown. `state` depends
   # on nothing of `fleet`'s.
+  # `state` for the versions noun (SKEIN-1516): the entry new boxes start on is derived there, from
+  # the rollout record and what the depot holds, and `wanted_versions` and the Update pane's view
+  # both read that one derive. `state` depends on nothing of `fleet`'s.
   "state",
   "substrate",
   "util",
