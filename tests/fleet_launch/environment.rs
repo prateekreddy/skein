@@ -711,7 +711,7 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
         // make these fail: the spec reading the switch's input rather than deciding.
         let born =
             skein::fleet::BoxSpec::for_box(&skein::util::Name::new(name).unwrap(), &mut |_| {})
-                .born();
+                .born(name);
         assert_eq!(
             (born.scoped, born.exposure.spelled(), born.telemetry),
             (true, "uncovered", false),
@@ -1514,22 +1514,10 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
     // Every `git` below reads `$HOME/.gitconfig` and `$XDG_CONFIG_HOME/git/config`, which twenty
     // tests in this binary pin for as long as they hold this lock (SKEIN-1868).
     let _env = env_lock();
-    let launcher =
-        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh"))
+    // The body the launcher writes after each box's own values (SKEIN-1518, slice 7).
+    let shim_body =
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/gh-shim.sh"))
             .unwrap();
-    let shim_body: String = {
-        let lines: Vec<&str> = launcher.lines().collect();
-        let from = lines
-            .iter()
-            .position(|l| l.trim() == "cat <<'GHSHIM'")
-            .expect("the launcher's gh shim moved");
-        let to = from
-            + lines[from..]
-                .iter()
-                .position(|l| *l == "GHSHIM")
-                .expect("the gh shim has no end");
-        lines[from + 1..to].join("\n")
-    };
     let root = Scratch::temp("skein-ghshim");
     let tokens = root.join("git-tokens");
     fs::create_dir_all(tokens.join("read")).unwrap();
@@ -2226,16 +2214,21 @@ fn cross_into_a_box_of_a_managed_store(tag: &str, linked: bool) -> CacheCrossing
         .iter()
         .map(|n| format!("printf 'var {n} %s\\n' \"${{{n}-none}}\"; "))
         .collect();
+    // The store and the tools area it names together, as the spec decides them from one store.
     let script = with_launch_env(
-        &session_script(
-            &skein::util::Name::new(&name).unwrap(),
-            "skein-agent",
-            &format!(
-                "{{ {report} }} > /tmp/s.tmp && mv /tmp/s.tmp /tmp/session.report; exec sleep 300"
+        &with_launch_env(
+            &session_script(
+                &skein::util::Name::new(&name).unwrap(),
+                "skein-agent",
+                &format!(
+                    "{{ {report} }} > /tmp/s.tmp && mv /tmp/s.tmp /tmp/session.report; exec sleep 300"
+                ),
             ),
+            "SKEIN_BOX_STORE",
+            &skein::util::sh_quote(store.to_string_lossy().as_ref()),
         ),
-        "SKEIN_BOX_STORE",
-        &skein::util::sh_quote(store.to_string_lossy().as_ref()),
+        "SKEIN_BOX_TOOLS",
+        &skein::util::sh_quote(&skein::fleet::tools_area_id(&store.to_string_lossy())),
     );
     let launched = own_sandbox(FLEET)
         .exec(&script, Duration::from_secs(60))

@@ -710,7 +710,7 @@ mod tests {
         let fleet = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &fleet);
-        std::fs::write(home.join("places"), b"not a directory").unwrap();
+        std::fs::write(crate::state::places::dir(&home), b"not a directory").unwrap();
         let _seam = crate::place::seam::doing_nothing();
         let why = apply_box_limits().expect_err("an unlistable places was read as no boxes");
         assert!(

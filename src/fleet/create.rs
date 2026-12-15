@@ -1155,7 +1155,9 @@ mod tests {
         let hostile = [
             skein_home().to_string_lossy().into_owned(),
             crate::config::private_dir().to_string_lossy().into_owned(),
-            skein_home().join("declared").to_string_lossy().into_owned(),
+            crate::state::declared::dir(&skein_home())
+                .to_string_lossy()
+                .into_owned(),
             parent.to_string_lossy().into_owned(),
             "/".to_string(),
             // Outside the volume by its spelling, and inside it by a symlink (SKEIN-943).
@@ -1510,9 +1512,7 @@ mod tests {
         placed("web-main");
         // The crash artifact the census exists for: present, zero-length, unparseable.
         std::fs::write(
-            (home.as_ref() as &std::path::Path)
-                .join("places")
-                .join("web-main.json"),
+            crate::state::places::dir(home.as_ref()).join("web-main.json"),
             b"",
         )
         .unwrap();
@@ -1546,9 +1546,7 @@ mod tests {
         std::env::set_var("SKEIN_FLEET_ROOT", root.as_ref() as &std::path::Path);
         placed("web-main");
         std::fs::write(
-            (home.as_ref() as &std::path::Path)
-                .join("places")
-                .join("web-main.json"),
+            crate::state::places::dir(home.as_ref()).join("web-main.json"),
             b"",
         )
         .unwrap();

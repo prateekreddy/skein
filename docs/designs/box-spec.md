@@ -21,14 +21,14 @@ drift with every edit; the landmark in the third column is what to search for.
 | F | 1098–1306 | `own_dir`, `pin_dir` | the box's own directories, held by descriptor | box root |
 | G | 1306–2005 | `seed_paths=`, `merge_login`, `skein_telemetry=` | seeded dotfiles, login merge, `.claude.json` and settings writes | sandbox home, `SKEIN_BOX_TELEMETRY` |
 | H | 2005–2165 | `binds=(--bind-fd`, `overlay_paths` | the private home, overlays, read-only paths | box root, `$HOME` |
-| I | 2165–2318 | `sudo_real=`, `start_id=` | the sudo shim; a live session kept; the start id | none |
+| I | 2165–2318 | `sudo_real=`, `start_id=` | the sudo shim (writes the box's two values in front of `src/sudo-shim.sh`, slice 7); a live session kept; the start id | none |
 | J | 2318–2421 | `cgroup_root=` | the box's cgroup and ceiling; writes whether it took to `limits.state` in `$state` (slice 5) | `<limits>` positional |
 | K | 2421–2458 | `proxy-managed`, drop-boxes, outbox | placeholder key dropped; the box's request drop-boxes | none |
-| L | 2458–3057 | `if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]` | **the walls**: mount cover, fleet root, state, `private/`, repo caches and tools, `/run`, peer network, shell env file | `SKEIN_BOX_PRIVILEGED`, `SKEIN_FLEET_MOUNTS`, `SKEIN_BOX_STORE`, `SKEIN_BOX_MASTER`, `SKEIN_BOX_KINDS` |
+| L | 2458–3057 | `The walls: the spec's mount cover, applied` | **the walls**: the mount cover is `fleet::walls::cover`, applied from `SKEIN_BOX_WALLS` (slice 8a); the repo cache, `/run`, the visiting box's Docker, the peer network and the shell env file too (8b); which repo tools area, the spec's (slice 9); still here: the pinned repo tools bind and `~/.skein-bin` (slice 9) | `SKEIN_BOX_WALLS`, `SKEIN_BOX_PRIVILEGED`, `SKEIN_BOX_STORE`, `SKEIN_BOX_KINDS` |
 | M | 3057–3061 | `announce="${SKEIN_BOX_NOTICE-}"` | nothing now: prints the spec's notice (slice 1) | `SKEIN_BOX_NOTICE` |
-| N | 2948–3348 | `box_version()`, `toolchain=`, `browsers=` | agent CLI, Rust toolchain and browser binds of the entries the spec names (slice 4) | `SKEIN_BOX_VERSIONS`, the depot |
-| O | 3478–4050 | `{ # the GitHub block` | `NO_PROXY`, the `gh` and `git` shims, ssh-agent cover | `SKEIN_BOX_REPO`, `SKEIN_FLEET_NAME` |
-| P | 4050–4385 | `docker_real=` | the Docker shim | none |
+| N | 2948–3348 | `box_version()`, `toolchain=`, `browsers=` | agent CLI, Rust toolchain and browser binds of the entries the spec names (slice 4); writes the box's values in front of `src/rustup-shim.sh` (slice 7) | `SKEIN_BOX_VERSIONS`, the depot |
+| O | 3405–3656 | `{ # the GitHub block` | `NO_PROXY`, ssh-agent cover, gitconfig; writes the box's values in front of `src/gh-shim.sh` and `src/git-shim.sh` (slice 7) | `SKEIN_BOX_REPO`, `SKEIN_FLEET_NAME` |
+| P | 3935–3953 | `docker_real=` | the Docker shim: binds the real `docker` and writes the box's three values in front of `src/docker-shim.sh` (slice 7) | none |
 | Q | 4274–4278 | `Who this box is` | nothing now: the spec sets the identity on the launcher (slice 2) | none |
 | R | 4477–4789 | `tmux_bin=`, `scope_cmd=()`, `exec bwrap` | signal wall, tmux, the anchor; writes `signals.state` in `$state` (slice 5); prints `SKEIN_LAUNCHER`, `SKEIN_ANCHOR` | `SKEIN_BOX_PRIVILEGED`, the fleet's `skein` |
 
@@ -129,11 +129,123 @@ drift with every edit; the landmark in the third column is what to search for.
 7. **Shims (I, O, P)**. Generated scripts become static kit files with spec values rendered in. The
    GitHub block is the reach half of the spec. Proof: `tests/isolation_bwrap/sshagent.rs`,
    `tests/git_write_request.rs`.
+
+   *The Docker shim (P) is done.* Its 300-line body was a heredoc the launcher wrote for every
+   box after three values of its own: the box's name, its `docker.real`, the fleet root. The body
+   is `src/docker-shim.sh` now, embedded as `DOCKER_SHIM_SH`, installed beside the launcher by
+   `install_launcher` (`docker_shim_path`), and read by the launcher from its own directory
+   (`launcher_dir`), which is also where it is when a test runs the launcher out of the repo. The
+   three values stay the launcher's, written with `%q` as before, so what a box's `docker` does
+   is unchanged. `launcher_revision` hashes the body with the launcher, because what the shim
+   stamps and refuses is part of what a box was started with. Proof: the shim tests in
+   `fleet::containers`, which now run `DOCKER_SHIM_SH` itself, and
+   `the_docker_a_box_runs_is_the_shim_built_from_the_installed_body` in
+   `tests/fleet_launch/dockershim.rs`, which starts a real box from the installed copies and has
+   its `docker system prune` refused in the box's name.
+
+   *The `gh` and `git` shims of the GitHub block (O) are done*, the same way: their bodies are
+   `src/gh-shim.sh` and `src/git-shim.sh` (`GH_SHIM_SH`, `GIT_SHIM_SH`), installed beside the
+   launcher and read from `launcher_dir`, with the box's values written in front as before
+   (`skein_gh` still the second line, which a box started from a box reads, SKEIN-1342). What the
+   block still does in the launcher is decided per start and is not a script for the box:
+   `NO_PROXY`, `GH_TOKEN` unset, the ssh-agent cover, and the gitconfig edit through pinned
+   descriptors. `launcher_revision` hashes `launcher_parts()`, the launcher and all three bodies,
+   and `a_change_to_a_shim_body_moves_the_launcher_revision` holds each body to it. Proof:
+   `tests/git_write_request.rs` and `tests/isolation_bwrap/sshagent.rs`, which lift the block
+   with the `launcher_dir` the launcher's top sets, and the gh token test in
+   `tests/fleet_launch/environment.rs`, which runs `gh-shim.sh`.
+
+   *The sudo shim (I) and the rustup shim (N) are done, and with them slice 7*: their bodies are
+   `src/sudo-shim.sh` and `src/rustup-shim.sh` (`SUDO_SHIM_SH`, `RUSTUP_SHIM_SH`), read from
+   `launcher_dir` after the box's values. What stays in the launcher is per start: whether there is
+   a regular-file `sudo` to bind over (skipped otherwise, since a failed bind stops the box), the
+   launcher path the request is filed through, and rustup's missing and area toolchains.
+   `launcher_parts()` is the launcher and all five bodies. Every body has a test that runs what
+   the launcher writes and fails without the body: `the_shim_a_box_gets_can_actually_reach_the_queue`
+   (`tests/substrate_request.rs`) for sudo, the toolchain boxes of
+   `tests/fleet_launch/versions.rs` for rustup,
+   `the_gh_a_box_gets_is_the_launchers_shim_and_hands_it_the_boxs_own_token`
+   (`tests/git_write_request.rs`) for gh, that file's push tests for git, and `dockershim.rs` for
+   docker.
 8. **The walls (L)**. Last and largest: the spec's mounts become a typed list of bind operations,
    rendered to bwrap arguments in the order the cover needs (ancestors before entitlements).
    Proof: the whole `tests/isolation_bwrap/` suite, unchanged, against the rendered argv.
+
+   *The mount cover is done (8a).* `fleet::walls::cover` decides it: a `Vec<Wall>`, each a typed
+   bwrap mount (`Mount::Tmpfs`, `Bind`, `RoBind`, `RemountRo`) with the checks only the sandbox
+   can answer at the start (`Check::Dir`, `RealDir`, `RealFile`, and `Made` for `private/`). The
+   ancestor mounts, the fleet root and its `.skein`, `private/`, the drop-boxes, the outbox, the
+   box's root and state, every other mount, then the store, its shared home and the master copy,
+   in that order; the reasons moved with them. `BoxSpec::walls` builds it and `render` hands it
+   over as `SKEIN_BOX_WALLS`, which replaces `SKEIN_FLEET_MOUNTS`. The launcher checks each wall
+   and appends it to `binds`, and fails closed: no walls for a box that is not the workshop box, a
+   line it cannot read, or `refuse` (a cover skein could not write as a line) stops the start.
+   Rendered as checked lines rather than bwrap words because the checks are the sandbox's: skein
+   builds the spec where it runs and execs the start into the sandbox, and until slice 9 runs
+   bwrap from skein nothing on its side can ask whether a source is a real directory there.
+   Proof: `tests/isolation_bwrap/`, its assertions unchanged, its harness handing the launcher the
+   walls rendered from the fixture's spec; `tests/fleet_launch/` under real bwrap through
+   `render`; and at the spec, `nothing_under_the_fleets_skein_is_writable_but_this_boxs_own_asks`
+   and `every_cover_comes_before_what_is_bound_back_beneath_it`.
+
+   *The path-level rest of L is done (8b)*, the same way and in the same list: the old repo cache
+   bound back, the `/run` covers, a visiting box's Docker socket covered, the peer network's two
+   halves bound on the same two checks, and the sandbox's shell-environment file covered. Two
+   mount kinds and two checks came with them: `Mount::EmptyFile` (a `--ro-bind-data` of a
+   `/dev/null` descriptor the launcher opens), `Check::Ensured` and `Check::Socket`. The two test
+   seams the launcher read for these, `$SKEIN_RUNTIME_DIR` and `$SKEIN_SHELL_ENV_FILE`, are
+   skein's now (`fleet::runtime_dir`, `fleet::shell_env_file`), so a box no longer inherits them.
+   Applied with the cover, these walls now come before the repo tools area and `~/.skein-bin` in
+   bwrap's argument list rather than after; none of them lands under either. Proof:
+   `tests/isolation_bwrap/network.rs` and `repocache.rs` with their assertions unchanged, the
+   runners handing the launcher's applier these walls; `tests/fleet_launch/shellenv.rs` and
+   `visiting.rs` through `render`; and at the spec,
+   `every_box_but_the_workshop_box_loses_run_and_the_shell_file_and_only_a_visitor_loses_peers`.
+
+   *What stays in the launcher of L* is the pinned half of the repo tools area (making it, holding
+   it open, checking the descriptor against `/proc`, `--bind-fd`) and `~/.skein-bin` (bound over
+   a directory made in the pinned home). Both go with slice 6's pinning, in slice 9, when skein
+   runs bwrap and can hold the descriptors itself. *Which* area a box gets moved already (slice 9,
+   below).
+
+   **Restart to apply, after slice 8, is done.** `launcher_revision` hashes the launcher and its
+   shim bodies, and the walls are in neither, so a change to `fleet::walls` went unannounced. A
+   start now keeps the walls it gave the box in its placement record (`place::WallsBorn`): the
+   inputs `cover` was decided from, and the lines it rendered. `why_cover_is_stale` renders
+   today's cover from those same inputs and reads `launcher` when the lines differ, which is what
+   a launcher change read before the walls moved. Pure computation over the record the board
+   already opens: no read and no crossing per tick. A change in the inputs is the other reasons'
+   (workshop, exposure). Proof: `a_box_started_behind_other_walls_reads_as_needing_a_restart`,
+   which a sabotage dropping the comparison fails.
 9. **The session (R)**. With everything else rendered, skein runs bwrap itself and reads the pid,
    so `SKEIN_LAUNCHER` and `SKEIN_ANCHOR` go and the script is gone. C becomes `skein` verbs.
+
+   *Done: which repo tools area a box gets.* `fleet::tools_area_id` decides it from the store, the
+   launcher's old `case` row for row (the `<id>` of `repos/<id>/store/data` or `store/.claude`,
+   nothing for a store kept elsewhere or a path with an empty, `.` or `..` component), and
+   `BoxSpec::tools` carries it for every box, a visiting box's repo as before. The launcher takes
+   `SKEIN_BOX_TOOLS` as given and still checks the name before it becomes a path. Proof:
+   `a_box_gets_its_repos_tools_area_only_from_a_managed_store` at the spec, which a sabotage
+   loosening the shape fails; `tests/isolation_bwrap/repocache.rs` and the two
+   `tests/fleet_launch/` cases that hand the launcher a store of their own, assertions unchanged.
+
+   *Not done, and why it is more than one lane.* Everything left in the launcher is a write or a
+   bind through a directory held open against links (SKEIN-1254, SKEIN-1287): the box's home,
+   `tmp`, state, `.claude` and `vartmp` descriptors (F, G, H), the repo tools area's descriptor and
+   `~/.skein-bin` (L), and the session start that reads the anchor pid (R). They move together or
+   not at all, because each is safe only while the descriptor that checked it is the one bwrap is
+   handed. The order that keeps each step whole:
+   1. a `skein box-start` verb that runs in the sandbox (skein builds the spec where it runs and
+      execs the start into the sandbox today, so the verb is what runs there instead of the
+      script), opening and checking the five box directories with `openat` and `O_NOFOLLOW`, and
+      writing the home files (G) and the login copy (H) through them;
+   2. the repo tools area and `~/.skein-bin` the same way, with the descriptors passed to bwrap
+      as `--bind-fd`;
+   3. the walls applied from the typed `Vec<Wall>` directly, with the checks run in the verb,
+      which retires their line format and `SKEIN_BOX_WALLS`;
+   4. bwrap exec'd by the verb with the rendered argv, the anchor pid read from its own child, so
+      `SKEIN_LAUNCHER`, `SKEIN_ANCHOR` and `box-session.sh` go. Then `PlaceRecord` stores the
+      spec, and "restart to apply" becomes the one comparison described next.
 
 ## "Restart to apply" once every slice lands
 

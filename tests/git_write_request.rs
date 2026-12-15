@@ -31,6 +31,16 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+/// The `launcher_dir` the top of the launcher sets, which a block lifted out of it needs: the GitHub
+/// block reads its shims' bodies from there (SKEIN-1518, slice 7). The repo's `src`, where they
+/// sit beside `box-session.sh` as they sit beside the installed copy.
+fn launcher_dir_line() -> String {
+    format!(
+        "launcher_dir={}",
+        skein::util::sh_quote(script("").to_string_lossy().trim_end_matches('/'))
+    )
+}
+
 fn script(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("src")
@@ -213,7 +223,8 @@ impl Box_ {
         (out.status.code().unwrap_or(-1), text)
     }
 
-    /// The old queue root, where the launcher files a write for a box with no outbox.
+    /// The old queue root, which nothing files into any more (SKEIN-1517). Made writable by the
+    /// tests that prove nothing falls back to it.
     fn queue(&self) -> PathBuf {
         self.fleet.join(".skein/gitgate/requests")
     }
@@ -780,7 +791,8 @@ fn build_git_shim_for(
     // `to` is the last line of the block, so the slice stops just short of it — and short of the
     // `fi` that closes the whole thing. Both are restored, exactly as the sudo shim's test does.
     let block = format!(
-        "{}\n{}\nfi",
+        "{}\n{}\n{}\nfi",
+        launcher_dir_line(),
         lines[from..to].join("\n"),
         r#"    binds+=(--ro-bind-fd "$new_fd" "$git_real")"#
     );
@@ -924,7 +936,7 @@ fn github_block() -> String {
         .iter()
         .position(|l| *l == "# The docker shim: whose container is this?")
         .expect("the docker shim marker moved");
-    lines[from..to].join("\n")
+    format!("{}\n{}", launcher_dir_line(), lines[from..to].join("\n"))
 }
 
 /// **Making the per-repo boundary real is a routing choice, and this is where it is decided
@@ -1009,6 +1021,96 @@ fn every_box_routes_github_direct_whatever_scope_an_old_host_passes() {
         run(None, ""),
         "localhost,127.0.0.1|localhost,127.0.0.1",
         "the prelude added GitHub hosts itself, so the runs above prove nothing about the block"
+    );
+}
+
+/// **The `gh` a box gets is the shim the launcher writes: its own values, then the body installed
+/// beside it** (SKEIN-1518, slice 7), and it picks the box's own token for a call that names no
+/// repository.
+///
+/// The token choice itself is `gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about`
+/// in `tests/fleet_launch/environment.rs`, which runs `gh-shim.sh` with three lines of its own in
+/// front; this is the half that runs what the launcher's GitHub block writes. A `gh` that prints
+/// the token it was handed stands in for the real one, found on `PATH` as the launcher finds it,
+/// and linked at `gh.real` by hand as bwrap would bind it.
+///
+/// What would make it fail: the launcher not writing the body after its values (the shim is then
+/// three assignments that run nothing), or writing another repository as `skein_gh_own` or
+/// another helper as `skein_gh_helper` (the own token is not found).
+#[test]
+fn the_gh_a_box_gets_is_the_launchers_shim_and_hands_it_the_boxs_own_token() {
+    let block = github_block();
+    let dir = Scratch::temp("ghwritten");
+    let root = dir.path().join("root");
+    let state = dir.path().join("state");
+    let fleet = dir.path().join("fleet");
+    let tools = dir.path().join("tools");
+    let elsewhere = dir.path().join("elsewhere");
+    for d in [
+        &root,
+        &state.join("git-tokens"),
+        &fleet.join(".skein"),
+        &tools,
+        &elsewhere,
+    ] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(
+        state.join("git-tokens/example%2Fthing"),
+        "skein-test-pat-own",
+    )
+    .unwrap();
+    crate::common::write_executable(
+        fleet.join(".skein/git-credential-skein"),
+        fs::read_to_string(script("git-credential-skein.sh")).unwrap(),
+    );
+    let fake = tools.join("gh");
+    crate::common::write_executable(&fake, "#!/bin/sh\nprintf '%s\\n' \"${GH_TOKEN-none}\"\n");
+
+    let prelude = format!(
+        "set -uo pipefail; binds=(); root={root}; home={root}/home; state={state}; box=web-main; \
+         export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_REPO=example/thing PATH={tools}:$PATH; \
+         unset SSH_AUTH_SOCK;\n{held}",
+        held = held_dirs(),
+        root = root.display(),
+        state = state.display(),
+        fleet = fleet.display(),
+        tools = tools.display(),
+    );
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("{prelude}\n{block}"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .expect("the GitHub block to run");
+    assert!(
+        out.status.success(),
+        "the GitHub block failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let shim = root.join("bin/gh");
+    assert!(shim.is_file(), "the launcher wrote no gh shim");
+    // What bwrap would bind at `gh.real`, linked by hand outside a namespace.
+    let real = root.join("bin/gh.real");
+    let _ = fs::remove_file(&real);
+    std::os::unix::fs::symlink(&fake, &real).unwrap();
+
+    let ran = Command::new("sh")
+        .arg(&shim)
+        .args(["api", "user"])
+        .current_dir(&elsewhere)
+        .env("SKEIN_GIT_TOKENS", state.join("git-tokens"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CEILING_DIRECTORIES", dir.path())
+        .env_remove("GH_TOKEN")
+        .env_remove("GH_REPO")
+        .output()
+        .expect("sh to run the written gh shim");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout).trim(),
+        "skein-test-pat-own",
+        "the gh the launcher wrote did not hand the real one this box's own token: {}",
+        String::from_utf8_lossy(&ran.stderr)
     );
 }
 
@@ -1367,13 +1469,13 @@ fn a_push_to_a_repo_this_box_cannot_write_files_the_ask_and_still_runs() {
 }
 
 /// **A push whose ask could not be filed names the tool that can still reach the owner**
-/// (SKEIN-1697). Filing fails when the box's drop-box cannot be written; then there is nothing in the
+/// (SKEIN-1697). Filing fails when the box's outbox cannot be written; then there is nothing in the
 /// cockpit to approve, and `skein_request_write` would run the same `--request-write` and fail the
-/// same way, so the line must send the agent to `skein_ask_person` — a separate drop-box — and must
-/// not point at a request above that was never written.
+/// same way, so the line must send the agent to `skein_ask_person` and must not point at a request
+/// above that was never written.
 ///
-/// The drop-box is made unwritable as a *file* where its directory belongs, which `mkdir -p` refuses
-/// whoever runs it, so this holds as root as well as inside a box.
+/// The outbox is made unwritable as a *file* where its directory belongs, which no one can write
+/// into, so this holds as root as well as inside a box.
 #[test]
 fn a_push_whose_ask_could_not_be_filed_says_to_ask_the_owner_with_the_tool_that_still_works() {
     if !have("jq") {
@@ -1384,11 +1486,9 @@ fn a_push_whose_ask_could_not_be_filed_says_to_ask_the_owner_with_the_tool_that_
     };
     let b = Box_::new("shim-nofile");
     let shim = build_git_shim(&b.fleet, &b.fleet.join("boxroot"), &git);
-    // Neither its outbox nor its old drop-box is a directory it can write.
+    // Its outbox is not a directory it can write.
     fs::remove_dir(b.outbox().join("web-main")).unwrap();
     fs::write(b.outbox().join("web-main"), "not a directory").unwrap();
-    fs::create_dir_all(b.queue()).unwrap();
-    fs::write(b.queue().join("web-main"), "not a directory").unwrap();
 
     let repo = Repo::new(&b, &git, "git@github.com:someone-else/private.git");
     let out = shim_push(&shim, &b, &repo, true);
@@ -1396,7 +1496,7 @@ fn a_push_whose_ask_could_not_be_filed_says_to_ask_the_owner_with_the_tool_that_
 
     assert!(
         b.queued().is_empty() && b.loose().is_empty(),
-        "the drop-box was unwritable, yet something was filed: {said}"
+        "the outbox was unwritable, yet something was filed: {said}"
     );
     assert!(
         said.contains("could not file the request from here"),
@@ -1593,6 +1693,34 @@ fn a_write_request_is_filed_in_its_own_boxs_drop_box() {
     );
 }
 
+/// **A box started before it had an outbox is refused a write request, and told why**
+/// (SKEIN-1517).
+///
+/// skein reads write requests from the outbox alone, so filing one in the old queue would leave it
+/// waiting forever. The refusal is "could not file" (4), the git shim's cue to send the agent to
+/// `skein_ask_person`, and it names the way out. The old queue root is left **writable**, so a
+/// launcher that still fell back to it would file there and fail this.
+#[test]
+fn a_box_with_no_outbox_is_refused_a_write_request_and_told_why() {
+    if !have("jq") {
+        return skip("jq is not installed");
+    }
+    let b = Box_::new("oldbox");
+    fs::remove_dir_all(b.outbox().join("web-main")).unwrap();
+    fs::create_dir_all(b.queue()).unwrap();
+    let (code, said) = b.ask("web-main", &["someone-else/private", "why"]);
+    assert_eq!(code, 4, "{said}");
+    assert!(
+        said.contains("web-main has no outbox") && said.contains("Restarting the box"),
+        "the refusal does not say why, or what ends it: {said}"
+    );
+    assert!(
+        b.loose().is_empty() && b.queued().is_empty(),
+        "a box with no outbox filed somewhere skein does not read: {:?}",
+        b.loose()
+    );
+}
+
 /// **A box cannot ask for write access in another box's name**, and the reason is the mount.
 ///
 /// This is the request whose approval hands out a credential. A box able to file under a
@@ -1600,9 +1728,9 @@ fn a_write_request_is_filed_in_its_own_boxs_drop_box() {
 /// GitHub write token be placed in it — a box it can then drive over the cross-box messaging the
 /// fleet keeps deliberately.
 ///
-/// The mount is stood in for by mode bits: `web-main`'s drop-box is writable, `api`'s is not, and
-/// the queue root is left **writable** on purpose — with it read-only the old shared-directory code
-/// would fail for the wrong reason and this would pass while proving nothing.
+/// The mount is stood in for by mode bits: `web-main`'s outbox is writable, `api-main`'s is not,
+/// and the old queue root is left **writable** on purpose — with it read-only a launcher that fell
+/// back to it would fail for the wrong reason and this would pass while proving nothing.
 #[test]
 fn a_box_cannot_ask_for_write_access_in_another_boxs_name() {
     // Mode bits are how the box's mount namespace is stood in for here, and root ignores them.
@@ -1611,25 +1739,31 @@ fn a_box_cannot_ask_for_write_access_in_another_boxs_name() {
     }
     use std::os::unix::fs::PermissionsExt;
     let b = Box_::new("impersonate");
-    fs::create_dir_all(b.queue().join("web-main")).unwrap();
-    fs::create_dir_all(b.queue().join("api")).unwrap();
-    fs::set_permissions(b.queue().join("api"), fs::Permissions::from_mode(0o555)).unwrap();
+    fs::create_dir_all(b.queue()).unwrap();
+    fs::set_permissions(
+        b.outbox().join("api-main"),
+        fs::Permissions::from_mode(0o555),
+    )
+    .unwrap();
 
     // Both spellings of the lie: the argument the caller typed, and the environment variable the
     // box owns. Neither is trusted, so neither works.
-    let typed = b.ask("api", &["someone-else/private", "why"]);
-    let exported = b.ask_as("", Some("api"), &["someone-else/other", "why"]);
-    let _ = fs::set_permissions(b.queue().join("api"), fs::Permissions::from_mode(0o755));
+    let typed = b.ask("api-main", &["someone-else/private", "why"]);
+    let exported = b.ask_as("", Some("api-main"), &["someone-else/other", "why"]);
+    let _ = fs::set_permissions(
+        b.outbox().join("api-main"),
+        fs::Permissions::from_mode(0o755),
+    );
 
     assert!(
-        b.filed_under("api").is_empty(),
+        b.filed_under("api-main").is_empty(),
         "a write request was filed in another box's name — a grant made on it would put that box's \
          token in the wrong box: {:?}",
-        b.filed_under("api")
+        b.filed_under("api-main")
     );
     assert!(
         b.loose().is_empty(),
-        "a request was written loose in the queue root: {:?}",
+        "a request was written loose in the outbox root or the old queue: {:?}",
         b.loose()
     );
     for (which, (code, said)) in [("typed", typed), ("exported", exported)] {
@@ -1733,22 +1867,28 @@ fn isolation_binds_with(
 ) -> String {
     let src = fs::read_to_string(script("box-session.sh")).unwrap();
     let lines: Vec<&str> = src.lines().collect();
-    // From the drop-box loop, which makes every box's `requests/<box>/` before the cover binds
-    // them (SKEIN-1463), to the cover's own `fi`.
+    // From the drop-box loop, which makes every box's `requests/<box>/` before the walls bind
+    // them (SKEIN-1463), to the end of the walls the launcher applies (SKEIN-1518, slice 8). The
+    // walls are skein's, rendered from the box's spec as `BoxSpec::render` hands them over.
     let from = lines
         .iter()
-        .position(|l| *l == "drop_boxes=()")
+        .position(|l| *l == "for asking in jobs ports claims; do")
         .expect("the drop-box loop moved");
-    let cover = from
+    let to = from
         + lines[from..]
             .iter()
-            .position(|l| l.starts_with(r#"if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then"#))
-            .expect("the isolation block moved");
-    let to = lines[cover..]
-        .iter()
-        .position(|l| *l == "fi")
-        .map(|i| cover + i)
-        .expect("the isolation block has no end");
+            .position(|l| *l == "unset SKEIN_BOX_WALLS")
+            .expect("the walls the launcher applies moved");
+    let spec = skein::fleet::BoxSpec {
+        privileged,
+        mounts: mounts.to_string(),
+        store: store.to_string(),
+        fleet_root: fleet.to_string_lossy().into_owned(),
+        root: fleet.join("web-main").to_string_lossy().into_owned(),
+        state: state_parent.join("web-main").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let walls = skein::fleet::render_walls(&spec.walls("web-main"));
     let block = lines[from..=to].join("\n");
 
     let out = Command::new("bash")
@@ -1757,13 +1897,13 @@ fn isolation_binds_with(
             // `box` as well as `root` and `state`: the drop-box loop names `requests/$box`, because
             // the directory a request lands in is what says which box filed it.
             "set -uo pipefail; binds=(); box=web-main; root={}; state={}; export SKEIN_FLEET_ROOT={} SKEIN_BOX_PRIVILEGED={} \
-             SKEIN_FLEET_MOUNTS={} SKEIN_BOX_STORE={}; \
+             SKEIN_BOX_WALLS={} SKEIN_BOX_STORE={}; \
              {block}; printf '%s\\n' \"${{binds[@]-}}\"",
             fleet.join("web-main").display(),
             state_parent.join("web-main").display(),
             fleet.display(),
             if privileged { "1" } else { "0" },
-            skein::util::sh_quote(mounts),
+            skein::util::sh_quote(&walls),
             skein::util::sh_quote(store),
         ))
         .stdout(Stdio::piped())

@@ -3,7 +3,8 @@
 use super::*;
 
 /// The launcher's GitHub block, lifted out of `box-session.sh`: the group from its opening
-/// `{ # the GitHub block` to its closing `} # the GitHub block`, which every box runs.
+/// `{ # the GitHub block` to its closing `} # the GitHub block`, which every box runs. After the
+/// `launcher_dir` the top of the launcher sets, where the block reads the shims' bodies from.
 fn github_block() -> String {
     let src = fs::read_to_string(script("box-session.sh")).unwrap();
     let lines: Vec<&str> = src.lines().collect();
@@ -16,7 +17,11 @@ fn github_block() -> String {
         .position(|l| *l == "} # the GitHub block")
         .expect("the GitHub block has no end");
     assert!(from < to, "the GitHub block closes before it opens");
-    lines[from..=to].join("\n")
+    format!(
+        "launcher_dir={}\n{}",
+        skein::util::sh_quote(script("").to_string_lossy().trim_end_matches('/')),
+        lines[from..=to].join("\n")
+    )
 }
 
 /// **No box can reach the forwarded ssh-agent** (plan 2.4, SKEIN-1601, SKEIN-1643).

@@ -227,6 +227,7 @@ gates() {
     "pointer-check|yes|python3 tools/pointer-check.py" \
     "door-check|yes|python3 tools/door-check.py" \
     "sudo-check|yes|python3 tools/sudo-check.py" \
+    "state-paths-check|yes|python3 tools/state-paths-check.py" \
     "body-check|yes|python3 tools/body-check.py" \
     "route-check|yes|python3 tools/route-check.py" \
     "poll-check|yes|python3 tools/poll-check.py" \

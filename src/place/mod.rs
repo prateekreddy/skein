@@ -34,7 +34,6 @@ use crate::config::skein_home;
 use crate::config::*;
 use crate::util::valid_name;
 use crate::util::*;
-use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt as _;

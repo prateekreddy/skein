@@ -272,8 +272,8 @@ pub fn copy_left_behind(id: &str, boxes: &[String]) -> Result<Vec<(PathBuf, u64)
     for key in boxes {
         paths.push(fleet.join(key));
         paths.push(home.join("boxes").join(key));
-        paths.push(home.join("declared").join(key));
-        paths.push(home.join("places").join(format!("{key}.json")));
+        paths.push(crate::state::declared::of_box(&home, key));
+        paths.push(crate::state::places::record(&home, key));
     }
     Ok(paths
         .into_iter()

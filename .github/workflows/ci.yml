@@ -209,6 +209,9 @@ jobs:
       # Every sudo the launcher runs passes -n, so none waits for a password nobody can type; most
       # sit in branches only a real fleet reaches (SKEIN-555).
       - run: tools/gates.sh run sudo-check
+      # places/, starts/ and declared/ under the skein home are joined only in src/state/, which
+      # owns each path, its format and its writes; it runs its own sabotage first (SKEIN-1974).
+      - run: tools/gates.sh run state-paths-check
       # The execution seam reads nothing a box can set and a release build has none, and
       # write_atomic flushes before it renames: what a body may contain, which no test can run
       # (ISO-1, SKEIN-347).
