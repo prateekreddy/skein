@@ -1670,9 +1670,13 @@ fi
 # supervisor's loop, which runs the file on disk on its next turn whether or not the reload found a
 # process to signal. When it answers, `release-state` says `doorway-restored`, naming the build
 # serving, and the install goes on as one whose build answers: it is serving the new build, and only
-# the doorway is the old one. Written after the wait, not before it: `await_expected` gives up early
-# on a state it reads as this release's. When the old doorway does not answer either, the check
-# below reports it like any build that does not answer, with the command for what it finds.
+# the doorway is the old one. Written after the wait, not before it: the wait gives up early on a
+# state it reads as this release's. When the old doorway does not answer either, the check below
+# reports it like any build that does not answer, with the command for what it finds.
+#
+# Only here, never after the stale-doorway stop above: that stop has already put the staged doorway
+# in, so there is no `$doorway.staged` and this block does not run, and the `$doorway.previous` it
+# kept is the doorway that ignored the reload, which is not one to go back to.
 if [ -n "$expected" ] && [ "$answering" = "$expected" ] && [ -f "$doorway.staged" ]; then
   if [ "$(cat "$doorway.staged")" = "$(cat "$doorway")" ]; then
     rm -f "$doorway.staged"
