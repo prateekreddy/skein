@@ -530,9 +530,16 @@ fn told_the_socket_comes_from_outside_and_given_none_the_server_refuses_to_bind(
     let status = loop {
         match child.try_wait().unwrap() {
             Some(status) => break status,
-            None if start.elapsed() > Duration::from_secs(10) => {
+            // The fixture's start-up ceiling, not a tighter one of its own (SKEIN-795): ten
+            // seconds was passed under load by a server still working through `main`'s start-up
+            // on its way to the refusal, and the message then said it had bound.
+            None if start.elapsed() > BOOT => {
                 let _ = child.kill();
-                panic!("the server stayed up, so it bound a port it was told not to bind");
+                panic!(
+                    "the server had neither refused nor exited {BOOT:?} after it started: either \
+                     it went past the refusal it was told to make, or its start-up has not reached \
+                     it yet"
+                );
             }
             None => std::thread::sleep(Duration::from_millis(50)),
         }

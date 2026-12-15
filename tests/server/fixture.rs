@@ -268,7 +268,7 @@ fn handed_with(cmd: &mut Command, pin: TheDoorwaysPin) -> (Child, String) {
 /// and fails the moment the child exits, so nothing reaches this number unless the server is
 /// genuinely stuck. The loops it replaces gave a bind 15 to 20 seconds, which on the failing path
 /// they spent waiting for something that had already happened in another process.
-const BOOT: Duration = Duration::from_secs(20);
+pub(super) const BOOT: Duration = Duration::from_secs(20);
 
 /// Block until the server answers on `addr` — or say what it did instead.
 ///
