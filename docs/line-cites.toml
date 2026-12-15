@@ -1668,15 +1668,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "//! **The job runs inside the box, as the wrapper's own child.** The wrapper is a child of the box's"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:177"]
+["src/jobs.rs:178"]
 line = "pub fn view_path(state: &Path) -> PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:1227"]
+["src/jobs.rs:1271"]
 line = "pub fn schedule("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:2371"]
+["src/jobs.rs:2423"]
 line = "pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 

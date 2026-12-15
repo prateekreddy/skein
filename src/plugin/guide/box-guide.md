@@ -27,8 +27,7 @@ search first.
 - A restart empties `~/.local`, except `~/.local/state`; the rest of your home is kept and private.
   When `$SKEIN_REPO_TOOLS` is set, `cargo install`, `npm i -g`, `uv tool`, `pipx` and `go install`
   put programs in its `tools/bin`, on PATH, kept and shared by the repo's boxes; else
-  `cargo install` uses `~/.local/bin`. `~/.cargo/bin` is skein's and read-only: rustup's `cargo`,
-  `rustc` and the rest.
+  `cargo install` uses `~/.local/bin`. `~/.cargo/bin` (rustup's tools) is skein's and read-only.
 - Record a lasting rule from the owner with `remember_rule`; skein repeats every rule at each
   session start and compaction. Use scope `repo` only when the owner means every box of the repo,
   and `change_rule` to edit or retract one.
@@ -47,8 +46,8 @@ search first.
 
 ## Heavy work
 
-Run builds, test suites and browser runs as `skein-job run -- <cmd>`. It waits until the fleet
-grants cores, then runs it here and exits with its status.
+Run builds, test suites and browser runs as `skein-job run -- <cmd>`: it waits for cores, runs it
+here, exits with its status, and outranks the bare command on a busy machine.
 
 - Wrap the outermost command once, not what mostly waits, such as a dev server. Do not hard-code
   `-j`: the command is told its grant.

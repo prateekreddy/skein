@@ -66,24 +66,25 @@ pub const BOX_LEAF: &str = "box";
 /// The box leaf's `cpu.weight`, against its own jobs. A weight only decides anything among siblings,
 /// so these numbers share out the CPU that the box's cgroup gets, and never the fleet's.
 ///
-/// **400 for the box, 100 a granted core for a job, and a job never above [`JOB_WEIGHT_MAX`].** The
-/// box leaf is somebody's terminal: an agent turn and a shell, mostly idle, and slow to the person
-/// the moment a build in the same box takes every core. With the leaf at 400 and a one-core job at
-/// 100, the box's own processes get four fifths of the box's CPU whenever both want it, which is
-/// more than an idle agent and its shells ever use, so they stay responsive. A job's weight is
-/// capped below the leaf's, so no single job, however many cores it was granted, outweighs the
-/// person; 300 still lets a three-core job take three times a one-core job's share beside it.
-/// A weight decides only while the CPU is contended and costs nothing while the machine is quiet;
-/// a job alone in the queue is not capped either, so it may use every core nobody else wants
-/// ([`cap`], SKEIN-1586).
-pub const BOX_LEAF_WEIGHT: u32 = 400;
+/// **50 for the box's own processes, 100 a granted core for a job, so a job always outweighs the
+/// box's ordinary shells** (owner decision 8, SKEIN-1522). The leaf is where everything a box runs
+/// by hand lands: its agent, its shells, and any build or test run there without `skein-job`. Heavy
+/// work run that way competes with the box's granted jobs for the box's share, and the owner's call
+/// is that `skein-job` is the fast path, without skein rewriting anybody's build commands: with the
+/// leaf at 50 and a one-core job at 100, the job gets two thirds of the box's CPU whenever both
+/// want it, and a four-core job eight ninths. An agent turn and an idle shell use a sliver of a
+/// core, and a weight costs nothing while the CPU is not contended, so the person at the terminal
+/// loses nothing until the box's own unwrapped work fights its jobs, which is the case this weight
+/// is for. The launcher writes it at every box start (`src/box-session.sh`), and [`weigh_boxes`]
+/// writes it again each tick, so a box started under an older weight moves without a restart.
+pub const BOX_LEAF_WEIGHT: u32 = 50;
 
 /// A job's `cpu.weight` for each core it was granted. See [`BOX_LEAF_WEIGHT`].
 pub const WEIGHT_PER_CORE: f64 = 100.0;
 
-/// The most `cpu.weight` a job gets, below [`BOX_LEAF_WEIGHT`].
-pub const JOB_WEIGHT_MAX: u32 = 300;
-const _: () = assert!(JOB_WEIGHT_MAX < BOX_LEAF_WEIGHT);
+/// The least `cpu.weight` a job gets, one core's, above [`BOX_LEAF_WEIGHT`].
+pub const JOB_WEIGHT_MIN: u32 = 100;
+const _: () = assert!(JOB_WEIGHT_MIN > BOX_LEAF_WEIGHT);
 
 /// A box cgroup's `cpu.weight` before any of its jobs is granted cores: the kernel's default, which
 /// every box has from the launcher. See [`box_weight`].
@@ -112,10 +113,12 @@ pub fn job_cgroup(cgroups: &Path, box_name: &str, id: &str) -> PathBuf {
     cgroups.join(box_name).join(format!("job-{id}"))
 }
 
-/// The `cpu.weight` for a job granted `cores`, or one core's weight when no cores were given.
+/// The `cpu.weight` for a job granted `cores`, or one core's weight when no cores were given: never
+/// below [`JOB_WEIGHT_MIN`], so never at or below the box's own processes, and never above what the
+/// kernel takes.
 pub fn weight_for(cores: Option<f64>) -> u32 {
-    let want = (cores.unwrap_or(1.0).max(0.0) * WEIGHT_PER_CORE).round() as u32;
-    want.clamp(1, JOB_WEIGHT_MAX)
+    let want = (cores.unwrap_or(1.0).max(0.0) * WEIGHT_PER_CORE).round();
+    (want.min(CPU_WEIGHT_MAX as f64) as u32).clamp(JOB_WEIGHT_MIN, CPU_WEIGHT_MAX)
 }
 
 /// What a job's cgroup counted.
@@ -550,8 +553,11 @@ pub fn box_weight(granted: u32) -> u32 {
 }
 
 /// Set each box cgroup's `cpu.weight` to [`box_weight`] of `granted`, its running jobs' cores (a
-/// box absent from it has none). The boxes are every cgroup under `cgroups` with the launcher's
-/// [`BOX_LEAF`], so the containers' cgroup beside them is never touched.
+/// box absent from it has none), and its leaf's to [`BOX_LEAF_WEIGHT`]. The boxes are every cgroup
+/// under `cgroups` with the launcher's [`BOX_LEAF`], so the containers' cgroup beside them is never
+/// touched. The leaf is written here as well as by the launcher so that a box started while the
+/// leaf weighed more than a job (400, before SKEIN-1522) takes the new weight on the next tick,
+/// without a restart.
 ///
 /// Best-effort, as the launcher's writes are: a box whose cgroup has no `cpu.weight` (the `cpu`
 /// controller not handed to it) is left alone, a refused write is not an error, and a weight that
@@ -578,6 +584,12 @@ pub(crate) fn weigh_boxes_with(fs: &dyn Cgroupfs, cgroups: &Path, granted: &BTre
         let want = box_weight(granted.get(&name).copied().unwrap_or(0));
         if now.trim() != want.to_string() {
             let _ = fs.write(&dir.join("cpu.weight"), &want.to_string());
+        }
+        let leaf = dir.join(BOX_LEAF).join("cpu.weight");
+        if let Ok(now) = std::fs::read_to_string(&leaf) {
+            if now.trim() != BOX_LEAF_WEIGHT.to_string() {
+                let _ = fs.write(&leaf, &BOX_LEAF_WEIGHT.to_string());
+            }
         }
     }
 }
@@ -921,12 +933,13 @@ mod tests {
     }
 
     #[test]
-    fn weights_follow_the_cores_and_stay_below_the_box() {
+    fn weights_follow_the_cores_and_stay_above_the_box() {
         assert_eq!(weight_for(None), 100);
-        assert_eq!(weight_for(Some(0.5)), 50);
+        assert_eq!(weight_for(Some(0.5)), JOB_WEIGHT_MIN);
         assert_eq!(weight_for(Some(2.0)), 200);
-        assert_eq!(weight_for(Some(16.0)), JOB_WEIGHT_MAX);
-        assert_eq!(weight_for(Some(0.0)), 1);
+        assert_eq!(weight_for(Some(16.0)), 1600);
+        assert_eq!(weight_for(Some(500.0)), CPU_WEIGHT_MAX);
+        assert_eq!(weight_for(Some(0.0)), JOB_WEIGHT_MIN);
     }
 
     /// **The live rate is the cores used between two readings**, and the first reading has none.
@@ -1042,9 +1055,21 @@ mod tests {
         (dir, places)
     }
 
+    /// Job `id` of two cores, its wrapper `pid`, in state `state`.
     fn submit(places: &crate::jobs::Places, id: &str, pid: u32, state: &str) {
+        submit_asking(places, id, pid, state, Some(2));
+    }
+
+    /// Job `id` asking for `cores`, or naming none.
+    fn submit_asking(
+        places: &crate::jobs::Places,
+        id: &str,
+        pid: u32,
+        state: &str,
+        cores: Option<u32>,
+    ) {
         let body = serde_json::json!({"id": id, "class": "test", "argv": ["cargo", "test"],
-                                      "cwd": "/w", "pid": pid, "state": state});
+                                      "cwd": "/w", "pid": pid, "state": state, "cores": cores});
         std::fs::write(
             places.requests.join("web-main").join(format!("{id}.json")),
             body.to_string(),
@@ -1161,13 +1186,90 @@ mod tests {
         let runs = h.runs("web-main", "cargo test");
         assert_eq!(runs.len(), 1, "{h:#?}");
         assert!(runs[0].capped, "{h:#?}");
-        submit(&places, "j-n", 31339, "waiting");
+        submit_asking(&places, "j-n", 31339, "waiting", None);
         let q = tick(&places, 12);
         assert_eq!(
-            job(&q, "j-n").cores,
+            job(&q, "j-n").min,
             2,
             "a capped run set the default: {q:#?}"
         );
+    }
+
+    /// **A job whose wrapper waits for its own box's lock does not cap the box's running job**
+    /// (SKEIN-1522). It cannot start until a job of its box ends, so it competes for no core, and
+    /// capping the running job only makes it wait longer, on an otherwise idle machine.
+    ///
+    /// `j-a` runs alone, uncapped. The same box files `j-q` behind its own lock (`box_lock`, as
+    /// `skein-job` files a second job while the first holds the box's lock, SKEIN-1608): `j-a`
+    /// stays uncapped. Once `j-q` is filed again without the lock, it is a job waiting for cores,
+    /// and `j-a` is capped at its two.
+    ///
+    /// What would make it fail: a job behind its box's lock counted as another job (the sabotage
+    /// that was run: `!j.box_lock` taken out of the tick's count, and `j-a` reads `200000 100000`
+    /// while `j-q` is behind the lock).
+    #[test]
+    fn a_job_behind_its_own_boxs_lock_does_not_cap_the_boxs_running_job() {
+        let (_d, places) = fleet(true);
+        let leaf = places.cgroups.join("web-main").join(BOX_LEAF);
+        std::fs::write(leaf.join("cgroup.procs"), "31337\n31338\n").unwrap();
+        submit(&places, "j-a", 31337, "waiting");
+        tick(&places, 0);
+        let cg = job_cgroup(&places.cgroups, "web-main", "j-a");
+        std::fs::write(cg.join("cpu.max"), "max 100000\n").unwrap();
+        let behind = serde_json::json!({"id": "j-q", "class": "test", "argv": ["cargo", "test"],
+                                        "cwd": "/w", "pid": 31338, "state": "waiting",
+                                        "cores": 2, "box_lock": true});
+        let file = places.requests.join("web-main/j-q.json");
+        std::fs::write(&file, behind.to_string()).unwrap();
+        let q = tick(&places, 2);
+        assert_eq!(job(&q, "j-q").state, "waiting", "{q:#?}");
+        assert_eq!(
+            read(&cg.join("cpu.max")),
+            "max 100000",
+            "a job behind its own box's lock capped the box's running job: {q:#?}"
+        );
+        assert!(!job(&q, "j-a").capped, "{q:#?}");
+
+        submit(&places, "j-q", 31338, "waiting");
+        let q = tick(&places, 4);
+        assert_eq!(read(&cg.join("cpu.max")), "200000 100000", "{q:#?}");
+    }
+
+    /// **A granted job outweighs its box's own processes** (owner decision 8, SKEIN-1522): heavy
+    /// work run in a box without `skein-job` is in the box's leaf, and a job beside it must get the
+    /// larger share of the box's CPU, so `skein-job` is the fast path.
+    ///
+    /// A box started while the leaf weighed 400. Through the tick, a two-core job is granted: its
+    /// cgroup weighs 200, the leaf is written down to [`BOX_LEAF_WEIGHT`], 50, and the box's own
+    /// cgroup weighs 300 against other boxes. A one-core job, the least weight a job has, still
+    /// weighs more than the leaf.
+    ///
+    /// What would make it fail: the leaf left at a weight above its jobs, as before (the sabotage
+    /// that was run: [`weigh_boxes_with`] not writing the leaf, which stays at 400 against the
+    /// job's 200), or a job's weight at or below the leaf's.
+    #[test]
+    fn a_granted_job_outweighs_its_boxs_own_processes() {
+        let (_d, places) = fleet(true);
+        let boxcg = places.cgroups.join("web-main");
+        let leaf = boxcg.join(BOX_LEAF);
+        std::fs::write(boxcg.join("cpu.weight"), "100\n").unwrap();
+        std::fs::write(leaf.join("cpu.weight"), "400\n").unwrap();
+        std::fs::write(leaf.join("cgroup.procs"), "31337\n").unwrap();
+        submit(&places, "j-w", 31337, "waiting");
+        let q = tick(&places, 0);
+        assert_eq!(job(&q, "j-w").granted_cores, 2, "{q:#?}");
+        let job_weight: u32 =
+            read(&job_cgroup(&places.cgroups, "web-main", "j-w").join("cpu.weight"))
+                .parse()
+                .unwrap();
+        let leaf_weight: u32 = read(&leaf.join("cpu.weight")).parse().unwrap();
+        assert_eq!((job_weight, leaf_weight), (200, BOX_LEAF_WEIGHT));
+        assert!(
+            job_weight > leaf_weight,
+            "the job weighs {job_weight} against its box's shells' {leaf_weight}"
+        );
+        assert_eq!(read(&boxcg.join("cpu.weight")), "300");
+        assert!(weight_for(Some(1.0)) > BOX_LEAF_WEIGHT);
     }
 
     /// **A job that ends is measured into its `used` field, and its view says what it used.**
@@ -1552,10 +1654,11 @@ mod tests {
     /// **A run that finished teaches the next run of its command the cores to ask for and the
     /// memory to expect; a cancelled one teaches nothing** (SKEIN-1421).
     ///
-    /// Two `cargo test` jobs that named no cores are granted the default two and expected at the
-    /// class's 2 GB. One finishes having used 12 CPU-seconds in 4 s (3 cores) and held 4 GB at most;
-    /// the other is cancelled having used 4 cores and 8 GB. A third `cargo test`, naming no cores,
-    /// then asks for 3 and is expected at 4 GB plus a quarter, 5 GB, which 4 GB free does not hold.
+    /// Two `cargo test` jobs of two cores are granted them and expected at the class's 2 GB. One
+    /// finishes having used 12 CPU-seconds in 4 s (3 cores) and held 4 GB at most; the other is
+    /// cancelled having used 4 cores and 8 GB. A third `cargo test`, naming no cores, then asks for
+    /// the cap of 4 and will start with no fewer than 3 (SKEIN-1522), and is expected at 4 GB plus
+    /// a quarter, 5 GB, which 4 GB free does not hold.
     ///
     /// What would make it fail: the end path not recording the run (the sabotage that was run: the
     /// `record` branch made unreachable, and no history file is written), the history not read for
@@ -1589,7 +1692,7 @@ mod tests {
         assert_eq!(job(&q, "j-c").state, "cancelled", "{q:#?}");
         assert!(places.history().is_file(), "no history was written");
 
-        submit(&places, "j-2", 31339, "waiting");
+        submit_asking(&places, "j-2", 31339, "waiting", None);
         let limits = crate::jobs::Limits {
             cores: 4,
             max_cores_per_job: crate::jobs::DEFAULT_MAX_CORES_PER_JOB,
@@ -1610,8 +1713,8 @@ mod tests {
         .unwrap();
         let next = job(&q, "j-2");
         assert_eq!(
-            (next.cores, next.memory_need_mib),
-            (3, 5120),
+            (next.cores, next.min, next.memory_need_mib),
+            (4, 3, 5120),
             "the finished run did not set the next run's ask and estimate: {q:#?}"
         );
         assert_eq!(next.state, "waiting", "{q:#?}");

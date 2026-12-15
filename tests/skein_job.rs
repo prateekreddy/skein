@@ -673,6 +673,42 @@ fn a_queued_job_does_not_say_it_skipped_the_queue() {
     assert!(!err.contains(UNQUEUED), "{err}");
 }
 
+/// **A job that asked for more cores than one job may have ends saying what it asked for and what
+/// it was granted** (SKEIN-1522: `--cores 8` printed "asked 4 cores", the queue's copy of the ask,
+/// which it holds to the per-job cap).
+///
+/// Four cores, so the per-job cap is four. A job run with `--cores 8` must be told four and end on
+/// `asked 8 cores, granted 4, used …`. One run with `--cores 3` on the same machine is granted all
+/// three and says only `asked 3 cores` (`a_queued_job_…` above).
+///
+/// What would make it fail: the line reading the ask from the queue's view (the sabotage that was
+/// run: `asked = granted.get("cores")` again, and the line reads `asked 4 cores, used`), or the
+/// grant left out of the line when it differs from the ask.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_that_asked_past_the_cap_says_what_it_asked_and_what_it_was_granted() {
+    let fleet = Fleet::new(
+        "skein-job-asked",
+        "web-main",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        4,
+    );
+    let child = fleet
+        .wrapper()
+        .env_remove("CARGO_BUILD_JOBS")
+        .args(["run", "--cores", "8", "--", "printenv", "CARGO_BUILD_JOBS"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let (out, err) = finish_within(child, Duration::from_secs(20)).unwrap();
+    assert_eq!(out.trim(), "4", "its tools were not told the grant:\n{err}");
+    assert!(
+        err.lines()
+            .any(|l| l.starts_with("skein-job: asked 8 cores, granted 4, used ")),
+        "the last line does not say the ask and the grant:\n{err}"
+    );
+}
+
 /// **A nested call says, in one line, that it is nested, and nothing about the queue, even in a
 /// box with no drop-box** (SKEIN-1608). It runs on its parent's cores by design (SYNAP-517), so it
 /// skipped no queue: the outer call already said it if there was anything to say.
@@ -771,8 +807,11 @@ fn a_second_job_in_a_box_is_filed_before_it_waits_for_the_boxs_lock() {
 /// ends: 6 CPU-seconds and 1.5 GB at most. The wrapper must print the line from skein's reading,
 /// with the 1.5 GB in it, which its own count of its children cannot know.
 ///
+/// It names no cores, so it is granted every core one job may have on this idle machine, four, and
+/// its line says so without claiming an ask it never made (SKEIN-1522).
+///
 /// What would make it fail: the wrapper not printing the line (the sabotage that was run: the
-/// `say(said_used(…))` call taken out, and no line starts `asked 2 cores`), not waiting for
+/// `say(said_used(…))` call taken out, and no line starts `granted 4 cores`), not waiting for
 /// skein's measurement (the line has no `GB peak`: the wrapper's own count has no memory), or
 /// skein's view of an ended job without `used`.
 #[cfg(target_os = "linux")]
@@ -813,7 +852,7 @@ fn a_job_ends_with_what_it_asked_for_and_what_it_used() {
     );
     let line = err
         .lines()
-        .find_map(|l| l.strip_prefix("skein-job: asked 2 cores, used "))
+        .find_map(|l| l.strip_prefix("skein-job: granted 4 cores, used "))
         .unwrap_or_else(|| panic!("no line of what it used:\n{err}"));
     assert!(
         line.contains(" avg") && line.contains(", 1.5 GB peak, ") && line.ends_with('s'),
