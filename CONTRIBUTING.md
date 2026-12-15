@@ -641,6 +641,22 @@ argue with — a prohibition on its own is just something to route around.
      from the deliberate column alignment in `src/bin/skein.rs` and `src/signals.rs` by measuring
      how much of a sentence stands in front of the gap — `--show` prints the margin.
 
+## Comments and tests
+
+Two rules from the owner's checkpoint decision 13 (SKEIN-1490), applied area by area as each is
+touched (SKEIN-1529):
+
+1. **A comment says what is true now.** How the code came to be this way, what it replaced and the
+   incident that bought it go in the commit message or a file under `docs/decisions/`, and the
+   comment may point there. A comment that narrates history is read as a description of the code
+   and goes stale with the next change.
+2. **A test runs the code; it does not read its source.** A test that opens a `.rs`, `.mjs`, `.js`
+   or `.html` file and asserts that a string is or is not in it passes while the behaviour is broken
+   and fails when it is only reworded. Write a behaviour test in its place: call the module, run the
+   bundle in node, or drive the page in a browser suite. The gates in `tools/` that guard the
+   repository's own invariants (`prose-check`, `line-cite-check` and the rest) are tools, not tests
+   of behaviour, and stay.
+
 ## Commit messages
 
 Conventional commits, `type(scope): …`, and 875 of the 878 in this history match that shape
