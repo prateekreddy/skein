@@ -925,9 +925,6 @@ mod tests {
                 "SKEIN_BOX_KINDS",
                 // SKEIN-1518: the start-up notice the box's spec decided, consumed by the launcher.
                 "SKEIN_BOX_NOTICE",
-                // SKEIN-1518, slice 9: the descriptors `skein box-start` held, consumed by the
-                // launcher.
-                "SKEIN_BOX_HELD",
                 "SKEIN_BOX_STORE",
                 // SKEIN-1225: the telemetry switch, consumed by the launcher and held by no box.
                 "SKEIN_BOX_TELEMETRY",

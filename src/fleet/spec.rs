@@ -608,9 +608,16 @@ mod tests {
             std::os::unix::fs::PermissionsExt::from_mode(0o755),
         )
         .unwrap();
+        // A stand-in for `skein box-start --launch <launcher> …`, which execs the launcher with its
+        // environment and nothing else of its own but `SKEIN_BOX_HELD`.
+        let start = home.join("fleet/.skein/skein");
+        std::fs::write(&start, "#!/bin/bash\nshift 2\nexec \"$@\"\n").unwrap();
+        std::fs::set_permissions(&start, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         let name = Name::new("web-main").unwrap();
         let run = |visiting: bool| -> Vec<(String, String)> {
             let spec = BoxSpec {
+                start_bin: start.to_string_lossy().into_owned(),
                 visiting,
                 state: "/boxes/.skein/state/web-main".into(),
                 inherits: inherits(visiting),
