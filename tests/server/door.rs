@@ -39,8 +39,6 @@ fn a_flood_that_never_authenticates_cannot_hold_the_door() {
             // Two seconds instead of ten: the deadline is the same mechanism at either length, and
             // the default would make this test spend most of its life waiting for a clock.
             .env("SKEIN_DOORSTEP_GRACE", "2")
-            .env_remove("SKEIN_REGISTRY")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -393,8 +391,6 @@ fn a_spawned_server_holds_its_port_from_before_it_starts() {
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -455,8 +451,6 @@ fn an_answer_from_a_server_that_is_not_ours_is_caught_rather_than_believed() {
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -466,7 +460,6 @@ fn an_answer_from_a_server_that_is_not_ours_is_caught_rather_than_believed() {
     let mut dead = skein_server()
         .env("SKEIN_HOME", bare.path())
         .env_remove("SKEIN_FLEET_ROOT")
-        .env_remove("SKEIN_SHARED")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -590,13 +583,6 @@ fn told_the_socket_comes_from_outside_and_given_none_the_server_refuses_to_bind(
 /// distinction being measured.
 #[test]
 fn the_auth_off_switch_is_refused_under_the_fleets_doorway_and_honoured_outside_it() {
-    let dir = Scratch::temp("skein-it-apiauth-switch");
-    let reg = dir.join("sandboxes.json");
-    std::fs::write(
-        &reg,
-        r#"{"thing-a":{"branch":"a","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":"done"}}"#,
-    )
-    .unwrap();
     // A placement, because that is what makes a box a box — the same fixture
     // `server_serves_ui_vendor_and_guards_routes` builds, and for the same reason: without it
     // `/api/boxes` is an empty list, and an empty list is what a refusal looks like too.
@@ -616,13 +602,11 @@ fn the_auth_off_switch_is_refused_under_the_fleets_doorway_and_honoured_outside_
     // shape is the one that compiles *and* runs; the note there has the measurement.
     let cockpit = || {
         let mut cmd = skein_server();
-        cmd.env("SKEIN_REGISTRY", &reg)
-            .env("SKEIN_HOME", home.path())
+        cmd.env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             // A warden at an address the kernel refuses, as every spawn in this file does.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
             .env("SKEIN_NO_API_AUTH", "1")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         cmd
@@ -762,7 +746,6 @@ fn the_server_says_at_boot_when_no_warden_is_answering() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", format!("127.0.0.1:{quiet}"))
-            .env("SKEIN_REGISTRY", "")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
     );
@@ -893,8 +876,6 @@ fn no_process_the_server_starts_holds_the_cockpits_listening_socket() {
     .env("SKEIN_FLEET_ROOT", &root)
     .env("SKEIN_SERVER_PORT", fleet_port.to_string())
     .env("SKEIN_WARDEN", "127.0.0.1:1")
-    .env("SKEIN_REGISTRY", "")
-    .env_remove("SKEIN_SHARED")
     .env_remove("LISTEN_FDS")
     .env_remove("LISTEN_PID")
     .stdout(Stdio::null())

@@ -53,8 +53,6 @@ fn a_request_string_that_becomes_a_path_cannot_climb_out_of_skein_home() {
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -147,9 +145,7 @@ fn a_printed_cockpit_url_carries_a_token_that_opens_the_api() {
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             // The warden too, where nothing listens — see the first spawn above.
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
             .env_remove("SKEIN_NO_API_AUTH")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::piped())
             .stderr(Stdio::null()),
     );
@@ -227,8 +223,6 @@ fn a_store_is_refused_over_http_and_from_the_cli_and_nothing_is_written() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -270,8 +264,6 @@ fn a_store_is_refused_over_http_and_from_the_cli_and_nothing_is_written() {
         ])
         .env("SKEIN_HOME", home.path())
         .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
-        .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
-        .env_remove("SKEIN_SHARED")
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
@@ -320,8 +312,6 @@ fn a_second_repo_with_the_same_last_segment_is_refused_over_http_and_from_the_cl
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -345,8 +335,6 @@ fn a_second_repo_with_the_same_last_segment_is_refused_over_http_and_from_the_cl
         .args(["add", SECOND])
         .env("SKEIN_HOME", home.path())
         .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
-        .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
-        .env_remove("SKEIN_SHARED")
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
@@ -522,7 +510,6 @@ fn the_grants_route_derives_granted_from_what_is_placed() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
             .env_remove("SKEIN_SELF")
             .env_remove("SANDBOX_VM_ID")
             .stdout(Stdio::null())
@@ -593,7 +580,6 @@ fn a_standing_pair_grant_is_withdrawn_alone() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", "")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -657,8 +643,6 @@ fn a_repo_that_lives_only_on_this_machine_is_added_over_http_empty_and_from_a_fo
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -818,8 +802,6 @@ fn an_uploaded_folder_keeps_its_scripts_is_refused_past_its_limit_and_is_swept_w
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -912,8 +894,6 @@ fn a_folder_given_up_on_is_removed_at_once_but_not_while_a_file_of_it_arrives() 
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -1001,9 +981,7 @@ fn a_first_box_can_be_given_a_first_task_and_one_too_long_makes_no_box() {
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
             .env("SKEIN_LAUNCH_CMD", "true")
-            .env_remove("SKEIN_SHARED")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );

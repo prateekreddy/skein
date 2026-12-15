@@ -90,7 +90,7 @@ fn refuse_unknown_args(args: &[String]) -> Option<String> {
         None => None,
         Some("--help" | "-h") => Some(format!(
             "skein-server {} — the web cockpit; no subcommands.\n\
-             configure with the environment: $SKEIN_ADDR (default {DEFAULT_ADDR}), $SKEIN_REGISTRY.\n\
+             configure with the environment: $SKEIN_ADDR (default {DEFAULT_ADDR}).\n\
              fleet commands live on the other binary: `skein ls`, `skein doctor`, `skein attach <box>`.",
             env!("CARGO_PKG_VERSION")
         )),

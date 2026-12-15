@@ -681,7 +681,7 @@ mod tests {
             ),
         )
         .unwrap();
-        pins.set("SKEIN_REGISTRY", &reg);
+        register_store(&home, &["bx"]);
         pins.set("SKEIN_LS_CMD", "false");
         assert!(
             list_box_files("bx", "").is_ok(),
@@ -758,7 +758,7 @@ mod tests {
             ),
         )
         .unwrap();
-        env::set_var("SKEIN_REGISTRY", &reg);
+        register_store(&dir_tmp, &["bx"]);
         env::set_var("SKEIN_LS_CMD", "false"); // no sbx here — registry is the lookup path
 
         let l = list_box_files("bx", "").unwrap();
@@ -787,7 +787,6 @@ mod tests {
         assert!(list_box_files("bx", "esc").is_err());
         assert!(read_box_file("../bx", "README.md").is_err());
 
-        env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_LS_CMD");
         std::env::remove_var("SKEIN_HOME");
     }

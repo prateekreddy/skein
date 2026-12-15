@@ -4,18 +4,13 @@
 
 use super::*;
 
-/// A server over `home`, with its fleet under it. `registry` names a store for the engine's
-/// signals, which only a permission prompt needs.
-fn serve(home: &Scratch, registry: Option<&Path>) -> (Kid, String) {
+/// A server over `home`, with its fleet under it.
+fn serve(home: &Scratch) -> (Kid, String) {
     let (child, addr) = serving(
         skein_server()
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(home))
             .env("SKEIN_WARDEN", "127.0.0.1:1")
-            .env(
-                "SKEIN_REGISTRY",
-                registry.map(|p| p.as_os_str()).unwrap_or(OsStr::new("")),
-            )
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     );
@@ -57,7 +52,7 @@ fn package_request(home: &Scratch, id: &str, package: &str) {
 fn a_package_request_is_denied_by_its_ref() {
     let home = fresh_home("reply-package");
     package_request(&home, "20261215-100000-1", "libnss3");
-    let (_kid, addr) = serve(&home, None);
+    let (_kid, addr) = serve(&home);
 
     let r = ref_of(&addr, "package", "20261215-100000-1");
     assert!(
@@ -108,7 +103,7 @@ fn a_write_request_is_denied_by_its_ref() {
             "asked":"2026-12-15T10:00:00Z","state":"pending"}"#,
     )
     .unwrap();
-    let (_kid, addr) = serve(&home, None);
+    let (_kid, addr) = serve(&home);
 
     let (code, raw) = answer_by_ref(
         &addr,
@@ -145,8 +140,17 @@ fn a_permission_prompt_is_answered_by_its_ref() {
         .to_string(),
     )
     .unwrap();
+    // The box's repo, whose store is where the engine's signals are read from: only a permission
+    // prompt needs one.
     let store = home.join("store");
     std::fs::create_dir_all(store.join("status")).unwrap();
+    std::fs::write(
+        home.join("repos.json"),
+        serde_json::json!([{"id": "web", "source": "https://example.com/web.git",
+            "store": store}])
+        .to_string(),
+    )
+    .unwrap();
     let beat = || {
         std::fs::write(
             store.join("status/web-main.mod.json"),
@@ -158,7 +162,7 @@ fn a_permission_prompt_is_answered_by_its_ref() {
         .unwrap();
     };
     beat();
-    let (_kid, addr) = serve(&home, Some(&store.join("sandboxes.json")));
+    let (_kid, addr) = serve(&home);
 
     let r = ref_of(&addr, "permission", "toolu_01reply");
     beat();
@@ -195,7 +199,7 @@ fn a_rule_ask_is_declined_by_its_ref() {
             "body":{"change":"add","text":"run clippy first","scope":"box","reason":"it failed twice"}}"#,
     )
     .unwrap();
-    let (_kid, addr) = serve(&home, None);
+    let (_kid, addr) = serve(&home);
 
     let r = ref_of(&addr, "rule", "p-0001reply");
     let (code, raw) = http_post(
@@ -235,7 +239,7 @@ fn a_ref_is_never_given_twice_across_a_restart() {
     let home = fresh_home("reply-restart");
     package_request(&home, "20261215-100000-3", "libnss3");
     let first = {
-        let (_kid, addr) = serve(&home, None);
+        let (_kid, addr) = serve(&home);
         let first = ref_of(&addr, "package", "20261215-100000-3");
         let (code, raw) = http_post(
             &addr,
@@ -254,7 +258,7 @@ fn a_ref_is_never_given_twice_across_a_restart() {
     std::fs::write(&path, kept.to_string()).unwrap();
     package_request(&home, "20261215-100000-4", "libvips");
 
-    let (_kid, addr) = serve(&home, None);
+    let (_kid, addr) = serve(&home);
     let second = ref_of(&addr, "package", "20261215-100000-4");
     assert_ne!(
         second, first,

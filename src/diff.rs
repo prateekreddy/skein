@@ -572,9 +572,8 @@ mod tests {
         let dir = tempdir();
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &dir)
-            .set("SKEIN_FLEET_ROOT", dir.join("fleet"))
-            .set("SKEIN_REGISTRY", dir.join("sandboxes.json"))
-            .unset("SKEIN_SHARED");
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        register_store(&dir, &["fifo"]);
         fs::write(
             dir.join("sandboxes.json"),
             r#"{"fifo-box":{"branch":"b","dir":"/nope","lastSeen":"","status":""}}"#,

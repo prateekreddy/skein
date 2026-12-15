@@ -87,9 +87,7 @@ fn a_terminal_whose_program_is_not_on_the_servers_path_says_so_and_what_the_pane
         skein_server()
             .env("SKEIN_HOME", home.path())
             .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
-            .env("SKEIN_REGISTRY", "")
             .env("PATH", &empty)
-            .env_remove("SKEIN_SHARED")
             .env_remove("SKEIN_LAUNCH_CMD")
             .stdout(Stdio::null())
             .stderr(Stdio::null()),

@@ -379,7 +379,7 @@ pub(crate) fn destroy_script(name: &Name, rec: &crate::place::PlaceRecord) -> St
 /// Touches only skein's own records, never the sandbox.
 ///
 /// **The store is the box's own** — [`store_for_box`], which is how every other per-box read in this
-/// crate resolves one. It used to be `locate_registry`, the single legacy store, and on a fleet
+/// crate resolves one. It used to be the single legacy store (gone since SKEIN-1950), and on a fleet
 /// install that names a `sandboxes.json` the boxes never write: the lookup itself failed, and
 /// because the failure was raised before the file cleanup below, every destroy left
 /// `status/<name>.json`, its pane and agents files and the launch spec behind. Both callers only
@@ -391,8 +391,8 @@ pub(crate) fn destroy_script(name: &Name, rec: &crate::place::PlaceRecord) -> St
 pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
     let store = store_for_box(name).ok_or_else(|| {
         format!(
-            "can't locate {name}'s store ({})",
-            crate::registry::registry_origin()
+            "can't locate {name}'s store: it matches no repo in `skein repos`, or its repo's store \
+             is not there"
         )
     })?;
     forget_box_files(&store, name);
@@ -466,7 +466,7 @@ fn forget_box_files(store: &Path, name: &str) {
 
 /// Remove `name` from `<store>/sandboxes.json` and append the removed entry to `history.jsonl`.
 ///
-/// `sandboxes.json` rather than whatever `$SKEIN_REGISTRY` spells, because that is the file every
+/// `sandboxes.json`, because that is the file every
 /// *reader* of a per-store registry opens ([`crate::mailbox::sandboxes_in`], and so `all_sandboxes`
 /// and the board through it). Delisting has to remove the entry from the file the board reads.
 fn delist_from_registry(store: &Path, name: &str) -> Result<(), String> {
@@ -1791,8 +1791,7 @@ mod tests {
                "thing-y":{"branch":"y","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
-        env::set_var("SKEIN_REGISTRY", &reg);
-        env::remove_var("SKEIN_SHARED");
+        register_store(&dir, &["thing"]);
         // per-box runtime files that delisting must also clean up
         fs::create_dir_all(dir.join("status")).unwrap();
         fs::create_dir_all(dir.join("skein/launch")).unwrap();
@@ -1812,14 +1811,13 @@ mod tests {
         assert!(dir.join(".sandboxes.lock").exists()); // shares the hooks' flock file
         assert!(delist_box(&crate::util::Name::new("thing-x").unwrap()).is_err()); // already gone
 
-        env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
     }
 
     /// Delisting reads the box's OWN store, and cleans up even when the registry rewrite fails.
     ///
     /// Two failures in one, and they are the same failure twice. `delist_box` used to resolve its
-    /// store with `locate_registry()` — the single legacy store — so on a fleet install, where each
+    /// store from the single legacy store (gone since SKEIN-1950), so on a fleet install, where each
     /// repo has its own store and the legacy `sandboxes.json` is a file nothing writes, it errored
     /// before it did anything. And the per-box file cleanup sat *after* that error's `?`, so it was
     /// skipped: every destroy left `status/<name>.json`, its pane and agents files and its launch
@@ -1833,12 +1831,6 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
-        // The legacy store, present but with no registry in it — a fleet install exactly: the
-        // boxes write into their repo's store and nothing ever writes this file.
-        let legacy = home.join("legacy");
-        fs::create_dir_all(&legacy).unwrap();
-        env::set_var("SKEIN_REGISTRY", legacy.join("sandboxes.json"));
-        env::remove_var("SKEIN_SHARED");
 
         let store = home.join("repo-store").join(".claude");
         fs::create_dir_all(store.join("status")).unwrap();
@@ -1938,7 +1930,6 @@ mod tests {
             );
         }
 
-        env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
     }
 
@@ -2247,7 +2238,7 @@ mod tests {
             r#"{"thing-x":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
-        env.set("SKEIN_REGISTRY", &reg).unset("SKEIN_SHARED");
+        register_store(&dir, &["thing"]);
         placed("thing-x");
 
         // a failed stop surfaces an error and changes nothing.
@@ -2487,7 +2478,7 @@ mod tests {
                "thing-y":{"branch":"y","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
         )
         .unwrap();
-        env.set("SKEIN_REGISTRY", &reg).unset("SKEIN_SHARED");
+        register_store(&dir, &["thing"]);
         placed("thing-x");
 
         // failed teardown must NOT delist — the box stays on the board to retry.
@@ -2547,9 +2538,6 @@ mod tests {
         // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
-        env.set("SKEIN_REGISTRY", home.join("sandboxes.json"));
-        env.unset("SKEIN_SHARED");
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
         let repo = |id: &str| {
             let store = home.join("stores").join(id).join(".claude");
             fs::create_dir_all(&store).unwrap();
@@ -2621,8 +2609,7 @@ mod tests {
         // Docker is not what this asserts, and the stop/destroy script names it (SKEIN-1408).
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
-        env.set("SKEIN_REGISTRY", home.join("sandboxes.json"));
-        env.unset("SKEIN_SHARED");
+        register_store(&home, &["web"]);
         fs::write(
             home.join("sandboxes.json"),
             r#"{"web-main":{"branch":"x","dir":"/d","lastSeen":"2026-01-01T00:00:00Z","status":""}}"#,
@@ -2718,7 +2705,7 @@ mod tests {
         let reg = dir.join("sandboxes.json");
         // a registry too broken to even self-heal: delist will fail, but the sandbox is already gone.
         fs::write(&reg, "{ not json at all").unwrap();
-        env.set("SKEIN_REGISTRY", &reg).unset("SKEIN_SHARED");
+        register_store(&dir, &["thing"]);
         placed("thing-x");
         let (_crossing, _) = crossing_answering("true"); // teardown "succeeds"
                                                          // destroy must still report success so the cockpit closes the tab over the removed box.

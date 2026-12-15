@@ -135,7 +135,7 @@ depends_on = []
 # `ci` for `doctor`'s one line counting the repositories whose CI is not watched (SKEIN-1920): read
 # off `ci.json`, which the server's tick writes, so it asks GitHub nothing.
 # `help` for what `skein help` prints, kept in the library where `health`'s tests can read it.
-depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", "gitgate", "health", "help", "place", "registry", "repos", "runtime", "sandbox", "sbx", "scope", "sharedhome", "usage", "util", "volume"]
+depends_on = ["announce", "apiauth", "board", "ci", "config", "fence", "fleet", "gitgate", "health", "help", "place", "repos", "runtime", "sandbox", "sbx", "scope", "sharedhome", "usage", "util", "volume"]
 
 [current."bin/skein-server"]
 # `dockerd` because this is the process that runs the Docker watchdog. `dockerd` is pid-1-parented
@@ -493,7 +493,7 @@ depends_on = ["secret", "util"]
 # its session loaded and so is past Claude Code's trust and login prompts (SKEIN-1628). The same
 # reader the board uses, so the check and the row cannot disagree about whether the mod reported.
 # Nothing in `signals` depends on `health`.
-depends_on = ["board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "registry", "repos", "resource_signal", "runtime", "sbx", "signals", "util", "warden_client"]
+depends_on = ["board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "repos", "resource_signal", "runtime", "sbx", "signals", "util", "warden_client"]
 
 [current.help]
 # What `skein help` prints, and nothing else: a constant, so no edges. In the library rather than

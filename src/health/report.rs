@@ -67,7 +67,6 @@ impl CheckLabel {
 /// In [`HealthReport::checks_with_banner`]'s order, which is the order the page lists them in;
 /// `every_check_has_one_label_and_every_surface_reads_it` holds the two level.
 pub const CHECK_LABELS: [CheckLabel; HealthReport::CHECK_COUNT] = [
-    CheckLabel::named("registry", "registry"),
     CheckLabel::named("sbx", "sbx"),
     CheckLabel::named("git", "git"),
     // Not about the `gh` CLI any more: "curl is installed" and "GitHub can be connected to at
@@ -114,7 +113,7 @@ pub fn label(key: &str) -> &'static str {
 impl HealthReport {
     /// How many checks [`HealthReport::checks`] returns — the length of its array, named rather
     /// than written into the signature so that [`CHECK_LABELS`] can be sized by it.
-    pub const CHECK_COUNT: usize = 16;
+    pub const CHECK_COUNT: usize = 15;
 
     /// Every check in the report, by its name on the wire, each with whether it turns the banner
     /// red ([`OnBanner`]). One list, so a check added to the struct and forgotten here shows up as
@@ -150,7 +149,6 @@ impl HealthReport {
     ) -> [(&'static str, &HealthCheck, OnBanner); Self::CHECK_COUNT] {
         use OnBanner::{Counted, NotCounted};
         let HealthReport {
-            registry,
             sbx,
             git,
             gh,
@@ -184,7 +182,6 @@ impl HealthReport {
             counted: _,
         } = self;
         [
-            ("registry", registry, Counted),
             ("sbx", sbx, Counted),
             ("git", git, Counted),
             // **Counted since SKEIN-1003, and it is the item's whole point.** This check is not
@@ -314,7 +311,6 @@ pub struct HealthReport {
     /// surface every deployment serves — the cockpit, curl, and a box all reach it — so it is where
     /// "is the fix deployed" gets answered without grepping HTML for marker strings.
     pub build: &'static str,
-    pub registry: HealthCheck,
     pub sbx: HealthCheck,
     pub git: HealthCheck,
     pub gh: HealthCheck,
@@ -488,54 +484,6 @@ fn no_memory_ceiling() -> HealthCheck {
     .destroys()
 }
 
-/// The legacy registry's line, for the health report and for `skein doctor`, which printed its own
-/// ✗ for every unreadable registry until SKEIN-752 — on a fresh fleet, where nothing names one and
-/// this line is satisfied, that was a fault with no step for a file nobody needs.
-pub fn registry_health() -> HealthCheck {
-    // The legacy single-repo registry. Managed repos are the supported path and the board does not
-    // read this at all — it aggregates per-repo stores via `all_stores` — so a fleet with repos
-    // registered is healthy whether or not a `sandboxes.json` exists anywhere.
-    //
-    // It used to be a hard failure, and on a clean install it failed *by construction*: with no
-    // `$SKEIN_REGISTRY`, `locate_registry` falls back to a sibling `skein-shared/` directory named
-    // after a different project, which no new user has. So the first thing anyone saw was the
-    // product declaring itself broken, permanently, over a file it no longer needs — and every real
-    // fault afterwards was noise in a banner that never cleared.
-    let repos_registered = !crate::repos::load_repos().is_empty();
-    // An unset registry is not a broken registry. It is a fault only when someone has *named* one —
-    // `$SKEIN_REGISTRY` or `$SKEIN_SHARED` — and it cannot be read. With neither set and no repos
-    // yet, the honest report is "nothing here yet"; the empty state already says to add a repo, and
-    // a red banner repeating it is noise on the one screen that should be welcoming.
-    let registry_named = std::env::var_os("SKEIN_REGISTRY")
-        .or_else(|| std::env::var_os("SKEIN_SHARED"))
-        .is_some_and(|v| !v.is_empty());
-    match load_registry() {
-        Ok((boxes, path)) => {
-            HealthCheck::satisfied(format!("{} ({} boxes)", path.display(), boxes.len()))
-        }
-        Err(error) if repos_registered => HealthCheck::satisfied(format!(
-            "not in use — {} repos are managed directly ({error})",
-            crate::repos::load_repos().len()
-        )),
-        Err(error) if !registry_named => HealthCheck::satisfied(format!(
-            "not in use — add a repository with `skein add <url>` ({error})"
-        )),
-        Err(error) => named_registry_unreadable(&error.to_string()),
-    }
-}
-
-/// The registry line when one is named and cannot be read: `error` is why.
-fn named_registry_unreadable(error: &str) -> HealthCheck {
-    HealthCheck::unsatisfied(
-        error,
-        "it is named by $SKEIN_REGISTRY or $SKEIN_SHARED — unset whichever is set, or point it at \
-         a readable file",
-        "only what reads that legacy registry gets nothing from it; repos added with `skein add` \
-         keep working. The banner stays red over it until the variable is unset or the file can \
-         be read",
-    )
-}
-
 pub fn health_report() -> HealthReport {
     // Named in GiB rather than MiB: these are numbers a person compares against how much memory the
     // Mac has, and 15975 does not read as "about sixteen gigabytes" at a glance.
@@ -589,7 +537,6 @@ pub fn health_report() -> HealthReport {
         // kernel's global OOM killer picks a victim by badness rather than by blame.
         None => no_memory_ceiling(),
     };
-    let registry = registry_health();
     let fleet = fleet_boxes();
     let fleet_degraded = fleet_degraded();
     let sbx = sbx_health(&fleet, fleet_degraded);
@@ -781,7 +728,6 @@ pub fn health_report() -> HealthReport {
         counted: Vec::new(),
         build: BUILD_REVISION,
         labels: &CHECK_LABELS,
-        registry,
         sbx,
         git,
         gh,
@@ -1049,40 +995,6 @@ fn install_cure(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// **The registry line is a fault only when something names a registry, and then it says what
-    /// to unset** — the line `skein doctor` now prints too, where it used to print its own ✗ for
-    /// every unreadable registry (SKEIN-752).
-    ///
-    /// What would make it fail: the `!registry_named` arm dropped, so a fresh fleet is told its
-    /// registry is broken; or the fix reworded or emptied.
-    #[test]
-    fn an_unreadable_registry_is_a_fault_only_when_named_and_then_says_what_to_unset() {
-        let _lock = crate::testutil::env_lock();
-        let home = crate::testutil::tempdir();
-        let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        env.set("SKEIN_SHARED", "");
-        env.set("SKEIN_REGISTRY", home.join("no-such-registry.json"));
-        let named = registry_health();
-        assert!(named.is_fault(), "{}", named.detail);
-        assert_eq!(
-            named.fix,
-            "it is named by $SKEIN_REGISTRY or $SKEIN_SHARED — unset whichever is set, or point it \
-             at a readable file"
-        );
-        env.set("SKEIN_REGISTRY", "");
-        let unnamed = registry_health();
-        assert!(!unnamed.is_fault(), "{}", unnamed.detail);
-        assert!(
-            unnamed
-                .detail
-                .starts_with("not in use — add a repository with `skein add <url>` ("),
-            "{}",
-            unnamed.detail
-        );
-    }
 
     /// **The memory fault names the box** (SKEIN-1504), with or without the fleet's count, since
     /// the two are read on different ticks. What makes it fail: `memory_fault` dropping `boxes`.
@@ -1579,7 +1491,7 @@ mod tests {
     /// thing a test moves. `health_report`'s own fixture cannot do this job: it has a fault of its
     /// own (no warden answers a test process, by design), so `ok` is already false there.
     ///
-    /// The literal names all 29 fields, which is deliberate and costs nothing to keep: a field
+    /// The literal names all 28 fields, which is deliberate and costs nothing to keep: a field
     /// added to `HealthReport` stops this compiling, in the same breath as the destructuring in
     /// `checks_with_banner`.
     fn every_check_satisfied() -> HealthReport {
@@ -1591,7 +1503,6 @@ mod tests {
             counted: Vec::new(),
             build: BUILD_REVISION,
             labels: &CHECK_LABELS,
-            registry: satisfied(),
             sbx: satisfied(),
             git: satisfied(),
             gh: satisfied(),
@@ -1830,7 +1741,6 @@ mod tests {
                 "box agent",
                 super::agent::box_agent_verdict(&rolled, &|_| false, &[]),
             ),
-            ("registry", named_registry_unreadable("no such file")),
             ("memory", no_memory_ceiling()),
             ("memory", memory_fault("3.0G across all boxes", 2, 1, "")),
             (

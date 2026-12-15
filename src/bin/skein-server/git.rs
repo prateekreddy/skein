@@ -591,10 +591,8 @@ mod tests {
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
-            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
             .set("SKEIN_LS_CMD", "echo []")
             .set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
-        std::fs::write(home.join("sandboxes.json"), "{}").unwrap();
         skein::repos::save_repos(&[skein::repos::Repo {
             id: "alpha".into(),
             source: "https://github.com/acme/alpha.git".into(),
@@ -744,10 +742,8 @@ mod tests {
         let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
-            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
             .set("SKEIN_LS_CMD", "echo []")
             .set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
-        std::fs::write(home.join("sandboxes.json"), "{}").unwrap();
         skein::repos::save_repos(&[
             skein::repos::Repo {
                 id: "notes".into(),

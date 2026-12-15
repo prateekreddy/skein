@@ -78,11 +78,6 @@ usage:
   skein help
 
 the web cockpit lives in `skein-server` (run it, open http://127.0.0.1:7878).
-
-registry resolution (first match wins):
-  $SKEIN_REGISTRY                 full path to sandboxes.json
-  $SKEIN_SHARED/sandboxes.json
-  <git-toplevel>/../skein-shared/.claude/sandboxes.json
 ";
 
 /// Every verb [`HELP`] lists: the word after `skein ` on each of its usage lines, `[ls]` read as

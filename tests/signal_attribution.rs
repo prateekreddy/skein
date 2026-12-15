@@ -52,9 +52,8 @@ fn signal(dir: &Path, kind: &str, filed_as: &str, claims: Option<&str>, body: se
 fn the_board_will_not_show_one_boxs_hook_signals_as_another_boxs_row() {
     let root = Scratch::boxes("skein-sigattrib");
 
-    // The fixture recipe: the registry names the boxes, the
-    // placements make them the fleet's, and `store_for_box` falls back to the registry's own
-    // directory for a box that matches no managed repo — which is where the signals go.
+    // The fixture recipe: the registry names the boxes, the placements make them the fleet's, and
+    // one repo, `sigattrib`, owns them all, so its store is where their signals are read from.
     // Bound after `root`, so every variable stops naming it before the directory goes.
     let mut pins = env_pins();
     pins.set("SKEIN_HOME", root.join("skein"))
@@ -71,7 +70,7 @@ fn the_board_will_not_show_one_boxs_hook_signals_as_another_boxs_row() {
         .map(|n| format!(r#""{n}":{{"branch":"main","dir":"/nowhere","lastSeen":"1"}}"#))
         .collect();
     fs::write(&reg, format!("{{{}}}", rows.join(","))).unwrap();
-    pins.set("SKEIN_REGISTRY", &reg);
+    common::register_store(&root, &["sigattrib"]);
 
     let mut config = skein::config::load_config();
     config.fleet_sandbox = FLEET.into();
