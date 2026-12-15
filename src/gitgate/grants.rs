@@ -173,7 +173,13 @@ pub fn revoke(box_name: &str, repo: &str) -> Result<(), String> {
     })?;
     if removed {
         for id in super::decide::granted_request_ids(box_name, repo) {
-            if let Err(e) = crate::mailbox::send_answer(box_name, "write", &id, "revoked", None) {
+            let when = super::decide::record_revoked(box_name, &id).unwrap_or_else(|e| {
+                eprintln!("skein: write request {id} was not recorded as revoked: {e}");
+                String::new()
+            });
+            if let Err(e) =
+                crate::mailbox::send_answer(box_name, "write", &id, "revoked", None, &when)
+            {
                 eprintln!(
                     "skein: the answer to write request {id} did not reach {box_name}'s inbox: {e}"
                 );
@@ -218,6 +224,7 @@ mod tests {
             blocked: String::new(),
             access: None,
             refusal: None,
+            revoked: String::new(),
         };
         record(&asked("web-main", "acme/web"), Some(4)).unwrap();
         record(&asked("api-main", "acme/api"), None).unwrap();

@@ -92,7 +92,7 @@ fn a_box_written_state_is_never_shown_as_an_answer() {
     assert_eq!(inbox.len(), 1, "{inbox:?}");
     let line: serde_json::Value = serde_json::from_str(&inbox[0]).unwrap();
     assert_eq!(
-        line["body"],
+        told(&line),
         r#"question q-7f3a0001 "drop the fixtures table?" was dismissed without an answer"#,
         "{inbox:?}"
     );
@@ -173,7 +173,7 @@ fn an_answer_quotes_the_question_and_says_when_it_is_late() {
         .map(|e| {
             let m: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
-            m["body"].as_str().unwrap().to_string()
+            told(&m)
         })
         .collect();
     bodies.sort();
@@ -436,7 +436,21 @@ fn an_answer_naming_a_tracker_item_is_posted_on_it() {
     assert_eq!(inbox.len(), 1, "{inbox:?}");
     let line: serde_json::Value = serde_json::from_str(&inbox[0]).unwrap();
     assert_eq!(
-        line["body"],
+        told(&line),
         r#"question q-7f3a0004 "drop the fixtures table?", answered "Keep it""#
     );
+}
+
+/// The sentence an inbox answer says, once its fields are checked to say the same (as
+/// `mailbox::told` does for the unit tests): the box reads only the fields.
+fn told(m: &serde_json::Value) -> String {
+    let fields: skein::mailbox::Answers = serde_json::from_value(m["answers"].clone())
+        .unwrap_or_else(|e| panic!("an answer with no fields ({e}): {m}"));
+    let body = m["body"].as_str().unwrap_or_default().to_string();
+    assert_eq!(
+        skein::mailbox::answer_body(&fields),
+        body,
+        "the fields say something else: {m}"
+    );
+    body
 }

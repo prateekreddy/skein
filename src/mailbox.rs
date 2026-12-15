@@ -311,6 +311,7 @@ pub fn send_answer(
     id: &str,
     state: &str,
     why: Option<&str>,
+    when: &str,
 ) -> Result<(), String> {
     if !crate::util::valid_name(box_name) || box_name == "broadcast" {
         return Err(format!("unusable box name {box_name:?}"));
@@ -321,12 +322,6 @@ pub fn send_answer(
     if why.is_some_and(|w| w.is_empty() || w.contains('\n') || w.contains('\r')) {
         return Err(format!("unusable reason {why:?}"));
     }
-    let outcome = match (state, why) {
-        ("not-installed", Some(w)) => format!("not installed: {w}"),
-        ("not-installed", None) => "not installed".to_string(),
-        (s, Some(w)) => format!("{s}: {w}"),
-        (s, None) => s.to_string(),
-    };
     let answers = Answers {
         schema: ANSWERS_SCHEMA,
         request: id.to_string(),
@@ -337,12 +332,7 @@ pub fn send_answer(
         question: None,
         late: false,
     };
-    deliver(
-        box_name,
-        "answer",
-        &format!("{queue} request {id}, {outcome}"),
-        Some(answers),
-    )
+    write_answer(box_name, &answers, &stamp_of(when)).map(|_| ())
 }
 
 /// The owner's answer to one of a box's questions (`crate::asks`), into that box's inbox and no
@@ -369,21 +359,14 @@ pub fn send_question_answer(
     question: &str,
     label: Option<&str>,
     late: bool,
+    when: &str,
 ) -> Result<(), String> {
     if !crate::util::valid_name(box_name) || box_name == "broadcast" {
         return Err(format!("unusable box name {box_name:?}"));
     }
-    let quoted = quoted_question(question);
-    let body = match label {
-        Some(l) if l.is_empty() || l.contains('\n') || l.contains('\r') => {
-            return Err(format!("unusable answer {l:?}"))
-        }
-        Some(l) if late => {
-            format!("question {id} {quoted}, answered late, after you had moved on: \"{l}\"")
-        }
-        Some(l) => format!("question {id} {quoted}, answered \"{l}\""),
-        None => format!("question {id} {quoted} was dismissed without an answer"),
-    };
+    if label.is_some_and(|l| l.is_empty() || l.contains('\n') || l.contains('\r')) {
+        return Err(format!("unusable answer {label:?}"));
+    }
     let answers = Answers {
         schema: ANSWERS_SCHEMA,
         request: id.to_string(),
@@ -399,7 +382,191 @@ pub fn send_question_answer(
         question: Some(one_line_cut(question)),
         late: late && label.is_some(),
     };
-    deliver(box_name, "answer", &body, Some(answers))
+    write_answer(box_name, &answers, &stamp_of(when)).map(|_| ())
+}
+
+/// The sentence an answer is shown to a person in, made from its fields alone, so the pass that
+/// keeps an inbox ([`write_answer`]) writes the same words the decision did:
+///
+/// * `<queue> request <id>, <state>`, with `: <why>` after it when there is a reason, and
+///   `not-installed` said as `not installed`;
+/// * `question <id> "<question>", answered "<answer>"`, the same with `answered late, after you had
+///   moved on:`, or `question <id> "<question>" was dismissed without an answer`, the question
+///   written as a JSON string so a `"` in the box's words cannot end the quote.
+pub fn answer_body(a: &Answers) -> String {
+    let id = &a.request;
+    if a.queue == "question" {
+        let quoted = serde_json::to_string(a.question.as_deref().unwrap_or(""))
+            .unwrap_or_else(|_| "\"\"".into());
+        return match (a.state.as_str(), a.said.as_deref()) {
+            ("answered", Some(l)) if a.late => {
+                format!("question {id} {quoted}, answered late, after you had moved on: \"{l}\"")
+            }
+            ("answered", Some(l)) => format!("question {id} {quoted}, answered \"{l}\""),
+            _ => format!("question {id} {quoted} was dismissed without an answer"),
+        };
+    }
+    let outcome = match (a.state.as_str(), a.why.as_deref()) {
+        ("not-installed", Some(w)) => format!("not installed: {w}"),
+        ("not-installed", None) => "not installed".to_string(),
+        (s, Some(w)) => format!("{s}: {w}"),
+        (s, None) => s.to_string(),
+    };
+    format!("{} request {id}, {outcome}", a.queue)
+}
+
+/// **For tests: the sentence an inbox answer says, once its fields are checked to say the same.**
+/// A test that compares only the sentence would pass with fields that name another request or
+/// state, and the box reads only the fields, so every test that reads an answer's sentence reads it
+/// through here.
+#[cfg(test)]
+pub(crate) fn told(m: &serde_json::Value) -> String {
+    let fields: Answers = serde_json::from_value(m["answers"].clone())
+        .unwrap_or_else(|e| panic!("an answer with no fields ({e}): {m}"));
+    let body = m["body"].as_str().unwrap_or_default().to_string();
+    assert_eq!(
+        answer_body(&fields),
+        body,
+        "the fields say something else: {m}"
+    );
+    body
+}
+
+/// Now, as an inbox message's `ts` writes it: to the second, in UTC.
+fn now_stamp() -> String {
+    Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// `when`, the RFC 3339 time a decision record carries, as an inbox message's `ts` writes it; now
+/// when it is not one.
+pub fn stamp_of(when: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(when)
+        .map(|t| {
+            t.with_timezone(&Utc)
+                .format("%Y-%m-%dT%H:%M:%SZ")
+                .to_string()
+        })
+        .unwrap_or_else(|_| now_stamp())
+}
+
+/// The fields of an answer to request `id` of `queue` in `state`, with nothing else said.
+pub fn answers_to(queue: &str, id: &str, state: &str) -> Answers {
+    Answers {
+        schema: ANSWERS_SCHEMA,
+        request: id.into(),
+        queue: queue.into(),
+        state: state.into(),
+        why: None,
+        said: None,
+        question: None,
+        late: false,
+    }
+}
+
+/// Every record in one of skein's per-box decision directories, `<skein home>/<kind>/<box>/`, read
+/// as `T`. One that cannot be read is skipped: these are skein's own files, and the reader that
+/// must refuse on one is the decision, not the inbox.
+pub fn records<T: serde::de::DeserializeOwned>(kind: &str, box_name: &Name) -> Vec<T> {
+    let dir = crate::config::skein_home()
+        .join(kind)
+        .join(box_name.as_str());
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
+    names.sort();
+    names
+        .iter()
+        .filter_map(|p| crate::util::read_json_or_why::<T>(p).ok().flatten())
+        .collect()
+}
+
+/// **Put one answer in one box's inbox, as the only answer there to its request** (SKEIN-1517).
+///
+/// The inbox holds one answer per request. An answer file for the same request (the same `queue`
+/// and `request`, read from its fields, never from its name) that already says exactly this is
+/// kept, under the name it has, and every other one for that request is removed. Otherwise the
+/// answer is written as `answer.<queue>.<id>.<state>.json` and the others are removed after it.
+///
+/// So the name changes when the state does (`granted`, then `installed`), and the box's
+/// turn-boundary hooks and its wake, which remember what they told by file name, tell each state
+/// once. And an answer written again with the same state, by [`crate::inbox`]'s pass after a loss,
+/// is told again only if it was never told: the name is the same. `ts` is not compared, so the pass
+/// writing from the record's time never rewrites what the decision wrote a moment earlier.
+///
+/// Returns whether a file was written. Refuses what [`send_answer`] refuses.
+pub fn write_answer(box_name: &str, a: &Answers, ts: &str) -> Result<bool, String> {
+    if box_name == "broadcast" {
+        return Err(format!("unusable box name {box_name:?}"));
+    }
+    let name = Name::new(box_name).ok_or_else(|| format!("unusable box name {box_name:?}"))?;
+    if !state_is_known(&a.queue, &a.state) {
+        return Err(format!(
+            "unusable state {:?} for a {} request",
+            a.state, a.queue
+        ));
+    }
+    let id_ok = !a.request.is_empty()
+        && a.request.len() <= 64
+        && a.request
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !id_ok {
+        return Err(format!("unusable request id {:?}", a.request));
+    }
+    let dir = owner_inbox(&name);
+    fs::create_dir_all(&dir).map_err(|e| format!("inbox dir: {e}"))?;
+    let mut same = Vec::new();
+    let mut kept = None;
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(Some(m)) = read_message(&path) else {
+                continue;
+            };
+            let Some(f) = m.answers.as_ref().filter(|_| m.kind == "answer") else {
+                continue;
+            };
+            if f.queue != a.queue || f.request != a.request {
+                continue;
+            }
+            if kept.is_none() && f == a && m.body == answer_body(a) && m.to == box_name {
+                kept = Some(path);
+            } else {
+                same.push(path);
+            }
+        }
+    }
+    let wrote = kept.is_none();
+    if wrote {
+        let msg = Message {
+            from: "skein".into(),
+            to: box_name.into(),
+            kind: "answer".into(),
+            branch: String::new(),
+            body: answer_body(a),
+            ts: ts.into(),
+            seen_by: vec![],
+            arrived: String::new(),
+            recipient_gone: false,
+            answers: Some(a.clone()),
+        };
+        let json = serde_json::to_vec(&msg).map_err(|e| e.to_string())?;
+        let file = format!("answer.{}.{}.{}.json", a.queue, a.request, a.state);
+        write_fresh(&dir, &file, &json)?;
+        same.retain(|p| p.file_name().and_then(|n| n.to_str()) != Some(file.as_str()));
+    }
+    for p in same {
+        let _ = fs::remove_file(p);
+    }
+    Ok(wrote)
 }
 
 /// The most of a question an answer quotes, in characters, before it is cut with `…`.
@@ -577,11 +744,6 @@ fn old_answers(body: &str) -> Option<Answers> {
 /// box's own inbox. This fan-out is skein's and the owner's alone. A box has no such address
 /// (SKEIN-1618): what it can reach is one box of its repo by mail, or a running box live.
 pub fn send_message(to: &str, kind: &str, body: &str) -> Result<(), String> {
-    deliver(to, kind, body, None)
-}
-
-/// [`send_message`], carrying an answer's fields when it is one.
-fn deliver(to: &str, kind: &str, body: &str, answers: Option<Answers>) -> Result<(), String> {
     // **Not into the shared mailbox.** That directory is writable from inside every box, so a
     // message left there is one any box could have written — including this one, claiming to be
     // skein. The owner's messages go to each box's own inbox under its state directory, which the
@@ -620,7 +782,7 @@ fn deliver(to: &str, kind: &str, body: &str, answers: Option<Answers>) -> Result
         seen_by: vec![],
         arrived: String::new(),
         recipient_gone: false,
-        answers,
+        answers: None,
     };
     let id = format!("{}-skein", now.timestamp_nanos_opt().unwrap_or(0));
     let json = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
@@ -692,7 +854,7 @@ mod tests {
         std::fs::remove_dir_all(home.join("boxes")).unwrap();
         for to in ["broadcast", "", "../other"] {
             assert!(
-                super::send_answer(to, "write", "20260924-1-1", "granted", None).is_err(),
+                super::send_answer(to, "write", "20260924-1-1", "granted", None, "").is_err(),
                 "an answer to {to:?} was accepted"
             );
         }

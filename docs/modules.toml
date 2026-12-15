@@ -307,7 +307,7 @@ depends_on = ["agentpath", "announce", "apiauth", "board", "config", "fence", "f
 # `remotejob` for the machine port's job routes (SKEIN-1743) and the queue's loop's dispatcher,
 # which sends each job a box asked onto another machine.
 # `ci` for the twenty-minute GitHub tick, which reads CI on each repo's default branch (SKEIN-1554).
-depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "memories", "permask", "place", "probes", "queue", "remotejob", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "inbox", "jobs", "kit", "knock", "machine", "mailbox", "memories", "permask", "place", "probes", "queue", "remotejob", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -595,7 +595,16 @@ depends_on = ["config", "fence", "place", "secret", "util", "warden_client"]
 # `boxfile` for one call: a message is read with `boxfile::read_text`, because what sits under a
 # `.json` name in `mailbox/` is whatever a box put there — a link is refused, a FIFO is not waited
 # on (SKEIN-1318).
-depends_on = ["boxfile", "fleet", "registry", "util"]
+# `config` for one path: `records` reads skein's per-box decision directories under its home, for
+# each kind's answers to the inbox (SKEIN-1517).
+depends_on = ["boxfile", "config", "fleet", "registry", "util"]
+
+[current.inbox]
+# Each box's inbox kept equal to skein's records (SKEIN-1517). `asks`, `substrate`, `gitgate` and
+# `diskask` for each kind's `recorded_answers`, read off its own records; `mailbox` for
+# `write_answer`, the one writer of an inbox answer; `fleet` for the boxes' state root; `util` for
+# a box's name. A leaf: only the server's spawn depends on it.
+depends_on = ["asks", "diskask", "fleet", "gitgate", "mailbox", "substrate", "util"]
 
 [current.place]
 # `secret` left with the fleet agent's token (SKEIN-521): the `Secret` wrapper was here to keep that

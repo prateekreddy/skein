@@ -556,6 +556,7 @@ fn decide_once(
         &rendered.id,
         if approve { "granted" } else { "denied" },
         if approve { None } else { why },
+        &decided.decided,
     ) {
         eprintln!(
             "skein: the answer to package request {} did not reach {}'s inbox: {e}",
@@ -671,6 +672,37 @@ fn install_outcome(state: &str, log: &str) -> (&'static str, Option<String>) {
     ("not-installed", Some(why))
 }
 
+/// The answer this box's inbox should hold for each package request skein has decided, from the
+/// records [`decide`] and [`install`] keep, each with when it was decided (SKEIN-1517): `granted`
+/// for an approval not yet installed, `denied` with its reason, `installed`, or `not-installed`
+/// with the reason [`install_outcome`] gives. `crate::inbox` keeps the inbox equal to these.
+pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::Answers, String)> {
+    crate::mailbox::records::<Request>("substrate", box_name)
+        .into_iter()
+        .filter(|r| id_is_nameable(&r.id))
+        .filter_map(|r| {
+            let (state, why) = match r.state.as_str() {
+                "approved" => ("granted", None),
+                "denied" => ("denied", Some(r.log.clone()).filter(|w| !w.is_empty())),
+                "installed" | "failed" => install_outcome(&r.state, &r.log),
+                _ => return None,
+            };
+            // A reason is one line in an answer, as `send_answer` requires.
+            let why = why.and_then(|w| {
+                w.lines()
+                    .map(str::trim)
+                    .rfind(|l| !l.is_empty())
+                    .map(str::to_string)
+            });
+            let fields = crate::mailbox::Answers {
+                why,
+                ..crate::mailbox::answers_to("package", &r.id, state)
+            };
+            Some((fields, crate::mailbox::stamp_of(&r.decided)))
+        })
+        .collect()
+}
+
 /// Install an approved request, then record the outcome on it.
 ///
 /// Slow by nature — apt on a cold index is minutes — so callers run it off the request thread.
@@ -756,9 +788,14 @@ pub fn install(sandbox: &str, box_name: &str, id: &str) -> Result<Request, Strin
     // The answer the box can believe, after the record and for `decide`'s reason (SKEIN-1142): the
     // owner's words, `installed` or `not installed: <why>`.
     let (answer, why) = install_outcome(state, &tail);
-    if let Err(e) =
-        crate::mailbox::send_answer(&req.box_name, "package", id, answer, why.as_deref())
-    {
+    if let Err(e) = crate::mailbox::send_answer(
+        &req.box_name,
+        "package",
+        id,
+        answer,
+        why.as_deref(),
+        &done.decided,
+    ) {
         eprintln!(
             "skein: the answer to package request {id} did not reach {}'s inbox: {e}",
             req.box_name
@@ -911,18 +948,19 @@ mod tests {
                 ));
             }
         }
-        // In the order they were written: skein names each message by its nanosecond.
+        // In a steady order: by box, then by file name.
         out.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
         out.into_iter().map(|(b, _, m)| (b, m)).collect()
     }
 
-    /// The answer bodies in `home`'s inboxes that name `id`, in the order they were written, with
-    /// the box each landed in.
+    /// The answer bodies in `home`'s inboxes that name `id`, each checked against its fields
+    /// ([`crate::mailbox::told`]), with the box each landed in. An inbox holds one answer per
+    /// request, so this is at most one per box.
     fn answers_for(home: &std::path::Path, id: &str) -> Vec<(String, String)> {
         inbox_messages(home)
             .into_iter()
             .filter(|(_, m)| m["kind"] == "answer" && m["body"].as_str().unwrap_or("").contains(id))
-            .map(|(b, m)| (b, m["body"].as_str().unwrap().to_string()))
+            .map(|(b, m)| (b, crate::mailbox::told(&m)))
             .collect()
     }
 
@@ -960,6 +998,13 @@ mod tests {
                 ..req("apt", &["libnss3"])
             };
             decide("no-such-sandbox", &rendered, true, false).expect("decided");
+            assert_eq!(
+                answers_for(&home, id),
+                vec![(
+                    "web-main".to_string(),
+                    format!("package request {id}, granted")
+                )]
+            );
         }
 
         {
@@ -988,19 +1033,14 @@ mod tests {
         let web = |body: String| ("web-main".to_string(), body);
         assert_eq!(
             answers_for(&home, ok),
-            vec![
-                web(format!("package request {ok}, granted")),
-                web(format!("package request {ok}, installed")),
-            ]
+            vec![web(format!("package request {ok}, installed"))],
+            "the install's answer is the one answer to its request, in place of `granted`"
         );
         assert_eq!(
             answers_for(&home, bad),
-            vec![
-                web(format!("package request {bad}, granted")),
-                web(format!(
-                    "package request {bad}, not installed: E: Unable to locate package libnss3"
-                )),
-            ]
+            vec![web(format!(
+                "package request {bad}, not installed: E: Unable to locate package libnss3"
+            ))]
         );
     }
 
@@ -1066,12 +1106,9 @@ mod tests {
         let web = |body: String| ("web-main".to_string(), body);
         assert_eq!(
             answers_for(&home, id),
-            vec![
-                web(format!("package request {id}, granted")),
-                web(format!(
-                    "package request {id}, not installed: E: Unable to locate package libnss3"
-                )),
-            ]
+            vec![web(format!(
+                "package request {id}, not installed: E: Unable to locate package libnss3"
+            ))]
         );
     }
 
@@ -1145,7 +1182,10 @@ mod tests {
             );
             assert_eq!(m["kind"], "answer", "{m}");
             assert_eq!(m["to"], "web-main", "{m}");
-            assert_eq!(m["body"], format!("package request {id}, {word}"), "{m}");
+            assert_eq!(
+                crate::mailbox::told(m),
+                format!("package request {id}, {word}")
+            );
         }
         assert!(
             inbox_messages(&home).iter().all(|(to, _)| to == "web-main"),

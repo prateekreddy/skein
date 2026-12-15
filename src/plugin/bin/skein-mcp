@@ -1560,8 +1560,8 @@ def inbox_answers():
         if not isinstance(fields, dict) or not isinstance(fields.get("request"), str):
             continue
         out.append({"body": str(m.get("body", "")), "ts": str(m.get("ts", "")), "answers": fields, "_name": name})
-    # Newest first. `ts` is to the second, and a grant and its revocation can share one, so the file
-    # name breaks the tie: skein names each message by the nanosecond it was written.
+    # Newest first. An inbox holds one answer per request (`mailbox::write_answer`), so two answers
+    # with one `ts` are to different requests, and the file name only keeps their order steady.
     out.sort(key=lambda m: (m["ts"], m.pop("_name")), reverse=True)
     return out
 

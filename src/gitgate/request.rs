@@ -45,6 +45,12 @@ pub struct Request {
     pub state: String,
     #[serde(default)]
     pub decided: String,
+    /// When the owner took back the grant this request was given (SKEIN-1517), written by
+    /// [`super::grants::revoke`] onto the host's record. `state` stays `granted`, which is what was
+    /// decided, and this says it no longer stands: the box's inbox answer reads `revoked` from it.
+    /// **As [`list`] returns it, this is the host's**, like `state`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub revoked: String,
     /// Why a pending request cannot be granted yet: one sentence for the cockpit, empty when there
     /// is nothing to say. **Set by [`list`] from the host's own state and never read from the
     /// box's file**, which may say anything here.

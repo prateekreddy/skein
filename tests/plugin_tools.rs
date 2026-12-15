@@ -3772,3 +3772,71 @@ fn a_disk_ask_the_box_says_is_decided_still_waits() {
         assert_eq!(got["requests"][0]["state"], "waiting", "{claimed}: {got}");
     }
 }
+
+/// **Five answers lost from a box's inbox do not hold it at the cap: one pass puts them back and a
+/// sixth question goes through** (SKEIN-1517, the first case of SKEIN-1895).
+///
+/// The owner answers five questions, and every answer is deleted from the box's inbox. The box then
+/// counts all five as waiting and is refused a sixth: the loss alone strands it, which is the
+/// failure. One pass of `inbox::keep_every_box` writes the five answers back from skein's records,
+/// and the sixth question is filed.
+///
+/// What would make it fail: the pass returning before it writes, or not reading the question
+/// records (the sixth is refused after it); answers written back in a shape the tool does not read
+/// as an answer (the same).
+#[test]
+fn five_lost_answers_come_back_and_a_sixth_question_goes_through() {
+    let _lock = common::env_lock();
+    let b = Box_::new("skein-tools-it-lostfive");
+    let mut env = common::env_pins();
+    env.set("SKEIN_HOME", b.at("home"));
+    env.set("SKEIN_FLEET_ROOT", b.at("fleet"));
+    b.put(
+        "home/places/example.json",
+        r#"{"sandbox":"example","ns_pid":0,"home":"","tree":""}"#,
+    );
+    for n in 0..5 {
+        let id = format!("q-{n}");
+        let ask = json!({"id": id, "box": "example", "question": format!("question {n}?"),
+                         "options": ["Keep it"], "asked": format!("2026-09-24T10:0{n}:00Z")});
+        b.put(
+            &format!("fleet/.skein/asks/requests/example/{id}.json"),
+            &ask.to_string(),
+        );
+        let ask = skein::asks::Ask {
+            id,
+            box_name: "example".into(),
+            question: format!("question {n}?"),
+            options: vec!["Keep it".into()],
+            ..Default::default()
+        };
+        skein::asks::answer(&ask, &skein::asks::Reply::Answer("Keep it".into())).expect("answered");
+    }
+    let inbox = b.at("home/boxes/example/inbox");
+    let delivered: Vec<_> = fs::read_dir(&inbox).unwrap().flatten().collect();
+    assert_eq!(delivered.len(), 5, "the five answers were not delivered");
+    for e in delivered {
+        fs::remove_file(e.path()).unwrap();
+    }
+    let state = b.at("home/boxes/example");
+    let ask_sixth = || {
+        b.call_in(
+            &state,
+            "example",
+            "skein_ask_person",
+            json!({"question": "a sixth?", "options": ["Keep it"]}),
+        )
+    };
+    let got = ask_sixth();
+    assert_eq!(
+        got["error"], "at-cap",
+        "with five answers lost, the box should count five waiting: {got}"
+    );
+
+    assert_eq!(skein::inbox::keep_every_box(), Ok(5));
+    let got = ask_sixth();
+    assert_eq!(
+        got["state"], "waiting",
+        "the sixth question was refused after the answers came back: {got}"
+    );
+}
