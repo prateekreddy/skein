@@ -2785,8 +2785,9 @@ mod tests {
 
         // Dead session: stopped, not missing. The tree is still there to restart from — and the
         // socket FILE is still there too, which is the case that has to be told apart from a live
-        // one. Closing the listener leaves the file behind; a connect to it now refuses.
-        drop(listening);
+        // one. Closing the listener leaves the file behind; a connect to it now refuses — shut down
+        // first, because a sibling test's spawn can hold a copy of a dropped one open (SKEIN-1900).
+        crate::testutil::close_listener(listening);
         assert!(
             sock.exists(),
             "the stale socket file is the whole subject here"
