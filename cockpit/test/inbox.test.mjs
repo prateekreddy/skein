@@ -83,6 +83,25 @@ test("a red default branch is a failure about its repository", () => {
   assert.notEqual(items[0].key, items[1].key);
 });
 
+// SKEIN-1567. A request queue the server could not read is a row of its own
+// (`queue::unread_rows`), and the Inbox draws it rather than reading the queue as empty. What would
+// make it fail: the `unread` source unknown to the Inbox (dropped, as an unknown source is, so the
+// list reads "Nothing needs you right now"), drawn as a box (an "Open box" for a queue), not drawn
+// as a failure, its sentence left open, its cost dropped, or an answer offered for it.
+test("a queue the server could not read says so in the Inbox", () => {
+  const items = inboxItems([
+    row("unread", { name: "questions", state: "unreadable", waiting_secs: null,
+      headline: "Could not read questions: the fleet sandbox is not running",
+      if_declined: "Anything waiting there is missing from this list until it can be read." }),
+  ]);
+  assert.equal(items.length, 1, "an unreadable queue was dropped from the Inbox");
+  assert.deepEqual([items[0].tag, items[0].bad, items[0].box, items[0].check, items[0].text], [
+    "Could not read", true, "", "questions", "Could not read questions: the fleet sandbox is not running.",
+  ]);
+  assert.equal(items[0].stops, "Anything waiting there is missing from this list until it can be read.");
+  assert.deepEqual(inboxAnswers(items[0], null).choices, []);
+});
+
 // What would make it fail: a record matched by id alone, which another box can file too.
 test("a request's record is matched by box and id together", () => {
   const [item] = inboxItems([row("question", { id: "q-1" })]);

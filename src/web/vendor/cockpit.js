@@ -459,7 +459,7 @@ function boxEngineState(box, now) {
     const why = String((box && box.failure) || "").trim();
     return {
       word: "failed to start", tone: "attn",
-      detail: why || "skein kept no reason. Its Shell tab, or restarting it, will say more.",
+      detail: why || "skein kept no reason. Its Shell tab may say more.",
       step: st ? `Stopped at step ${st.number} of ${st.of}: ${st.doing || st.step}` : "",
       todo: String((st && st.what_to_do) || "").trim(),
       note: "failed", doing: why || "Failed to start", group: "error",
@@ -2640,13 +2640,19 @@ function idnProbe(list) {
 
 // The expiry sentence, from the health report's own reading (`token_expiry`): a deadline inside
 // the week is a warning, a reading that could not be taken says so, and a pass says the nearest
-// deadline. The report's recipe (`renew_recipe`) is not repeated: it says to press Replace token on
-// the token's own line of this page, which here is said more shortly, as "below".
+// deadline. A warning carries the report's own recipe (`renew_recipe`, the check's `fix`), because
+// where a token is replaced depends on which one it is: a write token on its own line below, the
+// read-only token in its own section, `$GH_TOKEN` and a gh login not on this page at all. One
+// sentence for all of them sent three of the four to a Replace token that does not hold them.
 function idnExpiry(health) {
   const t = health && health.token_expiry;
   if (!t || !t.detail) return { tone: "dim", text: "" };
-  const detail = t.detail[0].toUpperCase() + t.detail.slice(1);
-  if (t.level === "unsatisfied") return { tone: "bad", text: `${detail}. Replace token, on a token's own line below, stores a new one and keeps its ticks.` };
+  const cap = s => s[0].toUpperCase() + s.slice(1);
+  const detail = cap(t.detail);
+  if (t.level === "unsatisfied") {
+    const fix = String(t.fix || "").trim().replace(/\.$/, "");
+    return { tone: "bad", text: fix ? `${detail}. ${cap(fix)}.` : `${detail}.` };
+  }
   if (t.level === "unknown") return { tone: "wait", text: `${detail}.` };
   return { tone: "ok", text: `Expiry: ${t.detail}.` };
 }
@@ -2681,6 +2687,9 @@ const INBOX_KINDS = {
   // CI on a repository's default branch (`crate::ci`): red at a commit. CI skein cannot read is no
   // row (SKEIN-1920); the repository's page says it.
   "ci": "CI failed",
+  // A request queue the server could not read (`queue::unread_rows`, SKEIN-1567): what is waiting
+  // in it is missing from this list, so it is said here rather than read as nothing waiting.
+  "unread": "Could not read",
 };
 
 // The rows that are the owner's to answer, in the server's order, each made an item.
@@ -2712,23 +2721,25 @@ function inboxItems(rows) {
     }
     const identity = r.source === "setup" && inboxIdentityQuestion(r);
     if (r.source !== "setup" && r.source !== "box" && !r.name) continue;
-    // A CI row is about a repository, not a box: its name is the repository's `owner/name`.
+    // A CI row is about a repository, not a box: its name is the repository's `owner/name`. An
+    // unread row is about the queues it names, which are its name.
     const ci = r.source === "ci";
+    const unread = r.source === "unread";
     out.push({
       key: inboxKeyOf(r),
       source: r.source,
       tag: identity ? "Choose an identity" : tag,
       // A question is not a fault, so it is not drawn as one.
-      bad: (r.source === "setup" && !identity) || ci,
-      box: r.source === "setup" || ci ? "" : r.name,
-      check: r.source === "setup" ? (identity ? "GitHub identity" : r.name) : ci ? r.name : "",
+      bad: (r.source === "setup" && !identity) || ci || unread,
+      box: r.source === "setup" || ci || unread ? "" : r.name,
+      check: r.source === "setup" ? (identity ? "GitHub identity" : r.name) : ci || unread ? r.name : "",
       // Where the failing job is on GitHub, when GitHub said.
       link: ci && /^https:\/\/github\.com\//.test(r.url || "") ? r.url : "",
       repo: r.repo || "",
       // A failed check's headline is its diagnosis, which the report writes as a clause under the
       // check's label; here it stands on its own, so it is closed as a sentence. Its fix is not
       // touched: it is often a command, and a command with a full stop after it is not one.
-      text: r.source === "setup" || ci ? inboxSentence(r.headline || "") : (r.headline || r.state || ""),
+      text: r.source === "setup" || ci || unread ? inboxSentence(r.headline || "") : (r.headline || r.state || ""),
       why: r.why || "",
       fix: r.fix || "",
       // What leaving a failed check costs (`HealthCheck::if_declined`, SKEIN-1839), drawn under

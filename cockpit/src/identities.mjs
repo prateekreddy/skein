@@ -556,13 +556,19 @@ export function idnProbe(list) {
 
 // The expiry sentence, from the health report's own reading (`token_expiry`): a deadline inside
 // the week is a warning, a reading that could not be taken says so, and a pass says the nearest
-// deadline. The report's recipe (`renew_recipe`) is not repeated: it says to press Replace token on
-// the token's own line of this page, which here is said more shortly, as "below".
+// deadline. A warning carries the report's own recipe (`renew_recipe`, the check's `fix`), because
+// where a token is replaced depends on which one it is: a write token on its own line below, the
+// read-only token in its own section, `$GH_TOKEN` and a gh login not on this page at all. One
+// sentence for all of them sent three of the four to a Replace token that does not hold them.
 export function idnExpiry(health) {
   const t = health && health.token_expiry;
   if (!t || !t.detail) return { tone: "dim", text: "" };
-  const detail = t.detail[0].toUpperCase() + t.detail.slice(1);
-  if (t.level === "unsatisfied") return { tone: "bad", text: `${detail}. Replace token, on a token's own line below, stores a new one and keeps its ticks.` };
+  const cap = s => s[0].toUpperCase() + s.slice(1);
+  const detail = cap(t.detail);
+  if (t.level === "unsatisfied") {
+    const fix = String(t.fix || "").trim().replace(/\.$/, "");
+    return { tone: "bad", text: fix ? `${detail}. ${cap(fix)}.` : `${detail}.` };
+  }
   if (t.level === "unknown") return { tone: "wait", text: `${detail}.` };
   return { tone: "ok", text: `Expiry: ${t.detail}.` };
 }

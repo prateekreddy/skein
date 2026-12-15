@@ -586,7 +586,7 @@ fn settle_with(alive: impl FnOnce() -> Option<bool>) {
             f,
             "\nskein: the update stopped without finishing — its {SESSION} session is gone and it \
              never recorded an exit status, so whatever ended it did not come from the build. \
-             Press Update again."
+             Press Update skein again."
         );
     }
     // Last, as on every other path, and non-zero because this did not succeed.

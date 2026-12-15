@@ -268,7 +268,7 @@ fn add_repo_with_token_with(
         Err(why) => {
             return Err(format!(
                 "{source} was cloned, but the token could not be saved for it ({why}), so the \
-                 repo was not added. Press Add again: the clone is kept, so the retry is quick."
+                 repo was not added. Add it again: the clone is kept, so the retry is quick."
             ))
         }
     }
@@ -1032,7 +1032,7 @@ mod tests {
         assert!(
             why.contains(
                 "Give one of your identities a fine-grained token that covers acme/private, with \
-                 Contents read and write, under Settings → GitHub identities, and press Add again."
+                 Contents read and write, under Settings → GitHub identities, and add it again."
             ),
             "the refusal does not name the next step: {why}"
         );

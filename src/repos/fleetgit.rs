@@ -314,8 +314,8 @@ pub(super) fn git_refusal(doing: &str, stderr: &str, auth: &FleetGit) -> String 
         };
         return format!(
             "{doing}: {account}. Give one of your identities a fine-grained token that covers \
-             {slug}, with Contents read and write, under Settings → GitHub identities, and press \
-             Add again. git said: {stderr}"
+             {slug}, with Contents read and write, under Settings → GitHub identities, and add it \
+             again. git said: {stderr}"
         );
     }
     let account = match (&auth.slug, &auth.sent) {

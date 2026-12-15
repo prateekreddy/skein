@@ -61,7 +61,7 @@ export function boxEngineState(box, now) {
     const why = String((box && box.failure) || "").trim();
     return {
       word: "failed to start", tone: "attn",
-      detail: why || "skein kept no reason. Its Shell tab, or restarting it, will say more.",
+      detail: why || "skein kept no reason. Its Shell tab may say more.",
       step: st ? `Stopped at step ${st.number} of ${st.of}: ${st.doing || st.step}` : "",
       todo: String((st && st.what_to_do) || "").trim(),
       note: "failed", doing: why || "Failed to start", group: "error",
