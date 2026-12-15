@@ -13,6 +13,14 @@
 //! envelope skein cannot read, or that its kind's reader will not take, is refused with a reason,
 //! kept beside the copy as `<id>.refused`. Every other copy is its kind's to answer.
 //!
+//! A box takes a request back, or replaces it, with another envelope, never by deleting or
+//! rewriting the file (slice 4, §4 of the design): a `withdraw` naming it in `withdraws`, or a new
+//! request naming it in `supersedes`. When the kind's judge says that envelope ends the one it
+//! names, the end is kept beside that request's copy ([`ended`]), under the same lock a decision is
+//! written under ([`with_requests_lock`]), so of a decision and an end only the first is written. A
+//! rewrite under an id already copied is read once more only to tell the box it changes nothing
+//! ([`Pass::rewritten`], SKEIN-1907).
+//!
 //! This module knows envelopes and nothing of any kind: what a question must hold, and what it is
 //! answered, is `asks`'s ([`copy_box`] takes the judge), which keeps this one out of the modules
 //! that kinds depend on.
