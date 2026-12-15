@@ -18,6 +18,15 @@ inputs (`TRY_BINARY`, `TRY_FILTER`, `TRY_EXACT`, `TRY_REPEATS`, `TRY_EXPECT` in 
     repeats = 3                         # 1 to 200
     expect  = "pass"                    # or "fail": every run must fail ON A TEST, not a build or skip
 
+or, for one of the cockpit's node unit tests (the `cockpit-tests` gate, SKEIN-1930), `node` in place
+of `binary`, and `filter` optional:
+
+    node    = "cockpit/test/ago.test.mjs"  # one file of the gate's `cockpit/test/*.test.mjs`
+    filter  = "is not `just now`"       # optional: `node --test --test-name-pattern`, a regex
+    exact   = true                      # optional: the filter is one test's whole name, not a regex
+    repeats = 3
+    expect  = "fail"
+
 **A run's verdict is its exit status.** Output is read for one thing only: whether a failed run was a
 skip. The runs are made under `$SKEIN_TESTS_NO_SKIP`, so a guard that would have quietly returned
 panics instead, naming itself (`SKIPPED at …`, tests/common/mod.rs and src/testutil.rs). A skip is
@@ -27,6 +36,14 @@ then neither a pass nor the failure a sabotage is meant to cause, so it satisfie
 test runs zero tests and exits 0; three of those would read "3 of 3 passed". So the filter is listed
 first, and a list with no test in it, or with an `#[ignore]`d one (which would also run as nothing),
 stops the job before any run.
+
+**A node run is judged the same way, from its TAP.** `node --test` has no `--list`, and it reports a
+file that ran no test of its own as one passing test named by the file's path — a pattern that
+matched nothing — or one failing test of that name — a file that failed to load, node's build
+error. So each run is read: a run whose only result is the file itself is refused (nothing matched)
+or counted as `broken` (the file would not load), neither of which satisfies either `expect`; a
+skipped or todo test is a skip; and a failure is a run that exited non-zero with a failing test in
+it. The runner's node is the `check` job's, `actions/setup-node` at the same major.
 """
 
 import ctypes
@@ -124,12 +141,20 @@ def read_request():
 
 
 def check(source, req):
-    known = {"binary", "filter", "exact", "repeats", "expect"}
+    known = {"binary", "node", "filter", "exact", "repeats", "expect"}
     extra = sorted(set(req) - known)
     if extra:
         die(f"{source} has keys this does not read: {', '.join(extra)} (it reads {', '.join(sorted(known))})")
     binary = str(req.get("binary", "")).strip()
-    if binary in ("lib", "--lib"):
+    node = str(req.get("node", "")).strip()
+    if binary and node:
+        die(f"{source} names both binary = {binary!r} and node = {node!r}: one test, so one of them")
+    if node:
+        if not re.fullmatch(r"cockpit/test/[A-Za-z0-9_.-]+\.test\.mjs", node) or not os.path.isfile(node):
+            die(f"node = {node!r}: give one existing file of the cockpit-tests gate, e.g. \"cockpit/test/ago.test.mjs\"")
+        cargo = []
+        binary = node
+    elif binary in ("lib", "--lib"):
         cargo = ["--lib"]
         binary = "lib"
     elif re.fullmatch(r"[a-z0-9_]+", binary):
@@ -139,11 +164,15 @@ def check(source, req):
     else:
         die(f"binary = {binary!r}: give \"lib\", or a tests/ binary's name such as \"cli_add_local\"")
     flt = str(req.get("filter", "")).strip()
-    if not flt or flt.startswith("-"):
+    if node and not flt:
+        pass  # the whole file, as the gate runs it
+    elif not flt or flt.startswith("-"):
         die(f"filter = {flt!r}: give a test name or part of one, not empty and not a flag")
     exact = req.get("exact", False)
     if not isinstance(exact, bool):
         die(f"exact = {exact!r}: true or false")
+    if exact and not flt:
+        die("exact = true with no filter: there is no name for it to make exact")
     try:
         repeats = int(req.get("repeats", ""))
     except (TypeError, ValueError):
@@ -153,7 +182,19 @@ def check(source, req):
     expect = str(req.get("expect", "")).strip()
     if expect not in ("pass", "fail"):
         die(f"expect = {expect!r}: \"pass\" or \"fail\"")
-    return {"binary": binary, "cargo": cargo, "filter": flt, "exact": exact, "repeats": repeats, "expect": expect}
+    kind = "node" if node else "cargo"
+    return {"kind": kind, "binary": binary, "cargo": cargo, "filter": flt, "exact": exact, "repeats": repeats, "expect": expect}
+
+
+def node_cmd(plan):
+    """The gate's own command, `node --test <file>`, narrowed to one file and, if asked, one name.
+    TAP because it is what a run is judged from; `exact` anchors and escapes the name, since
+    `--test-name-pattern` is a regular expression and test names here hold backticks and brackets."""
+    cmd = ["node", "--test", "--test-reporter=tap"]
+    if plan["filter"]:
+        pat = f"^{re.escape(plan['filter'])}$" if plan["exact"] else plan["filter"]
+        cmd.append(f"--test-name-pattern={pat}")
+    return cmd + [plan["binary"]]
 
 
 def do_plan():
@@ -161,7 +202,14 @@ def do_plan():
     plan = check(source, req)
     with open(PLAN, "w") as f:
         json.dump(plan, f)
-    what = f"`cargo test {' '.join(plan['cargo'])} -- {plan['filter']}{' --exact' if plan['exact'] else ''}`"
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a") as f:
+            f.write(f"kind={plan['kind']}\n")
+    if plan["kind"] == "node":
+        what = f"`{' '.join(node_cmd(plan))}`"
+    else:
+        what = f"`cargo test {' '.join(plan['cargo'])} -- {plan['filter']}{' --exact' if plan['exact'] else ''}`"
     print(f"from {source}: {what}, {plan['repeats']} time(s), expecting every run to {plan['expect']}")
     summary(f"### The request, from {source}\n\n{what}, **{plan['repeats']}** time(s), expecting every run to **{plan['expect']}**.\n")
 
@@ -185,6 +233,34 @@ def listed(plan, *extra):
     return [line[: -len(": test")] for line in out.stdout.splitlines() if line.endswith(": test")]
 
 
+TAP_RESULT = re.compile(r"(?m)^(not ok|ok) \d+ - (.*?)(?: # (?:SKIP|TODO)\b.*)?$")
+TAP_COUNT = re.compile(r"(?m)^# (tests|pass|fail|cancelled|skipped|todo) (\d+)$")
+
+
+def tap_unescape(name):
+    return re.sub(r"\\(.)", r"\1", name)
+
+
+def node_judge(plan, got, text):
+    """One node run's kind, and the names of the tests it ran, from its TAP. Only the top level is
+    read (TAP nests a subtest by indenting it): the names a run reports are its tests or suites."""
+    results = [(m.group(1), tap_unescape(m.group(2))) for m in TAP_RESULT.finditer(text)]
+    count = {k: int(v) for k, v in TAP_COUNT.findall(text)}
+    names = [name for _, name in results]
+    if results and all(name == plan["binary"] for _, name in results):
+        # No test of the file's own reported: node stands the file in for one.
+        return ("broken" if any(ok == "not ok" for ok, _ in results) else "empty"), []
+    if not results or "tests" not in count:
+        return ("empty" if got == 0 else "broken"), []
+    if count.get("skipped", 0) or count.get("todo", 0):
+        return "skipped", names
+    if got == 0:
+        return "passed", names
+    if count.get("fail", 0):
+        return "failed", names
+    return "broken", names
+
+
 def fence(text):
     return "````text\n" + text.replace("````", "` ```") + "\n````"
 
@@ -192,27 +268,40 @@ def fence(text):
 def do_run():
     with open(PLAN) as f:
         plan = json.load(f)
-    names = listed(plan)
-    if not names:
-        die(f"the filter {plan['filter']!r} names no test in {plan['binary']}, so every run would pass having run nothing")
-    ignored = listed(plan, "--ignored")
-    if ignored:
-        die(f"the filter names #[ignore]d tests, which a run skips and reports as ok: {', '.join(ignored)}")
-    print(f"the filter names {len(names)} test(s): {', '.join(names)}")
+    node = plan.get("kind") == "node"
+    if node:
+        names = []  # node has no --list: the first run's TAP says what the filter named
+        cmd = node_cmd(plan)
+    else:
+        names = listed(plan)
+        if not names:
+            die(f"the filter {plan['filter']!r} names no test in {plan['binary']}, so every run would pass having run nothing")
+        ignored = listed(plan, "--ignored")
+        if ignored:
+            die(f"the filter names #[ignore]d tests, which a run skips and reports as ok: {', '.join(ignored)}")
+        print(f"the filter names {len(names)} test(s): {', '.join(names)}")
+        cmd = ["cargo", "test", "--locked", *plan["cargo"], "--", *test_args(plan)]
 
     os.makedirs(LOGS, exist_ok=True)
     env = dict(os.environ, SKEIN_TESTS_NO_SKIP="1")
-    cmd = ["cargo", "test", "--locked", *plan["cargo"], "--", *test_args(plan)]
     runs = []  # (number, kind, exit status, log path)
     for n in range(1, plan["repeats"] + 1):
         log = os.path.join(LOGS, f"run-{n:03}.log")
         with open(log, "w") as f:
             got = subprocess.run(cmd, env=env, stdout=f, stderr=subprocess.STDOUT).returncode
-        if got == 0:
+        with open(log, errors="replace") as f:
+            text = f.read()
+        if node:
+            kind, ran = node_judge(plan, got, text)
+            if kind == "empty":
+                sys.stdout.write(text)
+                what = f"the filter {plan['filter']!r}" if plan["filter"] else "the file"
+                die(f"{what} names no test in {plan['binary']}, so every run would pass having run nothing")
+            names = names or ran
+        elif got == 0:
             kind = "passed"
         else:
-            with open(log, errors="replace") as f:
-                kind = "skipped" if SKIP_LINE.search(f.read()) else "failed"
+            kind = "skipped" if SKIP_LINE.search(text) else "failed"
         runs.append((n, kind, got, log))
         print(f"::group::run {n} of {plan['repeats']}: {kind} (exit {got})")
         with open(log, errors="replace") as f:
@@ -220,7 +309,7 @@ def do_run():
         print("::endgroup::")
         sys.stdout.flush()
 
-    count = {k: sum(1 for r in runs if r[1] == k) for k in ("passed", "failed", "skipped")}
+    count = {k: sum(1 for r in runs if r[1] == k) for k in ("passed", "failed", "skipped", "broken")}
     total = len(runs)
     if plan["expect"] == "pass":
         ok = count["passed"] == total
@@ -234,7 +323,12 @@ def do_run():
         head,
         "",
         f"{tests} in `{plan['binary']}`: {count['passed']} passed, {count['failed']} failed, "
-        f"{count['skipped']} skipped (a skip is a `SKIPPED at` panic under `$SKEIN_TESTS_NO_SKIP`).",
+        f"{count['skipped']} skipped"
+        + (
+            f", {count['broken']} broken (a skipped or todo test is a skip; broken is a file that would not load, or a non-zero exit with no failing test)."
+            if node
+            else " (a skip is a `SKIPPED at` panic under `$SKEIN_TESTS_NO_SKIP`)."
+        ),
         "",
         f"**{verdict}.** Every run's log is in this run's `try-logs` artifact.",
         "",
