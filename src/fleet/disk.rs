@@ -286,6 +286,12 @@ fn installed_substrate_dirs() -> std::collections::BTreeSet<String> {
         // The fleet's agent CLI and Rust toolchain versions (SKEIN-1372).
         super::depot::depot_dir(),
         crate::gitgate::gitgate_dir(),
+        // Each build of skein, and the two links that name the current and previous one
+        // (SKEIN-1557). The links resolve to directories, so they are listed here too: missed, a
+        // sweep would offer to remove the link the doorway starts the cockpit through.
+        releases_dir(),
+        current_release_link(),
+        previous_release_link(),
         // A box's questions for its owner (SKEIN-1061), the third request queue.
         crate::asks::asks_dir(),
         // A box's heavy jobs (SKEIN-1388), the fourth request queue.
@@ -1554,6 +1560,8 @@ mod tests {
         "asks",
         // The fleet's Playwright browsers (SKEIN-1341).
         "browsers",
+        // The link naming the build the doorway starts (SKEIN-1557).
+        "current",
         // The fleet's agent CLI and Rust toolchain versions (SKEIN-1372).
         "depot",
         "detached",
@@ -1562,7 +1570,10 @@ mod tests {
         "jobs",
         "plugin",
         "plugin-turn-state",
+        // The link naming the build before it, and each build's own directory (SKEIN-1557).
+        "previous",
         "private",
+        "releases",
         "src",
         "substrate",
         "toolchain",
@@ -2700,6 +2711,7 @@ mod tests {
             "fleet-size",
             "git-credential-skein",
             "receive-mode",
+            "release-state",
             "review-github.token",
             "server-doorway.py",
             "server.door",

@@ -16,6 +16,22 @@ pub fn server_path() -> String {
     format!("{}/.skein/skein-server", fleet_root())
 }
 
+/// Where each build is installed, one directory per build (SKEIN-1557, TARGET.md outcome 1b).
+/// [`server_path`] and [`skein_cli_path`] are links into the one [`current_release_link`] names.
+pub fn releases_dir() -> String {
+    format!("{}/.skein/releases", fleet_root())
+}
+
+/// The link naming the release the doorway starts.
+pub fn current_release_link() -> String {
+    format!("{}/.skein/current", fleet_root())
+}
+
+/// The link naming the release the doorway starts instead when the current one never answers.
+pub fn previous_release_link() -> String {
+    format!("{}/.skein/previous", fleet_root())
+}
+
 /// Where `bootstrap.sh` records the memory and CPUs somebody stated at install.
 pub fn fleet_size_path() -> String {
     format!("{}/.skein/fleet-size", fleet_root())
@@ -1142,7 +1158,11 @@ mod tests {
         // the volume discovery has always used `awk` — but that ran after the build, so a run that
         // stopped at `build` never reached it. The gate runs before the toolchain, which is what
         // makes them part of what the image must already have.
-        for name in ["bash", "mkdir", "cp", "mv", "chmod", "sleep", "awk", "sed"] {
+        // `rm`, `ln` and `readlink` joined it with releases (SKEIN-1557): coreutils, the package
+        // `cp` and `mv` come from, so no image that has those lacks them.
+        for name in [
+            "bash", "mkdir", "cp", "mv", "chmod", "sleep", "awk", "sed", "rm", "ln", "readlink",
+        ] {
             std::os::unix::fs::symlink(real(name), sys.join(name)).unwrap();
         }
         let path = format!("{}:{}", bin.display(), sys.display());
@@ -1592,6 +1612,8 @@ mod tests {
         // message. All base-image programs, none of them stubbable without testing the stub.
         for name in [
             "bash", "mkdir", "cp", "mv", "chmod", "sleep", "awk", "sort", "grep", "sed", "cat",
+            // With releases (SKEIN-1557); coreutils, beside `cp` and `mv`.
+            "rm", "ln", "readlink",
         ] {
             std::os::unix::fs::symlink(real(name), sys.join(name)).unwrap();
         }

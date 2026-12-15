@@ -1139,7 +1139,7 @@ which needs a requirement rather than an inference:
   refused, it serves nothing but the reason, on every path, rather than starting normally. "In-fleet"
   is read off one signal, `SKEIN_LISTEN_INHERITED_ONLY=1` (`src/doorway.rs:64`) — not
   `SKEIN_IN_FLEET`, dead since SKEIN-643 and present in this tree only as comments. `spawn` in
-  `src/server-doorway.py:218` sets it on the server's environment at the `exec` that hands the
+  `src/server-doorway.py:242` sets it on the server's environment at the `exec` that hands the
   listening descriptor down, and nothing else in the tree writes it. A box cannot forge it either
   way: an environment is written only by whoever execs the process, the cockpit is exec'd by the
   doorway inside the sandbox, and no box execs the cockpit — so there is nothing a box can set to
