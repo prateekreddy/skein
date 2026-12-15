@@ -2500,7 +2500,7 @@ SKEIN_ANCESTOR_MOUNTS
   [ -d "$private" ] && binds+=(--tmpfs "$private")
   unset private
 
-  # --- the three drop-boxes a box may WRITE into, inside the read-only `.skein` -----------------
+  # --- the six drop-boxes a box may WRITE into, inside the read-only `.skein` -------------------
   #
   # Read-only `.skein` is right for everything in it except the one thing a box is supposed to put
   # there: a request for its owner to approve. `--request-package` (which the sudo shim calls on
@@ -2532,8 +2532,12 @@ SKEIN_ANCESTOR_MOUNTS
   # uid, `substrate.rs` says at length that this gate is a chokepoint and not a wall, and collapsing
   # a repeated ask across boxes needs the read.
   #
-  # The third queue, `asks`, is a box's questions for its owner (the `skein_ask_person` tool in the
-  # box plugin, SKEIN-1061), bound the same way for the same reason: the directory is who asked.
+  # The other four are bound the same way for the same reason: the directory is who asked. `asks`
+  # holds a box's permission prompts and rule asks, and the questions of a box started before it
+  # had an outbox (SKEIN-1061, SKEIN-1517); `jobs` is `skein-job`'s queue for a slot. `ports`
+  # (`skein-port`, SKEIN-1880) and `claims` (`skein-claim`, SKEIN-1873) are not asks at all: skein
+  # never reads them, and the boxes read each other's, which is why each box's must be its own to
+  # write and every other box's readable.
   #
   # What a box gains is exactly the ability to ask, which is what the cockpit's approval panels were
   # built for. It gains no ability to answer: the grants, the decisions and the package manifest all
