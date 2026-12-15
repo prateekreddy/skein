@@ -127,18 +127,26 @@ finds, so starting twice is not doing it twice.
 
 ### 2.5 Reconciler
 
-A reconciler compares what is with what should be, and closes the gap. skein has no registry of them:
-each is a loop `skein-server` starts in `src/bin/skein-server/main.rs`.
+A reconciler compares what is with what should be, and closes the gap. `reconcile::Reconciler` is
+one: a name, what it keeps, the wait between passes, and one pass, which returns what it closed or
+why it could not. `reconcile::start` runs each on a task of its own and records every pass in the
+server's `reconcile::Registry`: last start and end, `ok` or `failed`, the reason, what was closed,
+and failures in a row. A pass that errs or panics is recorded and the next one runs; nothing a pass
+does ends its loop. `GET /api/reconcilers` lists every registered reconciler with that status, so an
+unattended job's last run and result are in one place rather than in the server's log
+(`src/bin/skein-server/reconcilers.rs`). Three loops are on it so far, `logins`, `browsers` and
+`pairs`; the rest are still started one by one in `src/bin/skein-server/main.rs`, and each moves by
+implementing the trait.
 
 | loop | keeps |
 |---|---|
 | `inbox::watch_outboxes` | every outbox copied, each new request answered `received` or `refused` |
 | `inbox::watch_inboxes` | every inbox holding every answer skein's records hold |
 | `substrate::watch_grants` | every granted package installed |
-| `fleet::heal_logins`, each minute | a working agent login in every place that has none |
+| `logins` (`fleet::heal_logins`), each minute, registered | a working agent login in every place that has none |
 | the token refresher, every twenty minutes | each running box's GitHub write token ahead of its expiry, and each stored token's reach and expiry |
-| `gitgate::answer_by_pairs`, every thirty seconds | a write request a standing pair grant covers, granted |
-| `fleet::browsers::serve`, every thirty seconds | a box's browser request fetched or refused |
+| `pairs` (`gitgate::answer_by_pairs`), every thirty seconds, registered | a write request a standing pair grant covers, granted |
+| `browsers` (`fleet::browsers::serve`), every thirty seconds, registered | a box's browser request fetched or refused |
 | `jobs::watch_jobs` | the fleet's heavy-work queue |
 | `announce::watch_fleet_disk`, `resource_signal::watch_box_resources` | the fleet's disk and each box's resource file |
 | `fleet::watch_unowned` | containers no box owns reported, empty cgroups removed |

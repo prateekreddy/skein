@@ -1612,6 +1612,50 @@ fn the_roll_back_route_refuses_a_server_no_doorway_started_and_moves_nothing() {
     );
 }
 
+/// **The server lists every reconciler it runs, with its last run and result** (SKEIN-1516,
+/// SKEIN-1523): `/api/reconcilers` names `logins`, `browsers` and `pairs`, each with what it keeps
+/// and its period, and `logins`, whose first pass runs at start, comes to show a pass that ended,
+/// `ok` or `failed` with its reason.
+///
+/// What would make it fail: the route not registered; one of the three loops started outside the
+/// registry, so the list lacks it; or a pass not recorded (no `last` ever).
+#[test]
+fn the_server_lists_each_reconciler_with_its_last_run() {
+    let home = token_home("reconcilers");
+    let (child, addr) = serving_alone(&home);
+    let _kid = Kid(child);
+    let mut body = String::new();
+    let mut listed = serde_json::Value::Null;
+    for _ in 0..100 {
+        let (st, got) = http_get(&addr, "/api/reconcilers");
+        assert_eq!(st, 200, "/api/reconcilers is not a route: {got}");
+        body = got;
+        listed =
+            serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("{}")).unwrap_or_default();
+        let logins = listed["reconcilers"]
+            .as_array()
+            .and_then(|r| r.iter().find(|r| r["name"] == "logins"));
+        if logins.is_some_and(|l| l["last"].is_string()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let names: Vec<&str> = listed["reconcilers"]
+        .as_array()
+        .map(|r| r.iter().filter_map(|r| r["name"].as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(names, ["logins", "browsers", "pairs"], "{body}");
+    let logins = &listed["reconcilers"][0];
+    assert!(
+        logins["keeps"].as_str().is_some_and(|k| !k.is_empty())
+            && logins["every_secs"] == 60
+            && logins["runs"].as_u64().is_some_and(|n| n >= 1)
+            && logins["last_ended"].is_string()
+            && (logins["last"] == "ok" || logins["error"].is_string()),
+        "the logins reconciler does not show its last run and result: {logins}"
+    );
+}
+
 /// **There is one way to change which Claude Code a box runs, and the in-place one is gone from
 /// both doors** (SKEIN-1655, SKEIN-1382). `POST /api/update-agents` npm-installed the agent CLI into
 /// the prefix every box runs from; it answers as a route that never existed did, while the same
