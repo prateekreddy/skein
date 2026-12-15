@@ -344,6 +344,8 @@ fn installed_substrate_dirs() -> std::collections::BTreeSet<String> {
         previous_release_link(),
         // A box's questions for its owner (SKEIN-1061), the third request queue.
         crate::asks::asks_dir(),
+        // Every box's outbox (SKEIN-1517).
+        crate::outbox::outbox_dir(),
         // A box's heavy jobs (SKEIN-1388), the fourth request queue.
         crate::jobs::jobs_dir(),
         // A box's port claims (SKEIN-1880), the fifth.
@@ -517,6 +519,9 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 ///   [`crate::jobs::box_requests_dir`], [`crate::ports::box_requests_dir`] and
 ///   [`crate::claims::box_requests_dir`] rather than spelled again here, so there is one path per
 ///   queue and not two.
+/// * the box's **outbox** ([`crate::outbox::box_outbox_dir`]) and skein's copies of what it filed
+///   there ([`crate::outbox::copies_dir`], SKEIN-1517): a box re-created under the name would
+///   otherwise find the old box's waiting questions in front of the owner as its own.
 ///
 /// * the box's **`git-tokens/`** inside [`box_state`] (SKEIN-1242): the credentials the host
 ///   minted for it, one per repository. Nothing reads them once the box is gone, and on the owner's
@@ -535,6 +540,8 @@ fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
         std::path::PathBuf::from(crate::jobs::box_requests_dir(name)),
         std::path::PathBuf::from(crate::ports::box_requests_dir(name)),
         std::path::PathBuf::from(crate::claims::box_requests_dir(name)),
+        std::path::PathBuf::from(crate::outbox::box_outbox_dir(name)),
+        crate::outbox::copies_dir(name),
     ]
 }
 

@@ -35,8 +35,10 @@
 #
 #   skein_request_package  `box-session.sh --request-package`, the path the sudo shim takes.
 #   skein_request_write    `box-session.sh --request-write`, the path the git shim takes.
-#   skein_ask_person       one file in `<fleet root>/.skein/asks/requests/<box>/`, a question for the
-#                          fleet's owner, answered from the cockpit into the box's inbox.
+#   skein_ask_person       one `question` envelope in `<fleet root>/.skein/outbox/<box>/`, a question
+#                          for the fleet's owner, answered from the cockpit into the box's inbox
+#                          (SKEIN-1517). A box started before the outbox existed files into
+#                          `.skein/asks/requests/<box>/`, which skein moves into the outbox.
 #   skein_request_disk     one file, `disk-allowance`, in the box's own package drop-box: a bigger
 #                          disk allowance and why. One per box, so a new ask replaces the old one;
 #                          the owner approves or denies it in the cockpit (`src/diskask.rs`).
@@ -1572,7 +1574,7 @@ STATES = {
     "package": ("granted", "denied", "installed", "not-installed"),
     "write": ("granted", "denied", "revoked"),
     "disk": ("approved", "denied"),
-    "question": ("answered", "dismissed"),
+    "question": ("received", "answered", "dismissed", "refused"),
 }
 
 
@@ -1593,8 +1595,11 @@ def answer_for(queue, request_id, answers):
         if state not in STATES.get(queue, ()):
             continue
         if queue == "question":
-            if state == "dismissed":
-                return a, "dismissed", None
+            if state in ("dismissed", "received"):
+                return a, state, None
+            if state == "refused":
+                why = f.get("why")
+                return a, "refused", why if isinstance(why, str) else None
             said = f.get("said")
             if not isinstance(said, str):
                 continue
@@ -1618,17 +1623,26 @@ def own_queue(queue):
     return os.path.join(fleet, ".skein", queue, "requests", box)
 
 
-def waiting_in(kind, queue, answers):
-    """The ids of this box's requests in one queue that nobody has answered, oldest first.
+def own_outbox():
+    """This box's outbox (SKEIN-1517), or None when `$SKEIN_BOX` is not a box name.
 
-    Answered is the inbox's word, never the file's, as in `requests` below.
+    As for `own_queue`, the name only chooses the directory. The launcher hides every other box's
+    outbox and binds this one alone writable, so a name that is not this box's finds nothing there.
     """
-    d = own_queue(queue)
+    box = os.environ.get("SKEIN_BOX", "")
+    if not BOX_NAME.match(box) or ".." in box:
+        return None
+    fleet = os.environ.get("SKEIN_FLEET_ROOT") or "/boxes"
+    return os.path.join(fleet, ".skein", "outbox", box)
+
+
+def read_dir_json(d):
+    """Each `*.json` file in `d` that holds one JSON object, as (file name, object), by name."""
     try:
         names = sorted(os.listdir(d)) if d else []
     except OSError:
         return []
-    rows = []
+    out = []
     for name in names:
         if not name.endswith(".json") or name.startswith("."):
             continue
@@ -1637,10 +1651,44 @@ def waiting_in(kind, queue, answers):
                 r = json.load(f)
         except (OSError, ValueError):
             continue
-        if not isinstance(r, dict):
-            continue
+        if isinstance(r, dict):
+            out.append((name, r))
+    return out
+
+
+def own_requests(kind, queue):
+    """This box's requests of one kind, as (id, request), each request carrying `asked`.
+
+    A question is an envelope in the box's outbox, read here in the old drop-box's shape, and also
+    any question still in the old drop-box: a box started before the outbox existed files there,
+    and skein moves those into the outbox within seconds.
+    """
+    rows = []
+    seen = set()
+    if kind == "question":
+        for name, env in read_dir_json(own_outbox()):
+            if env.get("kind") != "question":
+                continue
+            body = env.get("body") if isinstance(env.get("body"), dict) else {}
+            rid = str(env.get("id") or name[: -len(".json")])
+            seen.add(rid)
+            rows.append((rid, dict(body, id=rid, asked=str(env.get("at", "")))))
+    for name, r in read_dir_json(own_queue(queue)):
         rid = str(r.get("id") or name[: -len(".json")])
-        if answer_for(kind, rid, answers)[0] is None:
+        if rid not in seen:
+            rows.append((rid, r))
+    return rows
+
+
+def waiting_in(kind, queue, answers):
+    """The ids of this box's requests in one queue that nobody has answered, oldest first.
+
+    Answered is the inbox's word, never the file's, as in `requests` below. A question skein has
+    `received` still waits; one it `refused` holds no slot.
+    """
+    rows = []
+    for rid, r in own_requests(kind, queue):
+        if answer_for(kind, rid, answers)[1] in (None, "received"):
             rows.append((str(r.get("asked", "")), rid))
     return [rid for _, rid in sorted(rows)]
 
@@ -1668,22 +1716,7 @@ def requests(_args):
     answers = inbox_answers()
     out = []
     for kind, queue, fields in QUEUES:
-        d = os.path.join(fleet, ".skein", queue, "requests", box)
-        try:
-            names = sorted(os.listdir(d))
-        except OSError:
-            continue
-        for name in names:
-            if not name.endswith(".json") or name.startswith("."):
-                continue
-            try:
-                with open(os.path.join(d, name), encoding="utf-8") as f:
-                    r = json.load(f)
-            except (OSError, ValueError):
-                continue
-            if not isinstance(r, dict):
-                continue
-            rid = str(r.get("id") or name[: -len(".json")])
+        for rid, r in own_requests(kind, queue):
             row = {"queue": kind, "id": rid, "asked": str(r.get("asked", ""))}
             for field in fields:
                 if field in r:
@@ -1691,11 +1724,18 @@ def requests(_args):
             # **Never `r["state"]`.** The box wrote this file and can write `granted` into it; the
             # only answer is one found in the inbox, which it cannot write.
             answer, decision, why = answer_for(kind, rid, answers)
+            # A question skein has `received` still waits for the owner, and is listed as waiting,
+            # which is what the band and the compaction keeper count; `received` says skein has it.
+            if decision == "received":
+                row["received"] = True
+                decision = None
             row["state"] = decision or "waiting"
             row["answer"] = answer
             if kind == "write" and decision == "granted":
                 row.update(write_access_now(r.get("repo")))
-            if why is not None and kind == "question":
+            if why is not None and kind == "question" and decision == "refused":
+                row["why"] = why
+            elif why is not None and kind == "question":
                 row["answered"] = why
                 if answer.get("late"):
                     row["late"] = True
@@ -2019,20 +2059,28 @@ def ask_person(args):
             "skein: a question is at most 2 KB and this one is %s KB. Shorten it and ask again." % kb(size),
         )
     d = own_queue("asks")
-    if d is None:
+    outbox = own_outbox()
+    if d is None or outbox is None:
         return {"error": "no-box-name"}
     refused = at_cap("question", "asks")
     if refused is not None:
         return refused
-    # The launcher made this directory outside the box and bound it in; in a box it exists already.
-    # Writability is asked, not assumed, for `request_package`'s reason: `makedirs` succeeds on a
-    # neighbour's directory that exists and is read-only here.
-    try:
-        os.makedirs(d, exist_ok=True)
-    except OSError:
-        pass
-    if not os.access(d, os.W_OK):
-        return {"error": "not-recorded", "queue": d}
+    # The question goes into this box's outbox as an envelope (SKEIN-1517). The launcher made the
+    # outbox outside the box and bound it in, and it is never made here: in a box every outbox but
+    # this one's is hidden under a read-only cover, so one that is not there is a box started before
+    # the outbox existed. Such a box still files into its old drop-box, which skein moves into the
+    # outbox. Writability is asked, not assumed, for `request_package`'s reason: `makedirs` succeeds
+    # on a neighbour's directory that exists and is read-only here.
+    if os.path.isdir(outbox) and os.access(outbox, os.W_OK):
+        d = outbox
+    else:
+        outbox = None
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            pass
+        if not os.access(d, os.W_OK):
+            return {"error": "not-recorded", "queue": d}
     answers = inbox_answers()
     for _ in range(20):
         rid = "q-" + os.urandom(4).hex()
@@ -2040,21 +2088,18 @@ def ask_person(args):
             break
     else:
         return {"error": "not-recorded", "queue": d}
-    body = {
-        "id": rid,
-        "box": os.environ.get("SKEIN_BOX", ""),
-        "question": question,
-        "options": options,
-        "recommended": recommended,
-        "item": item,
-        "asked": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    }
+    asked = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    ask = {"question": question, "options": options, "recommended": recommended, "item": item}
+    if outbox is not None:
+        body = {"schema": 1, "id": rid, "kind": "question", "at": asked, "body": ask}
+    else:
+        body = dict(ask, id=rid, box=os.environ.get("SKEIN_BOX", ""), asked=asked)
     tmp = os.path.join(d, ".tmp." + rid)
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(body, f)
-        # Named only once complete: the cockpit reads this directory, and a half-written ask is a
-        # parse error there rather than a question that arrives a moment later.
+        # Named only once complete: skein reads this directory, and a half-written envelope would
+        # be refused rather than a question that arrives a moment later.
         os.replace(tmp, os.path.join(d, rid + ".json"))
     except OSError:
         try:

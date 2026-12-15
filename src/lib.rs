@@ -52,6 +52,7 @@ pub mod machine;
 pub mod mailbox;
 pub mod memories;
 pub mod operation;
+pub mod outbox;
 pub mod permask;
 pub mod place;
 pub mod ports;

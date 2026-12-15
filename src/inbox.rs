@@ -31,6 +31,7 @@ pub fn recorded(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> {
     all.extend(crate::substrate::recorded_answers(box_name));
     all.extend(crate::gitgate::recorded_answers(box_name));
     all.extend(crate::diskask::recorded_answers(box_name));
+    all.extend(crate::outbox::recorded_answers(box_name));
     all
 }
 

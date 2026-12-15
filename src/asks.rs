@@ -2,11 +2,12 @@
 //! and §4, SKEIN-1061).
 //!
 //! An agent asks with the `skein_ask_person` tool (`src/plugin/bin/skein-mcp`), which writes one
-//! file into the box's own drop-box, `<fleet root>/.skein/asks/requests/<box>/<id>.json`. The
-//! launcher makes that directory outside the box's mount namespace and binds it, alone, read-write
-//! into that box — the `for asking in substrate gitgate asks jobs ports claims` loop in `src/box-session.sh` — so, as
-//! for the package and git-write queues beside it, **the directory is the identity** and every
-//! field in the file is the box's own word.
+//! `question` envelope into the box's own outbox, `<fleet root>/.skein/outbox/<box>/<id>.json`
+//! (SKEIN-1517). The launcher makes that directory outside the box's mount namespace and binds it,
+//! alone, read-write into that box, so **the directory is the identity** and every field in the
+//! envelope is the box's own word. skein copies the envelope once (`crate::outbox`), and this
+//! module reads only that copy. A box started before the outbox existed still writes the old
+//! drop-box, `asks/requests/<box>/`, and `crate::outbox` moves what it finds there into the outbox.
 //!
 //! The owner answers from the cockpit's questions panel. The answer is kept on the **host**, at
 //! [`decision_path`], where no box can write, and delivered into the box's read-only inbox as one
@@ -16,7 +17,8 @@
 //!
 //! **Capped, because the queue is a way to reach a person.** The tool refuses a box's sixth waiting
 //! question; a box that writes files itself instead of using the tool gets no further, because
-//! [`list`] shows at most [`CAP`] waiting questions per box, oldest first. A question — its text
+//! skein refuses a sixth when it copies it, and [`list`] shows at most [`CAP`] waiting questions
+//! per box, oldest first. A question — its text
 //! and its options together — is at most [`MAX_BYTES`], and one over that is not shown at all: the
 //! tool never writes one, so only a box going round it can.
 
@@ -150,8 +152,9 @@ pub enum Reply {
 }
 
 /// A question id: a filename and a path component, so the same whitelist of shapes as the other
-/// two queues' ids (`gitgate::id_is_nameable`). The tool writes `q-` and eight hex digits.
-fn id_is_nameable(id: &str) -> bool {
+/// two queues' ids (`gitgate::id_is_nameable`). The tool writes `q-` and eight hex digits. An
+/// envelope's id in a box's outbox has the same shape (`crate::outbox`).
+pub(crate) fn id_is_nameable(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && !id.starts_with('-')
@@ -235,21 +238,25 @@ fn asks_from(values: Vec<serde_json::Value>) -> Vec<Ask> {
     out
 }
 
-/// The asks the boxes have filed, each stamped with the box whose directory it is in, read by
-/// `boxfile::drop_box`'s rules: a link, a FIFO or an oversized file in a drop-box is never read
-/// (SKEIN-1406). Only `requests/<box>/*.json`: this queue was per box from its first day, so there
-/// is no flat layout to read.
+/// The questions the boxes have filed, each from skein's own copy of its envelope and stamped with
+/// the box whose outbox it came from (`crate::outbox`, SKEIN-1517). Never the box's file: the copy
+/// is what the cockpit draws, so a box that rewrites its file after skein read it changes nothing.
 fn queued() -> Vec<Ask> {
-    asks_from(crate::boxfile::drop_box_objects(
-        std::path::Path::new(&requests_dir()),
-        false,
-    ))
+    let mut out = crate::outbox::questions();
+    out.sort_by(|a, b| a.asked.cmp(&b.asked).then(a.id.cmp(&b.id)));
+    out
 }
 
 /// Every question the cockpit shows, oldest first: the host's answers over the boxes' asks, and at
-/// most [`CAP`] waiting per box.
+/// most [`CAP`] waiting per box. The outboxes are copied first, so a question filed since skein's
+/// last pass is shown now rather than at the next one.
 pub fn list(sandbox: &str) -> Result<Vec<Ask>, String> {
     crate::place::standing_in(sandbox)?;
+    for (name, copied) in crate::outbox::copy_every_box() {
+        if let Err(e) = copied {
+            eprintln!("skein: {name}'s outbox was not read: {e}");
+        }
+    }
     Ok(shown(queued()))
 }
 
@@ -367,6 +374,12 @@ pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
             ))
         }
     }
+    // The question as skein copied it, which is where when it was asked is read from.
+    if let Some(name) = crate::util::Name::new(&rendered.box_name) {
+        if let Err(e) = crate::outbox::copy_box(&name) {
+            eprintln!("skein: {name}'s outbox was not read: {e}");
+        }
+    }
     let mut done = rendered.clone();
     done.state = if label.is_some() {
         "answered"
@@ -406,16 +419,10 @@ pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
     Ok(done)
 }
 
-/// When the box says it asked question `id`: its own file's `asked`, read by `boxfile::read_in`'s
-/// rules. The box's word, and only ever the box's own lateness turns on it.
+/// When the box says it asked question `id`: the `at` of the envelope skein copied. The box's word,
+/// and only ever the box's own lateness turns on it.
 fn asked_in_file(box_name: &str, id: &str) -> Option<String> {
-    let text = crate::boxfile::read_in(
-        std::path::Path::new(&box_requests_dir(box_name)),
-        &format!("{id}.json"),
-        crate::boxfile::DROP_BOX_CAP,
-    )
-    .ok()?;
-    serde_json::from_str::<Ask>(&text).ok().map(|a| a.asked)
+    crate::outbox::question(box_name, id).map(|a| a.asked)
 }
 
 /// Every question in the fleet, for the cockpit. An unreachable sandbox reads as none, as the
