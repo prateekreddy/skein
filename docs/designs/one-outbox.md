@@ -128,6 +128,11 @@ One file per envelope, `<id>.json`, written to a temporary name and renamed into
   box, which this one replaces (§4).
 * **`withdraws`**: only on `withdraw`, which has no `body`.
 * **`at`**: the box's own clock, shown to people and trusted for nothing.
+* **`session`**: optional, the agent session that filed it (`CLAUDE_CODE_SESSION_ID`, written by
+  the box's tools and shims; SKEIN-1566). The box's word, and only that box's own answer turns on
+  it: an answer that comes once another session is running in the box, or the box has started
+  another turn since `at`, is marked `late` (`transcript::answered_late`). A value that is not a
+  session id is refused.
 
 skein reads each envelope **once**, through the same reader the drop-boxes use today
 (`boxfile::drop_box_objects`: no link, no FIFO, a regular file, at most 64 KB). It then copies the
@@ -237,7 +242,10 @@ holding skein's current word on that request:
 * `refused` carries the reason in `detail`, which is how a malformed envelope, a box over its
   limit or a reused id is told.
 * `answer` holds the owner's words for a question, `detail` holds why a package did not install, and
-  `late` is the existing flag for an answer that came after the box had moved on.
+  `late` is the flag for an answer that came after the turn or the session that asked had ended
+  (SKEIN-1566). As built, an answer also quotes what was asked, in `question`: a question's words,
+  and for a decision on a package, write or disk request what it asked for, so a restarted session
+  is never handed a bare answer.
 
 Notes that answer no request, `restarted` and `fleet-disk`, stay in the inbox as
 `{kind: "note", …}` files named by time, as today. They are events, not answers.
