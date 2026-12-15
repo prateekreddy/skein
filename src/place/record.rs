@@ -88,8 +88,8 @@ pub struct PlaceRecord {
     #[serde(default)]
     pub telemetry: Option<bool>,
     /// Whether this box's session was put behind the signal wall at start (SKEIN-1901, the wall is
-    /// SKEIN-1898): `scoped`, `unscoped <why>`, or `workshop` — `fleet::signals_from_launch` of
-    /// what the launcher and its helper said. An unscoped box can signal skein and every other
+    /// SKEIN-1898): `scoped`, `unscoped <why>`, or `workshop` — `fleet::signals_said`, what the
+    /// launcher and its helper left in the box's host state. An unscoped box can signal skein and every other
     /// box, and the launcher's sentence about it went to a stderr nobody reads (SKEIN-846), so this
     /// is the one place it is kept. `None` is a launcher too old to say, read as neither answer.
     #[serde(default)]

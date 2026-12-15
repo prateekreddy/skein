@@ -83,7 +83,7 @@ fn start_visiting_box_inner(name: &Name) -> Result<(), String> {
             scoped: born.as_ref().map(|b| b.scoped),
             exposure: born.as_ref().map(|b| b.exposure.spelled().to_string()),
             telemetry: born.as_ref().map(|b| b.telemetry),
-            signals: launched.as_deref().and_then(signals_from_launch),
+            signals: launched.as_ref().and_then(|_| signals_said(name)),
             versions: born.as_ref().map(|b| b.versions.clone()),
             // A visiting box is never provisioned, so no kit ran for it (SKEIN-1327).
             kit: None,

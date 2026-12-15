@@ -1382,7 +1382,7 @@ fn start_box_inner(
             scoped: born.as_ref().map(|b| b.scoped),
             exposure: born.as_ref().map(|b| b.exposure.spelled().to_string()),
             telemetry: born.as_ref().map(|b| b.telemetry),
-            signals: launched.as_deref().and_then(signals_from_launch),
+            signals: launched.as_ref().and_then(|_| signals_said(name)),
             versions: born.as_ref().map(|b| b.versions.clone()),
             // Not the kit the provision below runs (SKEIN-1327): that is written only once it has
             // run ([`record_provisioned_kit`], SKEIN-1923).
@@ -1911,7 +1911,7 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
                     scoped: Some(born.scoped),
                     exposure: Some(born.exposure.spelled().to_string()),
                     telemetry: Some(born.telemetry),
-                    signals: signals_from_launch(&out),
+                    signals: signals_said(name),
                     versions: Some(born.versions.clone()),
                     // The kit it last finished provisioning with, until the provision below
                     // finishes (SKEIN-1923); a box with no repository is not provisioned, so it

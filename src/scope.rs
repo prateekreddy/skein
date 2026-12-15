@@ -29,16 +29,6 @@ use std::ffi::CString;
 /// `skein scope-signals --check`.
 pub const VERB: &str = "scope-signals";
 
-/// The stdout fact that says whether a box's session is behind the wall (SKEIN-1901), one line in
-/// the launcher's `SKEIN_<KEY> <value>` shape: `scoped`, `unscoped <why>`, or `workshop`.
-///
-/// `box-session.sh` prints it, beside the launcher revision and before the box's namespace exists,
-/// so it is the first such line and the one `fleet::signals_from_launch` reads. The launcher asks
-/// `skein scope-signals --check` for the first two, since only this program knows what the kernel
-/// offers, and says the rest itself: `unscoped no-skein` when there is no skein to ask, and
-/// `workshop` for the box that is given the sandbox as it is.
-pub const FACT: &str = "SKEIN_SIGNALS";
-
 /// `LANDLOCK_SCOPE_SIGNAL`, from `include/uapi/linux/landlock.h`.
 const LANDLOCK_SCOPE_SIGNAL: u64 = 1 << 1;
 /// `LANDLOCK_CREATE_RULESET_VERSION`: ask for the ABI instead of making a ruleset.
@@ -126,11 +116,13 @@ fn restrict() -> Result<(), String> {
 /// (the crossings pass it: the session has already said so, and a crossing's stderr is a
 /// command's). A kernel that offers scoping and refuses it runs nothing, and exits 126.
 ///
-/// `--check` runs nothing: it prints what a start through here would be, as [`FACT`]'s value —
-/// `scoped`, or `unscoped` and this kernel's reason — and exits 0. The launcher asks it before
-/// the session exists and says the answer on its stdout, the channel skein reads, because the line
-/// on stderr above is dropped when a start succeeds (SKEIN-846) and a box that could signal skein
-/// looked like every other box (SKEIN-1901). Asked rather than printed by the run itself, because
+/// `--check` runs nothing: it prints what a start through here would be — `scoped`, or `unscoped`
+/// and this kernel's reason — and exits 0. The launcher asks it before the session exists and
+/// records the answer in the box's `signals.state`, which skein reads (`fleet::signals_said`),
+/// because the line on stderr above is dropped when a start succeeds (SKEIN-846) and a box that
+/// could signal skein looked like every other box (SKEIN-1901). The launcher says the other two
+/// answers itself: `unscoped no-skein` when there is no skein to ask, and `workshop` for the box
+/// that is given the sandbox as it is. Asked rather than printed by the run itself, because
 /// the run's stdout is the session's, and the session's output is not skein's to write into.
 pub fn run(args: &[String]) -> ! {
     if args.first().map(String::as_str) == Some("--check") {

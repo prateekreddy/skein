@@ -488,23 +488,12 @@ pub fn box_floor_budget() -> u64 {
 /// `limits.state` (SKEIN-1518, slice 5). It used to be printed as a `SKEIN_LIMITS` line too, and
 /// parsed back out of the start's output; the file is the one answer now.
 ///
-/// In the box's **host state directory** ([`box_state`]), which is the same path on the host and
-/// in the sandbox, so this is a read, not a crossing. Not under [`box_root`]: every box writes its
-/// root, so a file there is one a box could rewrite to read as capped, which is why the printed
-/// line used to be trusted over it. A covered box is given its state directory read-only.
+/// In the box's **host state directory**, not its root, so a box cannot rewrite it to read as
+/// capped; [`launcher_left`] says why and how it is read.
 ///
 /// Empty, never `capped`, when the file is missing: an unknown ceiling is not a reassuring one.
-/// Looked for twice, 10 ms apart, because the launcher renames it into place on the virtiofs
-/// share, where a file being replaced can briefly fail to open (SKEIN-1553).
 pub fn ceiling_said(name: &Name) -> String {
-    let path = std::path::Path::new(&box_state(name)).join("limits.state");
-    std::fs::read_to_string(&path)
-        .or_else(|_| {
-            std::thread::sleep(Duration::from_millis(10));
-            std::fs::read_to_string(&path)
-        })
-        .map(|said| said.trim().to_string())
-        .unwrap_or_default()
+    launcher_left(name, "limits.state")
 }
 
 /// Why a box has no memory ceiling, or `None` when it has one or nothing said.
