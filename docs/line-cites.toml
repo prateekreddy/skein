@@ -1709,7 +1709,7 @@ cited_by = ["docs/modules.toml"]
 line = "match crate::warden_client::perform(&route.act(peer)) {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/mailbox.rs:663"]
+["src/mailbox.rs:673"]
 line = "format!(\"{} request {id}, {outcome}\", a.queue)"
 cited_by = ["docs/designs/one-outbox.md"]
 

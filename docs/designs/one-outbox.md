@@ -85,7 +85,7 @@ Each place below is a contract written as prose and read back with a regex:
    sentence: `re.search(r"[Rr]equest (\S+) is ", done.stdout)` (`src/plugin/bin/skein-mcp:1848`).
    If that sentence is ever reworded, every request reports "not recorded".
 4. Both directions were written as sentences, now `format!("{} request {id}, {outcome}", a.queue)`
-   (`src/mailbox.rs:663`), so a reword of the owner's wording was a protocol change. Slice 1 made
+   (`src/mailbox.rs:673`), so a reword of the owner's wording was a protocol change. Slice 1 made
    the fields the protocol and the sentence only what a person reads.
 
 The screen grammar (`signals::classify_claude`) and the last-message reading
