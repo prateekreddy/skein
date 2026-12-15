@@ -135,6 +135,13 @@ impl BoxSpec {
     pub fn for_box(name: &Name, tell: &mut dyn FnMut(&str)) -> BoxSpec {
         let visiting = crate::repos::visiting::for_box(name);
         let inherits = inherits(visiting.is_some());
+        // A per-box size that does not parse is never handed over (`box_limits`); the start says
+        // so rather than starting the box on a ceiling nobody chose without a word (SKEIN-1942).
+        if let Some(why) = super::limits::box_limits_problem() {
+            tell(&format!(
+                "{why} {name} starts with skein's own share until it is fixed."
+            ));
+        }
         let store = repo_for_box(name).map(|r| r.store).unwrap_or_default();
         BoxSpec {
             start_bin: super::boxstart::box_start_bin(),

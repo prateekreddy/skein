@@ -77,19 +77,6 @@ pub type DiskMeasured = (
     std::collections::HashMap<String, u64>,
 );
 
-/// Where a box started before slice 7 of `docs/designs/one-outbox.md` asks skein to measure its
-/// disk again, rather than wait for the five-minute walk (SKEIN-1870): one file, `measure-disk`, in
-/// its own package drop-box, whose presence is all it says. A box asks with a `measure` envelope in
-/// its outbox now (`self_asks::MEASURE`), and `self_asks::carry_old_asks` files this file's ask
-/// there.
-///
-/// What a box can do with the ask is make skein walk the fleet's disk on the next tick instead of
-/// within five minutes, at most once a tick however often it asks: the walk a box that removes a
-/// listed item already starts (`resource_signal`'s `measure_afresh`).
-pub fn measure_request_path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(&crate::substrate::box_requests_dir(name)).join("measure-disk")
-}
-
 /// One walk of the fleet, the ask behind [`DISK_GATE`].
 fn walk_the_fleet() -> Option<DiskMeasured> {
     // In-fleet the fleet root is a local path, so the `du` is a walk and the `sbx exec`
@@ -476,7 +463,7 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
              in {places} — so every directory under {dir} would read as belonging to nobody. \
              Refusing rather than reporting that as an answer",
             root = fleet_root(),
-            places = skein_home().join("places").display(),
+            places = crate::state::places::dir(&skein_home()).display(),
         ));
     }
     use std::os::unix::fs::MetadataExt;
@@ -512,10 +499,10 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 ///   box's name read `privileged` and came up as the workshop box — every isolation bind skipped
 ///   and the fleet agent's token readable — because a file four directories away still said `1`.
 ///   It goes first so a drop-box that will not delete cannot leave it behind.
-/// * the substrate, gitgate, asks, jobs, ports and claims **drop-boxes**, `requests/<box>/`, made by
-///   the launcher outside the box's mount namespace at every start (`src/box-session.sh`, the `for
-///   asking in substrate gitgate asks jobs ports claims` loop) and bound read-write into that box
-///   alone. Addressed through [`crate::substrate::box_requests_dir`],
+/// * the jobs, ports and claims **drop-boxes**, `requests/<box>/`, made by the launcher outside the
+///   box's mount namespace at every start (`src/box-session.sh`, the `for asking in jobs ports
+///   claims` loop) and bound read-write into that box alone, and the substrate, gitgate and asks
+///   drop-boxes a box started before its outbox was given. Addressed through [`crate::substrate::box_requests_dir`],
 ///   [`crate::gitgate::box_requests_dir`], [`crate::asks::box_requests_dir`],
 ///   [`crate::jobs::box_requests_dir`], [`crate::ports::box_requests_dir`] and
 ///   [`crate::claims::box_requests_dir`] rather than spelled again here, so there is one path per
@@ -589,7 +576,7 @@ pub fn forget_departed_box(name: &str) -> Result<Vec<String>, String> {
              {places} — so what skein has decided about it is left alone. A name that can still \
              come back has to keep its answers; one that cannot must not.",
             root = fleet_root(),
-            places = skein_home().join("places").display(),
+            places = crate::state::places::dir(&skein_home()).display(),
         ));
     }
     let mut gone = Vec::new();
@@ -794,7 +781,7 @@ pub fn orphaned_builds() -> Result<Vec<OrphanedBuild>, String> {
             "skein can see no boxes at all — neither a directory in {root} nor a placement record \
              in {places} — so it cannot say whose build output anything is. Refusing rather than \
              reporting that nothing is stranded",
-            places = skein_home().join("places").display(),
+            places = crate::state::places::dir(&skein_home()).display(),
         ));
     }
     use std::os::unix::fs::MetadataExt;
@@ -965,7 +952,7 @@ pub fn stale_builds(older_than_days: u32) -> Result<Vec<StaleBuild>, String> {
             "skein can see no boxes at all — neither a directory in {root} nor a placement record \
              in {places} — so it cannot say whose build output anything is. Refusing rather than \
              reporting that nothing is stale",
-            places = skein_home().join("places").display(),
+            places = crate::state::places::dir(&skein_home()).display(),
         ));
     }
     if older_than_days == 0 {
@@ -1955,7 +1942,7 @@ mod tests {
         set_box_privileged(&name, true).unwrap();
 
         // A start of the name is running: this process, written now.
-        let starts = skein_home().join("starts");
+        let starts = crate::state::starts::dir(&skein_home());
         std::fs::create_dir_all(&starts).unwrap();
         let record = starts.join("web-main.starting");
         std::fs::write(
@@ -2372,7 +2359,11 @@ mod tests {
         let (root, _pins) = pinned_fleet(&dir);
         plant_fleet(&root, &["web-main"], &[]);
         remember_start_failure("web-main", "the clone timed out");
-        std::fs::write(skein_home().join("starts").join("web-main.step"), "clone").unwrap();
+        std::fs::write(
+            crate::state::starts::step(&skein_home(), "web-main"),
+            "clone",
+        )
+        .unwrap();
         assert_eq!(
             start_failure_now("web-main").as_deref(),
             Some("the clone timed out"),

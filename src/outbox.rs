@@ -417,44 +417,37 @@ pub fn copied_boxes() -> Vec<Name> {
     box_dirs(&copies_root())
 }
 
-/// **Every box filing into the fleet's outbox, or into one of the `old` drop-boxes a box started
-/// before its kind moved to the outbox may still file into**: the boxes a copy pass reads, sorted.
+/// **Every box filing into the fleet's outbox**: the boxes a copy pass reads, sorted.
 ///
-/// A directory that cannot be listed adds no boxes, and its pass copies nothing from it, so that is
-/// said in the log, once each time why changes rather than at every tick (SKEIN-1955). The fleet's
-/// outbox is also a row in the Inbox ([`fleet_unreadable`], SKEIN-1952); an old drop-box is said
-/// only here.
-pub fn filing_boxes(old: &[String]) -> Vec<Name> {
-    filing_boxes_saying(old, &mut |line| eprintln!("{line}"))
+/// An outbox that cannot be listed adds no boxes, and the pass copies nothing from it, so that is
+/// said in the log, once each time why changes rather than at every tick (SKEIN-1955). It is also a
+/// row in the Inbox ([`fleet_unreadable`], SKEIN-1952).
+pub fn filing_boxes() -> Vec<Name> {
+    filing_boxes_saying(&mut |line| eprintln!("{line}"))
 }
 
-/// [`filing_boxes`], with each listing that failed told to `say` once per change of why.
-fn filing_boxes_saying(old: &[String], say: &mut dyn FnMut(String)) -> Vec<Name> {
-    static SAID: std::sync::Mutex<std::collections::BTreeMap<PathBuf, String>> =
-        std::sync::Mutex::new(std::collections::BTreeMap::new());
-    let mut boxes = Vec::new();
-    for root in std::iter::once(outbox_dir()).chain(old.iter().cloned()) {
-        let root = PathBuf::from(root);
-        let listed = box_dirs_or_why(&root);
-        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-        match listed {
-            Ok(names) => {
-                said.remove(&root);
-                boxes.extend(names);
-            }
-            Err(why) if said.get(&root) != Some(&why) => {
+/// [`filing_boxes`], with a listing that failed told to `say` once per change of why.
+fn filing_boxes_saying(say: &mut dyn FnMut(String)) -> Vec<Name> {
+    static SAID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let listed = box_dirs_or_why(&PathBuf::from(outbox_dir()));
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    match listed {
+        Ok(mut boxes) => {
+            *said = None;
+            boxes.sort();
+            boxes
+        }
+        Err(why) => {
+            if said.as_deref() != Some(why.as_str()) {
                 say(format!(
                     "skein: could not list {why}; no box's new request filed there is copied \
                      until it can be."
                 ));
-                said.insert(root, why);
+                *said = Some(why);
             }
-            Err(_) => {}
+            Vec::new()
         }
     }
-    boxes.sort();
-    boxes.dedup();
-    boxes
 }
 
 /// The directories directly in `root` that are boxes' names, by their own entries (a link is not
@@ -764,10 +757,11 @@ pub fn delete_settled(
     })
 }
 
-/// Write `bytes` into this box's outbox as envelope `<id>.json`, unless one is there: the one-time
-/// move of a request filed the old way (`asks`'s carry). The outbox is made when this box has not
-/// started since it existed, and is never written through a link. Whether it was written.
-pub fn file_for(box_name: &Name, id: &str, bytes: &[u8]) -> Result<bool, String> {
+/// For tests: write `bytes` into this box's outbox as envelope `<id>.json`, as the box's own tools
+/// file one, unless one is there. The outbox is made if it is missing, and is never written through
+/// a link. Whether it was written.
+#[cfg(test)]
+pub(crate) fn file_for(box_name: &Name, id: &str, bytes: &[u8]) -> Result<bool, String> {
     if !id_is_nameable(id) {
         return Err(format!("unusable request id {id:?}"));
     }
@@ -1056,40 +1050,6 @@ mod tests {
         file("q-0c000007", &question_envelope("q-0c000007", "keep it?"));
         assert!(pass().is_empty());
         assert_eq!(state("q-0c000007"), "received");
-    }
-
-    /// **A question a running box filed the old way is moved into its outbox once and reaches the
-    /// owner** (SKEIN-1517): a box started before the outbox existed has only its old drop-box.
-    ///
-    /// What would make it fail: the pass not reading the old drop-box (the question is never
-    /// shown), leaving the old file behind (moved again on every pass), or moving it under another
-    /// id than the one its answer will name.
-    #[test]
-    fn a_question_in_the_old_drop_box_is_moved_into_the_outbox() {
-        let f = fixture();
-        std::fs::remove_dir_all(box_outbox_dir("web-main")).unwrap();
-        let old = PathBuf::from(crate::asks::box_requests_dir("web-main"));
-        std::fs::create_dir_all(old.join("permission")).unwrap();
-        std::fs::write(
-            old.join("q-0d000001.json"),
-            r#"{"id":"q-0d000001","box":"web-main","question":"keep the table?",
-                "options":["Keep it"],"asked":"2026-12-15T09:00:00Z","state":"answered"}"#,
-        )
-        .unwrap();
-
-        assert!(pass().is_empty());
-        assert!(!old.join("q-0d000001.json").exists(), "the old file stayed");
-        assert!(old.join("permission").is_dir(), "a permission prompt went");
-        let moved = PathBuf::from(box_outbox_dir("web-main")).join("q-0d000001.json");
-        let env = read_envelope("q-0d000001", &std::fs::read_to_string(moved).unwrap()).unwrap();
-        assert_eq!(env.kind, "question");
-        let shown = questions();
-        assert_eq!(shown.len(), 1, "{shown:?}");
-        assert_eq!(
-            (shown[0].question.as_str(), shown[0].asked.as_str()),
-            ("keep the table?", "2026-12-15T09:00:00Z")
-        );
-        assert_eq!(inbox(&f)[0].1.state, "received");
     }
 
     /// What the cockpit's Inbox makes of the questions it is shown: the rows waiting on the owner.
@@ -1542,20 +1502,17 @@ mod tests {
     /// **A copy pass that cannot list where boxes file says so in the log, once per change of
     /// why, not at every tick** (SKEIN-1955).
     ///
-    /// The fleet's outbox is made unlistable for real, beside an old drop-box that lists. Read as
-    /// no boxes, as it was, every pass (`substrate`'s, `asks`', `diskask`'s, `gitgate`'s) skipped
-    /// every box filing there and nothing said so, not even the log. Two passes say it once; once
-    /// it lists again and fails again, it is said again.
+    /// The fleet's outbox is made unlistable for real. Read as no boxes, as it was, every pass
+    /// (`substrate`'s, `asks`', `diskask`'s, `gitgate`'s) skipped every box filing there and
+    /// nothing said so, not even the log. Two passes say it once; once it lists again and fails
+    /// again, it is said again.
     ///
     /// What would make it fail: a listing error read as no boxes with nothing said, the line not
     /// naming the directory and the error, said at every pass, or never again after it recovered.
     #[test]
     fn an_outbox_that_cannot_be_listed_is_said_in_the_log_once_per_change() {
         use std::os::unix::fs::PermissionsExt;
-        let f = fixture();
-        let old = f.home.join("old");
-        std::fs::create_dir_all(old.join("web-old")).unwrap();
-        let old = [old.display().to_string()];
+        let _f = fixture();
         let root = PathBuf::from(outbox_dir());
         let mut said = Vec::new();
         let mut passes = Vec::new();
@@ -1564,14 +1521,14 @@ mod tests {
         chmod(0o000);
         let listed = std::fs::read_dir(&root).map(|_| ());
         for _ in 0..2 {
-            passes.push(filing_boxes_saying(&old, &mut |l| said.push(l)));
+            passes.push(filing_boxes_saying(&mut |l| said.push(l)));
         }
         chmod(0o755);
         let after_unlisted = said.len();
-        passes.push(filing_boxes_saying(&old, &mut |l| said.push(l)));
+        passes.push(filing_boxes_saying(&mut |l| said.push(l)));
         let after_listed = said.len();
         chmod(0o000);
-        filing_boxes_saying(&old, &mut |l| said.push(l));
+        filing_boxes_saying(&mut |l| said.push(l));
         // Readable again before any assertion, so the temporary directory can be removed.
         chmod(0o755);
 
@@ -1581,12 +1538,8 @@ mod tests {
             root.display()
         );
         let names = |p: &Vec<Name>| p.iter().map(|n| n.as_str().to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            names(&passes[0]),
-            ["web-old"],
-            "the old drop-box still lists"
-        );
-        assert_eq!(names(&passes[2]), ["web-main", "web-old"]);
+        assert!(passes[0].is_empty(), "{:?}", names(&passes[0]));
+        assert_eq!(names(&passes[2]), ["web-main"]);
         assert_eq!(after_unlisted, 1, "said once over two passes: {said:?}");
         assert_eq!(after_listed, 1, "said while it listed: {said:?}");
         assert_eq!(said.len(), 2, "not said again after it recovered: {said:?}");

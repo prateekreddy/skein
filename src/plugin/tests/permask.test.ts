@@ -18,7 +18,6 @@ const BOX = 'web-main'
 const STATE = '/home/agent/.skein/boxes/web-main'
 const FLEET = '/fleet'
 const OUTBOX = `${FLEET}/.skein/outbox/${BOX}`
-const ASKS = `${FLEET}/.skein/asks/requests/${BOX}/permission`
 const ANSWERS = `${STATE}/permission`
 
 type Rules = NonNullable<Extract<PermissionRequestDecision, { behavior: 'allow' }>['updatedPermissions']>
@@ -31,7 +30,7 @@ type Filed = Record<string, unknown>
 
 type Box = {
   files: Map<string, string>
-  /** Every ask filed, as written: an envelope in the outbox, or the old drop-box's file. */
+  /** Every ask filed, as written: an envelope in the outbox. */
   filed: Filed[]
   /** The ids of the asks a withdrawal was filed for, in order. */
   withdrawn: string[]
@@ -44,16 +43,13 @@ type Box = {
   session: { id: string }
 }
 
-/** The ask as the owner is shown it: an envelope's body with its id, or the old file as it is. */
+/** The ask as the owner is shown it: an envelope's body with its id. */
 function shown(text: string): Filed {
   const f = JSON.parse(text) as Filed
   return typeof f.body === 'object' && f.body !== null ? { ...(f.body as Filed), id: f.id } : f
 }
 
-/**
- * `outbox` false is a box started before it had an outbox: the launcher bound none it can write,
- * and the old drop-box is where it files.
- */
+/** `outbox` false is a box with no outbox it can write. */
 function engine(
   on: On,
   answers: (filed: Filed) => Record<string, unknown> | null,
@@ -63,7 +59,6 @@ function engine(
   let then = meanwhile
   const box: Box = { files: new Map(), filed: [], withdrawn: [], removed: [], ran: [], goneMeanwhile: null, session: { id: 'session-1' } }
   const record = (path: string, text: string) => {
-    if (path.startsWith(`${ASKS}/`)) box.filed.push(JSON.parse(text) as Filed)
     if (!path.startsWith(`${OUTBOX}/`) || path.startsWith(`${OUTBOX}/.`)) return
     const env = JSON.parse(text) as Filed
     if (env.kind === 'withdraw') box.withdrawn.push(String(env.withdraws))
@@ -132,8 +127,8 @@ function engine(
       box.files.set(answer, JSON.stringify(said))
       return done(0)
     }
-    // The drop-box made at the start; box-self.sh and every other helper say "not here".
-    return done(argv[0] === 'bash' && argv[3] === 'skein-permask' ? 0 : 1)
+    // box-self.sh and every other helper say "not here".
+    return done(1)
   })
   // Core: the person is asked, and no settings hook answers the request beneath. The kit's own check
   // for a call it raises has nobody to ask, so only the person's check asks.
@@ -271,28 +266,15 @@ test("a session's start withdraws what an earlier session left unsettled, and no
   expect(box.removed).toEqual([])
 })
 
-test('a box started before it had an outbox files into its old drop-box and settles by removing the file', async ($, on) => {
-  const box = engine(on, () => null, () => $.tool.call({ tool: 'Bash', command: INPUT.command, tool_use_id: 'toolu_1' }), false)
-  on('tool.call', () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }))
+// SKEIN-1517. What would fail it: the start falling back to the old drop-box, which files the ask
+// there.
+test('a box with no outbox it can write carries nothing out, and the dialog is the only answer', async ($, on) => {
+  const box = engine(on, () => null, undefined, false)
   await $.session.start(START)
-  await $.turn.start({ text: 'hi', turnId: 't1' })
 
   expect((await ask($)).decision).toBeUndefined()
-  expect(box.filed).toEqual([
-    {
-      shape: 'permask-1',
-      id: 'toolu_1',
-      session: 'session-1',
-      tool: 'Bash',
-      input: INPUT,
-      rules: RULES,
-      agent: '',
-      asked: '2026-12-10T12:00:00.000Z',
-    },
-  ])
-  expect(box.goneMeanwhile).toBe(true)
-  expect(box.removed).toContain(`${ASKS}/toolu_1.json`)
-  expect(box.withdrawn).toEqual([])
+  expect(box.filed).toEqual([])
+  expect([...box.files.keys()]).toEqual([])
 })
 
 test('a session that is not interactive carries nothing out', async ($, on) => {

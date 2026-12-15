@@ -5,10 +5,17 @@
 //! allowance and its ask for more; [`login`] another, which sign-in screen a box's Claude Code
 //! will open on, from the files in its home; [`release`] the build of skein itself that serves,
 //! and what happened to the one before it; [`versions`] the entry each component's new boxes
-//! start on.
+//! start on; [`box_status`] the one word a board row shows for a box, derived from what is
+//! observed about it. [`places`], [`starts`] and [`declared`] own the paths, file formats and
+//! write discipline of a box's placement record, its start records and what skein decided about
+//! it.
 
 pub mod access;
+pub mod box_status;
+pub mod declared;
 pub mod disk;
 pub mod login;
+pub mod places;
 pub mod release;
+pub mod starts;
 pub mod versions;

@@ -12,15 +12,13 @@
 //   `<fleet root>/.skein/outbox/<box>/<id>.json`, in the outbox the launcher binds read-write into
 //   this box alone (outbox.ts, SKEIN-1517), so the directory says which box asked, as it does for a
 //   question. skein copies it once and offers the copy. Its id is the call's own `tool_use_id`,
-//   from the `tool.check` ask that preceded it, so the call returning settles it. A box started
-//   before it had an outbox files into its old drop-box,
-//   `<fleet root>/.skein/asks/requests/<box>/permission/<id>.json`, as before, and skein carries
-//   that into the outbox (`permask::carry_old_prompts`).
+//   from the `tool.check` ask that preceded it, so the call returning settles it. A box with no
+//   outbox it can write files nothing, and the dialog is the only place to answer.
 // * **Answered from where only the host writes.** skein writes the owner's answer to
 //   `$SKEIN_STATE/permission/<id>.json`, under the box's state directory, which is bound read-only
 //   into the box (`mailbox::owner_inbox`'s reason): nothing in a box, this one included, can put an
 //   answer there. An answer is applied only when it names this ask's own tool, input and suggested
-//   rules exactly, so an ask the agent rewrote in the drop-box after it was filed, which the owner
+//   rules exactly, so an ask the agent rewrote in its outbox after it was filed, which the owner
 //   may have been shown, never answers the call the engine is asking about.
 // * **"Always" is the engine's own suggestion.** Allowing for good saves the rules the engine
 //   offered with the ask (`permission_suggestions`), and only when the owner was shown those same
@@ -31,7 +29,7 @@
 //   it `withdrawn`. Never a deletion: skein's copy is the ask, and a file gone from the outbox looks
 //   like one lost by accident. One the owner answered here needs no withdrawal: the answer settled
 //   it. A session's start withdraws what an earlier session left unsettled, since nothing will
-//   answer it. (In the old drop-box, settling removes the file, as it always did.)
+//   answer it.
 // * **A subagent's ask is waited on briefly.** The engine awaits the hooks before the dialog for a
 //   loop that runs in the background, and the hook cannot tell that loop from one in front of the
 //   person, so a subagent's ask is offered for [`SUBAGENT_WAIT_MS`] and then left to the dialog.
@@ -49,9 +47,6 @@ import type {
   TurnCompleteInput,
 } from 'claude-code'
 
-/** The old drop-box's shape tag. skein carries only shapes it knows (`permask::SHAPE`). */
-export const SHAPE = 'permask-1'
-
 /** How long a subagent's ask is offered before it is left to the dialog alone. */
 export const SUBAGENT_WAIT_MS = 60_000
 
@@ -63,11 +58,8 @@ export const DENIED = 'The owner denied this from the skein Inbox.'
 
 type PermissionRequest = ClassicHookInputs['PermissionRequest']
 
-/**
- * Where this session files an ask and reads its answer, or null outside a box. `outbox` says
- * whether `asks` is the box's outbox, or the old drop-box of a box started before it had one.
- */
-type Places = { asks: string; outbox: boolean; answers: string; session: string }
+/** Where this session files an ask (its outbox) and reads its answer, or null outside a box. */
+type Places = { asks: string; answers: string; session: string }
 
 /** One ask carried out, as its file says it. */
 type Pending = {
@@ -95,26 +87,12 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
   if (!e.isInteractive) return
   const box = (await $.env.get('SKEIN_BOX')) ?? ''
   const state = (await $.env.get('SKEIN_STATE')) ?? ''
-  const fleet = (await $.env.get('SKEIN_FLEET_ROOT')) || '/boxes'
   if (!BOX_NAME.test(box) || box.includes('..') || state === '') return
 
   const outbox = await ownOutbox($)
-  if (outbox !== null) {
-    places = { asks: outbox, outbox: true, answers: `${state}/permission`, session: await $.session.id() }
-    await withdrawLeftovers($, places)
-    return
-  }
-  // A box started before it had an outbox: its old drop-box, as before.
-  const asks = `${fleet}/.skein/asks/requests/${box}/permission`
-  // An earlier session's asks died with it: nothing will answer them, and the Inbox must not offer
-  // them. The directory is made here, as the one this box writes.
-  try {
-    const ran = await $.process.run(['bash', '-c', 'rm -rf -- "$1" && mkdir -p -- "$1"', 'skein-permask', asks])
-    if (ran.exitCode !== 0) return
-  } catch {
-    return
-  }
-  places = { asks, outbox: false, answers: `${state}/permission`, session: await $.session.id() }
+  if (outbox === null) return
+  places = { asks: outbox, answers: `${state}/permission`, session: await $.session.id() }
+  await withdrawLeftovers($, places)
 }
 
 // An earlier session's asks died with it: nothing will answer them, and the Inbox must not offer
@@ -208,41 +186,19 @@ export async function onPermissionRequest<R extends { decision?: PermissionReque
     rules: e.permission_suggestions ?? [],
     agent: e.agent_id ?? '',
   }
-  const file = `${where.asks}/${pending.id}.json`
   // The session bound now, not the one the start read: a /clear or a resume binds another with no
   // `session.start`, and the cockpit offers only the asks of the session the engine signal names,
   // which follows the one bound (attention.ts `keep`, SKEIN-1951).
   const session = await $.session.id().catch(() => where.session)
-  if (where.outbox) {
-    const filed = await fileEnvelope($, where.asks, {
-      schema: 1,
-      id: pending.id,
-      kind: 'permission',
-      at: new Date(await $.clock.now()).toISOString(),
-      body: { session, tool: pending.tool, input: pending.input, rules: pending.rules, agent: pending.agent },
-    })
-    // Not filed: the dialog is the only place to answer, as it was.
-    if (!filed) return beneath
-  } else {
-    try {
-      await $.fs.write(
-        file,
-        `${JSON.stringify({
-          shape: SHAPE,
-          id: pending.id,
-          session,
-          tool: pending.tool,
-          input: pending.input,
-          rules: pending.rules,
-          agent: pending.agent,
-          asked: new Date(await $.clock.now()).toISOString(),
-        })}\n`,
-      )
-    } catch {
-      // Not filed: the dialog is the only place to answer, as it was.
-      return beneath
-    }
-  }
+  const filed = await fileEnvelope($, where.asks, {
+    schema: 1,
+    id: pending.id,
+    kind: 'permission',
+    at: new Date(await $.clock.now()).toISOString(),
+    body: { session, tool: pending.tool, input: pending.input, rules: pending.rules, agent: pending.agent },
+  })
+  // Not filed: the dialog is the only place to answer, as it was.
+  if (!filed) return beneath
   open.set(pending.id, pending)
   let answer: unknown = null
   try {
@@ -311,12 +267,12 @@ function idFor(e: PermissionRequest): string {
 
 // Waits for the owner's answer to `pending`, and returns what the answer file holds, or null once
 // the ask is settled some other way or, for a subagent's, its time is up. Settled is its file gone
-// or, in the outbox, its withdrawal there. The wait is a child process, which costs the hook none of
+// or its withdrawal filed. The wait is a child process, which costs the hook none of
 // its own budget; it looks once a second.
 async function awaitAnswer($: EngineInterface, where: Places, pending: Pending): Promise<unknown> {
   const answer = `${where.answers}/${pending.id}.json`
   const file = `${where.asks}/${pending.id}.json`
-  const withdrawn = where.outbox ? `${where.asks}/${withdrawalOf(pending.id)}.json` : ''
+  const withdrawn = `${where.asks}/${withdrawalOf(pending.id)}.json`
   const slice = pending.agent === '' ? WAIT_SLICE_S : Math.ceil(SUBAGENT_WAIT_MS / 1000)
   const script = [
     'i=0',
@@ -352,19 +308,10 @@ async function awaitAnswer($: EngineInterface, where: Places, pending: Pending):
   }
 }
 
-// The ask is over: forget it and file its withdrawal, or in the old drop-box remove its file, so the
-// Inbox stops offering it and its wait ends. One the owner answered here is settled already.
+// The ask is over: forget it and file its withdrawal, so the Inbox stops offering it and its wait
+// ends. One the owner answered here is settled already.
 async function settle($: EngineInterface, id: string, answered = false): Promise<void> {
   const where = places
   if (!open.delete(id) || where === null) return
-  if (where.outbox) {
-    if (!answered) await withdraw($, where, id)
-    return
-  }
-  try {
-    await $.process.run(['rm', '-f', '--', `${where.asks}/${id}.json`])
-  } catch {
-    // Left behind: the next session's start clears it, and the cockpit shows only the asks of the
-    // session that is beating.
-  }
+  if (!answered) await withdraw($, where, id)
 }

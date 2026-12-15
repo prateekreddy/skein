@@ -98,7 +98,7 @@ pub fn box_state(name: &Name) -> String {
 /// None of those was a bug in how the file was read. Each was a decision stored where the party it
 /// constrains could write it, so the fix is where it lives rather than how it is parsed.
 pub fn box_declared(name: &Name) -> std::path::PathBuf {
-    skein_home().join("declared").join(name.as_str())
+    crate::state::declared::of_box(&skein_home(), name.as_str())
 }
 
 /// Boxes whose abandoned pre-split files have already been mentioned, so a per-tick reader does not
@@ -113,7 +113,7 @@ static SAID_ABANDONED: std::sync::Mutex<Option<std::collections::BTreeSet<String
 /// before this existed, so a value found there proves nothing about who chose it. The cost of
 /// ignoring is that someone re-ticks a setting; the cost of trusting is the workshop box.
 pub fn declared_read(name: &Name, flag: &str) -> Option<String> {
-    let fresh = std::fs::read_to_string(box_declared(name).join(flag)).ok();
+    let fresh = crate::state::declared::read(&skein_home(), name.as_str(), flag);
     if fresh.is_none() {
         let stale = std::path::Path::new(&box_state(name)).join(flag);
         if stale.exists() {
@@ -133,25 +133,17 @@ pub fn declared_read(name: &Name, flag: &str) -> Option<String> {
 }
 
 pub(crate) fn declared_write(name: &Name, flag: &str, body: &[u8]) -> Result<(), String> {
-    let dir = box_declared(name);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-    write_atomic(&dir.join(flag), &dir, body)
+    crate::state::declared::write(&skein_home(), name.as_str(), flag, body)
 }
 
 /// [`declared_write`] that never replaces: `Ok(false)` when `flag` is already there, which is
 /// left as it was (`util::write_once`). For a record that is written once, an owner's decision.
 pub(crate) fn declared_write_once(name: &Name, flag: &str, body: &[u8]) -> Result<bool, String> {
-    let dir = box_declared(name);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-    crate::util::write_once(&dir.join(flag), &dir, body)
+    crate::state::declared::write_once(&skein_home(), name.as_str(), flag, body)
 }
 
 pub(crate) fn declared_clear(name: &Name, flag: &str) -> Result<(), String> {
-    match std::fs::remove_file(box_declared(name).join(flag)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
+    crate::state::declared::clear(&skein_home(), name.as_str(), flag)
 }
 
 /// This box's disk allowance in MiB: its own if it has one, else the fleet-wide default, `None` for

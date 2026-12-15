@@ -61,18 +61,10 @@ fn refused_envelopes(box_name: &Name) -> Vec<(crate::mailbox::Answers, String)> 
 /// rule ask by `box_rules`, a disk ask and its withdrawal by `diskask`, a package request and its
 /// withdrawal by `substrate`, a write request and its withdrawal by `gitgate`, a restart or measure
 /// ask and a restart's withdrawal by `fleet::self_asks`, and anything else refused, since no kind
-/// reads it. What a box started before the outbox filed in its old drop-box is carried first, by
-/// each kind. A withdrawal is judged by the kind of the request it names; one that names nothing
+/// reads it. A withdrawal is judged by the kind of the request it names; one that names nothing
 /// skein holds goes to `asks`, which refuses it. Then each rewrite is told once, and each settled envelope's file goes seven
 /// days after its final answer. Returns how many envelopes were new.
 pub fn copy_box(box_name: &Name) -> Result<usize, String> {
-    crate::asks::carry_old_questions(box_name);
-    crate::permask::carry_old_prompts(box_name);
-    crate::box_rules::carry_old_asks(box_name);
-    crate::diskask::carry_old_ask(box_name);
-    crate::substrate::carry_old_requests(box_name);
-    crate::gitgate::carry_old_requests(box_name);
-    crate::fleet::self_asks::carry_old_asks(box_name);
     let name = box_name.as_str();
     let mut questions = crate::asks::Judge::default();
     let pass = crate::outbox::copy_box(box_name, |env| {
@@ -122,7 +114,7 @@ pub fn copy_box(box_name: &Name) -> Result<usize, String> {
 /// could not be done.
 pub fn read_outboxes() -> Vec<String> {
     let mut failed = Vec::new();
-    for name in crate::asks::asking_boxes() {
+    for name in crate::outbox::filing_boxes() {
         match copy_box(&name) {
             Ok(0) => {}
             Ok(_) => {

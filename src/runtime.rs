@@ -792,6 +792,82 @@ mod tests {
         }
     }
 
+    /// **Every `skein-job` option the box guide names is one the shipped `skein-job` takes**
+    /// (SKEIN-1423). The guide tells every box how to ask for cores, and an option `skein-job`
+    /// does not know answers with its usage and runs nothing, so a box that followed a misspelt
+    /// guide would never start its job.
+    ///
+    /// The options are the backticked `--` words of the guide's "Heavy work" section that are all
+    /// lower case: `skein-job`'s are, and `--strictPort` there is Vite's. Each is asked of the
+    /// shipped script itself, run with the option (and a value, where the guide writes one after
+    /// it anywhere in the section) and then `--class` set to a class that does not exist: an option it takes is parsed and
+    /// the run stops at the class, which it checks before it queues or runs anything; an option it
+    /// does not take stops at its usage.
+    ///
+    /// What would make it fail: the guide naming an option `skein-job` does not have (`--core`,
+    /// `--minimum`), or `skein-job` dropping one the guide names; the section naming none.
+    #[test]
+    fn every_skein_job_option_the_box_guide_names_is_one_it_takes() {
+        let guide = include_str!("plugin/guide/box-guide.md");
+        let section = guide
+            .split("\n## ")
+            .find(|s| s.starts_with("Heavy work"))
+            .expect("the guide has no Heavy work section");
+        // Each option, and whether the guide writes a value after it anywhere (`--cores N`).
+        let mut options: std::collections::BTreeMap<String, bool> = Default::default();
+        for span in section.split('`').skip(1).step_by(2) {
+            let words: Vec<&str> = span.split_whitespace().collect();
+            for (i, word) in words.iter().enumerate() {
+                let Some(name) = word.strip_prefix("--") else {
+                    continue;
+                };
+                if name.is_empty()
+                    || !name
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                {
+                    continue;
+                }
+                let valued = words
+                    .get(i + 1)
+                    .is_some_and(|v| v.chars().all(|c| c.is_ascii_uppercase()));
+                *options.entry(word.to_string()).or_default() |= valued;
+            }
+        }
+        assert!(
+            options.len() >= 2,
+            "read {options:?} out of the guide's Heavy work section, so this checks nothing"
+        );
+
+        let dir = crate::testutil::tempdir();
+        let script = dir.join("skein-job");
+        let body = PLUGIN_FILES
+            .iter()
+            .find(|(rel, _)| *rel == "bin/skein-job")
+            .expect("the plugin ships skein-job")
+            .1;
+        std::fs::write(&script, body).unwrap();
+        for (option, valued) in &options {
+            let mut args = vec!["run", option.as_str()];
+            if *valued {
+                args.push("1");
+            }
+            args.extend(["--class", "not-a-class", "--", "true"]);
+            let out = std::process::Command::new("python3")
+                .arg(&script)
+                .args(&args)
+                .env_remove("SKEIN_JOB_ID")
+                .output()
+                .expect("python3 runs skein-job");
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                said.contains("unknown class 'not-a-class'"),
+                "the box guide names `{option}`, and skein-job does not take it: {args:?} said \
+                 {said}"
+            );
+        }
+    }
+
     /// **The box guide stays under 600 words** (SKEIN-1876). Every box carries it whole in its
     /// system prompt, so each line it grows by is read by every box on every session; it says only
     /// what a box cannot find out from a tool's own text, a command's `--help` or the message a
@@ -1227,7 +1303,7 @@ mod tests {
         std::fs::create_dir_all(record.parent().unwrap()).unwrap();
         let seen = dir.join("seen.json");
         let first = dir.join("first.json");
-        let starts = dir.join("starts");
+        let starts = crate::state::starts::dir(dir);
         let resume = for_box_with(
             runtime_adapter("claude").unwrap().interactive_resume,
             "thing-x",

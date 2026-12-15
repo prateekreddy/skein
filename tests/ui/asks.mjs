@@ -1,7 +1,7 @@
 // A box's question, answered in the Inbox, from the real server reading a real queue
 // (SKEIN-1061, moved to /next by SKEIN-1634).
 //
-// Every word on the item is the box's own: it wrote the file, in a drop-box bound read-write into
+// Every word on the item is the box's own: it wrote the file, in an outbox bound read-write into
 // it. So the Inbox shows the question as plain text — a `<b>` in it is two characters and a letter,
 // not bold — and the offered answers become buttons whose labels are escaped. What is pressed goes
 // back to the host and into the box's inbox in the approved words, the question leaves the list,
@@ -36,11 +36,12 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));
   fs.writeFileSync(path.join(home, "repos.json"), "[]");
-  // The box's questions in its old drop-box, as a box started before its outbox existed files them;
-  // skein moves them into the box's outbox and copies them from there (SKEIN-1517).
-  const asked = path.join(fleet, ".skein", "asks", "requests", BOX);
+  // The box's questions, `question` envelopes in its outbox, which skein copies (SKEIN-1517). A
+  // `state` or `answer` the box writes beside them is its own word, and nobody's answer.
+  const asked = path.join(fleet, ".skein", "outbox", BOX);
   fs.mkdirSync(asked, { recursive: true });
-  const put = (id, body) => fs.writeFileSync(path.join(asked, `${id}.json`), JSON.stringify({ id, box: BOX, ...body }));
+  const put = (id, { asked: at, state, answer, ...body }) => fs.writeFileSync(path.join(asked, `${id}.json`),
+    JSON.stringify({ schema: 1, id, kind: "question", at, state, answer, body }));
   put("q-00000001", {
     question: "Should I <b>drop</b> the old fixtures table?",
     options: ["<i>Drop</i> it", "Keep it"], asked: "2026-09-24T10:12:00Z",

@@ -569,16 +569,9 @@ pub fn read_box_rules(name: &Name) -> Result<BoxRules, String> {
 // word, which only the host writes, so a box cannot file an ask as answered or keep an answered one
 // waiting; the box's inbox is told the same ([`recorded_answers`]). Everything else in the envelope
 // is the box's, as the ask in its own log is.
-//
-// A box started before slice 5 still files into its old drop-box, `asks/requests/<box>/rule/`, and
-// [`carry_old_asks`] moves what it finds there into the outbox.
 
-/// The shape tag the keeper filed an ask in, in its old drop-box (keeper.ts writes the same).
-/// Another is not carried. An ask read from an envelope is of this shape by its kind.
+/// The shape tag of a rule ask. An ask read from an envelope is of this shape by its kind.
 pub const ASK_SHAPE: &str = "rule-ask-1";
-
-/// The subdirectory of a box's old asks drop-box the keeper filed its rule asks in.
-pub const ASK_SUBDIR: &str = "rule";
 
 /// The kind of the envelope a rule ask is filed as (`crate::outbox`).
 pub const KIND: &str = "rule";
@@ -843,14 +836,12 @@ pub fn recorded_answers(box_name: &Name) -> Vec<(crate::mailbox::Answers, String
         .collect()
 }
 
-/// Copy what is new in every outbox, rule asks alone, first moving what a box started before
-/// slice 5 filed the old way; every other envelope is left for the pass that judges every kind
+/// Copy what is new in every outbox, rule asks alone; every other envelope is left for the pass that judges every kind
 /// (`inbox::copy_box`). For the Inbox, so an ask filed since skein's last pass is shown now. Each
 /// box whose outbox could not be copied, with why.
 fn copy_every_box() -> Vec<(String, String)> {
     let mut unread = Vec::new();
-    for name in crate::asks::asking_boxes() {
-        carry_old_asks(&name);
+    for name in crate::outbox::filing_boxes() {
         let n = name.as_str();
         let copied = crate::outbox::copy_box(&name, |env| match reads(n, env) {
             true => judge(n, env),
@@ -861,43 +852,6 @@ fn copy_every_box() -> Vec<(String, String)> {
         }
     }
     unread
-}
-
-/// **The one-time move of a running box's rule asks from its old drop-box into its outbox**
-/// (SKEIN-1517, slice 5). A box started before slice 5 runs the keeper it started with, which
-/// files each ask as `asks/requests/<box>/rule/<id>.json` and never reads it back. Each is filed
-/// into the box's outbox as the envelope the keeper now writes, and the old file is removed. One
-/// already in the outbox under its id stays as it is: the keeper files its asks again at every
-/// start, and skein reads an envelope once.
-pub fn carry_old_asks(box_name: &Name) {
-    let old = PathBuf::from(crate::asks::box_requests_dir(box_name.as_str())).join(ASK_SUBDIR);
-    if !std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
-        return;
-    }
-    let (read, _) = crate::boxfile::drop_box_dir(&old, crate::boxfile::DROP_BOX_CAP);
-    for (file, text) in read {
-        let Ok(f) = serde_json::from_str::<Filed>(&text) else {
-            continue;
-        };
-        if f.usable(&file) {
-            let envelope = serde_json::json!({
-                "schema": crate::outbox::SCHEMA, "id": f.id, "kind": KIND, "at": f.at,
-                "body": {"change": f.change, "ids": f.ids, "text": f.text, "scope": f.scope,
-                         "reason": f.reason, "before": f.before},
-            });
-            let filed = serde_json::to_vec(&envelope)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| crate::outbox::file_for(box_name, &f.id, &bytes));
-            if let Err(e) = filed {
-                eprintln!(
-                    "skein: rule ask {} of {box_name} stays in its old queue: {e}",
-                    f.id
-                );
-                continue;
-            }
-        }
-        let _ = std::fs::remove_file(old.join(&file));
-    }
 }
 
 /// Every usable ask skein copied, by the box whose outbox it came from.
@@ -1571,13 +1525,11 @@ mod tests {
     /// its outbox, with the box's repo-wide rules caught up; a stopped box's ask is answered as it
     /// was filed, and its inbox is told** (SKEIN-1664, SKEIN-1517 slice 5).
     ///
-    /// The fixture's boxes are not running, so nothing here could have been read inside one. One
-    /// ask is filed the old way, in the drop-box of a box started before slice 5.
+    /// The fixture's boxes are not running, so nothing here could have been read inside one.
     ///
     /// What would make it fail: [`fleet_rule_asks`] not catching a box up before reading (the ask
     /// about the repo-wide rule has nothing before it), the outbox's box not being the one the ask
-    /// is listed under, an ask of a box skein keeps no state for read, the old drop-box not
-    /// carried (`p-3` is missing), an accept refused for a stopped box (`change_box_rules` reading
+    /// is listed under, an ask of a box skein keeps no state for read, an accept refused for a stopped box (`change_box_rules` reading
     /// asks only from inside it), or the owner's answer not projected into the box's inbox.
     #[test]
     fn the_inbox_reads_the_filed_asks_off_the_host_and_a_stopped_boxs_is_answered() {
@@ -1618,27 +1570,31 @@ mod tests {
             .clone();
         // A repo-wide rule set before web-two had a record: only catching it up gives it one.
         std::fs::remove_file(owner_record(&crate::util::Name::new("web-two").unwrap())).unwrap();
-        let file = |b: &str, id: &str| {
+        let put = |b: &str, id: &str, at: &str, body: serde_json::Value| {
             let dir = std::path::PathBuf::from(crate::outbox::box_outbox_dir(b));
             std::fs::create_dir_all(&dir).unwrap();
-            let body = serde_json::json!({
-                "schema": 1, "id": id, "kind": KIND, "at": "2026-12-10T12:00:00Z",
-                "body": {"change": "retract", "ids": [rule], "reason": "clippy runs in CI now",
-                         "before": [{"id": rule, "text": "made up by the box"}]},
-            });
-            std::fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
+            let env =
+                serde_json::json!({"schema": 1, "id": id, "kind": KIND, "at": at, "body": body});
+            std::fs::write(dir.join(format!("{id}.json")), env.to_string()).unwrap();
+        };
+        let file = |b: &str, id: &str| {
+            put(
+                b,
+                id,
+                "2026-12-10T12:00:00Z",
+                serde_json::json!({"change": "retract", "ids": [rule],
+                    "reason": "clippy runs in CI now",
+                    "before": [{"id": rule, "text": "made up by the box"}]}),
+            );
         };
         file("web-two", "p-1");
         file("gone-box", "p-2");
-        let old = fleet.join(".skein/asks/requests/web-two").join(ASK_SUBDIR);
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(
-            old.join("p-3.json"),
-            serde_json::json!({"shape": ASK_SHAPE, "id": "p-3", "change": "add", "text": "lint first",
-                "scope": "box", "at": "2026-12-10T12:05:00Z"})
-            .to_string(),
-        )
-        .unwrap();
+        put(
+            "web-two",
+            "p-3",
+            "2026-12-10T12:05:00Z",
+            serde_json::json!({"change": "add", "text": "lint first", "scope": "box"}),
+        );
 
         let (got, unread) = fleet_rule_asks();
         assert!(unread.is_empty(), "{unread:?}");
@@ -1648,7 +1604,6 @@ mod tests {
             .collect();
         assert_eq!(listed, [("web-two", "p-1"), ("web-two", "p-3")], "{got:?}");
         assert_eq!(got[0].before, vec!["run clippy before pushing"]);
-        assert!(!old.join("p-3.json").exists(), "the old file stayed");
 
         let accept = Change {
             action: "accept".into(),

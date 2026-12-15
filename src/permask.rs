@@ -28,20 +28,15 @@
 //!   drew, and is refused unless they are what skein's copy says; the plugin then applies it only
 //!   when they are what the engine is asking about. So an ask the agent rewrote in its own
 //!   outbox, before or after the owner looked, never answers the call that is waiting.
-//!
-//! A box started before slice 5 still files into its old drop-box, `asks/requests/<box>/permission/`,
-//! and settles by deleting there. [`carry_old_prompts`] files each of those into its outbox as the
-//! plugin now would, and files the withdrawal when the old file goes.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The shape tag the plugin wrote into its old drop-box (`SHAPE` in `permask.ts`). Another shape is
-/// not carried. A prompt read from an envelope is of this shape by its kind.
+/// The shape tag of a prompt. A prompt read from an envelope is of this shape by its kind, and one
+/// of another shape is refused.
 pub const SHAPE: &str = "permask-1";
 
-/// The subdirectory of the old asks drop-box a box started before slice 5 files its prompts in, and
-/// of a box's state directory skein writes the answers to.
+/// The subdirectory of a box's state directory skein writes the answers to.
 pub const SUBDIR: &str = "permission";
 
 /// The kind of the envelope a permission prompt is filed as (`crate::outbox`).
@@ -398,13 +393,12 @@ pub fn recorded_answers(box_name: &crate::util::Name) -> Vec<(crate::mailbox::An
         .collect()
 }
 
-/// Copy what is new in every outbox, permission prompts and their withdrawals alone, first carrying
-/// what a box started before slice 5 filed the old way. Every other envelope is left for the pass
+/// Copy what is new in every outbox, permission prompts and their withdrawals alone. Every other envelope is left for the pass
 /// that judges every kind (`inbox::copy_box`); this one is for the Inbox, which a person at a
 /// waiting dialog wants current. Each box whose outbox could not be copied, with why: what it filed
 /// since the last pass is not in skein's copies, so it is not offered (SKEIN-1941).
 pub fn copy_every_box() -> Vec<(String, String)> {
-    crate::asks::asking_boxes()
+    crate::outbox::filing_boxes()
         .into_iter()
         .filter_map(|name| {
             copy_box(&name)
@@ -415,7 +409,6 @@ pub fn copy_every_box() -> Vec<(String, String)> {
 }
 
 fn copy_box(name: &crate::util::Name) -> Result<usize, String> {
-    carry_old_prompts(name);
     let n = name.as_str();
     crate::outbox::copy_box(name, |env| match reads(n, env) {
         true => judge(n, env),
@@ -428,75 +421,6 @@ fn copy_box(name: &crate::util::Name) -> Result<usize, String> {
 /// characters. The plugin's `withdrawalOf` spells it the same, so a prompt is settled once.
 pub fn withdrawal_of(id: &str) -> String {
     format!("x-{id}").chars().take(64).collect()
-}
-
-/// **The one-time move of a running box's permission prompts from its old drop-box into its
-/// outbox** (SKEIN-1517, slice 5).
-///
-/// A box started before slice 5 runs the plugin it started with, which files each prompt as
-/// `asks/requests/<box>/permission/<id>.json`, waits while that file is there, and settles the
-/// prompt by deleting it. Each such prompt is filed into the box's outbox as the envelope the
-/// plugin now writes, marked `carried`, and the old file is left where it is, because the old
-/// plugin reads its going as the prompt settled. When a carried prompt's old file is gone and the
-/// owner has not answered it, its withdrawal is filed, as the plugin now does itself.
-pub fn carry_old_prompts(box_name: &crate::util::Name) {
-    let old =
-        std::path::PathBuf::from(crate::asks::box_requests_dir(box_name.as_str())).join(SUBDIR);
-    if !std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
-        return;
-    }
-    let (read, _) = crate::boxfile::drop_box_dir(&old, crate::boxfile::DROP_BOX_CAP);
-    let mut there = std::collections::HashSet::new();
-    for (file, text) in read {
-        let Ok(p) = serde_json::from_str::<Prompt>(&text) else {
-            continue;
-        };
-        if p.shape != SHAPE || file != format!("{}.json", p.id) || !id_is_nameable(&p.id) {
-            continue;
-        }
-        there.insert(p.id.clone());
-        let envelope = serde_json::json!({
-            "schema": crate::outbox::SCHEMA, "id": p.id, "kind": KIND, "at": p.asked,
-            "body": {"session": p.session, "tool": p.tool, "input": p.input, "rules": p.rules,
-                     "agent": p.agent, "carried": true},
-        });
-        let filed = serde_json::to_vec(&envelope)
-            .map_err(|e| e.to_string())
-            .and_then(|bytes| crate::outbox::file_for(box_name, &p.id, &bytes));
-        if let Err(e) = filed {
-            eprintln!(
-                "skein: permission prompt {} of {box_name} was not carried: {e}",
-                p.id
-            );
-        }
-    }
-    let name = box_name.as_str();
-    for c in crate::outbox::copied(name) {
-        let env = c.envelope;
-        let carried = env.body.get("carried") == Some(&Value::Bool(true));
-        if env.kind != KIND
-            || !carried
-            || there.contains(&env.id)
-            || answered(name, &env.id).is_some()
-            || crate::outbox::ended(name, &env.id).is_some()
-        {
-            continue;
-        }
-        let wid = withdrawal_of(&env.id);
-        let withdrawal = serde_json::json!({
-            "schema": crate::outbox::SCHEMA, "id": wid, "kind": "withdraw",
-            "at": chrono::Utc::now().to_rfc3339(), "withdraws": env.id,
-        });
-        let filed = serde_json::to_vec(&withdrawal)
-            .map_err(|e| e.to_string())
-            .and_then(|bytes| crate::outbox::file_for(box_name, &wid, &bytes));
-        if let Err(e) = filed {
-            eprintln!(
-                "skein: permission prompt {} of {box_name} was not settled: {e}",
-                env.id
-            );
-        }
-    }
 }
 
 /// Every prompt skein copied from this box that it took and the box has not withdrawn.
@@ -985,57 +909,6 @@ mod tests {
             (moot.queue.as_str(), moot.state.as_str()),
             ("permission", "refused"),
             "told outside the permission queue, wake.ts's toldRefusal wakes the agent: {moot:?}"
-        );
-    }
-
-    /// **A running box started before slice 5 keeps working: a prompt in its old drop-box reaches
-    /// the Inbox, the old file is left for the old plugin to wait on, and the old file's going
-    /// settles the prompt through a withdrawal** (SKEIN-1517, slice 5).
-    ///
-    /// What would make it fail: the carry not reading the old drop-box (nothing offered), removing
-    /// the old file (the old plugin reads that as settled and stops waiting), or not filing the
-    /// withdrawal once the old file goes (the card stays); a withdrawal filed for a prompt the
-    /// owner answered (its going is the old plugin reading the answer).
-    #[test]
-    fn a_prompt_in_the_old_drop_box_is_carried_and_settled_when_it_goes() {
-        let (_g, _env, _dir) = fleet();
-        let old = std::path::PathBuf::from(crate::asks::box_requests_dir("web-main")).join(SUBDIR);
-        std::fs::create_dir_all(&old).unwrap();
-        for p in [
-            prompt("web-main", "toolu_1", "2026-12-10T12:00:00Z"),
-            prompt("web-main", "toolu_2", "2026-12-10T12:01:00Z"),
-        ] {
-            std::fs::write(
-                old.join(format!("{}.json", p.id)),
-                serde_json::to_vec(&p).unwrap(),
-            )
-            .unwrap();
-        }
-        assert!(crate::inbox::read_outboxes().is_empty());
-        let shown = || -> Vec<String> {
-            offered(filed(), |_| Some("s1".into()))
-                .into_iter()
-                .map(|p| p.id)
-                .collect()
-        };
-        assert_eq!(shown(), ["toolu_1", "toolu_2"]);
-        assert!(old.join("toolu_1.json").exists(), "the old file was moved");
-
-        let two = prompt("web-main", "toolu_2", "2026-12-10T12:01:00Z");
-        answer_against(&two, Some(&two), Decision::Allow).expect("answered");
-        std::fs::remove_file(old.join("toolu_1.json")).unwrap();
-        std::fs::remove_file(old.join("toolu_2.json")).unwrap();
-        assert!(crate::inbox::read_outboxes().is_empty());
-        assert_eq!(shown(), Vec::<String>::new());
-        assert_eq!(
-            crate::outbox::ended("web-main", "toolu_1").map(|e| e.by),
-            Some(withdrawal_of("toolu_1"))
-        );
-        assert!(
-            !std::path::Path::new(&crate::outbox::box_outbox_dir("web-main"))
-                .join(format!("{}.json", withdrawal_of("toolu_2")))
-                .exists(),
-            "an answered prompt was withdrawn"
         );
     }
 

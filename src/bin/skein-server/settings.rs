@@ -383,6 +383,14 @@ pub(super) async fn api_set_settings(Json(patch): Json<serde_json::Value>) -> Re
                 refused = Some(why.clone());
                 return Err(why);
             }
+            // A per-box size that does not parse (SKEIN-1942), which a start would otherwise
+            // have to replace with skein's own share.
+            if let Some(why) =
+                skein::fleet::box_memory_problem(&next.box_memory_max, &next.box_memory_high)
+            {
+                refused = Some(why.clone());
+                return Err(why);
+            }
             *c = next;
             Ok(())
         })
@@ -416,6 +424,49 @@ pub(super) async fn api_set_settings(Json(patch): Json<serde_json::Value>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A per-box memory size that does not parse is refused on save, with the sentence in a 400
+    /// and nothing written; a size is saved** (SKEIN-1942).
+    ///
+    /// What would make it fail: `api_set_settings` not asking `box_memory_problem` (the text is
+    /// saved, answered 200, and a start would have to set it aside).
+    #[test]
+    fn a_per_box_memory_size_that_does_not_parse_is_refused_and_nothing_is_saved() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("1942");
+        let mut env = super::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let post = |body: serde_json::Value| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a tokio runtime for this test's body")
+                .block_on(async {
+                    let response = api_set_settings(Json(body)).await;
+                    let status = response.status();
+                    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                        .await
+                        .unwrap();
+                    (status, String::from_utf8_lossy(&body).to_string())
+                })
+        };
+        for (key, value) in [("box_memory_max", "lots"), ("box_memory_high", "0g")] {
+            let (status, why) = post(serde_json::json!({ key: value }));
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{key}={value}: {why}");
+            assert!(why.contains("is not a size"), "{key}={value}: {why}");
+            let stored = skein::config::load_config();
+            assert_eq!(
+                (
+                    stored.box_memory_max.as_str(),
+                    stored.box_memory_high.as_str()
+                ),
+                ("", ""),
+                "a refused size was written"
+            );
+        }
+        let (status, why) = post(serde_json::json!({ "box_memory_max": "18g" }));
+        assert_eq!(status, StatusCode::OK, "{why}");
+        assert_eq!(skein::config::load_config().box_memory_max, "18g");
+    }
 
     /// **The browser store's limits are refused on save when the cap is over the budget, under
     /// 512 MB, or not a whole size, with the sentence in a 400 and nothing written; a good pair is

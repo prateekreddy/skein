@@ -32,11 +32,13 @@ comment in a shell script (SKEIN-1158). So, five rules:
              `$SKEIN_FLEET_ROOT`, or "the main checkout", instead.
   sync       `src/store/sync-install.sh` leaves a checkout's `CLAUDE.md` byte-identical and
              records no `block` in its manifest. The script appends the owner's tracker section to
-             any `CLAUDE.md` or `AGENTS.md` that lacks a `## Work tracking` heading, on every box
-             that has `sync` — so renaming that heading in this file would put a tracker block into
-             a tracked file on the next start of every such box, and show up only as somebody's
-             unexplained diff. This runs the script's own doc step, cut out of the script rather
-             than rewritten here, over a copy of this file with `AGENTS.md` a symlink beside it.
+             any untracked `CLAUDE.md` or `AGENTS.md` that lacks a `## Work tracking` heading, on
+             every box that has `sync`. It skips a file git tracks (SKEIN-1052), and the heading is
+             the second line of defence behind that: in a checkout without git, renaming the
+             heading in this file would put a tracker block into it on the next start of every
+             such box, and show up only as somebody's unexplained diff. This runs the script's own
+             doc step, cut out of the script rather than rewritten here, over an untracked copy of
+             this file with `AGENTS.md` a symlink beside it, so it checks the heading on its own.
 
 The first four rules — tracker, project, banned, fleet — apply as well to every TRACKED Markdown
 file under `.claude/skills/`, with the same matchers. A shipped skill is read by every agent in a

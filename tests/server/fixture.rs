@@ -542,6 +542,28 @@ pub(super) fn fleet_root_in(home: impl AsRef<Path>) -> PathBuf {
     home.as_ref().join("fleet")
 }
 
+/// File request `id`, of `kind` with `body`, in box `box_name`'s outbox under `home`'s fleet: one
+/// envelope, `<id>.json`, as the box's tools write it (`docs/designs/one-outbox.md` §2.2). The outbox
+/// is the one place skein reads a box's request from (SKEIN-1517); the server copies it on its
+/// outbox tick, and the request's row appears in `/api/queue` after that.
+pub(super) fn file_in_outbox(
+    home: impl AsRef<Path>,
+    box_name: &str,
+    id: &str,
+    kind: &str,
+    body: serde_json::Value,
+) {
+    let outbox = fleet_root_in(home).join(".skein/outbox").join(box_name);
+    std::fs::create_dir_all(&outbox).unwrap();
+    std::fs::write(
+        outbox.join(format!("{id}.json")),
+        serde_json::json!({"schema": 1, "id": id, "kind": kind, "at": "2026-12-15T10:00:00Z",
+            "body": body})
+        .to_string(),
+    )
+    .unwrap();
+}
+
 /// Where `name`'s engine signal is, under the fleet root `home`'s server is given: `mod.json` in the
 /// box's own reports (SKEIN-1896), with the directory made, as the launcher makes it. The host reads
 /// the engine there and nowhere else; a store's `status/<box>.mod.json` is carried there once, when

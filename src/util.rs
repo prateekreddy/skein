@@ -2772,10 +2772,10 @@ mod tests {
 
     #[test]
     fn age_buckets() {
-        assert!(sb("", &secs_ago(5)).age().ends_with("s ago"));
-        assert!(sb("", &secs_ago(120)).age().ends_with("m ago"));
-        assert!(sb("", &secs_ago(7200)).age().ends_with("h ago"));
-        assert_eq!(sb("", "nope").age(), "?");
+        assert!(sb(&secs_ago(5)).age().ends_with("s ago"));
+        assert!(sb(&secs_ago(120)).age().ends_with("m ago"));
+        assert!(sb(&secs_ago(7200)).age().ends_with("h ago"));
+        assert_eq!(sb("nope").age(), "?");
     }
 
     #[test]
