@@ -286,39 +286,39 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:775"]
+["src/bin/skein-server/main.rs:777"]
 line = "let listener = match skein::doorway::inherited(handed) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:788"]
+["src/bin/skein-server/main.rs:790"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:889"]
+["src/bin/skein-server/main.rs:891"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:895"]
+["src/bin/skein-server/main.rs:897"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1132"]
+["src/bin/skein-server/main.rs:1134"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1140"]
+["src/bin/skein-server/main.rs:1142"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1149"]
+["src/bin/skein-server/main.rs:1151"]
 line = "\"skein: kit not installed ({e}); boxes will fail to provision. Fix what it names, then \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1159"]
+["src/bin/skein-server/main.rs:1161"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1169"]
+["src/bin/skein-server/main.rs:1171"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2018,11 +2018,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"the gateway at {base} could not be reached ({})\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/update.rs:501"]
+["src/update.rs:542"]
 line = "if sandbox.is_empty() || !believed_running() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/update.rs:763"]
+["src/update.rs:804"]
 line = "if sandbox.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
