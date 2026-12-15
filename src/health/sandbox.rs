@@ -184,6 +184,85 @@ pub fn uncapped_boxes() -> Vec<String> {
         .collect()
 }
 
+/// Running boxes outside the signal wall (SKEIN-1901), for `skein doctor`'s `signals` line: each
+/// one nobody chose, with why, and the workshop box, which is outside it by design.
+pub fn unscoped_boxes() -> (Vec<(String, String)>, Vec<String>) {
+    signals_of(&crate::board::load_views())
+}
+
+/// [`unscoped_boxes`] over rows already read: `(name, why)` for each `unscoped` one, and the names
+/// of the `workshop` ones. A row that does not say is left out of both, as it is everywhere else.
+pub fn signals_of(views: &[crate::board::BoxView]) -> (Vec<(String, String)>, Vec<String>) {
+    let unscoped = views
+        .iter()
+        .filter_map(|v| {
+            crate::fleet::signals_unscoped(&v.signals).map(|why| (v.name.clone(), why.to_string()))
+        })
+        .collect();
+    let workshop = views
+        .iter()
+        .filter(|v| v.signals == "workshop")
+        .map(|v| v.name.clone())
+        .collect();
+    (unscoped, workshop)
+}
+
+/// The `signals` line: satisfied when every box that said is behind the wall, the workshop box
+/// named as outside it by design rather than as a fault, and unsatisfied for any box that is
+/// outside it without anyone choosing that, with why and what puts the wall up.
+pub fn signals_health(unscoped: &[(String, String)], workshop: &[String]) -> HealthCheck {
+    if unscoped.is_empty() {
+        return HealthCheck::satisfied(match workshop {
+            [] => "every running box is behind the signal wall".to_string(),
+            [one] => format!(
+                "every running box is behind the signal wall, except the developer box {one}, \
+                 which is outside it by design"
+            ),
+            many => format!(
+                "every running box is behind the signal wall, except the developer boxes {}, \
+                 which are outside it by design",
+                many.join(", ")
+            ),
+        });
+    }
+    let said: Vec<String> = unscoped
+        .iter()
+        .map(|(name, why)| format!("{name} ({})", crate::fleet::unscoped_reason(why)))
+        .collect();
+    let first = &unscoped[0].0;
+    let fix = match unscoped.iter().find(|(_, why)| why == "no-skein") {
+        Some((name, _)) => format!(
+            "install skein again, which puts it in the fleet's .skein folder, then `skein restart \
+             {name}` to start it behind the wall"
+        ),
+        None => format!(
+            "the sandbox needs a kernel with Landlock ABI 6 or newer (Linux 6.12). Nothing skein \
+             can set changes this; on a newer kernel, `skein restart {first}` starts it behind \
+             the wall"
+        ),
+    };
+    HealthCheck::unsatisfied(
+        format!(
+            "{} outside the signal wall, so what runs in {} can signal skein and every other box: \
+             {}",
+            match unscoped.len() {
+                1 => "one box is".to_string(),
+                n => format!("{n} boxes are"),
+            },
+            match unscoped.len() {
+                1 => "it",
+                _ => "them",
+            },
+            said.join("; ")
+        ),
+        fix,
+        format!(
+            "anything running in {first} can stop or kill skein's own processes and every other \
+             box's, until it restarts behind the wall"
+        ),
+    )
+}
+
 /// The boxes that line is about: running, and placed by a launcher that is not the current one.
 ///
 /// A separate entry point because `skein doctor` prints its lines one at a time rather than from a
@@ -336,6 +415,57 @@ pub fn health_report_gitgate() -> HealthCheck {
 mod tests {
     use super::*;
     use crate::health::testkit::*;
+
+    /// **A box outside the signal wall is a fault with its reason, and the workshop box is not**
+    /// (SKEIN-1901). What would make it fail: a workshop row read as unscoped, an unscoped row
+    /// read as fine, a row that did not say read as either, or the fix for a missing skein given
+    /// for a kernel that cannot scope.
+    #[test]
+    fn an_unscoped_box_is_a_fault_and_the_workshop_box_is_not() {
+        let row = |name: &str, signals: &str| crate::board::BoxView {
+            name: name.into(),
+            signals: signals.into(),
+            ..Default::default()
+        };
+        let (unscoped, workshop) = signals_of(&[
+            row("calm", "scoped"),
+            row("old", ""),
+            row("shop", "workshop"),
+        ]);
+        assert!(unscoped.is_empty());
+        let fine = signals_health(&unscoped, &workshop);
+        assert_eq!(fine.level, Level::Satisfied);
+        assert_eq!(
+            fine.detail,
+            "every running box is behind the signal wall, except the developer box shop, which is \
+             outside it by design"
+        );
+
+        let (unscoped, workshop) =
+            signals_of(&[row("bare", "unscoped no-skein"), row("shop", "workshop")]);
+        let bad = signals_health(&unscoped, &workshop);
+        assert_eq!(bad.level, Level::Unsatisfied);
+        assert_eq!(
+            bad.detail,
+            "one box is outside the signal wall, so what runs in it can signal skein and every \
+             other box: bare (there was no skein in the fleet's .skein folder when it started)"
+        );
+        assert!(bad.fix.contains("`skein restart bare`"), "{}", bad.fix);
+
+        let why = "this kernel's Landlock is ABI 5, and scoping signals needs ABI 6 (Linux 6.12)";
+        let (unscoped, workshop) = signals_of(&[row("old-kernel", &format!("unscoped {why}"))]);
+        let kernel = signals_health(&unscoped, &workshop);
+        assert!(
+            kernel.detail.ends_with(&format!("old-kernel ({why})")),
+            "{}",
+            kernel.detail
+        );
+        assert!(
+            kernel.fix.contains("Nothing skein can set changes this"),
+            "{}",
+            kernel.fix
+        );
+    }
 
     /// The warden line, against a warden rather than by reading the code.
     ///

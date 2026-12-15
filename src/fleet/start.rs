@@ -1286,6 +1286,7 @@ fn start_box_inner(
             scoped: launched.as_deref().and_then(scope_from_launch),
             exposure: launched.as_deref().and_then(exposure_from_launch),
             telemetry: launched.as_deref().and_then(telemetry_from_launch),
+            signals: launched.as_deref().and_then(signals_from_launch),
             versions: launched
                 .as_deref()
                 .and_then(super::versions::versions_from_launch),
@@ -1789,6 +1790,7 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
                     scoped: scope_from_launch(&out),
                     exposure: exposure_from_launch(&out),
                     telemetry: telemetry_from_launch(&out),
+                    signals: signals_from_launch(&out),
                     versions: super::versions::versions_from_launch(&out),
                     // The provision below runs this build's kit; a box with no repository is not
                     // provisioned, so it keeps the kit it had (SKEIN-1327).

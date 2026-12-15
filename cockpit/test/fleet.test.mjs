@@ -108,6 +108,24 @@ test("a box whose resume failed says so on its hint line, after what else is the
   assert.match(both.hint, /^Mod not loaded: .*\. New conversation: claude --continue exited 1,/);
 });
 
+// SKEIN-1901. What would make it fail: the hint not read from `signals`, the workshop box given a
+// line of alarm it should not have, the launcher's `no-skein` read out as a word, or a hint that was
+// there already replaced rather than followed.
+test("a box outside the signal wall says so on its hint line, and the workshop box does not", () => {
+  const rowOf = b => fleetRows([b], [], res, { groupOf, labelOf, engineState: boxEngineState, now: 0 })[0];
+  const bare = { name: "plain", repo: "web", state: "waiting", task: "", age: "3m" };
+  const head = "Outside the signal wall: anything in this box can stop or kill skein and every other box.";
+  assert.equal(rowOf({ ...bare, signals: "unscoped no-skein" }).hint,
+    `${head} There was no skein in the fleet's .skein folder when it started; install skein again, then restart this box.`);
+  assert.equal(rowOf({ ...bare, signals: "unscoped this kernel's Landlock is ABI 5, and scoping signals needs ABI 6 (Linux 6.12)" }).hint,
+    `${head} This kernel's Landlock is ABI 5, and scoping signals needs ABI 6 (Linux 6.12).`);
+  assert.equal(rowOf({ ...bare, signals: "workshop" }).hint, "", "the workshop box is outside the wall by design");
+  assert.equal(rowOf({ ...bare, signals: "scoped" }).hint, "");
+  assert.equal(rowOf(bare).hint, "", "a launcher that did not say is not read as either");
+  const both = rowOf({ ...bare, resume_failed: 1, signals: "unscoped no-skein" });
+  assert.match(both.hint, /^New conversation: .*\. Outside the signal wall: /);
+});
+
 // Rows spelled as `jobs::FleetView` serialises them.
 const view = {
   at: "2026-12-09T12:00:00Z", cores: 11, granted: 5, free: 0, lent: 1, running: true,

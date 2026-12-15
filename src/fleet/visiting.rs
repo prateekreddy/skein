@@ -67,6 +67,7 @@ pub fn start_visiting_box(v: &crate::repos::visiting::Visiting) -> Result<(), St
             scoped: launched.as_deref().and_then(scope_from_launch),
             exposure: launched.as_deref().and_then(exposure_from_launch),
             telemetry: launched.as_deref().and_then(telemetry_from_launch),
+            signals: launched.as_deref().and_then(signals_from_launch),
             versions: launched
                 .as_deref()
                 .and_then(super::versions::versions_from_launch),

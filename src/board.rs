@@ -422,6 +422,12 @@ pub fn load_views() -> Vec<BoxView> {
                     .as_ref()
                     .filter(|_| live == Some(Liveness::Running))
                     .and_then(|rec| rec.scoped),
+                // Same record, same tick, and empty in the same two cases as `ceiling`.
+                signals: record
+                    .as_ref()
+                    .filter(|_| live == Some(Liveness::Running))
+                    .and_then(|rec| rec.signals.clone())
+                    .unwrap_or_default(),
                 disk_mb: usage.get(&name).copied(),
                 disk_limit_mb: usage
                     .get(&name)
@@ -649,6 +655,16 @@ pub struct BoxView {
     /// `"scope"` reason in [`Self::stale`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scoped: Option<bool>,
+    /// Whether this running box's session is behind the signal wall (SKEIN-1901): `scoped`,
+    /// `unscoped <why>`, `workshop`, or empty for a box that is not running or whose launcher did
+    /// not say — the placement record's [`crate::place::PlaceRecord::signals`].
+    ///
+    /// On the row because it was nowhere else. A box that started unscoped — no skein where the
+    /// launcher looks for it, or a kernel without Landlock signal scoping — can signal skein and
+    /// every other box, and the only word of it was on a stderr a successful start drops
+    /// (SKEIN-846). `workshop` is the box unscoped by design, and is not a fault.
+    #[serde(default)]
+    pub signals: String,
     /// MiB this box occupies on the fleet's shared disk, and what it is allowed. Absent for a box
     /// with a sandbox of its own, whose disk is nobody else's problem.
     #[serde(skip_serializing_if = "Option::is_none")]
