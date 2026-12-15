@@ -748,5 +748,6 @@ What I decided myself, which the owner has not overturned:
 * No real-bwrap test covered `disk-allowance`, `restart-when-idle` or `measure-disk`. Slice 6 added
   the disk ask's rows (ec4832b4): the outbox reader's and `skein_request_disk`'s, in
   `tests/isolation_bwrap/`. Slice 7 took the other two out of the drop-box, which a box started now
-  cannot write (`a_box_writes_no_ask_package_or_write_queue_now_its_asks_go_to_its_outbox`); the
-  `restart` and `measure` envelopes that replace them still have no real-bwrap row.
+  cannot write (`a_box_writes_no_ask_package_or_write_queue_now_its_asks_go_to_its_outbox`), and
+  the `restart` and `measure` envelopes that replace them have theirs:
+  `a_box_files_its_restart_and_measure_asks_in_its_own_outbox_and_none_as_another`.
