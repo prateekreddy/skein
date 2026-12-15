@@ -1883,7 +1883,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[RuntimeAdapter {"
 cited_by = ["docs/decisions/harness-as-a-plugin.md"]
 
-["src/runtime.rs:156"]
+["src/runtime.rs:167"]
 line = "format!(\"unsupported runtime {id:?}; available: {available}\")"
 cited_by = ["docs/recovery-survey.md"]
 
