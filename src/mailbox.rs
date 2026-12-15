@@ -131,7 +131,8 @@ pub struct Message {
 
 /// The request an inbox answer names, and what became of it (SKEIN-1517).
 ///
-/// `queue` is `package`, `write`, `disk` or `question`, and `state` is one of [`STATES`] for that
+/// `queue` is `package`, `write`, `disk`, `question`, `restart` or `measure`, and `state` is one of
+/// [`STATES`] for that
 /// queue. `why` is the reason a package was denied or did not install. For a question, `said` is
 /// the owner's answer, `question` is the question as the answer quotes it ([`one_line_cut`]), and
 /// `late` says the box had moved on before the answer came.
@@ -211,6 +212,15 @@ pub const STATES: &[(&str, &[&str])] = &[
     // A box's ask to change a standing rule (`crate::box_rules`, SKEIN-1517 slice 5): `approved`
     // when the owner accepted it and `denied` when they declined it.
     ("rule", &["received", "approved", "denied", "refused"]),
+    // A box's ask to be restarted onto a rollout once its turn ends (`fleet::self_asks`,
+    // SKEIN-1517 slice 7): `granted` once skein restarted it, one waiting at a time.
+    (
+        "restart",
+        &["received", "granted", "withdrawn", "superseded", "refused"],
+    ),
+    // A box's ask to have its disk measured at skein's next look (`fleet::self_asks`): `granted`
+    // once a walk that began after it is in the box's signal file. It cannot be taken back.
+    ("measure", &["received", "granted", "refused"]),
     // An envelope in a box's outbox that skein refused before it could tell what it asked
     // (`crate::outbox`, SKEIN-1517): it could not be read, or names no kind skein reads there yet.
     ("envelope", &["refused"]),
@@ -561,6 +571,44 @@ pub fn answer_body(a: &Answers) -> String {
             // `approved` and `denied` in the words every other request is answered in.
             _ => {}
         }
+    }
+    if a.queue == "restart" {
+        return match a.state.as_str() {
+            "received" => format!(
+                "restart request {id}, received: skein restarts this box onto the rolled-out \
+                 versions once its turn ends and nothing runs in it"
+            ),
+            "granted" => format!(
+                "restart request {id}, granted: skein restarted this box onto the rolled-out \
+                 versions while it was idle"
+            ),
+            "withdrawn" => {
+                format!("restart request {id}, withdrawn: you took it back before skein restarted this box")
+            }
+            "superseded" => format!(
+                "restart request {id}, superseded by {}: skein restarts this box for that one instead",
+                a.by.as_deref().unwrap_or("a newer request")
+            ),
+            _ => format!(
+                "restart request {id}, refused: {}",
+                a.why.as_deref().unwrap_or("no reason given")
+            ),
+        };
+    }
+    if a.queue == "measure" {
+        return match a.state.as_str() {
+            "received" => format!(
+                "measure request {id}, received: skein measures this box's disk at its next look"
+            ),
+            "granted" => format!(
+                "measure request {id}, granted: this box's disk was measured again, and \
+                 disk.measured_at in skein_resources says when"
+            ),
+            _ => format!(
+                "measure request {id}, refused: {}",
+                a.why.as_deref().unwrap_or("no reason given")
+            ),
+        };
     }
     let outcome = match (a.state.as_str(), a.why.as_deref()) {
         ("not-installed", Some(w)) => format!("not installed: {w}"),

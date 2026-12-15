@@ -636,7 +636,7 @@ pub struct DiskLevel {
     pub fleet_over_by_mb: u64,
     /// RFC3339, when the walk that measured `mb` began (SKEIN-1870). Not [`Signals::at`]: skein
     /// walks the fleet's disk every five minutes, and sooner only when a box removed something it
-    /// listed or asked to be measured again (`fleet::measure_request_path`), so `mb` can be older than
+    /// listed or asked to be measured again (`fleet::self_asks::MEASURE`), so `mb` can be older than
     /// the file. Anything removed before this moment is not in `mb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measured_at: Option<String>,
@@ -2362,9 +2362,10 @@ pub fn write_every_box() -> Result<usize, String> {
         .collect();
     // A box that removed something, or asked, is measured on this tick and not up to five minutes
     // later (SKEIN-1870). First, so the fleet's share below is worked out from the same walk.
-    let asked: Vec<(Name, std::time::SystemTime)> = boxes
+    let asked: Vec<(Name, Vec<(String, DateTime<Utc>)>)> = boxes
         .iter()
-        .filter_map(|(name, _, _)| measure_requested(name).map(|when| (name.clone(), when)))
+        .map(|(name, _, _)| (name.clone(), crate::fleet::self_asks::measure_asks(name)))
+        .filter(|(_, asks)| !asks.is_empty())
         .collect();
     let afresh =
         measure_afresh(boxes.iter().map(|(_, _, prev)| prev.as_ref())) || !asked.is_empty();
@@ -2463,29 +2464,27 @@ pub fn write_every_box() -> Result<usize, String> {
     ) {
         failed.push(format!("repo views: {e}"));
     }
-    // An ask is answered once a walk that began after it is in the box's file. One written while
-    // the walk ran stays for the next tick.
-    for (name, when) in asked {
-        if disk_at.is_some_and(|at| DateTime::<Utc>::from(when) <= at) {
-            let _ = std::fs::remove_file(crate::fleet::measure_request_path(&name));
+    // An ask is answered once a walk that began after skein copied it is in the box's file. One
+    // copied while the walk ran waits for the next tick.
+    for (name, asks) in asked {
+        let answered: Vec<String> = asks
+            .into_iter()
+            .filter(|(_, when)| disk_at.is_some_and(|at| *when <= at))
+            .map(|(id, _)| id)
+            .collect();
+        if answered.is_empty() {
+            continue;
+        }
+        if let Err(e) =
+            crate::fleet::self_asks::grant(&name, crate::fleet::self_asks::MEASURE, &answered)
+        {
+            failed.push(format!("{name}'s measure asks: {e}"));
         }
     }
     match failed.is_empty() {
         true => Ok(written),
         false => Err(failed.join("; ")),
     }
-}
-
-/// When box `name` asked to be measured again: the file's modification time. Only a plain file
-/// counts; a link the box planted there is not an ask.
-fn measure_requested(name: &str) -> Option<std::time::SystemTime> {
-    if !crate::util::valid_name(name) {
-        return None;
-    }
-    std::fs::symlink_metadata(crate::fleet::measure_request_path(name))
-        .ok()
-        .filter(|m| m.is_file())
-        .and_then(|m| m.modified().ok())
 }
 
 /// Each box's own spend from one reading of the fleet, [`usage_path`] in every box's state

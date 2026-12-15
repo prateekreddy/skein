@@ -45,8 +45,8 @@
 # the agent clears something the file still asks for it, by path. When anything skein listed in this
 # box is no longer there, the hooks say nothing about disk and record nothing, and skein's next look
 # measures afresh and names only what is left. It measures afresh at its next look too when the box
-# asks (`measure-disk` in its package drop-box, which `skein_clean` and `skein_resources` with
-# `measure: "disk"` write, SKEIN-1870); a removal skein never listed is still counted until then.
+# asks (a `measure` envelope in its outbox, which `skein_clean` and `skein_resources` with
+# `measure: "disk"` file, SKEIN-1870, SKEIN-1517); a removal skein never listed is still counted until then.
 # The file's `disk.measured_at` says when the figure was taken.
 #
 # The monitor says nothing while the session's turn is over (SKEIN-1527). A line it prints to an

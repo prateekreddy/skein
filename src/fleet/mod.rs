@@ -79,6 +79,7 @@ mod paths;
 mod repotools;
 mod resize;
 mod resources;
+pub mod self_asks;
 mod server;
 mod start;
 mod stop;

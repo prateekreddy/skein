@@ -204,9 +204,10 @@ def resources(args):
     `updates` in the file lists the agent CLI and Rust toolchain versions rolled out since this box
     started (SKEIN-1372). `restart: "when-idle"` asks skein to restart the box onto them as soon
     as its turn has ended, instead of after it has sat idle a while; `"cancel"` takes that back.
-    The ask is one file in the box's own package drop-box, `restart-when-idle`. It is the box's
-    word and nothing more: skein restarts only a box that is behind on a version and idle at that
-    moment, through its own restart path, and removes the file when it has.
+    The ask is a `restart` envelope in the box's outbox, `{"when": "idle"}`, and `cancel` withdraws
+    it (SKEIN-1517, slice 7). It is the box's word and nothing more: skein restarts only a box that
+    is behind on a version and idle at that moment, through its own restart path, and answers the
+    ask `granted` in the inbox when it has.
     """
     by = args.get("by")
     if by is None:
@@ -219,26 +220,65 @@ def resources(args):
     return out
 
 
-def ask_measure():
-    """Ask skein to measure this box's disk again on its next look rather than within five
-    minutes (SKEIN-1870): one file, `measure-disk`, in the box's own package drop-box
-    (`fleet::measure_request_path`). Its presence is all it says; skein removes
-    it once a walk that began after it is in the signal file. True when it was written."""
+def own_waiting(kind):
+    """The ids of this box's restart or measure asks in its outbox that skein has not carried out,
+    oldest first, by the inbox's word: none yet, or `received`."""
+    answers = inbox_answers()
+    rows = sorted(
+        (str(r.get("asked", "")), rid)
+        for rid, r in own_requests(kind, None, envelope_refusals(answers))
+        if answer_for(kind, rid, answers)[1] in (None, "received")
+    )
+    return [rid for _, rid in rows]
+
+
+def file_self_ask(kind, letter, body):
+    """File a restart or measure ask in this box's outbox (SKEIN-1517, slice 7), unless one waits
+    already: (its id, whether it was written), or (None, False) when it could not be. A box started
+    before it had an outbox asks the old way, with one file in its package drop-box
+    (`OLD_SELF_ASK`), which skein carries into its outbox."""
+    outbox = own_outbox()
+    if outbox is None:
+        return None, False
+    if os.path.isdir(outbox) and os.access(outbox, os.W_OK):
+        waiting = own_waiting(kind)
+        if waiting:
+            return waiting[-1], False
+        rid = letter + "-" + os.urandom(4).hex()
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        if not write_envelope(outbox, rid, {"schema": 1, "id": rid, "kind": kind, "at": at, "body": body}):
+            return None, False
+        return rid, True
     d = own_queue("substrate")
     if d is None or not os.access(d, os.W_OK):
-        return False
-    tmp = os.path.join(d, ".tmp.measure-disk.%d" % os.getpid())
+        return None, False
+    name = OLD_SELF_ASK[kind]
+    tmp = os.path.join(d, ".tmp.%s.%d" % (name, os.getpid()))
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
-        os.replace(tmp, os.path.join(d, "measure-disk"))
+        os.replace(tmp, os.path.join(d, name))
     except OSError:
         try:
             os.unlink(tmp)
         except OSError:
             pass
-        return False
-    return True
+        return None, False
+    return name, True
+
+
+# The file a box started before its outbox existed asks with, by kind, in its package drop-box
+# (`fleet::versions::restart_request_path`, `fleet::measure_request_path`). Its presence is the ask.
+OLD_SELF_ASK = {"restart": "restart-when-idle", "measure": "measure-disk"}
+
+
+def ask_measure():
+    """Ask skein to measure this box's disk again on its next look rather than within five
+    minutes (SKEIN-1870): a `measure` envelope in this box's outbox, `{"what": "disk"}`
+    (`fleet::self_asks::MEASURE`), answered `granted` once a walk that began after skein read it is
+    in the signal file. One that waits already is enough. True when it is asked."""
+    rid, _ = file_self_ask("measure", "m", {"what": "disk"})
+    return rid is not None
 
 
 def own_resources(args):
@@ -260,16 +300,34 @@ def own_resources(args):
         return read_signals()
     if restart not in ("when-idle", "cancel"):
         return {"error": "restart-must-be-when-idle-or-cancel"}
-    d = own_queue("substrate")
-    if d is None:
+    if own_outbox() is None:
         return {"error": "no-box-name"}
-    ask = os.path.join(d, "restart-when-idle")
+    outbox = own_outbox()
     if restart == "cancel":
-        try:
-            os.unlink(ask)
-        except OSError:
-            pass
-        return reply(dict(read_signals(), restart="not-asked"), "skein: the restart ask is withdrawn.")
+        if not (os.path.isdir(outbox) and os.access(outbox, os.W_OK)):
+            # A box started before it had an outbox asked with a file, and takes it back by
+            # removing it, which skein reads as a withdrawal.
+            d = own_queue("substrate")
+            try:
+                os.unlink(os.path.join(d, OLD_SELF_ASK["restart"]))
+            except OSError:
+                pass
+            return reply(dict(read_signals(), restart="not-asked"), "skein: the restart ask is withdrawn.")
+        waiting = own_waiting("restart")
+        withdrawn = []
+        for rid in waiting:
+            got = withdraw({"id": rid})
+            if "withdraws" in got:
+                withdrawn.append(got["id"])
+        if not waiting:
+            return reply(dict(read_signals(), restart="not-asked"), "skein: this box had no restart ask waiting.")
+        if len(withdrawn) != len(waiting):
+            return {"error": "not-recorded", "queue": outbox}
+        return reply(
+            dict(read_signals(), restart="not-asked", withdrawn=waiting),
+            "skein: asked skein to withdraw restart ask %s. If skein had not restarted this box yet, "
+            "it now waits for the box to sit idle a while, as before." % ", ".join(waiting),
+        )
     signals = read_signals()
     if not signals.get("updates"):
         return reply(
@@ -277,21 +335,11 @@ def own_resources(args):
             "skein: nothing has been rolled out that a restart would give this box, so there is "
             "nothing to ask for.",
         )
-    if not os.access(d, os.W_OK):
-        return {"error": "not-recorded", "queue": d}
-    tmp = os.path.join(d, ".tmp.restart-when-idle.%d" % os.getpid())
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
-        os.replace(tmp, ask)
-    except OSError:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        return {"error": "not-recorded", "queue": d}
+    rid, _ = file_self_ask("restart", "r", {"when": "idle"})
+    if rid is None:
+        return {"error": "not-recorded", "queue": outbox}
     return reply(
-        dict(signals, restart="when-idle"),
+        dict(signals, restart="when-idle", id=rid),
         "skein: this box restarts onto the new versions once this turn ends. Its conversation is "
         "reopened, and anything still running in it stops.",
     )
@@ -1578,7 +1626,9 @@ QUEUES = (
 )
 
 # The kinds a box files as envelopes in its outbox, which `own_requests` reads there.
-OUTBOX_KINDS = ("question", "disk", "package")
+# `restart` and `measure` are skein's to carry out, not the owner's to answer, so `skein_requests`
+# does not list them (`QUEUES`); `skein_resources` reads them to file one at a time.
+OUTBOX_KINDS = ("question", "disk", "package", "restart", "measure")
 
 
 def inbox_answers():
@@ -1624,6 +1674,8 @@ STATES = {
     "write": ("granted", "denied", "revoked"),
     "disk": ("received", "approved", "denied", "withdrawn", "superseded", "refused"),
     "question": ("received", "answered", "dismissed", "refused", "withdrawn", "superseded"),
+    "restart": ("received", "granted", "withdrawn", "superseded", "refused"),
+    "measure": ("received", "granted", "refused"),
     "withdraw": ("refused",),
     "envelope": ("refused",),
 }
@@ -1743,7 +1795,13 @@ def own_requests(kind, queue, refused=()):
                 row.pop("manager", None)
             rows.append((rid, row))
     # The old disk ask is one file by one name in the package drop-box, beside the package requests.
-    old = [("", own_disk_ask())] if kind == "disk" else read_dir_json(own_queue(queue))
+    # A restart or measure ask has no old queue of `<id>.json` files (`queue` None).
+    if queue is None:
+        old = []
+    elif kind == "disk":
+        old = [("", own_disk_ask())]
+    else:
+        old = read_dir_json(own_queue(queue))
     for name, r in old:
         if r is None:
             continue

@@ -77,16 +77,15 @@ pub type DiskMeasured = (
     std::collections::HashMap<String, u64>,
 );
 
-/// Where a box asks skein to measure its disk again, rather than wait for the five-minute walk
-/// (SKEIN-1870): one file, `measure-disk`, in its own package drop-box, the one path under `.skein`
-/// a box can write (`substrate::box_requests_dir`), as `restart-when-idle` is. Not a `.json`, so
-/// the package queue never reads it. `skein_resources` with `measure: "disk"` writes it, and so
-/// does `skein_clean` after it removes something. Its presence is all it says.
+/// Where a box started before slice 7 of `docs/designs/one-outbox.md` asks skein to measure its
+/// disk again, rather than wait for the five-minute walk (SKEIN-1870): one file, `measure-disk`, in
+/// its own package drop-box, whose presence is all it says. A box asks with a `measure` envelope in
+/// its outbox now (`self_asks::MEASURE`), and `self_asks::carry_old_asks` files this file's ask
+/// there.
 ///
-/// What a box can do with it is make skein walk the fleet's disk on the next tick instead of within
-/// five minutes, at most once a tick however often it writes it: the walk a box that removes a
-/// listed item already starts (`resource_signal`'s `measure_afresh`). Here rather than there because
-/// the drop-box is `substrate`'s, which `fleet` reads and the signal module does not.
+/// What a box can do with the ask is make skein walk the fleet's disk on the next tick instead of
+/// within five minutes, at most once a tick however often it asks: the walk a box that removes a
+/// listed item already starts (`resource_signal`'s `measure_afresh`).
 pub fn measure_request_path(name: &str) -> std::path::PathBuf {
     std::path::Path::new(&crate::substrate::box_requests_dir(name)).join("measure-disk")
 }
