@@ -93,7 +93,7 @@ pub(super) fn unarchive_refused(repo: &Repo) -> Option<String> {
     None
 }
 
-/// **Record on the machine a repo left that its move arrived** (design §6), given the code the
+/// **Record on the machine a repo left that its move arrived** (`docs/designs/move-a-repo.md` §6), given the code the
 /// target's check ended with. Answers the code the target needs to start the repo.
 ///
 /// Refused, with nothing changed, for a repo that is not moving from here, one whose pack never
@@ -142,7 +142,7 @@ pub struct Arrived {
     pub warnings: Vec<String>,
 }
 
-/// **Start a repo moved here, once the machine it left has recorded the arrival** (design §6):
+/// **Start a repo moved here, once the machine it left has recorded the arrival** (`docs/designs/move-a-repo.md` §6):
 /// given that machine's answer ([`arrived_code`]), unarchive it and start the boxes that were
 /// running there when the move began, and no others (owner, 2026-12-11).
 ///

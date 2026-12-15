@@ -380,7 +380,7 @@ pub fn remember_here(home: &Path) -> Result<(), String> {
 ///
 /// `df`/`du` rather than `statvfs`: skein has no libc dependency and this is the whole of what would
 /// be used from one. `None` when the tool cannot answer, which is treated as "cannot check" rather
-/// than as "there is room" — §5 asks for a free-space precondition on every write, and a
+/// than as "there is room" — docs/decisions/the-volume-is-the-only-thing-that-persists.md §5 asks for a free-space precondition on every write, and a
 /// precondition that passes when it could not be evaluated is not one.
 pub fn available_kb(dir: &Path) -> Option<u64> {
     // A test's paths are on the real disk, so its plan and its send's floor read that machine's
@@ -424,7 +424,7 @@ pub(crate) fn nearest_existing(path: &Path) -> PathBuf {
     }
 }
 
-/// Moving the volume, as an Operation (§2.4) — because it is not something skein may do for you.
+/// Moving the volume, as an Operation (docs/decisions/five-nouns-replace-the-primitives.md §2.4) — because it is not something skein may do for you.
 ///
 /// # Why this is an operation and not a function call
 ///
@@ -601,7 +601,7 @@ pub fn migrate(target: &str) -> Result<String, String> {
         .to_string();
     if crate::fleet::fleet_exists(&sandbox) {
         // The whole operation, rendered — not a sentence about it. This is the one place a person
-        // meets the refusal, so it is where the recipe belongs (§2.4: "always present, always
+        // meets the refusal, so it is where the recipe belongs (docs/decisions/five-nouns-replace-the-primitives.md §2.4: "always present, always
         // printable"), and the recipe's `sbx` lines come from the warden's own renderer so what
         // they are told to type cannot drift from what the warden would run.
         return Err(format!(
@@ -783,7 +783,7 @@ fn carry_the_volume_to(source: &Path, target: &Path) -> Result<String, String> {
 /// copied port aims the new installation's agent at whatever answers on the old one's.
 ///
 /// `warden/secret` is the same kind as the token beside it: a pairing between one host's skein and
-/// one host's warden (§9.5 R5 — its home is derived from the volume root so the cover holds over
+/// one host's warden (R5 of docs/decisions/the-warden-is-a-separate-host-service.md — its home is derived from the volume root so the cover holds over
 /// it). It travelling to a second volume would be a machine-pairing secret moving like data; the
 /// warden re-mints at the new home when it finds nothing (`warden/src/secret.rs`, `kept_in`),
 /// exactly as the agent token's writers do.

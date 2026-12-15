@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # skein's in-box tools: an MCP server over stdio, run by the agent's own CLI from the plugin's
-# `.mcp.json` (box-plugin §2.3, SKEIN-1059).
+# `.mcp.json` (box-plugin.md §2.3, SKEIN-1059).
 #
 # It runs INSIDE the box, as the box's uid, and its whole reach is the box's own reach. It holds no
 # token and opens no socket: it reads a handful of files, writes into the box's own request

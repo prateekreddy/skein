@@ -346,7 +346,7 @@ case "$cmd" in
     # claimed name cut to 64 characters and the body to 2048, `cut` saying whether the body was. At
     # most 10 messages a run, so the output stays well inside what the caller reads: the rest wait
     # for the next run or the turn-boundary hooks. The owner's inbox is not read here; wake.ts reads
-    # it itself, because only some of its answers wake a session (design §2.7).
+    # it itself, because only some of its answers wake a session (`docs/designs/one-outbox.md` §2.7).
     lock_ready || exit 0
     n=0
     for f in "$box"/*.json; do

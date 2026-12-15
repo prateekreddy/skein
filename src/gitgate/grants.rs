@@ -166,7 +166,7 @@ pub fn revoke(box_name: &str, repo: &str) -> Result<(), String> {
 /// gave the grant back (`decide::judge`), and `None` when the owner took it. Each answer then reads
 /// `revoked` with `by` set to that withdrawal, as a `withdrawn` answer names it, so the box's hooks
 /// can tell its own give-back, which tells the agent only what it did, from the owner's revoke,
-/// which it cannot know until told (one-outbox §2.7).
+/// which it cannot know until told (one-outbox.md §2.7).
 pub(crate) fn revoke_as(box_name: &str, repo: &str, by: Option<&str>) -> Result<(), String> {
     let from = box_repo_slug(box_name);
     if !from.is_empty() && pair_grants().iter().any(|p| pair_covers(p, &from, repo)) {

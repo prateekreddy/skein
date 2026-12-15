@@ -36,7 +36,7 @@ pub fn set_box_privileged(name: &Name, on: bool) -> Result<(), String> {
 /// holding `credentials/`, `api-token` and `github-pats/` — the same reach the workshop box has,
 /// and until now the only difference between them was that the workshop box was *chosen*. So it is
 /// chosen here too, through the same machinery and for the same reason: **`declared/`, not the
-/// box's own state directory** (§9.5 R8). A box that could write this file could hand itself the
+/// box's own state directory** (docs/decisions/a-box-is-covered-not-enumerated.md, R8). A box that could write this file could hand itself the
 /// fleet, which is exactly the vulnerability [`box_declared`] exists to have closed.
 ///
 /// **Off unless the file says exactly `1`**, like [`box_is_privileged`] and by the same argument:
@@ -76,7 +76,7 @@ pub fn allow_uncovered(name: &Name, on: bool) -> Result<(), String> {
 ///
 /// It is still the wrong home for anything skein *decides*, which is what [`box_declared`] exists
 /// for, and the read-only bind is what makes putting one back here impossible rather than merely
-/// discouraged (SKEIN-7). Reported state here; declared state there (§2.1).
+/// discouraged (SKEIN-7). Reported state here; declared state there (architecture §2.1).
 pub fn box_state(name: &Name) -> String {
     format!("{}/{name}", box_state_root())
 }

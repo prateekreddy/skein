@@ -334,7 +334,7 @@ pub(super) fn disk_verdict(
     };
     let check = HealthCheck::unsatisfied(detail, fix, costs.join("; and "));
     // The prune deletes images and build cache that nothing is using *now* — recoverable, but it
-    // is a delete, and §2.4 says a recipe that destroys is printed rather than driven.
+    // is a delete, and architecture §2.5 says a recipe that destroys is printed rather than driven.
     match images_pct >= DISK_FULL_PCT {
         true => check.destroys(),
         false => check,
@@ -578,7 +578,7 @@ mod tests {
         );
         assert!(
             images.destructive,
-            "a prune deletes; §2.4 says such a recipe is never driven"
+            "a prune deletes; architecture §2.5 says such a recipe is never driven"
         );
 
         // Both, and both sentences.

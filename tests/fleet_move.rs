@@ -1,4 +1,4 @@
-//! The cockpit inside the fleet sandbox (delivery §3 4c), on this machine: skein-server started
+//! The cockpit inside the fleet sandbox (docs/delivery.md §3 4c), on this machine: skein-server started
 //! behind a socket that was opened first, reloaded across it, stopped without letting it go, and
 //! installed by the real `bootstrap.sh`.
 //!
@@ -29,7 +29,7 @@
 //!      symptom if it does not is an orphaned `skein-server` still on :7878 that nothing replaces.
 //!   4. **The squat refusal on a real image.** Bind :7878 inside the sandbox from a box, then
 //!      restart `skein-server` with a warden answering: its log must carry the refusal naming
-//!      §9.4, and the warden must be asked nothing — `sbx ports <fleet>` unchanged, because skein
+//!      docs/decisions/the-cockpit-port-is-never-free.md §9.4, and the warden must be asked nothing — `sbx ports <fleet>` unchanged, because skein
 //!      never calls `--unpublish` (the argument is carried once, at `fleet::stop_serving`).
 
 mod common;
@@ -204,7 +204,7 @@ fn the_server_behind_the_door_inherits_the_doorways_socket() {
     assert!(
         open,
         "the cockpit's door is not open: the server was started without the doorway opening the \
-         socket first, which is the §9.4 race run by the process meant to close it"
+         socket first, which is the docs/decisions/the-cockpit-port-is-never-free.md §9.4 race run by the process meant to close it"
     );
     let mut report = String::new();
     for _ in 0..100 {

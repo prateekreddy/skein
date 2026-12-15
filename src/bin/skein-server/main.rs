@@ -870,7 +870,7 @@ async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>,
         println!(
             "skein-server → http://{addr}\n  \
              REFUSING TO SERVE — $SKEIN_NO_API_AUTH is set and this server is under the fleet's \
-             doorway, where the switch is refused (§9.4). Every request is answered with the reason."
+             doorway, where the switch is refused (architecture §7). Every request is answered with the reason."
         );
         eprintln!("{}", skein::apiauth::off_switch_refusal());
         refusal_only()
@@ -922,7 +922,7 @@ async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>,
     use tower::Service;
     let mut make = app.into_make_service();
     // The doorstep (`skein::knock`): the only place a cap can be **pre**-auth, because everything
-    // else in this file has already accepted. See §9.4 — the port is reachable from every box, and
+    // else in this file has already accepted. See architecture §7 — the port is reachable from every box, and
     // connecting is not authenticating, which answers reading and did not answer exhausting.
     let door = skein::knock::doorstep();
     let grace = skein::knock::grace();

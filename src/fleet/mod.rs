@@ -135,7 +135,7 @@ pub use crate::place::{fleet_sandbox, Ran};
 /// A remembered answer an act can make wrong — the names live in [`crate::signal`], the gates here.
 ///
 /// Split that way because they are two different facts. *Which* remembered answers exist is part of
-/// the signal primitive's declaration (§2.2), and an Act declares what it disturbs without having to
+/// the signal primitive's declaration (docs/decisions/a-signal-says-where-it-came-from.md §2.2), and an Act declares what it disturbs without having to
 /// know that a gate exists at all; *where* each one is kept is this module's business, and nothing
 /// else's.
 pub use crate::signal::Remembered;

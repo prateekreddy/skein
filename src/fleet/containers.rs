@@ -35,7 +35,7 @@ pub fn box_container_cgroup(name: &str) -> String {
 /// shared parent, which reaches the container's processes with dockerd out of the picture. After a
 /// `docker stop` that worked, the subtree is empty and the write ends nothing.
 ///
-/// Neither half reaches a container the shim never saw. A box holds the daemon (§9.5 R11 says so),
+/// Neither half reaches a container the shim never saw. A box holds the daemon (R11 of docs/decisions/a-box-is-covered-not-enumerated.md says so),
 /// so a container started by talking to the socket directly carries no label and lands in whatever
 /// cgroup it asked for. That is stated rather than closed, and [`unattributed_containers`] is what
 /// keeps it from being silent.

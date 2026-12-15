@@ -1,6 +1,6 @@
 //! What a token-saving technique would have saved, replayed from transcripts already on disk.
 //!
-//! The offline half of SKEIN-763's harness (the design is SKEIN-1072's, §2 "Offline
+//! The offline half of SKEIN-763's harness (the design is SKEIN-1072's §2 "Offline
 //! counterfactual"). **It spends nothing**: no model is called, and the only input is the
 //! transcripts [`super`] already reads. For each technique it reports three numbers — what the
 //! technique acts on today (the baseline), what it would have saved, and how many cases show it

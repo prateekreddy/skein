@@ -145,7 +145,7 @@ fn a_box_run_under_bwrap_can_reach_its_own_repo_and_no_one_elses() {
         "write",
         "a box lost its own repo's store:\n{report}"
     );
-    // Its own state, READ-ONLY. §5 divides this directory by who writes what: the conversation is
+    // Its own state, READ-ONLY. Architecture §2.1 divides this directory by who writes what: the conversation is
     // the box's and comes back writable through a separate bind at `$HOME`; the git token is the
     // host's, minted and placed for this box, and read here.
     assert_eq!(

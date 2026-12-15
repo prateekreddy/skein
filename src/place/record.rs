@@ -229,7 +229,7 @@ pub(crate) fn parse_anchor_belongs(out: &str) -> Option<(String, u64)> {
 ///   * **the socket**, for every box the anchors could not decide — no record, no stamp, or a
 ///     record from an earlier boot. `tmux -S <sock> has-session` asked whether *a* tmux server is
 ///     listening there, and connecting to the socket asks precisely that: a server accepts, a stale
-///     socket file refuses. §2.3's `socket`, and the reason `FleetLiveness` names two Sources.
+///     socket file refuses. architecture §2.3's `socket`, and the reason `FleetLiveness` names two Sources.
 ///
 /// The fallback's direction is not symmetric and is kept that way: calling a live box stopped
 /// invites somebody to start a second one over its work, so an undecidable box is asked rather

@@ -1,4 +1,4 @@
-//! What skein tells the host log, and what happens when nothing is listening (§9.5 R6).
+//! What skein tells the host log, and what happens when nothing is listening (docs/decisions/the-warden-is-a-separate-host-service.md, R6).
 //!
 //! The warden's own half — appending to a fsynced jsonl, never rewriting a line — is tested in the
 //! warden crate against the real `Log`. What is tested here is the half skein owns and the half that

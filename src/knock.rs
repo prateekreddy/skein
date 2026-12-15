@@ -6,7 +6,7 @@
 //! architecture §7 names what lives there: the cockpit port is reachable from every box —
 //! one network namespace, nothing to be done about it — and a box that opens sockets and never
 //! authenticates costs the control plane, and therefore the approval surface, with no credential at
-//! all. §11.5's blocked state cannot render if nothing serves it.
+//! all. docs/decisions/surfaces-are-designed-from-five-jobs.md §11.5's blocked state cannot render if nothing serves it.
 //!
 //! ## Why a cap alone would be the wrong answer
 //!
@@ -14,7 +14,7 @@
 //! flooder still decides who gets in, because the honest client arrives to a full room. The usual
 //! escape is a per-source allowance, and skein does not have one to give — in-fleet every box shares
 //! skein's network namespace, so the peer address of a box's connection is the peer address of
-//! skein's own. Per-source is answerable only once §9.5's uid split exists and a connection can be
+//! skein's own. Per-source is answerable only once the uid split of docs/decisions/skein-and-its-boxes-share-one-uid.md, R1, exists and a connection can be
 //! attributed to a uid; before it, there is nothing to key on. That is a finding, not an omission.
 //!
 //! So the doorstep is bounded by **eviction, not refusal**: an arrival is always admitted, and when

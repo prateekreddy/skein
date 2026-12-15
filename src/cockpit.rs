@@ -303,7 +303,7 @@ mod tests {
         );
     }
 
-    /// **Discovery and transport are never independently switchable** (§9.5 R11, SKEIN-572).
+    /// **Discovery and transport are never independently switchable** (docs/decisions/a-box-is-covered-not-enumerated.md, R11, SKEIN-572).
     ///
     /// The mount test in `tests/isolation_bwrap/` is the real one — it runs bwrap and asks the
     /// kernel. This is the cheap guard beside it, and it asserts the thing that argv can actually
@@ -353,7 +353,7 @@ mod tests {
         );
     }
 
-    /// The workshop switch names what it grants, in the launcher and on the switch alike (§9.5 R9).
+    /// The workshop switch names what it grants, in the launcher and on the switch alike (docs/decisions/a-box-is-covered-not-enumerated.md, R9).
     ///
     /// The risk of this one is not that somebody turns it on by accident — it is that they turn it
     /// on for a reason and then forget which box carries it. So the box says what it is at every

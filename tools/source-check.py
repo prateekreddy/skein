@@ -323,7 +323,7 @@ def read_reaches():
     found = {name: collections.Counter() for name in SPELLINGS}
     for unit, paths in units():
         # `source.rs` is where the Sources are DESCRIBED, and it reaches nothing. It names `nsenter`
-        # in a string — the "reaches" column of §2.3's table — and counting that would put the
+        # in a string — the "reaches" column of docs/decisions/five-nouns-replace-the-primitives.md §2.3's table — and counting that would put the
         # taxonomy on the list of things that cross into boxes.
         if unit == "source":
             continue
@@ -511,7 +511,7 @@ PREAMBLE = """# Where each Source is spelled today, and HOW MANY TIMES. Read by 
 # spread cannot quietly get wider while the rewrite is under way.
 #
 # architecture.md §2.3 is the design; `src/source.rs` is the taxonomy, and its own test
-# checks itself against §2.3.
+# checks itself against docs/decisions/five-nouns-replace-the-primitives.md §2.3.
 """
 
 

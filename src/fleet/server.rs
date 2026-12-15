@@ -16,7 +16,7 @@ pub fn server_log_path() -> String {
         .into_owned()
 }
 
-// --- The move (delivery §3 4c): skein-server runs inside the fleet it operates -------------------
+// --- The move (docs/delivery.md §3 4c): skein-server runs inside the fleet it operates -------------------
 //
 // Everything below is the mover rather than the moved: it installs the door and the binary, and
 // the server it starts is the process that then runs inside the fleet. It used to also tell that
@@ -26,7 +26,7 @@ pub fn server_log_path() -> String {
 // module that read it (SKEIN-643).
 
 /// The socket-holder installed beside the server. `src/server-doorway.py` says why the socket is
-/// opened by a process that is not the server: the port must never be free (§9.4), including across
+/// opened by a process that is not the server: the port must never be free (docs/decisions/the-cockpit-port-is-never-free.md §9.4), including across
 /// server crashes and upgrades, and a supervisor that re-ran a self-binding server would reopen
 /// the squat window on every restart.
 const SERVER_DOORWAY_PY: &str = include_str!("../server-doorway.py");
@@ -227,7 +227,7 @@ fn install_doorway(sandbox: &str) -> Result<(), String> {
 
 /// Hold the cockpit's port in `sandbox`, whether or not there is a server to put behind it.
 ///
-/// **This is the moment that closes §9.4's squat**, and it is fleet create rather than
+/// **This is the moment that closes docs/decisions/the-cockpit-port-is-never-free.md §9.4's squat**, and it is fleet create rather than
 /// `fleet-serve`: the mapping a serve publishes outlives skein, so a box that took the port before
 /// the doorway did becomes the cockpit, and the browser hands it the fleet token on the first
 /// request. `ensure_fleet` runs this before it installs the launcher — that is, before the sandbox

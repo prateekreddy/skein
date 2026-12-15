@@ -201,7 +201,7 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
 /// * **kind** — level: the last word only. A new start replaces the last exit, and a start
 ///   (`fleet::start`'s `forget_turn_state`) removes the file.
 /// * **source** — `file`, in the repo's store, which every box of the repo can write: requested
-///   state, never authoritative (§2.1). It decides only what the board shows.
+///   state, never authoritative (architecture §2.1). It decides only what the board shows.
 /// * **observed_at** — `ts`, when the shell wrote it: after the process returned, for an exit.
 /// * **cost** — one file read per box per board tick, no fork.
 /// * **cadence** — written twice per agent process (a start, then an exit or a closed session),
@@ -399,7 +399,7 @@ pub(crate) const ENGINE_FRESH_SECS: i64 = 90;
 ///   heartbeat while the session lives, so an observation missed costs one beat and a session that
 ///   died is seen to have stopped. Without the beat it would be one more edge nothing clears.
 /// * **source** — `file`, in the repo's store, which every box of the repo can write: requested
-///   state, never authoritative (§2.1). It decides only what the board shows.
+///   state, never authoritative (architecture §2.1). It decides only what the board shows.
 /// * **observed_at** — `seen`, the last heartbeat; `at` is when the state was entered.
 /// * **cost** — one file read per box per board tick, no fork ([`crate::signal::Signal::BoxEngine`]).
 /// * **cadence** — the mod beats every 30s and the board believes it for [`ENGINE_FRESH_SECS`];

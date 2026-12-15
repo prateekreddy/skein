@@ -2,7 +2,7 @@
 //! (SKEIN-1554).
 //!
 //! The owner keeps pushing straight to `master`, and a red `master` is fixed before anything else
-//! (TARGET §7a, answer 3, 2026-11-24). This is the alert half of that: skein asks GitHub what the
+//! (TARGET.md §7a, answer 3, 2026-11-24). This is the alert half of that: skein asks GitHub what the
 //! checks on each registered repository's default branch say, and a failing commit becomes one row
 //! in the queue (`queue::who_needs_you`), naming the jobs that failed and the commit. A later commit
 //! whose checks pass clears it.

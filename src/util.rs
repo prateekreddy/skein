@@ -1952,7 +1952,7 @@ pub fn df_pm(path: &str) -> String {
 /// At file scope rather than inside `mod tests` because `act`'s tests need the same answer about
 /// the same table, and two implementations of "is this pid alive" would disagree on the day one of
 /// them is corrected — which is the day the correction matters. The warden has its own copy, and
-/// that one is not duplication to be removed: §14 gives the warden an empty depends-on column on
+/// that one is not duplication to be removed: docs/decisions/five-nouns-replace-the-primitives.md §14 gives the warden an empty depends-on column on
 /// purpose, and a shared test helper is still a shared crate.
 #[cfg(test)]
 pub(crate) mod probe {

@@ -446,7 +446,7 @@ mod tests {
     /// **skein never reads the anchor pidfile**, and this is what makes that a rule rather than a
     /// sentence in a comment.
     ///
-    /// The file exists on purpose: the launcher writes it "only for the box to read", and §9.5 R1
+    /// The file exists on purpose: the launcher writes it "only for the box to read", and R1 of docs/decisions/skein-and-its-boxes-share-one-uid.md
     /// says so in words — *the pidfile in the box's tree may remain for the box's own use, and skein
     /// must never read it*. It sits under the box's own root, which is bound read-write, so a box
     /// can put a **sibling tmux server's pid** there; anything of skein's that read it would then

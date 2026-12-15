@@ -117,7 +117,7 @@ jobs:
       # The module graph. Rust cannot express "this module may not depend on that one", so the rule
       # architecture.md §10 is built on has no compiler behind it — this is the compiler.
       - run: tools/gates.sh run module-check
-      # The Source law (§2.3): nothing reaches anything except through a declared Source. Same
+      # The Source law (architecture §2.3): nothing reaches anything except through a declared Source. Same
       # reason and same shape — a law nothing checks is a paragraph.
       - run: tools/gates.sh run source-check
       # Process-wide env vars in tests. `cargo test` runs a file's tests on many threads, so two

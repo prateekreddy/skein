@@ -33,7 +33,7 @@
 //!     cockpit's clean of what no box links went with the old page (SKEIN-1735).
 //!
 //! **Who runs the fill, and why it cannot run a box's code.** skein does, as the fleet sandbox's
-//! own user, from the server's request pass. Not the warden: the warden is the host's (§8), and
+//! own user, from the server's request pass. Not the warden: the warden is the host's (architecture §6), and
 //! this needs no privilege at all — it writes one staging directory skein owns. What runs inside
 //! the namespace is the `playwright` package at the exact version asked for, fetched from the npm
 //! registry by the sandbox's own `npx`, with `HOME`, the npm cache and the browsers path all inside

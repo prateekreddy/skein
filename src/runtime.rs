@@ -82,7 +82,7 @@ pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[RuntimeAdapter {
     // something anyone can address, and not something the fleet has any other name for.
     //
     // `--plugin-dir {plugin}` on every `claude` here, both halves of each `||`: skein's own
-    // plugin, loaded from the read-only build for this session only (box-plugin §2.1, SKEIN-1056).
+    // plugin, loaded from the read-only build for this session only (box-plugin.md §2.1, SKEIN-1056).
     // Passed by the launcher's argv rather than installed into settings, so a box cannot unload
     // it and no box can remove it from another. `{plugin}` is resolved by [`for_box_with`].
     interactive_start: "claude --name '{box}' --plugin-dir {plugin}",
@@ -298,7 +298,7 @@ pub(crate) fn box_plugin_on() -> bool {
 }
 
 /// Where skein's own box plugin is installed: under the fleet root's `.skein`, which every box
-/// has bound read-only (box-plugin §2.1). Installed with the launcher on every start and heal, so
+/// has bound read-only (box-plugin.md §2.1). Installed with the launcher on every start and heal, so
 /// it is always the plugin of the skein build that is running.
 pub(crate) fn plugin_dir() -> String {
     plugin_dir_under(&fleet_root())
@@ -352,7 +352,7 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
         "bin/skein-resources",
         include_str!("plugin/bin/skein-resources"),
     ),
-    // The in-box tools (box-plugin §2.3, SKEIN-1059): an MCP server over stdio, registered by the
+    // The in-box tools (box-plugin.md §2.3, SKEIN-1059): an MCP server over stdio, registered by the
     // plugin's own `.mcp.json`, so it loads and unloads with the plugin.
     (".mcp.json", include_str!("plugin/.mcp.json")),
     ("bin/skein-mcp", include_str!("plugin/bin/skein-mcp")),

@@ -128,7 +128,7 @@ set -uo pipefail
 # That export stopped SKEIN's own scripts being one of the things a box can decide. `overlay_paths`
 # and the `--ro-bind` beside it finish the other half: neither entry of `box_path` is writable from
 # inside a box any more, so the agent one box runs is no longer a file another box can replace.
-# Boxes remain one trust domain for their STATE — §9.2 says so and it is still true — but the
+# Boxes remain one trust domain for their STATE — docs/decisions/a-box-is-covered-not-enumerated.md §9.2 says so and it is still true — but the
 # domain's membership is no longer writable from inside it (SKEIN-963, SKEIN-968).
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # The third entry is the repo's tools area, bound at `~/.repo-tools` in every box of the repo (SKEIN-1431):
@@ -644,7 +644,7 @@ request_package() {
        '{id:$id, box:$box, kind:$kind, packages:$ARGS.positional, why:$why, asked:$asked}' \
        --args "${packages[@]}" 2>&1 >"$tmp")" || rc=$?
   else
-    # The envelope of §2.2: the box's clock in `at`, trusted for nothing.
+    # The envelope of `docs/designs/one-outbox.md` §2.2: the box's clock in `at`, trusted for nothing.
     said="$(jq -n --arg id "$id" --arg manager "$kind" --arg why "$why" --arg at "$asked" \
        '{schema:1, id:$id, kind:"package", at:$at,
          body:{manager:$manager, packages:$ARGS.positional, why:$why}}' \
@@ -855,7 +855,7 @@ request_write() {
        --arg asked "$asked" \
        '{id:$id, box:$box, repo:$repo, reason:$reason, asked:$asked}' 2>&1 >"$tmp")" || rc=$?
   else
-    # The envelope of §2.2: the box's clock in `at`, trusted for nothing.
+    # The envelope of `docs/designs/one-outbox.md` §2.2: the box's clock in `at`, trusted for nothing.
     said="$(jq -n --arg id "$id" --arg repo "$repo" --arg reason "$reason" --arg at "$asked" \
        '{schema:1, id:$id, kind:"write", at:$at, body:{repo:$repo, reason:$reason}}' \
        2>&1 >"$tmp")" || rc=$?
@@ -2383,7 +2383,7 @@ if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then
   # down: bwrap applies its arguments in order, so a tmpfs over `~/.skein` written after the binds
   # of `~/.skein/boxes/<box>` throws them away, and the box comes up with no state at all. That is
   # why the loop skips ancestors — and skipping is not covering. The fleet skein-server runs inside
-  # is mounted at exactly such an ancestor (delivery §3 4c: the volume holding `credentials/`,
+  # is mounted at exactly such an ancestor (docs/delivery.md §3 4c: the volume holding `credentials/`,
   # `private/api-token` and `private/github-pats/`), so from every box on that fleet the fleet's own credentials
   # were one `cat` away. Measured, not reasoned: `tests/isolation_bwrap/` runs bwrap and reads
   # them back.
@@ -2819,7 +2819,7 @@ rm -f "$root/no-fleet-token" 2>/dev/null || true
 #     retires the premise, not the requirement — the cover stays, and what changes is that the one
 #     channel through it is declared, reasoned about and tested rather than discovered later.
 #   * `/run/secrets` — world-writable and sticky. Same treatment, and no hole.
-#   * `/run/docker.sock` — **deliberately left reachable**, and §9.5 R11 says why: skein points the
+#   * `/run/docker.sock` — **deliberately left reachable**, and R11 of docs/decisions/a-box-is-covered-not-enumerated.md says why: skein points the
 #     sandbox's dockerd at the workload cgroup precisely so containers a box starts are accounted
 #     for. Covering it would remove a capability the design supports. What it grants — a container
 #     in this sandbox, as root, with any bind mount — is written down there rather than here.

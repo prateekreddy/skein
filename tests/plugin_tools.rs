@@ -1,4 +1,4 @@
-//! skein's in-box tools, the plugin's MCP server (box-plugin §2.3, SKEIN-1059), driven over stdio
+//! skein's in-box tools, the plugin's MCP server (box-plugin.md §2.3, SKEIN-1059), driven over stdio
 //! the way an agent's CLI drives it, against a fake `/proc`, `/sys` and fleet root.
 //!
 //! The server is the shipped bytes — `include_str!` of the file `runtime::PLUGIN_FILES` installs —

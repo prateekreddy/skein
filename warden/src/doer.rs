@@ -1,5 +1,5 @@
 //! The one doer left: keeping an SSH tunnel open to another of the person's machines, and ending
-//! it (SKEIN-1752, SKEIN-1794), and the person who has to say yes before either runs (§8.1).
+//! it (SKEIN-1752, SKEIN-1794), and the person who has to say yes before either runs (docs/decisions/the-warden-is-a-separate-host-service.md §8.1).
 //!
 //! **Every other doer is gone** (SKEIN-1515, checkpoint 6.10: the warden audits and observes, with
 //! `sbx` as the one backend). Fleet create, destroy and the cockpit port's publish are each one
@@ -8,11 +8,11 @@
 //! and one a person runs by hand is not.
 //!
 //! **Nothing here runs without an [`Approver`] saying so, and the default one always refuses.** The
-//! warden renders and confirms its own approvals on the host, outside the fleet (§8.1).
+//! warden renders and confirms its own approvals on the host, outside the fleet (docs/decisions/the-warden-is-a-separate-host-service.md §8.1).
 
 /// What the warden was asked to do, after its own parse.
 ///
-/// **Its own parse** is the load-bearing part (§8.4): the approval text is built from this, never
+/// **Its own parse** is the load-bearing part (docs/decisions/the-approving-side-keeps-the-bytes.md §8.4): the approval text is built from this, never
 /// from display text the requester supplied. An operation id is correlation, not content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
@@ -28,7 +28,7 @@ pub struct Request {
 ///
 /// A trait rather than a function so that the answer can come from a person at a terminal or, in a
 /// test, from nothing at all. What it must never be is a field on the request: **approval is a fact
-/// the approving side writes, never one the requester supplies** (§8.1).
+/// the approving side writes, never one the requester supplies** (docs/decisions/the-warden-is-a-separate-host-service.md §8.1).
 pub trait Approver: Send + Sync {
     /// `Ok(())` if a human at the host said yes to *this* operation.
     fn approve(&self, request: &Request, what: &str) -> Result<(), String>;

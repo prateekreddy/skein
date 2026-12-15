@@ -1,5 +1,5 @@
 //! What moving one repo to another machine would carry, said before anything stops
-//! (`docs/designs/move-a-repo.md`, "What the person sees and does", and §1 on the source): the
+//! (`docs/designs/move-a-repo.md`, "What the person sees and does", and move-a-repo.md §1 on the source): the
 //! dialog's What goes, with sizes, read off the same places [`super::repo::send_repo`] packs.
 //!
 //! Nothing here writes. The sizes are the bytes on disk now, not following links; the bundle is

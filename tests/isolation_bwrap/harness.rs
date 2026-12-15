@@ -233,7 +233,7 @@ impl Fleet {
         Fleet::build(tag, false)
     }
 
-    /// The fleet skein-server runs inside (delivery §3 4c): box state lives on the VOLUME the
+    /// The fleet skein-server runs inside (docs/delivery.md §3 4c): box state lives on the VOLUME the
     /// server is given, beside the fleet's credentials — so the path the sandbox mounts is an
     /// ancestor of the two directories a box owns, which is the case the cover used to skip.
     /// [`Fleet::make`], with skein installed where the launcher looks for it, so a box this fleet

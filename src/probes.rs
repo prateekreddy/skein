@@ -465,7 +465,7 @@ fn publish_sync_gateway(store: &Path) -> Result<(), String> {
 
 /// skein's 24 turn-state hooks, as (event, command, optional matcher), before [`wire`] wraps each
 /// command. **They load from skein's plugin, not from the store's `settings.json`** (SKEIN-1062,
-/// box-plugin §2.1): [`turn_state_hooks`] is the plugin's `hooks/hooks.json`, and every box's argv
+/// box-plugin.md §2.1): [`turn_state_hooks`] is the plugin's `hooks/hooks.json`, and every box's argv
 /// names a plugin that carries them whatever the fleet's switch says ([`crate::runtime::box_plugin`]).
 /// The store's `settings.json` is writable by every box of the repo, so a box could delete a
 /// sibling's hooks there; it cannot unload a `--plugin-dir` the read-only launcher passes.

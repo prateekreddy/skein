@@ -87,7 +87,7 @@ pub fn switch_set() -> bool {
 /// now, by [`inside_a_box`] (SKEIN-1086).
 ///
 /// **Why a box is refused as well as the cockpit.** The switch's justification is "an owner who has
-/// some other boundary", and §9.4's answer to why there is none in-fleet is the shared network
+/// some other boundary", and docs/decisions/the-cockpit-port-is-never-free.md §9.4's answer to why there is none in-fleet is the shared network
 /// namespace — which a box is on. A server a box starts with auth off is reachable from every other
 /// box exactly as the cockpit is. What lies outside both is a machine that is not a skein fleet, and
 /// there the switch works exactly as it is documented to.
@@ -100,7 +100,7 @@ pub fn switch_set() -> bool {
 /// the fleet — and nothing it can delete to make the cockpit accept the switch. A signal derived
 /// from the fleet root or from a marker file would fail on precisely that point, since
 /// `~/.skein/boxes` is bind-mounted into every box. This variable already decides whether skein may
-/// be the cockpit at all (§9.4), so it carries no trust it was not carrying already.
+/// be the cockpit at all (docs/decisions/the-cockpit-port-is-never-free.md §9.4), so it carries no trust it was not carrying already.
 fn under_the_fleets_doorway() -> bool {
     crate::doorway::inherited_only()
 }

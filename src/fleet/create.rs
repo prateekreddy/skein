@@ -608,7 +608,7 @@ pub fn fleet_exists(sandbox: &str) -> bool {
 /// comes back rather than leaving every box unstartable.
 ///
 /// The door is here rather than beside the server because this is the only function that
-/// runs before a box can exist — see [`ensure_fleet_door`], and §9.4's squat, which is a race
+/// runs before a box can exist — see [`ensure_fleet_door`], and docs/decisions/the-cockpit-port-is-never-free.md §9.4's squat, which is a race
 /// against the *first* box and not against the server.
 pub fn ensure_fleet(sandbox: &str) -> Result<(), String> {
     ensure_fleet_steps(sandbox, &|_| {})
@@ -656,7 +656,7 @@ pub fn ensure_fleet_steps(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), Stri
     step("preparing the fleet folder");
     ensure_fleet_root(sandbox)?;
     // Before the launcher is installed, which is the earliest a box in this sandbox could exist —
-    // and that ordering is the item (§9.4's squat). The cockpit's port has to be held from the
+    // and that ordering is the item (docs/decisions/the-cockpit-port-is-never-free.md §9.4's squat). The cockpit's port has to be held from the
     // moment the sandbox does, not from the moment a person publishes its port: the mapping
     // a serve publishes outlives skein, so a box that took the port first *is* the cockpit, and
     // the browser hands it the fleet token on its first request.
@@ -665,7 +665,7 @@ pub fn ensure_fleet_steps(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), Stri
     // python3, and `box-session.sh` says out loud that a box without python3 still starts (it
     // loses shared logins). Refusing every launch on a fleet whose image has no python would be a
     // bigger outage than the exposure, which needs a *published* mapping before it is reachable at
-    // all — and the mapping is now a person's act, taken with the door already open (§9.4).
+    // all — and the mapping is now a person's act, taken with the door already open (docs/decisions/the-cockpit-port-is-never-free.md §9.4).
     step("opening the cockpit's port");
     if let Err(e) = ensure_fleet_door(sandbox) {
         eprintln!("{}", door_not_open(sandbox, &e));
@@ -1067,7 +1067,7 @@ mod tests {
         // The warden's pairing secret, at the home both ends derive from the volume root
         // (`warden_client::secret`, `warden/src/lib.rs` `home()`) — written by hand because its
         // real writer is the warden binary, a crate this one deliberately does not depend on.
-        // §9.5 R5 is "a secret under the cover", and this walk is the cover's proof; deriving the
+        // R5 of docs/decisions/the-warden-is-a-separate-host-service.md is "a secret under the cover", and this walk is the cover's proof; deriving the
         // home from `skein_home()` is what makes the secret land inside it for every volume
         // location. `$SKEIN_WARDEN_HOME` can still point it elsewhere, and that is the operator
         // explicitly leaving the covered world — not a case this test speaks for.

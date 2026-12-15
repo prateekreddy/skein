@@ -447,7 +447,7 @@ done
 /// **And "already dead" is a fact skein has to have observed, not one the file may assert** —
 /// ISO-5, and the correction to the paragraph above. "Still works" was read out of the credential
 /// itself, so a box writing `{"expiresAt": 9e15}` into its own private HOME declared every other
-/// copy strictly worse and became the fleet's login: the poisoning §9.3 and §9.6 say was closed,
+/// copy strictly worse and became the fleet's login: the poisoning docs/decisions/a-credential-never-wins-on-its-own-word.md §9.3 and §9.6 say was closed,
 /// through the field the vacuum clause was measured in. The rule now has a subject — the fleet's
 /// copy is replaced only when it carries no login at all. Box to box keeps the election, because boxes are one trust domain and
 /// because carrying a refresh from the box that made it to the ones that lost it is SKEIN-488.

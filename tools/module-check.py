@@ -15,7 +15,7 @@ that were not there — `gitgate -> apiauth` because both used the word `token`.
 2. **No growing knot.** The strongly-connected components are recorded with their members. A module
    joining one, or a new one forming, fails — because a cycle is the one structural fault that is
    cheap to add and expensive to remove, and today's is already 18 modules wide.
-3. **The warden stays a separate crate.** §14 gives it an empty depends-on column and the note
+3. **The warden stays a separate crate.** docs/decisions/five-nouns-replace-the-primitives.md §14 gives it an empty depends-on column and the note
    "(separate binary)" — it is what a compromised skein has to get past, so a shared library would be
    a shared blast radius. That boundary is enforced by nothing except nobody having written the
    dependency, so this checks the manifest and the source both.
@@ -204,7 +204,7 @@ def check_destination(spec, complain):
         for provider in row.get("depends_on", []):
             if provider not in table:
                 complain(
-                    "§14 gives `%s` a dependency on `%s`, which §14 does not declare"
+                    "docs/decisions/five-nouns-replace-the-primitives.md §14 gives `%s` a dependency on `%s`, which that table does not declare"
                     % (module, provider),
                     "every module a row depends on must have a row of its own",
                 )
@@ -212,7 +212,7 @@ def check_destination(spec, complain):
     for component in components(adjacency):
         if len(component) > 1:
             complain(
-                "§14's own dependency table is cyclic: %s" % " -> ".join(component + [component[0]]),
+                "docs/decisions/five-nouns-replace-the-primitives.md §14's own dependency table is cyclic: %s" % " -> ".join(component + [component[0]]),
                 "the destination design must be a DAG, or it cannot be built bottom-up",
             )
 
@@ -709,7 +709,7 @@ def show(edges, title):
 
 
 def check_warden_is_separate(complain):
-    """§14 gives the `warden` module an empty depends-on column and the note "(separate binary)".
+    """docs/decisions/five-nouns-replace-the-primitives.md §14 gives the `warden` module an empty depends-on column and the note "(separate binary)".
 
     Everything else in this file is about edges *within* one crate. This one is the opposite claim
     and needs its own check, because a crate boundary is enforced by nothing except nobody having
@@ -743,7 +743,7 @@ def check_warden_is_separate(complain):
         if re.search(r"\bskein::", code):
             complain(
                 "`warden/src/%s` names `skein::`" % f,
-                "the warden must not reach into skein's code — see §14 and the crate note in "
+                "the warden must not reach into skein's code — see docs/decisions/five-nouns-replace-the-primitives.md §14 and the crate note in "
                 "warden/src/lib.rs",
             )
 

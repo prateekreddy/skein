@@ -303,7 +303,7 @@ pub fn reads(box_name: &str, env: &crate::outbox::Envelope) -> bool {
 /// **The judge of a permission envelope, or of a withdrawal of one** (SKEIN-1517, slice 5).
 ///
 /// A prompt is taken when it reads as one. A withdrawal is how the plugin settles a prompt the
-/// owner did not answer here (§4 of the design): taken while the prompt still waits, and refused,
+/// owner did not answer here (§4 of `docs/designs/one-outbox.md`): taken while the prompt still waits, and refused,
 /// naming the answer, once the owner has answered it.
 ///
 /// **That refusal is told in the `permission` queue, not `withdraw`** (SKEIN-1912). It comes only

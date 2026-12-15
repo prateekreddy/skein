@@ -347,7 +347,7 @@ pub fn server_doorway_path() -> String {
 ///
 /// The distinction this file exists to make is between *something answers on the port* and *the
 /// doorway answers on the port* — a squatter satisfies the first, and publishing the cockpit's
-/// mapping to one is exactly how the browser hands it the fleet token (§9.4). A TCP connect cannot
+/// mapping to one is exactly how the browser hands it the fleet token (docs/decisions/the-cockpit-port-is-never-free.md §9.4). A TCP connect cannot
 /// tell them apart; a pid that is alive and is this doorway can.
 pub fn server_door_stamp_path() -> String {
     format!("{}/.skein/server.door", fleet_root())

@@ -201,7 +201,7 @@ pub struct Move {
     /// code records the arrival here ([`confirm_arrival`]). Empty until a pack finishes.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bundle: String,
-    /// The target confirmed it holds the repo and checked it (design §6): the repo then reads
+    /// The target confirmed it holds the repo and checked it (`docs/designs/move-a-repo.md` §6): the repo then reads
     /// "moved to", not "moving", and is not unarchived here ([`set_archived`]). Written only by
     /// [`confirm_arrival`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

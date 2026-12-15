@@ -264,7 +264,7 @@ function addRepoSummary({ slug = "", identity = "", push = true, box = "", branc
 // and needs no traffic at all.
 //
 // One formatter, in one language. It was `util::ago` in Rust; two that can disagree is the shape
-// §11.7 exists to end, and this is the one the person reads.
+// docs/decisions/surfaces-are-designed-from-five-jobs.md §11.7 exists to end, and this is the one the person reads.
 
 // `secs` may be null — `age_secs` is absent when a box's `lastSeen` is unparseable or missing.
 // "We do not know" and "just now" are different things and this is the field that says so, so it
@@ -5383,7 +5383,7 @@ function updVersionView(view) {
 //
 // **The whole panel is a pure function of the payload.** `usageHtml` takes the reading, the clock
 // and an escaper, and returns markup; the page's job is to fetch, to call this, and to bind one
-// button. That is §13's law rather than a preference: the rendering is where every judgement in
+// button. That is docs/decisions/five-nouns-replace-the-primitives.md §13's law rather than a preference: the rendering is where every judgement in
 // this panel lives — which caveat shows, whether a reading is called stale, what an empty list
 // says — and none of it can be tested if it is spelled out inside an `innerHTML` in a 11,700-line
 // page.

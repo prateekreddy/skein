@@ -70,7 +70,7 @@ pub struct HealthCheck {
     /// and reads what it says.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub if_declined: String,
-    /// Would running the fix destroy something? §2.4's `destructive` class.
+    /// Would running the fix destroy something? architecture §2.5's `destructive` class.
     ///
     /// A destructive recipe is **printed and never run**. Nothing auto-drives one however
     /// unsatisfied its check is, because the cost of being wrong is not a wasted minute — it is a

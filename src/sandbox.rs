@@ -670,7 +670,7 @@ pub fn destroy_box(name: &Name) -> Result<Option<String>, String> {
     let gone = crate::fleet::performing(crate::operation::BoxLifecycle::Destroy, || {
         destroy_box_inner(name)
     });
-    // Into the log skein does not own (§9.5 R6). This is the most consequential thing skein does
+    // Into the log skein does not own (docs/decisions/the-warden-is-a-separate-host-service.md, R6). This is the most consequential thing skein does
     // without asking the warden to do it — a box and every uncommitted thing in it — and the whole
     // point of a host-side log is that a skein which later goes wrong cannot edit the line saying
     // what it did. Reported after, with the outcome, because "it was destroyed" can be checked

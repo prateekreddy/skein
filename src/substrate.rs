@@ -1640,7 +1640,7 @@ mod tests {
     }
 
     /// **A box takes back a waiting package request, replaces one, and cannot take back one the
-    /// owner granted** (SKEIN-1517, §4 of the design).
+    /// owner granted** (SKEIN-1517, §4 of `docs/designs/one-outbox.md`).
     ///
     /// A withdrawn request leaves the Inbox, reads `withdrawn` naming the withdrawal, and a press on
     /// it is refused saying the box withdrew it. A request that supersedes a waiting one takes its

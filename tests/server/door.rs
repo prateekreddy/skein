@@ -57,7 +57,7 @@ fn a_flood_that_never_authenticates_cannot_hold_the_door() {
     let base = t_base.elapsed();
 
     // Sockets that connect and say nothing at all — no request line, no credential. This is the
-    // whole of the attack: it needs no token, because §9.4's answer is that connecting is not
+    // whole of the attack: it needs no token, because docs/decisions/the-cockpit-port-is-never-free.md §9.4's answer is that connecting is not
     // authenticating, and that answers reading rather than exhausting.
     let room = skein::knock::ROOM;
     let flood: Vec<TcpStream> = (0..room + 16)
