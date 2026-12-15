@@ -638,6 +638,10 @@ fn hooks_json(entries: [(&'static str, String, Option<&'static str>); 24]) -> se
     json!({ "hooks": hooks })
 }
 
+/// The commands the narrow plugin carries in its `bin`, so every agent in a box has them on its
+/// PATH and not only Claude's ([`plugin_install_under`]).
+const NARROW_BIN: &[&str] = &["bin/skein-lock", "bin/skein-port"];
+
 /// Every file of both plugin variants as `fleet::install_launcher` writes them: (absolute path,
 /// bytes). The full plugin is [`crate::runtime::PLUGIN_FILES`] with the turn-state hooks added to its
 /// `hooks/hooks.json`; the narrow one is the same manifest with the turn-state hooks alone. Both
@@ -676,12 +680,13 @@ pub fn plugin_install_under(fleet_root: &str) -> Vec<(String, String)> {
         }
     }
     out.push((format!("{narrow}/hooks/hooks.json"), pretty(&turn_state)));
-    // The repo's install lock, for every agent and not only Claude's (SKEIN-1436). Claude Code puts
-    // a plugin's `bin` on its PATH, so a Claude session has the full variant's copy; for everything
-    // else in the box the launcher binds this variant's `bin`, installed whatever the switch says,
-    // read-only at `~/.skein-bin` on every box's PATH (`box-session.sh`, `place::box_path`).
+    // The repo's install lock (SKEIN-1436) and the port claim (SKEIN-1880), for every agent and not
+    // only Claude's. Claude Code puts a plugin's `bin` on its PATH, so a Claude session has the full
+    // variant's copy; for everything else in the box (a Codex session, the owner's own shell) the
+    // launcher binds this variant's `bin`, installed whatever the switch says, read-only at
+    // `~/.skein-bin` on every box's PATH (`box-session.sh`, `place::box_path`).
     for (rel, body) in crate::runtime::PLUGIN_FILES {
-        if *rel == "bin/skein-lock" {
+        if NARROW_BIN.contains(rel) {
             out.push((format!("{narrow}/{rel}"), body.to_string()));
         }
     }
@@ -3521,5 +3526,45 @@ mod tests {
             kept["statusLine"], theirs,
             "a person's own status line was changed"
         );
+    }
+
+    /// **The narrow plugin carries `skein-port`, byte for byte the full plugin's** (SKEIN-1880), so
+    /// a Codex session and the owner's own shell, which have only the narrow variant's `bin` on
+    /// their PATH, can claim a port.
+    ///
+    /// What would make it fail: `bin/skein-port` missing from [`NARROW_BIN`] — *"the narrow
+    /// plugin has no skein-port"*.
+    #[test]
+    fn the_narrow_plugin_carries_skein_port() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", "/fleet-root-example");
+        env.set("SKEIN_HOME", &home);
+        let narrow = crate::runtime::turn_state_plugin_dir();
+        let installed = plugin_install();
+        let shipped = crate::runtime::PLUGIN_FILES
+            .iter()
+            .find(|(rel, _)| *rel == "bin/skein-port")
+            .map(|(_, body)| *body)
+            .expect("the full plugin ships skein-port");
+        for rel in ["bin/skein-port", "bin/skein-lock"] {
+            let path = format!("{narrow}/{rel}");
+            let body = installed
+                .iter()
+                .find(|(p, _)| *p == path)
+                .map(|(_, body)| body.as_str());
+            assert!(
+                body.is_some(),
+                "the narrow plugin has no {rel}, so no agent but Claude's can run it"
+            );
+            if rel == "bin/skein-port" {
+                assert_eq!(
+                    body,
+                    Some(shipped),
+                    "the narrow plugin's skein-port is not the shipped one"
+                );
+            }
+        }
     }
 }
