@@ -1122,6 +1122,72 @@ unbuilt_named_in() { # unbuilt_named_in <log>
     done
 }
 
+# ---------------------------------------------------------------------------------------------
+# Was the machine starved while a gate ran? (SKEIN-942)
+# ---------------------------------------------------------------------------------------------
+#
+# In September 2026 a loaded full run went red on four tests that passed alone. Two of them said so
+# themselves — `src/util.rs`'s "pid N was not a running `sleep` before the deadline, so this run
+# proves nothing" — and two read exactly like breakages: `locator.click: Timeout 4000ms` in
+# `review.mjs` and `smoke.mjs`, and `fleet_launch`'s destroy. The `browser_suites` target took 144s
+# inside that run and 48s on a quiet box. A red that can mean "the change is broken" or "the machine
+# could not run the suite" is a red people learn to read past, so every red now says which machine
+# it ran on.
+#
+# **A sentence, never a pass.** Starvation does not excuse a failure: a test can fail for a real
+# defect on a busy machine too, and the tests that wait on the clock say for themselves whether
+# their wait proves anything (`tests/common/mod.rs::starved_at`). The exit status and the FAILED
+# line are exactly what they were; this only adds the reading beside them, the way `carried_note`
+# adds the free space.
+#
+# **What is read**: the one-minute load average, sampled before the gate, every 5 seconds while it
+# runs and after it, and its peak kept — against the ONLINE core count, because the load average is
+# the whole machine's. Starved is a peak above one and a half times the cores, the same line
+# `tests/common/mod.rs::starved_at` draws, for the reason given there. `$SKEIN_LOADAVG_FILE` names a
+# file of `/proc/loadavg`'s shape to read instead, which is how `tests/harness.rs` fakes a starved
+# machine rather than starving one.
+#
+# **Not reached by `tools/gates.sh run <name>`**, which `exec`s the gate — CI's form, on runners
+# nobody else shares. The tests' own sentence still reaches CI's log.
+
+loadavg_file="${SKEIN_LOADAVG_FILE:-/proc/loadavg}"
+load_cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || load_cores=""
+
+load_now() { awk 'NR == 1 && $1 ~ /^[0-9.]+$/ { print $1; f = 1 } END { exit !f }' "$loadavg_file" 2>/dev/null; }
+
+# Keep the higher of the reading now and the one in <peak file>.
+load_sample() { # load_sample <peak file>
+  local now peak
+  now=$(load_now) || return 0
+  peak=$(cat "$1" 2>/dev/null)
+  if [ -z "$peak" ] || awk -v a="$now" -v b="$peak" 'BEGIN { exit !(a > b) }'; then
+    printf '%s\n' "$now" >"$1"
+  fi
+}
+
+# Set by `starved_note` for `step` to print beside a red.
+load_note=""
+
+# The sampler `step` has running, if any, ended however this script ends.
+sampler=""
+trap '[ -n "$sampler" ] && kill "$sampler" 2>/dev/null' EXIT
+
+starved_note() { # starved_note <gate name> <peak file>
+  local peak
+  peak=$(cat "$2" 2>/dev/null)
+  if [ -z "$peak" ] || [ -z "$load_cores" ]; then
+    load_note="load: unmeasured ($loadavg_file did not answer), so this red cannot say whether the machine kept up"
+    echo "load $1 unmeasured" >>"$receipt"
+    return 0
+  fi
+  echo "load $1 peak $peak on $load_cores cores" >>"$receipt"
+  if awk -v p="$peak" -v c="$load_cores" 'BEGIN { exit !(p > 1.5 * c) }'; then
+    load_note="STARVED: the load peaked at $peak on $load_cores cores while this gate ran, half again as many runnable tasks as cores or more. A test that waits on a clock can fail here for the machine alone — a failure that says it proved nothing is that, and one that does not may be either. The red stands; run the failing test alone before reading it as a breakage."
+  else
+    load_note="load: peaked at $peak on $load_cores cores while this gate ran — the machine kept up, so this red is not starvation"
+  fi
+}
+
 # Set by `carried` for `step` to print beside the red it allowed through.
 carried_note=""
 
@@ -1268,7 +1334,33 @@ step() {
     echo "    Gates reported above did run; this one and every gate after it did not."
     exit 4
   fi
-  if bash -c "$cmd" >"$LOGS/$slug.log" 2>&1; then
+  # The load through the gate (SKEIN-942): one sample before, one every 5 seconds, one after, so a
+  # gate shorter than the interval still has two. The sampler is ended before anything else is
+  # done with the gate's outcome, `carried`'s refusal included.
+  #
+  # It must not outlive the run on any path. Its `sleep` is waited on with `wait`, so the TERM trap
+  # runs at once and ends the `sleep` with it; a Ctrl-C, which a script's background job ignores,
+  # reaches it through the EXIT trap below; and a runner killed outright is caught by `kill -0 $$`,
+  # which stops answering once this shell is gone.
+  rm -f "$LOGS/$slug.load"
+  load_sample "$LOGS/$slug.load"
+  (
+    trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+    while kill -0 $$ 2>/dev/null; do
+      sleep 5 &
+      nap=$!
+      wait "$nap"
+      load_sample "$LOGS/$slug.load"
+    done
+  ) &
+  sampler=$!
+  local ok=0
+  bash -c "$cmd" >"$LOGS/$slug.log" 2>&1 && ok=1
+  kill "$sampler" 2>/dev/null
+  wait "$sampler" 2>/dev/null
+  sampler=""
+  load_sample "$LOGS/$slug.load"
+  if [ "$ok" = 1 ]; then
     printf '%s %-40s ok\n' "$run_id" "$name"
     echo "gate $name ok" >>"$receipt"
   else
@@ -1279,6 +1371,8 @@ step() {
     echo "gate $name FAILED" >>"$receipt"
     fail=1
     echo "    $carried_note"
+    starved_note "$name" "$LOGS/$slug.load"
+    echo "    $load_note"
     # The lines that NAME the failure, wherever they are in the log — not its last N lines.
     matched=$(grep -cE "^error|FAILED|^failures:|panicked at|✗|^ *FAIL " "$LOGS/$slug.log")
     grep -nE "^error|FAILED|^failures:|panicked at|✗|^ *FAIL " "$LOGS/$slug.log" | head -60

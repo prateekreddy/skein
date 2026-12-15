@@ -56,19 +56,110 @@ pub(super) fn sandbox_home_with_agent(root: &Path) -> PathBuf {
 /// sixty lines away that says nothing about why. The five seconds are the failure path only: the
 /// spin is a millisecond and the loop is not entered at all once the pid is gone, so the ordinary
 /// case costs one `Path::exists`.
+///
+/// **A starved machine says so (SKEIN-942).** Five seconds is a figure about a machine that can run
+/// tmux's teardown, and on one that cannot it runs out with nothing wrong with the box. The wait
+/// then adds [`common::unless_starved_at`]'s sentence to its failure, still failing: the reader is
+/// told the run proved nothing instead of being handed what reads as a box that would not stop.
 pub(super) fn anchor_gone(anchor: u32) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    anchor_gone_within(anchor, Duration::from_secs(5), &common::loadavg_file());
+}
+
+/// [`anchor_gone`] with its deadline and its load reading handed in, so the starved half can be
+/// tested against a faked reading and a short deadline — see
+/// [`a_wait_for_a_box_to_go_that_runs_out_on_a_starved_machine_says_it_proved_nothing`].
+pub(super) fn anchor_gone_within(anchor: u32, wait: Duration, loadavg: &Path) {
+    let deadline = std::time::Instant::now() + wait;
     let proc = format!("/proc/{anchor}");
     while Path::new(&proc).exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the box's tmux server (pid {anchor}) is still in /proc five seconds after it was told \
-             to end, so the box is still up — `place::local_liveness` reads exactly this, and every \
-             liveness assertion after this point would be about a live box rather than about the \
-             sweep"
-        );
+        if std::time::Instant::now() >= deadline {
+            panic!(
+                "{}",
+                common::unless_starved_at(
+                    loadavg,
+                    format!(
+                        "the box's tmux server (pid {anchor}) is still in /proc {:.1}s after it \
+                         was told to end, so the box is still up — `place::local_liveness` reads \
+                         exactly this, and every liveness assertion after this point would be \
+                         about a live box rather than about the sweep",
+                        wait.as_secs_f64()
+                    ),
+                    "whether the box goes down"
+                )
+            );
+        }
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// **A wait for a box to go that runs out on a starved machine says it proved nothing, and still
+/// fails** (SKEIN-942).
+///
+/// A `sleep` stands in for the tmux server — a pid that does not go — and the load is a fixture
+/// file rather than a machine made busy. Both runs must panic: the starved one with the sentence,
+/// the quiet one without it, so the sentence cannot be printed on every failure and so a starved run
+/// is never turned into a pass.
+///
+/// # What makes it fail
+///
+/// - `anchor_gone_within` no longer asking [`common::unless_starved_at`], or asking it about
+///   `/proc/loadavg` instead of the reading it was handed: the starved run's message lacks the
+///   sentence, and the first assertion fires.
+/// - [`common::starved_at`] answering starved whatever the reading: the second assertion fires.
+/// - a starved wait returning instead of panicking: `catch_unwind` comes back `Ok`, and the
+///   `expect_err` fires.
+#[test]
+fn a_wait_for_a_box_to_go_that_runs_out_on_a_starved_machine_says_it_proved_nothing() {
+    // Ended on every exit path, a failing assertion included (LANE-BRIEF: a signal target from a
+    // lane once ran for 3.6 hours after it).
+    struct Reaped(std::process::Child);
+    impl Drop for Reaped {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let target = Reaped(
+        Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep starts"),
+    );
+    let pid = target.0.id();
+    let root = Scratch::temp("skein-fleet-it-starved");
+    let starved = root.join("loadavg-starved");
+    let quiet = root.join("loadavg-quiet");
+    // `/proc/loadavg`'s own shape. 100000 runnable on average is above any machine's line; 0 is
+    // below every machine's.
+    fs::write(&starved, "100000.00 100000.00 100000.00 9/999 1\n").unwrap();
+    fs::write(&quiet, "0.00 0.00 0.00 1/999 1\n").unwrap();
+
+    let said = |loadavg: &Path| -> String {
+        let loadavg = loadavg.to_path_buf();
+        let got = std::panic::catch_unwind(move || {
+            anchor_gone_within(pid, Duration::from_millis(50), &loadavg)
+        })
+        .expect_err("a pid that never went was waited out as gone");
+        got.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| got.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default()
+    };
+    let on_starved = said(&starved);
+    assert!(
+        on_starved.contains("still in /proc")
+            && on_starved.contains("THIS RUN PROVES NOTHING")
+            && on_starved.contains("100000.00"),
+        "a wait that ran out on a starved machine reads as a box that would not stop, with \
+         nothing to tell the reader the machine could not run its teardown: {on_starved}"
+    );
+    let on_quiet = said(&quiet);
+    assert!(
+        on_quiet.contains("still in /proc") && !on_quiet.contains("PROVES NOTHING"),
+        "a wait that ran out on a quiet machine excused itself as starved, which is a real red \
+         read past: {on_quiet}"
+    );
+    drop(target);
 }
 
 /// One box, from nothing to running to gone.
