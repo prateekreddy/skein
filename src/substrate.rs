@@ -477,13 +477,23 @@ fn envelope_of_old(stem: &str, text: &str) -> Option<(String, Vec<u8>)> {
     if !id_is_nameable(&id) {
         return None;
     }
-    let field = |k: &str| old.get(k).cloned().unwrap_or_default();
+    // A field the old file left out is what the old reader took it as: an empty one.
+    let field = |k: &str, empty: serde_json::Value| {
+        old.get(k)
+            .filter(|v| !v.is_null())
+            .cloned()
+            .unwrap_or(empty)
+    };
     let envelope = serde_json::json!({
         "schema": crate::outbox::SCHEMA,
         "id": id,
         "kind": KIND,
         "at": old.get("asked").and_then(serde_json::Value::as_str).unwrap_or(""),
-        "body": {"manager": field("kind"), "packages": field("packages"), "why": field("why")},
+        "body": {
+            "manager": field("kind", "".into()),
+            "packages": field("packages", serde_json::json!([])),
+            "why": field("why", "".into()),
+        },
     });
     Some((id, serde_json::to_vec(&envelope).ok()?))
 }
@@ -2487,7 +2497,7 @@ mod tests {
         // carried into its outbox, and out of the drop-box, once.
         std::fs::write(
             queue.join("web-main/d.json"),
-            r#"{"id":"d","box":"api","kind":"npm","packages":["left-pad"],"why":"old","asked":"2026-01-04"}"#,
+            r#"{"id":"d","box":"api","kind":"npm","packages":["left-pad"],"asked":"2026-01-04"}"#,
         )
         .unwrap();
         copy_every_box();
@@ -2501,7 +2511,8 @@ mod tests {
             "the old file stays"
         );
         let d = got.iter().find(|r| r.id == "d").unwrap();
-        assert_eq!((d.kind.as_str(), d.why.as_str()), ("npm", "old"), "{d:?}");
+        // The sudo shim never wrote a `why`, and such a request is carried, not refused.
+        assert_eq!((d.kind.as_str(), d.why.as_str()), ("npm", ""), "{d:?}");
         assert_eq!(
             by("a").as_deref(),
             Some("web-main"),
