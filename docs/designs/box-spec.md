@@ -69,9 +69,40 @@ drift with every edit; the landmark in the third column is what to search for.
    sandbox) writes the cgroup. The one fact skein cannot know in advance, whether the write took,
    stays a result in `limits.state` rather than a printed line. Proof: `src/fleet/limits.rs`'s
    launcher tests and `tests/fleet_launch/crosscg.rs`.
-6. **Home and login (F, G, H)**. File writes into descriptors pinned against links (SKEIN-1254);
-   moved only with the pinning, never as path writes. Proof: `tests/isolation_bwrap/homes.rs`,
-   `startscripts.rs`.
+6. **Home and login (F, G, H)** (not moved, slice 6: read and declined). File writes into
+   descriptors pinned against links (SKEIN-1254); moved only with the pinning, never as path
+   writes. Asked of each part, what the spec could own:
+   * *Which files a home gets.* `seed_paths`, `overlay_paths`, `login_rels` and the record
+     directory are constants, not decisions about one box. The one per-box input, whether the box
+     is visiting (no login, no account), is already the spec's: `BoxSpec::visiting`, rendered as
+     `SKEIN_BOX_VISITING`. Handing the lists over would make the launcher pin whatever it is told:
+     everything it writes or binds from the box's root goes through one of five directories held
+     by descriptor
+     (`home_at`, `tmp_at`, `state_at`, `claude_at`, `vartmp_at`), named beside their `pin_dir`.
+     An entry a spec named under any other directory (`.config/x`) would be written through one
+     nobody checked, which is the link-following write SKEIN-1254 closed. The launcher would need a
+     check on every entry, so this would add launcher code rather than remove it.
+   * *What the login copy is.* Which block moves (`claudeAiOauth`) and which copy wins are already
+     one decision in two languages: `src/fleet/login.rs` runs the launcher's
+     `login_life`/`better_login` against its own heal and requires the same winner, and the file is
+     `fleet::login::LOGIN_FILES`. What the copy holds is read from two files at the moment of the
+     start: the sandbox's and the box's. The direction rule turns on that same read. skein builds
+     the spec where it runs and execs the start into the sandbox (`fleet.exec`), so it could read
+     neither without a second crossing, and the box's file can change between that read and the
+     write. The copy stays a runtime act of the launcher's.
+   * *Static kit file or value rendered in.* The python programs (the `oauthAccount` copy, the
+     merge, the onboarding flag, the workspace trust, `crossSessionInbound` and the telemetry
+     setting) are static. Every value rendered into them is the spec's already: the root and the
+     tree under it, `visiting`, the telemetry setting (slice 1) and the name (slice 2). Moving the
+     programs into a kit file beside the launcher would change no owner. It would only add a
+     second file that every sandbox must keep in step with its launcher copy, and that is the
+     reason `render` passes everything in the environment.
+
+   So slice 6 deletes and adds no launcher lines. What a home gets stays decided where it is
+   pinned, until slice 9 runs bwrap from skein and the pinning can move with the writes, as
+   `openat` calls against the held descriptors. Proof that nothing moved:
+   `tests/isolation_bwrap/homes.rs` and `startscripts.rs` unchanged, and `src/box-session.sh`
+   unchanged by this slice.
 7. **Shims (I, O, P)**. Generated scripts become static kit files with spec values rendered in. The
    GitHub block is the reach half of the spec. Proof: `tests/isolation_bwrap/sshagent.rs`,
    `tests/git_write_request.rs`.
