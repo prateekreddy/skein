@@ -162,6 +162,9 @@ try {
       { build: await health(port), samePage: await page.evaluate(() => window.__before_restart === 1),
         sameDoorway: doorPid() === doorBefore },
       { build: NEW, samePage: true, sameDoorway: true });
+    // The pane reads the update state again after the restart; the offer goes when that read lands,
+    // which can trail "Now running" on a slow runner.
+    await until(page, async () => !(await buttonShown(page)), 10000);
     value("and with nothing newer installed, the offer is gone", await buttonShown(page), false);
     sayBlips();
     value("the pane raised no page errors while its server was replaced", errors, []);
