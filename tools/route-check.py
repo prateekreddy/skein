@@ -81,7 +81,7 @@ DECLARED = [
         "/api/fleet/resize",
         "POST",
         "nothing asks it and nothing may: a resize is a destroy followed by a create, and skein is "
-        "inside the sandbox it would destroy (architecture §7.5, SKEIN-467). The route stays "
+        "inside the sandbox it would destroy (architecture §5, SKEIN-467). The route stays "
         "because the post can still arrive, from a tab on an older build or a script, and what "
         "should meet it is the refusal with the host lines to run, not a 404",
     ),
