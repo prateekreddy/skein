@@ -296,7 +296,11 @@ drift with every edit; the landmark in the third column is what to search for.
    4. bwrap exec'd by the verb with the rendered argv (*not started*; what it needs, in the
       launcher's order: the home bind and the `~/.local` overlay, whose overlay-or-read-only choice
       is a bwrap probe at the start; the state, npm-prefix, project-history and `/var/tmp` binds;
-      the sudo shim; the walls (step 3, ready); the tools area and `~/.skein-bin`; the depot's
+      the sudo shim — these three *built and proved, not switched*: `fleet::binds` builds each as
+      bwrap's words from what the start checked or held, the probe's answer, the npm prefix and
+      where `sudo` resolves taken as inputs, and `a_boxs_own_binds_are_the_launchers_word_for_word`
+      and `the_sudo_shim_is_the_launchers_bind_and_text` run the launcher's lifted blocks beside
+      them with each answer both ways; the walls (step 3, ready); the tools area and `~/.skein-bin`; the depot's
       agent CLI, Rust toolchain and browser entries; the `gh`, `git` and `docker` shims and the
       ssh-agent cover, each a file the launcher writes and binds by descriptor. Each section can
       be built in Rust and proved equal the way step 3 was, by lifting its block, before the
