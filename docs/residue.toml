@@ -50,6 +50,7 @@
 "host" = "the placeholder in the doc comment that shows the SSH-to-HTTPS URL rewrite"
 "host.docker.internal" = "how a container reaches the sandbox host — the documented Docker name"
 "api.anthropic.com" = "Anthropic's API, named in the threat model's probe of what the sandbox's credential proxy hands a box that sends the public placeholder key (SKEIN-1797)"
+"platform.claude.com" = "Anthropic's published pricing page, cited beside src/usage.rs's price table as the source of every rate in it (SKEIN-844); the tree only names it, nothing fetches it"
 "api.openai.com" = "OpenAI's API, in the same probe"
 "generativelanguage.googleapis.com" = "Google's Gemini API, in the same probe"
 "mcp-gateway.docker.internal" = "the sandbox's MCP gateway, the address `MCP_GATEWAY_URL` names; the threat model probes it for asking no credential (SKEIN-1797)"
