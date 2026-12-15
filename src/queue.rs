@@ -80,7 +80,7 @@ pub enum Source {
     /// SKEIN-1554). Nothing to answer; a later commit whose checks pass clears it.
     Ci,
     /// A request queue skein could not read (SKEIN-1567): the questions, package, write-access or
-    /// disk requests. Its own row because an unread queue is not an empty one: anything waiting in
+    /// disk requests, or one box's permission prompts or rule asks (SKEIN-1941). Its own row because an unread queue is not an empty one: anything waiting in
     /// it is missing from the list, and the board must not read as calm while it is.
     Unread,
 }
@@ -343,9 +343,21 @@ pub(crate) type DecisionLists = (
     Read<crate::substrate::Request>,
     Read<crate::gitgate::Request>,
     Read<DiskAsk>,
-    Vec<crate::permask::Prompt>,
-    Vec<crate::box_rules::RuleAsk>,
+    PerBox<crate::permask::Prompt>,
+    PerBox<crate::box_rules::RuleAsk>,
 );
+
+/// A queue read box by box: what was read, and each box that could not be, with why (SKEIN-1941).
+type PerBox<T> = (Vec<T>, Vec<(String, String)>);
+
+/// One queue skein could not read, for [`unread_rows`]: which queue, the box it is that box's
+/// part of (`None` for the whole fleet's), and why.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Unread {
+    pub queue: &'static str,
+    pub from: Option<String>,
+    pub error: String,
+}
 
 /// Every request's row, and a row for each queue that could not be read.
 ///
@@ -360,6 +372,8 @@ pub(crate) fn request_rows(lists: DecisionLists, repo_of: &HashMap<String, Strin
     let packages = readable("package requests", packages, &mut unread);
     let writes = readable("write-access requests", writes, &mut unread);
     let disks = readable("disk requests", disks, &mut unread);
+    let prompts = per_box("permission prompts", prompts, &mut unread);
+    let rule_asks = per_box("requests to change rules", rule_asks, &mut unread);
     let mut rows = decisions(asks, packages, writes, repo_of);
     rows.extend(disk_decisions(disks, repo_of));
     rows.extend(permission_decisions(prompts, repo_of));
@@ -369,48 +383,96 @@ pub(crate) fn request_rows(lists: DecisionLists, repo_of: &HashMap<String, Strin
 }
 
 /// A queue's requests, or none with its error kept in `unread` under `label`.
-fn readable<T>(
-    label: &'static str,
-    read: Read<T>,
-    unread: &mut Vec<(&'static str, String)>,
-) -> Vec<T> {
-    read.unwrap_or_else(|e| {
-        unread.push((label, e));
+fn readable<T>(label: &'static str, read: Read<T>, unread: &mut Vec<Unread>) -> Vec<T> {
+    read.unwrap_or_else(|error| {
+        unread.push(Unread {
+            queue: label,
+            from: None,
+            error,
+        });
         Vec::new()
     })
 }
 
+/// A queue read box by box: what was read, with each box that could not be kept in `unread` under
+/// `label` and that box's name. One box's failure names that box, not the fleet.
+fn per_box<T>(label: &'static str, read: PerBox<T>, unread: &mut Vec<Unread>) -> Vec<T> {
+    let (got, failed) = read;
+    unread.extend(failed.into_iter().map(|(name, error)| Unread {
+        queue: label,
+        from: Some(name),
+        error,
+    }));
+    got
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// One [`Source::Unread`] row per distinct error, naming every queue it kept from being read: a
 /// fleet sandbox that is down fails all four reads the same way, and that is one thing to say, not
-/// four. [`Need::You`], for the reason a failed check is: what it hides may be waiting on you.
-pub(crate) fn unread_rows(unread: Vec<(&'static str, String)>) -> Vec<Row> {
-    let mut by_error: Vec<(String, Vec<&'static str>)> = Vec::new();
-    for (label, e) in unread {
+/// four. A box's own part of a queue is named with the box ("permission prompts from web-two"),
+/// and boxes that failed one queue the same way are named together. [`Need::You`], for the reason a
+/// failed check is: what it hides may be waiting on you.
+pub(crate) fn unread_rows(unread: Vec<Unread>) -> Vec<Row> {
+    // Each error, and under it each queue in the order first seen with the boxes it failed for.
+    type Queues = Vec<(&'static str, Vec<String>)>;
+    let mut by_error: Vec<(String, Queues)> = Vec::new();
+    for u in unread {
         // The first line is the reason; a read's error can go on with a command's whole output.
-        let e = e
+        let e = u
+            .error
             .lines()
             .map(str::trim)
             .find(|l| !l.is_empty())
             .unwrap_or("it did not say why");
-        match by_error.iter_mut().find(|(seen, _)| seen == e) {
-            Some((_, labels)) => labels.push(label),
-            None => by_error.push((e.to_string(), vec![label])),
-        }
+        let queues = match by_error.iter_mut().position(|(seen, _)| seen == e) {
+            Some(i) => &mut by_error[i].1,
+            None => {
+                by_error.push((e.to_string(), Vec::new()));
+                &mut by_error.last_mut().expect("just pushed").1
+            }
+        };
+        let boxes = match queues.iter().position(|(q, _)| *q == u.queue) {
+            Some(i) => &mut queues[i].1,
+            None => {
+                queues.push((u.queue, Vec::new()));
+                &mut queues.last_mut().expect("just pushed").1
+            }
+        };
+        boxes.extend(u.from);
     }
     by_error
         .into_iter()
-        .map(|(e, labels)| {
-            let what = match labels.as_slice() {
-                [one] => one.to_string(),
-                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-                [] => unreachable!("a group is made with its first label"),
-            };
+        .map(|(e, queues)| {
+            // Queues that failed for the same boxes are said once with them: "permission prompts
+            // and requests to change rules from web-two".
+            let mut same: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+            for (queue, boxes) in queues {
+                match same.iter_mut().find(|(_, b)| *b == boxes) {
+                    Some((qs, _)) => qs.push(queue.to_string()),
+                    None => same.push((vec![queue.to_string()], boxes)),
+                }
+            }
+            let parts: Vec<String> = same
+                .into_iter()
+                .map(|(queues, boxes)| match boxes.is_empty() {
+                    true => and_list(&queues),
+                    false => format!("{} from {}", and_list(&queues), and_list(&boxes)),
+                })
+                .collect();
             Row {
                 source: Source::Unread,
                 need: Need::You,
                 repo: String::new(),
-                name: labels.join(", "),
-                headline: format!("Could not read {what}: {e}"),
+                name: parts.join("; "),
+                headline: format!("Could not read {}: {e}", and_list(&parts)),
                 state: "unreadable".into(),
                 waiting_secs: None,
                 url: String::new(),
@@ -801,10 +863,13 @@ pub fn waits_on_owner(name: &str) -> Result<bool, String> {
         crate::diskask::with_figures(crate::diskask::list(&sandbox)?),
         &no_repos,
     ));
-    rows.extend(permission_decisions(
-        crate::permask::fleet_prompts(),
-        &no_repos,
-    ));
+    let (prompts, unread) = crate::permask::fleet_prompts();
+    if let Some((_, e)) = unread.iter().find(|(b, _)| b == name) {
+        return Err(format!(
+            "{name}'s permission prompts could not be read: {e}"
+        ));
+    }
+    rows.extend(permission_decisions(prompts, &no_repos));
     Ok(rows.iter().any(|r| r.name == name))
 }
 
@@ -1246,7 +1311,14 @@ mod tests {
         let none = HashMap::new();
 
         let rows = request_rows(
-            (down(), Ok(vec![]), Ok(vec![]), Ok(vec![]), vec![], vec![]),
+            (
+                down(),
+                Ok(vec![]),
+                Ok(vec![]),
+                Ok(vec![]),
+                (vec![], vec![]),
+                (vec![], vec![]),
+            ),
             &none,
         );
         assert_eq!(rows.len(), 1, "one unreadable queue is one row: {rows:?}");
@@ -1271,7 +1343,17 @@ mod tests {
             "the Inbox reads the source by this word"
         );
 
-        let rows = request_rows((down(), down(), down(), down(), vec![], vec![]), &none);
+        let rows = request_rows(
+            (
+                down(),
+                down(),
+                down(),
+                down(),
+                (vec![], vec![]),
+                (vec![], vec![]),
+            ),
+            &none,
+        );
         assert_eq!(rows.len(), 1, "one cause is one row: {rows:?}");
         assert_eq!(
             rows[0].headline,
@@ -1285,8 +1367,8 @@ mod tests {
                 Ok(vec![]),
                 Ok(vec![]),
                 Ok(vec![]),
-                vec![],
-                vec![],
+                (vec![], vec![]),
+                (vec![], vec![]),
             ),
             &none,
         );
@@ -1295,6 +1377,93 @@ mod tests {
             "a queue that read empty drew a row: {rows:?}"
         );
         assert_eq!(standing(&rows), Standing::Calm);
+    }
+
+    /// **A box whose permission prompts or rule asks cannot be read is a row naming that box,
+    /// never nothing waiting** (SKEIN-1941).
+    ///
+    /// Each read is made to fail for real in a fleet of its own: `web-two`'s outbox cannot be
+    /// copied, because where skein keeps its copies is a file, which fails the permission prompts'
+    /// read and the rule asks' read the same way; `web-three`'s owner record is a directory, which
+    /// fails only its rule asks. `web-one` reads cleanly and is named nowhere.
+    ///
+    /// What would make it fail: either read dropping its box's error inside (no row, and the board
+    /// calm), the row naming the fleet rather than the box, one cause split into a row per queue,
+    /// or a box that read cleanly named.
+    #[test]
+    fn a_box_whose_prompts_or_rule_asks_cannot_be_read_is_a_row_naming_it() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        env.set("SKEIN_FLEET_ROOT", &*fleet);
+        let file = |b: &str, id: &str| {
+            let dir = std::path::PathBuf::from(crate::outbox::box_outbox_dir(b));
+            std::fs::create_dir_all(&dir).unwrap();
+            let body = serde_json::json!({
+                "schema": 1, "id": id, "kind": "rule", "at": "2026-12-10T12:00:00Z",
+                "body": {"change": "add", "text": "lint first", "scope": "box",
+                         "reason": "it keeps failing CI"},
+            });
+            std::fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
+        };
+        for b in ["web-one", "web-two", "web-three"] {
+            let name = crate::util::Name::new(b).unwrap();
+            std::fs::create_dir_all(crate::fleet::box_state(&name)).unwrap();
+            file(b, "p-1");
+        }
+        // web-two: its copies cannot be made.
+        std::fs::create_dir_all(home.join("outbox")).unwrap();
+        std::fs::write(crate::outbox::copies_dir("web-two"), "not a directory").unwrap();
+        // web-three: the owner's record of it cannot be read.
+        let web_three = crate::util::Name::new("web-three").unwrap();
+        std::fs::create_dir_all(crate::box_rules::owner_record(&web_three)).unwrap();
+
+        let prompts = crate::permask::fleet_prompts();
+        let rule_asks = crate::box_rules::fleet_rule_asks();
+        let rows = request_rows(
+            (
+                Ok(vec![]),
+                Ok(vec![]),
+                Ok(vec![]),
+                Ok(vec![]),
+                prompts,
+                rule_asks,
+            ),
+            &HashMap::new(),
+        );
+
+        let unread: Vec<&Row> = rows.iter().filter(|r| r.source == Source::Unread).collect();
+        assert_eq!(unread.len(), 2, "one row per cause: {rows:?}");
+        assert!(
+            unread[0].headline.starts_with(
+                "Could not read permission prompts and requests to change rules from web-two: "
+            ),
+            "{:?}",
+            unread[0].headline
+        );
+        assert!(
+            unread[1]
+                .headline
+                .starts_with("Could not read requests to change rules from web-three: "),
+            "{:?}",
+            unread[1].headline
+        );
+        assert!(
+            unread.iter().all(|r| r.need == Need::You
+                && !r.headline.contains("web-one")
+                && !r.if_declined.is_empty()),
+            "{unread:?}"
+        );
+        // web-one's ask, read cleanly, is listed as waiting.
+        let waiting: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.source == Source::Rule)
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(waiting, ["web-one"], "{rows:?}");
+        assert_ne!(standing(&rows), Standing::Calm);
     }
 
     /// **Two asks inside the window read the queues once; one after it, or after a decision, reads
