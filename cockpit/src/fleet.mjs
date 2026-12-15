@@ -128,6 +128,21 @@ function fleetStartUnfinished(b) {
     + "Restart the whole box to run that step again.";
 }
 
+// A box's heavy jobs running with no turn of its agent on (`unattended_job`, SKEIN-1523: one the
+// agent started in the background and stopped watching, or one still running after its turn ended).
+// `{ short, since, count }`: the command of the one granted first, in two words, when it was granted
+// (RFC 3339, aged here so the row does not change on every tick), and how many run. `now` is in
+// milliseconds since the epoch. "" when there is none.
+export function fleetUnattended(job, now) {
+  if (!job || typeof job !== "object" || !(job.count > 0)) return "";
+  const since = Date.parse(job.since || "");
+  const time = Number.isFinite(since) && now >= since ? `, for ${fleetSpan((now - since) / 1000)}` : "";
+  const what = `${job.short || "a command"}${time}`;
+  return job.count === 1
+    ? `A heavy job is still running though its agent's turn has ended: ${what}.`
+    : `${job.count} heavy jobs are still running though its agent's turn has ended; the longest-running is ${what}.`;
+}
+
 // One row per box, from `/api/boxes` joined with `/api/fleet/load` by name, in `by` order
 // ("state" or "repo"; ties by name). `res` is `/api/fleet/resources`, the denominators for memory
 // and for a disk with no share of its own. Each usage cell is `{ text, pct, hint }`, or null when
@@ -137,8 +152,8 @@ function fleetStartUnfinished(b) {
 // A box `engineState` says nothing of has `FLEET_MOD_NOT_LOADED` as its hint where its mod did not load,
 // and a running box whose last start did not finish has `fleetStartUnfinished` after that, any box
 // whose resume failed `fleetResumeFailed` after the rest of its hint, and one outside the signal
-// wall `fleetUnscoped` after that.
-// `now` ages a quiet box's engine, in milliseconds since the epoch.
+// wall `fleetUnscoped` after that, and one whose heavy jobs run with no turn on `fleetUnattended` last.
+// `now` ages a quiet box's engine and those jobs, in milliseconds since the epoch.
 export function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, by = "state" } = {}) {
   const r = res || {};
   const byName = new Map((Array.isArray(loads) ? loads : []).map(l => [l.name, l]));
@@ -179,6 +194,7 @@ export function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, no
         fleetStartUnfinished(b),
         Number.isInteger(b.resume_failed) ? fleetResumeFailed(b.resume_failed) : "",
         fleetUnscoped(b.signals),
+        fleetUnattended(b.unattended_job, now),
       ].filter(Boolean).map((t, i, all) => (i < all.length - 1 && !/[.!?]$/.test(t) ? `${t}.` : t)).join(" "),
       cpu: stopped ? null : cpu,
       mem: stopped ? null : mem,
