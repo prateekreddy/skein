@@ -37,7 +37,13 @@ pub fn cover_is_current(name: &str, record: &crate::place::PlaceRecord) -> bool 
 pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec<&'static str> {
     let mut stale = Vec::new();
     // [`crate::place::PlaceRecord::launcher`] says why an empty revision is stale, not unknown.
-    if record.launcher.is_empty() || record.launcher != launcher_revision() {
+    if record.launcher.is_empty()
+        || record.launcher != launcher_revision()
+        || record
+            .walls
+            .as_ref()
+            .is_some_and(|born| walls_moved(name, born))
+    {
         stale.push("launcher");
     }
     // **And the decisions the revision cannot see** (SKEIN-1331). `launcher_revision` hashes
@@ -89,6 +95,34 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
         stale.push("kit");
     }
     stale
+}
+
+/// Would a start now build different walls from the same inputs this box was started with
+/// (SKEIN-1518, slice 8)? The walls are the launcher's half that moved into skein, so a change to
+/// them is a change to the cover a release ships, and reads as `launcher`, as a change to the
+/// script did before they moved: the person is told the box was started before the last update,
+/// which is what happened.
+///
+/// [`crate::place::WallsBorn`] says why the inputs are the box's own rather than today's: what is
+/// asked here is whether the code moved, and every input that can change on its own has a reason
+/// of its own above. One `cover` and one render per box, from the record already open, so the
+/// board's tick pays no read and no crossing for it.
+fn walls_moved(name: &str, born: &crate::place::WallsBorn) -> bool {
+    let now = cover(&CoverOf {
+        name,
+        fleet_root: &born.fleet_root,
+        root: &born.root,
+        state: &born.state,
+        mounts: &born.mounts,
+        store: &born.store,
+        master: &born.master,
+        privileged: born.privileged,
+        visiting: born.visiting,
+        home: &born.home,
+        runtime_dir: &born.runtime_dir,
+        shell_env_file: &born.shell_env_file,
+    });
+    render_walls(&now) != born.rendered
 }
 
 /// Which kit a start provisions a box with — the hash, comments cut as in [`launcher_revision`],
@@ -193,11 +227,32 @@ const LAUNCHER_REVISION_MARK: &str = "@SKEIN_LAUNCHER_REVISION@";
 /// they are most of this file — the same argument [`crate::probes`]'s `probe_revision` makes for
 /// hashing generated hook wiring rather than the probe scripts' bodies.
 ///
-/// Computed once. It is a hash of a compile-time constant, so it cannot change while the process
+/// **The shims' bodies are hashed with it** ([`launcher_parts`], SKEIN-1518, slice 7): each was a
+/// heredoc in the launcher until it moved to a file beside it, and what a box's `sudo`, `rustup`,
+/// `gh`, `git` and `docker` do is part of what the box was started with, so a change there asks for a restart as
+/// it did before the move.
+///
+/// Computed once. It is a hash of compile-time constants, so it cannot change while the process
 /// runs — and the caller is the board, which asks it once per box per tick.
 pub fn launcher_revision() -> String {
     static REVISION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    REVISION.get_or_init(|| revision_of(BOX_SESSION_SH)).clone()
+    REVISION
+        .get_or_init(|| revision_of_all(launcher_parts()))
+        .clone()
+}
+
+/// Everything [`launcher_revision`] hashes: the launcher, then the static bodies it writes into
+/// every box's shims, each read from beside it at start (`launcher_dir`). A body left out of this
+/// is one a box can be started on a different copy of with nothing asking for a restart.
+fn launcher_parts() -> [&'static str; 6] {
+    [
+        BOX_SESSION_SH,
+        SUDO_SHIM_SH,
+        RUSTUP_SHIM_SH,
+        GH_SHIM_SH,
+        GIT_SHIM_SH,
+        DOCKER_SHIM_SH,
+    ]
 }
 
 /// Would this text behave differently from that one — the hash behind [`launcher_revision`], over
@@ -205,7 +260,9 @@ pub fn launcher_revision() -> String {
 ///
 /// Private to the module on purpose: the production answers are about the two embedded scripts,
 /// and a public version taking any script would invite a caller to ask about the copy on disk —
-/// which is the question this whole mechanism exists because nobody can answer.
+/// which is the question this whole mechanism exists because nobody can answer. Only the tests ask
+/// it of one script now; [`launcher_revision`] hashes all of [`launcher_parts`].
+#[cfg(test)]
 fn revision_of(script: &str) -> String {
     revision_of_all([script])
 }
@@ -368,6 +425,11 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
         (box_provision_path(), KIT_STARTUP_SH),
         (box_link_browsers_path(), KIT_LINK_BROWSERS_SH),
         (git_credential_helper_path(), GIT_CREDENTIAL_SH),
+        (docker_shim_path(), DOCKER_SHIM_SH),
+        (gh_shim_path(), GH_SHIM_SH),
+        (git_shim_path(), GIT_SHIM_SH),
+        (sudo_shim_path(), SUDO_SHIM_SH),
+        (rustup_shim_path(), RUSTUP_SHIM_SH),
     ] {
         install_file(sandbox, &path, body)?;
     }
@@ -383,7 +445,7 @@ pub fn install_launcher(sandbox: &str) -> Result<(), String> {
 /// Put one of [`install_launcher`]'s files in place, unless the sandbox already has exactly it.
 ///
 /// **A file already holding these bytes at mode 755 is left alone** (SKEIN-1322). Each write is a
-/// shell of its own, and the install is 61 files today (four scripts and both plugin variants), run
+/// shell of its own, and the install is 66 files today (nine scripts and both plugin variants), run
 /// at server start and again at every box start, heal and relaunch. Timed in
 /// `tests/ui/onboarding.mjs`'s first box start on a dev box, that was 3.5 s of a 4.8 s start, about
 /// 57 ms a file, spent rewriting bytes the server's own start had just written. It is
@@ -504,6 +566,43 @@ mod tests {
             before,
             "the cover changed for a whole class of boxes and the revision did not notice"
         );
+    }
+
+    /// **A change to what a box's `sudo`, `rustup`, `gh`, `git` or `docker` runs asks for a
+    /// restart, as it did when their bodies were heredocs in the launcher** (SKEIN-1518, slice 7).
+    /// Each body is a file beside the launcher now, so the revision has to hash it as well as
+    /// `box-session.sh`; a body left out would let a box run one copy of its shim while the board
+    /// called it current.
+    ///
+    /// Each body is found in what [`launcher_revision`] hashes, given one more line that runs, and
+    /// the hash compared. What would make it fail: a body dropped from [`launcher_parts`] (the
+    /// lookup panics, naming it), or a body that no longer moves the revision.
+    #[test]
+    fn a_change_to_a_shim_body_moves_the_launcher_revision() {
+        let now = launcher_revision();
+        assert_eq!(
+            now,
+            revision_of_all(launcher_parts()),
+            "the revision is not the hash of the parts this test edits"
+        );
+        for (shim, body) in [
+            ("sudo", SUDO_SHIM_SH),
+            ("rustup", RUSTUP_SHIM_SH),
+            ("gh", GH_SHIM_SH),
+            ("git", GIT_SHIM_SH),
+            ("docker", DOCKER_SHIM_SH),
+        ] {
+            let mut parts = launcher_parts().map(str::to_string);
+            let at = parts.iter().position(|p| p == body).unwrap_or_else(|| {
+                panic!("launcher_revision does not hash the {shim} shim's body")
+            });
+            parts[at].push_str("\nexit 3\n");
+            assert_ne!(
+                revision_of_all(parts.iter().map(String::as_str)),
+                now,
+                "the {shim} shim's body changed and the launcher revision did not notice"
+            );
+        }
     }
 
     /// What goes into the sandbox carries the revision of what went into the sandbox.
@@ -647,7 +746,7 @@ mod tests {
 
         install_launcher("skein-fleet").expect("the first install");
         let all = writes();
-        let files = 4 + crate::probes::plugin_install().len();
+        let files = 9 + crate::probes::plugin_install().len();
         assert_eq!(
             all, files,
             "the first install did not write every file once"
@@ -832,6 +931,83 @@ mod tests {
         assert!(
             !current.is_empty(),
             "this build has no launcher revision to compare against"
+        );
+    }
+
+    /// **A box started behind other walls than a start would build now reads as needing a
+    /// restart** (SKEIN-1518, slice 8). The walls left the launcher's text, so its revision no
+    /// longer moves with them; the record keeps the cover's inputs and what it rendered, and the
+    /// check renders today's cover from the same inputs. A box started before a wall was added
+    /// (here, the `/run/secrets` cover) reads `launcher`; one started behind today's reads current;
+    /// a record from before the field is left alone.
+    ///
+    /// What would make this fail: dropping the walls comparison from `why_cover_is_stale` (the
+    /// first row reads empty), or comparing against the record's own text (it always matches).
+    #[test]
+    fn a_box_started_behind_other_walls_reads_as_needing_a_restart() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        let inputs = crate::place::WallsBorn {
+            fleet_root: "/boxes".into(),
+            root: "/boxes/web-main".into(),
+            state: "/host/.skein/boxes/web-main".into(),
+            mounts: "/host/.skein\n/host/code\n".into(),
+            store: "/host/.skein/repos/web/store/data".into(),
+            master: String::new(),
+            privileged: false,
+            visiting: false,
+            home: "/home/agent".into(),
+            runtime_dir: "/run/user/1000".into(),
+            shell_env_file: SHELL_ENV_FILE.into(),
+            rendered: String::new(),
+        };
+        let today = render_walls(&cover(&CoverOf {
+            name: "web-main",
+            fleet_root: &inputs.fleet_root,
+            root: &inputs.root,
+            state: &inputs.state,
+            mounts: &inputs.mounts,
+            store: &inputs.store,
+            master: &inputs.master,
+            privileged: false,
+            visiting: false,
+            home: &inputs.home,
+            runtime_dir: &inputs.runtime_dir,
+            shell_env_file: &inputs.shell_env_file,
+        }));
+        // The release before the `/run/secrets` cover: the same inputs, one wall fewer.
+        let before: String = today
+            .lines()
+            .filter(|l| !l.starts_with("tmpfs\t/run/secrets\t"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_ne!(before, today, "the plant took no wall away");
+        let stale = |rendered: Option<&str>| {
+            why_cover_is_stale(
+                "web-main",
+                &crate::place::PlaceRecord {
+                    launcher: launcher_revision(),
+                    walls: rendered.map(|r| crate::place::WallsBorn {
+                        rendered: r.to_string(),
+                        ..inputs.clone()
+                    }),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(
+            stale(Some(&before)),
+            vec!["launcher"],
+            "a box started behind older walls reads as current, though a restart would cover more"
+        );
+        assert_eq!(stale(Some(&today)), Vec::<&str>::new(), "nothing changed");
+        assert_eq!(
+            stale(None),
+            Vec::<&str>::new(),
+            "a record from before the field took a side"
         );
     }
 

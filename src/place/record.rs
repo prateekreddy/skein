@@ -4,7 +4,7 @@
 
 use super::*;
 
-pub use crate::state::places::PlaceRecord;
+pub use crate::state::places::{PlaceRecord, WallsBorn};
 
 /// The shell that reports what `pid` actually is right now: `<boot-id> <starttime>`.
 ///
