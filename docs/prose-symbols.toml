@@ -102,7 +102,6 @@ scratch_verdict = "the verdict half of `model_scratch_health`, which held the th
 
 # ---- proposed, not built -------------------------------------------------------------------
 skein_withdraw = "the box tool that withdraws one of its own requests, proposed by docs/designs/one-outbox.md slice 4 (SKEIN-1517). Not built."
-a_box_writes_its_own_outbox_and_reads_no_others = "the real-bwrap test docs/designs/one-outbox.md slice 3 proposes for the per-box outbox (SKEIN-1517). Not built."
 observed_at = "a field of the signal shape architecture.md §2.2 designs (the table at :84). Nothing carries it yet — `src/signal.rs` is the taxonomy, and its `//!` at :35 is arguing about where the answering Source belongs in that same design."
 
 ensure_fleet_server = "the host-side move — install the server over stdin, reload the doorway, publish the port — deleted with host-driven skein (SKEIN-576, architecture \u00a713a). `bootstrap.sh` installs and starts the server INSIDE the sandbox and a person publishes the port. Named in the PAST TENSE by `src/fleet/server.rs`'s account of where \u00a79.4's guard went (it moved to `door_refusal`, before the warden is asked to publish) and by `tests/fleet_move.rs`, which records which driver each retargeted test used to have."

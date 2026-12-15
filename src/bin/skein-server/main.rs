@@ -466,7 +466,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     tokio::spawn(skein::inbox::watch_inboxes());
     // Each box's outbox, copied as it is filed, and each new request answered `received` or
     // `refused` (SKEIN-1517).
-    tokio::spawn(skein::outbox::watch_outboxes());
+    tokio::spawn(skein::inbox::watch_outboxes());
     // Each running box's tools prune their own caches once a day: pnpm's store, uv's (SKEIN-1432).
     tokio::spawn(skein::fleet::watch_tool_caches());
     // What each box's own git and gh say about its clean items (a branch, merged or not, work not

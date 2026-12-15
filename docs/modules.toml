@@ -453,6 +453,10 @@ depends_on = [
   # `operation` names the gates through `signal` and knows no fleet. The `act` edge this replaced
   # went when starting a box stopped being an Act.
   "operation",
+  # `outbox` for two paths: the box's outbox and skein's copies of what it filed there, removed
+  # with the box (`disk::box_side_state`), and `.skein/outbox` known as skein's own (SKEIN-1517).
+  # `outbox` reaches nothing in the knot, so this edge does not pull it in.
+  "outbox",
   "place",
   # `ports` for one path, as for `jobs`: the box's port-claim drop-box, removed with the box
   # (`disk::box_side_state`), and `.skein/ports` known as skein's own (SKEIN-1880).
@@ -610,8 +614,18 @@ depends_on = ["boxfile", "config", "fleet", "registry", "util"]
 # Each box's inbox kept equal to skein's records (SKEIN-1517). `asks`, `substrate`, `gitgate` and
 # `diskask` for each kind's `recorded_answers`, read off its own records; `mailbox` for
 # `write_answer`, the one writer of an inbox answer; `fleet` for the boxes' state root; `util` for
-# a box's name. A leaf: only the server's spawn depends on it.
-depends_on = ["asks", "diskask", "fleet", "gitgate", "mailbox", "substrate", "util"]
+# a box's name. A leaf: only the server's spawn depends on it. `outbox` for the refusals it keeps
+# beside its copies, which this pass tells the box like any answer, and for how often the outbox
+# tick, which runs here because it ends in this module's `keep` (SKEIN-1517).
+depends_on = ["asks", "diskask", "fleet", "gitgate", "mailbox", "outbox", "substrate", "util"]
+
+[current.outbox]
+# Each box's outbox (SKEIN-1517): envelopes read once, copied onto the host and refused with a
+# reason when they cannot be read. It knows envelopes and no kind, and depends on nothing in the
+# knot: `boxfile` to read what a box wrote, `config` for skein's home, where the copies are, and
+# `util` for the fleet root, a box's name and the lock. Each kind judges its own envelopes
+# (`asks::copy_box`), so a kind depends on this module and never the other way.
+depends_on = ["boxfile", "config", "util"]
 
 [current.place]
 # `secret` left with the fleet agent's token (SKEIN-521): the `Secret` wrapper was here to keep that
@@ -777,8 +791,10 @@ depends_on = ["board"]
 # are kept on the host, and `mailbox` for one call, `send_question_answer`, the answer in the asking
 # box's read-only inbox. `boxfile` to read the queue, for the reason `gitgate` gives for the same
 # edge (SKEIN-1406). `transcript` for whether the box has moved on since it asked, which marks its
-# answer late (SKEIN-1634).
-depends_on = ["boxfile", "config", "fleet", "mailbox", "place", "transcript", "util"]
+# answer late (SKEIN-1634). `outbox` for the envelopes a box files its questions as (SKEIN-1517):
+# `asks` is the judge of a question envelope and reads skein's copies of them; `outbox` knows
+# envelopes and no kind, so the edge runs one way.
+depends_on = ["boxfile", "config", "fleet", "mailbox", "outbox", "place", "transcript", "util"]
 
 [current.substrate]
 # `mailbox` for one call: `send_answer`, the owner's answer to a package request put in the asking
