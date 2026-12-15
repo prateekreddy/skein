@@ -26,6 +26,7 @@ const UPD = {
   ask: null,        // the confirmation open in a version row: { act, c, k, e }
   busy: "",         // the version row whose press is in flight
   said: null,       // what the last version press said: { tone, text }
+  oldKey: "",       // the server-new-boxes-old line as last drawn, so a new box list redraws only on a change
 };
 const updShown = () => NX.place === "settings" && NX.setting === "update";
 
@@ -33,6 +34,15 @@ const updShown = () => NX.place === "settings" && NX.setting === "update";
 function showUpdate() {
   drawUpdate();
   loadUpdate(false);
+}
+
+// A new box list (boot.js's `renderAll`) redraws the pane only when the server-new-boxes-old line it
+// draws from that list changed (SKEIN-1557): the list moves on every tick, and a redraw replaces the
+// pane's buttons under a pointer.
+function updBoxesMoved() {
+  if (!UPD.state || !updShown()) return;
+  const old = updBoxesOld(NX.boxes, (UPD.state.skein || {}).release);
+  if ((old ? old.text : "") !== UPD.oldKey) drawUpdate();
 }
 
 async function loadUpdate(again) {
@@ -76,6 +86,8 @@ function drawUpdate() {
   const fell = updFellBack(u.release);
   const back = updRolledBack(u.release);
   const door = updDoorwayRestored(u.release);
+  const old = updBoxesOld(NX.boxes, u.release);
+  UPD.oldKey = old ? old.text : "";
   const rev = r => { const c = updRev(r); return c ? `<code>${esc(c)}</code>` : `<span class="dim">${esc(UPD_WORDS.unknown)}</span>`; };
   const row = (key, label, r, says) => `<tr data-rev="${key}"><th>${label}</th><td>${rev(r)}</td><td class="dim">${says}</td></tr>`;
   const running = !!s.running;
@@ -96,6 +108,8 @@ function drawUpdate() {
       + `<span class="dim">${esc(back.why)}</span></div>` : "")
     + (door ? `<div class="updnote warn" id="upddoorway"><span id="upddoorwayline">${esc(door.text)}</span>`
       + `<span class="dim">${esc(door.why)}</span></div>` : "")
+    + (old ? `<div class="updnote warn" id="updboxesold"><span id="updboxesoldline">${esc(old.text)}</span>`
+      + `<span class="dim">${esc(old.why)}</span></div>` : "")
     + (u.token_refused ? `<div class="updnote warn" id="updtoken">${esc(UPD_WORDS.tokenRefused(s.token_source))}</div>` : "")
     + `<table class="updrevs"><tbody>`
     + row("running", "running", u.running, esc(UPD_WORDS.rows.running) + (u.dirty ? `, ${esc(UPD_WORDS.rows.dirty)}` : ""))
