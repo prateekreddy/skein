@@ -1855,6 +1855,8 @@ mod tests {
         env::remove_var("SKEIN_SHARED");
 
         let store = home.join("repo-store").join(".claude");
+        // The screen observer's old pane file is still in the store's `status/`.
+        fs::create_dir_all(store.join("status")).unwrap();
         fs::create_dir_all(store.join("skein").join("launch")).unwrap();
         save_repos(&[Repo {
             id: "demo".into(),

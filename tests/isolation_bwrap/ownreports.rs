@@ -35,8 +35,10 @@ fn a_box_cannot_write_another_boxs_turn_state() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         crate::common::write_executable(path, body);
     }
-    // The checkout links the repo's store, as the kit links it: the probe refuses a box with none.
+    // The checkout links the repo's store, as the kit links it, and the store holds skein's own
+    // `skein/`: the probe refuses a box with no store.
     let store = fleet.store();
+    fs::create_dir_all(store.join("skein")).unwrap();
     let tree = fleet.fleet_root.join("web-main/tree");
     std::os::unix::fs::symlink(&store, tree.join(".claude")).unwrap();
     let probe = format!(
