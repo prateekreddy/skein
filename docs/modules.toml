@@ -425,6 +425,10 @@ depends_on = ["util"]
 # recipe a person ran; a publish is a repair the warden is asked for once per server start
 # (SKEIN-1140), and the Operation went with the fleet-create route that was its last caller.
 depends_on = [
+  # `act` for one accessor: `performing` and `settle` read `Act::disturbs`, so what an Act declares
+  # is what `start_box` and the server's create settle, rather than a second list beside it
+  # (SKEIN-1887). One direction only: `act` names the gates through `signal` and knows no fleet.
+  "act",
   # `asks` for one path: the box's ask drop-box, removed with the box as the other two queues' are
   # (`disk::box_side_state`, SKEIN-1061).
   "asks",

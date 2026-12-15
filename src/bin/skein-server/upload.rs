@@ -35,7 +35,11 @@ pub(super) async fn api_upload(
         let error = skein::util::box_name_refusal(&name);
         return serde_json::json!({ "ok": false, "error": error, "ms": clock.ms() }).into();
     };
-    match stream_upload(&name, &headers, body, &mut clock).await {
+    let streamed = stream_upload(&name, &headers, body, &mut clock).await;
+    // Whatever `Act::Upload` declares, settled however the write ended — today nothing, and the
+    // declaration says why (SKEIN-1887).
+    skein::fleet::settle(skein::act::Act::Upload);
+    match streamed {
         Ok(path) => serde_json::json!({ "ok": true, "path": path, "ms": clock.ms() }).into(),
         // The timings ride the failure too: a refusal after eight minutes and one after eight
         // milliseconds are different bugs, and an `error` alone reports them identically.

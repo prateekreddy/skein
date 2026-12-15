@@ -63,6 +63,29 @@ pub fn disturbing<T>(what: &[Remembered], act: impl FnOnce() -> T) -> T {
     act()
 }
 
+/// Run what performs `act`, and settle what it declares it disturbs however it ends (SKEIN-1887).
+///
+/// [`disturbing`] with the list taken from [`crate::act::Act::disturbs`] rather than written at the
+/// call site, so the declaration is the mechanism: drop a gate from an Act's list and the act stops
+/// settling it, which `tests/fleet_launch/start.rs` reads back. Before this, nothing in production
+/// read that list, and two of its five rows had drifted from what the code settled.
+///
+/// Stop and destroy do not come through here, because they are not Acts: §3 makes launching a box
+/// an Operation, and stopping and destroying one are its lifecycle, so each names its list to
+/// [`disturbing`] itself.
+pub fn performing<T>(act: crate::act::Act, run: impl FnOnce() -> T) -> T {
+    disturbing(act.disturbs(), run)
+}
+
+/// Settle what `act` declares it disturbs, in this process, for an act some other process performed.
+///
+/// A gate is one process's memory. The cockpit's create runs `skein start` as a child (`act::begin`),
+/// and the child's own [`performing`] settles the child's gates and not the server's, so the server
+/// says this when the child has ended.
+pub fn settle(act: crate::act::Act) {
+    performing(act, || ())
+}
+
 /// Run an act that changes a box's liveness, and settle the gate however the act ends.
 ///
 /// A wrapper rather than a line at the end of each act, because **the end of an act is not one
