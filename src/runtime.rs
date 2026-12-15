@@ -33,7 +33,9 @@ pub struct RuntimeInfo {
     pub supports_resume: bool,
 }
 
-/// The text of [`RESUME_FAILED_NOTE`], as a macro so `concat!` can spell it into the adapter's
+/// What a claude session started by the `|| claude` fallback of `interactive_resume` is told at
+/// start, in its system prompt (SKEIN-1882): that it is not the conversation it replaced, and that
+/// whatever that one scheduled is gone. A macro so `concat!` can spell it into
 /// `interactive_resume`, where it is single-quoted: it must hold no `'`.
 macro_rules! resume_failed_note {
     () => {
@@ -46,11 +48,6 @@ macro_rules! resume_failed_note {
          have finished, and schedule again any job that still matters."
     };
 }
-
-/// What a claude session started by the `|| claude` fallback of `interactive_resume` is told at
-/// start, in its system prompt (SKEIN-1882): that it is not the conversation it replaced, and that
-/// whatever that one scheduled is gone.
-pub(crate) const RESUME_FAILED_NOTE: &str = resume_failed_note!();
 
 /// Everything Skein needs to start or resume a native agent process. Lifecycle hook translation is
 /// kept beside this registry below, while launch, attach, validation, health, and UI all
@@ -100,7 +97,7 @@ pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[RuntimeAdapter {
     // gets its `CronCreate` jobs back from the transcript, and every job is session-only, even
     // one asked for with `durable: true` ("not written to disk, dies when Claude exits"). So the
     // fallback says so twice: a line in the pane for the person, with `--continue`'s status,
-    // and [`RESUME_FAILED_NOTE`] in the new session's system prompt for the agent. The note
+    // and `resume_failed_note!` in the new session's system prompt for the agent. The note
     // goes by `--append-system-prompt` rather than a file the plugin reads, because this shell
     // is the one place that knows the resume failed, the flag reaches a session given either
     // variant of the plugin, and there is no file left behind for a later session to misread.
@@ -480,7 +477,7 @@ mod tests {
     /// **What makes it fail:** the fallback a bare `|| claude` again (no line, no note); the line's
     /// `$?` lost, or expanded by the outer shell (the status printed is not 1); the note quoted so
     /// that a shell splits or alters it (the argument the stub receives is not
-    /// [`RESUME_FAILED_NOTE`] whole), which a `'` in its text would do; or the fallback run after a
+    /// `resume_failed_note!` whole), which a `'` in its text would do; or the fallback run after a
     /// `--continue` that worked (`;` for `||`), which starts a second claude.
     #[test]
     fn a_failed_continue_says_so_in_the_pane_and_to_the_new_session() {
@@ -543,7 +540,7 @@ mod tests {
             .and_then(|i| fresh.get(i + 1));
         assert_eq!(
             note.map(String::as_str),
-            Some(RESUME_FAILED_NOTE),
+            Some(resume_failed_note!()),
             "the new session was not told, whole, that it replaced a lost one: {fresh:?}"
         );
 
