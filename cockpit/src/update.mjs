@@ -160,7 +160,7 @@ export function updRolledBack(r) {
 // After a person's roll back, `previous` is the newer build, so the same button rolls forward.
 export function updRoll(u) {
   const p = u && u.previous;
-  if (!p || !p.name) return null;
+  if (!p) return null;
   const state = u.release && u.release.state;
   if (state === "rolled-back" || state === "stopped") return null;
   if (state === "rolled-back-by-person") {
