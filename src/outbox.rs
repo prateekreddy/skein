@@ -822,9 +822,10 @@ mod tests {
             "q-0b000005",
             &question_envelope("q-0b000005", "x").replace("\"schema\":1", "\"schema\":2"),
         );
+        // A kind skein does not read from the outbox yet: a git write, until slice 8.
         file(
-            "p-0b000006",
-            &question_envelope("p-0b000006", "x").replace("\"question\",", "\"package\","),
+            "w-0b000006",
+            &question_envelope("w-0b000006", "x").replace("\"question\",", "\"write\","),
         );
 
         assert!(pass().is_empty());
@@ -840,12 +841,6 @@ mod tests {
         assert_eq!(
             told,
             [
-                r(
-                    "p-0b000006",
-                    "envelope",
-                    "skein does not read a package from the outbox yet; ask for it with its own \
-                     tool"
-                ),
                 r("q-0b000001", "envelope", "it is not one JSON object"),
                 r(
                     "q-0b000002",
@@ -859,6 +854,12 @@ mod tests {
                 ),
                 r("q-0b000004", "question", "an empty question"),
                 r("q-0b000005", "envelope", "its schema is not 1"),
+                r(
+                    "w-0b000006",
+                    "envelope",
+                    "skein does not read a write from the outbox yet; ask for it with its own \
+                     tool"
+                ),
             ]
         );
     }
