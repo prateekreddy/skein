@@ -843,7 +843,7 @@ pub fn initial_attach_argv_as(name: &Name, agent: &str) -> Vec<String> {
     // session against a tree full of context it appears not to remember.
     //
     // Safe for a box with no transcript of its own: `interactive_resume` is
-    // `<cli> --continue || <cli>`, so it falls back to a fresh start.
+    // `<cli> --continue`, which starts fresh when that fails at once (SKEIN-1892).
     let command = if restored_from_snapshot(name) {
         runtime.interactive_resume
     } else {
@@ -2979,12 +2979,20 @@ mod tests {
         // what gives `for_box` something to do, and its absence would silently un-name every box.
         // What the fallback says when it runs is `runtime`'s
         // `a_failed_continue_says_so_in_the_pane_and_to_the_new_session`.
+        // The first claude it runs is the resume, and only its failure starts the second: before
+        // the resume there is only the clock its 15 s window is read against (SKEIN-1892), which
+        // runs no claude.
         let resume = agent_resume_cmd("claude");
+        let (before, fallback) = resume
+            .split_once("claude --name '{box}' --plugin-dir {plugin} --continue || ")
+            .unwrap_or_else(|| panic!("no `claude … --continue ||` in {resume}"));
         assert!(
-            resume.starts_with("claude --name '{box}' --plugin-dir {plugin} --continue || ")
-                && resume
-                    .contains("claude --name '{box}' --plugin-dir {plugin} --append-system-prompt"),
-            "{resume}"
+            !before.contains("claude"),
+            "a claude runs before the resume: {resume}"
+        );
+        assert!(
+            fallback.contains("claude --name '{box}' --plugin-dir {plugin} --append-system-prompt"),
+            "the resume's failure starts no claude: {resume}"
         );
         assert_eq!(agent_resume_cmd("shell"), "shell");
         // shell requires the same durable-session substrate; it never opens a reload-fragile shell.
