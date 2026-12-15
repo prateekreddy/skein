@@ -110,11 +110,14 @@
 //! compaction removes it. So a result of `t` tokens costs `t × (write + k × read)`, where `write`
 //! is that first request's own rate (its 5-minute and 1-hour cache-write split, or the input rate
 //! if it wrote nothing), `read` is the cache-read rate, and `k` is the number of requests after it
-//! before the next compaction. A model the table does not know is never priced at zero: its tokens
-//! go to [`Counterfactual::unpriced_tokens`].
+//! before the next compaction. A model priced by prompt length (Claude Haiku 5.5) pays each request
+//! at that request's own card: the write at the first request's, and each of the `k` reads at the
+//! reading request's. A model the table does not know is never priced at zero: its tokens go to
+//! [`Counterfactual::unpriced_tokens`].
 
 use super::{
-    merge_turn, price_of, turn_of, walk_jsonl, Lines, Notes, Price, Turn, LINE_CAP, PRICES_AS_OF,
+    long_prompt, merge_turn, price_of, turn_of, walk_jsonl, Lines, Notes, Turn, LINE_CAP,
+    PRICES_AS_OF,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -671,8 +674,12 @@ fn replay_one<R: std::io::BufRead>(
 
 // ─────────────────────────────── the totals ───────────────────────────────
 
-/// Dollars per token of a result first carried by `turn`, read by `later` requests after it.
-fn per_token(p: &Price, turn: &Turn, later: u64) -> f64 {
+/// Dollars per token of a result first carried by `turn`, read by `later` requests after it, of
+/// which `later_long` paid the model's higher card. `None` for a model the table does not know.
+fn per_token(turn: &Turn, later: u64, later_long: u64) -> Option<f64> {
+    let p = &price_of(&turn.model, long_prompt(&turn.model, &turn.tokens))?;
+    let read_long = price_of(&turn.model, true)?.cache_read;
+    let read_short = price_of(&turn.model, false)?.cache_read;
     let t = &turn.tokens;
     let write = if t.cache_write == 0 {
         p.input
@@ -683,7 +690,8 @@ fn per_token(p: &Price, turn: &Turn, later: u64) -> f64 {
             + unattributed as f64 * p.cache_write_5m)
             / t.cache_write as f64
     };
-    (write + later as f64 * p.cache_read) / 1_000_000.0
+    let reads = (later - later_long) as f64 * read_short + later_long as f64 * read_long;
+    Some((write + reads) / 1_000_000.0)
 }
 
 /// A [`Measure`] being summed. Tokens are summed unrounded and rounded once, so a thousand short
@@ -787,11 +795,16 @@ fn total(replayed: Vec<Replayed>, params: Params, notes: Notes) -> Counterfactua
 
     for r in &replayed {
         out.requests += r.requests.len() as u64;
-        // Per request, how many later requests share its compaction epoch.
+        // Per request, how many later requests share its compaction epoch, and how many of those
+        // paid their model's higher card.
         let mut later = vec![0u64; r.requests.len()];
+        let mut later_long = vec![0u64; r.requests.len()];
         for i in (0..r.requests.len()).rev() {
             if i + 1 < r.requests.len() && r.epoch[i + 1] == r.epoch[i] {
+                let next = &r.turns[&r.requests[i + 1]];
                 later[i] = later[i + 1] + 1;
+                later_long[i] =
+                    later_long[i + 1] + u64::from(long_prompt(&next.model, &next.tokens));
             }
         }
         for row in &r.results {
@@ -803,8 +816,9 @@ fn total(replayed: Vec<Replayed>, params: Params, notes: Notes) -> Counterfactua
                 }
                 Some(key) => {
                     let turn = &r.turns[key];
-                    match price_of(&turn.model) {
-                        Some(p) => per_token(&p, turn, later[row.carried_by]),
+                    let at = row.carried_by;
+                    match per_token(turn, later[at], later_long[at]) {
+                        Some(rate) => rate,
                         None => {
                             unpriced += row.chars as f64 * k;
                             0.0
@@ -1195,6 +1209,37 @@ mod tests {
         );
         assert_eq!(t.saving.results, 0, "and must not be counted as a saving");
         assert_eq!(t.unsafe_by["bash"], 1, "and Bash is what made it unsafe");
+    }
+
+    /// **A Claude Haiku 5.5 result is paid at each request's own card** (SKEIN-1921): written at
+    /// the carrying request's, read at each reading request's. Rates in dollars per million from
+    /// the pricing page: input $0.10 up to 100,000 prompt tokens and $0.50 over, cache read $0.01
+    /// and $0.05. Fails if the card is chosen per model, if the carrying request's card prices the
+    /// later reads, or if an unknown minor version is priced rather than left out.
+    #[test]
+    fn a_haiku_5_5_result_is_paid_at_each_requests_own_card() {
+        let turn = |model: &str, cache_read: u64| Turn {
+            key: 1,
+            model: model.into(),
+            day: "2026-12-01".into(),
+            tokens: crate::usage::Tokens {
+                input: 1_000,
+                cache_read,
+                ..Default::default()
+            },
+            session: 0,
+        };
+        let short = turn("claude-haiku-5-5", 99_000);
+        let long = turn("claude-haiku-5-5", 99_001);
+        let close = |got: Option<f64>, want: f64| {
+            let got = got.expect("Claude Haiku 5.5 is priced");
+            assert!((got - want / 1e6).abs() < 1e-15, "{got} != {want}e-6");
+        };
+        // Three later reads, two of them over the threshold.
+        close(per_token(&short, 3, 2), 0.10 + 0.01 + 2.0 * 0.05);
+        close(per_token(&long, 3, 2), 0.50 + 0.01 + 2.0 * 0.05);
+        close(per_token(&long, 3, 0), 0.50 + 3.0 * 0.01);
+        assert_eq!(per_token(&turn("claude-haiku-5-6", 0), 3, 0), None);
     }
 
     /// Fails if a repeat with nothing between is not counted as a saving — for instance if `Read`
