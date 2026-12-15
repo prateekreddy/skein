@@ -1048,7 +1048,8 @@ fi
 # The supervisor is door.sh's `skein_door_start`, the same function `fleet::start_server` calls, so
 # the loop that keeps the door has one source (SKEIN-1202): its stopping condition, its back-off and
 # the reader that keeps what the doorway and the server print in `$skein_home/server.log`, moved
-# aside past `log_max` bytes (SKEIN-1317) — door.sh says why each is the way it is.
+# aside past the cap on the next line (SKEIN-1317), which is `fleet::SERVER_LOG_MAX` — door.sh says
+# why each is the way it is.
 log_max=10485760
 
 # Before the `has-session`, not just before the `new-session`: tmux does not create a socket's
