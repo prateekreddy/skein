@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { fleetCpuGauge, fleetEnd, fleetGb, fleetJobs, fleetOutside, fleetReconcilers, fleetRows, fleetSandbox, fleetSpan, fleetSummary } from "../src/fleet.mjs";
 import { boxEngineState } from "../src/boxview.mjs";
 import { groupOf, labelOf } from "../src/groups.mjs";
+import { railDot } from "../src/rail.mjs";
 
 const GIB = 1073741824;
 
@@ -76,7 +77,7 @@ test("the subtitle counts boxes and repos and says what the sandbox has", () => 
 });
 
 const boxes = [
-  { name: "quiet", repo: "web", branch: "docs", state: "done", task: "", headline: "Opened PR 412", age: "25m" },
+  { name: "quiet", repo: "web", branch: "docs", state: "ended", task: "", headline: "Opened PR 412", age: "25m" },
   { name: "busy", repo: "web", branch: "main", state: "working", task: "Running the suite", age: "2h" },
   { name: "asks", repo: "api", branch: "fix", state: "needs-input", headline: "staging or the stub?", age: "4m" },
   { name: "gone", repo: "api", branch: "old", state: "stale", age: "6d" },
@@ -87,6 +88,31 @@ const loads = [
   { name: "quiet", cores: 0, mem_anon: GIB / 2, mem_cache: 0, pids: 9, disk_mb: 0, disk_limit_mb: null },
 ];
 const res = { cpus: 12, mem_total: 32768, workload_max: 24576, disk_total: 100 * 1024 };
+
+// The words the server sends for what a box's turn-state writers say, and for its liveness, each
+// grouped, coloured and sorted as before `done` went (SKEIN-1523): needs-you first, then work, then
+// what is quiet, then stopped. Each box is named by its word, so the order within a group is the
+// word's. Fails on: a group's place in FLEET_STATE_ORDER moved or dropped with `done`, a word's group
+// or tone changed, or a word's rail dot changed.
+test("the words a box's writers say group, colour and sort as they did", () => {
+  const words = ["stale", "idle", "ended", "live", "compacting", "working", "waiting", "needs-input", "error"];
+  const rows = fleetRows(words.map(w => ({ name: w, state: w })), [], null, { groupOf, labelOf });
+  assert.deepEqual(rows.map(r => [r.name, r.group, r.tone]), [
+    ["error", "error", "attn"],
+    ["needs-input", "attn", "wait"],
+    ["waiting", "waiting", "wait"],
+    ["compacting", "working", "work"],
+    ["live", "working", "work"],
+    ["working", "working", "work"],
+    ["ended", "ended", ""],
+    ["idle", "idle", ""],
+    ["stale", "stale", "stop"],
+  ]);
+  assert.deepEqual([...words, "not-reporting"].map(w => [w, railDot(w, groupOf)]), [
+    ["stale", "stop"], ["idle", "done"], ["ended", "done"], ["live", "work"], ["compacting", "work"],
+    ["working", "work"], ["waiting", "done"], ["needs-input", "wait"], ["error", "attn"], ["not-reporting", "quiet"],
+  ]);
+});
 
 // What would make it fail: the load joined to the wrong box, memory drawn from the cache, the disk
 // bar not against the box's share when it has one, a stopped or unmeasured box drawn at zero rather

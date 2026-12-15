@@ -641,7 +641,7 @@ mod tests {
     #[test]
     fn only_what_changed_is_sent() {
         let before = vec![view("a", "live"), view("b", "waiting")];
-        let after = vec![view("a", "live"), view("b", "done")];
+        let after = vec![view("a", "live"), view("b", "ended")];
         match transition(&before, &after) {
             Tick::Changed { boxes, gone } => {
                 assert_eq!(boxes.len(), 1, "an unchanged row was re-sent");

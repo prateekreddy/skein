@@ -10,11 +10,11 @@ const FLEET = [
   { name: "swift-otter", repo: "synapse", state: "needs-input" },
   { name: "amber-fox", repo: "synapse", state: "working" },
   { name: "calm-heron", repo: "skein", state: "needs-decision" },
-  { name: "quiet-wren", repo: "skein", state: "done", age: "25m" },
+  { name: "quiet-wren", repo: "skein", state: "ended", age: "25m" },
   { name: "main", repo: "slate", state: "working" },
   { name: "ledger", repo: "billing", state: "working" },
   { name: "invoices", repo: "billing", state: "live" },
-  { name: "docs-rewrite", repo: "oyster", state: "done" },
+  { name: "docs-rewrite", repo: "oyster", state: "ended" },
   { name: "old-spike", repo: "slate", state: "stale" },
   { name: "gone", repo: "notes", state: "stale" },
 ];
@@ -82,7 +82,7 @@ test("a box open in a tab is marked, so the rail can draw it in bold", () => {
 
 test("a folded repo shows its most urgent dot", () => {
   const t = railTree([
-    { name: "a", repo: "r", state: "done" },
+    { name: "a", repo: "r", state: "ended" },
     { name: "b", repo: "r", state: "working" },
   ], { groupOf });
   assert.equal(t.repos[0].dot, "work");

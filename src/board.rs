@@ -1604,7 +1604,7 @@ mod tests {
             ("cargo test", "2026-12-15T10:00:00Z", 2),
             "[the job granted first, when, how many run]"
         );
-        for state in ["done", "idle", "ended", "live", "needs-input"] {
+        for state in ["idle", "ended", "live", "needs-input"] {
             assert!(
                 unattended_job(state, api).is_some(),
                 "{state} hid the box's jobs"
