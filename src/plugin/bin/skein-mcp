@@ -1617,7 +1617,7 @@ def clean(args):
 # skein_requests
 # ------------------------------------------------------------------------------------------------
 
-# The two queues a box files into (`substrate_dir` and `gitgate_dir` in `box-session.sh`), and the
+# The old queues under the fleet root's `.skein` (`substrate`, `gitgate`, `asks`), and the
 # fields of each that are the ASK. `state`, `decided` and anything else are not carried over.
 QUEUES = (
     ("package", "substrate", ("kind", "packages")),

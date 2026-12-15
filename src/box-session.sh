@@ -423,21 +423,11 @@ if [ "${1-}" = "--live-session" ]; then
   exit 0
 fi
 
-# Where a box files a request for a system package, and where the host reads it back.
-#
-# The fleet root rather than the shared `.claude` store, and that distinction is the whole point: the
-# store is per-repo, while one sandbox holds boxes from several repos and a system package changes
-# the toolchain under every one of them. Filing a fleet-wide decision in a per-repo queue would scope
-# it to whichever repo happened to ask first, and hide it from the boxes it also affects.
-substrate_dir() {
-  printf '%s/.skein/substrate' "${SKEIN_FLEET_ROOT:-/boxes}"
-}
-
 # Is this a box name, or something that would leave the queue when spelled as a directory?
 #
-# A request is filed at `<queue>/requests/<box>/<id>.json`, so the box name is a path component
+# A request is filed at `.skein/outbox/<box>/<id>.json`, so the box name is a path component
 # before it is anything else. Nothing here is a trust check — a box can put any name in this
-# variable, and the whole design of the per-box drop-box is that the *mount* answers rather than the
+# variable, and the whole design of the per-box outbox is that the *mount* answers rather than the
 # name. This only stops a traversal turning a refused ask into a write somewhere else, and gives a
 # box a sentence about what went wrong instead of an EROFS from a path it did not mean to name.
 valid_box() {
@@ -504,6 +494,15 @@ tell_request_id() {
 #
 # Exit codes are the shim's whole vocabulary: 0 filed, 2 "not an install command, say the usual
 # thing", 3 refused. Anything else is this script failing, which the shim also treats as 2.
+# A box with no outbox of its own was started before boxes had one. skein reads requests from the
+# outbox alone (SKEIN-1517), so there is nowhere else to file one that anybody reads: refused, with
+# the way out, rather than written somewhere it waits forever.
+no_outbox() {
+  [ -d "$1" ] && return 0
+  echo "skein: ${1##*/} has no outbox, because it was started before boxes had one, and skein reads requests nowhere else, so this one could not be filed. Restarting the box gives it an outbox." >&2
+  return 1
+}
+
 request_package() {
   # **Neither of these is evidence, and the queue no longer asks them to be.** This line used to
   # prefer `$SKEIN_BOX` and say it "cannot be argued with"; it is an environment variable of a
@@ -576,24 +575,18 @@ request_package() {
   # covers every box's outbox with a read-only tmpfs and binds this box's alone back writable, so
   # where the file lands is the box's identity, and a request filed under another box's name is a
   # write that fails rather than an impersonation that succeeds. An outbox that is there and cannot
-  # be written is refused, never passed over for the old drop-box.
+  # be written is refused.
   #
-  # A box started before it had an outbox has no such directory, and files in its old package
-  # drop-box, `requests/<box>/`, which skein moves into its outbox (`substrate::carry_old_requests`).
-  local outbox queue dir want old=""
-  outbox="${SKEIN_FLEET_ROOT:-/boxes}/.skein/outbox/$box"
-  queue="$(substrate_dir)/requests"
-  if [ -d "$outbox" ]; then
-    dir="$outbox"
-  else
-    dir="$queue/$box"
-    old=1
-  fi
+  # So is a box with no outbox: it was started before boxes had one, and skein reads no other
+  # place, so a request filed anywhere else would reach no one (SKEIN-1517).
+  local dir want
+  dir="${SKEIN_FLEET_ROOT:-/boxes}/.skein/outbox/$box"
+  no_outbox "$dir" || return 4
   # Writability is asked as well as creation, and that is not belt-and-braces: `mkdir -p` succeeds
   # on a directory that already exists whatever the mount says, so a box naming a NEIGHBOUR's
   # directory got past it and failed two lines later with `mktemp: Permission denied`. Refusing
   # here is what turns that into the sentence the shim's "could NOT file" advice is written against.
-  if { [ -n "$old" ] && ! mkdir -p "$dir" 2>/dev/null; } || [ ! -w "$dir" ]; then
+  if [ ! -w "$dir" ]; then
     echo "skein: the request could not be recorded — $dir is not writable from inside a box." >&2
     return 4
   fi
@@ -641,33 +634,22 @@ request_package() {
   fi
 
   local tmp
-  if [ -n "$old" ]; then
-    id="$(date -u +%Y%m%d-%H%M%S)-$$"
-  else
-    id="p-$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
-    [ "${#id}" = 10 ] || id="p-$(date -u +%H%M%S)$$"
-  fi
+  id="p-$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+  [ "${#id}" = 10 ] || id="p-$(date -u +%H%M%S)$$"
   tmp="$(mktemp "$dir/.tmp.XXXXXX")" || return 4
   # `--args` puts the packages in as a JSON array of strings rather than a string that has to be
   # split again later. Nothing downstream re-parses this, which is the point.
   local said asked rc=0
   asked="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  if [ -n "$old" ]; then
-    said="$(jq -n --arg id "$id" --arg box "$box" --arg kind "$kind" --arg why "$why" \
-       --arg asked "$asked" \
-       '{id:$id, box:$box, kind:$kind, packages:$ARGS.positional, why:$why, asked:$asked}' \
-       --args "${packages[@]}" 2>&1 >"$tmp")" || rc=$?
-  else
-    # The envelope of `docs/designs/one-outbox.md` §2.2: the box's clock in `at`, trusted for nothing, and the agent session
-    # its engine names now (`live_session`), so an answer that comes once another session runs here
-    # is told as late (SKEIN-1566, `transcript::answered_late`).
-    said="$(jq -n --arg id "$id" --arg manager "$kind" --arg why "$why" --arg at "$asked" \
-       --arg session "$(live_session)" \
-       '{schema:1, id:$id, kind:"package", at:$at,
-         body:{manager:$manager, packages:$ARGS.positional, why:$why}}
-        + (if ($session | test("^[A-Za-z0-9_-]{1,128}$")) then {session:$session} else {} end)' \
-       --args "${packages[@]}" 2>&1 >"$tmp")" || rc=$?
-  fi
+  # The envelope of `docs/designs/one-outbox.md` §2.2: the box's clock in `at`, trusted for
+  # nothing, and the agent session its engine names now (`live_session`), so an answer that comes
+  # once another session runs here is told as late (SKEIN-1566, `transcript::answered_late`).
+  said="$(jq -n --arg id "$id" --arg manager "$kind" --arg why "$why" --arg at "$asked" \
+     --arg session "$(live_session)" \
+     '{schema:1, id:$id, kind:"package", at:$at,
+       body:{manager:$manager, packages:$ARGS.positional, why:$why}}
+      + (if ($session | test("^[A-Za-z0-9_-]{1,128}$")) then {session:$session} else {} end)' \
+     --args "${packages[@]}" 2>&1 >"$tmp")" || rc=$?
   if [ "$rc" -ne 0 ]; then
     rm -f "$tmp"
     echo "skein: the request could not be recorded — jq could not write it: ${said:-it said nothing}" >&2
@@ -718,15 +700,6 @@ if [ "${1-}" = "--request-package" ]; then
   request_package "$@"
   exit $?
 fi
-
-# Where a box asks for write access to a repository that is not its own.
-#
-# Beside the package queue and in the fleet root for the same reason: the decision is the fleet
-# owner's, the box must be able to write the ask, and the shared `.claude` store is per-repo — which
-# is precisely the wrong scope for a question *about* another repo.
-gitgate_dir() {
-  printf '%s/.skein/gitgate' "${SKEIN_FLEET_ROOT:-/boxes}"
-}
 
 # Is this `owner/name`, and nothing else?
 #
@@ -792,23 +765,15 @@ request_write() {
     return 4
   fi
   # **This box's own outbox** (SKEIN-1517, slice 8 of docs/designs/one-outbox.md) — see
-  # `request_package` for why the directory is the identity. A box started before it had an outbox
-  # has no such directory, and files in its old drop-box, `requests/<box>/`, which skein carries
-  # into its outbox (`gitgate::carry_old_requests`). An outbox that is there and cannot be written
-  # is refused, never passed over for the old drop-box.
-  local outbox dir old=""
-  outbox="${SKEIN_FLEET_ROOT:-/boxes}/.skein/outbox/$box"
-  if [ -d "$outbox" ]; then
-    dir="$outbox"
-  else
-    dir="$(gitgate_dir)/requests/$box"
-    old=1
-  fi
+  # `request_package` for why the directory is the identity, and why a box without one is refused.
+  local dir
+  dir="${SKEIN_FLEET_ROOT:-/boxes}/.skein/outbox/$box"
+  no_outbox "$dir" || return 4
   # Writability is asked as well as creation, and that is not belt-and-braces: `mkdir -p` succeeds
   # on a directory that already exists whatever the mount says, so a box naming a NEIGHBOUR's
   # directory got past it and failed two lines later with `mktemp: Permission denied`. Refusing
   # here is what turns that into the sentence the shim's "could NOT file" advice is written against.
-  if { [ -n "$old" ] && ! mkdir -p "$dir" 2>/dev/null; } || [ ! -w "$dir" ]; then
+  if [ ! -w "$dir" ]; then
     echo "skein: the request could not be recorded — $dir is not writable from inside a box." >&2
     return 4
   fi
@@ -859,27 +824,18 @@ request_write() {
   fi
 
   local tmp
-  if [ -n "$old" ]; then
-    id="$(date -u +%Y%m%d-%H%M%S)-$$"
-  else
-    id="w-$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
-    [ "${#id}" = 10 ] || id="w-$(date -u +%H%M%S)$$"
-  fi
+  id="w-$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+  [ "${#id}" = 10 ] || id="w-$(date -u +%H%M%S)$$"
   tmp="$(mktemp "$dir/.tmp.XXXXXX")" || return 4
   local said asked rc=0
   asked="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  if [ -n "$old" ]; then
-    said="$(jq -n --arg id "$id" --arg box "$box" --arg repo "$repo" --arg reason "$reason" \
-       --arg asked "$asked" \
-       '{id:$id, box:$box, repo:$repo, reason:$reason, asked:$asked}' 2>&1 >"$tmp")" || rc=$?
-  else
-    # The envelope of `docs/designs/one-outbox.md` §2.2, with the session that asked, as `request_package` writes it.
-    said="$(jq -n --arg id "$id" --arg repo "$repo" --arg reason "$reason" --arg at "$asked" \
-       --arg session "$(live_session)" \
-       '{schema:1, id:$id, kind:"write", at:$at, body:{repo:$repo, reason:$reason}}
-        + (if ($session | test("^[A-Za-z0-9_-]{1,128}$")) then {session:$session} else {} end)' \
-       2>&1 >"$tmp")" || rc=$?
-  fi
+  # The envelope of `docs/designs/one-outbox.md` §2.2, with the session that asked, as
+  # `request_package` writes it.
+  said="$(jq -n --arg id "$id" --arg repo "$repo" --arg reason "$reason" --arg at "$asked" \
+     --arg session "$(live_session)" \
+     '{schema:1, id:$id, kind:"write", at:$at, body:{repo:$repo, reason:$reason}}
+      + (if ($session | test("^[A-Za-z0-9_-]{1,128}$")) then {session:$session} else {} end)' \
+     2>&1 >"$tmp")" || rc=$?
   if [ "$rc" -ne 0 ]; then
     rm -f "$tmp"
     echo "skein: the request could not be recorded — jq could not write it: ${said:-it said nothing}" >&2

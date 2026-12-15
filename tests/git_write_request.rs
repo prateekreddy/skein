@@ -223,8 +223,8 @@ impl Box_ {
         (out.status.code().unwrap_or(-1), text)
     }
 
-    /// The old queue root, where a box started before its writes moved into its outbox still files
-    /// them (SKEIN-1517, slice 8).
+    /// The old queue root, which nothing files into any more (SKEIN-1517). Made writable by the
+    /// tests that prove nothing falls back to it.
     fn queue(&self) -> PathBuf {
         self.fleet.join(".skein/gitgate/requests")
     }
@@ -1469,13 +1469,13 @@ fn a_push_to_a_repo_this_box_cannot_write_files_the_ask_and_still_runs() {
 }
 
 /// **A push whose ask could not be filed names the tool that can still reach the owner**
-/// (SKEIN-1697). Filing fails when the box's drop-box cannot be written; then there is nothing in the
+/// (SKEIN-1697). Filing fails when the box's outbox cannot be written; then there is nothing in the
 /// cockpit to approve, and `skein_request_write` would run the same `--request-write` and fail the
-/// same way, so the line must send the agent to `skein_ask_person` — a separate drop-box — and must
-/// not point at a request above that was never written.
+/// same way, so the line must send the agent to `skein_ask_person` and must not point at a request
+/// above that was never written.
 ///
-/// The drop-box is made unwritable as a *file* where its directory belongs, which `mkdir -p` refuses
-/// whoever runs it, so this holds as root as well as inside a box.
+/// The outbox is made unwritable as a *file* where its directory belongs, which no one can write
+/// into, so this holds as root as well as inside a box.
 #[test]
 fn a_push_whose_ask_could_not_be_filed_says_to_ask_the_owner_with_the_tool_that_still_works() {
     if !have("jq") {
@@ -1486,11 +1486,9 @@ fn a_push_whose_ask_could_not_be_filed_says_to_ask_the_owner_with_the_tool_that_
     };
     let b = Box_::new("shim-nofile");
     let shim = build_git_shim(&b.fleet, &b.fleet.join("boxroot"), &git);
-    // Neither its outbox nor its old drop-box is a directory it can write.
+    // Its outbox is not a directory it can write.
     fs::remove_dir(b.outbox().join("web-main")).unwrap();
     fs::write(b.outbox().join("web-main"), "not a directory").unwrap();
-    fs::create_dir_all(b.queue()).unwrap();
-    fs::write(b.queue().join("web-main"), "not a directory").unwrap();
 
     let repo = Repo::new(&b, &git, "git@github.com:someone-else/private.git");
     let out = shim_push(&shim, &b, &repo, true);
@@ -1498,7 +1496,7 @@ fn a_push_whose_ask_could_not_be_filed_says_to_ask_the_owner_with_the_tool_that_
 
     assert!(
         b.queued().is_empty() && b.loose().is_empty(),
-        "the drop-box was unwritable, yet something was filed: {said}"
+        "the outbox was unwritable, yet something was filed: {said}"
     );
     assert!(
         said.contains("could not file the request from here"),
@@ -1695,6 +1693,34 @@ fn a_write_request_is_filed_in_its_own_boxs_drop_box() {
     );
 }
 
+/// **A box started before it had an outbox is refused a write request, and told why**
+/// (SKEIN-1517).
+///
+/// skein reads write requests from the outbox alone, so filing one in the old queue would leave it
+/// waiting forever. The refusal is "could not file" (4), the git shim's cue to send the agent to
+/// `skein_ask_person`, and it names the way out. The old queue root is left **writable**, so a
+/// launcher that still fell back to it would file there and fail this.
+#[test]
+fn a_box_with_no_outbox_is_refused_a_write_request_and_told_why() {
+    if !have("jq") {
+        return skip("jq is not installed");
+    }
+    let b = Box_::new("oldbox");
+    fs::remove_dir_all(b.outbox().join("web-main")).unwrap();
+    fs::create_dir_all(b.queue()).unwrap();
+    let (code, said) = b.ask("web-main", &["someone-else/private", "why"]);
+    assert_eq!(code, 4, "{said}");
+    assert!(
+        said.contains("web-main has no outbox") && said.contains("Restarting the box"),
+        "the refusal does not say why, or what ends it: {said}"
+    );
+    assert!(
+        b.loose().is_empty() && b.queued().is_empty(),
+        "a box with no outbox filed somewhere skein does not read: {:?}",
+        b.loose()
+    );
+}
+
 /// **A box cannot ask for write access in another box's name**, and the reason is the mount.
 ///
 /// This is the request whose approval hands out a credential. A box able to file under a
@@ -1702,9 +1728,9 @@ fn a_write_request_is_filed_in_its_own_boxs_drop_box() {
 /// GitHub write token be placed in it — a box it can then drive over the cross-box messaging the
 /// fleet keeps deliberately.
 ///
-/// The mount is stood in for by mode bits: `web-main`'s drop-box is writable, `api`'s is not, and
-/// the queue root is left **writable** on purpose — with it read-only the old shared-directory code
-/// would fail for the wrong reason and this would pass while proving nothing.
+/// The mount is stood in for by mode bits: `web-main`'s outbox is writable, `api-main`'s is not,
+/// and the old queue root is left **writable** on purpose — with it read-only a launcher that fell
+/// back to it would fail for the wrong reason and this would pass while proving nothing.
 #[test]
 fn a_box_cannot_ask_for_write_access_in_another_boxs_name() {
     // Mode bits are how the box's mount namespace is stood in for here, and root ignores them.
@@ -1713,25 +1739,31 @@ fn a_box_cannot_ask_for_write_access_in_another_boxs_name() {
     }
     use std::os::unix::fs::PermissionsExt;
     let b = Box_::new("impersonate");
-    fs::create_dir_all(b.queue().join("web-main")).unwrap();
-    fs::create_dir_all(b.queue().join("api")).unwrap();
-    fs::set_permissions(b.queue().join("api"), fs::Permissions::from_mode(0o555)).unwrap();
+    fs::create_dir_all(b.queue()).unwrap();
+    fs::set_permissions(
+        b.outbox().join("api-main"),
+        fs::Permissions::from_mode(0o555),
+    )
+    .unwrap();
 
     // Both spellings of the lie: the argument the caller typed, and the environment variable the
     // box owns. Neither is trusted, so neither works.
-    let typed = b.ask("api", &["someone-else/private", "why"]);
-    let exported = b.ask_as("", Some("api"), &["someone-else/other", "why"]);
-    let _ = fs::set_permissions(b.queue().join("api"), fs::Permissions::from_mode(0o755));
+    let typed = b.ask("api-main", &["someone-else/private", "why"]);
+    let exported = b.ask_as("", Some("api-main"), &["someone-else/other", "why"]);
+    let _ = fs::set_permissions(
+        b.outbox().join("api-main"),
+        fs::Permissions::from_mode(0o755),
+    );
 
     assert!(
-        b.filed_under("api").is_empty(),
+        b.filed_under("api-main").is_empty(),
         "a write request was filed in another box's name — a grant made on it would put that box's \
          token in the wrong box: {:?}",
-        b.filed_under("api")
+        b.filed_under("api-main")
     );
     assert!(
         b.loose().is_empty(),
-        "a request was written loose in the queue root: {:?}",
+        "a request was written loose in the outbox root or the old queue: {:?}",
         b.loose()
     );
     for (which, (code, said)) in [("typed", typed), ("exported", exported)] {
