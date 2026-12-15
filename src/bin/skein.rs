@@ -673,22 +673,35 @@ fn cmd_repos() -> Result<(), String> {
     Ok(())
 }
 
+/// `--stop` is the source's half of a move's cutover: stop this fleet's boxes once idle, or with
+/// `--now` without waiting, and hold their starts, before the backup (SKEIN-1946).
 fn cmd_migrate_send(args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: skein migrate send <file> [--leave-out-build-output] \
-                         [--skip-unreadable]   (to move the volume into a directory named send, \
-                         write ./send)";
+                         [--skip-unreadable] [--stop [--now]]   (to move the volume into a \
+                         directory named send, write ./send)";
     let mut file = None;
     let mut options = skein::volume::SendOptions::default();
+    let (mut stop, mut now) = (false, false);
     for arg in args {
         match arg.as_str() {
             "--leave-out-build-output" => options.leave_out_build_output = true,
             "--skip-unreadable" => options.skip_unreadable = true,
+            "--stop" => stop = true,
+            "--now" => now = true,
             flag if flag.starts_with("--") => return Err(USAGE.into()),
             path if file.is_none() => file = Some(path),
             _ => return Err(USAGE.into()),
         }
     }
     let file = file.ok_or(USAGE)?;
+    if now && !stop {
+        return Err(USAGE.into());
+    }
+    if stop {
+        let boxes = FleetBoxes { for_move: true };
+        return skein::volume::migrate_send_for_move(file, &options, &boxes, now)
+            .map(|report| println!("{report}"));
+    }
     skein::volume::migrate_send(file, &options).map(|report| println!("{report}"))
 }
 
@@ -698,7 +711,7 @@ fn cmd_migrate_rollback(args: &[String]) -> Result<(), String> {
     let now = args.iter().any(|a| a == "--now");
     match args.iter().filter(|a| *a != "--now").collect::<Vec<_>>()[..] {
         [fleet] if args.len() == 1 + usize::from(now) => {
-            skein::volume::migrate_rollback(fleet, &FleetBoxes, now)
+            skein::volume::migrate_rollback(fleet, &FleetBoxes { for_move: false }, now)
                 .map(|report| println!("{report}"))
         }
         _ => Err(
@@ -710,9 +723,13 @@ fn cmd_migrate_rollback(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// This fleet's boxes, as a rollback stops them: running by the fleet's liveness, idle by
-/// `fleet::idle`, and stopped by `sandbox::stop_box`, the stop `send-repo` stops a repo's boxes with.
-struct FleetBoxes;
+/// This fleet's boxes, as a rollback or a move's source stops them: running by the fleet's
+/// liveness, idle by `fleet::idle`, and stopped by `sandbox::stop_box`, the stop `send-repo` stops
+/// a repo's boxes with. Starts are held by the rollback's VM-local marker, or for a move by the
+/// record on the volume the new fleet's cutover reads (`fence::hold_for_move`).
+struct FleetBoxes {
+    for_move: bool,
+}
 
 impl skein::volume::RollbackBoxes for FleetBoxes {
     fn running(&self) -> Vec<String> {
@@ -734,7 +751,11 @@ impl skein::volume::RollbackBoxes for FleetBoxes {
         skein::sandbox::stop_box(&skein::util::Name::checked(name)?)
     }
     fn hold_starts(&self, to: &str) -> Result<(), String> {
-        skein::fence::hold_starts(to)
+        if self.for_move {
+            skein::fence::hold_for_move(&skein::config::skein_home())
+        } else {
+            skein::fence::hold_starts(to)
+        }
     }
     fn pause(&self) {
         std::thread::sleep(std::time::Duration::from_secs(2));
@@ -1935,8 +1956,9 @@ fn cmd_fleet_owner(rest: &[String]) -> Result<(), String> {
                 std::process::exit(fence::FENCED_EXIT);
             }
         }
-        ["claim", from] => println!("{}", fence::claim(&home, from)?),
-        _ => return Err("usage: skein fleet-owner [claim <owner-id>]".into()),
+        ["claim", from] => println!("{}", fence::claim(&home, from, false)?),
+        ["claim", from, "--source-gone"] => println!("{}", fence::claim(&home, from, true)?),
+        _ => return Err("usage: skein fleet-owner [claim <owner-id> [--source-gone]]".into()),
     }
     Ok(())
 }

@@ -480,7 +480,11 @@ fn adopt_volume(home: &Path, dot: &Path) -> Result<(), String> {
 ///
 /// The id is what makes this deliberate. A line copied from an old refusal cannot take the volume
 /// from a fleet that has claimed it since.
-pub fn claim(home: &Path, from: &str) -> Result<String, String> {
+///
+/// On a fleet in receive mode this is a move's cutover, and the fleet named must have stopped its
+/// boxes and written the backup this fleet was restored from ([`ensure_moved_out`]), unless
+/// `source_gone`: the person says that fleet will never run again.
+pub fn claim(home: &Path, from: &str, source_gone: bool) -> Result<String, String> {
     let dot = fleet_dir().ok_or("no fleet root is set")?;
     let owner = read_owner(home)
         .map_err(|why| unreadable(home, &why))?
@@ -510,6 +514,9 @@ pub fn claim(home: &Path, from: &str) -> Result<String, String> {
             home.display(),
             owner.fleet_id
         ));
+    }
+    if !source_gone {
+        ensure_moved_out(home, &dot, &owner)?;
     }
     fs::create_dir_all(&dot).map_err(|e| format!("mkdir {}: {e}", dot.display()))?;
     let mine = ensure_fleet_id(&dot)?;
@@ -578,14 +585,26 @@ pub fn fleet_id_here() -> Option<String> {
     fleet_id_in(&fleet_dir()?)
 }
 
-/// Refuse a box start: on a fleet that is not the volume's owner ([`ensure_owner`]), and on one
-/// that is giving the volume back ([`hold_starts`]), so a box started during a rollback cannot
-/// write after its work was set aside.
+/// Refuse a box start: on a fleet that is not the volume's owner ([`ensure_owner`]), on one that
+/// is giving the volume back ([`hold_starts`]), so a box started during a rollback cannot write
+/// after its work was set aside, and on one that stopped its boxes for a move
+/// ([`hold_for_move`]), so a box started after the backup cannot write work the move leaves
+/// behind.
 pub fn ensure_may_start(home: &Path) -> Result<(), String> {
     ensure_owner(home, false)?;
     let Some(dot) = fleet_dir() else {
         return Ok(());
     };
+    if let (Some(out), Ok(Some(owner))) = (moving_out(home), read_owner(home)) {
+        if fleet_id_in(&dot).as_deref() == Some(out.fleet_id.as_str()) && out.epoch == owner.epoch {
+            return Err(format!(
+                "this fleet stopped its boxes for a move (`skein migrate send --stop`), so no box \
+                 starts here until the fleet it moves to takes the volume over. To call the move \
+                 off and start boxes here again, delete {}.",
+                moving_out_path(home).display()
+            ));
+        }
+    }
     let path = dot.join(ROLLING_BACK);
     match fs::read_to_string(&path) {
         Ok(to) => Err(format!(
@@ -614,6 +633,134 @@ pub fn release_starts() {
     if let Some(dot) = fleet_dir() {
         let _ = fs::remove_file(dot.join(ROLLING_BACK));
     }
+}
+
+/// On the volume, beside `fleet-owner`: the fleet that stopped its boxes for a move, at the epoch
+/// it owned the volume, and the backup it wrote once they were stopped (`skein migrate send
+/// --stop`, SKEIN-1946). It holds that fleet's starts while it owns the volume at that epoch, and
+/// it is what a move's cutover reads to know the source's work is all in the backup. Once the
+/// volume moves on, a later epoch makes it stale, so a rollback lets the old fleet start again.
+const MOVING_OUT: &str = "moving-out.json";
+
+/// VM-local, in a restored fleet's `.skein`: the `created` stamp of the backup it was restored
+/// from, which [`ensure_moved_out`] matches against the source's [`MovingOut`].
+pub const ARRIVED_FROM: &str = "arrived-from";
+
+/// What [`MOVING_OUT`] holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovingOut {
+    pub fleet_id: String,
+    pub epoch: u64,
+    /// The `created` stamp of the backup written after the stop; `None` until it is whole.
+    #[serde(default)]
+    pub backup: Option<String>,
+}
+
+fn moving_out(home: &Path) -> Option<MovingOut> {
+    serde_json::from_slice(&fs::read(home.join(MOVING_OUT)).ok()?).ok()
+}
+
+/// Where [`MOVING_OUT`] is: deleting it calls a move off.
+pub fn moving_out_path(home: &Path) -> PathBuf {
+    home.join(MOVING_OUT)
+}
+
+/// This fleet's id, when it owns the volume and so has something to move.
+pub fn may_move_out(home: &Path) -> Result<(String, Owner), String> {
+    let mine = fleet_id_here().ok_or(
+        "this fleet has no id, so it has not run a box on this volume and has nothing to move. \
+         Nothing changed.",
+    )?;
+    let owner = read_owner(home)?.ok_or(
+        "the volume has no owner yet, so no fleet can take it over. Start skein once, which \
+         adopts it, then run this again. Nothing changed.",
+    )?;
+    if owner.fleet_id != mine {
+        return Err(format!(
+            "the volume belongs to fleet {}, not this fleet ({mine}), so there is nothing here to \
+             move. Nothing changed.",
+            owner.fleet_id
+        ));
+    }
+    Ok((mine, owner))
+}
+
+/// Hold this fleet's starts for a move: it must own the volume, and from now on no box starts
+/// here while it does at this epoch. A record this fleet already holds at this epoch is kept,
+/// backup and all, because its boxes have been stopped since that backup was written.
+pub fn hold_for_move(home: &Path) -> Result<(), String> {
+    let (mine, owner) = may_move_out(home)?;
+    if moving_out(home).is_some_and(|out| out.fleet_id == mine && out.epoch == owner.epoch) {
+        return Ok(());
+    }
+    write_moving_out(
+        home,
+        &MovingOut {
+            fleet_id: mine,
+            epoch: owner.epoch,
+            backup: None,
+        },
+    )
+}
+
+/// Record the backup a move's source wrote once its boxes were stopped ([`hold_for_move`]).
+pub fn record_move_backup(home: &Path, created: &str) -> Result<(), String> {
+    let mut out = moving_out(home).ok_or_else(|| {
+        format!(
+            "{} is gone, so this fleet's starts are no longer held for the move. Run this again.",
+            home.join(MOVING_OUT).display()
+        )
+    })?;
+    out.backup = Some(created.to_string());
+    write_moving_out(home, &out)
+}
+
+fn write_moving_out(home: &Path, out: &MovingOut) -> Result<(), String> {
+    let json = serde_json::to_vec(out).map_err(|e| e.to_string())?;
+    write_atomic(&home.join(MOVING_OUT), home, &json)
+}
+
+/// **A move's cutover takes only stopped work** (SKEIN-1946). On a fleet in receive mode, taking
+/// the volume from `owner` is a move's cutover, and the source's boxes run on its own machine,
+/// where this fleet cannot see or stop them. So the source stops them first and records it
+/// ([`hold_for_move`]), and this refuses unless that record names `owner` at its epoch and the
+/// backup it wrote after the stop is the one this fleet was restored from. Anything else would
+/// leave behind whatever the source's boxes wrote after this fleet's backup, without a word.
+///
+/// A volume restored from a backup is owned by [`RESTORED_FLEET`], which runs no box anywhere, so
+/// taking it needs no such record; nor does a fleet not in receive mode, which is taking back a
+/// volume of its own.
+fn ensure_moved_out(home: &Path, dot: &Path, owner: &Owner) -> Result<(), String> {
+    if !dot.join(RECEIVE_MARKER).exists() || owner.fleet_id == RESTORED_FLEET {
+        return Ok(());
+    }
+    let from = &owner.fleet_id;
+    let out = moving_out(home).filter(|out| out.fleet_id == *from && out.epoch == owner.epoch);
+    let Some(out) = out else {
+        return Err(format!(
+            "fleet {from} did not stop its boxes for this move, so anything they write after the \
+             backup this fleet was restored from would stay behind on it. Nothing changed. On \
+             fleet {from}, run `skein migrate send <file> --stop`, restore that file here with \
+             `skein migrate receive`, then run this again. If fleet {from} is gone and will never \
+             run again, run `skein fleet-owner claim {from} --source-gone`."
+        ));
+    };
+    let Some(backup) = out.backup else {
+        return Err(format!(
+            "fleet {from} stopped its boxes for this move but did not finish the backup it writes \
+             after the stop. Nothing changed. Run `skein migrate send <file> --stop` on fleet \
+             {from} again, restore that file here, then run this again."
+        ));
+    };
+    let arrived = fs::read_to_string(dot.join(ARRIVED_FROM)).unwrap_or_default();
+    if arrived.trim() != backup {
+        return Err(format!(
+            "this fleet was not restored from the backup fleet {from} wrote after stopping its \
+             boxes (made {backup}), so what they wrote before that stop would stay behind. \
+             Nothing changed. Restore that backup here in place of this one, then run this again."
+        ));
+    }
+    Ok(())
 }
 
 /// The CLI line that does what the cockpit's button does.
@@ -757,6 +904,7 @@ pub fn take_over(home: &Path, fleet_id: &str, epoch: u64) -> Result<Took, TakeOv
     if owner.fleet_id != fleet_id || owner.epoch != epoch {
         return Err(TakeOverError::Stale(Some(owner)));
     }
+    ensure_moved_out(home, &dot, &owner).map_err(TakeOverError::Failed)?;
     fs::create_dir_all(&dot).map_err(|e| TakeOverError::Failed(format!("{e}")))?;
     let mine = ensure_fleet_id(&dot).map_err(TakeOverError::Failed)?;
     let now = flip(home, Some(&owner), &mine, &machine_name()).map_err(|e| match e {
