@@ -557,7 +557,9 @@ fn a_restored_backup_is_the_work_and_none_of_the_credentials() {
     // Every transcript, less the login planted among them.
     let mut want = print_of(&transcripts);
     assert!(want.remove(Path::new(".credentials.json")).is_some());
-    let got = print_of(&into.join("home/boxes/box-one/claude-projects"));
+    let restored = into.join("home/boxes/box-one/claude-projects");
+    assert!(restored.is_dir(), "the restore has no transcripts");
+    let got = print_of(&restored);
     assert!(got.contains_key(Path::new("-t/0b1c/subagents/agent-1.jsonl")));
     assert_eq!(
         want.keys().collect::<Vec<_>>(),
