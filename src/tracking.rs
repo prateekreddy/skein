@@ -2198,6 +2198,59 @@ mod tests {
         );
     }
 
+    /// **A CLAUDE.md git tracks is the repo's own, and a box start leaves it byte-identical**
+    /// (SKEIN-1052), heading or not. A tracked file in a public repo used to be protected by its
+    /// `## Work tracking` heading alone, so one rename put the owner's tracker section into every
+    /// checkout's diff. The same start over an UNTRACKED CLAUDE.md still appends the section, which
+    /// is what shows the run below reached the doc step rather than stopping short of it.
+    #[test]
+    fn a_tracked_claude_md_is_left_alone_and_an_untracked_one_still_gets_the_section() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let (_store, project, bin, _log, boxhome) =
+            token_box(&home, "sync_agent_0fake0test0token0");
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&project)
+                .args(args)
+                .env("HOME", &boxhome)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "CLAUDE.md"]);
+        let tracked = fs::read(project.join("CLAUDE.md")).unwrap();
+        assert!(!String::from_utf8_lossy(&tracked).contains("## Work tracking"));
+
+        let out = token_box_start(&home, &project, &bin, &boxhome);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("work tracking ready"), "{said}");
+        assert_eq!(
+            fs::read(project.join("CLAUDE.md")).unwrap(),
+            tracked,
+            "a box start wrote into a CLAUDE.md git tracks: {said}"
+        );
+
+        // The control: the same checkout, the file no longer tracked, and a fresh box.
+        git(&["rm", "-q", "--cached", "CLAUDE.md"]);
+        let home = tempdir();
+        env.set("SKEIN_HOME", &home);
+        let (_store, _p, bin, _log, boxhome) = token_box(&home, "sync_agent_0fake0test0token0");
+        let out = token_box_start(&home, &project, &bin, &boxhome);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{said}");
+        let after = fs::read_to_string(project.join("CLAUDE.md")).unwrap();
+        assert!(
+            after.contains("## Work tracking") && after.starts_with("# proj\n"),
+            "an untracked CLAUDE.md lacking the heading should get the section appended: {said}\n{after}"
+        );
+    }
+
     // The ordering claim, which until this test was only a comment: rules are written only AFTER a
     // runtime actually registered. An instruction to "call capture" in a box whose registration
     // failed is a rule the agent cannot follow and will learn to read past — and it would sit in
