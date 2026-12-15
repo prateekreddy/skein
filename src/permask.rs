@@ -761,7 +761,9 @@ mod tests {
     /// (SKEIN-1517, slice 5: `an_ask_is_the_boxs_whose_directory_it_is_in`, pointed at the outbox).
     ///
     /// What would make it fail: `prompt_of` keeping a `box` the envelope names, or the pass
-    /// following an outbox the box replaced with a link to another box's directory.
+    /// following an outbox the box replaced with a link to another box's directory. The second
+    /// takes both guards away: `outbox::box_dirs` listing a link as a box, and `boxfile::Dir::open`'s
+    /// `O_NOFOLLOW`, which refuses the link when the first is gone.
     #[test]
     fn an_ask_is_the_boxs_whose_directory_it_is_in() {
         let (_g, _env, dir) = fleet();
