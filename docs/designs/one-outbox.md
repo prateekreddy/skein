@@ -591,8 +591,10 @@ closed by skein's answer in the box's read-only inbox (`package_answer`). The me
 `substrate::decide` answers every box with that ask, each against skein's copy under that box's
 copy lock. The inbox answers are `package` `received | granted | denied | installed |
 not-installed | withdrawn | superseded | refused`. The lease and the pass were already there
-(SKEIN-1894), so this slice added neither. A running box started before this slice files in its
-old drop-box, and `substrate::carry_old_requests` moves each such file into its outbox once.
+(SKEIN-1894), so this slice added neither. A box started before it had an outbox is refused a
+request, with a sentence saying so and that a restart gives it one (`no_outbox` in the launcher,
+test `a_box_with_no_outbox_is_refused_and_told_why`): skein reads the outbox alone, so a request
+filed in the old drop-box would wait forever.
 Built, for restart and measure: the judge `fleet::self_asks::judge`, dispatched from
 `inbox::copy_box`. `skein_resources` files a `restart` envelope, `{"when": "idle"}`, and `cancel`
 files a `withdraw` of the one waiting; it files a `measure` envelope, `{"what": "disk"}`, and so
@@ -626,9 +628,9 @@ lock, so of a press and a withdrawal the first written wins. A withdrawal of a g
 the grant back, as Revoke does, and reads `revoked` (§4, the owner's answer 2); one of a denied or
 revoked request is refused, saying why. The shim's "already asked" reads `request_answer` in the
 launcher, the one `package_answer` now calls, and never a field of the request. A box started
-before this files in its old drop-box: `gitgate::carry_old_requests` files each request there into
-its outbox and leaves the old file until the request is answered, so that box's own "already asked"
-still collapses a retried push. Tests `a_box_withdraws_a_write_it_filed_by_mistake_and_the_card_disappears`
+before it had an outbox is refused a write request as it is a package one, and the git shim sends
+its agent to `skein_ask_person` (test
+`a_box_with_no_outbox_is_refused_a_write_request_and_told_why`). Tests `a_box_withdraws_a_write_it_filed_by_mistake_and_the_card_disappears`
 and `a_box_gives_back_its_write_grant_by_withdrawing_it` (`src/gitgate/decide.rs`),
 `an_envelope_saying_granted_does_not_stop_a_real_ask` (`tests/git_write_request.rs`), which the
 sabotage fails, and the bwrap rows above. With writes read, every kind in `outbox::KINDS` has its
