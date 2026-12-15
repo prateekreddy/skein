@@ -1241,3 +1241,8 @@ mod tests {
         );
     }
 }
+
+// A test that pins one refusal recognises the others its action can give: one file for both test
+// tiers, like `box_script` above (SKEIN-946).
+mod refusal;
+pub(crate) use refusal::{pinned_refusal, NO_CURL, NO_OPENSSL};

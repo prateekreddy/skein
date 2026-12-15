@@ -221,11 +221,23 @@ fn a_box_whose_own_directory_was_swapped_for_a_link_is_refused() {
             out.status.code()
         );
         let named = sub.root().join(rel);
-        assert!(
-            stderr.contains(&format!("{} is a symbolic link", named.display()))
-                && stderr.contains("cannot start"),
-            "the refusal for {rel} does not name the path and what is wrong with it:\n{stderr}"
-        );
+        // The launcher resolves bwrap and tmux on its own fixed PATH, not the one this test's
+        // guard asked, so a machine with either installed elsewhere is refused before the check
+        // this pins.
+        if !common::pinned_refusal(
+            &stderr,
+            &[
+                &format!("{} is a symbolic link", named.display()),
+                "cannot start",
+            ],
+            &[(
+                "is not installed in this sandbox",
+                "bwrap or tmux is not on the PATH the launcher fixes for itself",
+            )],
+            &format!("the refusal for {rel} names the path and what is wrong with it"),
+        ) {
+            return;
+        }
         assert_eq!(
             listing(&decoy),
             before,

@@ -627,6 +627,8 @@ do_check() {
   #    verdict to give — its self-check runs inside every one of those four instead.
   #    `buildenv.py` is the other: it hands the tools that run cargo this file's `build_env`
   #    (`grep -l '^import buildenv' tools/*.py` names them), and has no verdict either.
+  #    `refusal-pins.py` is the third: it enumerates the sites `docs/refusal-pins.md` triages, and
+  #    that document's section 4 is why it cannot be a gate (SKEIN-946).
   #
   #    A tool that a workflow step runs DIRECTLY counts as run too — read out of ci.yml's own
   #    `- run: python3 tools/<name>.py` lines, not listed. `coverage-check.py` is the one today: it
@@ -634,7 +636,7 @@ do_check() {
   #    (an instrumented build is a second full compile, and this list is every local run's bill).
   #    That is still a gate something runs, which is all this clause asks; delete its step and the
   #    tool is reported here like any other orphan (SKEIN-508).
-  local not_a_gate=$'rustcut\nbuildenv'  # one per line: grep -F reads each as a pattern
+  local not_a_gate=$'rustcut\nbuildenv\nrefusal-pins'  # one per line: grep -F reads each as a pattern
   local on_disk in_list
   on_disk=$(ls tools/*.py 2>/dev/null | sed 's|^tools/||; s|\.py$||' | grep -vxF "$not_a_gate" | sort)
   in_list=$({ gates | grep -o 'tools/[a-z0-9-]*\.py'

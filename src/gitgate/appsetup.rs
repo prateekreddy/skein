@@ -399,10 +399,16 @@ mod tests {
         nothing_left();
 
         let why = set_up_app("123", &wrong_pem, Some("me")).unwrap_err();
-        assert!(
-            why.contains("GitHub did not accept App ID 123 with this private key"),
-            "{why}"
-        );
+        // The first call that reaches GitHub, so the return here also covers the pin on App 456
+        // below. No openssl is recognised: `new_key` above needs it, and fails first, saying so.
+        if !crate::testutil::pinned_refusal(
+            &why,
+            &["GitHub did not accept App ID 123 with this private key"],
+            &[crate::testutil::NO_CURL],
+            "a wrong key is named as GitHub's answer",
+        ) {
+            return;
+        }
         assert!(
             !why.contains(&body_of(&wrong_pem)),
             "the refusal quotes the key"

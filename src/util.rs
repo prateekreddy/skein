@@ -2117,11 +2117,24 @@ mod tests {
         let mut missing = Command::new("skein-no-such-program-1a2b3c");
         let why = output_with_timeout_why(&mut missing, Duration::from_secs(5))
             .expect_err("a program that does not exist cannot have run");
-        assert!(why.contains("not on this process's PATH"), "{why}");
+        // A PATH holding a directory this user cannot search turns the lookup's not-found into
+        // EACCES (glibc's execvp keeps the last EACCES it met), which `spawn_failure` words as
+        // "could not be started". That is a true answer about this machine's PATH, not a missing
+        // sentence, so it is recognised; the slow half below does not depend on it and still runs.
+        let missing_named = crate::testutil::pinned_refusal(
+            &why,
+            &["not on this process's PATH"],
+            &[(
+                "could not be started: Permission denied",
+                "a directory on this process's PATH cannot be searched, so the lookup answered \
+                 EACCES rather than not-found",
+            )],
+            "a missing program is named as missing",
+        );
         // The PATH itself, because the reader's own shell will contradict the message and the only
         // thing that settles it is which PATH skein had. They cannot look it up afterwards.
         assert!(
-            why.contains(&std::env::var("PATH").unwrap_or_default()),
+            !missing_named || why.contains(&std::env::var("PATH").unwrap_or_default()),
             "the message never says which PATH: {why}"
         );
 

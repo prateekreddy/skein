@@ -722,10 +722,20 @@ mod tests {
         let binary = prefix_with_platform_binary(&out, "cli@1.0.0");
         std::fs::hard_link(&binary, dir.join("held-elsewhere")).unwrap();
         let why = verify(&out, &LINKS).expect_err("a third name, outside the staged tree");
-        assert!(
-            why.contains("is a hard link with 3 names, 2 of them inside cli@1.0.0"),
-            "{why}"
-        );
+        // `verify` checks each directory's mode before the files below it, so a temporary
+        // directory that hands down setgid is refused on the entry first. The sibling case below
+        // meets the same directory, so this return covers both pins.
+        if !crate::testutil::pinned_refusal(
+            &why,
+            &["is a hard link with 3 names, 2 of them inside cli@1.0.0"],
+            &[(
+            "is setuid or setgid",
+            "this test's temporary directory hands its setgid bit down to the directories made in it",
+        )],
+            "a file with a name outside its entry is refused",
+        ) {
+            return;
+        }
 
         let out = dir.join("sibling");
         let binary = prefix_with_platform_binary(&out, "cli@1.0.0");
