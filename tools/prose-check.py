@@ -78,6 +78,10 @@ number names nothing to check (SKEIN-1958). So the number names its document rig
 a chain (`§8.1, §8.4`) shares the first one's. Markdown is not read: a bare `§` there is a section
 of the page it is on. See `bare_sections`.
 
+WHAT IS CHECKED, seven. The suites: no prose in `SUITE_COUNTED` writes a tally of them, and every
+`tests/ui/…mjs` the prose of `SUITE_NAMED` names is on disk. The lists in
+`tests/browser_suites.rs` and the directory already carry both; see `suite_tallies`.
+
 WHAT IS NOT, and deliberately. Prose that describes something without naming it is untouched;
 this is a spell-check for identifiers, not a fact-checker. It cannot tell you a sentence is
 wrong about a function that still exists — only that the function is gone. Nor can it tell you
@@ -2418,8 +2422,135 @@ def self_check():
             )
 
 
+# RULE FIVE, the suites. The suite lists in `tests/browser_suites.rs` (`NODE_SUITES`,
+# `BROWSER_SUITES`) and `tests/ui/` itself are what say how many suites there are and what they
+# are called; the test there ties the two together. Prose that restates either goes stale in
+# silence (SKEIN-613, SKEIN-656), so:
+#
+#   * no prose in `SUITE_COUNTED` writes a tally in front of the word: a cardinal (`twelve`, `24`,
+#     `twenty-five`) within two words before `suites`, or an ordinal (`twelfth`) directly before
+#     `suite`. `one` and `first` are in neither list: `one suite` is the singular and `the first
+#     suite` an ordering. A hyphenated compound counts only when every part does, so `SKEIN-613`
+#     and `eleven-core` are not tallies. Name the members instead, or say what was measured when;
+#   * every `tests/ui/<name>.mjs` the prose of `SUITE_NAMED` names is a file on disk. A glob or a
+#     placeholder (`*`, `{`, `<`) is an instruction, not a claim about a file.
+#
+# Markdown is prose throughout; in a `.rs` file a `//` line is, and in YAML a `#` line.
+SUITE_COUNTED = ["tests/browser_suites.rs", "CONTRIBUTING.md", "tests/ui/README.md", ".github/workflows/ci.yml"]
+SUITE_NAMED = ["tests/browser_suites.rs"]
+TALLY_CARDINALS = set(
+    "two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+    "seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred".split()
+)
+TALLY_ORDINALS = set(
+    "second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth "
+    "fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth".split()
+)
+
+
+def suite_prose(rel, text):
+    """`(line number, line)` for each line of prose in `text`, a file called `rel`."""
+    for n, line in enumerate(text.splitlines(), 1):
+        if rel.endswith(".md"):
+            yield n, line
+        elif rel.endswith(".rs") and line.lstrip().startswith("//"):
+            yield n, line
+        elif rel.endswith((".yml", ".yaml")) and line.lstrip().startswith("#"):
+            yield n, line
+
+
+def tally_word(word):
+    """One word with the markup a comment wraps it in taken off, and a possessive reduced to its
+    noun, so `` `suites` ``, `suites,` and `the suite's` are each the plain word."""
+    kept = "".join(
+        c for c in word.replace("\u2019", "'").lower() if c.isascii() and (c.isalnum() or c in "-'")
+    )
+    if kept.endswith("'s"):
+        kept = kept[:-2]
+    return kept.replace("'", "")
+
+
+def is_a_cardinal(word):
+    return bool(word) and all(
+        (p.isdigit() or p in TALLY_CARDINALS) for p in word.split("-")
+    )
+
+
+def is_an_ordinal(word):
+    return word.rsplit("-", 1)[-1] in TALLY_ORDINALS
+
+
+def suite_tallies(files):
+    """`(file, line, tally, text)` for each tally of suites in `files`, a `{rel: text}` map."""
+    out = []
+    for rel, text in files.items():
+        for n, line in suite_prose(rel, text):
+            words = [tally_word(w) for w in line.split()]
+            for at, word in enumerate(words):
+                if word == "suites":
+                    before, counts = words[max(0, at - 2) : at], is_a_cardinal
+                elif word == "suite":
+                    before, counts = words[max(0, at - 1) : at], is_an_ordinal
+                else:
+                    continue
+                tally = next((w for w in before if counts(w)), None)
+                if tally:
+                    out.append((rel, n, tally, line.strip()))
+    return out
+
+
+def missing_suites(files, exists):
+    """`(file, line, path)` for each `tests/ui/…mjs` the prose of `files` names that `exists` denies."""
+    out = []
+    for rel, text in files.items():
+        for n, line in suite_prose(rel, text):
+            for m in re.finditer(r"tests/ui/[^\s`\"'(),;]*", line):
+                named = m.group(0)
+                if named.endswith(".mjs") and not any(c in named for c in "*{<") and not exists(named):
+                    out.append((rel, n, named))
+    return out
+
+
+def suite_files(rels):
+    out = {}
+    for rel in rels:
+        try:
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+                out[rel] = f.read()
+        except OSError as e:
+            raise SystemExit(f"prose-check: {rel} is read by the suite rule and could not be: {e}")
+    return out
+
+
+# Run on every invocation, for the reason the other fixtures are: a rule of this shape fails by
+# finding nothing and being believed.
+SELF_CHECK_SUITES = {
+    "fixture.rs": (
+        "// the twelve browser suites\n"
+        "// a twentieth suite arrives\n"
+        "// one suite, the first suite, the suite's own words, SKEIN-613 suites, eleven-core suites\n"
+        "// see tests/ui/there.mjs and tests/ui/gone.mjs, or tests/ui/*.mjs\n"
+        "let not_prose = \"tests/ui/code.mjs: 24 suites\";\n"
+    ),
+    "fixture.yml": "# 24 suites\nrun: 30 suites\n",
+}
+
+
+def self_check_suites():
+    got = [(r, n, t) for r, n, t, _ in suite_tallies(SELF_CHECK_SUITES)]
+    want = [("fixture.rs", 1, "twelve"), ("fixture.rs", 2, "twentieth"), ("fixture.yml", 1, "24")]
+    if got != want:
+        raise SystemExit(
+            "prose-check: the suite-tally rule is broken\n  wanted %r\n  got    %r" % (want, got)
+        )
+    gone = missing_suites(SELF_CHECK_SUITES, lambda p: p == "tests/ui/there.mjs")
+    if gone != [("fixture.rs", 4, "tests/ui/gone.mjs")]:
+        raise SystemExit("prose-check: the suite-path rule is broken\n  got %r" % gone)
+
+
 def main():
     self_check()
+    self_check_suites()
     # Read once and handed to both rules. `prose_sources` walks the markdown, the page, every
     # `.rs` file under `src/` and `tests/`, the store's shell and the cockpit suites, and each
     # rule calling it for itself read all of that twice.
@@ -2758,6 +2889,23 @@ def main():
                 f"kept pointing at the architecture's old sections after SKEIN-1530 renumbered "
                 f"them, and nothing could tell (SKEIN-1958)"
             )
+    # Rule seven, the suites. No allow-list: the tree is at zero.
+    for rel, n, tally, text in suite_tallies(suite_files(SUITE_COUNTED)):
+        problems.append(
+            f"prose-check: {rel}:{n} counts suites with `{tally}`: {text}\n"
+            f"             rule: NODE_SUITES, BROWSER_SUITES and tests/ui/ already say how many "
+            f"there are, and a number in prose goes stale in silence (SKEIN-613). Name the "
+            f"members, or say what was measured and when, or rephrase so the number is not a "
+            f"claim about how many exist"
+        )
+    for rel, n, named in missing_suites(
+        suite_files(SUITE_NAMED), lambda p: os.path.isfile(os.path.join(ROOT, p))
+    ):
+        problems.append(
+            f"prose-check: {rel}:{n} names {named}, which is not on disk\n"
+            f"             rule: a path a reader cannot follow is worse than none. Fix the name, "
+            f"or say what replaced it"
+        )
     for p in problems:
         print(p + "\n")
     if problems:
@@ -2782,6 +2930,7 @@ def main():
         f"({sum(len(section_refs(x)) for _, x in section_texts)} reference(s)); "
         f"every `§N` outside Markdown names its document "
         f"({sum(len(ANY_SECTION.findall(x)) for l, x in section_texts if is_code(l))} reference(s)); "
+        f"no prose counts the suites or names one that is gone; "
         f"every `file:line` citation names a file that exists and a line inside it "
         f"({rotted} deferred in docs/prose-debt.toml{dated_note(dated)}"
         f"; {len(excused)} declared historical in docs/line-cites.toml)"

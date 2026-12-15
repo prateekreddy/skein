@@ -1159,14 +1159,40 @@ mod tests {
                 ))
             )
         );
-        let kit = crate::kit::KIT_STARTUP_SH;
+        // The kit's start, run from a directory holding it, a linking script that only says it
+        // ran, and one browser entry. The stand-in ran: the kit runs the file beside it. No link:
+        // the kit has no loop of its own that would make one. With no `SKEIN_PROVISION` the kit
+        // stops after linking, so nothing past it runs.
+        let kitdir = dir.join("kit");
+        std::fs::create_dir_all(kitdir.join("browsers/chromium-1234")).unwrap();
+        std::fs::write(kitdir.join("skein-startup.sh"), crate::kit::KIT_STARTUP_SH).unwrap();
+        std::fs::write(
+            kitdir.join("skein-link-browsers.sh"),
+            "touch \"$SKEIN_STARTUP_MARKERS/linker-ran\"\n",
+        )
+        .unwrap();
+        let shell = dir.join("shell");
+        let markers = dir.join("markers");
+        std::fs::create_dir_all(&markers).unwrap();
+        let ran = crate::testutil::box_shell(&shell)
+            .arg(kitdir.join("skein-startup.sh"))
+            .env("SKEIN_STARTUP_MARKERS", &markers)
+            .env_remove("SKEIN_PROVISION")
+            .output()
+            .expect("bash");
         assert!(
-            kit.contains("pwd)/skein-link-browsers.sh\"") && kit.contains("bash \"$skein_linker\""),
-            "the kit's start does not run the linking script from beside itself"
+            ran.status.success(),
+            "the kit's start failed: {}",
+            String::from_utf8_lossy(&ran.stderr)
         );
         assert!(
-            !kit.contains("ln -s \"$skein_entry\""),
-            "the kit carries a second copy of the link loop"
+            markers.join("linker-ran").exists(),
+            "the kit's start does not run the linking script from beside itself"
+        );
+        let linked = shell.join(".box-script/home/.cache/ms-playwright/chromium-1234");
+        assert!(
+            std::fs::symlink_metadata(&linked).is_err(),
+            "the kit linked a browser itself, so it carries a second copy of the link loop"
         );
         // And the file the crossing runs is one `install_launcher` puts there, with the script's
         // bytes: each write it makes is kept by the path it names.
@@ -1197,7 +1223,6 @@ mod tests {
             Some(crate::kit::KIT_LINK_BROWSERS_SH),
             "install_launcher does not install the linking script where the crossing runs it"
         );
-        assert_eq!(crate::kit::KIT_LINK_BROWSERS_SH.matches("ln -s").count(), 1);
     }
 
     #[test]

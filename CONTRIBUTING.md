@@ -268,8 +268,8 @@ holds one more that CI deliberately does not run. Both numbers below are checked
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 39
-tools/gates.sh --list | wc -l                        # → 29
+grep -c '^      - run:' .github/workflows/ci.yml     # → 40
+tools/gates.sh --list | wc -l                        # → 30
 ```
 
 | gate | what it enforces | where the exceptions are declared |
@@ -285,7 +285,7 @@ tools/gates.sh --list | wc -l                        # → 29
 | `shell-path-check` | a test that writes the process's `PATH` — `set_var`, `EnvPins::set` or anything that passes through to them — leaves a shell on it: it prepends to the existing `PATH` or names `/bin` or `/usr/bin`, and a value it cannot read is refused rather than passed (SKEIN-437) | `WRITERS` in `tools/shell-path-check.py`, for the helpers that write a name they were handed |
 | `fleet-pin-check` | a test that pins `$SKEIN_HOME` or `$SKEIN_FLEET_ROOT` says something about the other | `docs/fleet-pins.toml` |
 | `box-script-check` | a test runs a script from `src/store/` or `src/probe/` only through `box_shell`, which keeps it off the live store, the owner's inbox and their seen-file | a `box-script-check: not a box script` comment, with its reason |
-| `prose-check` | every symbol the prose names exists, whether in backticks or written bare as a lower-case `a::b`; every `mod::name` whose module this tree has names something that module has (the module rule, SKEIN-695); no doc block is glued onto the one above it, and no doc comment resumes after an attribute (the two doc-block rules); and every `file:line` citation can be followed | `docs/prose-symbols.toml`, `docs/prose-debt.toml` |
+| `prose-check` | every symbol the prose names exists, whether in backticks or written bare as a lower-case `a::b`; every `mod::name` whose module this tree has names something that module has (the module rule, SKEIN-695); no doc block is glued onto the one above it, and no doc comment resumes after an attribute (the two doc-block rules); every `file:line` citation can be followed; and no prose writes a count of the suites `tests/browser_suites.rs` lists, nor names a `tests/ui/` suite that is gone (rule five) | `docs/prose-symbols.toml`, `docs/prose-debt.toml` |
 | `link-check` | every markdown link, and every backticked repo path, names a file git tracks; every record in `docs/decisions/` is in its README's index | `docs/links.toml` |
 | `install-check` | every install command in the docs fetches the file `src/fleet/install.rs` compiles in, from the repository it clones, saves it under that name, passes it only variables it reads, and passes sbx only flags skein's own code passes or sbx's usage was read for | `docs/sbx-flags.toml` |
 | `line-cite-check` | every `file:line` cited in `docs/` still says what it said when it was cited | `docs/line-cites.toml`, and `historical = "<why>"` in it |
@@ -295,6 +295,7 @@ tools/gates.sh --list | wc -l                        # → 29
 | `pointer-check` | every "Settings → X" a person can read in `src/`, `cockpit/src` or `bootstrap.sh` names a page /next's Settings has, and a capitalised place after it is one that page draws; no string names a place only the old cockpit had | `ELSEWHERE` in `tools/pointer-check.py`, for pointers into other products' settings |
 | `door-check` | `bootstrap.sh` carries one copy of `src/door.sh`, byte for byte; nothing outside it runs the doorway with `python3`, carries the supervisor loop's back-off or sends `kill -USR1`; and no line runs `pkill` or `pgrep` | `PATTERN_KILL_ALLOWED` in `tools/door-check.py`, for the line that ends an `ssh` the person started |
 | `sudo-check` | every `sudo` `src/box-session.sh` runs passes `-n` | — |
+| `body-check` | `place::seam` consults nothing a box can set (no environment variable, file or config key) and a release build's seam holds nothing; `util::write_atomic` flushes its bytes before the rename | `RULES` in `tools/body-check.py`, the items and what each may contain |
 | `secret-check` | the four secrets rules: one writer for a 0600 credential, no credential on argv, every credential header built from a `Secret`, credential files under `private/`, and every test credential starting `skein-test-` | `WRITERS`, `EXPOSED`, `NOT_CREDENTIALS` and `PLACEMENT` in `tools/secret-check.py` |
 | `claude-md-check` | `CLAUDE.md` and every tracked Markdown file under `.claude/skills/` name no tracker id, project id, registered name or path under the fleet root, and it refuses when git lists no skill; `AGENTS.md` is a symlink to `CLAUDE.md`, and `sync`'s installer leaves it byte-identical | — |
 | `cockpit-tests` | the cockpit's pure functions | — |

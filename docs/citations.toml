@@ -196,7 +196,7 @@ subject = "refactor: lib.rs declares modules and nothing else"
 date = "2026-08-20T14:06:41Z"
 
 [citations."abc1234"]
-external = "invented placeholder in test-fixture/example text, not a real commit anywhere: tools/prose-check.py:2055 (SELF_CHECK_DATED's own worked example). SKEIN-708."
+external = "invented placeholder in test-fixture/example text, not a real commit anywhere: tools/prose-check.py:2059 (SELF_CHECK_DATED's own worked example). SKEIN-708."
 sites = ["docs/line-cites.toml", "tools/prose-check.py"]
 
 [citations."b3a5f9d3"]
