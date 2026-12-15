@@ -373,3 +373,27 @@ test("a stopped box or a failed start has nothing to restart, and no box has no 
   assert.equal(boxRestartPlan({ name: "a", state: "not-reporting" }, groupOf).can, true);
   assert.equal(boxRestartPlan(null, groupOf), null);
 });
+
+// SKEIN-1922: a running box whose last start or relaunch brought it up and then failed at its
+// provisioning keeps its own state, says why beside it, and Restart is the whole box, the only start
+// that provisions. What would make it fail: the line dropped, or read for a `failed` box too (which
+// says its start its own way), or the agent-only restart offered for a box it cannot finish.
+test("a running box whose last start did not finish says so, and Restart is the whole box", () => {
+  const box = {
+    name: "a", state: "idle", agent: "claude", failure: "env exited non-zero",
+    start: { step: "provision", doing: "Installing the kit, hooks and approved packages", number: 6, of: 7 },
+  };
+  const h = head(box);
+  assert.equal(h.word, labelOf("idle"));
+  assert.equal(h.detail, "It is running, but its last start stopped at step 6 of 7 (Installing the kit, hooks and "
+    + "approved packages), so its hooks may not report what it is doing: env exited non-zero. Restart restarts the "
+    + "whole box, which runs that step again.");
+  const plan = boxRestartPlan(box, groupOf);
+  assert.equal(plan.whole, true);
+  assert.equal(plan.path, "restart");
+  assert.equal(plan.can, true);
+  assert.match(plan.says, /^This box's last start did not finish, and restarting Claude alone won't finish it\./);
+  assert.equal(head({ ...box, failure: "" }).detail, "");
+  assert.equal(boxRestartPlan({ ...box, failure: "" }, groupOf).whole, false);
+  assert.match(head({ ...box, state: "failed" }).word, /failed to start/);
+});

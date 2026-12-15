@@ -1993,7 +1993,18 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     match repo_for_box(name) {
         // Its steps are not passed on: a relaunch has no start record to put them on, and `tell`
         // is a terminal a person is typing into.
-        Some(repo) => provision_box(name, &repo.store, tell, &|_| {})?,
+        //
+        // **A failure here is kept, as `start_box` keeps one** (SKEIN-1922). Said only to the
+        // terminal that set it off, it left a box running with no kit and nothing on its row to say
+        // so. Written after the placement above, so `answered_since` believes it; the board reads
+        // it on a running box because its step is `Provision`.
+        Some(repo) => {
+            if let Err(why) = provision_box(name, &repo.store, tell, &|_| {}) {
+                remember_start_failure(name, &why);
+                remember_failed_step(name, StartStep::Provision);
+                return Err(why);
+            }
+        }
         None => tell(&format!(
             "{name} belongs to no registered repository, so its kit was not run for this start; \
              it keeps the settings and hooks its last provisioning gave it"
