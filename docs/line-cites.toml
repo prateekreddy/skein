@@ -2290,15 +2290,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=${encodeURIComponent(dir)}`); }"
 cited_by = ["docs/recovery-survey.md"]
 
-["tests/common/mod.rs:989"]
+["tests/common/mod.rs:994"]
 line = "pub fn env_pins() -> EnvPins {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1027"]
+["tests/common/mod.rs:1032"]
 line = "/// Set `name` to `value`, or remove it when there is no value."
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1041"]
+["tests/common/mod.rs:1046"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 
