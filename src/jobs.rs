@@ -56,8 +56,13 @@
 //! file, and gives them back on the next tick anyway. Every duration is measured on the host's
 //! clock.
 //!
-//! Not yet: a box moving another box's job of its repo, the owner reordering from the cockpit,
-//! MCP tools.
+//! **An agent's way in is the `skein-job` command, and no MCP tool is wanted beside it.** A job
+//! has to run as the wrapper's own child in the agent's shell (above), which a tool answered by
+//! the plugin's server cannot be; what a tool could add is a listing and a bump, and those are
+//! `skein-job bump` and `skein_repo`, which shows every box of the repo with its jobs, their places
+//! and when each waiting one is likely to start.
+//!
+//! Not yet: a box moving another box's job of its repo, the owner reordering from the cockpit.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
