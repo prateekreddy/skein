@@ -49,116 +49,7 @@ pub fn session_script_telling(
     agent_command: &str,
     tell: &mut dyn FnMut(&str),
 ) -> String {
-    format!(
-        // The shared ceilings ride in the environment rather than as an eighth positional, because
-        // the launcher already installed in a running sandbox does not know about them: a new
-        // argument would be read as part of the command, and every box restart would fail until
-        // something reinstalled the script. An old launcher ignores an environment variable.
-        // `SKEIN_BOX_REPO` rides in the environment for the same reason as the
-        // ceilings above, and it is not a stylistic one: a launcher already installed in a running
-        // sandbox would read an eighth positional as part of the command, and every box restart
-        // would fail until something reinstalled the script. An old launcher ignores an env var.
-        "SKEIN_FLEET_LIMITS={fleet_q} SKEIN_FLEET_GUARANTEES={guard_q} \
-         SKEIN_CGROUP_ROOT={cgroup_q} SKEIN_BOX_REPO={repo_q} \
-         SKEIN_BOX_PRIVILEGED={priv_q} SKEIN_MODEL_SCRATCH={scratch_q} \
-         SKEIN_FLEET_MOUNTS={mounts_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
-         SKEIN_BOX_TELEMETRY={telemetry_q} \
-         SKEIN_FLEET_NAME={fleetname_q} SKEIN_BOX_VERSIONS={versions_q} {kinds_env}\
-         SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} \
-         {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
-        launcher = sh_quote(&box_session_path()),
-        // The cgroup tree every write the launcher makes is under (SKEIN-1842). The launcher has no
-        // default and skips its cgroup writes without one, so a test's pinned root is the only tree
-        // a test launch can reach.
-        cgroup_q = sh_quote(&crate::util::cgroup_root()),
-        // Where the agent in this box keeps its model scratch, as a path relative to the box's own
-        // HOME — the launcher joins the two, because only the shell inside the namespace can name
-        // that HOME. [`MODEL_SCRATCH`] is the definition; this is the box's copy of the same rule
-        // the model call and the login terminal run on, and the value travels rather than the path
-        // being spelled out a second time in the shell script (SKEIN-289).
-        //
-        // In the environment for the same reason as everything above it: a launcher already
-        // installed in a running sandbox would read an eighth positional as part of the agent
-        // command. Unset, the launcher exports nothing and the box is exactly where it was.
-        scratch_q = sh_quote(MODEL_SCRATCH),
-        // The mount set the launcher cannot learn for itself, and the two paths out of it this box
-        // is entitled to. The launcher covers every mount and binds these back — an inversion, not
-        // a list of things to hide, because a repo's `store` is an arbitrary host path chosen at
-        // repo-add time (the old `--store` took one, and such a store still mounts) and no rule written over one root reaches
-        // `/home/you/code/thing`.
-        //
-        // Empty when there is no repo for this box, and that is the safe direction: the box gets a
-        // covered view with nothing bound back rather than an uncovered one.
-        mounts_q = sh_quote(&mount_manifest(name, tell)),
-        store_q = sh_quote(&repo_for_box(name).map(|r| r.store).unwrap_or_default()),
-        // The third path a box may be entitled to, and only a box of a repo that lives only on
-        // this machine is (SKEIN-1660): its repo's master copy, which is `origin` in its checkout,
-        // bound back read-write through the same cover. Empty for every other box. No box is
-        // given a mirror, its own repo's included: skein runs git in those.
-        master_q = sh_quote(&crate::repos::box_master_copy(name)),
-        // Whether Claude Code's built-in `telemetry` plugin may run in this box, which the launcher
-        // turns into `enabledPlugins["telemetry@builtin"]` in the box's own user settings
-        // (SKEIN-1225). In the environment for the same reason as everything above it. `0` unless
-        // the fleet's setting switched it on (`config::telemetry_plugin_allowed`).
-        telemetry_q = sh_quote(if crate::config::telemetry_plugin_allowed() {
-            "1"
-        } else {
-            "0"
-        }),
-        // Off unless the file says otherwise, and an unreadable answer is off. The two directions
-        // are not equal: guessing "privileged" hands one box every other box's credentials, and
-        // guessing "not" costs the workshop box a restart after someone flips the switch.
-        priv_q = sh_quote(if box_is_privileged(name) { "1" } else { "0" }),
-        repo_q = sh_quote(&crate::gitgate::box_repo_slug(name)),
-        name_q = sh_quote(name),
-        root_q = sh_quote(&box_root(name)),
-        pid_q = sh_quote(&box_pidfile(name)),
-        session_q = sh_quote(session),
-        state_q = sh_quote(&box_state(name)),
-        limits_q = sh_quote(&box_limits()),
-        fleet_q = sh_quote(&fleet_limits()),
-        guard_q = sh_quote(&fleet_guarantees()),
-        // The sandbox's own name, so a box can finish a sentence about the sandbox it lives in.
-        //
-        // A box cannot work this out for itself: `sbx` is not on its PATH and no sandbox
-        // configuration is mounted into it (architecture §9.6 measured exactly that). The one place
-        // the answer exists is out here, so it travels — in the environment, for the same reason as
-        // every variable above it: a launcher already installed in a running sandbox would read a
-        // new positional as part of the agent's command and every box restart would fail, where an
-        // old launcher simply ignores a variable it does not know.
-        //
-        // What reads it is the git shim's blocked-egress hint (`src/box-session.sh`), which prints
-        // `sbx policy allow network --sandbox <name>` for someone to paste unedited — the same
-        // string `health::github_reach_line` builds on the host, from this same
-        // `place::fleet_sandbox`, so the two surfaces cannot drift into naming different sandboxes.
-        // Unset (an older launcher), the shim says it was not told the name rather than emitting an
-        // empty `--sandbox `, which would look complete and not be.
-        fleetname_q = sh_quote(&crate::place::fleet_sandbox()),
-        // The agent CLI and Rust toolchain entries this box is to bind, `key=entry` apart
-        // (SKEIN-1372): what each component has rolled out, and the box's repo's own toolchain.
-        // Empty when nothing is rolled out, and then the launcher binds what it did before. The
-        // launcher reports what it actually bound, and that is what the record keeps.
-        versions_q = sh_quote(&super::versions::versions_env(
-            &super::versions::wanted_versions(name),
-        )),
-        kinds_env = kinds_env(name),
-        // A visiting box (SKEIN-1742, `repos::visiting`): `1` tells the launcher to give it no
-        // login, no credential-proxy keys, no gateways, no peer network and no Docker socket, and
-        // its tools area is named outright, since it has no store for the launcher to read the
-        // repo's id out of. Both empty for every other box. In the environment for the reason
-        // everything above is.
-        visiting_q = sh_quote(if crate::repos::visiting::for_box(name).is_some() {
-            "1"
-        } else {
-            ""
-        }),
-        tools_q = sh_quote(
-            &crate::repos::visiting::for_box(name)
-                .map(|v| v.repo_id)
-                .unwrap_or_default()
-        ),
-        cmd_q = sh_quote(agent_command),
-    )
+    BoxSpec::for_box(name, tell).render(name, session, agent_command)
 }
 
 /// The fleet's mount set, one host path per line, for the launcher to cover.
@@ -195,7 +86,7 @@ pub fn session_script_telling(
 /// narrower than "everything" and much worse than "nothing", and a message that overstates it is
 /// one a reader learns to discount. `tests/isolation_bwrap/` asserts both halves against real
 /// bwrap rather than leaving this paragraph to be believed.
-fn mount_manifest(name: &str, tell: &mut dyn FnMut(&str)) -> String {
+pub(super) fn mount_manifest(name: &str, tell: &mut dyn FnMut(&str)) -> String {
     if repo_for_box(name).is_none() {
         tell(&uncovered_box(name));
         return String::new();
@@ -1410,6 +1301,7 @@ fn start_box_inner(
 
     starting.reached(name, StartStep::Launch);
     let mut launched: Option<String> = None;
+    let mut born: Option<BornAs> = None;
     if has_session {
         eprintln!("skein: {name} already has a live session; keeping it");
     } else {
@@ -1418,13 +1310,15 @@ fn start_box_inner(
         // covers the mounts, makes the cgroup and starts tmux before it reports, so there is nothing
         // to see until it is done.
         eprintln!("skein: starting {name}'s session and its isolation…");
+        let spec = BoxSpec::for_box(name, &mut say_on_stderr);
         let out = fleet.exec(
-            &session_script(name, "skein-shell", agent_command),
+            &spec.render(name, "skein-shell", agent_command),
             Duration::from_secs(120),
         )?;
-        // Before the anchor is even read: what the launcher has to say is about the box someone is
+        // Before the anchor is even read: what the start has to say is about the box someone is
         // starting right now, and the next step is a clone-and-provision that takes minutes.
-        say_what_the_launcher_said(&out);
+        spec.tell_notice(name, &mut say_on_stderr);
+        born = Some(spec.born());
         launched = Some(out);
     }
 
@@ -1469,9 +1363,9 @@ fn start_box_inner(
             // `None` on the adoption branch for the reason `launcher` is empty there: nothing
             // launched, so nothing said what this namespace was born with. `None` is the third
             // answer and not a guess at either position (SKEIN-1331).
-            scoped: launched.as_deref().and_then(scope_from_launch),
-            exposure: launched.as_deref().and_then(exposure_from_launch),
-            telemetry: launched.as_deref().and_then(telemetry_from_launch),
+            scoped: born.as_ref().map(|b| b.scoped),
+            exposure: born.as_ref().map(|b| b.exposure.spelled().to_string()),
+            telemetry: born.as_ref().map(|b| b.telemetry),
             signals: launched.as_deref().and_then(signals_from_launch),
             versions: launched
                 .as_deref()
@@ -1854,7 +1748,7 @@ fn absent_start_line(name: &str) -> String {
 /// more useful than silently rebuilding one. It does provision: the launch is a new start, and
 /// [`provision_box`] says why a start without its kit is a box without its settings.
 ///
-/// Everything it says to a person on the way — the launcher's `SKEIN_NOTICE` lines, and its own
+/// Everything it says to a person on the way — the start's notice (`BoxSpec::notice`), and its own
 /// sentences about the relaunch — goes to this process's stderr, which is right for `skein
 /// attach`: its stderr is the screen of whoever typed it. The cockpit's terminal is not that, and
 /// calls [`ensure_box_session_telling`] instead.
@@ -1970,13 +1864,13 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
     let (ns_pid, ns_start) = performing(
         crate::operation::BoxLifecycle::Relaunch,
         || -> Result<(u32, u64), String> {
+            let spec = BoxSpec::for_box(name, tell);
             let out = fleet.exec(
-                &session_script_telling(name, "skein-shell", "exec bash -l", tell),
+                &spec.render(name, "skein-shell", "exec bash -l"),
                 Duration::from_secs(120),
             )?;
-            for notice in notices_from_launch(&out) {
-                tell(&notice);
-            }
+            spec.tell_notice(name, tell);
+            let born = spec.born();
             // The anchor is a new process, so the old record addresses nothing. Re-record before
             // anyone tries to enter the namespace — that is the whole point of doing this here.
             let ns_pid = anchor_from_launch(&out)?;
@@ -1992,9 +1886,9 @@ pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Re
                     // leave a just-restarted box still asking to be restarted.
                     launcher: launcher_from_launch(&out),
                     ceiling: limits_from_launch(&out),
-                    scoped: scope_from_launch(&out),
-                    exposure: exposure_from_launch(&out),
-                    telemetry: telemetry_from_launch(&out),
+                    scoped: Some(born.scoped),
+                    exposure: Some(born.exposure.spelled().to_string()),
+                    telemetry: Some(born.telemetry),
                     signals: signals_from_launch(&out),
                     versions: super::versions::versions_from_launch(&out),
                     // The kit it last finished provisioning with, until the provision below
@@ -2118,16 +2012,6 @@ pub fn box_kinds(name: &Name) -> Option<Vec<String>> {
         return Some(chosen);
     }
     crate::repos::kinds_in_dir(&std::path::Path::new(&box_root(name)).join("tree"))
-}
-
-/// `SKEIN_BOX_KINDS` for [`session_script`]: the kinds of project the box's repo is, which decide
-/// the caches the launcher points into the repo's tools area (SKEIN-1373). Empty when they cannot
-/// be told, and the launcher then points every kind's caches there, as it did before kinds existed.
-fn kinds_env(name: &Name) -> String {
-    match box_kinds(name) {
-        Some(kinds) => format!("SKEIN_BOX_KINDS={} ", sh_quote(&kinds.join(" "))),
-        None => String::new(),
-    }
 }
 
 /// The kinds whose download caches the launcher points into the repo's tools area, when there is

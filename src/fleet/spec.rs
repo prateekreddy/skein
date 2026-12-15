@@ -1,0 +1,264 @@
+//! A box as a value: everything skein decides about one box's start, decided once, in Rust, and
+//! rendered to the command that runs `box-session.sh` (SKEIN-1518, `docs/designs/box-spec.md`).
+//!
+//! **Slice 1 of that plan.** The spec carries every input the launcher is handed, and it owns one
+//! decision outright: what the box is born as — its cover ([`Exposure`]), its GitHub scope, its
+//! telemetry setting, and the sentence a box that is uncovered says at start. The launcher used to
+//! decide those itself and print them back as `SKEIN_EXPOSURE`, `SKEIN_SCOPE`, `SKEIN_TELEMETRY`
+//! and `SKEIN_NOTICE` lines that skein parsed out of its stdout. Each was a pure function of what
+//! skein had just handed it, so the round trip only added a channel: the launch's stdout also
+//! carries whatever the box's own login profile prints, and a forged `SKEIN_NOTICE` line was one a
+//! person read as skein's (SKEIN-1498). Now the placement record and the notice are read off the
+//! spec, and the launcher is told the sentence rather than choosing it.
+//!
+//! The walls themselves are still the launcher's: it covers by `SKEIN_BOX_PRIVILEGED` and
+//! `SKEIN_FLEET_MOUNTS`, and [`BoxSpec::exposure`] reads the same two values, so what the spec says
+//! and what bwrap builds cannot drift apart without `tests/isolation_bwrap/cover.rs` seeing it.
+
+use super::*;
+
+/// Everything one box's start is given, decided before the launcher runs.
+///
+/// Fields are the launcher's inputs in skein's own types; [`BoxSpec::render`] is the one place
+/// they become the shell words `box-session.sh` reads. `Default` is a spec with nothing in it,
+/// which a test fills in field by field.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoxSpec {
+    /// The workshop box: exempt from the mount cover by a switch somebody threw. Already `false`
+    /// for a visiting box, which is never the workshop box whatever the switch says.
+    pub privileged: bool,
+    /// A box running another machine's job (SKEIN-1742): no login, no keys, no gateways.
+    pub visiting: bool,
+    /// The host mounts the launcher covers, one per line ([`mount_manifest`]). Empty when skein
+    /// could not name this box's repository, which is what leaves a box uncovered.
+    pub mounts: String,
+    /// This box's repository store, bound back through the cover. Empty with no repository.
+    pub store: String,
+    /// The master copy of a repo that lives only on this machine (SKEIN-1660), else empty.
+    pub master: String,
+    /// Whether Claude Code's built-in telemetry plugin may run in this box (SKEIN-1225).
+    pub telemetry: bool,
+    /// The repository this box may write on GitHub, `owner/name`, or empty.
+    pub repo: String,
+    /// The sandbox this box lives in, for sentences about it.
+    pub fleet_name: String,
+    /// The agent CLI and Rust toolchain entries to bind, `key=entry` apart (SKEIN-1372).
+    pub versions: String,
+    /// The kinds of project the repo is, when they can be told (SKEIN-1373).
+    pub kinds: Option<String>,
+    /// A visiting box's tools area, by repo id. Empty for every other box.
+    pub tools: String,
+    /// The box's own root, pidfile and host state directory.
+    pub root: String,
+    pub pidfile: String,
+    pub state: String,
+    /// The box's cgroup ceiling, the fleet's shared ceilings, and its guarantees.
+    pub limits: String,
+    pub fleet_limits: String,
+    pub guarantees: String,
+    /// The cgroup tree every write the launcher makes is under (SKEIN-1842).
+    pub cgroup_root: String,
+}
+
+/// What a box was born as, which the placement record keeps and "restart to apply" compares
+/// against what a start would decide now ([`why_cover_is_stale`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BornAs {
+    pub scoped: bool,
+    pub exposure: Exposure,
+    pub telemetry: bool,
+}
+
+impl BoxSpec {
+    /// The spec skein would start `name` with now. What [`mount_manifest`] has to say about the
+    /// box's cover goes to `tell`.
+    pub fn for_box(name: &Name, tell: &mut dyn FnMut(&str)) -> BoxSpec {
+        let visiting = crate::repos::visiting::for_box(name);
+        BoxSpec {
+            // The launcher's own rule, made here: a visiting box is never the workshop box.
+            privileged: visiting.is_none() && box_is_privileged(name),
+            visiting: visiting.is_some(),
+            mounts: mount_manifest(name, tell),
+            store: repo_for_box(name).map(|r| r.store).unwrap_or_default(),
+            master: crate::repos::box_master_copy(name),
+            telemetry: crate::config::telemetry_plugin_allowed(),
+            repo: crate::gitgate::box_repo_slug(name),
+            fleet_name: crate::place::fleet_sandbox(),
+            versions: super::versions::versions_env(&super::versions::wanted_versions(name)),
+            kinds: box_kinds(name).map(|k| k.join(" ")),
+            tools: visiting.map(|v| v.repo_id).unwrap_or_default(),
+            root: box_root(name),
+            pidfile: box_pidfile(name),
+            state: box_state(name),
+            limits: box_limits(),
+            fleet_limits: fleet_limits(),
+            guarantees: fleet_guarantees(),
+            cgroup_root: crate::util::cgroup_root(),
+        }
+    }
+
+    /// Which cover this box gets: decided from the two inputs the launcher's isolation block
+    /// covers by, in its order. Privileged first, because that state was chosen; then an empty
+    /// manifest, which leaves every host mount where the sandbox put it.
+    pub fn exposure(&self) -> Exposure {
+        match (self.privileged, self.mounts.is_empty()) {
+            (true, _) => Exposure::Workshop,
+            (false, true) => Exposure::Uncovered,
+            (false, false) => Exposure::Covered,
+        }
+    }
+
+    /// What this box is born as. Every box is scoped to its own repository on GitHub since the
+    /// fleet-wide scope went (SKEIN-1643).
+    pub fn born(&self) -> BornAs {
+        BornAs {
+            scoped: true,
+            exposure: self.exposure(),
+            telemetry: self.telemetry,
+        }
+    }
+
+    /// The sentence a box that is not covered says at every start, or `None` for a covered one.
+    ///
+    /// Two sentences and deliberately not one (SKEIN-836): the workshop banner describes a switch
+    /// somebody threw and names where to throw it back; the other describes something that
+    /// happened TO the box, so it says what is reachable and what skein would have to know for it
+    /// not to be. One line, no newline: the launcher prints it as the first thing in the box's pane.
+    pub fn notice(&self, name: &str) -> Option<String> {
+        match self.exposure() {
+            Exposure::Covered => None,
+            Exposure::Workshop => Some(format!(
+                "{name} is skein's DEVELOPER box, for developing and debugging skein itself. It \
+                 sees every box's files, acts at fleet scope, and holds the fleet agent token; the \
+                 mount cover is off for it. This box's own Box settings → skein developer box \
+                 turns this off."
+            )),
+            Exposure::Uncovered => Some(format!(
+                "{name} came up UNCOVERED, and nobody chose that. Nothing told it which mounts are \
+                 its own, so every other repo's store and work tree are readable from here, and so \
+                 is whatever the fleet's own state sits on. Its own checkout and the other boxes' \
+                 are still separate. skein can only name a box's mounts when the box's name \
+                 matches a repository it knows."
+            )),
+        }
+    }
+
+    /// The shell command that starts box `name`: its namespace, its tmux server, and
+    /// `agent_command` inside session `session`.
+    ///
+    /// Everything but the six positionals rides in the environment, because a sandbox keeps
+    /// whichever copy of the launcher was installed when it was built, and an argument it did not
+    /// expect would be read as part of the agent command; an old launcher ignores a variable.
+    pub fn render(&self, name: &Name, session: &str, agent_command: &str) -> String {
+        let flag = |on: bool| if on { "1" } else { "0" };
+        let kinds_env = match &self.kinds {
+            Some(kinds) => format!("SKEIN_BOX_KINDS={} ", sh_quote(kinds)),
+            None => String::new(),
+        };
+        format!(
+            "SKEIN_FLEET_LIMITS={fleet_q} SKEIN_FLEET_GUARANTEES={guard_q} \
+             SKEIN_CGROUP_ROOT={cgroup_q} SKEIN_BOX_REPO={repo_q} \
+             SKEIN_BOX_PRIVILEGED={priv_q} SKEIN_MODEL_SCRATCH={scratch_q} \
+             SKEIN_FLEET_MOUNTS={mounts_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
+             SKEIN_BOX_TELEMETRY={telemetry_q} SKEIN_BOX_NOTICE={notice_q} \
+             SKEIN_FLEET_NAME={fleetname_q} SKEIN_BOX_VERSIONS={versions_q} {kinds_env}\
+             SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} \
+             {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
+            launcher = sh_quote(&box_session_path()),
+            cgroup_q = sh_quote(&self.cgroup_root),
+            // [`MODEL_SCRATCH`] is relative to the box's own HOME, which only the shell inside the
+            // namespace can name, so the launcher joins the two (SKEIN-289).
+            scratch_q = sh_quote(MODEL_SCRATCH),
+            mounts_q = sh_quote(&self.mounts),
+            store_q = sh_quote(&self.store),
+            master_q = sh_quote(&self.master),
+            telemetry_q = flag(self.telemetry),
+            notice_q = sh_quote(&self.notice(name).unwrap_or_default()),
+            priv_q = flag(self.privileged),
+            repo_q = sh_quote(&self.repo),
+            name_q = sh_quote(name),
+            root_q = sh_quote(&self.root),
+            pid_q = sh_quote(&self.pidfile),
+            session_q = sh_quote(session),
+            state_q = sh_quote(&self.state),
+            limits_q = sh_quote(&self.limits),
+            fleet_q = sh_quote(&self.fleet_limits),
+            guard_q = sh_quote(&self.guarantees),
+            fleetname_q = sh_quote(&self.fleet_name),
+            versions_q = sh_quote(&self.versions),
+            visiting_q = if self.visiting { "1" } else { "''" },
+            tools_q = sh_quote(&self.tools),
+            cmd_q = sh_quote(agent_command),
+        )
+    }
+
+    /// Put the spec's notice in front of whoever ran the command, through `tell`.
+    pub fn tell_notice(&self, name: &str, tell: &mut dyn FnMut(&str)) {
+        if let Some(notice) = self.notice(name) {
+            tell(&notice);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(privileged: bool, mounts: &str) -> BoxSpec {
+        BoxSpec {
+            privileged,
+            mounts: mounts.to_string(),
+            ..BoxSpec::default()
+        }
+    }
+
+    /// **The four ways a box can be born, and the cover each one names** — the table the
+    /// launcher's `exposure=` lines used to compute, now computed here. What would make it fail:
+    /// testing the manifest before the switch (a workshop box with no repository then reads as an
+    /// accident), or reading "uncovered" off anything but an empty manifest.
+    #[test]
+    fn a_spec_names_the_cover_the_launcher_builds_from_the_same_two_inputs() {
+        assert_eq!(spec(false, "/repos\n").exposure(), Exposure::Covered);
+        assert_eq!(spec(false, "").exposure(), Exposure::Uncovered);
+        assert_eq!(spec(true, "/repos\n").exposure(), Exposure::Workshop);
+        assert_eq!(spec(true, "").exposure(), Exposure::Workshop);
+        assert!(spec(false, "/repos\n").born().scoped);
+    }
+
+    /// **A covered box says nothing; the two uncovered boxes say different things, each naming the
+    /// box** (SKEIN-836). What would make it fail: a notice on a covered box (every start would
+    /// print one and the two that matter would be lost), the workshop told it is an accident, or
+    /// either sentence growing a newline the pane's first line would split.
+    #[test]
+    fn only_an_uncovered_box_has_a_notice_and_the_two_kinds_say_different_things() {
+        assert_eq!(spec(false, "/repos\n").notice("web-main"), None);
+        let loose = spec(false, "").notice("web-main").unwrap();
+        let workshop = spec(true, "").notice("web-main").unwrap();
+        assert!(loose.starts_with("web-main came up UNCOVERED"), "{loose}");
+        for term in ["store", "work tree", "still separate"] {
+            assert!(loose.contains(term), "`{term}` is gone from: {loose}");
+        }
+        assert!(
+            workshop.contains("DEVELOPER box") && !workshop.contains("UNCOVERED"),
+            "{workshop}"
+        );
+        assert!(!loose.contains('\n') && !workshop.contains('\n'));
+    }
+
+    /// **The rendered command hands the launcher the notice the spec decided, and the cover inputs
+    /// it was decided from.** What would make it fail: `render` dropping `SKEIN_BOX_NOTICE`, or
+    /// passing a privileged flag the spec did not compute its exposure from.
+    #[test]
+    fn the_rendered_start_carries_the_notice_and_the_inputs_it_came_from() {
+        let name = Name::new("web-main").unwrap();
+        let loose = spec(false, "").render(&name, "skein-shell", "exec bash -l");
+        assert!(loose.contains("SKEIN_BOX_PRIVILEGED=0 "), "{loose}");
+        assert!(loose.contains("SKEIN_FLEET_MOUNTS='' "), "{loose}");
+        assert!(
+            loose.contains("SKEIN_BOX_NOTICE='web-main came up UNCOVERED"),
+            "{loose}"
+        );
+        let covered = spec(false, "/repos\n").render(&name, "skein-shell", "exec bash -l");
+        assert!(covered.contains("SKEIN_BOX_NOTICE='' "), "{covered}");
+    }
+}

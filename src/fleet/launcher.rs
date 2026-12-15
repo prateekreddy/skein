@@ -29,9 +29,10 @@ pub fn cover_is_current(name: &str, record: &crate::place::PlaceRecord) -> bool 
 /// GitHub access was changed" are different things to have done to you. Each entry is a key the page
 /// has words for (`BOX_RESTART_REASONS`, cockpit/src/boxview.mjs).
 ///
-/// **The pattern each entry follows**: the launcher reports a decision on stdout at start, the
+/// **The pattern each entry follows**: a start decides it — in the box's [`BoxSpec`] (SKEIN-1518),
+/// or, for the parts not yet moved there, in the launcher, which reports it on stdout — the
 /// placement record keeps it (`PlaceRecord`), and this compares it with what the configuration
-/// says now. A decision added that way is one more `if` here, one more key in the page's words, and
+/// says now. Once every part is in the spec, this is one comparison of two specs. A decision added that way is one more `if` here, one more key in the page's words, and
 /// one more assertion in `every_stale_decision_is_named_by_its_own_reason`.
 pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec<&'static str> {
     let mut stale = Vec::new();
@@ -290,23 +291,6 @@ fn first_said(out: &str, key: &str) -> Option<String> {
         .filter(|said| !said.is_empty())
 }
 
-/// Whether the launcher scoped this box to its own repository on GitHub (`SKEIN_SCOPE repo`), held
-/// it at fleet scope (`fleet`), or did not say (`None`) — see
-/// [`crate::place::PlaceRecord::scoped`].
-pub fn scope_from_launch(out: &str) -> Option<bool> {
-    first_said(out, "SKEIN_SCOPE").map(|said| said == "repo")
-}
-
-/// Which mount cover the launcher gave this box (`SKEIN_EXPOSURE`), or `None` when it did not say.
-pub fn exposure_from_launch(out: &str) -> Option<String> {
-    first_said(out, "SKEIN_EXPOSURE")
-}
-
-/// Whether the launcher allowed the telemetry plugin in this box (`SKEIN_TELEMETRY`), or `None`.
-pub fn telemetry_from_launch(out: &str) -> Option<bool> {
-    first_said(out, "SKEIN_TELEMETRY").map(|said| said == "1")
-}
-
 /// Whether this box's session is behind the signal wall (SKEIN-1901): `scoped`, `unscoped <why>`
 /// or `workshop`, as [`crate::scope::FACT`] says it, or `None` when nothing said.
 pub fn signals_from_launch(out: &str) -> Option<String> {
@@ -323,9 +307,9 @@ pub const SIGNALS_UNRECORDED: &str = "unrecorded";
 /// The record's own answer when it has one. When it has none, the box started on a launcher from
 /// before `SKEIN_SIGNALS`, and an empty answer once read as a box behind the wall: `skein doctor`
 /// said every box was, over boxes that had never been asked. So a silent record is
-/// [`SIGNALS_UNRECORDED`] — except for the workshop box, which that same launcher already said was
-/// the workshop as `SKEIN_EXPOSURE workshop`: `box-session.sh` decides both words from the one
-/// `SKEIN_BOX_PRIVILEGED`, so a box whose exposure is `workshop` was outside the wall by design.
+/// [`SIGNALS_UNRECORDED`] — except for the workshop box, whose record already says `workshop` as its
+/// exposure: the spec and the launcher decide both from the one `SKEIN_BOX_PRIVILEGED`, so a box
+/// whose exposure is `workshop` was outside the wall by design.
 pub fn signals_on_row(rec: &crate::place::PlaceRecord) -> String {
     match (&rec.signals, rec.exposure.as_deref()) {
         (Some(said), _) => said.clone(),
@@ -353,41 +337,6 @@ pub fn unscoped_reason(why: &str) -> String {
     match why {
         "no-skein" => "there was no skein in the fleet's .skein folder when it started".to_string(),
         kernel => kernel.to_string(),
-    }
-}
-
-/// Everything the launcher asked skein to tell the person who started this box.
-///
-/// **This is the delivery half of SKEIN-846.** `box-session.sh` announced the workshop box, and
-/// then the uncovered box beside it, with `echo … >&2` — and on the success path stderr goes
-/// nowhere: [`crate::place::Place::bytes`] pipes it and reads it only in its `!status.success()`
-/// branch, so every word of both banners was discarded by the one path that always runs. The
-/// launcher writes them on STDOUT now, as `SKEIN_NOTICE <one line>`, which is the channel skein
-/// already reads the anchor pid, the launcher revision and the ceiling off.
-///
-/// All of them, in order, rather than one line like its neighbours: those parse a fact with one
-/// value, so a second line is either stale or not the launcher's. These are sentences, and a
-/// launcher with two things to say must not have one of them silently dropped.
-pub fn notices_from_launch(out: &str) -> Vec<String> {
-    out.lines()
-        .filter_map(|l| l.trim().strip_prefix("SKEIN_NOTICE "))
-        .map(|said| said.trim().to_string())
-        .filter(|said| !said.is_empty())
-        .collect()
-}
-
-/// Put what the launcher said in front of the person who ran the command.
-///
-/// Plain `eprintln!`, which is the point: the callers here are `start_box` and a visiting box's
-/// start, which run as `skein start` — from a terminal, or in the PTY the cockpit opens for it — so
-/// their stderr is a screen somebody is looking at, which is exactly what the launcher's own stderr
-/// was not. A relaunch is the other road: [`super::ensure_box_session_telling`] hands each notice
-/// to its `tell`, which `skein attach` prints on its stderr and the cockpit's terminal handler
-/// writes into the terminal's socket, because inside `skein-server` stderr is nobody's screen
-/// (SKEIN-862, SKEIN-1837).
-pub(super) fn say_what_the_launcher_said(out: &str) {
-    for notice in notices_from_launch(out) {
-        eprintln!("skein: {notice}");
     }
 }
 
@@ -1128,17 +1077,7 @@ mod tests {
     /// What would make this fail: reading the last line, or reading silence as an answer.
     #[test]
     fn a_launchers_start_time_decisions_are_its_first_word_on_each() {
-        let said = "SKEIN_ANCHOR 42\nSKEIN_TELEMETRY 0\nSKEIN_EXPOSURE covered\nSKEIN_SCOPE repo\n\
-                    SKEIN_SCOPE fleet\nSKEIN_EXPOSURE workshop\nSKEIN_TELEMETRY 1\n";
-        assert_eq!(scope_from_launch(said), Some(true));
-        assert_eq!(exposure_from_launch(said).as_deref(), Some("covered"));
-        assert_eq!(telemetry_from_launch(said), Some(false));
-        assert_eq!(scope_from_launch("SKEIN_SCOPE fleet\n"), Some(false));
-        assert_eq!(telemetry_from_launch("SKEIN_TELEMETRY 1\n"), Some(true));
-        let silent = "SKEIN_ANCHOR 42\nSKEIN_SCOPES repo\n";
-        assert_eq!(scope_from_launch(silent), None);
-        assert_eq!(exposure_from_launch(silent), None);
-        assert_eq!(telemetry_from_launch(silent), None);
+        let silent = "SKEIN_ANCHOR 42\nSKEIN_SIGNALSX scoped\n";
         // SKEIN-1901: the box's later line cannot take an unscoped start back.
         let unscoped = "SKEIN_SIGNALS unscoped no-skein\nSKEIN_ANCHOR 42\nSKEIN_SIGNALS scoped\n";
         assert_eq!(

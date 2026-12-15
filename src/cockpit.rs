@@ -492,21 +492,23 @@ mod tests {
     /// on the git-token directory and the resize archive lean on.
     ///
     /// **This test is about WORDS, and it was read for years as though it were about delivery**
-    /// (SKEIN-846). It greps `box-session.sh` for a line and checks what that line says; it has
-    /// nothing to say about whether anybody ever reads it, and for the whole of its green life
-    /// nobody did — both production callers pipe the launcher's stderr and drop it on success. The
-    /// wording is still worth pinning, so the check stays as it is; what changed is that it no
-    /// longer stands alone. Delivery is asserted where delivery happens: `tests/fleet_launch/`
-    /// starts real boxes under real bwrap and reads the banner back out of the tmux pane and out of
-    /// a real `skein attach`'s stderr, and `tests/isolation_bwrap/` reads it back through
-    /// `fleet::notices_from_launch`, the parser skein itself uses. If those go, this one is back to
-    /// proving that a string exists in a file.
+    /// (SKEIN-846). It reads the sentence a workshop box's spec decides (`fleet::BoxSpec::notice`,
+    /// in the launcher until SKEIN-1518) and checks what it says; it has nothing to say about
+    /// whether anybody ever reads it, and for years nobody did — both production callers pipe the
+    /// launcher's stderr and drop it on success. The wording is still worth pinning; what changed
+    /// is that it no longer stands alone. Delivery is asserted where delivery happens:
+    /// `tests/fleet_launch/` starts real boxes under real bwrap and reads the banner back out of
+    /// the tmux pane and out of a real `skein attach`'s stderr, and `tests/isolation_bwrap/` runs
+    /// the launcher's notice block with the spec's sentence. If those go, this one is back to
+    /// proving that a string exists.
     #[test]
     fn the_workshop_switch_says_what_it_grants() {
-        let launcher = include_str!("box-session.sh");
-        let banner = launcher
-            .lines()
-            .find(|l| l.contains("DEVELOPER box"))
+        let workshop = crate::fleet::BoxSpec {
+            privileged: true,
+            ..Default::default()
+        };
+        let banner = workshop
+            .notice("web-main")
             .expect("a privileged box announces itself at every start");
         for term in [
             // What it is for (SKEIN-1621): skein's own developer box, not "a box with root".

@@ -9,9 +9,8 @@ use super::*;
 /// The launcher's two `$HOME`-relative path lists, lifted as written.
 ///
 /// `seed_paths` and `overlay_paths` — exactly one assignment of each at column 0,
-/// and it **refuses to run** rather than returning a short list, for the reason
-/// `unsets_between_blocks` gives: a landmark that moved and a launcher that stopped classifying a
-/// path are indistinguishable by a missing line alone.
+/// and it **refuses to run** rather than returning a short list: a landmark that moved and a
+/// launcher that stopped classifying a path are indistinguishable by a missing line alone.
 fn path_lists_block() -> String {
     let src = fs::read_to_string(script("box-session.sh")).unwrap();
     let lines: Vec<&str> = src.lines().collect();

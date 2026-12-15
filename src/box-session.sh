@@ -944,6 +944,10 @@ inherited_env=(
   # The master copy of a repo that lives only on this machine, for its own boxes (SKEIN-1660).
   SKEIN_BOX_MASTER
   SKEIN_BOX_TELEMETRY SKEIN_BOX_VERSIONS SKEIN_BOX_KINDS
+  # The sentence this box says at start when it is not covered, decided by skein (`BoxSpec::notice`,
+  # src/fleet/spec.rs) and put in front of whoever started it there; here it is printed into the
+  # box's own pane and onto stderr, which a failed start turns into its error.
+  SKEIN_BOX_NOTICE
   # A visiting box, and its tools area by name (SKEIN-1742, `repos::visiting`): see `visiting`.
   SKEIN_BOX_VISITING SKEIN_BOX_TOOLS
   # Where the agent CLIs' npm prefix is, for the fleet tests, which cannot write the real one.
@@ -1993,10 +1997,6 @@ PY
   fi
   unset telemetry_rc
 fi
-# What this box was BORN with, reported the way the ceiling and the launcher revision are: the
-# setting is written into the box only here, so a running box keeps it until it restarts
-# (SKEIN-1331).
-case "$skein_telemetry" in 1|on|yes|true) printf 'SKEIN_TELEMETRY 1\n' ;; *) printf 'SKEIN_TELEMETRY 0\n' ;; esac
 unset skein_telemetry SKEIN_BOX_TELEMETRY
 
 # $HOME first, then the copy-on-write escapes ON TOP of it. bwrap resolves every source against the
@@ -2487,19 +2487,6 @@ mkdir -p "$outbox" 2>/dev/null || true
 # A box keeps: its own root, its own host state, and the fleet root's scripts (read-only — the
 # launcher, the credential helper and the substrate queue all live there).
 if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then
-  # Whether anything told this box which mounts are its own — decided HERE, well before the banner
-  # that reports it, because `unset SKEIN_FLEET_MOUNTS` runs in between: a banner reading the
-  # variable directly would find it gone and never fire (SKEIN-836). The flag is what carries the
-  # condition across that unset, and it is set inside this block so a privileged box never sets it
-  # at all — that box is uncovered on purpose and says so in its own words.
-  #
-  # Two causes, one consequence, and the launcher cannot tell them apart: `fleet::mount_manifest`
-  # hands an empty manifest to a box it cannot match to a repository, and a launcher already
-  # installed in a running sandbox predates the variable and passes nothing. Either way the two
-  # loops below iterate nothing and every host mount the sandbox gave this box stays where it is.
-  # So the banner names the consequence, which is observable here, rather than the cause, which is
-  # not.
-  [ -n "${SKEIN_FLEET_MOUNTS-}" ] || uncovered=1
   fleet_root_dir="${SKEIN_FLEET_ROOT:-/boxes}"
   state_parent="$(dirname "$state")"
 
@@ -3060,94 +3047,16 @@ if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ] && [ -f "$shell_env_file" ] && [ ! -L "
 fi
 unset shell_env_file
 
-# What this box was actually BORN with, reported the way the ceiling and the launcher revision are.
-#
-# Each is a switch in skein's own records, and flipping one changes not one byte of this script — so
-# `fleet::launcher_revision`, which hashes this file, stays identical and `fleet::cover_is_current`
-# would keep answering yes over a box still running what it started with. A decision made only here
-# must therefore travel WITH the box rather than be re-read from config (SKEIN-1331). Two of them:
-# which cover the box got — the words are `fleet::Exposure::spelled` — and whether it is scoped to its own
-# repository on GitHub — which every box is since the fleet-wide GitHub scope went (SKEIN-1643), so a
-# record that says `fleet` is a box started by an older launcher and not restarted since.
-exposure=covered
-[ "${uncovered-}" = "1" ] && exposure=uncovered
-[ "${SKEIN_BOX_PRIVILEGED-}" = "1" ] && exposure=workshop
-printf 'SKEIN_EXPOSURE %s\n' "$exposure"
-printf 'SKEIN_SCOPE repo\n'
-unset exposure
-
-# A privileged box says so at every start.
-#
-# The whole risk of this switch is forgetting which box carries it: a box that can read every other
-# box's credentials must never be one you have to check a settings pane to identify.
-#
-# **This line used to say "on its own terminal", and that was never true** (SKEIN-846). Both
-# production callers run this script through `Place::exec`, which pipes stderr and reads it only
-# when the launcher EXITS NON-ZERO (`src/place/run.rs`, the `!out.status.success()` branch of
-# `bytes`); on the success path every word written here is dropped. Nor is it the box's terminal:
-# that is the tmux pane made under `exec bwrap` at the end of this file, a pty this `echo` happens
-# long before. So what follows is correct in its wording and not yet delivered, and the delivery is
-# SKEIN-846's — it needs the placement and the board, which carry the launcher's STDOUT facts
-# already. Left here rather than deleted, because the words are the part that is hard to get right,
-# and because a failed start does carry them.
-#
-# **Three grants, named** (architecture §9.5 R9). The first two were always said; the third and the
-# line after it were not, and both are things somebody turning this on cannot discover by using it.
-# It holds every secret under `.skein/private/` — the fleet agent's token, the credential a review
-# call acts with, the two sockets — because the tmpfs over that directory is skipped here. And
-# it is exempt from the mount cover — which is not only its own business: the guards on the git
-# token directory and the resize archive both hold *because an ordinary box cannot plant a link
-# where the host writes*, and this switch is what turns that off.
-#
-# Short on purpose. A warning long enough to be skipped is a warning nobody reads, and the reasoning
-# belongs in the architecture rather than on a terminal at every start.
-#
-# **And the box beside it that is uncovered by ACCIDENT says so here too** (SKEIN-836). Two boxes
-# can be running without the mount cover and only one of them was chosen: the workshop box, and a
-# box no manifest reached (see the flag set at the top of the isolation block). They were
-# indistinguishable from inside — the only thing that mentioned the second was one `eprintln!` in
-# `fleet::mount_manifest`, on the server's own stderr, which SKEIN-799 established nobody reads.
-#
-# Deliberately NOT the same sentence. The workshop banner describes a switch somebody threw and
-# names where to throw it back; this one describes something that happened TO the box, so it says
-# what is reachable and what skein would have to know for it not to be. Two states that read alike
-# are two states nobody checks.
-#
-# It is also narrower than "the whole fleet", and saying so is the point: the covers over the fleet
-# root and the state parent are spelled from paths skein chose and still apply, so the other BOXES
-# are still gone. What no manifest means is that the *host* mounts stay — every other repo's store
-# and work tree, and, on a fleet whose state sits on a mounted volume, the volume holding
-# `credentials/`, `private/api-token` and `private/github-pats/` (SKEIN-219).
-# **Decided here, DELIVERED three ways below** (SKEIN-846). What follows used to be two `echo … >&2`
-# and nothing else, and stderr is the one channel on this path that reaches nobody: both production
-# callers run this script through `Place::exec`, which pipes stderr and reads it only when the
-# launcher exits NON-ZERO. So the words were right and no one had ever seen them. The banner is a
-# string first and a delivery second now, because there are three places it has to arrive and only
-# one of them is a stream.
-#
-# ONE LINE, no newlines in it: the stdout marker below is a line-oriented channel skein greps with
-# `strip_prefix`, the same shape as `SKEIN_ANCHOR` and `SKEIN_LIMITS`, and a second line would be
-# read as a line the launcher did not write.
-announce=""
-if [ "${SKEIN_BOX_PRIVILEGED-}" = "1" ]; then
-  announce="$box is skein's DEVELOPER box, for developing and debugging skein itself. It sees every box's files, acts at fleet scope, and holds the fleet agent token; the mount cover is off for it. This box's own Box settings → skein developer box turns this off."
-elif [ "${uncovered-}" = "1" ]; then
-  announce="$box came up UNCOVERED, and nobody chose that. Nothing told it which mounts are its own, so every other repo's store and work tree are readable from here, and so is whatever the fleet's own state sits on. Its own checkout and the other boxes' are still separate. skein can only name a box's mounts when the box's name matches a repository it knows."
-fi
-if [ -n "$announce" ]; then
-  # SURFACE 2 — the skein command that started this box. STDOUT is the channel skein actually reads:
-  # `Place::bytes` returns it on success, and `fleet::notices_from_launch` lifts these lines back out
-  # for skein to put in front of whoever started the box: `start_box` prints them on the stderr of
-  # `skein start`, and `ensure_box_session_telling` hands them to its caller's sink — the stderr of
-  # `skein attach`, or, when the cockpit's terminal is what relaunched the box, that terminal's own
-  # socket (SKEIN-862), since skein-server's stderr reaches nobody. The anchor pid, the launcher
-  # revision and the ceiling all travel this way; this is the same road, not a new one.
-  printf 'SKEIN_NOTICE %s\n' "$announce"
-  # And stderr as well, unchanged, because the FAILURE path does deliver it: a launcher that exits
-  # non-zero has its stderr turned into the error text, which is the one case that always worked.
-  echo "skein: $announce" >&2
-fi
-unset uncovered
+# The sentence a box that is not covered says at every start: the workshop box, and a box no
+# manifest reached (SKEIN-836). skein decides it, from the same `SKEIN_BOX_PRIVILEGED` and
+# `SKEIN_FLEET_MOUNTS` the isolation block above covers by, and puts it in front of whoever started
+# the box (`BoxSpec::notice`, src/fleet/spec.rs, SKEIN-1518). It is no longer printed on stdout for
+# skein to parse back: that stream also carries what the box's own login profile prints, so a line
+# there was one a box could forge (SKEIN-1498). Here it goes two places: the box's own pane (SURFACE
+# 1, below), and stderr, which a launcher that exits non-zero has turned into its error.
+announce="${SKEIN_BOX_NOTICE-}"
+unset SKEIN_BOX_NOTICE
+[ -z "$announce" ] || echo "skein: $announce" >&2
 
 # --- the fleet's agent CLIs: each one a version skein fetched, tested and rolled out (SKEIN-1372) --
 #
@@ -4623,7 +4532,7 @@ printf "SKEIN_VERSIONS%s\n" "$versions_bound"
 
 # SURFACE 1 — the box's own terminal (SKEIN-846).
 #
-# The banner decided ~400 lines up has not been anywhere a person looks yet, and *this* is the pty
+# The banner read above, from skein, has not been anywhere a person looks yet, and *this* is the pty
 # that belongs to the box rather than to the command that started it: the tmux pane below is what
 # `skein attach` attaches to and what anyone opening a shell in this box lands in. The `echo` up
 # there happens in the launcher, long before this namespace or this pty exist, so it could never

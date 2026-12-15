@@ -158,84 +158,24 @@ pub(super) fn scope_block() -> String {
     lines[from..=to].join("\n")
 }
 
-/// The launcher's start-up announcements, lifted the same way.
-///
-/// One block holding both: the workshop box's banner and the uncovered box's, which is how they
-/// are written, so a change that made them say the same thing is a change this test runs.
-///
-/// **From `announce=""` to `unset uncovered`, which is wider than it was.** It used to stop at the
-/// `fi`, and the `fi` used to be the end — the block was two `echo … >&2` and nothing else. The
-/// writing and the delivering are separate statements now (SKEIN-846): the `if` decides a sentence
-/// and the lines after it put that sentence on stdout, where skein reads it, as well as on stderr.
-/// Stopping at the `fi` would run the deciding and skip the delivering, which is a harness that
-/// cannot see the bug the item is about. Starting at the assignment matters too — `set -u` is on,
-/// and a fragment beginning at the `if` leaves `$announce` undefined for the covered box.
-fn announcement_block() -> String {
+/// The launcher's start-up notice, lifted the same way: from the line that takes the sentence
+/// skein decided (`SKEIN_BOX_NOTICE`, `fleet::BoxSpec::notice`) to the line that writes it on
+/// stderr. Since SKEIN-1518 the launcher decides nothing here; what is left to test of it is that
+/// it says the spec's sentence where it says it, and nothing on stdout, the stream a box's own
+/// login profile can also write to (SKEIN-1498).
+fn notice_block() -> String {
     let src = fs::read_to_string(script("box-session.sh")).unwrap();
     let lines: Vec<&str> = src.lines().collect();
     let from = lines
         .iter()
-        .position(|l| *l == r#"announce="""#)
-        .expect("the start-up announcement block moved");
+        .position(|l| *l == r#"announce="${SKEIN_BOX_NOTICE-}""#)
+        .expect("the start-up notice block moved");
     let to = lines[from..]
         .iter()
-        .position(|l| *l == "unset uncovered")
+        .position(|l| l.starts_with(r#"[ -z "$announce" ]"#))
         .map(|i| from + i)
-        .expect("the announcement block has no end");
-    let block = lines[from..=to].join("\n");
-    assert!(
-        block.contains(r#"if [ "${SKEIN_BOX_PRIVILEGED-}" = "1" ]; then"#),
-        "the lifted block no longer holds the switch the two banners are chosen by, so this \
-         harness is running something other than the announcement"
-    );
-    block
-}
-
-/// Everything the launcher **unsets** between the isolation block and the announcement block.
-///
-/// This exists because the two blocks are ~150 lines apart and `unset SKEIN_FLEET_MOUNTS
-/// SKEIN_BOX_STORE` runs in the gap: a banner that asked `$SKEIN_FLEET_MOUNTS` directly would find
-/// it empty for EVERY box and fire on all of them, and a harness that ran the two blocks back to
-/// back would call that correct. Splicing the gap's `unset`s in is what makes this reproduce the
-/// order production runs in.
-///
-/// **Derived, not listed.** Every line in the gap beginning an `unset` at column 0 comes through,
-/// so an `unset` added there tomorrow is one this test runs — a spelled-out list would go on
-/// passing over the one statement somebody forgot to add. It **refuses to run at all** when it
-/// finds none, because zero here is indistinguishable from "a landmark moved" by its result alone.
-fn unsets_between_blocks() -> String {
-    let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    let lines: Vec<&str> = src.lines().collect();
-    let iso = lines
-        .iter()
-        .position(|l| l.starts_with(r#"if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then"#))
-        .expect("the isolation block moved");
-    let iso_end = lines[iso..]
-        .iter()
-        .position(|l| *l == "fi")
-        .map(|i| iso + i)
-        .expect("the isolation block has no end");
-    let ann = lines
-        .iter()
-        .position(|l| l.starts_with(r#"if [ "${SKEIN_BOX_PRIVILEGED-}" = "1" ]; then"#))
-        .expect("the start-up announcement block moved");
-    assert!(
-        ann > iso_end,
-        "the announcement no longer comes after the isolation block, so this harness would be \
-         splicing the launcher together in an order it does not run in"
-    );
-    let unsets: Vec<&str> = lines[iso_end + 1..ann]
-        .iter()
-        .filter(|l| l.starts_with("unset "))
-        .copied()
-        .collect();
-    assert!(
-        !unsets.is_empty(),
-        "nothing is unset between the isolation block and the announcement — either a real change \
-         or a moved landmark, and this cannot tell them apart, so it refuses rather than testing \
-         an order the launcher does not have"
-    );
-    unsets.join("\n")
+        .expect("the notice block has no end");
+    lines[from..=to].join("\n")
 }
 
 /// How a box was born, as the launcher's isolation block sees it. Four states, and the point of
@@ -468,6 +408,18 @@ impl Fleet {
         self.repos.join("web/store/data")
     }
 
+    /// The spec skein would start `web-main` of this fleet with, born `born`: the two inputs the
+    /// cover is built from, as `fleet::BoxSpec::for_box` takes them from `box_is_privileged` and
+    /// `fleet::mount_manifest`. [`Fleet::seen_by_box`] hands the launcher THESE values, so what
+    /// the spec says the cover is and what bwrap builds are read off one value.
+    pub(super) fn spec(&self, born: Born) -> skein::fleet::BoxSpec {
+        skein::fleet::BoxSpec {
+            privileged: born.privileged() == "1",
+            mounts: self.mounts(born),
+            ..Default::default()
+        }
+    }
+
     /// Empty for the same box and from the same `None`: `session_script` computes
     /// `SKEIN_BOX_STORE` as `repo_for_box(name).map(|r| r.store).unwrap_or_default()`, so a box
     /// with no manifest also has no store to bind back. Passing the real one here would test a
@@ -645,6 +597,7 @@ impl Fleet {
     /// One line per path: `see`, `write`, `blind` (there, unreadable) or `gone`.
     pub(super) fn seen_by_box(&self, born: Born) -> String {
         let block = isolation_block();
+        let spec = self.spec(born);
         // The probe runs INSIDE the namespace. `see` means the contents came back, not that the
         // name resolved: a tmpfs leaves an empty directory where a full one was, and "it exists"
         // would call that a pass.
@@ -747,8 +700,8 @@ done
             root = skein::util::sh_quote(self.fleet_root.join("web-main").to_string_lossy().as_ref()),
             state = skein::util::sh_quote(self.state_parent.join("web-main").to_string_lossy().as_ref()),
             fleet = skein::util::sh_quote(self.fleet_root.to_string_lossy().as_ref()),
-            priv = born.privileged(),
-            mounts = skein::util::sh_quote(&self.mounts(born)),
+            priv = if spec.privileged { "1" } else { "0" },
+            mounts = skein::util::sh_quote(&spec.mounts),
             store = skein::util::sh_quote(&self.store_env(born)),
             probe = skein::util::sh_quote(probe),
             paths = quoted.join(" "),
@@ -767,54 +720,18 @@ done
         String::from_utf8_lossy(&out.stdout).to_string()
     }
 
-    /// What the launcher SAYS about this box at start — its stderr, with no bwrap involved.
-    ///
-    /// Three lifted regions in the order the launcher runs them: the isolation block, where the
-    /// flag the banner reads is set; every `unset` between the two, which is where
-    /// `SKEIN_FLEET_MOUNTS` is taken away; and the announcement itself. The middle one is the point
-    /// — a banner that asked the variable directly would find it gone and fire on every box, and
-    /// only running the gap catches that. It is also why this does not simply grep the script.
-    ///
-    /// No namespace, so no `bwrap_works()` gate: what a box is TOLD is shell logic, and it is the
-    /// tests of what it can REACH that need a kernel.
-    pub(super) fn announced(&self, born: Born) -> String {
-        self.announcement_of(born).1
-    }
-
-    /// The same run, read from **stdout** — the channel skein gets to keep.
-    ///
-    /// This is the half SKEIN-846 is about. `Place::bytes` returns the launcher's stdout on the
-    /// success path and reads its stderr only when the launcher exits non-zero, so a banner written
-    /// to stderr on a launch that worked is a banner nobody will ever see. What is asserted against
-    /// this is that the sentence leaves by the door skein is standing at.
-    pub(super) fn announced_to_skein(&self, born: Born) -> String {
-        self.announcement_of(born).0
-    }
-
-    fn announcement_of(&self, born: Born) -> (String, String) {
+    /// What the launcher SAYS about this box at start, `(stdout, stderr)`: its notice block run
+    /// with the sentence the box's spec decided, as `BoxSpec::render` hands it over. No namespace,
+    /// so no `bwrap_works()` gate: what a box is TOLD is shell logic.
+    pub(super) fn announced(&self, born: Born) -> (String, String) {
+        let notice = self.spec(born).notice("web-main").unwrap_or_default();
         let runner = format!(
             "set -uo pipefail\n\
-             binds=()\n\
-             box=web-main\n\
-             root={root}\n\
-             state={state}\n\
-             export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED={priv} \
-             SKEIN_FLEET_MOUNTS={mounts} SKEIN_BOX_STORE={store}\n\
+             export SKEIN_BOX_NOTICE={notice}\n\
              {block}\n\
-             {unsets}\n\
-             {announce}\n",
-            root =
-                skein::util::sh_quote(self.fleet_root.join("web-main").to_string_lossy().as_ref()),
-            state = skein::util::sh_quote(
-                self.state_parent.join("web-main").to_string_lossy().as_ref()
-            ),
-            fleet = skein::util::sh_quote(self.fleet_root.to_string_lossy().as_ref()),
-            priv = born.privileged(),
-            mounts = skein::util::sh_quote(&self.mounts(born)),
-            store = skein::util::sh_quote(&self.store_env(born)),
-            block = isolation_block(),
-            unsets = unsets_between_blocks(),
-            announce = announcement_block(),
+             printf 'left %s\\n' \"${{SKEIN_BOX_NOTICE-unset}}\"\n",
+            notice = skein::util::sh_quote(&notice),
+            block = notice_block(),
         );
         let out = box_runner("bash")
             .arg("-c")
@@ -823,7 +740,7 @@ done
             .expect("bash");
         assert!(
             out.status.success(),
-            "the launcher's announcement block did not run: {}\n--- script ---\n{runner}",
+            "the launcher's notice block did not run: {}\n--- script ---\n{runner}",
             String::from_utf8_lossy(&out.stderr)
         );
         (

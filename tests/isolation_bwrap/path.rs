@@ -313,7 +313,7 @@ fn a_planted_nsenter_is_not_what_a_crossing_runs() {
 /// `…:$PATH` — it derives its tail from the line above it rather than repeating the six, so the
 /// order is load-bearing and not cosmetic. It **refuses to run** rather than returning a short
 /// list: a landmark that moved and a launcher that stopped deciding PATH are indistinguishable by
-/// a missing line alone, which is the failure mode `unsets_between_blocks` exists to avoid.
+/// a missing line alone, and a lift that returned nothing would test nothing and pass.
 fn launcher_path_statements() -> String {
     let src = fs::read_to_string(script("box-session.sh")).unwrap();
     let lines: Vec<&str> = src.lines().collect();

@@ -126,7 +126,7 @@ says, and the rows below are mostly about files for that reason.
   asserted by `an_unmatched_box_announces_that_it_is_uncovered_and_a_covered_box_says_nothing`.
 
 **A visiting box gets more of it** (SKEIN-1742): the box another machine's heavy job runs in has
-the whole cover (`SKEIN_EXPOSURE covered`), so neither the volume's `api-token` nor
+the whole cover (its spec's exposure is `covered`, `fleet::BoxSpec::exposure`), so neither the volume's `api-token` nor
 `.skein/private/` is in its reach, and none of the placeholder keys, gateway addresses, GitHub
 secret, SSH agent, login, peer network or Docker. Its network is every box's, by decision rather
 than by oversight (SKEIN-1797): the rows above that say **yes** with no credential (the MCP gateway,
